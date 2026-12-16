@@ -2,9 +2,9 @@
 //! append/publish/cursor doors, split out of the parent module.
 //!
 //! The parent keeps the [`Audit`] assembly (the file, the live streams and the
-//! ownership map), the Ops replay seam and the window/day query readout. This
-//! module is where a line is born and where the buffered reconnect reads happen;
-//! the file itself stays `JsonLines`' budget in the parent's constructor.
+//! ownership map). This module is where a line is born and where the buffered
+//! reconnect reads happen; the file itself stays `JsonLines`' budget in the
+//! parent's constructor.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -17,11 +17,9 @@ pub(crate) const AUDIT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Who made a call the console proxied.
 ///
-/// The route is the fact: `/mcp` is the operator's own page on the operator session, and
-/// `/terminal/:device/:session/stream` reads for that page; `/mcp/:id` and `/mcp/all` are an AI
-/// client that presented a grant or a token. It is deliberately not derived from `token_id`: a grant
-/// on the standard route is a client with no token record, and the operator's `/mcp` carries none
-/// either, so the token id alone cannot tell the two audiences apart.
+/// The route was the fact while the MCP proxy and terminal stream lived (S5 P2/P3 retired them):
+/// the operator's own routes wrote `Console`, an AI client holding a grant or token wrote `Client`.
+/// A channel boundary still writes `Console`; it is deliberately not derived from `token_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Caller {
@@ -100,6 +98,13 @@ impl Audit {
     /// call's arguments, which this file must never hold. [`Audit::publish`] is the one door.
     pub(crate) async fn append(&self, entry: &Entry<'_>) -> bool {
         self.file.append(entry).await
+    }
+
+    /// Follow the audit as it is written. Subscribe BEFORE reading the newest lines: a line written
+    /// between the two would otherwise be in neither the snapshot nor the stream.
+    #[allow(dead_code)] // the page-host stream gate retired with C5c-3; the live-index tests still drive it
+    pub(crate) fn follow(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.live.subscribe()
     }
 
     /// Publish one live event (already humanised) to every open `/events`. No subscriber is fine: the
@@ -201,15 +206,6 @@ impl Audit {
             .cloned()
             .collect())
     }
-
-    /// The newest `limit` lines for a caller that cannot await.
-    ///
-    /// The page role's snapshot seam retired with C5c-3; the scan is [`Audit::newest`]'s — the
-    /// retained record, newest first — and only the read itself blocks.
-    #[allow(dead_code)] // the page-host snapshot seam retired with C5c-3; the record tests still drive it
-    pub(crate) fn newest_blocking(&self, limit: usize) -> Vec<Value> {
-        self.file.newest_blocking(limit)
-    }
 }
 
 #[cfg(test)]
@@ -242,16 +238,19 @@ mod tests {
         }
     }
 
-    /// Write lines oldest first, as the writer appends them.
-    fn write_audit(dir: &Path, lines: &[Value]) {
+    /// The record's lines, newest first, read straight from `audit.db` through the record's own
+    /// API: the J read routes that used to expose them retired in T4b.
+    fn read_audit(dir: &Path) -> Vec<Value> {
         let record = summrise_record::Record::open_file(dir.join("audit.db"), u64::MAX)
             .expect("the audit record opens");
-        for line in lines {
-            let ts_ms = line["ts_ms"].as_u64().unwrap_or(0) as i64;
-            record
-                .append(ts_ms, line.to_string())
-                .expect("the line is recorded");
-        }
+        let mut lines: Vec<Value> = record
+            .read_from(0)
+            .expect("the audit record reads")
+            .iter()
+            .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
+            .collect();
+        lines.reverse();
+        lines
     }
 
     #[tokio::test]
@@ -271,16 +270,16 @@ mod tests {
         )
         .expect("the old file writes");
 
-        let audit = Audit::new(&dir.0, u64::MAX);
-        let lines = audit.newest(10).await;
+        let _audit = Audit::new(&dir.0, u64::MAX);
+        let lines = read_audit(&dir.0);
         assert_eq!(lines.len(), 2, "both old lines were imported: {lines:?}");
         assert_eq!(lines[0]["kind"], serde_json::json!("auth"));
         assert_eq!(lines[1]["kind"], serde_json::json!("register"));
-        assert_eq!(audit.source().await.file.as_deref(), Some("audit.db"));
+        assert!(dir.0.join("audit.db").exists(), "the record takes the name");
 
-        let again = Audit::new(&dir.0, u64::MAX);
+        let _again = Audit::new(&dir.0, u64::MAX);
         assert_eq!(
-            again.newest(10).await.len(),
+            read_audit(&dir.0).len(),
             2,
             "a second open does not import again"
         );
@@ -315,40 +314,13 @@ mod tests {
                     .await
             );
         }
-        let lines = audit.newest(2).await;
+        let lines = read_audit(&dir.0);
         assert_eq!(lines[1]["trace"], serde_json::json!("console-abc-1"));
         assert!(
             lines[0].get("trace").is_none(),
             "an operator action writes no trace field: {}",
             lines[0]
         );
-    }
-
-    /// The page's snapshot seam is synchronous; its read must agree with `/audit`'s about the
-    /// index.
-    #[tokio::test]
-    async fn the_blocking_snapshot_read_matches_the_async_read() {
-        let dir = TempDir::new("snapshot-blocking");
-        write_audit(
-            &dir.0,
-            &[
-                serde_json::json!({ "ts_ms": 3, "kind": "grant" }),
-                serde_json::json!({ "ts_ms": 4, "kind": "grant" }),
-            ],
-        );
-        let audit = Audit::new(&dir.0, AUDIT_MAX_BYTES);
-        write_audit(
-            &dir.0,
-            &[serde_json::json!({ "ts_ms": 1, "kind": "register" })],
-        );
-
-        for limit in [0usize, 1, 2, 3, 10] {
-            assert_eq!(
-                audit.newest(limit).await,
-                audit.newest_blocking(limit),
-                "limit {limit}"
-            );
-        }
     }
 
     /// The page keeps the newest device events so a reconnect can be handed what it missed.

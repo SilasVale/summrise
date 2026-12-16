@@ -23,6 +23,7 @@
 //!     "subkey_key_file": "control/subkey.seed",
 //!     "subkey_certificate_file": "control/subkey.cert.json",
 //!     "root_public_key_file": "secrets/root.pub",
+//!     "operator_token_file": "secrets/operator.token",
 //!     "min_epoch": 0
 //!   }
 //! }
@@ -34,7 +35,9 @@
 //! `..`; the custody paths are relative to `<data>` or absolute. `control.root_public_key_file`
 //! is optional: the configured root anchor is cross-checked against a real build pin (they must
 //! agree) and wins over the build pin when the build carries only the placeholder. On a hub both
-//! `entry` and `control` are required; on a node both are absent.
+//! `entry` and `control` are required; on a node both are absent. `control.operator_token_file`
+//! is optional and relative to `<data>` (no `..`, outside `control.store_dir`); when absent it
+//! resolves to `<data>/secrets/operator.token`, the deployment's canonical custody path.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
@@ -124,6 +127,9 @@ pub struct ControlDeployment {
     /// The configured workspace root anchor public key file (64 lowercase hex), relative to
     /// `<data>` or absolute. `None` means the build pin is the only anchor.
     pub root_public_key_file: Option<PathBuf>,
+    /// The configured operator token file, relative to `<data>` with no `..` and outside
+    /// `control.store_dir`. `None` resolves to the canonical `<data>/secrets/operator.token`.
+    pub operator_token_file: Option<PathBuf>,
     /// The lowest epoch subkey this hub still accepts (revocation floor).
     pub min_epoch: u64,
 }
@@ -135,6 +141,7 @@ impl Default for ControlDeployment {
             subkey_key_file: PathBuf::from("control/subkey.seed"),
             subkey_certificate_file: PathBuf::from("control/subkey.cert.json"),
             root_public_key_file: None,
+            operator_token_file: None,
             min_epoch: 0,
         }
     }
@@ -162,6 +169,15 @@ impl ControlDeployment {
         self.root_public_key_file
             .as_ref()
             .map(|path| resolve_under(data, path))
+    }
+
+    /// The operator token path, resolved relative to `data`: the configured
+    /// `control.operator_token_file`, else the canonical `<data>/secrets/operator.token`.
+    pub fn operator_token_path(&self, data: &Path) -> PathBuf {
+        match &self.operator_token_file {
+            Some(path) => resolve_under(data, path),
+            None => data.join("secrets").join("operator.token"),
+        }
     }
 }
 
@@ -236,7 +252,7 @@ impl RoleConfig {
 #[derive(Debug)]
 enum RoleFile {
     Node,
-    Hub(HubRoleFile),
+    Hub(Box<HubRoleFile>),
 }
 
 #[derive(Debug)]
@@ -258,6 +274,7 @@ struct ControlFile {
     subkey_key_file: PathBuf,
     subkey_certificate_file: PathBuf,
     root_public_key_file: Option<PathBuf>,
+    operator_token_file: Option<PathBuf>,
     min_epoch: u64,
 }
 
@@ -294,6 +311,8 @@ struct RawControl {
     subkey_certificate_file: Option<String>,
     #[serde(default)]
     root_public_key_file: Option<String>,
+    #[serde(default)]
+    operator_token_file: Option<String>,
     #[serde(default)]
     min_epoch: Option<u64>,
 }
@@ -364,7 +383,10 @@ fn read_role_file(path: &Path) -> Result<Option<RoleFile>, ConfigError> {
             })?;
             let entry = parse_entry(path, raw_entry)?;
             let control = parse_control(path, raw_control)?;
-            Ok(Some(RoleFile::Hub(HubRoleFile { entry, control })))
+            Ok(Some(RoleFile::Hub(Box::new(HubRoleFile {
+                entry,
+                control,
+            }))))
         }
     }
 }
@@ -451,12 +473,44 @@ fn parse_control(path: &Path, raw: RawControl) -> Result<ControlFile, ConfigErro
             Some(value)
         }
     };
+    let operator_token_file = match raw.operator_token_file {
+        None => None,
+        Some(text) => {
+            let value = PathBuf::from(text.trim());
+            if value.as_os_str().is_empty() {
+                return Err(role_error(
+                    path,
+                    "control.operator_token_file names no file",
+                ));
+            }
+            if !valid_relative_under_data(&value) {
+                return Err(role_error(
+                    path,
+                    format!(
+                        "control.operator_token_file '{text}' must be a relative path under \
+                         <data> with no '..' component"
+                    ),
+                ));
+            }
+            if path_within_store(&value, &store_dir) {
+                return Err(role_error(
+                    path,
+                    format!(
+                        "control.operator_token_file '{text}' must stay outside \
+                         control.store_dir"
+                    ),
+                ));
+            }
+            Some(value)
+        }
+    };
     let min_epoch = raw.min_epoch.unwrap_or(0);
     Ok(ControlFile {
         store_dir,
         subkey_key_file,
         subkey_certificate_file,
         root_public_key_file,
+        operator_token_file,
         min_epoch,
     })
 }
@@ -479,8 +533,13 @@ fn custody_field(path: &Path, value: Option<String>, field: &str) -> Result<Path
 
 /// A store directory relative to `<data>`: not absolute, no `..`, at least one normal component.
 fn valid_store_dir(dir: &Path) -> bool {
+    valid_relative_under_data(dir)
+}
+
+/// A path relative to `<data>`: not absolute and no `..`, at least one normal component.
+fn valid_relative_under_data(path: &Path) -> bool {
     let mut normal = 0usize;
-    for component in dir.components() {
+    for component in path.components() {
         match component {
             Component::Normal(_) => normal += 1,
             Component::CurDir => {}
@@ -488,6 +547,27 @@ fn valid_store_dir(dir: &Path) -> bool {
         }
     }
     normal > 0
+}
+
+/// Whether `path`, already relative and free of `..`, lies inside `store_dir`.
+fn path_within_store(path: &Path, store_dir: &Path) -> bool {
+    let path_components: Vec<_> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect();
+    let store_components: Vec<_> = store_dir
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect();
+    !store_components.is_empty()
+        && path_components.len() >= store_components.len()
+        && path_components[..store_components.len()] == store_components[..]
 }
 
 fn resolve_hub(
@@ -555,6 +635,7 @@ fn resolve_hub(
         control.subkey_key_file = file_control.subkey_key_file.clone();
         control.subkey_certificate_file = file_control.subkey_certificate_file.clone();
         control.root_public_key_file = file_control.root_public_key_file.clone();
+        control.operator_token_file = file_control.operator_token_file.clone();
         control.min_epoch = file_control.min_epoch;
     }
     if let Some(path_buf) = overrides.subkey_key_file {
@@ -976,6 +1057,72 @@ mod tests {
             error.to_string().contains("root_public_key_file"),
             "{error}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_operator_token_file_is_relative_under_data_and_defaults_to_secrets() {
+        let dir = role_dir("operator-token");
+        // Omitted: the canonical deployment path, never the old `<data>/operator.token`.
+        write_role(&dir, hub_json());
+        let config = parse(
+            &["--install", "/opt/s", "--data", dir.to_str().unwrap()],
+            &[],
+        )
+        .expect("hub without operator_token_file");
+        assert_eq!(config.role.control.operator_token_file, None);
+        assert_eq!(
+            config.role.control.operator_token_path(&dir),
+            dir.join("secrets/operator.token")
+        );
+
+        // Named: resolved relative to <data>.
+        write_role(
+            &dir,
+            r#"{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.example"]},"control":{"operator_token_file":"secrets/operator.token","min_epoch":1}}"#,
+        );
+        let config = parse(
+            &["--install", "/opt/s", "--data", dir.to_str().unwrap()],
+            &[],
+        )
+        .expect("hub with a named operator token");
+        assert_eq!(
+            config.role.control.operator_token_file,
+            Some(PathBuf::from("secrets/operator.token"))
+        );
+        assert_eq!(
+            config.role.control.operator_token_path(&dir),
+            dir.join("secrets/operator.token")
+        );
+
+        // Absolute, parent-escaping, empty and in-control-store paths all refuse by name.
+        for bad in [
+            "/etc/summrise/operator.token",
+            "../operator.token",
+            "secrets/../operator.token",
+            "control/operator.token",
+            "  ",
+        ] {
+            write_role(
+                &dir,
+                &format!(
+                    r#"{{"role":"hub","entry":{{"allowed_hosts":["h"]}},"control":{{"operator_token_file":"{bad}"}}}}"#
+                ),
+            );
+            let error = parse(
+                &["--install", "/opt/s", "--data", dir.to_str().unwrap()],
+                &[],
+            )
+            .expect_err(bad);
+            assert!(
+                matches!(error, ConfigError::RoleFile { .. }),
+                "{bad}: {error}"
+            );
+            assert!(
+                error.to_string().contains("operator_token_file"),
+                "{bad}: {error}"
+            );
+        }
     }
 
     #[cfg(unix)]

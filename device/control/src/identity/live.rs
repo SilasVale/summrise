@@ -267,8 +267,8 @@ impl Identity {
             return Err(ControlRefusal::BadRefresh);
         }
         if revoke {
-            // The refresh row is the authority for revocation; the optional assertion is carried
-            // on the wire for the old logout audit and never trusted here.
+            // The refresh row is the authority for revocation; the optional assertion rides
+            // along on the wire for compatibility and is never trusted or audited here.
             return match self.refresh.revoke(refresh, now_ms) {
                 Ok(_) => Ok(RefreshReply::Revoked),
                 Err(RefreshError::Unknown) => Err(ControlRefusal::BadRefresh),

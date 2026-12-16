@@ -5,11 +5,11 @@
 //! The control plane (hosted workspace stores, enrollment, the device registry, grants, tokens,
 //! workspace/member routes, mesh status and the principal-assertion mint) lives in
 //! `summrise-control` since C5b M3b; this crate keeps only the console rows the later slices still
-//! own (C5c sessions, S3 terminal, S4/S5 MCP, S4b/S5 audit/journal/denials, S5 ops/channel/live
-//! tools, C5e installer) until C5d retires the console. Storage is the atomic JSON file
-//! (`sessions.json`) plus the append-only records (`audit.db` for authenticated actions and
-//! `denials.db` for failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is imported
-//! once on first open.
+//! own (C5c sessions, the device channel, C5e installer, `/health`) until C5d retires the console.
+//! The J reads (`/audit*`, `/journal*`, `/denials`) retired here in T4b and are served by the hub
+//! entry (S4b). Storage is the atomic JSON file (`sessions.json`) plus the append-only records
+//! (`audit.db` for authenticated actions and `denials.db` for failed authentication); a legacy
+//! `audit.jsonl`/`denials.jsonl` is imported once on first open.
 //!
 //! The embedded page itself lives in `summrise-console-page` as a static role (the built page and
 //! its brand assets) and is served by the device entry at `/`, `/app`, the icon paths and `/events`;

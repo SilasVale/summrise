@@ -468,3 +468,103 @@ async fn a_read_frame_without_a_grant_is_refused_before_any_doc() {
     assert_eq!(bus.scan_newest(10_000).expect("scan").len(), 0);
     serving.abort();
 }
+
+/// **A PRINCIPAL-ADMITTED READ MARKER IS REFUSED, NOT RUN WITHOUT A GRANT.** A portable principal
+/// carries no grant; the read route requires grant authority, so the target writes one deny pair
+/// whose `end` names `read_requires_grant`, answers the closed error envelope, and runs no
+/// capability (zero journal rows, no call).
+#[allow(clippy::await_holding_lock)] // the pin guard serialises with the other process-pin tests
+#[tokio::test]
+async fn a_principal_read_frame_is_refused_with_read_requires_grant_and_no_journal_rows() {
+    // The mesh principal door verifies against the process workspace pin; hold the pin lock and
+    // seed the fixture workspace so no other pin test can move it underneath this one.
+    let _pin_guard = crate::node::EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let workspace = "ab".repeat(16);
+    crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace, 1));
+
+    let mut fixture = ReadFixture::start("mesh-read-principal").await;
+    fixture.publish_rows();
+    let before = journal_rows(&fixture);
+    let trace = "12".repeat(16);
+    // A fresh one-shot route, root-signed as the target fixture pins.
+    let mut grant_route = fixture.route.route_grant.clone();
+    grant_route.id = "5b00ffff00000002".to_owned();
+    grant_route.issued_at_ms = now_ms();
+    grant_route.expires_at_ms = now_ms() + 30_000;
+    let signature = signing().sign(grant_route.canonical_message().as_bytes());
+    let route = RouteGrantEnvelope {
+        route_grant: grant_route,
+        signature: hex(&signature.to_bytes()),
+    };
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "journal.read", "arguments": { "limit": 10 } },
+    });
+    let principal = super::principal::principal_for(&fixture.target.peer_id(), &request);
+    // A frame with a principal and a read marker, deliberately with no grant.
+    let payload = json!({
+        "id": 1,
+        "mcp": request,
+        "principal": principal,
+        "route": serde_json::to_value(&route).expect("the route serializes"),
+        "trace": trace,
+        "read": { "route": "journal.read" },
+    });
+    let answer = timeout(
+        PATIENCE,
+        fixture
+            .dialer
+            .dial_entry_payload(&route, &signing().verifying_key(), 1, payload),
+    )
+    .await
+    .expect("the dial timed out")
+    .expect("the dial answers")
+    .answer;
+    assert_eq!(
+        answer["error"]["error"]["code"],
+        crate::remote::GRANT_REFUSAL_CODE,
+        "a read frame needs a grant and route: {answer}"
+    );
+    assert_eq!(
+        answer["error"]["error"]["message"], "a read frame needs a grant and route",
+        "the closed read_requires_grant sentence: {answer}"
+    );
+    assert!(answer.get("result").is_none());
+    assert_eq!(
+        halves(&fixture.target.config, "journal.read"),
+        (1, 1, 1),
+        "one deny pair and no allow begin"
+    );
+    let (begin, end) = pair_for(&fixture.target.config, "journal.read");
+    assert_eq!(begin["decision"], "deny");
+    assert_eq!(begin["tool"], "journal.read");
+    assert_eq!(begin["transport"], "mesh");
+    assert_eq!(begin["peer"], fixture.dialer_device.peer_id());
+    assert!(
+        begin["args"].is_null(),
+        "the refusal line carries no arguments: {begin}"
+    );
+    assert_eq!(end["ok"], false);
+    assert_eq!(
+        end["error_kind"], "read_requires_grant",
+        "the end line names the read-specific refusal: {end}"
+    );
+    assert_eq!(
+        journal_rows(&fixture),
+        before,
+        "the refused read ran no capability and wrote no journal row"
+    );
+    assert!(
+        audit_lines(&fixture.target.config)
+            .iter()
+            .all(|line| !line["tool"]
+                .as_str()
+                .is_some_and(|tool| tool.starts_with("call."))),
+        "no call.* row was written"
+    );
+    fixture.serving.abort();
+}

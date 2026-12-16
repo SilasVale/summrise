@@ -622,6 +622,69 @@ fn range_is_half_open_and_states_since_and_bounded() {
     assert_eq!(read.since_ms, Some(20), "the cut is where coverage starts");
 }
 
+/// **THE 50,000-LINE SCAN BOUND COUNTS SCANNED LINES, INCLUDING THE OLDER ROW THAT PROVES A
+/// RANGE'S LOWER EDGE.** Exactly 50,000 in-range rows that are the oldest retained rows fit the
+/// bound whole; once any older retained row sits below them, proving the cut needs a 50,001st
+/// scanned line, so the read reports `bounded` instead of answering a range it cannot prove.
+#[test]
+fn the_scan_bound_admits_exactly_fifty_thousand_in_range_rows_and_counts_the_cut_probe() {
+    let dir = TempDir::new("range-boundary");
+    let audit = open(&dir);
+    let from = 1_000_000u64;
+    let to = from + 60_000;
+    let values: Vec<Value> = (0..DAY_SCAN_LIMIT as u64)
+        .map(|index| json!({ "ts_ms": from + index, "kind": "grant", "status": 200 }))
+        .collect();
+    assert!(
+        audit.append_many_for_test(&values),
+        "50,000 in-range rows seed in one transaction"
+    );
+    let read = audit.range(from, to);
+    assert!(
+        !read.bounded,
+        "50,000 in-range rows fit the bound when they are the oldest retained rows"
+    );
+    assert_eq!(read.lines.len(), DAY_SCAN_LIMIT);
+    assert_eq!(read.lines_read, DAY_SCAN_LIMIT);
+    assert_eq!(
+        read.since_ms, None,
+        "the oldest collected row is exactly `from`: coverage starts at the range start"
+    );
+    assert_eq!(
+        read.lines.last().and_then(|row| row["ts_ms"].as_u64()),
+        Some(from),
+        "the oldest in-range row is the last collected line"
+    );
+
+    // One older retained row below them (seeded first, so it is older in the append-ordered log):
+    // the scan must reach a 50,001st line to prove the cut, which the 50,000-line bound does not
+    // cover. The read reports bounded and never silently serves the partial range as whole.
+    let cut_dir = TempDir::new("range-boundary-cut");
+    let cut = open(&cut_dir);
+    assert!(
+        cut.append_many_for_test(&[json!({ "ts_ms": from - 1, "kind": "grant", "status": 200 })]),
+        "the older row beneath the range seeds"
+    );
+    assert!(
+        cut.append_many_for_test(&values),
+        "50,000 in-range rows seed above the older row in one transaction"
+    );
+    let read = cut.range(from, to);
+    assert!(
+        read.bounded,
+        "exactly 50,000 in-range rows plus any older retained row is over the scan bound"
+    );
+    assert_eq!(read.lines.len(), DAY_SCAN_LIMIT);
+    assert_eq!(
+        read.lines_read, DAY_SCAN_LIMIT,
+        "the bound stopped the scan before the older cut probe was counted"
+    );
+    assert_eq!(
+        read.since_ms, None,
+        "the oldest collected row is `from`; the older row is outside the range"
+    );
+}
+
 #[test]
 fn local_midnight_is_the_local_day_start() {
     use chrono::{Datelike, Local, TimeZone};

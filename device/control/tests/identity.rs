@@ -499,6 +499,82 @@ fn a_corrupt_or_wrong_schema_refresh_file_is_refused_at_open() {
 }
 
 #[test]
+fn rotate_prunes_expired_rows_even_when_the_presented_hash_is_unknown() {
+    let dir = TempDir::new("refresh-rotate-prune");
+    let custody = RefreshCustody::open(dir.path()).expect("an empty custody");
+    let workspace = "07".repeat(16);
+    let doomed = RefreshCustody::new_refresh();
+    custody
+        .issue(&doomed, &"00".repeat(16), &workspace, Role::Admin, NOW)
+        .expect("the row issues");
+    let next = RefreshCustody::new_refresh();
+    let expired_at = NOW + REFRESH_LIFETIME_MS;
+    assert_eq!(
+        custody.rotate(&"11".repeat(32), &next, expired_at),
+        Err(RefreshError::Unknown),
+        "an unknown credential is still closed bad_refresh"
+    );
+    assert!(
+        custody.rows().expect("the rows read").is_empty(),
+        "rotate persisted the expired-row prune before answering Unknown"
+    );
+
+    // The same holds when the presented credential names the expired row itself.
+    let stale = RefreshCustody::new_refresh();
+    custody
+        .issue(
+            &stale,
+            &"00".repeat(16),
+            &workspace,
+            Role::Admin,
+            expired_at,
+        )
+        .expect("the second row issues");
+    let later = expired_at + REFRESH_LIFETIME_MS;
+    assert_eq!(
+        custody.rotate(&stale, &next, later),
+        Err(RefreshError::Unknown)
+    );
+    assert!(
+        custody.rows().expect("the rows read").is_empty(),
+        "rotate of an expired credential persisted the prune"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_private_refresh_file_is_refused_on_open_and_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new("refresh-mode");
+    let custody = RefreshCustody::open(dir.path()).expect("an empty custody");
+    let refresh = RefreshCustody::new_refresh();
+    custody
+        .issue(
+            &refresh,
+            &"00".repeat(16),
+            &"07".repeat(16),
+            Role::Admin,
+            NOW,
+        )
+        .expect("the row issues");
+    let path = dir.path().join(REFRESH_FILE);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        RefreshCustody::open(dir.path()).err(),
+        Some(RefreshError::Storage),
+        "a group/other-readable refresh.json is refused at open"
+    );
+    assert_eq!(
+        custody.rows().err(),
+        Some(RefreshError::Storage),
+        "a later read refuses it too"
+    );
+    // Restoring 0600 reads the same rows again: the refusal changed nothing on disk.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(custody.rows().expect("the rows read").len(), 1);
+}
+
+#[test]
 fn the_mint_login_code_helper_writes_the_same_control_custody_file() {
     let dir = TempDir::new("login-helper");
     let workspace = WorkspaceId::mint();
@@ -677,6 +753,52 @@ async fn a_login_code_exchanges_once_for_an_owner_assertion_and_a_second_spend_i
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_concurrent_login_code_spends_yield_exactly_one_owner_credential() {
+    let fixture = Fixture::new("identity-code-race", None).await;
+    let identity = Arc::new(identity(&fixture));
+    let holder = holder();
+    let minted = identity.mint_login_code(NOW).expect("a login code mints");
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let identity = Arc::clone(&identity);
+        let holder = holder.clone();
+        let code = minted.code.clone();
+        let gate = Arc::clone(&gate);
+        tasks.push(tokio::spawn(async move {
+            gate.wait().await;
+            identity
+                .exchange(&holder, ExchangeCredential::Code(&code))
+                .await
+        }));
+    }
+    let mut winners = Vec::new();
+    let mut refused = 0;
+    for task in tasks {
+        match task.await.expect("the task joins") {
+            Ok(credential) => winners.push(credential),
+            Err(ControlRefusal::BadCredential) => refused += 1,
+            Err(other) => panic!("unexpected refusal: {other:?}"),
+        }
+    }
+    assert_eq!(winners.len(), 1, "exactly one concurrent spend wins");
+    assert_eq!(refused, 1, "the loser is closed bad_credential");
+    assert!(
+        !fixture.control_dir().join(LOGIN_CODE_FILE).exists(),
+        "the spent code is removed"
+    );
+    let rows = refresh_rows(&fixture);
+    assert_eq!(rows.len(), 1, "one exchange mints one refresh row");
+    assert_eq!(
+        rows[0].refresh_hash,
+        RefreshCustody::hash_refresh(&winners[0].refresh)
+    );
+    assert_eq!(winners[0].role, Role::Admin);
+    assert_eq!(winners[0].principal_id, "00".repeat(16));
+    verify_credential(&fixture, &winners[0]);
+}
+
 #[tokio::test]
 async fn a_wrong_login_code_does_not_burn_the_waiting_code() {
     let fixture = Fixture::new("identity-code-wrong", None).await;
@@ -843,6 +965,64 @@ async fn exchange_refresh_rotates_once_and_the_old_refresh_dies() {
         refresh_rows(&fixture)[0].refresh_hash,
         RefreshCustody::hash_refresh(&third.refresh)
     );
+}
+
+#[tokio::test]
+async fn a_refresh_near_the_rows_expiry_caps_the_assertion_at_the_row_expiry() {
+    let fixture = Fixture::new("identity-refresh-near-expiry", None).await;
+    let identity = identity(&fixture);
+    let holder = holder();
+    let refresh = RefreshCustody::new_refresh();
+    let window_ms = 60_000;
+    let row = RefreshCustody::open(fixture.control_dir())
+        .expect("the custody opens")
+        .issue(
+            &refresh,
+            &"00".repeat(16),
+            &fixture.workspace_id.as_hex(),
+            Role::Admin,
+            NOW - REFRESH_LIFETIME_MS + window_ms,
+        )
+        .expect("a near-expiry row issues");
+    assert_eq!(row.expires_at_ms, NOW + window_ms);
+    assert!(
+        row.expires_at_ms < NOW + 5 * 60 * 1000,
+        "the row expires before the default five-minute assertion lifetime"
+    );
+
+    let credential = match identity
+        .refresh(&holder, &refresh, false, None)
+        .await
+        .expect("a live row refreshes before the row expires")
+    {
+        RefreshReply::Credential(credential) => credential,
+        RefreshReply::Revoked => panic!("a rotation must not answer revoked"),
+    };
+    assert_eq!(
+        credential.expires_at_ms, row.expires_at_ms,
+        "the assertion is capped at the row's expiry, not now + five minutes"
+    );
+    let envelope = verify_credential(&fixture, &credential);
+    assert_eq!(
+        envelope.assertion.expires_at_ms, row.expires_at_ms,
+        "the signed claim carries the same cap"
+    );
+    let rows = refresh_rows(&fixture);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].expires_at_ms, row.expires_at_ms,
+        "rotation preserves the near-expiry window"
+    );
+
+    // At the row's expiry the rotated credential is dead and the row is pruned.
+    fixture.clock.set(row.expires_at_ms);
+    assert_eq!(
+        identity
+            .refresh(&holder, &credential.refresh, false, None)
+            .await,
+        Err(ControlRefusal::BadRefresh)
+    );
+    assert!(refresh_rows(&fixture).is_empty());
 }
 
 #[tokio::test]
