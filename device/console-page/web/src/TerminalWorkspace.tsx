@@ -1953,7 +1953,7 @@ export function TerminalWorkspace({
         held.deviceId === deviceId ? held.cache : null
       );
       sessionCacheRef.current = { deviceId, cache };
-      const sessions: SessionListEntry[] = filterPageSessions([...items]);
+      const sessions: SessionListEntry[] = filterPageSessions([...items], deviceId);
       // Newest first. The device lists its sessions oldest-first, and the page attaches to the head:
       // without this an operator opening the Terminal met the shell they abandoned an hour ago,
       // while the one an AI client had just started sat at the bottom of the list.

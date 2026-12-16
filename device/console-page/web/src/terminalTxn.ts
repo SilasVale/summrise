@@ -124,9 +124,32 @@ type UmbrellaEntry = {
 };
 
 const entries = new Map<string, UmbrellaEntry>();
-/** Hidden session ids this page created (a second filter beside the goal, for rows without goals). */
-const hiddenSessionIds = new Set<string>();
+/**
+ * Hidden session ids this page created, keyed by device.
+ *
+ * Session ids are per-device (`session-1`, ...), so a single module-level set would let a hidden
+ * `session-1` on device A hide a real operator/AI `session-1` on device B while A's release waits
+ * for an in-flight call. Rows are matched by the goal text as well; this per-device id set is the
+ * fallback for a row that arrived without its goal.
+ */
+const hiddenSessionIdsByDevice = new Map<string, Set<string>>();
 let pagehideListening = false;
+
+function rememberHiddenSession(deviceId: string, sessionId: string): void {
+  let ids = hiddenSessionIdsByDevice.get(deviceId);
+  if (ids === undefined) {
+    ids = new Set<string>();
+    hiddenSessionIdsByDevice.set(deviceId, ids);
+  }
+  ids.add(sessionId);
+}
+
+function forgetHiddenSession(deviceId: string, sessionId: string): void {
+  const ids = hiddenSessionIdsByDevice.get(deviceId);
+  if (ids === undefined) return;
+  ids.delete(sessionId);
+  if (ids.size === 0) hiddenSessionIdsByDevice.delete(deviceId);
+}
 
 function newEntry(grant: Grant): UmbrellaEntry {
   return {
@@ -292,35 +315,36 @@ async function beginOn(entry: UmbrellaEntry): Promise<BeginOutcome> {
  *
  * A session we already own is re-used first (after an idle/txn failure cleanup, or a lost begin):
  * beginning on it either opens a fresh record or adopts ours. A session the device reports dead
- * (`unknown_session`) is replaced with one fresh hidden session; any other begin failure is thrown
- * with the device's own sentence.
+ * (`unknown_session`) is replaced with one fresh hidden session. A non-dead begin failure is thrown
+ * with the device's own sentence and keeps the session id for the next call to re-begin on.
  */
 async function openUmbrella(entry: UmbrellaEntry): Promise<Opened> {
   if (entry.sessionId !== null) {
     const existing = await beginOn(entry);
     if (existing.kind === "opened") return existing.opened;
     if (existing.kind === "failed") throw existing.error;
-    hiddenSessionIds.delete(entry.sessionId);
+    forgetHiddenSession(entry.deviceId, entry.sessionId);
     entry.sessionId = null;
     entry.txnId = null;
   }
   const sessionId = await createHiddenSession(entry.grant);
   entry.sessionId = sessionId;
-  hiddenSessionIds.add(sessionId);
+  rememberHiddenSession(entry.deviceId, sessionId);
   listenForPageHide();
   const begun = await beginOn(entry);
   if (begun.kind === "opened") return begun.opened;
-  // The session we just created could not get its transaction. Closing is best effort: a client's
-  // `terminal.close` is itself gated without a working transaction, so this may refuse; the
-  // device's session reaper is the backstop. The begin refusal remains the sentence to report.
-  await closeHiddenSession(entry.grant, sessionId);
-  hiddenSessionIds.delete(sessionId);
-  entry.sessionId = null;
-  entry.txnId = null;
   if (begun.kind === "dead-session") {
     // The session we just created is already gone; report the device's own sentence.
+    forgetHiddenSession(entry.deviceId, sessionId);
+    entry.sessionId = null;
+    entry.txnId = null;
     throw begun.error;
   }
+  // A non-dead begin refusal (too_many_txns, lost answer, foreign purpose) KEEPS the session id:
+  // the next Required call re-begins on this same hidden session rather than creating another.
+  // A client's `terminal.close` is itself gated without a working transaction, so trying to close
+  // it here would only add a refused call; if the page never calls again, the device's session
+  // reaper remains the backstop. The begin refusal is the sentence to report.
   throw begun.error;
 }
 
@@ -365,7 +389,7 @@ async function finishRelease(entry: UmbrellaEntry): Promise<void> {
   entry.sessionId = null;
   entry.txnId = null;
   if (sessionId === null) return;
-  hiddenSessionIds.delete(sessionId);
+  forgetHiddenSession(entry.deviceId, sessionId);
   await closeHiddenSession(entry.grant, sessionId, entry.releaseKeepalive);
 }
 
@@ -399,14 +423,20 @@ export async function releasePageTxn(deviceId: string, options: ReleaseOptions =
 export function resetPageTxnForTest(): void {
   for (const entry of entries.values()) clearIdle(entry);
   entries.clear();
-  hiddenSessionIds.clear();
+  hiddenSessionIdsByDevice.clear();
 }
 
 /** Whether a `terminal.list` row is the page's hidden work session. */
-export function isHiddenPageSessionRow(row: unknown): boolean {
+export function isHiddenPageSessionRow(row: unknown, deviceId?: string): boolean {
   if (row === null || typeof row !== "object") return false;
   const candidate = row as { id?: unknown; goal?: unknown };
-  if (typeof candidate.id === "string" && hiddenSessionIds.has(candidate.id)) return true;
+  if (
+    typeof candidate.id === "string" &&
+    deviceId !== undefined &&
+    hiddenSessionIdsByDevice.get(deviceId)?.has(candidate.id) === true
+  ) {
+    return true;
+  }
   const goal = candidate.goal;
   if (typeof goal === "string") return goal === PAGE_TXN_SESSION_GOAL;
   if (goal !== null && typeof goal === "object") {
@@ -417,8 +447,8 @@ export function isHiddenPageSessionRow(row: unknown): boolean {
 }
 
 /** Remove the hidden session from a `terminal.list` row list (UI filter; transport also filters). */
-export function filterPageSessions<T>(rows: readonly T[]): T[] {
-  return rows.filter((row) => !isHiddenPageSessionRow(row));
+export function filterPageSessions<T>(rows: readonly T[], deviceId?: string): T[] {
+  return rows.filter((row) => !isHiddenPageSessionRow(row, deviceId));
 }
 
 /**
@@ -426,7 +456,7 @@ export function filterPageSessions<T>(rows: readonly T[]): T[] {
  * clients may see it); the page's own readers must never draw or auto-attach it. Both the full-list
  * and the revision-delta shapes are filtered; any other answer is returned untouched.
  */
-export function filterTerminalListAnswer(text: string): string {
+export function filterTerminalListAnswer(text: string, deviceId?: string): string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -434,13 +464,13 @@ export function filterTerminalListAnswer(text: string): string {
     return text;
   }
   if (Array.isArray(parsed)) {
-    const kept = filterPageSessions(parsed);
+    const kept = filterPageSessions(parsed, deviceId);
     return kept.length === parsed.length ? text : JSON.stringify(kept);
   }
   if (parsed !== null && typeof parsed === "object") {
     const record = parsed as { items?: unknown };
     if (Array.isArray(record.items)) {
-      const kept = filterPageSessions(record.items);
+      const kept = filterPageSessions(record.items, deviceId);
       return kept.length === record.items.length ? text : JSON.stringify({ ...record, items: kept });
     }
   }
@@ -462,7 +492,7 @@ export async function runPageTxnCall(
 ): Promise<string> {
   if (!pageTxnNeeded(name, args)) {
     const answer = await sendToolCall(grant, name, args, options);
-    return name === "terminal.list" ? filterTerminalListAnswer(answer) : answer;
+    return name === "terminal.list" ? filterTerminalListAnswer(answer, grant.deviceId) : answer;
   }
   const entry = entryFor(grant);
   entry.busy += 1;
