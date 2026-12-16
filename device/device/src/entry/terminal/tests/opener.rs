@@ -680,7 +680,10 @@ async fn a_missing_dialer_or_self_executor_refuses_closed_with_no_row() {
             .err(),
         Some(UpstreamError::Unavailable)
     );
-    assert!(fake.prepare_calls().is_empty(), "no mint before the missing-dialer refusal");
+    assert!(
+        fake.prepare_calls().is_empty(),
+        "no mint before the missing-dialer refusal"
+    );
     assert!(ingress_rows(&read_rows(dir.as_ref())).is_empty());
 
     // Self target but no self executor.
@@ -694,7 +697,10 @@ async fn a_missing_dialer_or_self_executor_refuses_closed_with_no_row() {
             .err(),
         Some(UpstreamError::Unavailable)
     );
-    assert!(fake.prepare_calls().is_empty(), "no mint before the missing-executor refusal");
+    assert!(
+        fake.prepare_calls().is_empty(),
+        "no mint before the missing-executor refusal"
+    );
     assert!(ingress_rows(&read_rows(dir.as_ref())).is_empty());
 }
 
