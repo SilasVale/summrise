@@ -16,9 +16,6 @@ pub(super) const ALLOWED_ORIGINS_ENV: &str = "SUMMRISE_CONSOLE_ALLOWED_ORIGINS";
 /// unset automatic (secure except plain-HTTP loopback development).
 pub(super) const SECURE_COOKIE_ENV: &str = "SUMMRISE_CONSOLE_SECURE_COOKIE";
 
-/// How long the console tells an operator's client to wait before retrying a reconnecting device.
-pub(super) const RETRY_AFTER_MS: u64 = 1_000;
-
 /// How many sessions the store keeps.
 ///
 /// One operator, a handful of browsers. Each explicit sign-in mints a session, so without a cap a

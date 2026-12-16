@@ -15,7 +15,11 @@ const PRINCIPAL_HOLDER_SEED: [u8; 32] = [0x66; 32];
 ///
 /// The root is [`signing`], the key this fixture's mesh doors pin, so the callee's one
 /// admission pass verifies it exactly as it verifies a console-minted one.
-fn principal_for(target: &str, request: &Value) -> summrise_protocol::PrincipalCredential {
+/// Also reused by the S4b target-read tests to present a principal-admitted read frame.
+pub(super) fn principal_for(
+    target: &str,
+    request: &Value,
+) -> summrise_protocol::PrincipalCredential {
     use summrise_protocol::{
         AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, PrincipalCredential,
         ProofEnvelope, Role, ASSERTION_VERSION, PROOF_VERSION,

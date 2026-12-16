@@ -1,35 +1,21 @@
-//! The operator-action index at `<data>/audit.db`.
+//! The console's operator-action index at `<data>/audit.db`.
 //!
 //! One line per **authenticated** action: `{"ts_ms","kind","device_id?","status","detail?","tool?","token_id?","caller?","actor?"}`.
-//! `kind` is a closed set — `enroll`, `register`, `grant`, `token`, `token_revoke`, `auth`, `mcp`,
-//! `device` for a channel's own boundary, `poll` for a failed read the console's own poller made,
-//! and `denied` for a refusal of a request whose caller proved a credential. A successful poll is
-//! not a line at all: it is a read of the same screen the console already shows, and writing it
-//! would make the record mostly the console talking to itself. A failed poll stays a line so the
-//! operator can see it in the Activity Table, but `poll` is not the AI's work: it is counted apart
-//! and excluded from every `failed` count. `status` is the console's outcome code: the HTTP status a
-//! refusal produced, `200` for an answer that crossed as a success (a channel boundary, a JSON-RPC
-//! error envelope), and `424` for a tool that answered with its own failure (`isError`, or a run
-//! that exited non-zero) — the record's verdict, not always the code the caller's HTTP exchange
-//! carried.
-//! `detail` is a short reason: the console's wire error code for a refusal, or the device's
-//! JSON-RPC error code when it answered with one, or a bounded tool reason. `tool` is the JSON-RPC
-//! tool name for a `tools/call`, and only the name — except on a `device` line, where it names the
-//! boundary (`device.joined` / `device.left`): the arguments are the operator's data and never reach
-//! this file. `token_id` is the permanent token *record's* id when a token authenticated an MCP call
-//! — never the `srm_` secret; the grant path, the operator's own `/mcp` route and every non-token
-//! action write no field. `txn` is the transaction the console attached to a call it made on a
-//! person's behalf; it is the row field both surfaces group by, and it is absent where there is no
-//! transaction to name — an exempt tool, a client token's call the console only forwarded, or a
-//! device that records none ("not recorded", never an invented id).
+//! The surviving console producers are sign-in/join (`auth`), test-seeded operator actions
+//! (`register`, `enroll`, `grant`, `token`), a channel boundary (`device`), and authenticated
+//! refusals (`denied`); the entry stream carrier writes its per-request `entry_route` row through
+//! the same record. The MCP proxy, terminal stream and poller that once wrote `mcp`/`poll` rows
+//! retired with S5 P2/P3, and the J read routes that read the record retired in T4b — the hub entry
+//! keeps its own audit index at `<hub data>/audit.db` (S4b) and reads it in-process.
+//! `status` is the console's outcome code: the HTTP status a refusal produced, or `200` for an
+//! answer that crossed as a success. `detail` is a short reason: the console's wire error code for
+//! a refusal or a bounded reason for a `device` boundary. `tool` names the boundary on a `device`
+//! line (`device.joined` / `device.left`); the arguments are the operator's data and never reach
+//! this file. `token_id` is a permanent token *record's* id, never the `srm_` secret.
 //!
-//! `caller` is the **audience** of a proxied call, and it is not `token_id`: the operator session on
-//! `/mcp` and the terminal stream are the console's own reads, `/mcp/:id` and `/mcp/all` are an AI
-//! client's calls, and a grant on the standard route is a client with no token record at all. Only a
-//! call the console proxied writes the field; an operator action (a grant, a token, a sign-in) has
-//! no caller, and a line written before this field existed has none either — the page treats both
-//! as "not a client's call", never as one. A channel boundary writes `console`: it is a fact the
-//! console observed, and it must never be counted as a client's call.
+//! `caller` is the **audience** of a proxied call, and it is not `token_id`. A channel boundary
+//! writes `console`: it is a fact the console observed, and it must never be counted as a client's
+//! call.
 //!
 //! A request that fails authentication never reaches this file. Those refusals are an
 //! unauthenticated caller's to generate at will, so they live in [`crate::denials`], rate-limited
@@ -37,10 +23,8 @@
 //! away. Registration is the one proof outside an operator session: a registration that passes its
 //! code and signature is an authenticated action, and a failed one is a denial.
 //!
-//! **No payload body is ever written.** The JSON-RPC request and response are the operator's data;
-//! the index records that the exchange happened and whether it succeeded, never what it contained.
-//! The one exception the design allows is the numeric error code, which is a fact about the exchange
-//! and not its content.
+//! **No payload body is ever written.** The index records that an action happened and whether it
+//! succeeded, never what it contained.
 //!
 //! The record is capped at [`AUDIT_MAX_BYTES`]: retention prunes the oldest rows, so a flood
 //! shortens the history but never splits it across files a reader has to stitch together. The
@@ -111,13 +95,7 @@ pub(crate) use record::{Caller, Entry, AUDIT_MAX_BYTES};
 
 mod window;
 
-// Some window names are reached only as return types, never by path; the
-// re-export keeps every `crate::audit::*` path resolving anyway.
-#[allow(unused_imports)]
-pub(crate) use window::{
-    local_day_start_ms, parse_channel_gap_ms, DayBuckets, DayRead, DeviceGapClaim, RangeRead,
-    DAY_SCAN_LIMIT, DEVICE_JOINED, DEVICE_LEFT, MAX_CHANNEL_GAP_MS,
-};
+pub(crate) use window::{parse_channel_gap_ms, DeviceGapClaim, DEVICE_JOINED, DEVICE_LEFT};
 
 impl Audit {
     /// The audit file under `data`, capped at `max_bytes`.

@@ -136,7 +136,7 @@ async fn an_access_header_or_forwarded_user_never_becomes_an_operator() {
     );
     assert!(body.get("access").is_none(), "{body}");
 
-    let (status, _) = send(fixture.app(), with_edge_headers(get("/audit", None))).await;
+    let (status, _) = send(fixture.app(), with_edge_headers(get("/installer", None))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let (status, headers, _) =
@@ -262,14 +262,13 @@ async fn the_session_probe_sees_a_sign_in_cookie() {
 async fn each_way_in_writes_an_auth_line() {
     let fixture = Fixture::new("auth-audit");
 
-    // The API's token exchange, whose session then reads the log.
+    // The API's token exchange writes the row; the record is read directly because the console
+    // no longer mounts a J read route (T4b).
     let session = fixture.authenticate().await;
+    assert_eq!(session.len(), 64, "the sign-in minted a session");
 
-    let (status, rows) = send(fixture.app(), get("/audit", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK, "{rows}");
+    let rows = audit_lines(&fixture);
     let details: Vec<&str> = rows
-        .as_array()
-        .expect("the audit is a list")
         .iter()
         .filter(|row| row["kind"] == "auth")
         .filter_map(|row| row["detail"].as_str())
@@ -280,7 +279,7 @@ async fn each_way_in_writes_an_auth_line() {
         "the token sign-in is in the audit: {details:?}"
     );
     // The row names the way in, never the secret it came with.
-    let text = rows.to_string();
+    let text = format!("{rows:?}");
     assert!(!text.contains(&hex(&OPERATOR_TOKEN)), "{text}");
 }
 
@@ -594,7 +593,7 @@ async fn the_api_sign_in_sets_the_session_cookie_and_a_cookie_alone_is_a_session
     let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
     assert_eq!(probe["authenticated"], json!(true), "{body}");
 
-    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/audit", &pair)).await;
+    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/installer", &pair)).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -618,7 +617,7 @@ async fn the_api_sign_in_sets_the_session_cookie_and_a_cookie_alone_is_a_session
         .expect("a cookie is ASCII")
         .to_owned();
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
-    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/audit", &pair)).await;
+    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/installer", &pair)).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,

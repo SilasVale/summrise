@@ -56,7 +56,6 @@ pub(crate) struct Inner {
     pub(crate) channels: ChannelRegistry,
     pub(crate) audit: Audit,
     pub(crate) denials: Denials,
-    pub(crate) mcp_timeout: Duration,
     pub(crate) now: Now,
     pub(crate) started: Instant,
     /// What `/health` reports as this build.
@@ -66,10 +65,6 @@ pub(crate) struct Inner {
     /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
     /// router and delivered to every live device that advertised it.
     pub(super) revocations: crate::revocations::Revocations,
-    /// The console's own transactions: one device-scope per machine and one per session a person is
-    /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
-    /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
-    pub(super) txns: TxnBook,
     /// `--entry-listener on`: the device-channel entry dispatch is served. Off by default, so a
     /// console that was never told about an entry refuses its frames like any unknown frame.
     pub(crate) entry_listener: bool,
@@ -149,44 +144,5 @@ impl Inner {
         // The verified session is the workspace's admin: it is the one credential that can change
         // the workspace profile. Token and device edges still only use the workspace id.
         Principal::admin(self.workspace_id())
-    }
-
-    /// Resolve a caller-named device id against the principal's workspace.
-    ///
-    /// The owner comes from the registry row, never from request data. An id this workspace does
-    /// not hold is answered exactly like one that exists nowhere: the registry is keyed by
-    /// (owner, id), so another workspace's row is simply absent here, and telling the two apart
-    /// would make every device-naming door an existence oracle for ids it was never given.
-    pub(super) fn device_for(
-        &self,
-        principal: &Principal,
-        device_id: &str,
-        code: &'static str,
-    ) -> Result<Device, ApiError> {
-        if let Some(device) = lock(&self.devices).get_for(device_id, &principal.workspace) {
-            owned(self, principal, &device.owner, code)?;
-            return Ok(device.clone());
-        }
-        Err(unknown_device(device_id))
-    }
-}
-
-/// The one ownership gate shared by every server edge.
-///
-/// Both the principal and the resource owner must name this console's workspace; a mismatch becomes
-/// a bare wire code with no workspace id, device content or body. The plan abbreviates this as a
-/// three-argument helper; the code is passed explicitly because the seven `WS_*_DENIED` values are
-/// distinct per-edge wire facts (the same necessity that gives `grant_from_headers_for` its registry
-/// argument). Address-shaped routes pick `not_found` at their call site, collections `forbidden`.
-fn owned(
-    app: &Inner,
-    principal: &Principal,
-    owner: &WorkspaceId,
-    code: &'static str,
-) -> Result<(), ApiError> {
-    if principal.workspace == app.workspace_id() && owns(principal, owner) {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(code))
     }
 }

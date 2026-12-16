@@ -118,6 +118,11 @@
 #   pub(crate) json_number forward for the families still in lib.rs; 8224 is
 #   the measured production count at the split's tip
 #   (scripts/check-monolith-ratchet.py).
+# - 2026-12-16 T4b: device/console/src/audit.rs 1590 -> 154. The audit record
+#   already lives across audit.rs, audit/record.rs and audit/window.rs since
+#   the earlier splits; T4b then removed the console J read API (the window/
+#   day/source readers and their re-exports) and lowered the cap to the
+#   measured production count at this tip (scripts/check-monolith-ratchet.py).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8224
@@ -126,7 +131,7 @@ device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56
 device/device/src/capabilities/runs.rs 471
 device/device/src/main.rs 188
-device/console/src/audit.rs 1590
+device/console/src/audit.rs 154
 device/device/src/browse/broker.rs 90
 device/device/src/update.rs 60
 # Grandfathered existing file over the limit, missed by the plan's candidate

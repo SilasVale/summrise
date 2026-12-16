@@ -1174,8 +1174,35 @@ async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 14. S4b reuse seam: events.jsonl readers + trace join, and the default NoAudit sink shape.
+// 14. S4b audit row + reuse seam: the `mcp` row lands in `<hub data>/audit.db`, events.jsonl keeps
+//     the ingress row + trace join.
 // ---------------------------------------------------------------------------------------------
+
+/// The hub audit index's rows (`<hub data>/audit.db`), newest first, parsed as JSON.
+fn hub_audit_rows(fx: &Fixture) -> Vec<Value> {
+    let record =
+        summrise_record::Record::open_file(fx.hub_data().join("audit.db"), 8 * 1024 * 1024)
+            .expect("the hub audit index opens");
+    record
+        .newest(1000)
+        .expect("the hub audit index reads")
+        .into_iter()
+        .map(|row| serde_json::from_str(&row.json).expect("an audit row is JSON"))
+        .collect()
+}
+
+/// The seeded control token's record id, by name (never its secret).
+fn token_id_named(fx: &Fixture, name: &str) -> String {
+    let text = std::fs::read_to_string(fx.hub_data().join("control/tokens.json"))
+        .expect("the fixture tokens file exists");
+    let records: Vec<Value> = serde_json::from_str(&text).expect("tokens.json is a JSON list");
+    records
+        .iter()
+        .find(|record| record["name"] == name)
+        .and_then(|record| record["id"].as_str())
+        .unwrap_or_else(|| panic!("the fixture token {name} is in tokens.json"))
+        .to_owned()
+}
 
 #[tokio::test]
 async fn s4b_style_reader_joins_events_and_trace_and_sees_no_duplicate_rows() {
@@ -1184,8 +1211,8 @@ async fn s4b_style_reader_joins_events_and_trace_and_sees_no_duplicate_rows() {
     assert_state_ok(&response);
     assert_eq!(trace.len(), 32, "the trace is the 32-hex join key");
 
-    // This is the read an S4b `journal_fanout` test performs: read both event logs, locate the
-    // ingress row by trace, and join the target pair on `call` / `id`.
+    // This is the read a journal fan-out test performs: read both event logs, locate the ingress
+    // row by trace, and join the target pair on `call` / `id`.
     let hub_events = read_events(fx.hub_data());
     let node_events = read_events(fx.node_data());
     let ingress = ingress_rows(&hub_events);
@@ -1199,8 +1226,7 @@ async fn s4b_style_reader_joins_events_and_trace_and_sees_no_duplicate_rows() {
     assert_eq!(begin["tool"], "state.get");
     assert_eq!(end["ok"], true);
 
-    // One-to-one and no second authorization row: one ingress row, one target pair, no hub pair,
-    // and no `mcp`/`denied` S4 audit rows (production keeps the NoAudit default until S4b).
+    // One-to-one and no second authorization row: one ingress row, one target pair, no hub pair.
     assert!(
         begins(&hub_events).is_empty(),
         "no hub target pair for a remote call"
@@ -1212,10 +1238,39 @@ async fn s4b_style_reader_joins_events_and_trace_and_sees_no_duplicate_rows() {
     );
     assert!(
         hub_events.iter().all(|row| row["kind"] != "mcp"),
-        "the hub's default sink publishes no S4 audit rows: {hub_events:?}"
+        "the S4 `mcp` audit row lives in audit.db, not events.jsonl: {hub_events:?}"
     );
 
-    // The event readers and trace join are exported from `common` for S4b's file to reuse.
+    // The real `/mcp` forward wrote exactly one `mcp` row into the hub audit index, joined to the
+    // same ingress row and target pair by the shared 32-hex trace.
+    let audit = hub_audit_rows(&fx);
+    let mcp_rows: Vec<&Value> = audit.iter().filter(|row| row["kind"] == "mcp").collect();
+    assert_eq!(mcp_rows.len(), 1, "one mcp audit row: {audit:?}");
+    let row = mcp_rows[0];
+    assert_eq!(row["device_id"], fx.node_id, "the wire id, not the peer id");
+    assert_eq!(row["status"], 200);
+    assert_eq!(row["tool"], "state.get");
+    assert_eq!(
+        row["trace"], trace,
+        "the row joins the ingress row by trace"
+    );
+    assert_eq!(row["caller"], "client", "an AI client's token call");
+    assert_eq!(
+        row["token_id"],
+        token_id_named(&fx, "fleet-all"),
+        "the token record id, never its secret"
+    );
+    assert!(row.get("detail").is_none(), "a 200 call carries no detail");
+    assert!(row.get("txn").is_none(), "no txn was attached");
+    assert!(row.get("machine_seq").is_none(), "no machine seq was known");
+    assert!(row["ts_ms"].as_u64().is_some(), "the row carries a moment");
+    assert!(
+        audit.iter().all(|row| row["kind"] != "denied"),
+        "a successful call writes no denied row: {audit:?}"
+    );
+
+    // The event readers and trace join are exported from `common` for a future journal fan-out
+    // file to reuse.
     assert_eq!(ingress_for_trace(&hub_events, &trace).len(), 1);
     assert_eq!(begin_for_trace(&node_events, &trace).len(), 1);
     assert_eq!(end_for_id(&node_events, id).len(), 1);

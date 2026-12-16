@@ -27,6 +27,19 @@ mod tests {
         MAX_ENTRY_STREAM_IN_FLIGHT,
     };
 
+    /// The audit record's rows, newest first, read through the record's own API: the J read
+    /// routes that used to expose them retired in T4b.
+    fn audit_rows(app: &crate::http::AppState) -> Vec<Value> {
+        let record = summrise_record::Record::open_file(app.data.join("audit.db"), u64::MAX)
+            .expect("the audit record opens");
+        record
+            .newest(100)
+            .expect("the audit record reads")
+            .iter()
+            .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
+            .collect()
+    }
+
     // --- C3-6 N2: stream.request dispatch (l432 R-N2-1..8, 11, 12; R-N2-3 per
     // the L911 route-admission exemption: mirror http non-empty, no literal table) ---
 
@@ -508,7 +521,7 @@ mod tests {
         )
         .await;
         assert_eq!(refused, Some(EntryReply::refused("malformed")));
-        let rows = app.audit.newest_blocking(100);
+        let rows = audit_rows(&app);
         let for_trace = |trace: &str| {
             rows.iter()
                 .filter(|row| row["kind"] == "entry_route" && row["trace"] == trace)
@@ -558,7 +571,7 @@ mod tests {
         )
         .await;
         assert_eq!(refused, Some(EntryReply::refused("bad_assertion")));
-        let rows = app.audit.newest_blocking(100);
+        let rows = audit_rows(&app);
         let verify_rows: Vec<_> = rows
             .iter()
             .filter(|row| {

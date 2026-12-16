@@ -184,7 +184,10 @@ impl Store {
     /// Rows at or after `since_ms`, newest first, scanned from the newest retained row.
     ///
     /// The scan stops at the first row older than the cut, at the record's first retained row, or
-    /// after `max_lines` rows — whichever comes first.
+    /// after `max_lines` rows — whichever comes first. The bound counts **scanned** lines: the
+    /// older row that proves the cut is itself a line of the scan, so exactly `max_lines`
+    /// in-range rows that are followed by any older retained row exhaust the bound before the cut
+    /// can be proved (`bounded = true`, `lines_read = max_lines`).
     pub(crate) fn newest_since(&self, since_ms: u64, max_lines: usize) -> NewestSince {
         let mut lines = Vec::new();
         let mut lines_read = 0;

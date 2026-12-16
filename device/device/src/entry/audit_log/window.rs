@@ -18,11 +18,14 @@ use serde_json::Value;
 
 use super::AuditLog;
 
-/// How many rows the calendar-day read examines before it gives up and says so.
+/// How many rows the calendar-day and range reads examine before they give up and say so.
 ///
 /// The console's measured 50,000-line bound (more than a day and a night of the busiest fleet
 /// observed) is the same bound here; the scan cost is stated when it is hit rather than served as
-/// the whole day.
+/// the whole day. The bound counts scanned lines, including the older row that proves a range's
+/// cut: a range of exactly 50,000 in-range rows followed by an older retained row is therefore
+/// `bounded` (the cut probe would be line 50,001), while 50,000 in-range rows that are the
+/// oldest retained rows fit whole.
 pub(crate) const DAY_SCAN_LIMIT: usize = 50_000;
 
 /// What one calendar day holds, split by who can be proven to have made each row.
@@ -59,6 +62,8 @@ pub(crate) struct DayRead {
     /// (retention pruning). `None` means the scan reached midnight and the day is whole.
     pub(crate) since_ms: Option<u64>,
     /// The scan hit [`DAY_SCAN_LIMIT`] before midnight: the counts are the newest rows only.
+    /// The bound counts scanned lines, so an older retained row after exactly 50,000 in-day rows
+    /// counts against it too.
     pub(crate) bounded: bool,
     /// Rows the scan examined; the read's cost, reported rather than guessed.
     pub(crate) lines_read: usize,
@@ -71,8 +76,8 @@ pub(crate) struct RangeRead {
     pub(crate) lines: Vec<Value>,
     /// The moment the read's coverage starts at, when the record starts after `from_ms`.
     pub(crate) since_ms: Option<u64>,
-    /// The scan hit [`DAY_SCAN_LIMIT`] before reaching `from_ms`: the answer is the newest rows
-    /// only.
+    /// The scan hit [`DAY_SCAN_LIMIT`] before proving `from_ms` (an older row after exactly
+    /// 50,000 in-range rows is the 50,001st scanned line): the answer is the newest rows only.
     pub(crate) bounded: bool,
     /// Rows the scan examined; the read's cost, reported rather than guessed.
     pub(crate) lines_read: usize,
