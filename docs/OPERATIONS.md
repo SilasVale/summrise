@@ -492,7 +492,10 @@ compiled into the binary and served by the entry.
   `{"status":"ok","entry":true,"role":"hub","scope":"hub","version":"…","uptime_s":N,"devices":N,
   "online":N,"control_pending":N,"control_stuck":N,"features":{"assertion":N,"service_uri":N,
   "resolve":N,"data_plane":N,"presence_view":N,"control_ack":N}}`. `devices` counts the workspace
-  registry (the hub row plus enrolled nodes); `online` stays 0 until presence is wired.
+  registry (the hub row plus enrolled nodes); `online` counts the rows the presence seam reports
+  online — the hub entry's self presence reports the hub's own row, and remote rows stay offline
+  until remote presence is wired (`presence_view` stays 0: it is the applied-epoch/delivery-ledger
+  flag, not fleet online).
 - `GET /session` without a session answers `{"authenticated":false,"email":null,"via":"entry",
   "scope":"hub"}` and clears both cookies; an authenticated session adds `principal_id`,
   `workspace`, `role` and `expires_at_ms`. `POST /logout` clears both cookies and answers `{}`.

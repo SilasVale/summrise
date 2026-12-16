@@ -8,8 +8,9 @@
 //
 // WHY INVENTORY AND NOT A DIRECT COMPARISON. Measured 2026-11-12 against a LIVE DEVICE (`GET /fleet/<id>/tools` on
 // DESKTOP-9VH92BJ, 0.3.292): 46 tools, EVERY ONE namespaced with a dot — `terminal.read`, `files.read`, `plugins.list`,
-// `system.process_list` — and this page's list matches 31 of them exactly. The two it does not match are
-// `forward.list` (that build carries no forward plugin) and `runs.status` (added after the snapshot).
+// `system.process_list` — and this page's list matches 31 of them exactly. The three it does not match are
+// `forward.list` (that build carries no forward plugin), `runs.status` (added after the snapshot), and
+// `txn.begin` (the session transaction the page begins before terminal read/write/resize; the snapshot predates it).
 //
 //     the console's names (this list)   33, dotted
 //     a live device's catalogue         46, dotted (the same convention; `forward.*` absent on 0.3.292)
@@ -18,13 +19,15 @@
 //                                       catalogue shows. Reading those literals as the vocabulary is what renamed the
 //                                       Forward section to `forward_list` for a round (corrected here).
 //
-// So the inventory is not waiting for permission: it is the census that keeps this list honest while the TWO unverified
-// names wait for a catalogue that can confirm them — `forward.list` ships with a plugin no live build carries, and
-// `runs.status` is a device tool added after this snapshot was measured.
+// So the inventory is not waiting for permission: it is the census that keeps this list honest while the THREE unverified
+// names wait for a catalogue that can confirm them — `forward.list` ships with a plugin no live build carries,
+// `runs.status` is a device tool added after this snapshot was measured, and `txn.begin` is the transaction the
+// device's current registry declares for a session the page opens.
 //
-// WHAT IS STILL UNVERIFIED: `forward.list` and `runs.status`. The live catalogue proves the device's convention is
-// dotted; it does not prove the forward plugin's own names until a device ships that plugin, and it predates the
-// Runs workstream. Until then this list carries two entries the catalogue has never shown, and the test below says so
+// WHAT IS STILL UNVERIFIED: `forward.list`, `runs.status` and `txn.begin`. The live catalogue proves the device's convention is
+// dotted; it does not prove the forward plugin's own names until a device ships that plugin, it predates the
+// Runs workstream, and the frozen snapshot predates the transaction capability. Until then this list carries three
+// entries the catalogue has never shown, and the test below says so
 // rather than pretending otherwise.
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
@@ -84,10 +87,12 @@ const SNAPSHOT = JSON.parse(
 /**
  * **THE NAMES NO MEASURED LIVE BUILD HAS SHOWN.** `forward.list` is called by the Forward section, and no device on this fleet carries
  * the forward plugin (`0.3.292` advertises 46 tools, none of them `forward.*`). `runs.status` is the console's bounded status read;
- * the 2026-11-12 snapshot predates the device's Runs workstream (it holds `runs.exec`/`runs.get`/`runs.list` only). Both are listed
- * here rather than quietly accepted, so each exemption is visible in the diff when a refreshed catalogue can confirm it.
+ * the 2026-11-12 snapshot predates the device's Runs workstream (it holds `runs.exec`/`runs.get`/`runs.list` only). `txn.begin` is
+ * the session transaction the page begins before terminal read/write/resize; the frozen snapshot predates the capability, while
+ * the device registry declares it today. All three are listed here rather than quietly accepted, so each exemption is visible
+ * in the diff when a refreshed catalogue can confirm it.
  */
-const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list", "runs.status"] as const;
+const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list", "runs.status", "txn.begin"] as const;
 
 describe("the console's tool vocabulary", () => {
   it("reads names at all — a scan over nothing must not pass", () => {

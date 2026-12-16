@@ -53,6 +53,7 @@ import {
   endedSentence,
   NEW_CONNECT,
   NEW_PRESET,
+  openTerminalSession,
   refusesField,
   safeSession,
   searchDecorations,
@@ -1754,10 +1755,7 @@ export function TerminalWorkspace({
    */
   const openWith = async (args: Record<string, unknown>, title: string | null): Promise<string | null> => {
     try {
-      const answer = JSON.parse(await callTool(grantRef.current, "terminal.create", args));
-      const session = answer.id as string;
-      const kind = String(args.kind);
-      const startedAtMs = Date.now();
+      const { session, kind, startedAtMs } = await openTerminalSession(grantRef.current, args);
       setTabs((previous) =>
         // The list poll and the create answer can meet on the same session: the page may already
         // have attached it while the create was in flight. A duplicate key would draw two tabs for

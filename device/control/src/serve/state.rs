@@ -112,6 +112,42 @@ impl Presence for NoPresence {
     }
 }
 
+/// The hub entry's self presence: the hub's own registered device row is online for exactly
+/// the workspace and hub node id it was built for. It fabricates nothing else — no services,
+/// version, host or advertised tools — and answers the closed default for every other device.
+///
+/// Remote presence (rendezvous freshness + mesh session path state) is not wired here: other
+/// devices stay offline until it is. The online bit is also not `features.presence_view`, which
+/// is the C4-6 applied-epoch/delivery-ledger pair and stays 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelfPresence {
+    workspace: WorkspaceId,
+    device_id: String,
+}
+
+impl SelfPresence {
+    /// Self presence for `workspace`'s `device_id` (the hub's own node id).
+    pub fn new(workspace: WorkspaceId, device_id: impl Into<String>) -> Self {
+        Self {
+            workspace,
+            device_id: device_id.into(),
+        }
+    }
+}
+
+impl Presence for SelfPresence {
+    fn facts(&self, workspace: &WorkspaceId, device_id: &str) -> PresenceFacts {
+        if *workspace == self.workspace && device_id == self.device_id {
+            PresenceFacts {
+                online: true,
+                ..PresenceFacts::default()
+            }
+        } else {
+            PresenceFacts::default()
+        }
+    }
+}
+
 /// One machine's day counts, as the hub audit day reader reports them.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct DayView {
@@ -690,3 +726,56 @@ pub type ControlStateRef<'a> = &'a ControlState;
 
 /// A boxed future alias the seam traits use where an async trait object is needed.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HUB_ID: &str = "abababababababababababababababababababababababababababababababab";
+    const OTHER_ID: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+    #[test]
+    fn self_presence_reports_only_the_hub_own_row_online_and_fabricates_nothing() {
+        let workspace = WorkspaceId::from_seed(0x11);
+        let foreign_workspace = WorkspaceId::from_seed(0x22);
+        let presence = SelfPresence::new(workspace, HUB_ID);
+
+        let own = presence.facts(&workspace, HUB_ID);
+        assert_eq!(
+            own,
+            PresenceFacts {
+                online: true,
+                ..PresenceFacts::default()
+            },
+            "only the online bit is set: no services, version, host, tools or frame time"
+        );
+        assert!(presence.is_online(&workspace, HUB_ID));
+        assert!(own.services.is_empty());
+        assert!(own.version.is_none());
+        assert!(own.host.is_none());
+        assert!(own.advertised_tools.is_empty());
+
+        // Another device in the hub's workspace, and the same id under another workspace, both
+        // get the closed answer (the foreign id is never an existence oracle).
+        for (workspace, device) in [
+            (workspace, OTHER_ID),
+            (foreign_workspace, HUB_ID),
+            (foreign_workspace, OTHER_ID),
+        ] {
+            assert_eq!(
+                presence.facts(&workspace, device),
+                PresenceFacts::default(),
+                "{device} in {workspace}"
+            );
+            assert!(!presence.is_online(&workspace, device));
+        }
+    }
+
+    #[test]
+    fn closed_presence_sources_stay_offline() {
+        let workspace = WorkspaceId::from_seed(0x11);
+        let absent = NoPresence;
+        assert_eq!(absent.facts(&workspace, HUB_ID), PresenceFacts::default());
+        assert!(!absent.is_online(&workspace, HUB_ID));
+    }
+}

@@ -1,5 +1,5 @@
-//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof and the (deferred)
-//! S4b journal fan-out proof.
+//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof, the S4b journal
+//! fan-out proof (`journal_fanout.rs`, T5) and the no-console two-device fixture.
 //!
 //! Two real `summrise-device` processes (a hub and a target node) joined through an in-process
 //! mesh broker on loopback, with the hub's control store seeded through `summrise_control`'s
@@ -42,17 +42,21 @@
 //! [`Fixture::start`] scans the binary for the root public key and fails with that instruction when
 //! the built pin does not match, so the fixture never silently tests an unpinned binary.
 //!
-//! ## Reuse seam for the deferred S4b `journal_fanout` fixture
+//! ## Reuse seam for the T5 `journal_fanout` fixture (C5c-6)
 //!
-//! `tests/journal_fanout.rs` is **not present**: the real-process J-read fixture (T5) is deferred
-//! to C5c-6 (C5c-2 landed without it), so no real-process J cookie is minted here and no
-//! test-only auth bypass exists.
-//! The in-process production read adapters are proven in `entry::reads::tests` against the real
-//! control role and a real loopback mesh. This module remains the shared two-process fixture for
-//! that lane when it lands: [`Fixture`] owns the seed/start/HTTP helpers, and [`read_events`],
-//! [`ingress_rows`], [`begin_for_trace`], [`end_for_id`] and [`assert_target_pair`] read
-//! `<data>/events.jsonl` and join the ingress row to the target audit pair on the 32-hex trace. A
-//! future `tests/journal_fanout.rs` includes this module with `mod common;`.
+//! `tests/journal_fanout.rs` includes this module with `mod common;` and drives the real-process
+//! J-read matrix and the no-console two-device proof. [`Fixture`] owns the seed/start/HTTP
+//! helpers; [`Fixture::sign_in_with_login_code`] runs the real `--login-link` one-shot, redeems
+//! the code through the entry's `/next` and returns the two cookies (never a test-only bypass or
+//! a hand-minted cookie), and [`Fixture::stop_node`] stops node B while keeping the hub, broker
+//! and relay alive. [`read_events`], [`ingress_rows`], [`begin_for_trace`], [`end_for_id`] and
+//! [`assert_target_pair`] read `<data>/events.jsonl` and join the ingress row to the target audit
+//! pair on the 32-hex trace.
+//!
+//! The in-process production read adapters and the R2 ownership-only contrast are also proven in
+//! `entry::reads::tests`; the real-process fixture repeats the contrast through the public
+//! `POST /workspace/policy` route when it can, and the in-process test stays the authority for
+//! the policy-refused-dial cases that need injected presence.
 
 #![allow(dead_code)]
 
@@ -191,6 +195,20 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// A free loopback port distinct from every port already chosen for this fixture.
+///
+/// `free_port` releases its listener before returning, so two calls can hand out the same port;
+/// the fixture's three listeners (entry, hub local, node local) must never collide.
+fn distinct_free_port(exclude: &[u16]) -> u16 {
+    for _ in 0..64 {
+        let port = free_port();
+        if !exclude.contains(&port) {
+            return port;
+        }
+    }
+    panic!("no loopback port distinct from {exclude:?} was available");
+}
+
 /// A response captured by [`Fixture::post_raw`] / [`Fixture::mcp`].
 pub struct HttpResponse {
     pub status: StatusCode,
@@ -234,6 +252,84 @@ pub struct PageMint {
     pub header: String,
 }
 
+/// One signed-in browser from the real one-time login-code flow (`--login-link` → `/next`).
+///
+/// The raw cookies live only in [`SignedIn::cookie`] (a `Cookie` request-header value); the
+/// `Debug` impl redacts them so a failed assertion or log line never prints a credential.
+pub struct SignedIn {
+    /// The `Cookie` header value carrying `summrise_entry` and `summrise_entry_refresh`.
+    pub cookie: String,
+}
+
+impl std::fmt::Debug for SignedIn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SignedIn")
+            .field("cookie", &"<redacted>")
+            .finish()
+    }
+}
+
+impl SignedIn {
+    /// The `summrise_entry` assertion cookie value (for the cookie-tamper cases).
+    pub fn assertion_cookie(&self) -> &str {
+        cookie_value_in_header(&self.cookie, "summrise_entry")
+    }
+
+    /// The `summrise_entry_refresh` refresh cookie value.
+    pub fn refresh_cookie(&self) -> &str {
+        cookie_value_in_header(&self.cookie, "summrise_entry_refresh")
+    }
+}
+
+/// Read one named value out of a `name=value; name=value` cookie header.
+fn cookie_value_in_header<'a>(header: &'a str, name: &str) -> &'a str {
+    let prefix = format!("{name}=");
+    header
+        .split(';')
+        .map(str::trim)
+        .find_map(|pair| pair.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("the cookie header carries {name}"))
+}
+
+/// Extract one named cookie value from raw `Set-Cookie` header values.
+fn set_cookie_value(set_cookies: &[String], name: &str) -> String {
+    let prefix = format!("{name}=");
+    set_cookies
+        .iter()
+        .find_map(|raw| {
+            raw.split(';')
+                .next()
+                .and_then(|pair| pair.trim().strip_prefix(&prefix))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("the sign-in sets the {name} cookie"))
+}
+
+/// Assert the attributes every entry cookie carries: host-only, HttpOnly, Secure, Lax, Path=/.
+fn assert_entry_cookie_attributes(raw: &str, name: &str) {
+    assert!(
+        raw.starts_with(&format!("{name}=")),
+        "a Set-Cookie for {name} names the cookie"
+    );
+    for attribute in [
+        "; Path=/",
+        "; HttpOnly",
+        "; Secure",
+        "; SameSite=Lax",
+        "; Max-Age=",
+    ] {
+        assert!(
+            raw.contains(attribute),
+            "the {name} cookie carries {attribute}"
+        );
+    }
+    assert!(
+        !raw.contains("Domain"),
+        "the {name} cookie is host-only (no Domain)"
+    );
+}
+
 /// The two refined processes and all seeded facts one O23 test drives.
 pub struct Fixture {
     dir: TempDir,
@@ -243,6 +339,7 @@ pub struct Fixture {
     relay_task: tokio::task::JoinHandle<()>,
     hub_child: Child,
     node_child: Child,
+    node_stopped: bool,
     hub_logs: PathBuf,
     node_logs: PathBuf,
     hub_data: PathBuf,
@@ -363,7 +460,8 @@ impl Fixture {
             &serde_json::to_string(&certificate.to_value()).expect("the certificate serializes"),
         );
 
-        let entry_addr = format!("127.0.0.1:{}", free_port());
+        let entry_port = free_port();
+        let entry_addr = format!("127.0.0.1:{entry_port}");
         let operator_token = "6b".repeat(32);
         write_private(
             &hub_data.join("secrets/operator.token"),
@@ -619,8 +717,8 @@ impl Fixture {
         // `role` drops here, releasing the control lock before the hub process opens it.
         mutate_expired_token(&hub_data.join("control/tokens.json"), &expired_id, now);
 
-        let hub_port = free_port();
-        let node_port = free_port();
+        let hub_port = distinct_free_port(&[entry_port]);
+        let node_port = distinct_free_port(&[entry_port, hub_port]);
         let mut hub_cmd = command(env!("CARGO_BIN_EXE_summrise-device"));
         hub_cmd
             .arg("--install")
@@ -682,6 +780,7 @@ impl Fixture {
             relay_task,
             hub_child,
             node_child,
+            node_stopped: false,
             hub_logs,
             node_logs,
             hub_data,
@@ -785,6 +884,242 @@ impl Fixture {
             .find_map(|pair| pair.strip_prefix("summrise_entry="))
             .unwrap_or_else(|| panic!("no summrise_entry cookie: {cookies:?}"));
         assertion.to_owned()
+    }
+
+    /// The fixture root (the temp directory holding `hub/` and `node/`).
+    pub fn root(&self) -> &Path {
+        &self.dir.0
+    }
+
+    /// Sign one browser in through the **real one-time login-code flow**:
+    /// `summrise-device --login-link <entry> --data <hub data>` → `<control>/login.code` →
+    /// `GET <entry>/next?code=<code>` → 303 `/` with the two cookies.
+    ///
+    /// The code and cookie values are never printed or included in assertion messages. The helper
+    /// asserts the custody file's shape/permissions before redemption, that the code is spent and
+    /// removed, and that `<hub data>/entry-sessions.json` keeps only hashes (one row, no raw
+    /// cookie or code value).
+    pub async fn sign_in_with_login_code(&self) -> SignedIn {
+        let output = command(env!("CARGO_BIN_EXE_summrise-device"))
+            .arg("--login-link")
+            .arg(&self.hub_entry_url)
+            .arg("--data")
+            .arg(&self.hub_data)
+            .output()
+            .expect("the --login-link one-shot runs");
+        assert!(
+            output.status.success(),
+            "--login-link exits 0: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            stderr.contains("login.code") && stderr.contains("valid two minutes"),
+            "--login-link names <control>/login.code and its lifetime: {stderr}"
+        );
+        let printed = String::from_utf8(output.stdout)
+            .expect("the login link is UTF-8")
+            .trim_end()
+            .to_owned();
+        let prefix = format!("{}?code=", self.hub_entry_url.trim_end_matches('/'));
+        let code = printed.strip_prefix(&prefix).unwrap_or_else(|| {
+            panic!("the login link is <entry-origin>?code=<64 hex>, not the printed value")
+        });
+        assert!(
+            code.len() == 64 && code.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "the login code is 64 hex characters"
+        );
+        let code = code.to_owned();
+
+        // Pre-redemption custody: <control>/login.code is 0600, hash-only, for this workspace.
+        let code_path = self.hub_data.join("control/login.code");
+        assert!(
+            code_path.exists(),
+            "the one-shot wrote <control>/login.code"
+        );
+        assert!(
+            !self.hub_data.join("login.code").exists(),
+            "the code file is under control/, never the data root"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&code_path)
+                .expect("the login.code metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "login.code is private (0600)");
+        }
+        let stored_text = fs::read_to_string(&code_path).expect("login.code is readable");
+        let stored: Value = serde_json::from_str(&stored_text).expect("login.code is JSON");
+        assert!(
+            stored["code_hash"].as_str().is_some_and(
+                |hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            ),
+            "login.code stores a 64-hex code_hash"
+        );
+        assert_eq!(
+            stored["workspace"], self.workspace_hex,
+            "login.code names this fixture workspace"
+        );
+        assert!(
+            stored["expires_at_ms"]
+                .as_u64()
+                .is_some_and(|expires| expires > now_ms()),
+            "login.code is unexpired when redeemed"
+        );
+        assert!(
+            !stored_text.contains(&code),
+            "login.code does not hold the plaintext code"
+        );
+
+        // Redeem through /next without following the landing redirect.
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .expect("the no-redirect HTTP client builds");
+        let response = client
+            .get(format!("{}/next?code={code}", self.hub_entry_url))
+            .send()
+            .await
+            .expect("GET /next answers");
+        assert_eq!(
+            response.status(),
+            303,
+            "GET /next answers the landing redirect"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/"),
+            "the landing redirect is /"
+        );
+        let set_cookies: Vec<String> = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .collect();
+        let assertion = set_cookie_value(&set_cookies, "summrise_entry");
+        let refresh = set_cookie_value(&set_cookies, "summrise_entry_refresh");
+        for raw in &set_cookies {
+            if raw.starts_with("summrise_entry=") {
+                assert_entry_cookie_attributes(raw, "summrise_entry");
+            } else if raw.starts_with("summrise_entry_refresh=") {
+                assert_entry_cookie_attributes(raw, "summrise_entry_refresh");
+            }
+        }
+
+        // The code is spent and removed; the entry session store is hash-only.
+        assert!(
+            !code_path.exists(),
+            "the login code is spent: <control>/login.code is removed"
+        );
+        let sessions_path = self.hub_data.join("entry-sessions.json");
+        let sessions_text =
+            fs::read_to_string(&sessions_path).expect("the entry wrote entry-sessions.json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&sessions_path)
+                .expect("the entry-sessions metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "entry-sessions.json is private (0600)");
+        }
+        let sessions: Value =
+            serde_json::from_str(&sessions_text).expect("entry-sessions.json is JSON");
+        assert_eq!(sessions["schema"], "entry.sessions.v1");
+        let rows = sessions["rows"]
+            .as_array()
+            .expect("entry-sessions.json has rows");
+        assert_eq!(rows.len(), 1, "one row for the one signed-in browser");
+        let row = &rows[0];
+        for field in [
+            "id",
+            "refresh_hash",
+            "csrf",
+            "principal_id",
+            "workspace",
+            "role",
+            "epoch",
+            "expires_at_ms",
+            "created_at_ms",
+        ] {
+            assert!(
+                row.get(field).is_some(),
+                "entry-sessions.json row carries {field}"
+            );
+        }
+        assert_eq!(
+            row["workspace"], self.workspace_hex,
+            "the session row names this fixture workspace"
+        );
+        let refresh_hash = row["refresh_hash"]
+            .as_str()
+            .expect("the row's refresh_hash is a string");
+        assert!(
+            refresh_hash.len() == 64 && refresh_hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "refresh_hash is 64 hex"
+        );
+        assert!(
+            refresh_hash != refresh,
+            "entry-sessions.json keeps the refresh hash, not the raw cookie"
+        );
+        assert!(
+            !sessions_text.contains(&assertion)
+                && !sessions_text.contains(&refresh)
+                && !sessions_text.contains(&code),
+            "entry-sessions.json holds no raw assertion, refresh or login code"
+        );
+        assert!(
+            !self.hub_data.join("sessions.json").exists(),
+            "the old console sessions.json is never written"
+        );
+
+        SignedIn {
+            cookie: format!("summrise_entry={assertion}; summrise_entry_refresh={refresh}"),
+        }
+    }
+
+    /// Stop node B (SIGTERM, wait up to 5 s, then SIGKILL and reap) while the hub, the in-process
+    /// broker and the relay stay up. Used by the Unknown-presence dial-failure test.
+    pub async fn stop_node(&mut self) {
+        if self.node_stopped {
+            return;
+        }
+        let pid = self.node_child.id();
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{kill, Signal};
+            use nix::unistd::Pid;
+            let pid = i32::try_from(pid).expect("the node pid fits an i32");
+            let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.node_child.try_wait() {
+                Ok(Some(_status)) => {
+                    self.node_stopped = true;
+                    return;
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let _ = self.node_child.kill();
+        let _ = self.node_child.wait();
+        self.node_stopped = true;
     }
 
     /// Mint one page assertion through the entry's real `POST /principal/assertion` as the
@@ -1044,9 +1379,13 @@ impl Fixture {
     /// Kill both children and wait for them; the temp directory removes itself.
     fn shutdown(&mut self) {
         let _ = self.hub_child.kill();
-        let _ = self.node_child.kill();
+        if !self.node_stopped {
+            let _ = self.node_child.kill();
+        }
         let _ = self.hub_child.wait();
-        let _ = self.node_child.wait();
+        if !self.node_stopped {
+            let _ = self.node_child.wait();
+        }
         self.broker_task.abort();
         self.relay_task.abort();
     }

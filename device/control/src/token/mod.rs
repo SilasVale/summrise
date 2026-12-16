@@ -403,8 +403,8 @@ pub fn scoped_devices(state: &ControlState, facts: &TokenFacts, _now_ms: u64) ->
 
 /// The first device in scope order that is online right now, from the presence seam.
 ///
-/// With no presence source wired (the M3b default) this is `None`; a door answers 503 rather
-/// than falling back to an offline or "first scoped" device.
+/// With no presence source wired (the closed default state) this is `None`; a door answers 503
+/// rather than falling back to an offline or "first scoped" device.
 pub fn online_target(state: &ControlState, facts: &TokenFacts, now_ms: u64) -> Option<DeviceRef> {
     let workspace = state.workspace_id();
     scoped_devices(state, facts, now_ms)

@@ -5,9 +5,10 @@
 //! failure is the same closed 503/504 plus one ingress row; a read never fabricates an online
 //! answer and never fabricates an offline one.
 //!
-//! Production boots with no presence source wired at the hub entry (`hub.rs`'s presence facts),
-//! so the production adapter reports `Unknown` and every remote read is dial-decided. Tests inject
-//! `Online`/`Offline` through the `ReadControl` seam; no test-only env or file switch exists.
+//! Production boots with no read-presence source wired at the hub entry: `hub.rs` attaches self
+//! presence to the control seam (`/fleet`/`/health`) only, and the read adapter reports `Unknown`,
+//! so every remote read is dial-decided. Tests inject `Online`/`Offline` through the `ReadControl`
+//! seam; no test-only env or file switch exists.
 
 /// What the hub knows about a target's readiness before deciding whether to dial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

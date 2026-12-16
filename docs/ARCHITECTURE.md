@@ -105,10 +105,11 @@ engine self-only behind the local gate (no cookie, no sign-in, no dials). `activ
 rows retire with S5/M2. The fleet seam (`entry/events/fleet.rs`) reads the hub control role's
 registered devices + presence source (`control.presence()`) and mints routes through
 `route_for_browser`; S4b's tri-state read presence maps `Online` to a follow and `Unknown` to a
-real dial attempt (never a fabricated online row), and `Offline` to no dial. Until the presence
-source, service directory and route broker are attached to the hub runtime (S4b/S5), the
-production hub entry's fleet is self-only — never a fabricated online device and never a console
-fallback.
+real dial attempt (never a fabricated online row), and `Offline` to no dial. The hub entry
+attaches self presence, so its own row is online and every remote row stays offline; until the
+remote presence source and service directory are attached to the hub runtime (S4b/S5), the
+production hub entry's event fleet is self-only — never a fabricated online device and never a
+console fallback.
 
 **Fleet reads are hub-entry reads (S4b).** The hub entry owns the hub's audit index
 (`<hub data>/audit.db`, one `summrise-record` of 8 MiB, retention pruned in the same transaction,
@@ -425,13 +426,17 @@ device over QUIC (direct) or the TCP relay, and the callee verifies the frame ex
 channel does. The console relay stays live until P6; a mesh call is additive, and a device serves on
 the mesh only when `--mesh-broker` is configured.
 
-**Presence has one source.** For routing and policy it is the console's workspace-keyed directory
-plus its live device channels (`presence_view`, `route_service`): a row is online only while its
-channel is. Mesh registration and broker lookups are *candidate liveness* - they answer "can a dial
-reach this peer", never "is this machine present" - and they write no audit row and add no second
-online answer to the page. `GET /fleet/:id/mesh` is the registration read; `GET /fleet` is presence.
-The fixture pair `a_mesh_registration_does_not_change_the_page_presence_answer` and
-`an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh` pins that split.
+**Presence has one source.** The console's workspace-keyed directory and live device channels are
+retired. The hub entry's control state attaches self presence
+(`summrise_control::serve::SelfPresence`): the hub's own registered row is online for `/fleet` and
+`/health`, and every other device gets the closed default (offline, no services, version, host or
+tools). Remote presence — rendezvous freshness plus mesh session path state, per the final spec —
+is the remaining follow-up: `/fleet` remote rows stay offline until it is, and
+`features.presence_view` stays 0 (it is the C4-6 applied-epoch/delivery-ledger pair, not the fleet
+online flag). Mesh registration and broker lookups are *candidate liveness* - they answer "can a
+dial reach this peer", never "is this machine present" - and they write no audit row and add no
+second online answer to the page. `GET /fleet/:id/mesh` is the registration read; `GET /fleet` is
+presence.
 
 **Broker health is liveness, and the endpoint view says only that.** The broker's `GET /health`
 answers `{v, service, status}` - it names the service and nothing about its table: no peer id, no

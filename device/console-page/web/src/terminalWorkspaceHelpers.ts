@@ -1,4 +1,4 @@
-import { ToolError } from "./terminal";
+import { callTool, ToolError, type Grant } from "./terminal";
 import { message } from "./format";
 
 /**
@@ -37,6 +37,50 @@ export function refusesField(cause: unknown, field: "wait_ms" | "limit"): boolea
     (cause.message.includes(field) ||
       /unknown field|unknown argument|additional propert|input schema/i.test(cause.message))
   );
+}
+
+/** The purpose the device records for a shell this page opened. */
+export const TERMINAL_SESSION_PURPOSE = "the operator's terminal session";
+
+/**
+ * Open one session and bind the transaction that lets this page work it.
+ *
+ * The device classifies the page's mesh principal as a client, so `terminal.write`/`read`/`resize`
+ * require the session's working transaction (`TxnPolicy::Required`). `terminal.create` is the one
+ * bootstrap that opens the session; `txn.begin` binds the transaction before a tab or read pump can
+ * name the session, and `terminal.close` ends that transaction with the session.
+ *
+ * A session whose transaction did not begin is not a tab. The just-created session is closed when
+ * the device permits it — without a working transaction that close is gated too — and the refusal
+ * that stopped the open is thrown for the page to report.
+ */
+export async function openTerminalSession(
+  grant: Grant,
+  args: Record<string, unknown>
+): Promise<{ session: string; kind: string; startedAtMs: number }> {
+  let created: string | null = null;
+  try {
+    const answer = JSON.parse(await callTool(grant, "terminal.create", args));
+    const session = answer.id as string;
+    created = session;
+    const startedAtMs = Date.now();
+    const begun = JSON.parse(
+      await callTool(grant, "txn.begin", { session, purpose: TERMINAL_SESSION_PURPOSE })
+    );
+    if (typeof begun?.txn !== "string" || begun.txn.length === 0) {
+      throw new Error("The machine did not return a transaction for this session.");
+    }
+    return { session, kind: String(args.kind), startedAtMs };
+  } catch (cause) {
+    if (created !== null) {
+      try {
+        await callTool(grant, "terminal.close", { id: created });
+      } catch {
+        /* best effort: the refusal that stopped the open is the one to report */
+      }
+    }
+    throw cause;
+  }
 }
 
 /**
