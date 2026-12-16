@@ -373,12 +373,14 @@ async fn a_console_that_keeps_up_keeps_the_follows_frames_and_order() {
         .create(
             console_holder(),
             None,
-            terminal::CreateTarget::Pty { shell: None },
+            terminal::CreateTarget::Pty {
+                shell: Some("/bin/cat"),
+            },
             24,
             80,
         )
         .await
-        .expect("a local shell");
+        .expect("a quiet local session");
     let session_id = session.as_str().to_owned();
     begin_session_txn(&server, &session);
     let (mut console, _serve) = piped_console(&server, 1024 * 1024).await;
@@ -436,10 +438,9 @@ async fn a_console_that_keeps_up_keeps_the_follows_frames_and_order() {
 
     // And the follow is still live: the next output is pushed, not polled.
     //
-    // **THE FRAME IS CHECKED BY CURSOR, NOT BY CONTENT.** A `pty` session prints its shell's
-    // prompt on its own schedule, and this test read the prompt as the next chunk —
-    // `left: String("zss@zss:~$ "), right: "after\n"` — because the prompt landed between the
-    // subscribe ack and this append. That is the MACHINE under test, not the follow. What the
+    // **THE FRAME IS CHECKED BY CURSOR, NOT BY CONTENT.** A `pty` session is the machine under
+    // test and may print noise on its own schedule; this one runs `/bin/cat` so its only output
+    // is what the test pushes, but a future pty noise would still not be the follow's. What the
     // follow promises is the next chunk AFTER the last cursor it pushed, and the chunk's text is
     // whatever the session produced next.
     let last = *cursors.last().expect("at least one pushed frame");
