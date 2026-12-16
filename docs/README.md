@@ -20,7 +20,6 @@ written and are not updated.
 | [OPERATIONS.md](OPERATIONS.md) | Build, test, install, update, onboard and cut a release. |
 | [RELEASE.md](RELEASE.md) | How a release is published, deployed and verified against the world; the release ledger. |
 | [release-notes-p1-electron-canary.md](release-notes-p1-electron-canary.md) | Draft release notes for the next internal canary (the P1 Electron desktop surface). |
-| [console-deploy.md](console-deploy.md) | Deploying the console and rolling it back. |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |
 | [mcp-endpoint.md](mcp-endpoint.md) | The public MCP door at `mcp.saisi.online`. |
@@ -30,7 +29,7 @@ written and are not updated.
 
 | Document | What it answers |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The hub's parts, the console destinations, the repository layout and the console URLs. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The hub's parts, the page destinations, the repository layout and the page URLs. |
 | [../device/README.md](../device/README.md) | The device runtime: workspace members, supervision, enrolment, updates and keys. |
 | [../device/console-logic/README.md](../device/console-logic/README.md) | The console page's decisions, in Rust. |
 | [../device/activity-contract/README.md](../device/activity-contract/README.md) | Activity Contract V1: schemas, fixtures and compatibility. |

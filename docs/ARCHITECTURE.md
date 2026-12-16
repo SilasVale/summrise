@@ -16,10 +16,12 @@ The hub is the device runtime:
   the same endpoint as `<namespace>.<tool>`, under the same token and in the same record.
 - **`summrise-launch`** starts, restarts, updates and repairs the app. It is the only process that
   writes `<install>/summrise-device.exe`, so an update cannot race the process it replaces.
-- **`summrise-console`** is the remaining console service: the staged installer and (until C5e
-  retires it) the legacy stores. It keeps no browser session: a browser
-  signs in at the hub entry, and the console believes only the entry principal the entry
-  dispatched in-process. It does not serve the page, execute tools or own plugin state.
+- **`summrise-control`** is the control role the hub entry mounts in-process: the workspace, device
+  registry, token store, grants and pre-auth enrollment behind the entry's verified browser
+  principal. C5e retired the separate `summrise-console` service and binary, the console channel
+  and relay, and the staged console deployment; the page is the embedded static role served by the
+  device entry (below). The control role does not serve the page, execute tools or own plugin
+  state.
 - **`summrise-helper`** is the Electron-owned Windows native child: it launches Chrome in the
   user's session and captures that session's screen, under a lease from the desktop host. The one
   visible desktop shell is Electron, **`device/desktop-electron`** (`SummriseDesktop.exe`, pinned
@@ -27,9 +29,9 @@ The hub is the device runtime:
   page, its helper host, browser sessions and embedded views. The old Rust desktop shell and
   its window-only fallback are gone.
 
-## The console
+## The page
 
-The console has four global destinations and a workspace for the selected machine:
+The page has five global destinations and a workspace for the selected machine:
 
 | Destination | What it is |
 |---|---|
@@ -40,11 +42,11 @@ The console has four global destinations and a workspace for the selected machin
 | **Device** | The selected machine's workspace: **Overview** · Terminal · Screen · Files · Runs · **Tools** · Memory · Machine; the **Events** journal is a section inside the workspace, not a tab. **Tools** is the whole catalogue — built-in and plugin, grouped by capability — with the plugin list as a section of the same page. |
 
 **Connect a client** is also a quick sheet with **Endpoint** and **Clients and tokens**. It opens
-from Overview, Device and the account menu. The account menu holds the console version, the console
+from Overview, Device and the account menu. The account menu holds the page version, the hub entry
 URL, the docs link, Tokens and sign out.
 
-Behind the page, the console owns one local workspace - the tenancy unit that owns its devices and
-tokens. `workspace.json` persists its id and name, a principal count, explicit device
+Behind the page, the hub entry's control role (`summrise-control`) owns one local workspace - the
+tenancy unit that owns its devices and tokens. `workspace.json` persists its id and name, a principal count, explicit device
 grants and an optional policy. The policy is `Open` (the single-owner default: a same-workspace
 member may call every service) or `Strict` (the multi-principal default: a call needs an explicit
 grant); the profile in force is an admin's explicit choice when set, else one principal is Open and
@@ -72,21 +74,24 @@ login-code route: `summrise-device --login-link <entry-origin> --data <hub-data>
 two-minute code under the hub control directory, and the hub control role spends it and mints the
 entry assertion through the in-process identity). There is no page
 directory, no signed page-subkey/manifest chain and
-no runtime page override: a page change ships in the next signed device release. The console
-mounts none of these paths and answers every page-shaped path with a plain 404 (C5c-3).
+no runtime page override: a page change ships in the next signed device release. C5e deleted the
+retired console crate, which mounted none of these paths and answered every page-shaped path with
+a plain 404 (C5c-3); `/installer` and `/installer/download` were its last two rows and are closed
+404s at the entry now.
 
 **The mesh is the only data plane (S5 P4).** The console relay and the device→console channel it
-served are gone: there is no outbound channel, no console `channels` module and no staged cutover.
+served are gone: there is no outbound channel and no staged cutover.
 A node-to-node call travels a mesh route (the caller dials the callee with a signed `RouteGrant
 v1`; the route says *where*, and the callee still makes the one authorization decision and writes
 the one audit row), and a device serves on the mesh when `--mesh-broker` is configured.
 `SUMMRISE_P6_CUTOVER`, `ROUTE_ISSUER_AVAILABLE` and the `/health` `features.cutover` /
 `features.data_plane` members were deleted with the cutover: there is no dual path and rollback is
-the previous signed release. The console's `/health` keeps only `status`, `devices`, `uptime_s` and
-`version`; the hub entry's `/health` is the one that reports the entry's aggregate facts.
+the previous signed release. The retired console's `/health` and `/installer*` routes are gone with
+its crate (C5e); the hub entry's `/health` is the one that reports the entry's aggregate facts, and
+`/installer*` has no replacement hub read path until M5/R1.
 
-**Journal events (`/events`) are entry-local and console-free (S3b).** Each device's
-`summrise-bus` journal is the only authority for its rows; no console process, console relay (retired
+**Journal events (`/events`) are entry-local (S3b).** Each device's
+`summrise-bus` journal is the only authority for its rows; no separate service, console relay (retired
 in S5 P4) or shared upstream feed sits on the path. The hub entry's `GET /events` (cookie-gated, one verify
 per open) follows the hub's own journal in-process and, for every other workspace device the
 control presence seam lists online, one `events.follow` stream over the mesh: the node's
@@ -100,20 +105,19 @@ a composite per-device `id: ev1.<base64url(map)>` (legacy `device:<d>:<seq>` tol
 dropped). The entry writes one `entry_route` ingress row per remote dial attempt (`route:
 events.follow`) and never a decision or a target audit pair. The local entry mounts the same
 engine self-only behind the local gate (no cookie, no sign-in, no dials). `activity`, `started`,
-`finished`, `fleet` and `token` are no longer emitted by the entry; the console page-host
-`/events` glue that used to gate them is already gone (C5c-3), and the console's remaining relay
-rows retire with S5/M2. The fleet seam (`entry/events/fleet.rs`) reads the hub control role's
+`finished`, `fleet` and `token` are no longer emitted by the entry; the old console page-host
+`/events` glue is gone (C5c-3) and the old console's route table went with its crate (C5e). The
+fleet seam (`entry/events/fleet.rs`) reads the hub control role's
 registered devices + presence source (`control.presence()`) and mints routes through
 `route_for_browser`; S4b's tri-state read presence maps `Online` to a follow and `Unknown` to a
 real dial attempt (never a fabricated online row), and `Offline` to no dial. The hub entry
 attaches self presence, so its own row is online and every remote row stays offline; until the
 remote presence source and service directory are attached to the hub runtime (S4b/S5), the
-production hub entry's event fleet is self-only — never a fabricated online device and never a
-console fallback.
+production hub entry's event fleet is self-only — never a fabricated online device.
 
 **Fleet reads are hub-entry reads (S4b).** The hub entry owns the hub's audit index
 (`<hub data>/audit.db`, one `summrise-record` of 8 MiB, retention pruned in the same transaction,
-no import from the console's old store). One `AuditLog` handle is the single writer: M3b's
+no import from the retired console store). One `AuditLog` handle is the single writer: M3b's
 `ControlAudit` rows, entry-auth rows and S4's `mcp`/`denied` rows through `McpAuditSink`; the
 four `/audit*` routes and `/fleet`'s `today` (`FleetDay`) read it in-process, and none of them
 writes a row. `/journal/read`, `/journal/day` and `/audit/join` are single-target reads over the
@@ -122,19 +126,17 @@ one-tool child grant, one-shot route and the additive `read` sibling, is admitte
 `remote::admit_mesh`, and runs `capabilities::journal::call` directly at the target under one
 allow/deny audit pair — no MCP dispatch, no journal rows, no payload body in a row. The hub writes
 one `entry_route` ingress row per remote attempt; its own device is read in-process with zero
-rows or pair. Device resolution is ownership-only console parity and malformed/unknown/foreign ids
+rows or pair. Device resolution is ownership-only and malformed/unknown/foreign ids
 answer one identical 404; read presence is tri-state (`Online`/`Offline`/`Unknown`, production
 `Unknown` until a presence source is wired, so the dial decides). `/denials` is retired at the hub
-entry (unknown-route 404, no store read). The console's own eight J rows were retired in T4b: the
-hub entry is the only J origin, and the console mounts no J route. No page source or bundle
-changes.
+entry (unknown-route 404, no store read). The old console's eight J rows retired in T4b and its
+crate in C5e: the hub entry is the only J origin. No page source or bundle changes.
 
-**The console process location is staged too (P6-D2).** The live console this release is the
-Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
-(`summrise-console-staging.service`) can run beside it on the always-on host, on a spare loopback
-port and a separate data directory, so a passive mirror can compare page, `/health` and the MCP
-door without serving a call. The flip to a Linux default is a separate operator-gated step after
-the mirror soak; the Windows console stays the fallback until then.
+**The console service is retired (C5e).** There is no `summrise-console` binary, service, staging
+unit, deploy script or route table; the page and the control role are served by the hub entry. A
+2.0.x console host is an M6/deploy migration concern, not a second runtime in this release: legacy
+console files, units and scripts under `scripts/deploy/**` and `deploy/**` are outside C5e and
+follow the M6 runbook.
 
 **The broker hop is pinned over TLS, and only that hop changed.** In phase 2b a mesh client pins
 the broker's Ed25519 key over TLS 1.3 (`https://` with `#pin=`, or a configured `BrokerTrust`);
@@ -143,14 +145,15 @@ client already trusts. The pin authenticates the broker only: the QUIC peer pin 
 relay-splice pin are unchanged, and the relay and the STUN reflector stay untrusted/public. It
 does not authenticate clients, hide metadata from the broker host, or rate-limit `/lookup`.
 
-## Console roles (A2)
+## Control roles (A2)
 
-The console process plays three roles - directory, token minting and relay (the architecture
-design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
-§8 A2); the page host is the device entry's, not the console's (C5c-3). They share one process, one
-`Console` value and one `router()` (both in `device/console/src/http.rs`) and one audit record; the
-boundary below is who owns which state, not yet a process boundary. Line numbers drift as the file
-grows, so this section cites symbols, not lines (r48 audit m2).
+The control role plays the architecture design's A2 roles - directory, token minting and relay
+([2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
+§8 A2) - inside `summrise-control`, which the hub entry mounts in-process; the page host is the
+device entry's, not a control role's (C5c-3). C5e deleted the separate console process: there is no
+`Console` value, console router or console audit record; the roles are state ownership inside one
+entry process and one audit record. Line numbers drift as the file grows, so this section cites
+symbols, not lines (r48 audit m2).
 
 | Role | What it answers | State it owns | Persisted |
 |---|---|---|---|
@@ -162,46 +165,49 @@ grows, so this section cites symbols, not lines (r48 audit m2).
   device status frame retired in S5 P4, together with the console relay and the `resolve_service`
   library seam. The entry's MCP doors resolve through the control role's directory, and the
   device's registration (`node::registration`) remains the device's own claim of what it offers.
-  The device registry (`devices.rs`, persisted `devices.json`) is identity and outlives a restart.
-- **Token minting.** `device/console/src/tokens.rs` owns the store: `Token`, the mint `issue`,
-  `hash_token`, and `Tokens` with `create`, `rotate`, `revoke`, `find_by_hash` and `mark_used`.
-  The routes are in `device/console/src/http.rs` (`list_tokens`, `create_token`, `rotate_token`,
-  `revoke_token`); a presented token is exchanged for a grant there (`live_token`,
-  `token_scope`), and signed by `grants::sign` (`device/console/src/grants/`). The grant key is
-  the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify_configured`).
-- **Relay (retired, S5 P4).** `device/console/src/channels.rs` (`ChannelRegistry`) and the
-  device channel route left with the console channel stack: the mesh is the only data plane and
-  `/devices/:id/channel` is a plain 404 at the console and at the hub entry. S5 P2/P3 retired the
-  Ops workspace, the console's MCP doors, the terminal stream and the live tool catalogue; T4b
-  retired the audit/journal read exchange that rode the channel; C5c-5 retired the console
-  `/auth` exchange boundary and its browser session. The remaining bearer readers are
-  `device/console/src/mcp.rs` (`bearer_value` for the denial log's credential fingerprint) and
-  the token check in `http/identity.rs`; the console keeps no transaction book (`TxnBook` left
-  with T4b).
+  The device registry (`device/control/src/store/devices.rs`, persisted `devices.json`) is identity
+  and outlives a restart.
+- **Token minting.** `device/control/src/store/tokens/` owns the store: `Token`, `hash_token`, and
+  `Tokens` with `create`, `rotate`, `revoke`, `find_by_hash` and `mark_used`
+  (`device/control/src/token/mod.rs` checks a presented token and exchanges it for a grant). The
+  routes are in `device/control/src/serve/routes.rs` (`tokens.list`, `tokens.create`,
+  `tokens.rotate`, `tokens.revoke`); grants are signed by `sign` / `sign_for_device`
+  (`device/control/src/mint/grants/`). The grant key is the control root key
+  (`device/control/src/config.rs`: root anchor `control.root_public_key_file`, else the build pin,
+  minting through its epoch subkey), and the MCP door verifies it
+  (`summrise_control::mint::grants::verify_configured`).
+- **Relay (retired, S5 P4).** `ChannelRegistry` and the device channel route left with the console
+  channel stack: the mesh is the only data plane and `/devices/:id/channel` is a plain 404 at the
+  hub entry. S5 P2/P3 retired the Ops workspace, the console's MCP doors, the terminal stream and
+  the live tool catalogue; T4b retired the audit/journal read exchange that rode the channel;
+  C5c-5 retired the console `/auth` exchange boundary and its browser session; C5e deleted the
+  console crate and its remaining routes (`/health`, `/installer`, `/installer/download`). The
+  remaining bearer reader is the entry's `device/device/src/entry/mcp/credentials.rs`
+  (`bearer_value`), and the token check is the control role's; there is no console transaction book
+  (`TxnBook` left with T4b).
 
-**Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
-registers every role's routes, so the roles are separated by state ownership rather than by
-process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
-and expire on the relay's presence check, so the directory cannot be read without the relay.
-The page host is not a console role: the static page crate (`summrise-console-page`) is mounted by
-the device entry, which owns `/events` and `/next`. The console keeps no browser session either: a
-browser signs in at the hub entry, whose own `entry-sessions.json` is the only browser-session
-file; a legacy `<data>/sessions.json` is never read or written at runtime (the legacy reader in
-`migration.rs` only names it for snapshot/rollback).
+**Coupling points.** The entry's `Inner` holds every role's state, and one router table registers
+every role's routes, so the roles are separated by state ownership rather than by process. The
+directory is presence-gated by the control role's self-presence seam (S5 P4 retired the console's
+channel registry and its 150 s presence window). The page host is not a control role: the static
+page crate (`summrise-console-page`) is mounted by the device entry, which owns `/events` and
+`/next`. The control role keeps no browser session either: a browser signs in at the hub entry,
+whose own `entry-sessions.json` is the only browser-session file; a legacy `<data>/sessions.json` is
+never read or written at runtime (the legacy reader in `migration.rs` only names it for
+snapshot/rollback).
 
 **Page host moved out (C5c-3).** The console's page glue — the mount of the page router, its reads
 and the `/events` gate — is deleted with the console page; the entry serves the page and the static
-role carries no reads, no directory stamp and no secret. The directory and token minting are not
-split yet: the directory is presence-gated by the relay, and the minting route depends on the
-relay and on the device registry, so a move now would either duplicate those facts or reach into
-the relay - the service-directory step (A3/A4) is when that boundary is worth cutting. The relay
-stays whole by design: it is the only stateful hop.
+role carries no reads, no directory stamp and no secret. C5e then deleted the console crate itself:
+there is no console service, route table or process; the directory and token minting live in
+`summrise-control`, mounted by the hub entry. The relay was retired in S5 P4: the mesh is the only
+stateful hop, and the service-directory boundary (A3/A4) is now free to move.
 
 ## The MCP interface
 
 The hub entry carries one MCP endpoint per device (`/mcp/<device-id>`), the page's `POST /mcp`
 door, and one aggregate endpoint (`/mcp/all`) for a token spanning several; S5 P3 retired the
-console's own `/mcp*` rows, so these are the entry's doors, not the console's.
+console's own `/mcp*` rows and C5e deleted its crate, so these are the entry's doors.
 `docs/mcp-endpoint.md` covers the public door and `docs/CONNECT-MCP.md` is the client's long form.
 Both routes speak MCP `2025-06-18` over streamable HTTP, answer JSON, and forward each call to the
 device's own MCP server. Around that forwarding the entry shapes the interface:
@@ -210,14 +216,14 @@ device's own MCP server. Around that forwarding the entry shapes the interface:
   only when the token reaches exactly one registered machine; an omitted value defaults to that
   machine, and zero or several refuse with `-32602` naming the candidates (#173).
 - `tools/list` on either route may be trimmed with `params.capability` / `params.capabilities`
-  (a tool's group is its name before the first dot). The console answers the filter before the
+  (a tool's group is its name before the first dot). The control role answers the filter before the
   grant allow-list, and an unknown group is a `-32602` naming the advertised groups (#182).
 - The aggregate list advertises a stable flattened alias beside each dotted tool name
   (`runs_exec` beside `runs.exec`). A call naming the alias is rewritten only when the credential
   does not permit the name exactly and exactly one permitted tool flattens to it; the device
   accepts the alias too, and the audit keeps the real name (#177).
 - A client's bare `runs.exec` (no `session`, no `txn`) rides a one-shot session-bound transaction
-  the console opens and ends under the caller's grant; the answer carries `txn`, `session` and
+  the control role opens and ends under the caller's grant; the answer carries `txn`, `session` and
   `auto: true` (#176).
 - A refusal carries `next` (`error.data.next`, or `structuredContent.next` for a tool-level
   error) naming the next call: `txn_ended` names `txn.begin`, and `session_required` names
@@ -228,14 +234,14 @@ device's own MCP server. Around that forwarding the entry shapes the interface:
 ```
 device/
   core/              pure decisions: the state document, grants, sessions, the registry, the plugin manifest
-  protocol/          the wire types shared by the device, console and plugin host
+  protocol/          the wire types shared by the device, control role and plugin host
   record/            the record: one SQLite database per process, a row per event, one sequence
   bus/               the record's change feed: envelopes, sequence, replay-then-live subscription
   launch/            the supervisor and the only writer of the app binary
-  device/            the app: capabilities, local HTTP/MCP, the mesh transport, the plugin host
-  console/           the remaining console service: the installer, legacy stores, `/health`; no page, no browser session, no device channel
+  device/            the app: capabilities, local HTTP/MCP, the hub entry (mounting the control role in-process), the mesh transport, the plugin host
+  control/           the control role the hub entry mounts: workspace, devices, tokens, grants, pre-auth enrollment
   console-page/      the embedded static page role: the built page and its brand assets (the entry serves it)
-  console-logic/     the console page's decisions, in Rust
+  console-logic/     the page's decisions, in Rust (crate name kept)
   mesh/              the device-to-device mesh: pinned QUIC identities, frames, a signed rendezvous
   release/           the signed release document, channels, revocation lists, the signer
   plugin-host/       one MCP child per plugin, one lifecycle and one log
@@ -257,7 +263,7 @@ examples/
 landing/             the public page, English and Chinese, checked by landing/check.mjs
 ```
 
-## The console's URLs
+## The page's URLs
 
 The destination is the fragment. A reload keeps it, and the selected machine is stored separately:
 
@@ -279,33 +285,33 @@ first lands on **Device → Machine**, the second on **Device → Tools** (the m
 `#tools-memory`). The strip draws the six destinations, and the writer never emits a retired name,
 so the address bar settles on the real destination after one navigation.
 
-## Console HTTP routes
+## The entry's HTTP surface
 
-The console serves one HTTP surface from its control role in
-`device/console/src/http/console.rs`: **3 method+path pairs over 3 paths** — `/health`, `/installer`
-and `/installer/download` — after S5 P2/P3 retired the Ops rows, the console MCP doors, the terminal
+The console route table retired with the console crate (C5e): there is no `summrise-console`
+service, `/health` or `/installer*` surface, and the old console route map is deleted.
+The hub entry's own surface is the route matrix in `device/device/src/entry/routes/matrix.rs`:
+**55 rows over 54 method+path pairs** — 41 entry pairs plus 13 control rows plus the one
+entry-local addition — after S5 P2/P3 retired the Ops rows, the console MCP doors, the terminal
 stream, `/activity/shot` and `/fleet/:id/tools`, T4b retired the eight J rows (`/audit*`,
 `/journal*`, `/denials`), C5c-5 retired the four browser session rows (`/auth`, `/session`,
-`/logout`, `/join`), and S5 P4 retired the device channel (`/devices/:id/channel`, now a plain 404).
-`/health` reports only `status`, `devices`, `uptime_s` and `version`. The complete table — each row's auth class,
-purpose and response shape,
-grouped by area, plus every public route and its justification — is
-[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
-step with it. The page and its brand assets are not console routes: the device entry is their
-origin (see above).
+`/logout`, `/join`), S5 P4 retired the device channel (`/devices/:id/channel`, now a plain 404),
+and C5e removed the two installer rows. `/installer` and `/installer/download` are closed 404s
+(`entry_route_unknown`) at the hub entry until M5/R1 adds a replacement hub read path. The matrix
+is the contract; `docs/OPERATIONS.md` is the operator map. The page and its brand assets are the
+entry's, not a console route: the device entry is their origin (see above).
 
 ## The C1 principal assertion
 
 The workspace root key signs short-lived, portable principal assertions and a device verifies them
-offline: a call can name a principal without the device trusting the console for the decision.
+offline: a call can name a principal without the device trusting a console process for the decision.
 Since C5b M3b the assertion mint and its key live in the control role (`summrise-control`), mounted
-in-process by the hub entry; the console no longer serves `POST /principal/assertion`, and
-[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries no mint row. S5 P4 retired the console channel that
+in-process by the hub entry; there is no `POST /principal/assertion` console route (the console crate
+retired in C5e). S5 P4 retired the console channel that
 forwarded the credential and the `SUMMRISE_C1_ASSERTIONS` / `SUMMRISE_C1_VERIFY` flags: a device
 verifies the credential frame member unconditionally on every door, and the token and grant paths
-are untouched. The console keeps no browser session
-(C5c-5): `/auth`, `/session`, `/logout` and `/join` are closed 404s here, the entry owns browser
-sign-in, and the console reads no cookie or operator token.
+are untouched. The control role keeps no browser session
+(C5c-5): `/auth`, `/session`, `/logout` and `/join` are closed 404s at the entry, the entry owns
+browser sign-in, and the control role reads no cookie or operator token.
 
 The page's own assertion mint (`POST /principal/assertion`, in the control role) derives
 destructive consent from the verified browser session role: an operator or admin session's
@@ -336,17 +342,17 @@ present" - and they write no audit row and add no second online answer to the pa
 
 **Broker health is liveness, and the endpoint view says only that.** The broker's `GET /health`
 answers `{v, service, status}` - it names the service and nothing about its table: no peer id, no
-registration count. The console's `GET /mesh` keeps the legacy `broker` and adds
+registration count. The entry's `GET /mesh` keeps the legacy `broker` and adds
 `brokers: [{url, reachable}]`, one address-and-boolean per configured endpoint, and
 `GET /fleet/:id/mesh` asks every broker: `reachable` is true when any holds a fresh registration,
 a broker that does not answer is named per endpoint (`broker_unreachable`/`broker_timeout`), and a
 stale registration is still only candidate liveness - never presence.
 
-The console's `/health` is unauthenticated by design and aggregate-only: `status`, `devices`,
-`uptime_s` and `version`, never a workspace, device, service or principal name. The hub entry's
-`/health` carries the aggregate control facts (`control_pending`, `control_stuck`,
-`features.presence_view`) and the operator-scoped `/fleet` carries the per-device epoch view
-(`epoch`, `epoch_confirmed_at_ms`).
+The retired console's `/health` is gone (C5e). The hub entry's `/health` is unauthenticated by
+design and aggregate-only: `status`, `version`, `role`, `scope` and the aggregate control facts
+(`control_pending`, `control_stuck`, `features.presence_view`), never a workspace, device, service
+or principal name. The operator-scoped `/fleet` carries the per-device epoch view (`epoch`,
+`epoch_confirmed_at_ms`).
 
 | Bound | Value | Meaning |
 |---|---|---|
@@ -362,19 +368,19 @@ audit row. The device-side halves of the age and unconfirmed rules are behind
 
 **The C4 flags.** Two device flags bound what an epoch-bearing credential may claim, and both
 default off. `SUMMRISE_C4_MAX_AGE=1` holds every epoch-bearing grant and assertion this device
-admits to the console's one maximum age plus the clock skew (`MAX_EPOCH_CREDENTIAL_AGE_MS` +
+admits to the control role's one maximum age plus the clock skew (`MAX_EPOCH_CREDENTIAL_AGE_MS` +
 `CLOCK_SKEW_MS`, `summrise-core::grant`), checked at the grant doors and the assertion and entry
 doors (`device/device/src/remote.rs`, `principal.rs`). A legacy
 epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
 `SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
 been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
-The console's `SUMMRISE_C4_CONTROL_ACK` flag retired with the console channel (S5 P4); the device's
-status epoch member remains additive and ignored.
+The console's `SUMMRISE_C4_CONTROL_ACK` flag retired with the console channel (S5 P4) and its crate
+(C5e); the device's status epoch member remains additive and ignored.
 
 **Peer revocation is a control-plane fact, never a mesh authority.** `PeerRevocations v1`
 (`device/protocol/src/revocations.rs`) is a full, signed snapshot of revoked peer ids with its own
 monotonic `revocation_epoch` - separate from the workspace grant epoch, so revoking one peer does
-not invalidate every unrelated grant. The console grant key signs it; a device re-verifies the
+not invalidate every unrelated grant. The control grant key signs it; a device re-verifies the
 signature and its pinned workspace on every load, persists it atomically at
 `<data>/peer-revocations.json`, and replaces it only on a strictly higher epoch. A frame is a
 control-only member: it writes no audit or journal row, and a frame with two control members (or a
@@ -399,11 +405,10 @@ service construction (`arm_revocation_pin_from_disk`), where the build root pin 
 both present; only a build that has never pinned, with no file on disk, keeps the
 unpinned fail-open semantics. Deleting `peer-revocations.json` while running clears nothing in
 memory; the last-resort recovery is stop, delete, restart. The flag reaches only the device side's
-gates: the console's own snapshot is a separate store with no such env, so its router, aggregate,
-peer and register refusals are unaffected. The stale offline window is C4's bounded credential
-age, not this snapshot.
+gates: the retired console's own snapshot was a separate store with no such env, and that crate is
+gone (C5e). The stale offline window is C4's bounded credential age, not this snapshot.
 
-## Looking at the page without a live console
+## Looking at the page without a running hub
 
 The screenshot harness serves the built file from loopback, answers the JSON routes with fixtures,
 and captures the destinations and the Device workspace in light and dark:
@@ -423,8 +428,8 @@ callee verifies the frame exactly as any other door does. The dial and the route
 unconditional (`SUMMRISE_P5_DIAL`/`SUMMRISE_P5_MESH` retired); a device serves on the mesh only when
 `--mesh-broker` is configured.
 
-**Presence has one source.** The console's workspace-keyed directory and live device channels are
-retired. The hub entry's control state attaches self presence
+**Presence has one source.** The retired console's workspace-keyed directory and live device
+channels are gone (S5 P4/C5e). The hub entry's control state attaches self presence
 (`summrise_control::serve::SelfPresence`): the hub's own registered row is online for `/fleet` and
 `/health`, and every other device gets the closed default (offline, no services, version, host or
 tools). Remote presence — rendezvous freshness plus mesh session path state, per the final spec —
@@ -437,7 +442,7 @@ presence.
 
 **Broker health is liveness, and the endpoint view says only that.** The broker's `GET /health`
 answers `{v, service, status}` - it names the service and nothing about its table: no peer id, no
-registration count. The console's `GET /mesh` keeps the legacy `broker` and adds
+registration count. The entry's `GET /mesh` keeps the legacy `broker` and adds
 `brokers: [{url, reachable}]`, one address-and-boolean per configured endpoint, and
 `GET /fleet/:id/mesh` asks every broker: `reachable` is true when any holds a fresh registration,
 a broker that does not answer is named per endpoint (`broker_unreachable`/`broker_timeout`), and a
@@ -465,29 +470,32 @@ caller dial and the callee-side route binding are unconditional since S5 P4 reti
 ## Where things are
 
 - [ENVIRONMENT.md](ENVIRONMENT.md) — every environment variable the product reads: where, its default, its allowed values, what it turns on, its safety class and its rollback, plus what needs a restart.
-- [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) — the versioned wire shapes the console, the device and the plugin host share, one section per shape with its field table, compatibility rule, canonical message and error taxonomy.
+- [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) — the versioned wire shapes the control role, the device and the plugin host share, one section per shape with its field table, compatibility rule, canonical message and error taxonomy.
 - `docs/RELEASE.md` — how a release is published, deployed and verified against the world.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
 - `device/console-page/web/` — the React page and its screenshot harness; the built `dist/index.html` is
-  committed and embedded in the device and console binaries (the console role remains until C5e).
+  committed and embedded in the device binary (the console binary retired in C5e).
 - `device/device/src/panel.rs` — the device's panel vocabulary and standalone action pages; the rendered page retired in panel-retirement S4, and the local surface is the React page at `/`.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.
 
 ## The mesh trust root (C2)
 
-C2 adds broker and relay redundancy without adding a trust root. The one root for console-signed
-facts stays the console grant key, and everything the mesh pins is a service or peer pin that
-authenticates a connection, never an authorization input.
+C2 adds broker and relay redundancy without adding a trust root. The one root for control-signed
+facts stays the grant key (its build pin keeps the `SUMMRISE_CONSOLE_GRANT_KEY` name), and
+everything the mesh pins is a service or peer pin that authenticates a connection, never an
+authorization input.
 
-**The grant key is pinned in the device at build time; its seed never leaves the console.**
+**The grant key is pinned in the device at build time; its seed stays with the hub entry.**
 `summrise-device` embeds the grant *public* key as `CONSOLE_GRANT_KEY_HEX`, taken from
 `SUMMRISE_CONSOLE_GRANT_KEY` at compile time (`device/device/src/build_pin.rs`, moved there from
 the retired `console.rs` by S5 P4); a build that pins only the all-zero placeholder accepts no
-console frame, because `parse_console_key` refuses the placeholder by name. The matching seed lives only with the console, read once at startup from the
-required `--grant-key-file` by `load_grant_key` (`device/console/src/config.rs`), which refuses a
-grant-key file another account can read. There is no runtime reload on the device side: rotating
-this key means rebuilding devices with a new `SUMMRISE_CONSOLE_GRANT_KEY` — a new trust-root
-ceremony, not a configuration change.
+control frame, because `parse_console_key` refuses the placeholder by name. The matching root
+anchor and signing key live only with the hub entry's control role: the root-signed epoch subkey
+seed and certificate (`control.subkey.key_file`, `control.subkey.certificate_file`) chain to
+`control.root_public_key_file` or the build pin (`device/control/src/config.rs`), and a key file
+another account can read is refused. There is no runtime reload on the device side: rotating this
+key means rebuilding devices with a new `SUMMRISE_CONSOLE_GRANT_KEY` — a new trust-root ceremony,
+not a configuration change.
 
 **A broker pin is a service pin, stored with its endpoint.** Each broker endpoint may carry its
 Ed25519 pin as a `#pin=<64 lowercase hex>` fragment (`BrokerEndpoint` in
@@ -507,7 +515,7 @@ and no shared broker secret. A peer can meet another only at a broker both can r
 broker can therefore deny service or leak metadata, but it cannot impersonate a peer — peers pin
 each other's public keys (`peer_key_matches` in `device/mesh/src/endpoint.rs`), and there is no
 CA: the public key is the peer's name (`device/mesh/src/keys.rs`). Nor can it forge a grant: grants
-verify against the pinned console key above.
+verify against the pinned grant key above.
 
 **The relay adds availability, not trust.** The relay is a splicer, not a party
 (`device/mesh/src/relay.rs`): it pairs two clients by session id and copies opaque,
@@ -520,7 +528,7 @@ gives a pair another meeting place; it grants the relay no identity and no autho
 **Brokers and relays hold no trust root and enforce no revocation.** Neither broker nor relay code
 carries the grant key or makes an authorization decision, so neither can enforce a peer
 revocation; this record claims no peer-revocation snapshot on their behalf. The enforcing
-peer-revocation fact is the console-signed `PeerRevocations v1` snapshot (C2-5, above), which
+peer-revocation fact is the control-signed `PeerRevocations v1` snapshot (C2-5, above), which
 the device verifies, persists and enforces; brokers and relays hold none of it. A second
 revocation hook is the signed release list (`Revocations` in
 `device/release/src/revocations.rs`), verified against the separately pinned release key
@@ -531,6 +539,6 @@ new Ed25519 key is a new peer id, with the seed kept in the device's owner-only 
 `BrokerTrust` allows (the current key and the next one, trusted before it is presented).
 
 **C2 does not make the control plane highly available.** The grant key above is a single
-`SigningKey` loaded from one file by one console process, and C2 replicates neither that key nor
-the signer. Broker and relay redundancy removes those components as single points of failure; signer
-availability remains P6-D2 plus operator failover, and the key stays on one signing host.
+`SigningKey` loaded from the control role's key files by the hub entry, and C2 replicates neither
+that key nor the signer. Broker and relay redundancy removes those components as single points of
+failure; signer availability remains operator failover, and the key stays on one signing host.

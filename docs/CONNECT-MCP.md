@@ -7,10 +7,10 @@ endpoint for a token that spans several. It is **not** the page's `POST /mcp` en
 on the same hub-entry origin belongs to the page and takes its principal credential. This endpoint
 is for an MCP client (DeepSeek Harness, any `StreamableHTTPClientTransport`), and its credential
 is a bearer the hub entry accepts: a signed grant for a session, or a permanent token for a
-configuration that must not change. S5 P3 retired the console's own `/mcp*` rows; the doors are
-the hub entry's (`device/device/src/entry/mcp/`), and the path and bearer are unchanged from the
-console's contract. In the examples below, `<console>` names the hub-entry origin that serves the
-page and the MCP door.
+configuration that must not change. S5 P3 retired the console's own `/mcp*` rows and C5e
+deleted its crate; the doors are the hub entry's (`device/device/src/entry/mcp/`), and the path
+and bearer are unchanged. In the examples below, `<hub>` names the hub-entry origin that serves
+the page and the MCP door.
 
 What can appear behind the endpoint is larger than the static registry. The device advertises its
 built-in tools plus every running plugin's tools; the endpoint forwards `tools/list` to the device
@@ -45,18 +45,18 @@ unchanged.
 ## The endpoint
 
 ```
-POST https://<console>/mcp/<device-id>
+POST https://<hub>/mcp/<device-id>
 Authorization: Bearer <lowercase hex of the GrantEnvelope JSON, or srm_… for a token>
 Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
 The path is the device id: 64 lowercase hex characters, the registered public key. The endpoint speaks
-MCP `2025-06-18`; it answers JSON (no SSE), and every request carries a grant, or a token the console
-turns into one. HTTP is stateless: there is no **MCP transport session** or `Mcp-Session-Id`. Terminal
+MCP `2025-06-18`; it answers JSON (no SSE), and every request carries a grant, or a token the hub
+entry turns into one. HTTP is stateless: there is no **MCP transport session** or `Mcp-Session-Id`. Terminal
 sessions and work transactions still exist on the device; they are separate from the transport.
 
-The console page has the same flow without the curl for the token half: **Access → Tokens**, or
+The page has the same flow without the curl for the token half: **Access → Tokens**, or
 **Connect a client → Tokens** from Overview, Device or the account menu, mints a permanent token
 through the page's own operator session and shows the endpoint and the header. Access and the quick
 sheet both have two tabs: **Endpoint**, and **Clients and tokens** (the client configuration and the
@@ -65,16 +65,16 @@ below. The curl is for a script or an operator on a machine without the page.
 
 ## Mint a grant
 
-A grant is minted by the console and signed with its grant key. It names one device, the tools the
+A grant is minted by the hub entry's control role and signed with its grant key. It names one device, the tools the
 client may call, an expiry and whether destructive tools are pre-approved. Use the operator token:
 
 ```bash
-CONSOLE=https://console.example.com
-SESSION=$(curl -sS -X POST "$CONSOLE/auth" \
+HUB=https://hub.example.com
+SESSION=$(curl -sS -X POST "$HUB/auth" \
   -H 'content-type: application/json' \
   -d '{"token":"<the 64-hex operator token>"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 
-GRANT_JSON=$(curl -sS -X POST "$CONSOLE/grants" \
+GRANT_JSON=$(curl -sS -X POST "$HUB/grants" \
   -H "authorization: Bearer $SESSION" -H 'content-type: application/json' \
   -d '{"device_id":"<device-id>","tools":["host.facts"],
        "expires_in_s":3600,"allow_destructive":false}')
@@ -112,10 +112,10 @@ records or claims.
 ## Permanent tokens
 
 A grant expires, so a configuration built around one has to be rebuilt. A **permanent token** is the
-console's answer for a client whose configuration must stay fixed: the console issues it once, the
-client sends it on every request, and the console turns it into a short grant each time.
+hub entry's answer for a client whose configuration must stay fixed: the control role issues it
+once, the client sends it on every request, and the hub entry turns it into a short grant each time.
 
-Create it in the console: **Access → Tokens** or **Connect a client → Tokens**. Choose **this machine**
+Create it in the page: **Access → Tokens** or **Connect a client → Tokens**. Choose **this machine**
 for `/mcp/<device-id>`, name it, choose the tools it names,
 tick the destructive consent (the same `allow_destructive` a grant carries — unticked means a
 destructive call is refused immediately, and the refusal names the consent it needs), and press
@@ -126,20 +126,20 @@ once at creation:
 srm_<64 lowercase hex characters>
 ```
 
-The console stores only the token's SHA-256 hash, so the page cannot show it again — not in the list,
+The hub entry stores only the token's SHA-256 hash, so the page cannot show it again — not in the list,
 not in a later session, not in the audit. It is a **bearer**: treat it like a password. Do not commit
 it, and keep it out of a URL, a shell history and a screenshot.
 
 The endpoint is the same; only the bearer changes:
 
 ```
-POST https://<console>/mcp/<device-id>
+POST https://<hub>/mcp/<device-id>
 Authorization: Bearer srm_<64 lowercase hex characters>
 ```
 
-The console hashes the token, finds the record and checks that the record's device is the path's
-device. It then mints a **60-second grant** naming exactly the token's tools and carrying the token's
-destructive consent, and runs the existing grant path. The device receives an ordinary signed grant
+The hub entry hashes the token, finds the record and checks that the record's device is the path's
+device. The control role then mints a **60-second grant** naming exactly the token's tools and
+carrying the token's destructive consent, and runs the existing grant path. The device receives an ordinary signed grant
 and verifies it offline; a token never reaches it. An unknown or revoked token, or one created for
 another device, is a `401`, and no frame is forwarded.
 
@@ -151,13 +151,13 @@ another device, is a `401`, and no frame is forwarded.
   config:
     serverName: summrise-device
     transport: streamable-http
-    url: https://console.example.com/mcp/<device-id>
+    url: https://hub.example.com/mcp/<device-id>
     headers:
       Authorization: Bearer srm_<64 lowercase hex characters>
 ```
 
-Replace the placeholder with the token the console showed you. The value is fixed: it does not change
-when a grant expires, because this configuration holds no grant — the console mints one per request,
+Replace the placeholder with the token the page showed you. The value is fixed: it does not change
+when a grant expires, because this configuration holds no grant — the hub entry mints one per request,
 so there is nothing here to renew. The only edit it ever needs is a new value after you revoke a token
 and create another. Keep the file that holds it out of the repository (or have the deployment inject
 the literal from a secret); the header is the password. Behind Cloudflare Access, add the same
@@ -232,7 +232,7 @@ configurations that cannot.
 
 ## One endpoint for several devices
 
-`POST https://<console>/mcp/all` is the aggregate transport: one MCP server whose tools take a
+`POST https://<hub>/mcp/all` is the aggregate transport: one MCP server whose tools take a
 `device` argument. Its bearer is an **aggregate token** (`srm_…`) whose scope is a list of
 devices. `initialize` answers from the token's device list; `tools/list` is answered by the first
 allowed device that is online and every tool's schema gains the `device` property (optional when
@@ -243,7 +243,7 @@ The device sees exactly the grant `/mcp/<id>` sends; the token never reaches it.
 Create one with the operator session from the previous section:
 
 ```bash
-curl -sS -X POST "$CONSOLE/tokens" \
+curl -sS -X POST "$HUB/tokens" \
   -H "authorization: Bearer $SESSION" -H 'content-type: application/json' \
   -d '{"name":"dsh","device_ids":["<id>","<id>"],"tools":["host.facts"],
        "allow_destructive":false}'
@@ -254,7 +254,7 @@ The answer carries the plaintext once. Use it as the bearer on `/mcp/all`:
 ```json
 {"mcpServers": {"summrise": {
   "type": "http",
-  "url": "https://<console>/mcp/all",
+  "url": "https://<hub>/mcp/all",
   "headers": {"Authorization": "Bearer srm_…"}
 }}}
 ```
@@ -270,7 +270,7 @@ the same controls. The API operations are `POST /tokens` with `device_ids`, `GET
 ### Service URIs and the P4 router
 
 A `device` argument may also be a service URI, `mcp://<service>`, when `/health` advertises
-`features.service_uri: 1`: the console asks its service directory which machines in the token's
+`features.service_uri: 1`: the control role asks its service directory which machines in the token's
 list offer that name. `panel://` is the device panel's address and is refused at this MCP door.
 
 That argument routes through the service resolver (the `SUMMRISE_P4_ROUTER` flag retired with
@@ -278,7 +278,7 @@ S5 P4: routing is unconditional, rollback is the previous signed release). The r
 same rules the rest of this door keeps: the lookup is scoped to the caller's verified workspace, the token's device list
 narrows the candidates, and the workspace profile decides the one device left. A name held by no
 reachable machine in scope, a machine that went offline, and a name that exists only in another
-workspace all answer the same `unknown device` 404 - the console does not tell a caller which of
+workspace all answer the same `unknown device` 404 - the hub entry does not tell a caller which of
 them happened. Several in-scope holders are refused as ambiguous with at most ten candidates
 named, and a device the workspace profile refuses is a `workspace_policy_denied` 403.
 
@@ -323,7 +323,7 @@ does not collide with a real name: `runs.exec` stays, and `runs_exec` is added w
 ``Stable alias of `runs.exec`: the same tool and arguments.`` followed by the original text. A
 harness registers the alias verbatim, so the model can call the name an error sentence uses.
 
-A `tools/call` naming the alias works too: the console rewrites `runs_exec` to `runs.exec` only
+A `tools/call` naming the alias works too: the hub entry rewrites `runs_exec` to `runs.exec` only
 when the credential does not permit the presented name itself and exactly one permitted tool
 flattens to it. An exact (or wildcard) permission always wins, so a real tool that happens to look
 flattened is never redirected; an alias that matches two permitted tools is left alone and refused
@@ -451,7 +451,7 @@ must also pass `session` (see [Runs and transactions from a client](#runs-and-tr
 
 A client credential cannot begin a device-scope transaction, and a session-less machine call
 without one is refused `session_required`. For a `runs.exec` with neither `session` nor `txn` (an
-empty `txn` counts as absent), when the credential permits `terminal.create`, the console opens a
+empty `txn` counts as absent), when the credential permits `terminal.create`, the control role opens a
 PTY session and a session-bound transaction under the caller's own grant, tags the call with the
 transaction, and ends it after the answer: commit on success; abort and close the session when the
 run failed or the exchange timed out. The run's answer keeps its facts and gains the ids beside
@@ -464,7 +464,7 @@ them, in both the text JSON and `structuredContent`:
 An explicit `txn` or `session` is forwarded exactly as before, with no session created. A grant
 that cannot reach `terminal.create` is unchanged too: the call is forwarded untagged and the
 device's own gate answers. If the caller already holds a working transaction, `txn.begin` is
-refused `txn_already_open`: the console returns that refusal as HTTP 502
+refused `txn_already_open`: the hub entry returns that refusal as HTTP 502
 `transaction_unavailable`, closes the session it opened, and does not abort the caller's record.
 
 ### When a transaction has ended
@@ -514,7 +514,7 @@ Below is the grant path, for a session. For the same client with a fixed credent
   config:
     serverName: summrise-device
     transport: streamable-http
-    url: https://console.example.com/mcp/<device-id>
+    url: https://hub.example.com/mcp/<device-id>
     headers:
       Authorization: !!js '`Bearer ${process.env.SUMMRISE_GRANT}`'
 ```
@@ -523,7 +523,7 @@ Put the hex in `SUMMRISE_GRANT` for that process; do not commit it. The tools ap
 `mcp__summrise-device__<tool>`. A new grant means a new `SUMMRISE_GRANT`; the token form above has no
 grant to renew.
 
-Both forms need the two edge headers if the console is behind Cloudflare Access with a
+Both forms need the two edge headers if the hub entry is behind Cloudflare Access with a
 **service-token** policy for the endpoint:
 
 ```yaml
@@ -533,7 +533,7 @@ Both forms need the two edge headers if the console is behind Cloudflare Access 
 
 ## Cloudflare Access
 
-The endpoint must be its own Access application for `console.example.com/mcp/*` — the wildcard path,
+The endpoint must be its own Access application for `hub.example.com/mcp/*` — the wildcard path,
 **not** the exact `/mcp`, which is the hub entry page's own envelope and takes the page's principal
 credential rather than an MCP bearer:
 
@@ -542,7 +542,7 @@ credential rather than an MCP bearer:
 - **service token** — the client sends the two `CF-Access-*` headers, and the bearer is still required.
 
 Do **not** add the AI client to the operator application. Any verified Access JWT, including a
-service token, is a full operator in this console: it can mint any grant, read the audit and delete
+service token, is a full operator on this hub entry: it can mint any grant, read the audit and delete
 devices. The bearer would then be a hint rather than a boundary. The endpoint's app-level authorization
 is the bearer — grant or token — never the Access identity.
 
@@ -551,9 +551,9 @@ A loopback or tunnel deployment without Access needs no dashboard step.
 ## Security
 
 - **A grant or a device token names one device.** A grant names the device id and the path must
-  match it; a device token is bound to one device at creation, and the console refuses a path that
+  match it; a device token is bound to one device at creation, and the hub entry refuses a path that
   names another. An aggregate token names a list and is accepted only on `/mcp/all`.
-- **Tool scope is enforced twice:** the console refuses a `tools/call` outside the grant before the
+- **Tool scope is enforced twice:** the hub entry refuses a `tools/call` outside the grant before the
   frame leaves (for a token, outside the token's tool set), and the device re-verifies the same signed
   bytes offline.
 - **Grants cannot be revoked before expiry.** Rotate by minting a new grant and letting the old one
@@ -568,11 +568,11 @@ A loopback or tunnel deployment without Access needs no dashboard step.
 - **A frame runs once.** Every grant carries a signed nonce; the device remembers the ones it has
   admitted and refuses a repeat (`error_kind:"replay"`), so a captured frame cannot re-run a call.
   A grant signed before this existed (no nonce) is still accepted.
-- **The device checks, in order:** the grant's signature against the console's key, that the grant
+- **The device checks, in order:** the grant's signature against the hub entry's grant key, that the grant
   names this device, the expiry (with five minutes of clock skew), the tool against the grant's list,
   and the nonce. A failure in any of them is a JSON-RPC `-32001` and a `deny` line in
   `events.jsonl`; none of them reaches the capability.
-- **The device's audit names the credential.** A console-channel call authorized by a permanent token
+- **The device's audit names the credential.** A hub-entry call authorized by a permanent token
   records that token's `id` (never the secret); calls through the device's own page record
   `transport:"panel"`; a mesh peer records its public key.
 
@@ -582,7 +582,7 @@ A loopback or tunnel deployment without Access needs no dashboard step.
 - No SSE: a `GET` on the path is `405`, and the official client tolerates that.
 - `tools/list` is answered by the device, so an offline device cannot list its tools. A plugin's
   tools are in that list only while it is `running`. The optional capability filter and the stable
-  aliases are answered by the console around that answer.
+  aliases are answered by the hub entry around that answer.
 - A plugin call is one at a time per plugin and times out after 120 s with `PLUGIN_TIMEOUT`; the
   device stays healthy and the plugin is not killed for a slow call.
 - The body cap is 8 MiB (the device's own `/mcp` cap); files are base64 and capped at 1 MiB.
@@ -596,20 +596,20 @@ A loopback or tunnel deployment without Access needs no dashboard step.
 ## A quick check
 
 ```bash
-curl -sS -X POST "https://console.example.com/mcp/<device-id>" \
+curl -sS -X POST "https://hub.example.com/mcp/<device-id>" \
   -H "authorization: Bearer $GRANT_HEX" \
   -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 ```
 
-The result carries `"protocolVersion":"2025-06-18"`, `"serverInfo":{"name":"summrise-console",...}`,
+The result carries `"protocolVersion":"2025-06-18"`, `"serverInfo":{"name":"summrise-entry",...}`,
 and instructions naming the one device. Send `tools/list` to see the grant's capability tools
 (for a token, the token's tools) and the transaction control tools. Then make the standalone read
 permitted by the minimal grant above:
 
 ```bash
-curl -sS -X POST "https://console.example.com/mcp/<device-id>" \
+curl -sS -X POST "https://hub.example.com/mcp/<device-id>" \
   -H "authorization: Bearer $GRANT_HEX" \
   -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
@@ -621,18 +621,19 @@ that transaction is working, the file call's arguments include both `path` and `
 read is not the first-call path for this inspection-only grant.
 
 The credential above is a grant. Send an `srm_…` token instead to exercise the permanent-token path:
-the console mints the 60-second grant behind the request, and the response is the same.
+the hub entry mints the 60-second grant behind the request, and the response is the same.
 
 The transport shape was verified with the official DeepSeek Harness MCP client
 (`@modelcontextprotocol/client`, `StreamableHTTPClientTransport`) against this endpoint itself, with a
 fake device behind it: `initialize`, `tools/list` (filtered to the grant) and `tools/call` all
 succeeded, with no `Mcp-Session-Id` and with the client's post-initialize `GET` (SSE) answered `405`
-and tolerated. The canary is the `#[ignore]`d `the_official_mcp_client_can_connect` test in the
-console suite; it prints the endpoint and a short-lived grant for the client.
+and tolerated. The old console-suite canary (`the_official_mcp_client_can_connect`) retired with
+the console crate in C5e; the entry's MCP tests (`device/device/src/entry/mcp/tests/`) cover the
+same transport shapes against a fake device.
 
-The deployed endpoint was verified with the same client against a real device on 2026-10-26:
+On 2026-10-26 the deployed endpoint was verified with the same client against a real device:
 `initialize`, `tools/list` (filtered to the grant) and `tools/call host.facts` answered through the
-console's public Access edge, with the operator's service token for the test and the grant still the
-endpoint's authorization. The first public call failed at the edge and the same grant answered on
+then-console's public Access edge, with the operator's service token for the test and the grant
+still the endpoint's authorization. The first public call failed at the edge and the same grant answered on
 retry; see `RELEASE.md` for the tunnel caveat. The AI client's own gate is the separate `/mcp/*`
 application described above.

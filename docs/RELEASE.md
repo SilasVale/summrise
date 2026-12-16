@@ -4,23 +4,25 @@ Three version streams ship from this repository and none of them is deployed by 
 
 | stream | what it is | how it reaches a machine |
 |---|---|---|
-| **device runtime** | `summrise-launch` + `summrise-device`, the Windows service | the installer, or the device's own update check against the mirror |
-| **console** | `summrise-console`, the operator's surface | built here, fetched by the host and swapped by `scripts/stage-console-deploy.bash` (see `docs/console-deploy.md`) |
-| **console page** | React 19, built into one HTML file and embedded in the signed runtime binaries (device local page + console hub page; console until C5e) | inside the device/console binaries — no separate deploy, no Node at runtime |
+| **device runtime** | `summrise-launch` + `summrise-device`, the Windows service (and the Linux hub role) | the installer, or the device's own update check against the mirror |
+| **page** | React 19, built into one HTML file and embedded in the signed runtime binary (device local page + hub entry page; the separate console role retired in C5e) | inside the device binary — no separate deploy, no Node at runtime |
 
-They share a version number because they are released together, but a *device* release does not redeploy a
-*console*, and a console deploy does not touch a device.
+The device runtime and the embedded page share a version number because they are released together in
+the same signed artifacts; C5e retired the separate `summrise-console` service, so there is no console
+deploy stream any more. Deploying the hub (M6) is a separate operator step; a device release does not
+touch it.
 
 Three library crates ship inside those binaries rather than as artifacts of their own: `summrise-bus` (the
 journal and its sequence), `summrise-plugin-host` (the supervised plugin host) and `summrise-console-page` (the
-page role). The workspace's unit-test and clippy jobs name every crate, and the installer builds the four exes
-— `summrise-launch`, `summrise-device`, `summrise-console`, `summrise-helper` — with an existence check before
+page role). The workspace's unit-test and clippy jobs name every crate, and the installer builds the three exes
+— `summrise-launch`, `summrise-device`, `summrise-helper` — with an existence check before
 `makensis` runs. It also builds and packages the Electron desktop payload (`SummriseDesktop.exe` +
 `resources\app.asar`, owned by `device/desktop-electron`), which is the Run/shortcut target and the only
 desktop shell; no Rust tray binary ships (P2 retired the old role; the installer and uninstaller still delete
 a stale `summrise-shell.exe` from an older release). `verify-release.sh` and `scripts/verify-release.py` keep
-those facts straight (see "Proving it landed"). The P2 interim release asset set is **4 roles / 14 assets**
-(`launch`, `device`, `console`, `setup` plus the six fixed documents); the console role remains until C5e.
+those facts straight (see "Proving it landed"). The current release asset set is **3 roles / 12 assets**
+(`launch`, `device`, `setup` plus the six fixed documents; C5e retired the console role — the 4/14 P2
+interim set is the pre-C5e history).
 
 > **2026-12-12 前瞻注记（L3047）**：下一版 release 记录的 known limits 若沿用 2.0.46 节句式，须写明：`runs_exit` 的 `:863` refusal-marker flake 已在 main 修复（`05442aba`），不再适用 rerun-once 条款；`finalize_check_cli` 的 stdin EPIPE flake 已修复（`4f155a4b`）。以当版 release notes 的 known limits 为准。（2.0.46 节原文为发布时记录，不回写。）
 
@@ -68,16 +70,16 @@ those facts straight (see "Proving it landed"). The P2 interim release asset set
   `SummriseDesktop.exe --self-check` on stdout plus the tray's **Copy shell diagnostics** and
   **About Summrise** rows (no credentials). `--check-window` remains local-entry only.
 
-**Release roles and assets (interim P2 set).**
+**Release roles and assets (interim P2 set; historical — C5e superseded it with 3 roles / 12 assets).**
 
 - The shell role retired: `scripts/stage-release-bundle.py`, `scripts/finalize-release.py`,
   `scripts/verify-release.py` (`DEFAULT_EXPECTED_COUNT=14`), the Rust release-bundle
   model/consts/stage CLI/asset names, the finalize-check and release-bundle fixtures, and the role
   contract cover **`launch`, `device`, `console`, `setup`** (14 assets; the six fixed documents are
   unchanged). `builtin-2042` still expects its historical 16-asset set.
-- The **console role/assets remain** in the P2 interim set (Lead ruling: keep the pre-M4/M4 state;
-  console removal is not part of P2). C5e removes the console role and assets; see the handoff
-  below. `scripts/deploy/*` and nginx retain their shell forbidden/legacy rollback allowlists
+- The **console role/assets remained** in the P2 interim set (Lead ruling: keep the pre-M4/M4 state;
+  console removal was not part of P2). C5e has since removed the console role and assets: the current
+  set is 3 roles / 12 assets; the handoff notes below are kept as the P2 record. `scripts/deploy/*` and nginx retain their shell forbidden/legacy rollback allowlists
   (final-deploy lane).
 - Policy crates `device/summrise-shell-policy` and `device/summrise-url-policy` remain workspace
   members. The Electron tree ships the committed wasm/glue built from these crates and its Node
@@ -97,7 +99,8 @@ manually reinstall the previous signed release per `final-deploy` §6 phase 7/§
 `SummriseDesktop.exe`/`summrise-helper.exe` before running an older Setup that does not know the
 Electron payload (or uninstall P2 first), so no second desktop owner remains. Data is preserved.
 
-**C5e handoff (console/asset removal; exact P2 touch points).**
+**C5e handoff (console/asset removal; exact P2 touch points — completed in C5e, branch
+`feat/c5e-console-retire`; kept as the P2 record).**
 
 - `device/installer/summrise.nsi`: flat `summrise-console.exe` copy/guards, console asset
   (`/CONSOLE=`/`/CODE=`) auto-enrol and finish-page console copy/text, uninstall delete, console
@@ -113,10 +116,11 @@ Electron payload (or uninstall P2 first), so no second desktop owner remains. Da
   `summrise-console*`); the release-bundle and finalize-check fixtures/generators and the
   role-contract test (`EXPECTED_ROLES`, `COUNT`, `RETIRED`); docs (`RELEASE.md`,
   `RELEASE-FINALIZE.md`) counts and role lists.
-- `device/console/**`, `device/console-page/**`, `scripts/console-deploy.sh`, `scripts/deploy/*`
-  and nginx console handling; `/api/host`'s `shell` fact (`device/device/src/host/facts.rs`)
-  currently reports `shell.present: false` after P2 and belongs to the same device/console
-  cleanup, as does the stale `summrise-shell` prose in `device/device/src/helper.rs`.
+- `device/console/**` (deleted in C5e), `device/console-page/**` (kept as the page role),
+  `scripts/console-deploy.sh` (deleted in C5e), `scripts/deploy/*` (handoff, untouched) and nginx
+  console handling (M6 operator work); `/api/host`'s `shell` fact (`device/device/src/host/facts.rs`)
+  reports `shell.present: false` after P2 and belongs to the device/console cleanup follow-up, as
+  does the stale `summrise-shell` prose in `device/device/src/helper.rs`.
 - `scripts/deploy/candidate-check.py` still forbids `summrise-shell*` and `summrise-console*`
   assets; after C5e the console entry belongs in the final-deploy allowlist cleanup.
 
@@ -134,8 +138,8 @@ note log (logging.rs unchanged), and `%LOCALAPPDATA%\Summrise` also holds `deskt
 > This section is the P1 handoff record, not a published-release record. The branch is
 > `feat/electron-p1` rebased onto current main (`a5ec546b`, which already carries P0, M5/M5-P6, P3
 > completion and the deploy/R0 release tooling): commits `1639506f` (G3 helper owner), `fbc5466a`
-> (G7 hub/local entry), `5e3c6f16` (G1/G10 installer, launcher, CI, publish), plus this docs commit. M4/C5d/C5e (console/asset removal) has not landed, so console
-> handling and `scripts/console-deploy.sh` remain; P1's Electron switch is additive. Evidence:
+> (G7 hub/local entry), `5e3c6f16` (G1/G10 installer, launcher, CI, publish), plus this docs commit. M4/C5d/C5e (console/asset removal) had not landed at that base; C5e has
+> since retired the console role and `scripts/console-deploy.sh`. P1's Electron switch is additive. Evidence:
 > `/mnt/build/lanes24/electron-p1-exec.md`; logs `/mnt/build/lanes24/electron-p1-logs/`. Draft
 > release notes: [P1 canary release notes draft](release-notes-p1-electron-canary.md).
 
@@ -198,8 +202,9 @@ fix forward or manually reinstall 2.0.50 (per `final-deploy` §6 phase 7/§8.2).
 and the previous signed 2.0.50 rollback rehearsal are still to be run and recorded in the P1
 acceptance evidence before the canary is called accepted.
 
-**C5d/C5e handoff (pre-M4 base).** Console handling and `scripts/console-deploy.sh` remain in this
-tree because M4 has not landed; when console/asset leaves, flip/remove these P1-touched console
+**C5d/C5e handoff (pre-M4 base; completed in C5e — kept as the P1 record).** Console handling and
+`scripts/console-deploy.sh` remained in the tree at that base because M4 had not landed; C5e removed
+them. The P1-touched console
 items while preserving the P1 desktop/helper/WebView2/Run assertions:
 
 - `device/installer/summrise.nsi`: flat `summrise-console.exe` copy/guards, console asset
@@ -269,8 +274,8 @@ cmd swapped the binary (`.bak-2.0.49` kept beside the live exe; host re-hash mat
 page step **failed and self-rolled-back the page directory**: 2.0.50 serves a configured page
 directory only behind a signed `page-subkey.json` + `page-manifest.json` chain (C2/B5, absent in
 2.0.49), the staged page zip carries only `index.html` + `icon.png`, and no signing producer
-exists at this baseline — every page request answered 500 (`os error 2`). Per `docs/console-deploy.md`
-("Disable the override") the `SUMMRISE_CONSOLE_PAGE_DIR` line was removed from `run-console.cmd`
+exists at this baseline — every page request answered 500 (`os error 2`). Per the (now retired)
+console deploy runbook ("Disable the override") the `SUMMRISE_CONSOLE_PAGE_DIR` line was removed from `run-console.cmd`
 (backup `run-console.cmd.bak-rel2050-20261215` on the host) and the task restarted; the console now
 serves the embedded page, byte-identical to the staged page by the lockstep manifest. The deploy
 cmd was not re-run and the binary was not rolled back. `stage-installer-2.0.50.cmd` copied the
@@ -292,7 +297,7 @@ writing temp downloads (curl 23, full `/tmp` tmpfs) and are not asset failures.
 | source / tag | `70433cacf5f314deb178d9b3cbae383d2da1a9a9`; annotated `v2.0.50` tag object `62bb18754ebf26eedefff36efd9a48a6edbe28f0` (peeled = source) |
 | public pointer | `c6be610981c1f51177e01b2741299c21cd6420d2fcfb702bf61e73c257e7e630`, `605`, channel `canary`; `pointer_previous` = 2.0.49 raw sha `9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27` |
 | finalize receipt | **gap**: stopped at pointer-public proof, `failure.json` `STOPPED` in `E/evidence-2.0.50/release-final-59br80sg/`; no `result.json` exists or was forged; independent proof in `E/evidence-2.0.50/release-final-59br80sg-posthoc/` |
-| console deployment | `2.0.50` on `DESKTOP-9VH92BJ` 2026-12-15 (exe `bf55e3a4…`, `.bak-2.0.49` retained); page-directory swap failed on the missing signed chain and was auto-rolled-back by its own script, override then disabled per `docs/console-deploy.md` and the embedded (lockstep-identical) page served; installer staged `9d07f6f2…`, old setups kept |
+| console deployment | `2.0.50` on `DESKTOP-9VH92BJ` 2026-12-15 (exe `bf55e3a4…`, `.bak-2.0.49` retained); page-directory swap failed on the missing signed chain and was auto-rolled-back by its own script, override then disabled per the (now retired) console deploy runbook and the embedded (lockstep-identical) page served; installer staged `9d07f6f2…`, old setups kept |
 | verdict | `41 PASS / 0 FAIL` / `PASS` (S6 verifier re-run 2026-12-15T02:00Z); `/health`, page meta and `/installer` all read `2.0.50` |
 | known limits | page-directory serving is broken at this baseline for any version until a signing producer for `page-subkey.json`/`page-manifest.json` exists — the host runs on the embedded page (re-enable the override only with a signed directory); adapter pointer-permission fix (`dc53ba88`) is post-tag on main, not in the `v2.0.50` source; S4 terminal receipt unclosed (see above); device services are a separate lane and were not touched by this console deploy |
 
@@ -706,7 +711,8 @@ GitHub release at load and links to it; it never hardcodes a version. Readings m
 The 2026-10-28 table that used to sit here is history only: it named `v0.3.12` as the published
 release, `0.3.152` on the canary mirror and `0.3.153` on the console, and noted this branch was 226
 commits ahead of `origin/main`. None of those 0.3.x numbers describes what is live today. Current
-device and console rollout detail is tracked separately in `docs/console-deploy.md`.
+device and console rollout detail was tracked separately in the retired console deploy runbook; C5e
+deleted it, and the M6 runbooks under `deploy/runbooks/` own the hub deployment record.
 
 ## The console's stderr is a file now
 

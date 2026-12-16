@@ -1,6 +1,6 @@
 # Quick start: an installed device to a first call
 
-The short path: install, enrol, open the console, connect a client, make a call, add a plugin. The
+The short path: install, enrol, open the hub page, connect a client, make a call, add a plugin. The
 long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (the endpoint, tokens and grants) and
 [`PLUGINS.md`](PLUGINS.md) (the plugin contract). The product statement is
 [`PRODUCT.md`](PRODUCT.md).
@@ -24,7 +24,7 @@ Published canary devices listen on `127.0.0.1:18090`; the compiled default **773
 **18080** default are refused on those builds (18080 was the pre-1.3 installer default). The
 authoritative value is the port in `<data>\device.port` (`%ProgramData%\Summrise\device.port`): the
 service is up when `curl http://127.0.0.1:<port>/api/health` answers (`18090` on today's canary).
-From another machine neither port is reachable, and the console is the remote surface.
+From another machine neither port is reachable, and the hub entry is the remote surface.
 
 The tray finds the port without a constant: the device writes `<data>\device.port` (SYSTEM-only)
 **and** `%ProgramData%\SummriseHelper\device.port`, which inherits ProgramData's user-read ACL; the
@@ -33,39 +33,40 @@ neither dials 7737 — the symptom that looks like "the tray is dead and 7737 do
 
 ## 2. Enrol the machine
 
-In the console, **Machines → Add a machine**. It mints a one-time code (15 minutes) and prints the
+In the page, **Machines → Add a machine**. It mints a one-time code (15 minutes) and prints the
 command that spends it. Either path spends the code once:
 
 - **At the machine:** on the device's local page, open **Device → Machine → Enrol this machine**,
-  paste the console URL and the one-time code, and press **Enroll**. Tick **Replace an existing
+  paste the hub entry URL and the one-time code, and press **Enroll**. Tick **Replace an existing
   enrollment** only to rotate this machine's token. A successful enrollment on a supervised
   install asks the launcher to restart the app; the page says so.
 - **From an elevated command line:**
 
   ```bat
-  summrise-device.exe --enroll <console-url> <code> --data C:\ProgramData\Summrise
+  summrise-device.exe --enroll <hub-entry-url> <code> --data C:\ProgramData\Summrise
   ```
 
-  Add `--force` to replace an existing registration, and `--allow-plaintext` only for a console on a
-  trusted plaintext tunnel. After a command-line enrollment, restart the service yourself:
+  Add `--force` to replace an existing registration, and `--allow-plaintext` only for a hub entry on
+  a trusted plaintext tunnel. After a command-line enrollment, restart the service yourself:
 
   ```bat
   sc stop SummriseLaunch
   sc start SummriseLaunch
   ```
 
-The app builds its console link at boot. The machine appears online in **Machines** when the channel
-is up.
+The app reads its deployment link at boot; `--mesh-broker` enables the mesh transport. The machine
+appears in **Machines** once enrolled.
 
-## 3. Open the console
+## 3. Open the hub page
 
 Sign in with the operator token. The browser keeps an **HttpOnly session cookie**; a reload preserves
 the session while it is valid.
 
-The global destinations are **Overview**, **Machines**, **Activity** and **Access**. Overview shows
-the fleet at a glance; Machines lists each machine, its build and when it was last seen. Choose a
-machine to open **Device → Overview**. Its workspace has **Overview**, **Terminal**, **Screen**,
-**Files**, **Runs**, **Tools**, **Memory**, **Machine** and **Events** sections.
+The five global destinations are **Overview**, **Machines**, **Activity**, **Access** and **Device**.
+Overview shows the fleet at a glance; Machines lists each machine, its build and when it was last
+seen. Choose a machine to open **Device → Terminal**. Its workspace has six tabs — **Terminal**,
+**Screen**, **Files**, **Runs**, **Tools** and **Machine**; the **Events** journal is a section inside
+the workspace.
 
 Device Overview shows the machine's state, build, activity and tool counts. **Connect a client**
 opens the quick sheet from Overview, Device or the account menu; **All activity** opens the full
@@ -83,7 +84,7 @@ and tokens** (the token list and the client configuration share the second tab).
    Authorization: Bearer srm_<64 lowercase hex characters>
    ```
 
-   The path is the device id (64 lowercase hex characters); the console knows it, and the endpoint
+   The path is the device id (64 lowercase hex characters); the hub entry knows it, and the endpoint
    shown in the sheet is the one to copy.
 
 2. **Tokens → Create token.** Choose **this machine** for the endpoint above. Name it, choose the
@@ -204,7 +205,7 @@ shows a live session and lets you take the keyboard back.
 
 You can also skip the client for a first look: **Device → Tools** lists every tool the machine
 advertises with its schema. To call one, mint a token for it in **Access → Tokens** or **Connect →
-Tokens** and use a client; the console does not run tools from the catalogue.
+Tokens** and use a client; the page does not run tools from the catalogue.
 
 ## 6. Add a plugin
 
@@ -218,7 +219,7 @@ on the device; its tools appear behind the same endpoint, under the same token, 
    Copy-Item -Recurse examples\plugins\hello C:\SummrisePlugin\hello
    ```
 
-2. In the console, **Device → Tools → Plugins → Add plugin**, paste `C:\SummrisePlugin\hello`. The path field calls
+2. In the page, **Device → Tools → Plugins → Add plugin**, paste `C:\SummrisePlugin\hello`. The path field calls
    `plugins.inspect`, which reads the manifest and starts nothing; **Add and run** stays disabled
    until the path is valid. The trust sentence is above the button:
 
@@ -233,8 +234,8 @@ on the device; its tools appear behind the same endpoint, under the same token, 
    example in [`PLUGINS.md`](PLUGINS.md#installing-a-plugin-over-mcp) also passes `txn` to `plugins.add`.
 
 **Remove** forgets the plugin and stops its process; it never deletes `C:\SummrisePlugin\hello`. The
-full contract is [`PLUGINS.md`](PLUGINS.md). On the console host,
-`scripts/real-plugin-check.ps1` runs the same path end to end and prints `REAL_PLUGIN_OK`.
+full contract is [`PLUGINS.md`](PLUGINS.md). The old console-host end-to-end script retired with
+the console crate in C5e; the page path above and the device's own tests are the current proof.
 
 ## 7. Revoke the token
 
@@ -243,9 +244,9 @@ and the value is never shown again. Create a new token and update the client's c
 should keep working. This is the brake: the token names the tools and the destructive consent, and
 revocation is immediate for new calls.
 
-## 8. Local only: no console
+## 8. Local only: no hub entry
 
-A device is usable by the machine it runs on with no console at all. The install token at `<data>/token`
+A device is usable by the machine it runs on with no hub entry at all. The install token at `<data>/token`
 — `C:\ProgramData\Summrise\token` on a default Windows install — is the local owner credential:
 reading that file (`Get-Content C:\ProgramData\Summrise\token`, as an administrator) is what proves
 you own the box, and a call bearing it is authorized, including destructive tools, with no grant
@@ -276,10 +277,10 @@ Authorization: Bearer <contents of C:\ProgramData\Summrise\token>
 | `session_required` | A client token or grant tried to begin without a live terminal session, or called a Required tool without its session-bound transaction. Create an authorized session, begin with `session` and `purpose`, then inherit it on terminal calls or pass its `txn` id to a Required tool that names no session. |
 | `txn_ended` | The transaction was already committed or aborted. Begin a new transaction for new work; close the terminal while its transaction is working, before ending it. |
 | `404`, `no_such_device` | The id in the endpoint is not a registered device (for a valid grant: the device was removed). Copy the endpoint from Connect again. |
-| `503` with `retry_after_ms` | The device has no open channel or its queue is full — offline, between reconnects, or busy. Retry after that many milliseconds; the machine's row in Machines says whether it is back. |
-| The machine says **offline** right after command-line enrolment | The console link is built at boot: restart `SummriseLaunch` (the commands in step 2). |
-| The machine stays **offline** after the restart | The device cannot reach the console over outbound HTTPS, or enrolment did not complete. **Last seen** is the last contact, and the retry sentence is one attempt behind, because a device cannot report the connection that failed. |
-| `http://<machine>:7737` does not open | The device binds `127.0.0.1` only, and the installer passes the publish's port (`18090` for these builds), not the compiled default 7737. Open the console; the panel is only for someone on the box. If the **tray** also points at 7737, the desktop host could not read its port file: check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
+| `503` with `retry_after_ms` | The device has no open mesh route or its queue is full — offline, between reconnects, or busy. Retry after that many milliseconds; the machine's row in Machines says whether it is back. |
+| The machine says **offline** right after command-line enrolment | The deployment link is read at boot: restart `SummriseLaunch` (the commands in step 2). |
+| The machine stays **offline** after the restart | The device cannot reach the hub entry over outbound HTTPS (mesh registration), or enrolment did not complete. **Last seen** is the last contact, and the retry sentence is one attempt behind, because a device cannot report the connection that failed. |
+| `http://<machine>:7737` does not open | The device binds `127.0.0.1` only, and the installer passes the publish's port (`18090` for these builds), not the compiled default 7737. Open the hub page; the panel is only for someone on the box. If the **tray** also points at 7737, the desktop host could not read its port file: check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
 | No tray icon after an upgrade | The installer stops a stale `summrise-shell.exe` from an older release plus `SummriseDesktop.exe`/`summrise-helper.exe`, replaces `desktop\`, and refreshes the Run value (`SummriseShell`), both shortcuts and the one-shot `SummriseShellStart` task. The Run entry starts `<install>\desktop\SummriseDesktop.exe` with zero arguments at sign-in. In a signed-in session where the tray is still missing, run `summrise-launch.exe --start-shell --install <install>` or start `<install>\desktop\SummriseDesktop.exe` there. |
 | `PLUGIN_TIMEOUT` from a plugin tool | The plugin did not answer inside 120 s. The call may still be running; read the plugin's log in **Tools → Plugins → Logs**, then retry. |
 | Plugins says the machine needs a newer Summrise | The device build has no plugin host. The endpoint and the built-ins still work; update the device to add plugins. |

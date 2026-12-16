@@ -44,7 +44,7 @@ object the hub organizes.
 | **Record** | the audit row every call leaves, and the token scope that allowed it | an action nobody can attribute, or a permission nobody can revoke |
 | **Reachability** | how the operator gets to the device: the console from anywhere, the device's own local page on the machine | a device unreachable exactly when it is wanted |
 
-A **grant** is an internal wire format between the console and the device, not a noun the operator
+A **grant** is an internal wire format between the hub entry's control role and the device, not a noun the operator
 manages. The consent the operator gives is the **token**: which tools, which device, destructive or
 not. There is no approval queue in the console and no ninety-second hold; the decision happens when
 the token is minted, and the record shows every call it made.
@@ -69,9 +69,9 @@ Five promises, in the order an operator feels them. Each names the code that kee
    repairs what is missing, swaps only against a signed release document. A bad network is a design
    input. *(summrise-launch; release signatures; the repair path.)*
 5. **Distance — the operator can be anywhere.** The device dials out; nothing listens inbound by
-   default. One console sees the fleet. The device's local page at `127.0.0.1` still works when the
-   console does not, and it is the only surface that can say why the console cannot. *(the console
-   channel; the local React page.)*
+   default. One hub entry sees the fleet. The device's local page at `127.0.0.1` still works when
+   the hub entry does not, and it is the only surface that can say why the hub entry cannot. *(the
+   hub entry over the mesh; the local React page.)*
 
 ## The five surfaces
 
@@ -113,9 +113,9 @@ permanent rail seat, and a sixth destination needs a deletion in the same change
 - **Not an orchestrator.** Tasks, plans, teams and conversation threads belong to the agent client.
 - **No runtime Node in the console; one desktop shell.** One launcher, one app, one console, one
   desktop shell. The operator page is React 19 built at build time into one HTML file and embedded
-  in the signed runtime artifacts: the device runtime serves it at the local entry and, while the
-  console role remains in the P2 interim set (C5e removes it), the console serves the same page at
-  the hub entry. There is no npm install or Node runtime on the machine. The one desktop shell is
+  in the signed runtime artifacts: the device runtime serves it at the local entry and at the hub
+  entry (the separate console role retired in C5e). There is no npm install or Node runtime on the
+  machine. The one desktop shell is
   Electron (`SummriseDesktop.exe`, built from `device/desktop-electron`, with its pinned
   Electron/Chromium):
   a tray and main window over the hub page with the local entry at `/` when the hub is unreachable,
@@ -203,6 +203,7 @@ The free path stays free, and no process listens on a non-loopback socket on a d
   `assets/lang-zh.js` under `landing/public/assets/`, both checked by `landing/check.mjs`.
 - `README.md`, `docs/QUICKSTART.md`, `docs/CONNECT-MCP.md`, `docs/PLUGINS.md` — how to install,
   connect and write a plugin.
-- `device/console-page/web/` — the React page; `device/console/` — the Rust console that embeds it.
+- `device/console-page/web/` — the React page; `device/console-page/` — the embedded static role the
+  device entry serves.
 
 When the story changes, it changes here first; everything else points at it.

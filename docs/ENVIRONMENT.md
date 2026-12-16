@@ -107,9 +107,7 @@ gates (owned elsewhere; untouched by S5 P4).
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_P3_CLAIMS` | `device/console/src/control_plane.rs:20,24` | off | `1` | The console emits the signed enrolment credential in the registration answer and the token file. | operator-gate | unset |
-| `SUMMRISE_P3_PRINCIPALS` | `device/console/src/http.rs:332` | off | `1` | The principal control plane: members, join codes, role revocation. | operator-gate | unset |
-| `SUMMRISE_C4_MAX_AGE` | `device/device/src/remote.rs:52` | off | `1` | Bounds the remaining life of every epoch-bearing credential this device admits to the console's maximum age plus the clock skew. | operator-gate | unset |
+| `SUMMRISE_C4_MAX_AGE` | `device/device/src/remote/admission.rs:24` | off | `1` | Bounds the remaining life of every epoch-bearing credential this device admits to the control role's maximum age plus the clock skew. | operator-gate | unset |
 | `SUMMRISE_C4_EPOCH_CONFIRM` | `device/device/src/remote.rs:90` | off | `1` | Refuses an equal-epoch credential while the device's epoch pin has not been confirmed by a signed fact. | operator-gate | unset |
 ## Default-on gates
 
@@ -146,8 +144,8 @@ binary's identity.
 |---|---|---|---|---|---|---|
 | `SUMMRISE_LAUNCHER_PUBKEY` | `device/launch/src/lib.rs:69` | zero placeholder: every seed is refused by name | hex Ed25519 public key | Pins the launcher key - the install boundary. Changing it is a full-reinstall boundary. | build | rebuild |
 | `SUMMRISE_RELEASE_PUBKEY` | `device/launch/src/lib.rs:81`; `device/device/src/update.rs:84` | zero placeholder: updates fail closed | hex Ed25519 public key | Pins the release key that signs manifests and artifacts. | build | rebuild |
-| `SUMMRISE_CONSOLE_GRANT_KEY` | `device/device/src/console.rs:78`; resolved as the hub root anchor in `device/device/src/hub.rs` (`build_root_pin`) and `device/control/src/config.rs` (`load_root_anchor`) | all-zero placeholder: hub boot refuses `root_anchor_missing` unless `--root-public-key-file`/`control.root_public_key_file` names an anchor; the mesh link never arms without a real build pin | hex Ed25519 public key | Pins the workspace root anchor at build time: grants, assertions, enrollment credentials, the hub's epoch subkey certificate chain and mesh trust verify against it. A configured root anchor and a real build pin must agree (`root_anchor_mismatch`); a placeholder build with a configured anchor may boot a hub but does not arm the mesh. | build | rebuild |
-| `SUMMRISE_BUILD_VERSION` | `device/console/build.rs:17`; `device/build/versioninfo.rs:155` | `CARGO_PKG_VERSION` | version string | Stamps the console and the Rust Windows VERSIONINFO. The Electron payload's version is not an environment variable: `installer.yml` and `publish-canary.bash` inject it through electron-builder's `extraMetadata` (packaged asar `package.json`/`app.getVersion()`), then `pe-face` stamps `$VERSION.0` into the PE; the committed `device/desktop-electron/package.json` stays `0.2.0`. | build | rebuild |
+| `SUMMRISE_CONSOLE_GRANT_KEY` | `device/device/src/build_pin.rs:26`; resolved as the hub root anchor in `device/device/src/hub.rs:379` (`build_root_pin`) and `device/control/src/config.rs:289` (`load_root_anchor`) | all-zero placeholder: hub boot refuses `root_anchor_missing` unless `--root-public-key-file`/`control.root_public_key_file` names an anchor; the mesh link never arms without a real build pin | hex Ed25519 public key | Pins the workspace root anchor at build time: grants, assertions, enrollment credentials, the hub's epoch subkey certificate chain and mesh trust verify against it. A configured root anchor and a real build pin must agree (`root_anchor_mismatch`); a placeholder build with a configured anchor may boot a hub but does not arm the mesh. | build | rebuild |
+| `SUMMRISE_BUILD_VERSION` | `device/build/versioninfo.rs:155`; `.github/workflows/installer.yml:78` | `CARGO_PKG_VERSION` | version string | Stamps the Rust Windows VERSIONINFO. The Electron payload's version is not an environment variable: `installer.yml` and `publish-canary.bash` inject it through electron-builder's `extraMetadata` (packaged asar `package.json`/`app.getVersion()`), then `pe-face` stamps `$VERSION.0` into the PE; the committed `device/desktop-electron/package.json` stays `0.2.0`. | build | rebuild |
 | `SUMMRISE_VERSIONINFO_FILENAME` | `device/build/versioninfo.rs:165` | `<crate>.exe` | file name | The executable file name embedded in the Windows VERSIONINFO (the resource file itself is `versioninfo.rc`). | build | rebuild |
 | `WINDRES` | `device/build/versioninfo.rs:126` | unset: search for a resource compiler | path to an existing executable | The resource compiler used to stamp the Windows VERSIONINFO; a path that does not exist fails the build by name. | build | unset |
 
@@ -162,18 +160,13 @@ binary's identity.
 | `SUMMRISE_KEYS_DIR` | `scripts/rehearse-release.sh:17`; `scripts/release-canary.sh:23` | `$HOME/canary-kit-archive-2026-10-22/keys` | directory | The release key archive the canary reads. | operator | unset |
 | `SUMMRISE_MIRROR` | `scripts/release-canary.sh:21` | required for a canary | URL | The public mirror the canary publishes to. | operator | unset |
 | `SUMMRISE_MIRROR_DIR` | `scripts/release-canary.sh:22` | required for a canary | directory | The directory that mirror serves. | operator | unset |
-| `SUMMRISE_CONSOLE` | `scripts/release-canary.sh:35` | unset: console verification skipped | URL | The console to verify against. | operator | unset |
-| `SUMMRISE_CONSOLE_VERSION` | `scripts/release-canary.sh:37` | unset: any version | version | The console version the verification expects. | operator | unset |
-| `SUMMRISE_CONSOLE_HOST_DEVICE` | `scripts/console-deploy.sh:29` | `4c718d6e…b11f687` (DESKTOP-9VH92BJ) | device id | The console host device a deploy targets. | operator | unset |
-| `SUMMRISE_CONSOLE_HOST_NAME` | `scripts/console-deploy.sh:30` | `DESKTOP-9VH92BJ` | device name | The console host name a deploy targets. | operator | unset |
-| `SUMMRISE_CONSOLE_ORIGIN` | `scripts/stage-console-deploy.bash:51` | `http://127.0.0.1:19000` | origin | The console origin the staged deploy must match. | operator | unset |
+| `SUMMRISE_CONSOLE` | `scripts/release-canary.sh:35,50` | unset: legacy console verification skipped | URL | The legacy 2.0.x console to verify against (kept for old hosts). | operator | unset |
+| `SUMMRISE_CONSOLE_VERSION` | `scripts/release-canary.sh:15,39` | unset: any version | version | The legacy console version the verification expects. | operator | unset |
 | `SUMMRISE_RELAY_HOST` | `scripts/push-via-relay.sh:11` | `100.79.21.110` | host | The SSH relay used to push. | operator | unset |
 | `SUMMRISE_RELAY_USER` | `scripts/push-via-relay.sh:12` | `ubuntu` | user | The relay's SSH user. | operator | unset |
 | `SUMMRISE_RELAY_KEY` | `scripts/push-via-relay.sh:13` | `$HOME/.ssh/imported/oci-ssh-key-2026-09-08.key` | path | The relay's SSH key. | operator | unset |
 | `SUMMRISE_RELAY_SOCKS_PORT` | `scripts/push-via-relay.sh:14` | `1080` | port | The local SOCKS port the relay opens. | operator | unset |
 | `SUMMRISE_ORPHAN_PROFILE_PREFIXES` | `scripts/kill-orphan-browsers.sh:121` | empty | colon-separated profile prefixes | Extra browser profile directories the orphan sweep may kill. | operator | unset |
-| `SUMMRISE_LIVE_CONSOLE` | `scripts/mirror-proof-console.sh:22` | `https://console.saisi.online` | origin URL | The live console origin the mirror proof compares against. | operator | unset |
-| `SUMMRISE_MIRROR_CONSOLE` | `scripts/mirror-proof-console.sh:23` | `http://127.0.0.1:17736` | origin URL | The staged mirror origin it compares. | operator | unset |
 | `SUMMRISE_LIVE_ENTRY` | `scripts/mirror-proof-entry.sh:79` | none: `--live-origin` or this variable is required | `http://` or `https://` entry origin without a trailing slash | The live hub-entry origin the entry mirror proof compares against (plain `http://` for a local/CI hub entry; the proxy's `https://` name for a deployment). | operator | unset |
 | `SUMMRISE_MIRROR_ENTRY` | `scripts/mirror-proof-entry.sh:80` | none: `--mirror-origin` or this variable is required | `http://` or `https://` entry origin without a trailing slash | The staged mirror hub-entry origin it compares; must differ from the live origin. | operator | unset |
 | `SUMMRISE_LAUNCHER_SEED` | `.github/workflows/installer.yml:89` | unset: the CI build fails | hex seed | The launcher signing seed the release CI derives the public key from. Secret. | operator | unset |
@@ -206,7 +199,7 @@ binary's identity.
 | `KILN_SUPERVISOR_BIN` | `device/kiln/src/build.rs:318` | unset: the built binary | path | The supervisor binary Kiln starts. | dev | unset |
 | `KILN_CONFIG` | `device/kiln/src/cli.rs:75` | `$XDG_CONFIG_HOME/kiln/projects.json`, else `$HOME/.config/kiln/projects.json` | path | The owner-only work configuration. | dev | unset |
 | `CHROME` | `scripts/layout-gate.mjs:158`; `scripts/perf-gate.mjs:197,537`; `scripts/device-ui-a11y.test.mjs:123` | unset: search `google-chrome`, `chromium`, … | path | The browser executable the UI gates use. | test | unset |
-| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console-page/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console-page/web/scripts/screenshot.mjs:2374` (use), `:2382` (message) | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
+| `CONSOLE_BROWSER` | `device/console-page/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console-page/web/scripts/screenshot.mjs:2374` (use), `:2382` (message) | unset | path | The browser the page harnesses use. | test | unset |
 | `PERF_GATE_CHROME` | `scripts/perf-gate.mjs:197` | unset: `CHROME` or the built-in default | path | A second browser override for the perf gate. | test | unset |
 | `PLAYWRIGHT_BROWSERS_PATH` | `scripts/layout-gate.test.mjs:19` | `$HOME/.cache/ms-playwright` | directory | Where Playwright browsers are found. | test | unset |
 | `HELLO_GREETING` | `examples/plugins/hello/plugin.ps1:11` | `hi` | string | The greeting the example plugin prints. | dev | unset |
@@ -241,12 +234,9 @@ the value is read:
 | Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `MESH_*`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
 | Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
 | The mesh relay set (`SUMMRISE_C2_RELAY_SET`) | Takes effect on the next relay connection: it is read each time a relay channel is opened. No restart. |
-| Console/control gates read at startup (`SUMMRISE_P3_PRINCIPALS`) | Restart the console/control process: they shape its state before the first request. |
-| Control gate read at the route (`SUMMRISE_P3_CLAIMS`) | Takes effect on the next request; no restart. |
 | `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
 | `SUMMRISE_HUB_ORIGIN`, `SUMMRISE_START_VISIBLE`, `SUMMRISE_WINDOW_STATE` for the Electron host | Restart `SummriseDesktop.exe` (quit from the tray and start it again, or sign out/in): all three are read once at process start. `--hub-origin` on a launch overrides the env for that process only; the Run value and shortcuts carry no arguments. |
 | The hub-origin file (`<install>\etc\hub-origin.txt`) | Read at boot; restart `SummriseDesktop.exe` to change it. The local `/session` `hub_origin` is authoritative when the local device answers. |
-| `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |
 | `SUMMRISE_LIVE_ENTRY`, `SUMMRISE_MIRROR_ENTRY` | Nothing: each invocation of `scripts/mirror-proof-entry.sh` reads them. |
 | Compile-time seams (`SUMMRISE_LAUNCHER_PUBKEY`, `SUMMRISE_RELEASE_PUBKEY`, `SUMMRISE_CONSOLE_GRANT_KEY`, `SUMMRISE_BUILD_VERSION`, `SUMMRISE_VERSIONINFO_FILENAME`, `WINDRES`) | Rebuild and re-release. Changing `SUMMRISE_LAUNCHER_PUBKEY` is a full-reinstall boundary, not an update. The Electron payload's version is injected by electron-builder `extraMetadata` and `pe-face` at build time (see `docs/OPERATIONS.md`), not by an environment variable at runtime. |
 
@@ -254,10 +244,9 @@ the value is read:
 
 - **Never set `SUMMRISE_BROWSE_ALLOW_UNLIMITED` in production.** It is the dev escape hatch that
   accepts an unmeasured browser tree when the memory ceiling cannot be enforced.
-- **Never enable the default-off gates in production as a default.** `SUMMRISE_C4_MAX_AGE`,
-  `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P3_CLAIMS` and `SUMMRISE_P3_PRINCIPALS` change admission
-  or authority. They are rollout gates: enable one in a recorded operator window, watch it, and
-  keep the rollback (unset) one restart away. S5 P4 retired `SUMMRISE_C1_VERIFY`,
+- **Never enable the default-off gates in production as a default.** `SUMMRISE_C4_MAX_AGE` and
+  `SUMMRISE_C4_EPOCH_CONFIRM` change admission or authority. They are rollout gates: enable one in
+  a recorded operator window, watch it, and keep the rollback (unset) one restart away. S5 P4 retired `SUMMRISE_C1_VERIFY`,
   `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_NODE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`,
   `SUMMRISE_P5_ROUTE`, `SUMMRISE_P4_ROUTER`, `SUMMRISE_P5_ENTRY`, `SUMMRISE_C4_CONTROL_ACK` and
   `SUMMRISE_P6_CUTOVER`; setting them is inert, and the rollback for the retired behavior is the

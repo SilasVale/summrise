@@ -2,23 +2,22 @@
 
 The two-runtime architecture
 (`docs/superpowers/specs/2026-10-20-the-two-runtime-architecture-design.md`) is implemented here
-through the phase-5 cutover: the supervisor, the app, the capability layer, the console and the
-update path. The legacy `agent/` tree is gone.
+through the phase-5 cutover: the supervisor, the app, the capability layer, the control role and
+the update path. The legacy `agent/` tree is gone.
 
-The workspace has twenty-one members (`device/Cargo.toml`), six of which own decisions and files:
+The workspace has twenty members (`device/Cargo.toml`), six of which own decisions and files:
 
 | crate | what it owns | what it may write |
 |---|---|---|
 | `core` | every decision that is a value (state schema, `authorize`, session transitions, grants, the registry) | nothing — no I/O |
 | `release` | the signed release document and its channels; **the one update decision** (`select`); the offline `summrise-release sign` tool | nothing at runtime |
 | `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (the deployment link: mesh facts and shared root; legacy name), `<data>/launcher.pid`, `<data>/app.pid` |
-| `device` | the running app: sessions, HTTP/MCP, the mesh transport, the hub entry's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json` (console-free boot credential), `<data>/console.json` (deployment link: hub origin and mesh facts; legacy name), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the hub entry's audit index when this device is the hub; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
-| `console` | the operator's remaining service: the installer, legacy stores and `/health` (the `/mcp*` doors are the hub entry's; the Ops workspace, terminal stream, screenshot store and live tool catalogue retired in S5 P2/P3, and the device channel retired in S5 P4) | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
+| `device` | the running app: sessions, HTTP/MCP, the mesh transport, the hub entry's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json` (boot credential; legacy filename kept), `<data>/console.json` (deployment link: hub origin and mesh facts; legacy name), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the hub entry's audit index when this device is the hub; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
+| `control` | the hub role's control stores and in-process router: workspace, devices, tokens, grants and pre-auth enrollment (the console service and its crate retired in C5e) | `<data>/control/` (`workspace.json`, `devices.json`, `tokens.json`, `codes.json`, `join-codes.json`, `connections.json`, `peer-revocations.json`) |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
-and its change feed), `control` (the hub role's hosted control stores and in-process control
-router), `console-page` (the embedded static page role), `plugin-host` and `plugin-sdk` (the plugin
+and its change feed), `console-page` (the embedded static page role), `plugin-host` and `plugin-sdk` (the plugin
 subsystem), `kiln` (remote compile), `helper` (`summrise-helper.exe`, the Electron-owned native
 child), `desktop-electron` (the Electron desktop shell: tray, hub/local window, helper host,
 browser sessions), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform),
@@ -89,8 +88,9 @@ started a service into `NeedsHuman` would be an install that reported success an
 
 There is one supervisor per install. `run` and the service both take a `Global\` named mutex keyed by
 a digest of the install path; a second supervisor exits non-zero and names the install instead of
-racing the first one through the swap transaction. The mutex name lives in the global namespace, so
-the console supervisor needs the privilege the service already has (Administrator or SYSTEM).
+racing the first one through the swap transaction. The mutex name lives in the global namespace, so a
+supervisor started from a non-elevated prompt needs the privilege the service already has
+(Administrator or SYSTEM).
 
 There is also one **serving app** per data directory. Before its first read or write of
 `state.json`, `summrise-device` takes an advisory lock on `<data>/device.lock` (`flock` on Unix,
@@ -121,14 +121,14 @@ loads or mints `<data>/identity.key` — the same key the mesh names — signs
 `register\n{id}\n{code}\n{ts_ms}`, and posts the body to `<hub-entry-url>/devices`. On a 200 it writes
 two files:
 
-- `<data>/console-token.json` — the console-free boot credential (`{"id":"…","token":"…"}` plus any
+- `<data>/console-token.json` — the boot credential (`{"id":"…","token":"…"}` plus any
   verified `enrollment`/`subkey` members), owner-only (0600 on Unix; on Windows a protected DACL for
   `SYSTEM` and `BUILTIN\Administrators` only, read back and refused if it is looser). The mode
   protects `<data>` before it writes either credential, so files created later inherit the same
   DACL; `--install-service` hardens the directory as well, for installs that ran the installer
   first. At start the device reads this file directly (no console link, no flag): when present it
   verifies the credential and checks that its `id` names the node's own `identity.key`. The legacy
-  file name stays until C5e renames it;
+  file name stays (C5e kept the on-disk contract);
 - `<data>/console.json` — the deployment link: merges `url` (the hub entry origin, read as
   `hub_origin`) and the mesh facts the answer names, and removes the retired `token_file`/
   `allow_plaintext` members from any existing link.
@@ -155,8 +155,10 @@ enrolment without `--force` is refused while both are still untouched.
 A supervised app cannot be given its remote flags on its command line: the SCM starts a fixed argv.
 The launcher therefore persists them as `<data>/console.json` (mode 0600 on Unix, written
 atomically), and `--enroll` merges the hub origin and mesh facts into the same file rather than
-replacing it. S5 P4 retired the device→console link and its flags: the file keeps its legacy name
-and carries the mesh facts plus, when enrolled, the hub entry origin:
+replacing it. S5 P4 retired the device→console link and its flags, and C5e deleted the console
+crate while keeping the on-disk names (`console.json`, `console-token.json`) for the
+deploy/backup/runbook contract: the file keeps its legacy name and carries the mesh facts plus,
+when enrolled, the hub entry origin:
 
 ```json
 {
@@ -266,8 +268,8 @@ the control plane is no longer plaintext. `--init-identity <path>` mints an iden
 overwriting an existing file) and prints its pin; `--print-pin --tls-identity <path>` prints an
 existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 lowercase hex), and
 a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
-exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. The console
-and the mesh client both accept a pinned `https://` broker and dial it over TLS; the plaintext
+exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. The hub entry's
+control role and the mesh client both accept a pinned `https://` broker and dial it over TLS; the plaintext
 loopback/tailnet broker stays the default and the rollback. A client of a pinned `https://` broker
 uses no CA store and no hostname check: a certificate that does not carry the pin fails the
 handshake as a typed pin mismatch, and a TLS failure never retries plaintext.
@@ -276,8 +278,8 @@ The mesh broker hop is the one TLS boundary phase 2b adds. What each hop trusts:
 
 | Hop | Terminates at | Observer sees | Protected by |
 |---|---|---|---|
-| operator -> console | console (or its proxy) | everything | console TLS / Access / operator token |
-| console -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
+| operator -> hub entry | hub entry (or its proxy) | everything | entry TLS / Access / operator token |
+| hub entry -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
 | device -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
 | peer -> peer | each peer | frames | self-signed cert pinned to peer id + challenge/exporter hello |
 | peer -> relay | relay process | session id, ciphertext lengths | peer TLS pinned end-to-end inside the splice |
@@ -305,7 +307,7 @@ and it recovers without a restart the moment the document is replaced.
 
 The device entry serves the React page: `device/console-page/web` is built by Vite into one
 self-contained `dist/index.html`, the `console-page` crate embeds it as its static page role, and
-the entry serves it at `/` and `/app` (the console serves none of it); `/next` is the entry's
+the entry serves it at `/` and `/app` (the retired console never served it); `/next` is the entry's
 login-code route, and a `?code=` query on `/` is forwarded to it. The page asks for the operator
 token, exchanges it at `POST /auth`, and keeps the session token in memory, not in browser storage.
 
@@ -338,13 +340,11 @@ so a renamed tool or a missing route failed CI rather than a browser.
 
 ### Looking at it without a release
 
-`screenshot.mjs` photographs the page against fixtures; `scripts/console-live-check.sh` runs it
-against a live device. The script builds a console and one device with a grant key it generates,
-enrols them over loopback, and drives the real page in Chromium: it signs in, opens the machine's
-Terminal, starts a shell, types a command and asserts its output is on screen; then it stops the
-device and asserts the page says the machine is down, disables the actions that cannot work, and
-makes no `/mcp` request to it. Screenshots land in `$CONSOLE_LIVE_OUT` (default: a work directory it
-prints and removes unless `--keep`).
+`screenshot.mjs` photographs the page against fixtures; the page's real-browser gates are
+`npm run gate:browser` and `npm run gate:device` in `device/console-page/web`. The old live-check
+old live-check script (which built a console binary and drove it in Chromium) retired with the console
+crate in C5e. Screenshots land in a work directory the harness prints
+and removes unless `--keep`.
 
 ## Reading a device's state
 
@@ -353,8 +353,8 @@ calling the hub entry's `/mcp` door with a grant naming `state.get`. That tool (
 returns the same document `/api/state` would answer plus `health` — `status` (`ok` or `degraded`),
 the release `version`, the serving `pid`, and `poisoned`, which is `true` when `state.json` cannot be
 read. A poisoned document is a successful call with `state: null`, `health.status: "degraded"`,
-`health.poisoned: true` and a `reason` naming the parse error, so the console can show the failure
-instead of rendering the device as offline. The call goes through the console's grant check and
+`health.poisoned: true` and a `reason` naming the parse error, so the page can show the failure
+instead of rendering the device as offline. The call goes through the hub entry's grant check and
 lands in its audit index like every other tool.
 
 ## Updates
@@ -410,8 +410,8 @@ and audited as `operator_apply_rolled_back` in `<data>/events.jsonl`, and the tr
 ## Signing keys are compile-time
 
 Three public keys are embedded; each fails closed on the all-zero placeholder. The launcher and
-release keys have no runtime override. The console grant key is the compile-time **build pin**
-for the workspace root: a hub role may name a configured root anchor (`--root-public-key-file`
+release keys have no runtime override. The control grant key (env name `SUMMRISE_CONSOLE_GRANT_KEY`
+kept) is the compile-time **build pin** for the workspace root: a hub role may name a configured root anchor (`--root-public-key-file`
 or `role.json` `control.root_public_key_file`) which wins over the build pin and is cross-checked
 with it (`root_anchor_mismatch`); a placeholder build plus a configured anchor is allowed.
 
@@ -446,22 +446,22 @@ boundary and T0/M4b semantics (root-signed subkey certificates do not move T0) �
   loopback/private/link-local/unique-local/tailnet needs `--allow-public-bind` and a TLS
   terminator. With `--tls-identity` the broker serves TLS 1.3 and a public bind needs no
   override; clients pin its key and dial `https://` with no CA fallback. The pinned TLS client is
-  wired: the console and the mesh client accept `https://` broker URLs that name the broker's key,
-  and refuse one that does not.
-- **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
-  configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
-  peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
-  on the operator's behalf, so remote operator traffic still goes through the console WebSocket.
+  wired: the hub entry's control role and the mesh client accept `https://` broker URLs that name the
+  broker's key, and refuse one that does not.
+- **The mesh has no separate operator surface.** A device joins the mesh when `--mesh-broker` is
+  configured, serves the same MCP frame the hub entry sends, and writes `<data>/identity.key` as its
+  peer id. The hub entry reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) and dials peers over
+  the mesh for its reads (events, journal, fleet); there is no console WebSocket.
 - **A reflection is a hypothesis, not a guaranteed path.** `--mesh-stun` publishes the address the
   reflector saw on the socket QUIC owns; whether a direct path opens still depends on both peers'
   NATs (a per-destination NAT only forwards an inbound datagram from a source it has a mapping for),
   and the relay floor remains the fallback. The STUN exchange is one request with a two-second
   deadline at join time, never a per-connection cost.
-- The console has no state route: the page at `/` reads a device through the `state.get` tool over
-  `/mcp` (see “Reading a device's state”), and adding a console state route would be a second data
-  path and a second thing to authorize. The full route table is `device/console/src/http/console.rs`
-  (`router()`), mapped in `docs/CONSOLE-ROUTES.md`.
-- The console does not generate the device's identity: `--enroll` uses `<data>/identity.key`, which
-  is also the device's mesh peer id. A hand registration can use any key (the channel authenticates
-  with the returned token), but only `identity.key` is the mesh name.
+- The hub entry has no state route: the page at `/` reads a device through the `state.get` tool over
+  `/mcp` (see “Reading a device's state”), and adding a hub state route would be a second data
+  path and a second thing to authorize. The hub entry's route table is
+  `device/device/src/entry/routes/matrix.rs`; the console route table retired with the crate (C5e).
+- The hub entry does not generate the device's identity: `--enroll` uses `<data>/identity.key`, which
+  is also the device's mesh peer id. A hand registration can use any key (the registration
+  authenticates with the returned token), but only `identity.key` is the mesh name.
 - ~~`agent/` is untouched.~~ The legacy `agent/` tree was deleted at the phase-5 cutover.

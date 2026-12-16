@@ -47,7 +47,7 @@ The console shows the fleet, every call and its evidence, and opens the same mac
 <td width="50%" valign="top">
 
 **Reach it anywhere**<br>
-The device dials out - nothing listens inbound by default - and the device's local page at `127.0.0.1` still works when the console does not.
+The device dials out - nothing listens inbound by default - and the device's local page at `127.0.0.1` still works when the hub entry does not.
 
 </td>
 </tr>
@@ -58,7 +58,7 @@ The device dials out - nothing listens inbound by default - and the device's loc
 ```bat
 :: 1. install (Windows 10/11; the current installer is on the releases page)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
-:: 2. open the console and enrol this machine
+:: 2. open the hub page and enrol this machine
 ::    https://console.saisi.online  ->  Machines -> Add a machine
 :: 3. connect a client and make the first call
 ::    Access -> Endpoint, then paste the endpoint and token into your MCP client
@@ -68,7 +68,7 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 - **[Quick start](docs/QUICKSTART.md)** - install, enrol, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** - what it is, the model, the pillars and the design rules.
-- **[Architecture](docs/ARCHITECTURE.md)** - the hub's parts, the console and the repository layout.
+- **[Architecture](docs/ARCHITECTURE.md)** - the hub's parts, the page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** - build, test, install, update, onboard, release.
 - **[Release](docs/RELEASE.md)** - how a release is published, deployed and proved.
 - **[All documentation](docs/README.md)** - every living document, and the records kept as written.

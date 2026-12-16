@@ -20,16 +20,17 @@ it proves they build, not that they pass. The separate `macos smoke` workflow
 (`.github/workflows/macos-smoke.yml`) also carries a provisional `device-macos` job
 (`continue-on-error: true`): it reports macOS smoke evidence without blocking a merge.
 
-The console page is **React 19** (`device/console-page/web`). Vite builds it into one self-contained HTML
+The page is **React 19** (`device/console-page/web`). Vite builds it into one self-contained HTML
 file; `summrise-console-page` embeds that file with `include_str!` as a static role, and the **device
-entry** serves it (`/` and `/app`, plus the brand assets and the entry's `/events` stream). The
-console serves no page: every page-shaped path on the console is a closed 404 (C5c-3). `GET /next`
+entry** serves it (`/` and `/app`, plus the brand assets and the entry's `/events` stream). C5e
+deleted the console crate: it served no page (every page-shaped path was a closed 404 there,
+C5c-3), and its `/installer*` rows are closed 404s at the entry now. `GET /next`
 is the entry's login-code route (the entry forwards a `?code=` query on `/` to it); the hub control
 role spends the code and mints the entry assertion through its `auth.exchange` seam, and
 `summrise-device --login-link <entry-origin> --data <hub-data>` mints `<hub-data>/control/login.code`
-(hash-only, two-minute TTL) and prints the ready-to-open entry URL. The console has no
-`--login-link` mode any more: its old `<data>/login.code` is never read or migrated, and any code
-it left expires within two minutes. Sign in with the typed operator token or the printed link.
+(hash-only, two-minute TTL) and prints the ready-to-open entry URL. The retired console had no
+`--login-link` mode (C5c-5 removed it): its old `<data>/login.code` is never read or migrated, and
+any code it left expires within two minutes. Sign in with the typed operator token or the printed link.
 The maud pages behind the old console shim were deleted on 2026-11-04. There is no Node at runtime.
 
 ```bash
@@ -45,7 +46,7 @@ more than the page's `npm ci`: install what CI installs first
 (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`). The Rust suite
 covers logic and the token contract.
 
-A console PR that is dirty only in `dist/index.html`: `scripts/refresh-console-dist.sh --worktree <worktree> --push` merges main, rebuilds the page once, verifies the committed page is the build output (running `--check` only when it differs) and pushes (a real run refuses a dirty worktree or any conflict beyond `dist`; `--dry-run` reports dirtiness instead of refusing).
+A page PR that is dirty only in `dist/index.html`: `scripts/refresh-console-dist.sh --worktree <worktree> --push` merges main, rebuilds the page once, verifies the committed page is the build output (running `--check` only when it differs) and pushes (a real run refuses a dirty worktree or any conflict beyond `dist`; `--dry-run` reports dirtiness instead of refusing).
 
 The public page is plain static assets, checked without dependencies:
 
@@ -193,7 +194,7 @@ list, and the supervisor rolls back to the previous generation if the new one fa
 
 ## Onboarding a machine
 
-The console's **Machines → Add a machine** mints a one-time code for this machine (it works once,
+The page's **Machines → Add a machine** mints a one-time code for this machine (it works once,
 for 15 minutes) and prints the command. Either path spends that code once and writes the deployment
 link `console.json` (hub origin and mesh facts) and the boot credential `console-token.json` under
 the data directory. The running app reads the credential directly at boot (S5 P4 retired the
@@ -202,7 +203,7 @@ console link).
 - **From the machine's local page (a person at the machine).** Open `http://127.0.0.1:<port>/` on the
   device, where `<port>` is the value in `<data>\device.port` (`18090` on the published canary
   builds; `18080` was the legacy pre-1.3 default). In the page go to **Device → Machine → Enrol
-  this machine**, paste the console URL and the one-time code, then press **Enroll**. The page is
+  this machine**, paste the hub entry URL and the one-time code, then press **Enroll**. The page is
   served on loopback only and carries a per-boot token the endpoint requires, so enrollment needs
   no command line and no login. Tick **Replace an existing enrollment** only to rotate this
   machine's token: the old token stops working. On a supervised install, a successful enrollment
@@ -356,7 +357,7 @@ the broker pin).
   identity - which is why step 4 waits.
 - Otherwise re-enroll it (`--force`) or edit its `console.json` when it is reachable.
 
-`workspace.json` is written whole: an older console ignores the `mesh` object on read but drops it
+`workspace.json` is written whole: an older 2.0.x console ignores the `mesh` object on read but drops it
 on its next write, so keep a copy before downgrading. `hub-ceremony.sh --clear-mesh` (offline, hub
 stopped) or `DELETE /workspace/mesh` clears the record; devices keep the last written
 `console.json` until an operator edits it.
@@ -368,7 +369,7 @@ hop to the loopback/tailnet boundary the bind guard already enforces. Peer-to-pe
 unchanged (the QUIC peer pins are untouched); only the broker hop changes.
 
 1. Stop the app and the launcher service: `taskkill /F /IM summrise-device.exe` and
-   `Stop-Service SummriseLaunch` (or the console equivalent), so no process re-reads
+   `Stop-Service SummriseLaunch` (or the hub entry's equivalent), so no process re-reads
    `console.json` while it is being rewritten.
 2. Rewrite `<data>\console.json`: set `mesh_broker` to `http://127.0.0.1:<port>` and remove
    `mesh_broker_pin`, `mesh_broker_pin_next` and `mesh_broker_allow_insecure`. **This step is
@@ -379,20 +380,20 @@ unchanged (the QUIC peer pins are untouched); only the broker hop changes.
    plaintext control plane behind an explicitly accepted terminator).
 4. Install the previous binaries. No credential rotates: the pin is public and the broker
    identity file is not read by the plaintext path.
-5. Verify on the console: `GET /mesh` reports the broker and `GET /fleet/<device-id>/mesh`
+5. Verify at the hub entry: `GET /mesh` reports the broker and `GET /fleet/<device-id>/mesh`
    answers.
-6. If `workspace.json` holds a `mesh` record, keep a copy before downgrading: an older console
+6. If `workspace.json` holds a `mesh` record, keep a copy before downgrading: an older 2.0.x console
    ignores it on read but drops it on its next persist. `hub-ceremony.sh --clear-mesh` (hub
    stopped) or `DELETE /workspace/mesh` clears it deliberately.
 
 ## The audit log and its rotation
 
-The console's audit is **one record, not a set of rotated files**: `<data>/audit.db` (SQLite,
+The hub entry's audit is **one record, not a set of rotated files**: `<data>/audit.db` (SQLite,
 through `summrise-record`), one row per authenticated action, with `audit.db-wal` and
-`audit.db-shm` beside it while the console runs.
+`audit.db-shm` beside it while the hub entry runs.
 
 **The cap.** `max_bytes` is the retention budget on the rows' JSON payload bytes: 8 MiB
-(`AUDIT_MAX_BYTES` in `device/console/src/audit.rs`). Every append inserts the row and prunes the
+(`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`). Every append inserts the row and prunes the
 oldest rows until the payload fits, in the same transaction, always keeping the newest row. A flood
 therefore shortens the history but never splits it across files a reader has to stitch together.
 That is what "rotation" means now: pruning under a cap, not renaming a file.
@@ -434,8 +435,9 @@ curl -s -b jar https://console.saisi.online/audit/source
 
 A login link signs a browser in the same way: `summrise-device --login-link <entry-origin> --data
 <hub-data>` prints an entry URL whose `GET /next` sets the two HttpOnly entry cookies, and the
-browser then reads `/audit/source` at the hub origin. The console has no `/auth`, `/session`,
-`/logout` or session cookie any more (C5c-5), so a console URL cannot perform this read.
+browser then reads `/audit/source` at the hub origin. The retired console has no `/auth`, `/session`,
+`/logout` or session cookie any more (C5c-5), and its crate is gone (C5e), so only the hub entry's
+`/auth` can perform this read.
 
 **Expected steady state.** `rotations: 0`; `newest_ts_ms` at the last authenticated action;
 `oldest_ts_ms` at the earliest retained row, moving forward whenever pruning runs; `bytes` may sit
@@ -454,7 +456,8 @@ nothing. Sample `/audit/source` twice, minutes apart, while the hub is serving c
   samples.
 
 On a stuck sample, keep both answers and the sizes of `audit.db` and `audit.db-wal`, then restart
-the hub ([console-deploy.md](console-deploy.md) has the start and rollback commands). Never
+the hub ([deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md) and
+[deploy/hub/README.md](../deploy/hub/README.md) have the start and rollback commands). Never
 delete or rename `audit.db` by hand: it is the record, the hub holds it open, and the WAL is part
 of it.
 
@@ -535,8 +538,8 @@ compiled into the binary and served by the entry.
   Loopback APIs (`/api/panel`, `/api/health`) are never merged into the entry; they answer
   `404 entry_route_unknown` there.
 - `GET /devices/:id/channel` is retired (S5 P4): the console channel and the entry's device stream
-  carrier were removed, so the path is a plain `404 entry_route_unknown` at the hub entry (and a
-  plain 404 at the console) with no `Allow`, no WebSocket upgrade and no denial row.
+  carrier were removed, so the path is a plain `404 entry_route_unknown` at the hub entry with no
+  `Allow`, no WebSocket upgrade and no denial row.
 
 **The hub's audit index (S4b).** At the hub origin the audit is the **hub entry's** index:
 `<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
@@ -549,8 +552,8 @@ the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot dis
 
 **History starts at cutover.** The hub index is not seeded from the console's `audit.db` or
 `denials.db`; those old stores are archived, never imported. A fresh hub index therefore reports an
-empty window and `since_ms` at its first retained row. The console's own `<data>/audit.db` remains
-its record until the console's remaining audit producers retire (S5/C5d).
+empty window and `since_ms` at its first retained row. The retired console's own `<data>/audit.db`
+remained its record until C5e deleted the crate and its audit producers.
 
 **Export at the hub origin.** `GET /audit/export?from=<ms>&to=<ms>` keeps the file contract:
 chronological JSON Lines, `Content-Disposition`, `x-audit-range`, `x-audit-since`, and
@@ -817,17 +820,17 @@ bash scripts/deploy/test-shell-tools.sh
 
 ### Browser sign-in, refresh and login-code custody
 
-A hub's browser signs in at the **hub entry**, never through a console link: there is no console
-process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
+A hub's browser signs in at the **hub entry**, never through a console link: there is no separate
+console process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
 `/session` or `/logout` dependency. The entry keeps `entry-sessions.json` as its only browser
-session file; `sessions.json` is never created. The C5c-5 console build keeps no browser session of
-its own: `/auth`, `/session`, `/logout` and `/join` answer a closed 404 there (no `Allow`, no
-`Location`, no `Set-Cookie`), it reads no `summrise_session` cookie or bearer as an operator, and it
-never reads, writes or migrates `sessions.json` (the legacy reader in
-`device/console/src/migration.rs` names it only for snapshot/rollback and dies with the crate in
-C5e). A legacy console `<data>/sessions.json` is therefore ignored at cutover; old console sessions
-die, and hub browsers hold only the entry's `entry-sessions.json` plus control's
-`<control>/refresh.json`. `/join` (member redemption) is retired (Q1): `/members/join-codes`
+session file; `sessions.json` is never created. The console crate retired in C5e; the last console
+build (C5c-5) kept no browser session of its own: `/auth`, `/session`, `/logout` and `/join`
+answered a closed 404 there (no `Allow`, no `Location`, no `Set-Cookie`), it read no
+`summrise_session` cookie or bearer as an operator, and it never read, wrote or migrated
+`sessions.json` (the legacy reader in `device/console/src/migration.rs` named it only for
+snapshot/rollback and retired with the crate). A legacy console `<data>/sessions.json` is therefore
+ignored at cutover; old console sessions die, and hub browsers hold only the entry's
+`entry-sessions.json` plus control's `<control>/refresh.json`. `/join` (member redemption) is retired (Q1): `/members/join-codes`
 issuance remains at control, no hub-entry `/join` exists, and a join code is not an exchange
 credential.
 
@@ -853,7 +856,7 @@ credential.
   holds that lock, so the one-shot never opens or waits on the control role. It prints
   `<entry-origin>?code=<64 hex>` (or `&code=` when the origin already carries a `?`) on stdout and
   `summrise-device: wrote <path> (valid two minutes)` on stderr. One waiting code exists at a
-  time: a second mint replaces the first. The console `--login-link` mode is gone; the legacy
+  time: a second mint replaces the first. The old console `--login-link` mode is gone; the legacy
   `<data>/login.code` at the data root is never read and is not migrated — a code left by an older
   build expires within two minutes, and the hub never mints one there.
   `<control>/login.code` is transient deploy state: `hub-state.py` never backs it up or restores
@@ -964,7 +967,8 @@ merge; the M6 deployment is operator-run with evidence.
 
 1. **Install** (root; console still running): `scripts/deploy/install-hub.sh --check-only` → `--dry-run`
    → apply with the signed Linux hub artifact (final release 8 roles/22 assets includes `hub`,
-   `broker`, `relay` Linux binaries; C5e interim 3/12; current main is the 4/14 P2 interim),
+   `broker`, `relay` Linux binaries; current main after C5e is 3 roles/12 assets; the 4/14 P2
+   interim was the pre-C5e set),
    `--sha256`, `--version 2.1.0`, `--min-epoch <N>` and `--root-public-key-file <holder-pub-key>` (copied
    to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor/operator token
    path, `min_epoch`), renders
@@ -1006,7 +1010,7 @@ merge; the M6 deployment is operator-run with evidence.
    ([deploy/runbooks/acceptance.md](../deploy/runbooks/acceptance.md)), then release-lane pointer CAS
    and `mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` (`MIRROR_POINTER_OK`;
    pointer, 8/22 leaves, `READY`/`SHA256SUMS`, retained 2.0.50 16/16, console 404; parameterize
-   `--roles`/`--expect-assets` for an approved 3/12 C5e interim or 6/18 D3 fallback).
+   `--roles`/`--expect-assets` for the current 3/12 C5e set or the 6/18 D3 fallback).
 7. **Retire 9VH** only after acceptance and soak: `console-retire.ps1 -DryRun`/`-VerifyOnly` then
    `-ConfirmRetire`; prune the mirror's 2.0.50 directory and console/shell snippet leaves only after
    the rollback window closes, then re-run `mirror-pointer.py --previous-version ""`.
@@ -1022,9 +1026,9 @@ merge; the M6 deployment is operator-run with evidence.
 | Ceremony/secret incident | holder ceremony + `hub-ceremony.sh --bump` to a fresh epoch; broker/operator token rotation; treat the old host as untrusted (hub-move §1.3) |
 
 Full procedures and evidence: [deploy/runbooks/rollback.md](../deploy/runbooks/rollback.md) and
-[deploy/runbooks/hub-move.md](../deploy/runbooks/hub-move.md). Docs for the retired console surface
-remain in [console-deploy.md](console-deploy.md) and [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) until C5e
-removes them.
+[deploy/runbooks/hub-move.md](../deploy/runbooks/hub-move.md). C5e retired the console docs
+(the old console deploy guide and route map); the legacy deploy tree (`scripts/deploy/**`,
+`deploy/**`) remains the M6 operator record, untouched by C5e.
 
 ## Cutting a release
 
@@ -1040,8 +1044,9 @@ removes them.
    `summrise-launch --self-check <dir> --data <data>`, `<dir>\desktop\SummriseDesktop.exe
    --self-check` and `curl http://127.0.0.1:<port>/api/health`. All must pass (with the
    `electron-windows-acceptance.md` §B/§C real-machine checklist for P2) before the version is
-   called released. The staged draft is checked by `scripts/verify-release.py` against the P2
-   interim asset set (4 roles / 14 assets, console retained until C5e; see `docs/RELEASE.md`).
+   called released. The staged draft is checked by `scripts/verify-release.py` against the current
+   asset set (3 roles / 12 assets after C5e; the 4/14 P2 interim is historical; see
+   `docs/RELEASE.md`).
 3. **Tag and publish**: `git tag -a v<v> -m "..." && git push origin v<v>`. `installer.yml` builds the
    assets, installs its own installer on the runner, and attaches them to the release when Actions can
    start a job; when it cannot, assemble the release from the local build and say so in the notes.
@@ -1057,7 +1062,6 @@ The full procedure, the evidence it must produce and the rollback are in [RELEAS
 | deploying the 2.1.0 hub on `vm2`, switching origin, retiring 9VH, rolling back | this section; [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md), [rollback.md](../deploy/runbooks/rollback.md), [deploy/hub/README.md](../deploy/hub/README.md) |
 | rotating the workspace epoch (M5 fixture drill; M6 B7 live procedure) | [Epoch-rotation drill (M5)](#epoch-rotation-drill-m5); `scripts/deploy/c5b-m4m5-drill.sh`; [m6-cutover.md](../deploy/runbooks/m6-cutover.md) |
 | migrating the 9VH console state and backing up/restoring hub state | [control-store-migration.md](../deploy/runbooks/control-store-migration.md); `scripts/deploy/hub-state.py` |
-| deploying the legacy console and rolling it back (retiring with C5e) | [console-deploy.md](console-deploy.md) |
 | the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |
 | gate memory and process hygiene on the build host | [operations/gate-memory.md](operations/gate-memory.md) |
 | the public MCP door (`mcp.saisi.online`) | [mcp-endpoint.md](mcp-endpoint.md) |

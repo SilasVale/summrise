@@ -305,11 +305,11 @@ neighbour.
 
 ## A five-minute test
 
-Prerequisites: a Windows machine running the hub (the device carries the plugin host), the console
+Prerequisites: a Windows machine running the hub (the device carries the plugin host), the hub page
 open, and the example copied to a directory on the device, for example
-`C:\SummrisePlugin\hello`. The plugin path is a path **on the device**, not on the console host.
+`C:\SummrisePlugin\hello`. The plugin path is a path **on the device**, not on the hub host.
 
-1. **Install it.** In the console: **Device → Tools → Plugins → Add plugin**, paste the absolute
+1. **Install it.** In the page: **Device → Tools → Plugins → Add plugin**, paste the absolute
    path. The path field calls `plugins.inspect` (read-only), so a typo is caught before anything
    runs: it shows `hello · v0.1.0` or the refusal and its action. Press **Add and run**. The trust
    sentence is above the button: *This runs the plugin's code with this machine's privileges.
@@ -333,10 +333,8 @@ open, and the example copied to a directory on the device, for example
 4. **Remove it.** Device → Tools → Plugins → Remove. The process stops, the tools leave
    `tools/list`, and `C:\SummrisePlugin\hello` is still there.
 
-The same path end to end is `scripts/real-plugin-check.ps1`: it adds the example through the deployed
-console, lists the plugin, calls `hello.greet`, reads the log, removes the plugin, proves the tool
-disappeared, and prints `REAL_PLUGIN_OK`. It reads the operator token from its file and never prints
-it.
+The old console-host end-to-end script retired with the console crate in C5e; the page path above
+and the device's own tests are the current proof.
 
 The protocol alone can be checked without the hub, by piping four lines into the server:
 
@@ -416,9 +414,9 @@ transaction as above, then call the plugin with the advertised `txn` argument:
 Close that session before committing or aborting its transaction. The hub consumes `txn` before
 forwarding the plugin's own arguments.
 
-After the console is deployed, `scripts/real-plugin-check.ps1` proves the path end to end — add, list,
-call `hello.greet`, read the log, remove, and prove the tool disappeared — and prints
-`REAL_PLUGIN_OK`. It reads the operator token from its file and never prints it.
+After a hub is deployed, the page path above proves the flow end to end — add, list, call
+`hello.greet`, read the log, remove, and prove the tool disappeared. The old console-host
+end-to-end script retired with the console crate in C5e.
 
 ## What v1 is not
 

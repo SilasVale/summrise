@@ -1,7 +1,7 @@
 # Device browser: pack, discovery, and diagnostics
 
 This is the operator/developer reference for the device's `browser.*` capability. The browser runs **on
-the device**, not in the console: the Rust device process starts a headless Chromium and drives it over the
+the device**, not on the hub entry: the Rust device process starts a headless Chromium and drives it over the
 Chrome DevTools Protocol (CDP) with a hand-rolled WebSocket/JSON-RPC client — no Playwright or Puppeteer,
 no Node runtime. Release notes and the visible-vs-headless default live in
 [RELEASE.md](../RELEASE.md) (sections "The browser comes from the installer" and "The browser is

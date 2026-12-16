@@ -18,18 +18,18 @@ still the previous release — without staging, publishing or moving anything. A
 rollback drills run on that candidate; S4 then runs once after acceptance. The legacy 2.0.x sequence
 (S3 → S4) remains below; 2.1.0 inserts S3c between them and adds the hub verifier mode in S6.
 
-**P2 asset set (this base).** Electron P2 retires the Rust shell role while the console role is still
-shipped (C5e removes it): the current set is the **4-role / 14-asset** set — `summrise-launch`,
-`summrise-device`, `summrise-console`, `SummriseSetup` (each `.exe` + `.sidecar.json`) plus the 6
-fixed leaves (`release-<v>-<ch>.json` + sidecar, `inventory.json` + sidecar, `SHA256SUMS`, `READY`).
-The Electron desktop payload (`SummriseDesktop.exe` + `resources\app.asar`) and the native helper
-(`summrise-helper.exe`) travel inside `SummriseSetup`; there is **no `summrise-shell-*` asset or
-role**. When the console asset leaves (C5e) this becomes the 3-role / 12-asset fallback; the final
-2.1.0 8-role / 22-asset set (`helper`/`desktop`/`hub`/`broker`/`relay` added) and the pinned
-helper/CLI re-pin are release-tooling (final-deploy §3.2/§3.4) work. The legacy 2.0.x records below
-keep their historical 16 assets (console + shell). Rollback pointer: the previous signed 2.0.x
-release (its installer and assets stay on the mirror); the executor procedure is `final-deploy` §6
-phase 7/§8.2 and the rollback evidence is pinned by `--rollback-manifest` below.
+**Current asset set (C5e).** C5e retired the console role and its crate; the current set is the
+**3-role / 12-asset** set — `summrise-launch`, `summrise-device`, `SummriseSetup` (each `.exe` +
+`.sidecar.json`) plus the 6 fixed leaves (`release-<v>-<ch>.json` + sidecar, `inventory.json` +
+sidecar, `SHA256SUMS`, `READY`). The Electron desktop payload (`SummriseDesktop.exe` +
+`resources\app.asar`) and the native helper (`summrise-helper.exe`) travel inside `SummriseSetup`;
+there is **no `summrise-shell-*` and no `summrise-console-*` asset or role**. The pre-C5e P2 interim
+was the 4-role / 14-asset set (console retained); the final 2.1.0 8-role / 22-asset set
+(`helper`/`desktop`/`hub`/`broker`/`relay` added) and the pinned helper/CLI re-pin are
+release-tooling (final-deploy §3.2/§3.4) work. The legacy 2.0.x records below keep their historical
+16 assets (console + shell). Rollback pointer: the previous signed 2.0.x release (its installer and
+assets stay on the mirror); the executor procedure is `final-deploy` §6 phase 7/§8.2 and the
+rollback evidence is pinned by `--rollback-manifest` below.
 
 ## Notation
 
@@ -158,7 +158,7 @@ for `end`.
 
 | step | gate | ends when |
 |---|---|---|
-| S0 | RC ready | tag, installer run, 14-asset P2 draft (16 for a legacy 2.0.x cut), CI attempt-1 green, pointer anchor recorded |
+| S0 | RC ready | tag, installer run, 12-asset C5e draft (14 for the pre-C5e P2 interim, 16 for a legacy 2.0.x cut), CI attempt-1 green, pointer anchor recorded |
 | S1 | authority receipts | `AUTHORITY: … agree for $MAIN` |
 | S2 | config + HOLD | config pinned, HOLD prints `executed:false` |
 | S3 | draft phase | `DRAFT_VERIFIED`, `published:false` |
@@ -166,15 +166,15 @@ for `end`.
 | S4 | finalize phase | `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true` |
 | S5 | negative probe | second finalize refused, pointer unchanged |
 | S6 | public verifier | 41 PASS / 0 FAIL, wrapper ok |
-| S7 | operator window | console, devices and wire matrix green |
+| S7 | operator window | hub entry, devices and wire matrix green |
 | S8 | soak | SOAK-GREEN matrix, no pointer drift |
 | S9 | evidence pack | pack verified, masking clean |
 | S10 | docs and record | release record merged, round record written |
 
 ## S0 · RC ready (read-only)
 
-The RC is ready when an annotated tag has triggered the installer workflow and a 14-asset P2 draft exists (16
-for a legacy 2.0.x cut). This
+The RC is ready when an annotated tag has triggered the installer workflow and a 12-asset C5e draft exists (14
+for the pre-C5e P2 interim, 16 for a legacy 2.0.x cut). This
 step re-reads all of it live; any new push to `main` voids the CI run.
 
 ```bash
@@ -399,7 +399,7 @@ python3 -B "$FIN" --config "$CFG" --config-sha256 "$CONFIG_SHA256" --evidence "$
  "pointer_unchanged": true, "published": false, "state": "CANDIDATE_VERIFIED"}
 ```
 
-(`assets` is the release's role/asset count: 14 for the P2 4-role set, 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set.)
+(`assets` is the release's role/asset count: 12 for the current 3-role C5e set, 14 for the pre-C5e P2 4-role interim, 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set.)
 
 The evidence directory holds `candidate-verified.json` (`state`, `published:false`, `assets`,
 `candidate_dir`, `inventory`, `pointer_previous`, `pointer_unchanged:true`, `pointer` proof,
@@ -509,8 +509,8 @@ pointer sha unchanged from S4. **Never a third invocation.**
 ## S6 · Public verifier
 
 The manifest is per release (`version`, `tag`, `channel`, `source_sha`, `pointer_sha256`,
-`pointer_bytes`, asset rows — 14 for the P2 4-role set, 16 for legacy 2.0.x, 22 for the 8-role 2.1.0
-set, optionally `roles`); the release lane derives it from the draft. With the manifest ready:
+`pointer_bytes`, asset rows — 12 for the current 3-role C5e set, 14 for the pre-C5e P2 4-role
+interim, 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set, optionally `roles`); the release lane derives it from the draft. With the manifest ready:
 
 ```bash
 mkdir -p "$EV/verify"
@@ -525,9 +525,9 @@ bash "$WT/scripts/verify-release.sh" "$VERSION" \
   --mirror "$ARTIFACT_BASE" --console https://console.saisi.online --console-version "$VERSION"
 ```
 
-For the **2.1.0 hub origin** (the P2 default count is 14 for the 4-role set; a legacy 2.0.x manifest
-carries `roles`/`--expected-count 16`; the 2.1.0 manifest carries `roles` or `--expected-count 22`;
-R1 flips the default and the docs to 22):
+For the **2.1.0 hub origin** (the default count is 12 for the current 3-role set; the pre-C5e P2
+interim was 14 for the 4-role set; a legacy 2.0.x manifest carries `roles`/`--expected-count 16`;
+the 2.1.0 manifest carries `roles` or `--expected-count 22`; R1 flips the default and the docs to 22):
 
 ```bash
 python3 "$WT/scripts/verify-release.py" --version "$VERSION" \
@@ -545,7 +545,7 @@ bash "$WT/scripts/verify-release.sh" "$VERSION" \
 `--hub-url`/`--origin-url` asserts the hub's `/health` is 200 JSON with `status=ok`,
 `version=$VERSION`, `role=hub`, `scope=hub`, and the page meta is `$VERSION`; the actual health JSON
 is recorded in the evidence `inputs`. `--forbid-retired-roles` fails if any `summrise-shell*` asset
-is listed (console* joins when C5e retires the console role). `--expected-count` (or a manifest `expected_count`/`roles`) sets
+is listed (`summrise-shell*` and `summrise-console*` are both refused after C5e). `--expected-count` (or a manifest `expected_count`/`roles`) sets
 the required asset count; `--console-url` remains the legacy 2.0.x mode (health `/health` + page meta
 only) and is mutually exclusive with `--hub-url`. `--previous-version` + `--previous-sha256sums`
 (+ optional `--previous-base-url`) proves the previous versioned directory is still intact for
@@ -567,26 +567,29 @@ intact.
 
 **Rollback** none: read-only. A FAIL is a STOP; do not weaken a check.
 
-## S7 · Operator window: console, devices, wire
+## S7 · Operator window: hub entry, devices, wire
 
-This is the human-gated half. Follow the pinned procedures: [`console-deploy.md`](console-deploy.md)
-for the 9VH console swap (single swap, keep the `.bak-<previous>` copy), and the release plan's G8-G10
-for the device apply and the wire matrix (one `sc stop SummriseLaunch` per device through an
-interactive session, never `sc start`).
+This is the human-gated half. For the 2.1.0 hub the operator window follows the pinned M6
+procedures: [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md) and
+[deploy/runbooks/acceptance.md](../deploy/runbooks/acceptance.md); for a legacy 2.0.x host the
+retired console deploy runbook was removed in C5e (its record is in `docs/RELEASE.md`). The release
+plan's G8-G10 covers the device apply and the wire matrix (one `sc stop SummriseLaunch` per device
+through an interactive session, never `sc start`).
 
 Checkpoint matrix, all read-only:
 
 | check | expected |
 |---|---|
-| console `/health`, page meta | `$VERSION` |
+| hub entry `/health` (or legacy console `/health`), page meta | `$VERSION` |
 | device `current`/`previous` | `$VERSION` / previous, service RUNNING |
 | device `update.applied` | exactly one, `rolledBack=[]` |
 | installed exe sha/size | equals the pointer's artifact |
 | wire §(a)-(f) | every row PASS or a recorded N/A with a reason |
-| console residual of the previous version | 0 |
+| hub entry residual of the previous version | 0 |
 
-**Rollback** console: restore the `.bak-<previous>` binary only on explicit Lead instruction, then
-re-verify sha, size and loopback health. Devices: the supervisor auto-rolls-back from `previous`; a bad
+**Rollback** hub entry: for a 2.1.0 hub follow the M6 rollback table; for a legacy 2.0.x console
+host restore the `.bak-<previous>` binary only on explicit Lead instruction, then re-verify sha, size
+and loopback health. Devices: the supervisor auto-rolls-back from `previous`; a bad
 release that starts is contained by a new higher version or revocations. Never edit `current.txt`,
 never `sc start`, never a second stop.
 
@@ -608,7 +611,8 @@ offline on the old version).
 **Expected** SOAK-GREEN: pointer unchanged across 61 s and equal to S4's new sha; `/health` `$VERSION`
 with a continuously increasing uptime; both devices online on `$VERSION`; `current/previous` as in S7;
 one `update.applied` each; delivery present; `rolledBack=[]`; no restart loop; 0 app errors; page meta
-`$VERSION`; previous-version residual 0; the console `.bak-<previous>` exists; no second swap.
+`$VERSION`; previous-version residual 0; no second swap (a legacy 2.0.x console host keeps its
+`.bak-<previous>`).
 
 **Verify** save the two pointer reads and the health/fleet outputs under `$EV/soak/`.
 
@@ -707,7 +711,7 @@ notes page.
 | S4 finalize refusal / CAS / lock | read `result.json`/`failure.json`; re-GET pointer, rebuild config, Lead re-authorizes | rerun, resume, hand-edit pointer, delete lock |
 | S4 published but promote failed | record the published-but-unpromoted split; Lead decides fix-forward | a second promote |
 | S8 soak red | record the matrix; Lead decides fix-forward or revocations | edit the pointer |
-| S7 console red | restore `.bak-<previous>` only on explicit Lead instruction, re-verify | rerun the swap |
+| S7 hub/console red | on a 2.1.0 hub follow the M6 rollback table; on a legacy 2.0.x console host restore `.bak-<previous>` only on explicit Lead instruction, re-verify | rerun the swap |
 
 ## Appendix · Producing the RC (tag, installer run, draft)
 

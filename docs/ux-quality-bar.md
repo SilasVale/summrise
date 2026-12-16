@@ -1,7 +1,7 @@
 # UX quality bar — "Apple-grade detail"
 
 **Status:** normative standard for every UI lane and gate. **Scope:** the device panel,
-the console web app, the landing page, and any surface that renders product copy.
+the operator page (`device/console-page/web`), the landing page, and any surface that renders product copy.
 This document states **goals**; it does not assert that the goals are already met.
 Where the product currently violates a standard, the violation is recorded in
 §7 "Goals vs current" and is explicitly labelled a defect — never "done".
