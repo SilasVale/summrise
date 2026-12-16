@@ -85,7 +85,7 @@ async fn a_run_that_exits_non_zero_is_a_tool_level_failure() {
         token_id: "run-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(
@@ -242,7 +242,7 @@ async fn a_run_killed_by_its_timeout_is_a_tool_level_failure() {
         token_id: "run-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(
@@ -377,7 +377,7 @@ async fn a_failed_run_keeps_bounded_capture_without_history_through_the_console_
         token_id: "run-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(
@@ -529,7 +529,7 @@ async fn r27_run_not_started_has_no_capture_and_reports_not_started() {
         token_id: "run-not-started",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(
@@ -615,7 +615,7 @@ async fn a_denied_call_is_call_denied_naming_the_reason_and_no_capability_runs()
         token_id: "tok-1",
         scopes: &scopes,
         allow_destructive: false,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
 
@@ -649,9 +649,9 @@ async fn a_denied_call_is_call_denied_naming_the_reason_and_no_capability_runs()
     );
     assert_eq!(calls[1].payload["reason"], "denied");
     assert_eq!(calls[1].payload["ok"], false);
-    assert_eq!(calls[1].payload["door"], "console");
+    assert_eq!(calls[1].payload["door"], "mesh");
     assert_eq!(calls[0].payload["tool"], "files.write");
-    assert_eq!(calls[0].payload["door"], "console");
+    assert_eq!(calls[0].payload["door"], "mesh");
     assert_eq!(calls[0].subject, Some(json!({ "token": "tok-1" })));
 }
 #[tokio::test]
@@ -679,7 +679,7 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
             }),
             Caller::Granted {
                 grant: &grant,
-                arrival: Arrival::Console,
+                arrival: Arrival::Mesh,
                 peer: None,
                 trace: None,
             },
@@ -735,7 +735,7 @@ async fn a_grant_that_consents_runs_the_destructive_call() {
             }),
             Caller::Granted {
                 grant: &grant,
-                arrival: Arrival::Console,
+                arrival: Arrival::Mesh,
                 peer: None,
                 trace: None,
             },

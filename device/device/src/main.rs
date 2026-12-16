@@ -2,29 +2,28 @@
 //!
 //! The launcher owns the app binary; this process owns everything the app is for: the state file,
 //! the loopback API, the update stager and the swap request. It reads its configuration once,
-//! records its start, and serves until it is stopped. When `--console-url` and
-//! `--console-token-file` are both configured it also keeps the outbound console channel, which is
-//! the operator's remote MCP path (design §5.2); when `--mesh-broker` is configured it joins the
-//! mesh, publishes where it can be reached and serves the same MCP surface to a peer (the same
-//! section's target). Without those flags the device is local-only, as before.
+//! records its start, and serves until it is stopped. When `--mesh-broker` is configured it joins
+//! the mesh, publishes where it can be reached and serves the same MCP surface to a peer (design
+//! §5.2); without it the device is local-only. S5 P4 retired the outbound console channel: a
+//! machine reaches the hub entry over the mesh, and the deployment link's `url` is read only as
+//! the hub origin.
 //! The hidden `--stage` mode runs the stager and hands the release to the launcher — the supervisor's
 //! `swap.request.json` on a pre-versioned install, the launcher's `--apply` under `current.txt` — for
 //! the Windows lifecycle test and for a human reproducing a refusal without an HTTP client. The
 //! hidden `--check-update <url>` mode fetches a signed release document, verifies and stages it, and
-//! makes the same handoff. The `--enroll <console-url> <code>` mode registers
-//! this device with the operator's console before a supervised install: it writes the registration
-//! token and merges the console link the service reads at start.
+//! makes the same handoff. The `--enroll <hub-entry-url> <code>` mode registers this device through
+//! the hub entry before a supervised install: it writes the enrollment credential
+//! (`console-token.json`) and the deployment link (`console.json`, its `url` the hub origin).
 
 #![forbid(unsafe_code)]
 
 mod activity_contract;
 mod browse;
+mod build_pin;
 mod capabilities;
 mod ceremony;
 mod check_record;
 mod config;
-mod console;
-mod console_entry;
 mod control_broadcast;
 mod enroll;
 mod entry;

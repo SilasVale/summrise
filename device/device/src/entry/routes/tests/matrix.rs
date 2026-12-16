@@ -9,8 +9,8 @@ use super::*;
 fn every_console_route_appears_once_in_the_matrix() {
     assert_eq!(
         INVENTORY.len(),
-        57,
-        "the inventory is 44 console pairs plus 13 control rows"
+        56,
+        "the inventory is 43 console pairs plus 13 control rows"
     );
     for (method, path) in INVENTORY {
         let rows: Vec<&Route> = MATRIX
@@ -43,8 +43,10 @@ fn every_console_route_appears_once_in_the_matrix() {
 }
 
 /// **EVERY ROW HAS A CLASS AND A SLICE - NO PLACEHOLDER.** Ids are unique and well formed, the
-/// plan column agrees with the class (a refused row is carried by no slice; a local row is
-/// C3-1 or C3-2), and every slice is actually used.
+/// plan column agrees with the class (a local row is C3-1 or C3-2), and every slice is actually
+/// used. S5 P4 removed the only `Refused` row (`devices.channel`) and with it the `Refused` class
+/// and the `Never` slice: a route is either served by the entry, relayed, or absent from the
+/// matrix (404).
 #[test]
 fn every_matrix_route_has_a_class_and_a_slice() {
     let mut ids = std::collections::BTreeSet::new();
@@ -71,14 +73,12 @@ fn every_matrix_route_has_a_class_and_a_slice() {
             "{id}"
         );
         match route.class {
-            RouteClass::Refused => assert_eq!(route.slice, Slice::Never, "{id}"),
             RouteClass::Local => {
                 assert!(matches!(route.slice, Slice::C3_1 | Slice::C3_2), "{id}")
             }
-            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => assert!(
-                !matches!(route.slice, Slice::Never | Slice::C3_1 | Slice::C3_2),
-                "{id}"
-            ),
+            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => {
+                assert!(!matches!(route.slice, Slice::C3_1 | Slice::C3_2), "{id}")
+            }
         }
     }
     for slice in [
@@ -88,7 +88,6 @@ fn every_matrix_route_has_a_class_and_a_slice() {
         Slice::C3_4,
         Slice::C3_5,
         Slice::C3_6,
-        Slice::Never,
     ] {
         assert!(
             MATRIX.iter().any(|route| route.slice == slice),
@@ -100,7 +99,6 @@ fn every_matrix_route_has_a_class_and_a_slice() {
         RouteClass::Control,
         RouteClass::Target,
         RouteClass::Enroll,
-        RouteClass::Refused,
     ] {
         assert!(
             MATRIX.iter().any(|route| route.class == class),

@@ -22,7 +22,7 @@ fn the_service_argv_names_the_install_data_and_port_the_app_is_given() {
     assert_eq!(
         console_link(data),
         Path::new("/var/lib/summrise/console.json"),
-        "the console link travels with the data directory the argv names"
+        "the deployment link travels with the data directory the argv names"
     );
 }
 

@@ -32,7 +32,7 @@ fn public_hex(seed: &[u8; 32]) -> String {
 }
 
 /// What the binary was compiled with for `SUMMRISE_CONSOLE_GRANT_KEY`, classified the way
-/// `console::pinned_console_key` classifies it.
+/// `build_pin::pinned_console_key` classifies it.
 ///
 /// This is an integration test of a bin-only crate, so it cannot call the crate-private
 /// `pinned_console_key()`; mirroring its placeholder/malformed/valid classification keeps the

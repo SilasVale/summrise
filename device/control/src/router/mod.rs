@@ -7,25 +7,27 @@
 //! P4-2 adds [`route`] on top of [`resolve`]: the same holders and allow-list, plus the workspace
 //! profile's one answer for the one device they leave, and a closed decision set the MCP door maps
 //! to its wire answer and its one console row. It is still pure - no I/O, no await, no audit, no
-//! grant, no second authorization pass - and [`ROUTER_FLAG`] (on by default; only an explicit
-//! `0` turns it off) gates the door.
+//! grant, no second authorization pass. S5 P4 retired the `SUMMRISE_P4_ROUTER` and
+//! `SUMMRISE_P5_ROUTE` flags: routing and the signed peer route are unconditional, and rollback is
+//! the previous signed release.
 
-mod flags;
 mod grant;
 mod resolve;
 mod route;
 
-pub use flags::{enabled, route_grant_on, PEER_ROUTE_TTL_MS, ROUTER_FLAG, ROUTE_GRANT_FLAG};
-#[cfg(test)]
-use flags::{route_grant_enabled, router_enabled};
+/// How long one peer route may live: a one-shot routing fact, not a seven-day grant.
+pub const PEER_ROUTE_TTL_MS: u64 = 30_000;
+
+/// A route lifetime is a route's: non-zero and at most the wire maximum.
+const _: () = assert!(
+    PEER_ROUTE_TTL_MS > 0 && PEER_ROUTE_TTL_MS <= summrise_protocol::route::MAX_ROUTE_TTL_MS
+);
+
 pub use grant::{issue_route, issue_route_for, GrantInput, GrantRefusal, TargetGrantInput};
 pub use grant::{issue_route_for_configured, issue_route_for_subkey, IssuedRoute};
 pub use resolve::{resolve, ResolveDevice, ResolveRefusal, ResolveScope};
 pub use route::{route, RouteDecision, RouteInput};
 
-#[cfg(test)]
-#[path = "flags/tests.rs"]
-mod flags_tests;
 #[cfg(test)]
 #[path = "grant/tests.rs"]
 mod grant_tests;

@@ -199,13 +199,14 @@ pub fn launcher_pid_file(data: &Path) -> PathBuf {
     data.join("launcher.pid")
 }
 
-/// `<data>/console.json` — the console link `--install-service` / `run` persist for the app.
+/// `<data>/console.json` — the deployment link `--install-service` / `run` persist for the app.
 ///
 /// It travels with the install token rather than with the launcher's own directory: the app is
-/// started from `--data`, so that is the one directory both processes already agree on.
+/// started from `--data`, so that is the one directory both processes already agree on. The legacy
+/// file name is kept on purpose (Q2): S5 P4 retired the console link and its fields, not the file.
 pub fn console_link(data: &Path) -> PathBuf {
     data.join(CONSOLE_FILE)
 }
 
-/// The console link's file name inside the data directory.
+/// The deployment link's legacy file name inside the data directory (kept until C5e renames it).
 pub const CONSOLE_FILE: &str = "console.json";

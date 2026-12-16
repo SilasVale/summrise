@@ -1,5 +1,9 @@
-//! Helpers shared across the console integration-test topic modules: fixtures,
-//! signing keys, the in-process test server and device-channel plumbing.
+//! Helpers shared across the console integration-test topic modules: fixtures, signing keys,
+//! the in-process router and the kept-route probes.
+//!
+//! S5 P4 retired the device channel and its WebSocket fixture: no test in this crate opens a
+//! channel any more, and the console's remaining surface is three in-process routes (`/health`,
+//! `/installer`, `/installer/download`).
 
 use axum::body::Body;
 use axum::http::header;
@@ -7,25 +11,16 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use axum::Router;
 use ed25519_dalek::SigningKey;
-use futures_util::SinkExt;
-use futures_util::StreamExt;
-use serde_json::json;
 use serde_json::Value;
 use std::fs;
-use std::net::Ipv4Addr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
 use summrise_console::testing;
 use summrise_console::Config;
 use summrise_console::Console;
-use tokio_tungstenite::tungstenite;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
 pub(crate) const GRANT_SEED: [u8; 32] = [0x22; 32];
@@ -92,7 +87,6 @@ impl Fixture {
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            entry_listener: false,
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         };
@@ -124,8 +118,8 @@ impl Fixture {
     }
 
     /// Register a device as `POST /devices` did before C3b removed the route: the registry row
-    /// (with the channel token's hash) and the `register` audit row are seeded through the
-    /// test-only `testing` seam. The exact token is returned so a channel test can present it.
+    /// (with the token hash) and the `register` audit row are seeded through the test-only
+    /// `testing` seam.
     pub(crate) async fn register(&self, key: &SigningKey) -> (String, String) {
         let token = registration_token();
         let id = testing::seed_device(&self.console, &public_hex(key), None, &token, self.now_ms())
@@ -135,9 +129,6 @@ impl Fixture {
     }
 
     /// Register a device already carrying a display name.
-    ///
-    /// Device naming moved to the control role with the removal of `POST /fleet/:id/name` (C3b);
-    /// the console's aggregate door still resolves names, so tests seed the name directly.
     pub(crate) async fn register_named(&self, key: &SigningKey, name: &str) -> (String, String) {
         let token = registration_token();
         let id = testing::seed_device(
@@ -214,15 +205,9 @@ pub(crate) async fn send_with_headers(
 }
 
 /// How large a response this suite will read.
-///
-/// **A PRODUCT THAT GREW PAST ITS OWN TEST.** The bound was 1 MiB, chosen when the embedded page was
-/// well under it; the page passed 1,047,739 bytes at the join item and the three tests that read the
-/// HTML began failing on `LengthLimitError` — a green product and a red suite, with nothing wrong
-/// but the reader. The ceiling is the page's own order of magnitude, not a byte budget the product
-/// enforces: a response larger than this is a page nobody could ship, not a page that got a feature.
 pub(crate) const BODY_LIMIT: usize = 8 << 20;
 
-/// [`send_with_headers`] for a response that is not JSON: the operator page is HTML.
+/// [`send_with_headers`] for a response that is not JSON.
 pub(crate) async fn send_text(
     app: Router,
     request: Request<Body>,
@@ -272,188 +257,7 @@ pub(crate) async fn register_fixture_device(fixture: &Fixture, key: &SigningKey)
     fixture.register(key).await.0
 }
 
-/// Wait until the console's `/health` counts at least one connected device.
-///
-/// The `/fleet` row that used to be the presence barrier moved to the control role (C3), so the
-/// kept console tests observe the same channel-presence decision through `/health`'s `online`
-/// count instead. A single-device test sees `online` go from 0 to 1 when its channel is counted.
-pub(crate) async fn wait_until_online(app: Router, _device_id: &str) -> Value {
-    for _ in 0..100 {
-        let (status, health) = send(app.clone(), get("/health")).await;
-        if status == StatusCode::OK && health["online"].as_u64().unwrap_or(0) >= 1 {
-            return health;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the channel never counted as online in /health");
-}
-
-// ---- the device channel and the operator's /mcp proxy -------------------------------------------
-
-pub(crate) type DeviceSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-/// The real listener the WebSocket tests need: axum's upgrade hands the socket to a task, which a
-/// tower `oneshot` cannot do.
-pub(crate) struct TestServer {
-    pub(crate) addr: std::net::SocketAddr,
-    pub(crate) shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    pub(crate) handle: tokio::task::JoinHandle<()>,
-}
-
-impl TestServer {
-    pub(crate) async fn start(console: &Console) -> Self {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("a loopback listener");
-        let addr = listener.local_addr().expect("a bound address");
-        let (shutdown, stopped) = tokio::sync::oneshot::channel();
-        let router = console.router();
-        let handle = tokio::spawn(async move {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(async {
-                    let _ = stopped.await;
-                })
-                .await
-                .expect("the test server serves");
-        });
-        Self {
-            addr,
-            shutdown: Some(shutdown),
-            handle,
-        }
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-        self.handle.abort();
-    }
-}
-
-pub(crate) async fn open_channel(
-    server: &TestServer,
-    device_id: &str,
-    token: &str,
-) -> Result<DeviceSocket, Box<tungstenite::Error>> {
-    let mut request = format!("ws://{}/devices/{}/channel", server.addr, device_id)
-        .into_client_request()
-        .expect("a websocket request");
-    request.headers_mut().insert(
-        tungstenite::http::header::AUTHORIZATION,
-        format!("Bearer {token}").parse().expect("a header value"),
-    );
-    tokio_tungstenite::connect_async(request)
-        .await
-        .map(|(socket, _)| socket)
-        .map_err(Box::new)
-}
-
-pub(crate) fn http_status(error: &tungstenite::Error) -> Option<u16> {
-    match error {
-        tungstenite::Error::Http(response) => Some(response.status().as_u16()),
-        _ => None,
-    }
-}
-
-// ---- the audit index --------------------------------------------------------------------------
-
-/// Every audit line across the one rotation and the current file, oldest first.
-pub(crate) fn audit_lines(fixture: &Fixture) -> Vec<Value> {
-    jsonl_lines(fixture, "audit")
-}
-
-/// Every denial line across the one rotation and the current file, oldest first.
-pub(crate) fn denial_lines(fixture: &Fixture) -> Vec<Value> {
-    jsonl_lines(fixture, "denials")
-}
-
-/// Every line of one of the console's records (`audit.db`, `denials.db`), oldest first.
-pub(crate) fn jsonl_lines(fixture: &Fixture, stem: &str) -> Vec<Value> {
-    let path = fixture.config.data.join(format!("{stem}.db"));
-    if !path.exists() {
-        return Vec::new();
-    }
-    let record =
-        summrise_record::Record::open_file(&path, u64::MAX).expect("the console record opens");
-    record
-        .read_from(0)
-        .expect("the record is readable")
-        .iter()
-        .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
-        .collect()
-}
-
-// ---- the denial index -------------------------------------------------------------------------
-
-/// Open a registered device's channel and wait until the upgrade callback has registered it.
-///
-/// **IT SENDS NO FRAME.** Since `online` means "a frame arrived recently", a socket alone is offline;
-/// tests about answers and replacements want exactly that one variable. Use [`present_device`] when
-/// the scenario depends on presence.
-pub(crate) async fn connected_device(
-    fixture: &Fixture,
-    server: &TestServer,
-    key: &SigningKey,
-) -> (String, String, DeviceSocket) {
-    connected_with(fixture, server, key, None).await
-}
-
-async fn connected_with(
-    fixture: &Fixture,
-    server: &TestServer,
-    key: &SigningKey,
-    name: Option<&str>,
-) -> (String, String, DeviceSocket) {
-    let (device_id, token) = match name {
-        Some(name) => fixture.register_named(key, name).await,
-        None => fixture.register(key).await,
-    };
-    let mut device = open_channel(server, &device_id, &token)
-        .await
-        .expect("the device channel");
-    // The upgrade callback registers the channel in a spawned task; give it one turn.
-    tokio::task::yield_now().await;
-    // The console subscribes to the device's journal as soon as the channel opens (S1). Consume that
-    // first frame here so a test's next read is the traffic it is about — and a test that asserts
-    // nothing reached the device is not defeated by the subscription itself.
-    let first = tokio::time::timeout(Duration::from_secs(2), device.next())
-        .await
-        .expect("the channel subscribes to the journal")
-        .expect("the socket stays open")
-        .expect("a websocket message");
-    match &first {
-        WsMessage::Text(text) if text.as_str().contains("\"events\"") => {}
-        other => panic!("the first frame is the journal subscription: {other:?}"),
-    }
-    (device_id, token, device)
-}
-
-/// Open a registered device's channel, send the host frame a real device sends on connect, and wait
-/// until the console calls it online.
-///
-/// The wait reads the public `/health` online count, so it writes no audit line; a test that counts
-/// the audit's every line can use this helper too.
-pub(crate) async fn present_device(
-    fixture: &Fixture,
-    server: &TestServer,
-    key: &SigningKey,
-) -> (String, String, DeviceSocket) {
-    let (device_id, token, mut device) = connected_device(fixture, server, key).await;
-    device
-        .send(WsMessage::Text(
-            json!({ "host": { "machine": "workshop", "caps": [] } }).to_string(),
-        ))
-        .await
-        .expect("the first host frame is sent");
-    wait_until_online(fixture.app(), &device_id).await;
-    (device_id, token, device)
-}
-
-/// A response that is not JSON: an image's exact bytes and headers.
+/// A response that is not JSON: an installer's exact bytes and headers.
 pub(crate) async fn send_bytes(
     app: Router,
     request: Request<Body>,
@@ -519,72 +323,30 @@ pub(crate) fn matrix_request(method: &str, uri: &str, body: Option<Value>) -> Re
     builder.body(payload).expect("the request builds")
 }
 
-// ---- the C1 mint's flag -----------------------------------------------------------------------
-//
-// `SUMMRISE_C1_ASSERTIONS` is process-wide and read once at console load. The tests below hold
-// this lock for their whole fixture lifetime, so no two of them load a console under two values.
-// (`workspace.rs` has its own lock for the same variable; test binaries are separate processes.)
+// ---- the audit and denial records --------------------------------------------------------------
 
-pub(crate) static C1_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-pub(crate) struct C1Env {
-    pub(crate) _lock: std::sync::MutexGuard<'static, ()>,
+/// Every audit line across the one rotation and the current file, oldest first.
+pub(crate) fn audit_lines(fixture: &Fixture) -> Vec<Value> {
+    jsonl_lines(fixture, "audit")
 }
 
-impl Drop for C1Env {
-    fn drop(&mut self) {
-        std::env::remove_var("SUMMRISE_C1_ASSERTIONS");
+/// Every denial line across the one rotation and the current file, oldest first.
+pub(crate) fn denial_lines(fixture: &Fixture) -> Vec<Value> {
+    jsonl_lines(fixture, "denials")
+}
+
+/// Every line of one of the console's records (`audit.db`, `denials.db`), oldest first.
+pub(crate) fn jsonl_lines(fixture: &Fixture, stem: &str) -> Vec<Value> {
+    let path = fixture.config.data.join(format!("{stem}.db"));
+    if !path.exists() {
+        return Vec::new();
     }
-}
-
-/// Set (or clear) the mint flag before a fixture loads; the guard restores it on drop.
-pub(crate) fn c1_assertions(on: bool) -> C1Env {
-    let lock = C1_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if on {
-        std::env::set_var("SUMMRISE_C1_ASSERTIONS", "1");
-    } else {
-        std::env::remove_var("SUMMRISE_C1_ASSERTIONS");
-    }
-    C1Env { _lock: lock }
-}
-
-// --------------------------------------------------------------------------------------------
-// P4-3: the aggregate door consumes the router behind SUMMRISE_P4_ROUTER.
-// --------------------------------------------------------------------------------------------
-
-/// `SUMMRISE_P4_ROUTER` is process-wide and read per request, so every test in this section holds
-/// this lock for its whole fixture lifetime and clears the flag on drop. The routed door answers
-/// what the inline arm answered (except the one deliberate `OutOfScope` row), so a test that meets
-/// the flag set still sees today's behavior.
-pub(crate) static ROUTER_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-pub(crate) struct RouterEnv {
-    pub(crate) _lock: std::sync::MutexGuard<'static, ()>,
-}
-
-impl RouterEnv {
-    /// Flip the flag between requests: the door reads it per call, never at load.
-    pub(crate) fn set(&self, on: bool) {
-        if on {
-            std::env::set_var("SUMMRISE_P4_ROUTER", "1");
-        } else {
-            std::env::set_var("SUMMRISE_P4_ROUTER", "0");
-        }
-    }
-}
-
-impl Drop for RouterEnv {
-    fn drop(&mut self) {
-        std::env::remove_var("SUMMRISE_P4_ROUTER");
-    }
-}
-
-pub(crate) fn router_env() -> RouterEnv {
-    let lock = ROUTER_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    std::env::set_var("SUMMRISE_P4_ROUTER", "0");
-    RouterEnv { _lock: lock }
+    let record =
+        summrise_record::Record::open_file(&path, u64::MAX).expect("the console record opens");
+    record
+        .read_from(0)
+        .expect("the record is readable")
+        .iter()
+        .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
+        .collect()
 }

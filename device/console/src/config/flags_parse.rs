@@ -1,10 +1,9 @@
 //! The flag table: every option this console reads, and the small checks its values pass.
 
 use super::{
-    ConfigError, BIND_FLAG, DATA_FLAG, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG,
-    MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
-    MESH_BROKER_PIN_NEXT_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
-    SUBKEY_MIN_EPOCH_FLAG, VERSION_FLAG,
+    BIND_FLAG, DATA_FLAG, GRANT_KEY_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG,
+    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG,
+    SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG, VERSION_FLAG,
 };
 
 pub(super) enum Flag {
@@ -20,7 +19,6 @@ pub(super) enum Flag {
     MeshBrokerPin,
     MeshBrokerPinNext,
     MeshBrokerAllowInsecure,
-    EntryListener,
 }
 
 impl Flag {
@@ -38,7 +36,6 @@ impl Flag {
             MESH_BROKER_PIN_FLAG => Some(Flag::MeshBrokerPin),
             MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
             MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
-            ENTRY_LISTENER_FLAG => Some(Flag::EntryListener),
             _ => None,
         }
     }
@@ -57,23 +54,6 @@ impl Flag {
             Flag::MeshBrokerPin => MESH_BROKER_PIN_FLAG,
             Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
             Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
-            Flag::EntryListener => ENTRY_LISTENER_FLAG,
         }
-    }
-}
-
-/// Parse an on/off switch. A switch is never guessed: anything but the four spellings is an error.
-pub(super) fn parse_switch(
-    option: &'static str,
-    value: &std::ffi::OsStr,
-) -> Result<bool, ConfigError> {
-    match value.to_str() {
-        Some("on") | Some("true") => Ok(true),
-        Some("off") | Some("false") => Ok(false),
-        _ => Err(ConfigError::Invalid {
-            option,
-            value: value.to_string_lossy().into_owned(),
-            expected: "on or off",
-        }),
     }
 }

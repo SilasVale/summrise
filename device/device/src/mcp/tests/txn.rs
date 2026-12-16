@@ -212,7 +212,7 @@ async fn a_strict_no_argument_plugin_advertises_and_accepts_a_client_session_tra
         token_id: "plugin-client",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let discovered = server
@@ -439,7 +439,7 @@ async fn a_console_operators_session_less_call_rides_its_device_scope_transactio
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
 
@@ -486,7 +486,7 @@ async fn a_clients_begin_without_a_session_is_refused_session_required() {
         token_id: "tok-begins",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
 
@@ -539,7 +539,7 @@ async fn a_clients_session_bound_txn_rides_a_tool_that_names_no_session() {
         token_id: "tok-session",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
 
@@ -606,7 +606,7 @@ async fn a_client_cannot_ride_a_device_scope_transaction() {
         token_id: "tok-rides-machine",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
 
@@ -980,7 +980,7 @@ async fn a_denied_call_still_counts_against_its_transaction() {
         token_id: "tok-denied",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     // The token is a client credential, so its transaction is session-bound (round 27). The
@@ -1044,7 +1044,7 @@ async fn an_old_shaped_token_begins_works_and_commits() {
         token_id: "tok-old",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
@@ -1098,7 +1098,7 @@ async fn a_token_narrowed_to_one_tool_begins_a_transaction_and_nothing_else() {
         token_id: "tok-narrow",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
@@ -1179,19 +1179,19 @@ async fn every_door_begins_a_transaction_from_a_credential_that_predates_it() {
         token_id: "operator",
         scopes: &tools,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let token = Caller::Console {
         token_id: "tok-bound",
         scopes: &tools,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let grant_door = Caller::Granted {
         grant: &grant,
-        arrival: Arrival::Console,
+        arrival: Arrival::Loopback,
         peer: None,
         trace: None,
     };
@@ -1459,7 +1459,7 @@ async fn a_goal_refused_for_the_wrong_writer_is_a_typed_decline() {
         token_id: "tok-creator",
         scopes: &creator_scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(
@@ -1479,7 +1479,7 @@ async fn a_goal_refused_for_the_wrong_writer_is_a_typed_decline() {
         token_id: "tok-writer",
         scopes: &writer_scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let refused = call_as(
@@ -1529,7 +1529,7 @@ async fn an_already_open_refusal_names_the_open_transaction() {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let first = server

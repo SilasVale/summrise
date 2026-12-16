@@ -108,8 +108,7 @@ impl ProductionStreamDialer {
 /// `PreDial` kept distinct so the opener can also refuse it without a row.
 fn map_dial_error(error: DialError) -> StreamDialError {
     match error {
-        DialError::Disabled
-        | DialError::Route(_)
+        DialError::Route(_)
         | DialError::BadSignature
         | DialError::CallerMismatch
         | DialError::Expired

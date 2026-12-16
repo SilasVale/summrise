@@ -1,17 +1,17 @@
 //! the documented-routes matrix against docs/CONSOLE-ROUTES.md.
 
 use crate::common::{
-    http_status, matrix_request, probe, with_entry_principal, BodyRead, Fixture, TestServer,
+    audit_lines, denial_lines, matrix_request, probe, with_entry_principal, BodyRead, Fixture,
 };
+use axum::body::Body;
 use axum::http::header;
+use axum::http::Request;
 use axum::http::StatusCode;
 use serde_json::json;
-use tokio_tungstenite::tungstenite;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 4 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 3 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -37,23 +37,20 @@ const RETIRED_J_PATHS: [&str; 8] = [
 ];
 
 /// The auth class one documented row names. C5c-5 retired the credential-in-body class with
-/// `/auth` and `/join`; the surviving four rows are public, entry-principal or device-token.
+/// `/auth` and `/join`, and S5 P4 retired the device-channel `device token` class with the
+/// channel stack; the surviving three rows are public or entry-principal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Door {
     Public,
     Operator,
-    DeviceToken,
 }
 
 impl Door {
-    /// Read one `Auth` cell. Longer phrases are tested first (`device token or grant` contains
-    /// `device token`), and a cell no door claims fails the test: a class the doc adds must be
+    /// Read one `Auth` cell. A cell no door claims fails the test: a class the doc adds must be
     /// taught to this matrix, never skipped.
     fn from_cell(cell: &str) -> Option<Self> {
         if cell.contains("public") {
             Some(Door::Public)
-        } else if cell.contains("device token") {
-            Some(Door::DeviceToken)
         } else if cell.contains("OperatorSession") {
             Some(Door::Operator)
         } else {
@@ -127,7 +124,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 4, "the doc names 4 method+path pairs");
+    assert_eq!(rows.len(), 3, "the doc names 3 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -205,7 +202,6 @@ async fn exercise_documented_row(fixture: &Fixture, row: &DocRow) -> Option<&'st
     match row.door {
         Door::Public => verify_public(fixture, row, &uri).await,
         Door::Operator => verify_operator(fixture, row, &uri).await,
-        Door::DeviceToken => verify_device_token(fixture, row, &uri).await,
     }
 }
 
@@ -221,17 +217,30 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
         "/health" => {
             assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
             let health = reply.json();
-            for field in [
-                "status",
-                "devices",
+            let mut members: Vec<&str> = health
+                .as_object()
+                .expect("a JSON object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            members.sort_unstable();
+            assert_eq!(
+                members,
+                ["devices", "status", "uptime_s", "version"],
+                "/health is the reduced diagnostic shape: {health}"
+            );
+            for retired in [
                 "online",
-                "uptime_s",
+                "presence_window_ms",
+                "control_pending",
+                "control_stuck",
                 "max_queued_frames",
-                "version",
+                "features",
+                "access_configured",
             ] {
                 assert!(
-                    health.get(field).is_some(),
-                    "/health names {field}: {health}"
+                    health.get(retired).is_none(),
+                    "/health no longer names {retired}: {health}"
                 );
             }
         }
@@ -273,43 +282,9 @@ async fn verify_operator(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&
     None
 }
 
-/// A device-token row: the channel takes a machine's token, so no credential or a wrong bearer is
-/// refused before the upgrade.
-///
-/// The channel is a real WebSocket upgrade, which a tower `oneshot` cannot carry (axum's extractor
-/// needs hyper's upgrade state): this is the one row driven over a loopback listener.
-async fn verify_device_token(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'static str> {
-    let server = TestServer::start(&fixture.console).await;
-    let wrong = "cd".repeat(32);
-    for (credential, bearer) in [
-        ("no credential", None),
-        ("a wrong bearer", Some(wrong.as_str())),
-    ] {
-        let mut request = format!("ws://{}{uri}", server.addr)
-            .into_client_request()
-            .expect("a websocket request");
-        if let Some(token) = bearer {
-            request.headers_mut().insert(
-                tungstenite::http::header::AUTHORIZATION,
-                format!("Bearer {token}").parse().expect("a header value"),
-            );
-        }
-        let error = tokio_tungstenite::connect_async(request)
-            .await
-            .expect_err("a bad credential is refused before the upgrade");
-        assert_eq!(
-            http_status(&error),
-            Some(401),
-            "{} refuses {credential}: the channel takes a device token",
-            row.label()
-        );
-    }
-    None
-}
-
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 4 pairs as a set, not just a count.
+/// is registered) this pins the 3 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let fixture = Fixture::new("route-method-matrix");
@@ -413,7 +388,16 @@ fn every_registered_route_path_is_documented() {
             "{removed} left the console in C5c-5 but is still documented"
         );
     }
-    assert_eq!(registered.len(), 4, "4 method+path pairs over 4 paths");
+    // S5 P4 retired the device channel with the console channel stack.
+    assert!(
+        !registered.contains("/devices/:id/channel"),
+        "/devices/:id/channel left the console in S5 P4 but is still registered"
+    );
+    assert!(
+        !documented.contains("/devices/:id/channel"),
+        "/devices/:id/channel left the console in S5 P4 but is still documented"
+    );
+    assert_eq!(registered.len(), 3, "3 method+path pairs over 3 paths");
 }
 
 /// T4b: the retired console J rows are absent from this router, not merely undocumented. The hub
@@ -445,6 +429,80 @@ async fn the_retired_j_routes_are_not_mounted_here() {
             String::from_utf8_lossy(&reply.body)
         );
     }
+}
+
+/// **S5 P4: THE DEVICE CHANNEL IS RETIRED FROM THE CONSOLE.** `GET /devices/:id/channel` was the
+/// machine's WebSocket channel; the console opens no channel and relays no entry frame now. The
+/// path is a plain closed 404 — with no credential, with a bearer, and with a WebSocket upgrade
+/// handshake (never a 101): empty body, no `Allow`, no `Location`, and no denial or audit line.
+#[tokio::test]
+async fn the_retired_device_channel_is_not_mounted_here() {
+    let fixture = Fixture::new("retired-device-channel-absent");
+    for (label, request) in [
+        (
+            "anonymous GET",
+            Request::builder()
+                .method("GET")
+                .uri("/devices/abc/channel")
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "bearer GET",
+            Request::builder()
+                .method("GET")
+                .uri("/devices/abc/channel")
+                .header(header::AUTHORIZATION, format!("Bearer {}", "cd".repeat(32)))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "WebSocket upgrade",
+            Request::builder()
+                .method("GET")
+                .uri("/devices/abc/channel")
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+    ] {
+        let reply = probe(fixture.app(), request, BodyRead::Read).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{label}: the retired device channel is a closed 404"
+        );
+        assert!(
+            reply.headers.get(header::ALLOW).is_none(),
+            "{label}: a registered path would name its methods"
+        );
+        assert!(
+            reply.headers.get(header::LOCATION).is_none(),
+            "{label}: the retired route does not redirect"
+        );
+        assert!(
+            reply.headers.get(header::UPGRADE).is_none()
+                && reply.headers.get("sec-websocket-accept").is_none(),
+            "{label}: no channel is opened"
+        );
+        assert!(
+            reply.body.is_empty(),
+            "{label}: the closed answer has no body"
+        );
+    }
+    assert!(
+        audit_lines(&fixture).is_empty(),
+        "the retired path writes no audit line: {:?}",
+        audit_lines(&fixture)
+    );
+    assert!(
+        denial_lines(&fixture).is_empty(),
+        "the retired path writes no denial line: {:?}",
+        denial_lines(&fixture)
+    );
 }
 
 /// **C5c-5: THE CONSOLE KEEPS NO BROWSER SESSION.** `/auth`, `/session`, `/logout` and `/join` are

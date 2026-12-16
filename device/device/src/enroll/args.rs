@@ -1,4 +1,4 @@
-//! The console link file, the private write, and the `--enroll` argument parser.
+//! The deployment link file, the private write, and the `--enroll` argument parser.
 
 use std::ffi::OsString;
 use std::fs;
@@ -10,10 +10,10 @@ use serde_json::{Map, Value};
 use crate::config::{merge_mesh_delivery, MeshDelivery};
 use crate::fsutil;
 
-use super::{parse_console_url, EnrollError, EnrollInvocation};
+use super::{parse_hub_url, EnrollError, EnrollInvocation};
 
 /// Read `<data>/console.json`, or an empty map when the file does not exist.
-pub(super) fn read_console_link(path: &Path) -> Result<Map<String, Value>, EnrollError> {
+pub(super) fn read_deployment_link(path: &Path) -> Result<Map<String, Value>, EnrollError> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| EnrollError::ConsoleFile {
             path: path.to_path_buf(),
@@ -27,29 +27,22 @@ pub(super) fn read_console_link(path: &Path) -> Result<Map<String, Value>, Enrol
     }
 }
 
-/// Merge the console half into an already-read link, keeping every other field (the mesh's),
-/// and apply a delivered mesh record if the answer carried one.
-pub(super) fn merge_console_link(
+/// Merge the hub origin into an already-read deployment link, keeping every other field (the
+/// mesh's and the files root), and apply a delivered mesh record if the answer carried one.
+///
+/// The `url` member is the hub entry origin this machine enrolled through (read as the hub origin
+/// only); S5 P4 retired the console link, so the legacy `token_file` and `allow_plaintext` members
+/// an old link may carry are dropped from the rewritten file rather than re-written with console
+/// semantics.
+pub(super) fn merge_deployment_link(
     mut link: Map<String, Value>,
-    console_url: &str,
-    allow_plaintext: bool,
-    token_path: &Path,
+    hub_url: &str,
     path: &Path,
     mesh: Option<&MeshDelivery>,
 ) -> Result<Vec<u8>, EnrollError> {
-    link.insert(
-        "url".to_owned(),
-        Value::String(console_url.trim().to_owned()),
-    );
-    // The runtime refuses a plaintext channel to another machine unless the file says so; the flag
-    // the operator gave enrollment is the one that carries over, not a second decision.
-    if allow_plaintext {
-        link.insert("allow_plaintext".to_owned(), Value::Bool(true));
-    }
-    link.insert(
-        "token_file".to_owned(),
-        Value::String(token_path.to_string_lossy().into_owned()),
-    );
+    link.insert("url".to_owned(), Value::String(hub_url.trim().to_owned()));
+    link.remove("token_file");
+    link.remove("allow_plaintext");
     merge_mesh_delivery(&mut link, mesh).map_err(|detail| EnrollError::ConsoleFile {
         path: path.to_path_buf(),
         detail,
@@ -150,12 +143,12 @@ pub(crate) fn parse_enroll_args(args: &[OsString]) -> Result<EnrollInvocation, E
         }
     }
 
-    let console_url = url.ok_or(EnrollError::Usage)?.trim().to_owned();
+    let hub_url = url.ok_or(EnrollError::Usage)?.trim().to_owned();
     let code = code.ok_or(EnrollError::Usage)?;
     if code.is_empty() {
         return Err(EnrollError::Usage);
     }
-    parse_console_url(&console_url, allow_plaintext)?;
+    parse_hub_url(&hub_url, allow_plaintext)?;
 
     let data = data
         .or_else(|| std::env::var_os("SUMMRISE_DATA").map(PathBuf::from))
@@ -172,7 +165,7 @@ pub(crate) fn parse_enroll_args(args: &[OsString]) -> Result<EnrollInvocation, E
         .ok_or(EnrollError::Usage)?;
 
     Ok(EnrollInvocation {
-        console_url,
+        hub_url,
         code,
         data,
         force,

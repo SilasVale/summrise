@@ -7,19 +7,11 @@ pub(crate) fn install_product_service(
     data: &Path,
     port: u16,
     seed_sidecar: Option<&Path>,
-    console: Option<(&str, &Path)>,
 ) -> std::process::Output {
     let mut command = Command::new(launcher_exe());
     command.arg("--install-service");
     if let Some(seed) = seed_sidecar {
         command.arg("--seed-sidecar").arg(seed);
-    }
-    if let Some((url, token_file)) = console {
-        command
-            .arg("--console-url")
-            .arg(url)
-            .arg("--console-token-file")
-            .arg(token_file);
     }
     command
         .arg("--install")

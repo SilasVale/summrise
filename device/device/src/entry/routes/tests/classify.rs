@@ -76,12 +76,15 @@ fn a_well_formed_path_outside_the_matrix_is_unknown() {
     }
 }
 
-/// **THE REFUSED ROW IS REFUSED WHATEVER THE CREDENTIAL.** The class is a property of the
-/// route, not of the request: a bearer token cannot change it (the door test proves the HTTP
-/// answer; this proves the classifier).
+/// **S5 P4: THE DEVICE CHANNEL RETIRED.** The channel stack and its console route are gone, and
+/// with them the matrix's `Refused` class: the old path is now an ordinary unknown path (the door
+/// answers its closed 404 `entry_route_unknown`, proved by
+/// `the_retired_device_channel_is_a_plain_404_at_entry`).
 #[test]
-fn the_device_channel_classifies_as_refused() {
-    let classified = classify(&Method::GET, "/devices/abc/channel").expect("a row");
-    assert_eq!(classified.id.as_str(), "devices.channel");
-    assert_eq!(classified.class, RouteClass::Refused);
+fn the_retired_device_channel_is_unknown() {
+    assert_eq!(
+        classify(&Method::GET, "/devices/abc/channel"),
+        Err(RouteError::Unknown),
+        "no row names the retired device channel"
+    );
 }

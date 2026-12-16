@@ -37,20 +37,13 @@ pub struct Config {
     /// launcher for its child). Only a supervised app may exit after a panel enrollment: a process an
     /// operator started by hand would not come back.
     pub supervised: bool,
-    /// The console's base URL, when the console link is on.
+    /// The hub entry origin this machine was enrolled through, when the deployment link names one.
     ///
-    /// Both console facts are optional, and they are all-or-nothing: a URL without the token file
-    /// (or the reverse) is a configuration error, not a silently disabled feature.
-    pub console_url: Option<String>,
-    /// The file holding the console registration response (`id` and `token`).
-    pub console_token_file: Option<PathBuf>,
-    /// Whether a plaintext `ws://` channel to a host that is not this machine is allowed.
-    ///
-    /// Off by default: the registration token crosses the link, so plaintext to another machine is a
-    /// credential on the wire. A URL named on the command line is explicit operator intent and counts
-    /// as an allowance; a `console.json` must say `"allow_plaintext": true`, which enrollment writes
-    /// when it was given `--allow-plaintext`.
-    pub console_allow_plaintext: bool,
+    /// Read from the persisted `<data>/console.json` `url` member (legacy file name kept until
+    /// C5e). S5 P4 retired the console link: this is a deployment fact for the local `/session`
+    /// answer and the panel's "linked" line, never a dialed channel. `None` for a machine that was
+    /// never enrolled and for a hub that never enrolled itself.
+    pub hub_origin: Option<String>,
     /// The mesh rendezvous brokers, comma-separated, when the mesh link is on.
     ///
     /// It is kept as the operator wrote it and validated where the link is built: the mesh knows

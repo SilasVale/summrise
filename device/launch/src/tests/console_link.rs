@@ -1,13 +1,11 @@
 use super::*;
 
 #[test]
-fn the_console_link_is_written_beside_the_install_token() {
-    let tmp = TempDir::new("console-link");
+fn the_deployment_link_is_written_beside_the_install_token() {
+    let tmp = TempDir::new("deployment-link");
     let data = tmp.path().join("data");
     let link = ConsoleLink {
-        url: Some("https://console.example.test".to_string()),
-        token_file: Some(data.join("console-token.json")),
-        mesh_broker: None,
+        mesh_broker: Some("http://127.0.0.1:8080".to_string()),
         mesh_relay: None,
         mesh_stun: None,
         mesh_broker_pin: None,
@@ -16,27 +14,20 @@ fn the_console_link_is_written_beside_the_install_token() {
         files_shared_root: None,
     };
 
-    write_console_link(&data, &link).expect("the console link is writable");
+    write_console_link(&data, &link).expect("the deployment link is writable");
 
     let path = console_link(&data);
-    let written = fs::read_to_string(&path).expect("the console link is readable");
+    let written = fs::read_to_string(&path).expect("the deployment link is readable");
     let parsed: serde_json::Value =
-        serde_json::from_str(&written).expect("the console link is JSON");
-    assert_eq!(parsed["url"], "https://console.example.test");
-    assert_eq!(
-        parsed["token_file"],
-        serde_json::json!(link
-            .token_file
-            .as_deref()
-            .expect("the fixture names a token file")
-            .to_string_lossy()),
-        "the file names the token file the console registration was written to"
+        serde_json::from_str(&written).expect("the deployment link is JSON");
+    assert_eq!(parsed["mesh_broker"], "http://127.0.0.1:8080");
+    assert!(
+        parsed.get("url").is_none() && parsed.get("token_file").is_none(),
+        "the retired console members are never written: {written}"
     );
     assert!(
-        parsed.get("mesh_broker").is_none()
-            && parsed.get("mesh_relay").is_none()
-            && parsed.get("mesh_stun").is_none(),
-        "an install with no mesh writes no mesh fact at all, not null: {written}"
+        parsed.get("mesh_relay").is_none() && parsed.get("mesh_stun").is_none(),
+        "an install with no relay or reflector writes no such fact at all, not null: {written}"
     );
 
     #[cfg(unix)]
@@ -49,7 +40,7 @@ fn the_console_link_is_written_beside_the_install_token() {
         assert_eq!(
             mode & 0o777,
             0o600,
-            "the console token path is a credential; the link must be owner-only"
+            "the link carries mesh trust facts; it must be owner-only"
         );
     }
 }

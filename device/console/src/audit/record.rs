@@ -9,8 +9,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{Audit, AuditDenied, DEVICE_EVENT_REPLAY_CAPACITY};
-use crate::workspace::{WorkspaceId, WS_AUDIT_DENIED};
+use super::Audit;
 
 /// The audit record's retention budget: the rows' JSON bytes.
 pub(crate) const AUDIT_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -100,30 +99,11 @@ impl Audit {
         self.file.append(entry).await
     }
 
-    /// Follow the audit as it is written. Subscribe BEFORE reading the newest lines: a line written
-    /// between the two would otherwise be in neither the snapshot nor the stream.
-    #[allow(dead_code)] // the page-host stream gate retired with C5c-3; the live-index tests still drive it
-    pub(crate) fn follow(&self) -> tokio::sync::broadcast::Receiver<Value> {
-        self.live.subscribe()
-    }
-
     /// Publish one live event (already humanised) to every open `/events`. No subscriber is fine: the
-    /// stream is for whoever is watching, and nobody watching is not an error.
-    ///
-    /// A relayed device event is also remembered for the page's `Last-Event-ID` reconnect: the
-    /// broadcast is not replayable, and the reconnect buffer is the page's history where the
-    /// snapshot is not. Activity lines and a call's `started`/`finished` frames are broadcast only.
+    /// stream is for whoever is watching, and nobody watching is not an error. The page follows the
+    /// hub entry's `/events` since C5c-3, so this broadcast has no console subscriber; it keeps the
+    /// writer path one shape.
     pub(crate) fn publish(&self, value: Value) {
-        if value.get("device_event").is_some() {
-            let mut events = self
-                .recent_device_events
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if events.len() == DEVICE_EVENT_REPLAY_CAPACITY {
-                events.pop_front();
-            }
-            events.push_back(value.clone());
-        }
         let _ = self.live.send(value);
     }
 
@@ -143,79 +123,14 @@ impl Audit {
     pub(crate) fn publish_tokens_changed(&self) {
         self.publish(json!({ "token": true }));
     }
-
-    /// Record which workspace owns a device's journal before any cursor is served.
-    ///
-    /// Task 8 calls this with the owner resolved from `DeviceRegistry::get_for`; until then a
-    /// device with no recorded owner is adopted into the caller's workspace on its first read.
-    /// Shared by every clone, like the replay buffer and the live stream.
-    // Task 8 wires the only production caller; until then the ownership tests exercise it.
-    pub(crate) fn admit_for(&self, device: &str, workspace: &WorkspaceId) {
-        self.owners
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(device.to_owned(), *workspace);
-    }
-
-    /// The local workspace's buffered device events after `seq`, oldest first.
-    ///
-    /// The legacy cursor supplies this store's own namespace. It cannot be denied by construction:
-    /// events published here are local and legacy devices are adopted into the local workspace.
-    #[allow(dead_code)] // legacy local-namespace cursor wrapper
-    pub(crate) fn events_after(&self, device: &str, seq: u64) -> Vec<Value> {
-        self.events_after_for(device, seq, &self.local)
-            .unwrap_or_default()
-    }
-
-    /// The buffered device events for one device after `seq`, oldest first, for `workspace`.
-    ///
-    /// A page that reconnects with `Last-Event-ID: device:<device>:<seq>` gets these before the live
-    /// stream. Past the buffer the answer is a snapshot: S1 does not re-open the device journal.
-    /// The ownership check precedes the read, so a foreign cursor returns only the denial code and
-    /// no event bytes — no owner id and no body reaches the caller, an error or a log.
-    pub(crate) fn events_after_for(
-        &self,
-        device: &str,
-        seq: u64,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<Value>, AuditDenied> {
-        {
-            let mut owners = self
-                .owners
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(owner) = owners.get(device) {
-                if *owner != *workspace {
-                    return Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED));
-                }
-            } else {
-                owners.insert(device.to_owned(), *workspace);
-            }
-        }
-        let events = self
-            .recent_device_events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Ok(events
-            .iter()
-            .filter(|value| {
-                let event = &value["device_event"];
-                event["device"].as_str() == Some(device)
-                    && event["event"]["seq"].as_u64().is_some_and(|row| row > seq)
-            })
-            .cloned()
-            .collect())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::super::{Audit, AuditDenied};
+    use super::super::Audit;
     use super::*;
-
-    const DEVICE: &str = "abababababababababababababababababababababababababababababababab";
 
     /// A directory this test owns, removed with it.
     struct TempDir(std::path::PathBuf);
@@ -320,68 +235,6 @@ mod tests {
             lines[0].get("trace").is_none(),
             "an operator action writes no trace field: {}",
             lines[0]
-        );
-    }
-
-    /// The page keeps the newest device events so a reconnect can be handed what it missed.
-    #[test]
-    fn buffered_device_events_replay_after_a_cursor() {
-        let dir = TempDir::new("replay");
-        let audit = Audit::new(&dir.0, AUDIT_MAX_BYTES);
-        for (device, seq) in [("a", 1u64), ("a", 2), ("b", 1)] {
-            audit.publish(serde_json::json!({
-                "device_event": { "device": device, "event": { "seq": seq } }
-            }));
-        }
-        let replayed = audit.events_after("a", 1);
-        assert_eq!(replayed.len(), 1);
-        assert_eq!(replayed[0]["device_event"]["event"]["seq"], 2);
-        assert!(audit.events_after("a", 2).is_empty());
-        assert_eq!(audit.events_after("b", 0).len(), 1);
-
-        // A clone is the same index: the page and the console's control role share one stream.
-        let other = audit.clone();
-        assert_eq!(other.events_after("b", 0).len(), 1);
-    }
-
-    #[test]
-    fn an_audit_cursor_is_served_only_to_the_device_owner() {
-        use crate::workspace::{Workspace, WS_AUDIT_DENIED};
-        let a = Workspace::fixture(1);
-        let b = Workspace::fixture(2);
-        let dir = TempDir::new("owner");
-        let audit = Audit::new(&dir.0, AUDIT_MAX_BYTES);
-        audit.admit_for(DEVICE, &a.id);
-        audit.publish(serde_json::json!({
-            "device_event": { "device": DEVICE, "event": { "seq": 1 } }
-        }));
-
-        // B gets only the denial code: no event bytes cross the workspace boundary.
-        assert_eq!(
-            audit.events_after_for(DEVICE, 0, &b.id),
-            Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED))
-        );
-        assert_eq!(audit.events_after_for(DEVICE, 0, &a.id).unwrap().len(), 1);
-        // The legacy local cursor cannot reach a device admitted to another workspace: it fails
-        // closed rather than serving A's events to a caller whose namespace does not own them.
-        // The unchanged `buffered_device_events_replay_after_a_cursor` test pins the legacy path.
-        assert!(audit.events_after(DEVICE, 0).is_empty());
-
-        // A device with no recorded owner is adopted into the caller's workspace once, rather
-        // than silently hidden from every caller (the in-memory form of the load-time rule).
-        let unowned = TempDir::new("unowned");
-        let other = Audit::new(&unowned.0, AUDIT_MAX_BYTES);
-        other.publish(serde_json::json!({
-            "device_event": { "device": DEVICE, "event": { "seq": 3 } }
-        }));
-        let adopted = other
-            .events_after_for(DEVICE, 0, &b.id)
-            .expect("legacy adoption");
-        assert_eq!(adopted.len(), 1);
-        assert_eq!(
-            other.events_after_for(DEVICE, 0, &a.id),
-            Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED)),
-            "once adopted into B, A cannot read it"
         );
     }
 }

@@ -118,7 +118,6 @@ pub(super) async fn answer_stream_open(
     device_id: &str,
     peer: &str,
     frame: &Frame,
-    route_enabled: bool,
     id_in_use: bool,
 ) -> StreamOpen {
     let request_id = frame.payload.get("id").cloned().unwrap_or(Value::Null);
@@ -273,21 +272,18 @@ pub(super) async fn answer_stream_open(
             return refuse(server, tool, "malformed", "the stream request is malformed").await;
         }
     };
-    let route = route_enabled
-        .then(|| frame.payload.get("route"))
-        .flatten()
-        .map(|value| RouteDoor {
-            route: value,
-            peer,
-            pin: crate::node::current_pin(),
-        });
+    // S5 P4 retired `SUMMRISE_P5_MESH`: a frame carrying a route binds it, always.
+    let route = frame.payload.get("route").map(|value| RouteDoor {
+        route: value,
+        peer,
+        pin: crate::node::current_pin(),
+    });
     // The stream door target is the temporary Q2 default: the unary `mcp:` door.
     // A dedicated stream door changes what assertions are minted for and is the
     // operator's ruling to make (design §7 Q2).
     let target = format!("mcp:{device_id}");
-    let principal = server
-        .c1_verify()
-        .then(|| remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key)));
+    // S5 P4 retired `SUMMRISE_C1_VERIFY`: the principal credential is verified, always.
+    let principal = remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key));
     let binding_body = json!({ "cursor": cursor });
     let binding = crate::principal::RequestBinding::PageApi {
         method: &method,
@@ -302,7 +298,7 @@ pub(super) async fn answer_stream_open(
         Some(key),
         crate::http::now_ms(),
         server.nonces(),
-        principal.as_ref(),
+        Some(&principal),
         route.as_ref(),
         Some(&remote::PeerDoor {
             peer,
@@ -516,8 +512,9 @@ pub(crate) struct LocalStreamRefusal {
 /// Serve one terminal stream for the hub's own device in-process (S2).
 ///
 /// Builds the same `{id, entry, grant, subkey?, trace}` open payload a mesh peer would send and
-/// runs it through the same [`answer_stream_open`] one-pass admission (`route_enabled = false`,
-/// peer = own peer, grant branch still verifies the grant, target, tool, expiry and signature),
+/// runs it through the same [`answer_stream_open`] one-pass admission (no route member is present,
+/// so no route door is built; peer = own peer, grant branch still verifies the grant, target, tool,
+/// expiry and signature),
 /// then spawns the same producer feeding an in-memory bounded channel. No route is minted or
 /// checked, no dial happens, and the target's one allow/deny audit pair carries the entry's
 /// trace. The caller writes the entry's one `entry_route` row.
@@ -555,7 +552,7 @@ pub(crate) async fn open_local_terminal_stream(
         id: 0,
         payload: Value::Object(payload),
     };
-    match answer_stream_open(&server, &key, device_id, peer, &frame, false, false).await {
+    match answer_stream_open(&server, &key, device_id, peer, &frame, false).await {
         StreamOpen::Opened(OpenedStream::Terminal {
             session,
             cursor,

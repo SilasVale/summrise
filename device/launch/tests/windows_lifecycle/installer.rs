@@ -26,8 +26,7 @@ fn the_installer_seeds_a_missing_baseline_from_the_shipped_sidecar() {
 
     // No seed and no flat pair: the installer must refuse before it opens the service manager, so
     // nothing is registered and the exit is a failure, not a service that starts into NeedsHuman.
-    let refused =
-        install_product_service(&fixture.install, &fixture.data, fixture.port, None, None);
+    let refused = install_product_service(&fixture.install, &fixture.data, fixture.port, None);
     let refused_stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
         !refused.status.success(),
@@ -44,13 +43,8 @@ fn the_installer_seeds_a_missing_baseline_from_the_shipped_sidecar() {
     );
 
     let service = ProductService;
-    let output = install_product_service(
-        &fixture.install,
-        &fixture.data,
-        fixture.port,
-        Some(&seed),
-        None,
-    );
+    let output =
+        install_product_service(&fixture.install, &fixture.data, fixture.port, Some(&seed));
     assert!(
         output.status.success(),
         "--install-service could not seed a baseline:\nstdout: {}\nstderr: {}",
@@ -108,13 +102,8 @@ fn the_installer_refuses_a_seed_signed_with_the_release_key() {
     )
     .expect("write a sidecar signed with the release key");
 
-    let output = install_product_service(
-        &fixture.install,
-        &fixture.data,
-        fixture.port,
-        Some(&seed),
-        None,
-    );
+    let output =
+        install_product_service(&fixture.install, &fixture.data, fixture.port, Some(&seed));
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(

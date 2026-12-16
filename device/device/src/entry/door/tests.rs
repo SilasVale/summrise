@@ -594,8 +594,8 @@ async fn unknown_paths_are_404_and_never_501_or_403() {
 
 /// **EVERY KNOWN NON-LOCAL ROW ANSWERS ONE CLOSED CODE ON THIS DOOR.** This door is started
 /// without an auth state (`test_support::start`), so the C3-4 relay never engages: Control
-/// rows - the C3-4 ones included - and target rows answer 501 `entry_not_routed`, the refused
-/// row 403, each carrying its matrix id. The C3-4 rows keep 501 here precisely because
+/// rows - the C3-4 ones included - and target rows answer 501 `entry_not_routed`, each carrying
+/// its matrix id. The C3-4 rows keep 501 here precisely because
 /// `auth=None` must never relay unauthenticated; with auth present their relay is covered by
 /// `entry::proxy`'s T1-T18 tests through this same router.
 #[tokio::test]
@@ -628,10 +628,6 @@ async fn known_unrouted_routes_answer_one_closed_code() {
         let body = json_body(&answer);
         assert_eq!(body["route"], route.id.as_str(), "{path}");
         match route.class {
-            RouteClass::Refused => {
-                assert_eq!(status_code(&answer), 403, "{path}");
-                assert_eq!(body["error"], "entry_route_refused", "{path}");
-            }
             RouteClass::Control | RouteClass::Target | RouteClass::Enroll => {
                 assert_eq!(status_code(&answer), 501, "{path}");
                 assert_eq!(body["error"], "entry_not_routed", "{path}");
@@ -670,26 +666,34 @@ async fn no_error_answer_reflects_the_request_path() {
     );
 }
 
-/// **THE DEVICE CHANNEL IS REFUSED WHATEVER THE CREDENTIAL.** A bearer token changes nothing:
-/// the class belongs to the route, and the refusal never starts an upgrade or echoes the token.
+/// **S5 P4: THE DEVICE CHANNEL IS AN UNKNOWN PATH AT THE ENTRY.** The row and its `Refused` class
+/// retired with the console channel stack; whatever the credential, the old path is the door's
+/// closed 404 `entry_route_unknown`, never an upgrade, never a route id or a token echoed.
 #[tokio::test]
-async fn the_device_channel_is_refused_at_entry_even_with_a_bearer() {
+async fn the_retired_device_channel_is_a_plain_404_at_entry() {
     let door = test_support::start().await;
-    let request = "GET /devices/abc/channel HTTP/1.1\r\nHost: localhost\r\n\
-                       Authorization: Bearer summrise-secret\r\nConnection: close\r\n\r\n";
-    let answer = test_support::http(door.address, request).await;
-    assert_eq!(status_code(&answer), 403);
-    let body = json_body(&answer);
-    assert_eq!(body["error"], "entry_route_refused");
-    assert_eq!(body["route"], "devices.channel");
-    assert!(
-        !answer.contains("summrise-secret"),
-        "the credential is not echoed"
-    );
-    assert!(
-        !answer.to_ascii_lowercase().contains("upgrade"),
-        "no channel is opened"
-    );
+    for (label, request) in [
+        (
+            "anonymous",
+            "GET /devices/abc/channel HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "bearer",
+            "GET /devices/abc/channel HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer summrise-secret\r\nConnection: close\r\n\r\n",
+        ),
+    ] {
+        let answer = test_support::http(door.address, request).await;
+        assert_eq!(status_code(&answer), 404, "{label}: {answer}");
+        let body = json_body(&answer);
+        assert_eq!(body["error"], "entry_route_unknown", "{label}: {body}");
+        assert!(body.get("route").is_none(), "{label}: {body}");
+        assert!(!answer.contains("summrise-secret"), "{label}");
+        assert!(
+            !answer.to_ascii_lowercase().contains("upgrade"),
+            "{label}: no channel is opened"
+        );
+    }
 }
 
 /// **THE LOCAL SET IS EXACTLY THE MATRIX'S LOCAL ROWS.** Every local row is served, no
@@ -1160,7 +1164,11 @@ async fn the_hub_entry_control_rows_are_closed_until_mounted() {
     assert_eq!(status_code(&answer), 501, "{answer}");
     assert_eq!(json_body(&answer)["route"], "devices.register");
     let answer = ask(&door, "GET", "/devices/abc/channel", "").await;
-    assert_eq!(status_code(&answer), 403, "{answer}");
+    assert_eq!(
+        status_code(&answer),
+        404,
+        "{answer}: the channel row retired in S5 P4"
+    );
     let answer = ask(&door, "GET", "/api/panel", "").await;
     assert_eq!(status_code(&answer), 404, "{answer}");
 }
@@ -1382,11 +1390,13 @@ fn verify_entry_assertion(
 #[tokio::test]
 async fn a_console_less_entry_signs_in_serves_the_page_and_writes_no_sessions_json() {
     let door = test_support::control_door().await;
-    // Premise: this is the hub role, with no console link / console token configured anywhere.
+    // Premise: this is the hub role, with no console link, token or hub origin configured anywhere.
     assert_eq!(door.config.role.role, Role::Hub);
     assert!(
-        door.config.console_url.is_none() && door.config.console_token_file.is_none(),
-        "the fixture must premise no console link"
+        door.config.hub_origin.is_none()
+            && !door.config.data.join("console-token.json").exists()
+            && !door.config.data.join("console.json").exists(),
+        "the fixture must premise no console link or credential files"
     );
 
     // The operator's typed token at the hub's custody path (`<data>/operator.token`).

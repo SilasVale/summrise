@@ -23,6 +23,7 @@
 use summrise_protocol::enrollment::Enrollment as WireEnrollment;
 
 mod args;
+mod boot;
 mod bootstrap;
 mod credential;
 mod error;
@@ -48,12 +49,13 @@ pub(crate) use credential::verify_credential_chained;
 
 use credential::TokenFile;
 
-use transport::{devices_url, parse_console_url, read_body, request};
+use transport::{devices_url, parse_hub_url, read_body, request};
 
 pub(crate) use args::parse_enroll_args;
 
-use args::{is_hex_64, merge_console_link, read_console_link, write_private};
+use args::{is_hex_64, merge_deployment_link, read_deployment_link, write_private};
 
+pub(crate) use boot::load as load_boot_credential;
 pub(crate) use bootstrap::{enroll_from_args, enroll_from_bootstrap};
 
 #[cfg(test)]

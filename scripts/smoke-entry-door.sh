@@ -1025,7 +1025,11 @@ entry_request entry-auth-foreign POST "$ENTRY_BASE/auth" '{}' \
 assert_entry_error 403 entry_cross_origin "entry POST /auth from a foreign origin"
 
 entry_request entry-next-no-code GET "$ENTRY_BASE/next" ""
-assert_entry_error 400 bad_request "entry GET /next without a code"
+assert_status 303 "entry GET /next without a code redirects to the page"
+if ! tr -d '\r' <"$LAST_HDR" | grep -qi '^location:[[:space:]]*/$'; then
+    fail "entry GET /next without a code does not redirect to /"
+fi
+pass "entry GET /next without a code -> 303 /"
 
 # The S3b events feed is mounted on the hub entry and needs the assertion cookie.
 entry_request entry-events GET "$ENTRY_BASE/events" ""

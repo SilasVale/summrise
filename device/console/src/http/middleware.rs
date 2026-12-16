@@ -4,6 +4,7 @@
 //! and fallback registration; this module owns the middleware bodies.
 
 use super::*;
+use axum::http::{header, StatusCode};
 
 /// Every answer this console gives is for one request, and a cache that disagrees is how a browser
 /// keeps running yesterday's answer after a deploy. One layer says so instead of a list of routes

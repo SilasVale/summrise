@@ -21,7 +21,6 @@ async fn a_dead_direct_candidate_falls_back_to_the_relay_and_still_answers() {
         target.server.clone(),
         signing().verifying_key(),
         target.peer_id(),
-        target.link.route,
     ));
 
     // The target still answers on its bound address, but the candidate it publishes is a UDP
@@ -119,14 +118,13 @@ async fn answer_routed(
 async fn a_valid_route_and_grant_yield_exactly_one_authorize_and_one_audit_pair() {
     let broker = start_broker().await;
     let relay = start_relay().await;
-    let (dialer_device, mut target) = ordered(
+    let (dialer_device, target) = ordered(
         device("mesh-route-valid-a", &broker, Some(relay)),
         device("mesh-route-valid-b", &broker, Some(relay)),
     );
-    target.link.route = true;
     let _target_serving = start_serving(&target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     // The highest epoch: other tests move the process-wide pin and this fixture must never be
     // stale because of them. The floor itself is tested with an explicit pin.
@@ -243,28 +241,4 @@ async fn a_terminal_follow_over_mesh_still_authorizes_one_terminal_read() {
     // The read cleared the one authorization; the refusal that follows is the transaction
     // gate (the mesh call rode no session), never a second authorization.
     assert_eq!(lines[1]["error_kind"], "session_required", "{reply}");
-}
-
-#[tokio::test]
-async fn the_route_member_is_ignored_when_the_flag_is_off() {
-    // With the flag off `handle_channel` passes no route door, so a frame that carries one is
-    // admitted exactly as a legacy frame: here the grant is the authority.
-    let device = device("mesh-route-off", "http://127.0.0.1:1", None);
-    let device_id = "ab".repeat(32);
-    let caller = "cd".repeat(32);
-    // A route for another caller would be refused if it were read.
-    let route = route_with_epoch(&"ef".repeat(32), &device_id, 1);
-    let grant = grant_for(&device_id, &["state.get"], now_ms() + 60_000);
-    let payload = json!({
-        "id": 7,
-        "mcp": state_call(304),
-        "grant": grant,
-        "route": serde_json::to_value(&route).expect("the route serializes"),
-    });
-
-    let reply = answer_routed(&device, &device_id, &caller, payload, None)
-        .await
-        .expect("the call runs");
-    assert_eq!(reply["result"]["id"], 304, "{reply}");
-    assert_eq!(audit_lines(&device.config).len(), 2);
 }

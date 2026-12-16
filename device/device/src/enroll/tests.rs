@@ -307,7 +307,7 @@ async fn a_valid_enrolment_writes_the_token_and_the_console_link_owner_only() {
     let dir = TempDir::new("enroll-valid");
     let data = dir.join("data");
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "a".repeat(64),
         data: data.clone(),
         force: false,
@@ -335,13 +335,15 @@ async fn a_valid_enrolment_writes_the_token_and_the_console_link_owner_only() {
 
     let link_path = data.join("console.json");
     let link: Value =
-        serde_json::from_slice(&fs::read(&link_path).expect("the console link is written"))
-            .expect("the console link is JSON");
-    assert_eq!(link["url"], console.base_url);
+        serde_json::from_slice(&fs::read(&link_path).expect("the deployment link is written"))
+            .expect("the deployment link is JSON");
     assert_eq!(
-        link["token_file"].as_str(),
-        Some(token_path.to_str().expect("a UTF-8 path")),
-        "the link names the token file this run wrote"
+        link["url"], console.base_url,
+        "the link's url is the hub entry origin this run enrolled through"
+    );
+    assert!(
+        link.get("token_file").is_none() && link.get("allow_plaintext").is_none(),
+        "S5 P4 retired the console link members: the rewritten file carries no token path: {link}"
     );
 
     assert!(
@@ -365,7 +367,7 @@ async fn a_second_enrolment_is_refused_without_force_and_replaces_with_it() {
     let dir = TempDir::new("enroll-conflict");
     let data = dir.join("data");
     let first = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "a".repeat(64),
         data: data.clone(),
         force: false,
@@ -376,7 +378,7 @@ async fn a_second_enrolment_is_refused_without_force_and_replaces_with_it() {
     let before = fs::read(&token_path).expect("the first response is on disk");
 
     let second = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "b".repeat(64),
         data: data.clone(),
         force: false,
@@ -429,7 +431,7 @@ async fn a_spent_code_is_a_typed_refusal_that_writes_nothing() {
     let dir = TempDir::new("enroll-spent");
     let data = dir.join("data");
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "c".repeat(64),
         data: data.clone(),
         force: false,
@@ -467,7 +469,7 @@ async fn a_refused_signature_is_a_typed_refusal_that_writes_nothing() {
     let dir = TempDir::new("enroll-bad-signature");
     let data = dir.join("data");
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "d".repeat(64),
         data: data.clone(),
         force: false,
@@ -494,7 +496,7 @@ async fn a_refused_signature_is_a_typed_refusal_that_writes_nothing() {
 }
 
 #[test]
-fn a_bad_console_url_is_a_usage_error() {
+fn a_bad_hub_url_is_a_usage_error() {
     let dir = TempDir::new("enroll-bad-url");
     let data = dir.join("data");
     for url in [
@@ -518,7 +520,7 @@ fn a_bad_console_url_is_a_usage_error() {
 }
 
 #[test]
-fn the_console_url_is_https_unless_loopback_and_carries_no_userinfo() {
+fn the_hub_url_is_https_unless_loopback_and_carries_no_userinfo() {
     for url in [
         "https://console.example.test",
         "https://console.example.test/console",
@@ -527,7 +529,7 @@ fn the_console_url_is_https_unless_loopback_and_carries_no_userinfo() {
         "http://localhost:18082",
     ] {
         assert_eq!(
-            parse_console_url(url, false)
+            parse_hub_url(url, false)
                 .ok()
                 .map(|parsed| parsed.to_string()),
             Url::parse(url).ok().map(|parsed| parsed.to_string()),
@@ -544,7 +546,7 @@ fn the_console_url_is_https_unless_loopback_and_carries_no_userinfo() {
         "https://user:pass@console.example.test",
         "https://user@console.example.test",
     ] {
-        let error = parse_console_url(url, false).expect_err("this console base is refused");
+        let error = parse_hub_url(url, false).expect_err("this console base is refused");
         assert!(
             matches!(error, EnrollError::BadUrl(_)),
             "{url}: the refusal is a usage error: {error}"
@@ -597,7 +599,7 @@ async fn a_redirect_to_another_origin_is_not_followed() {
     let dir = TempDir::new("enroll-redirect");
     let data = dir.join("data");
     let invocation = EnrollInvocation {
-        console_url: base_url,
+        hub_url: base_url,
         code: "9".repeat(64),
         data: data.clone(),
         force: false,
@@ -633,7 +635,7 @@ async fn an_absent_console_is_a_refusal_that_writes_nothing() {
     let dir = TempDir::new("enroll-absent");
     let data = dir.join("data");
     let invocation = EnrollInvocation {
-        console_url: format!("http://127.0.0.1:{port}"),
+        hub_url: format!("http://127.0.0.1:{port}"),
         code: "e".repeat(64),
         data: data.clone(),
         force: false,
@@ -673,7 +675,7 @@ async fn the_mesh_fields_in_console_json_survive_the_merge() {
     .expect("the fixture link is writable");
 
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "f".repeat(64),
         data: data.clone(),
         force: false,
@@ -681,37 +683,33 @@ async fn the_mesh_fields_in_console_json_survive_the_merge() {
     };
     enroll(&invocation).await.expect("the registration enrols");
 
-    let link: Value =
-        serde_json::from_slice(&fs::read(&link_path).expect("the merged console link is on disk"))
-            .expect("the merged console link is JSON");
+    let link: Value = serde_json::from_slice(
+        &fs::read(&link_path).expect("the merged deployment link is on disk"),
+    )
+    .expect("the merged deployment link is JSON");
     assert_eq!(
         link["url"], console.base_url,
-        "the console URL is replaced with this run's"
+        "the hub origin is replaced with this run's"
     );
-    assert_eq!(
-        link["token_file"].as_str(),
-        Some(
-            data.join("console-token.json")
-                .to_str()
-                .expect("a UTF-8 path")
-        ),
-        "the token path is this run's"
+    assert!(
+        link.get("token_file").is_none() && link.get("allow_plaintext").is_none(),
+        "the legacy console link members are dropped by the merge: {link}"
     );
     assert_eq!(
         link["mesh_broker"], "http://127.0.0.1:8080",
-        "the mesh broker survives the console merge"
+        "the mesh broker survives the deployment-link merge"
     );
     assert_eq!(
         link["mesh_relay"], "127.0.0.1:9000",
-        "the mesh relay survives the console merge"
+        "the mesh relay survives the deployment-link merge"
     );
     assert_eq!(
         link["mesh_stun"], "203.0.113.10:3478",
-        "the mesh STUN reflector survives the console merge"
+        "the mesh STUN reflector survives the deployment-link merge"
     );
 }
 
-/// Enroll once against `console`, optionally after pre-writing a console link, and return
+/// Enroll once against `console`, optionally after pre-writing a deployment link, and return
 /// the merged link the device left on disk.
 async fn enroll_and_read_link(console: &FakeConsole, tag: &str, existing: Option<Value>) -> Value {
     let dir = TempDir::new(tag);
@@ -725,7 +723,7 @@ async fn enroll_and_read_link(console: &FakeConsole, tag: &str, existing: Option
         .expect("the fixture link is writable");
     }
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "a".repeat(64),
         data: data.clone(),
         force: false,
@@ -751,7 +749,7 @@ async fn a_mesh_delivery_writes_the_three_keys_owner_only() {
     let data = dir.join("data");
     fs::create_dir_all(&data).expect("the data directory is creatable");
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "b".repeat(64),
         data: data.clone(),
         force: false,
@@ -828,17 +826,17 @@ async fn a_delivery_with_no_pins_clears_a_stale_pin() {
     );
 }
 
-/// The runtime refuses a plaintext channel to another machine unless the file says so, and the
-/// flag the operator gave enrollment is what must carry over — a second decision in the file
-/// would be one the operator cannot see.
+/// S5 P4 retired the device→console link, so enrollment no longer records a plaintext-channel
+/// allowance (`allow_plaintext`) or a token path (`token_file`) in the deployment link: the file
+/// carries the hub origin and the mesh facts, and the boot credential is read from its own file.
 #[tokio::test]
-async fn an_enrollment_over_plaintext_records_the_allowance() {
+async fn an_enrollment_over_plaintext_records_only_the_hub_origin() {
     let console = FakeConsole::start(None).await;
     let dir = TempDir::new("enroll-plaintext");
     let data = dir.join("data");
 
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "e".repeat(64),
         data: data.clone(),
         force: false,
@@ -848,14 +846,22 @@ async fn an_enrollment_over_plaintext_records_the_allowance() {
     let link: Value =
         serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
             .expect("the link is JSON");
-    assert_eq!(link["allow_plaintext"], json!(true), "{link}");
+    assert_eq!(link["url"], json!(console.base_url), "{link}");
+    assert!(
+        link.get("allow_plaintext").is_none() && link.get("token_file").is_none(),
+        "the retired console members are never written: {link}"
+    );
+    assert!(
+        data.join("console-token.json").is_file(),
+        "the console-free boot credential is written beside the link"
+    );
 
-    // Without the flag the field is absent: a file written by an https enrollment must not
-    // grant a plaintext channel it never needed.
+    // A second enrollment without the plaintext opt-in writes the same link shape: the flag only
+    // shapes the one enrollment request, never a persisted console-channel permission.
     let second = TempDir::new("enroll-plaintext-off");
     let data = second.join("data");
     let invocation = EnrollInvocation {
-        console_url: console.base_url.clone(),
+        hub_url: console.base_url.clone(),
         code: "d".repeat(64),
         data: data.clone(),
         force: false,
@@ -867,9 +873,10 @@ async fn an_enrollment_over_plaintext_records_the_allowance() {
     let link: Value =
         serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
             .expect("the link is JSON");
+    assert_eq!(link["url"], json!(console.base_url), "{link}");
     assert!(
-        link.get("allow_plaintext").is_none(),
-        "no flag, no allowance in the file: {link}"
+        link.get("allow_plaintext").is_none() && link.get("token_file").is_none(),
+        "no flag, no retired console member in the file: {link}"
     );
 }
 
@@ -909,10 +916,10 @@ fn a_missing_code_is_a_usage_error() {
 
 #[test]
 fn plaintext_http_is_accepted_only_with_the_flag() {
-    let strict = parse_console_url("http://console.example.test:19000", false)
+    let strict = parse_hub_url("http://console.example.test:19000", false)
         .expect_err("plain http is refused by default");
     assert!(matches!(strict, EnrollError::BadUrl(_)), "{strict:?}");
-    let allowed = parse_console_url("http://console.example.test:19000", true)
+    let allowed = parse_hub_url("http://console.example.test:19000", true)
         .expect("the operator can name a trusted tunnel");
     assert_eq!(allowed.scheme(), "http");
     assert_eq!(allowed.host_str(), Some("console.example.test"));
@@ -920,11 +927,11 @@ fn plaintext_http_is_accepted_only_with_the_flag() {
 
 #[test]
 fn the_plaintext_flag_widens_the_scheme_and_nothing_else() {
-    assert!(parse_console_url("http://user:pass@host:19000", true).is_err());
-    assert!(parse_console_url("http://host:19000/?next=x", true).is_err());
-    assert!(parse_console_url("http://host:19000/#frag", true).is_err());
-    assert!(parse_console_url("ftp://host:19000", true).is_err());
-    assert!(parse_console_url("host:19000", true).is_err());
+    assert!(parse_hub_url("http://user:pass@host:19000", true).is_err());
+    assert!(parse_hub_url("http://host:19000/?next=x", true).is_err());
+    assert!(parse_hub_url("http://host:19000/#frag", true).is_err());
+    assert!(parse_hub_url("ftp://host:19000", true).is_err());
+    assert!(parse_hub_url("host:19000", true).is_err());
 }
 
 // ---- P3-2: verify the credential before writing it, and persist it additively ----
@@ -933,9 +940,9 @@ fn console_key() -> SigningKey {
     SigningKey::from_bytes(&[0x53; 32])
 }
 
-fn invocation(console_url: &str, data: &std::path::Path) -> EnrollInvocation {
+fn invocation(hub_url: &str, data: &std::path::Path) -> EnrollInvocation {
     EnrollInvocation {
-        console_url: console_url.to_owned(),
+        hub_url: hub_url.to_owned(),
         code: "e".repeat(64),
         data: data.to_owned(),
         force: false,

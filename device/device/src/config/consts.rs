@@ -8,12 +8,6 @@
 /// (the operator's fleet convention; `18080` before it).
 pub const DEFAULT_PORT: u16 = 7_737;
 
-/// The flag naming the console's base URL. Absent means the console link is off.
-pub const CONSOLE_URL_FLAG: &str = "--console-url";
-
-/// The flag naming the file the console's registration response was saved to.
-pub const CONSOLE_TOKEN_FLAG: &str = "--console-token-file";
-
 /// The flag naming the mesh rendezvous broker's origin. Absent means the mesh link is off.
 pub const MESH_BROKER_FLAG: &str = "--mesh-broker";
 
@@ -106,23 +100,13 @@ pub const SUBKEY_MIN_EPOCH_FLAG: &str = "--subkey-min-epoch";
 /// A hub move step, never a serving flag: `summrise-device --designate-hub --data <data>`.
 pub const DESIGNATE_HUB_FLAG: &str = "--designate-hub";
 
-/// The environment flag that lets this device dial a peer over the mesh (P5-2). Off unless `1`.
-///
-/// It is an environment variable rather than a command-line flag because it gates one caller-side
-/// capability, not a deployment fact: the dialing session reuses the broker, relay and identity the
-/// mesh flags already name. Off is byte-for-byte today's serving link.
-pub const P5_DIAL_FLAG: &str = "SUMMRISE_P5_DIAL";
-
-/// The file `--install-service` / `run` persist the remote link into, under `<data>`.
+/// The file `--install-service` / `run` and enrollment persist the deployment link into, under
+/// `<data>`.
 ///
 /// The SCM starts the app from a fixed argv and its environment is not settable from
-/// `--install-service`, so a supervised install must carry the console's facts (url, token file)
-/// and the mesh's (broker, relay, STUN reflector) in a file the app can find from `--data`. The
-/// name is the one the file has always had; it now carries both. The launcher writes it with mode
-/// 0600 (Unix); the app refuses a looser one.
+/// `--install-service`, so a supervised install must carry the mesh's facts (broker, relay, STUN
+/// reflector, pins, shared files root) in a file the app can find from `--data`. The file keeps its
+/// legacy name; S5 P4 retired the console link, and the `url` member is read only as the hub origin
+/// (where the hub entry that enrolled this node lives). The launcher writes it with mode 0600
+/// (Unix); the app refuses a looser one. C5e renames the file and removes the legacy console members.
 pub const CONSOLE_FILE: &str = "console.json";
-
-/// The console's old port, and the one it moved to on 2026-11-04.
-pub const OLD_CONSOLE_PORT: u16 = 19_000;
-/// Where the console listens since 2026-11-04.
-pub const CONSOLE_PORT: u16 = 7_736;

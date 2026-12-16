@@ -9,9 +9,9 @@
 //! The two nodes enroll through the hub entry's real `POST /devices` bootstrap (`summrise-device
 //! --enroll`) using fixture one-time codes seeded in `<hub>/control/codes.json`, then boot from
 //! the enrollment credential the response minted. This is the one node pin source the shipped
-//! device reads; no console process or console channel exists (each node's `console.json` link
-//! points at a dead loopback port after enrollment, as the O23 fixture does, and the enrollment
-//! credential remains the boot pin source).
+//! device reads; no console process or console channel exists. S5 P4 retired the console link:
+//! enrollment writes the deployment link's hub origin (`console.json.url`) and the node never
+//! dials a console channel; the credential remains the boot pin source.
 //!
 //! Tokens are minted through the public `summrise_control::role::ControlRole` store API while the
 //! hub process is stopped — the same store calls the control handler makes — because the hub entry
@@ -354,9 +354,9 @@ impl Drill {
 
     /// Enroll node `index` against the hub entry's real `POST /devices` using its fixture code.
     ///
-    /// The enrollment writes `<node>/console-token.json` and `<node>/console.json`; the console
-    /// link is then pointed at a dead loopback port so the node boots from its enrollment
-    /// credential with no console process or channel (the O23 fixture's shape).
+    /// The enrollment writes the console-free credential `<node>/console-token.json` and the
+    /// deployment link `<node>/console.json` (its `url` is the hub origin); the boot credential is
+    /// the pin source and no console process or channel exists.
     pub fn enroll_node(&mut self, index: usize) {
         let (data, install, id, code) = {
             let node = &self.nodes[index];
@@ -396,13 +396,9 @@ impl Drill {
             data.join("console-token.json").is_file(),
             "enrollment wrote console-token.json"
         );
-        write_private(
-            &data.join("console.json"),
-            &serde_json::to_string(&json!({
-                "url": "http://127.0.0.1:9",
-                "token_file": data.join("console-token.json"),
-            }))
-            .expect("the dead console link serializes"),
+        assert!(
+            data.join("console.json").is_file(),
+            "enrollment wrote the deployment link console.json"
         );
     }
 
@@ -424,7 +420,6 @@ impl Drill {
             .arg(&self.broker_url)
             .arg("--mesh-relay")
             .arg(self.relay_addr.to_string());
-        cmd.env("SUMMRISE_NODE", "1");
         if let Some(floor) = node.floor_env {
             cmd.env("SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH", floor.to_string());
         }

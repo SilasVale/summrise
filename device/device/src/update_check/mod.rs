@@ -24,8 +24,4 @@ pub use checker::*;
 mod probe;
 
 #[cfg(test)]
-mod test_support;
-#[cfg(test)]
-pub(crate) use test_support::test_checker;
-#[cfg(test)]
 mod tests;

@@ -196,23 +196,20 @@ impl SelfExecutor for SelfDevice {
         frame.subkey = principal_subkey.cloned();
         frame.trace = Some(trace.to_owned());
         let target = format!("mcp:{}", self.peer_id);
-        let door = self
-            .server
-            .c1_verify()
-            .then(|| crate::remote::PrincipalDoor {
-                target: &target,
-                pin: self.pin.clone(),
-                replay: self.server.principal_replay(),
-                root_key: self.key,
-                subkey_min_epoch: crate::node::process_min_epoch(),
-            });
+        let door = crate::remote::PrincipalDoor {
+            target: &target,
+            pin: self.pin.clone(),
+            replay: self.server.principal_replay(),
+            root_key: self.key,
+            subkey_min_epoch: crate::node::process_min_epoch(),
+        };
         let admitted = crate::remote::admit_mesh(
             &frame,
             &self.peer_id,
             self.key.as_ref(),
             crate::http::now_ms(),
             self.server.nonces(),
-            door.as_ref(),
+            Some(&door),
             None,
             Some(&crate::remote::PeerDoor {
                 peer: &self.peer_id,

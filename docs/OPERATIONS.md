@@ -194,8 +194,10 @@ list, and the supervisor rolls back to the previous generation if the new one fa
 ## Onboarding a machine
 
 The console's **Machines → Add a machine** mints a one-time code for this machine (it works once,
-for 15 minutes) and prints the command. Either path spends that code once and writes `console.json`
-and `console-token.json` under the data directory. The running app builds its console link at boot.
+for 15 minutes) and prints the command. Either path spends that code once and writes the deployment
+link `console.json` (hub origin and mesh facts) and the boot credential `console-token.json` under
+the data directory. The running app reads the credential directly at boot (S5 P4 retired the
+console link).
 
 - **From the machine's local page (a person at the machine).** Open `http://127.0.0.1:<port>/` on the
   device, where `<port>` is the value in `<data>\device.port` (`18090` on the published canary
@@ -208,16 +210,17 @@ and `console-token.json` under the data directory. The running app builds its co
 - **From a command line:**
 
   ```bat
-  summrise-device.exe --enroll <console-url> <code> --data C:\ProgramData\Summrise
+  summrise-device.exe --enroll <hub-entry-url> <code> --data C:\ProgramData\Summrise
   ```
 
-  Add `--force` to replace an existing registration, and `--allow-plaintext` only for a console on a
-  trusted plaintext tunnel. `--data` defaults to the running executable's parent plus `data`, which
-  on an installed binary is **not** the service's store — so pass `--data C:\ProgramData\Summrise`,
-  as above. After command-line enrollment, restart the `SummriseLaunch` service yourself.
+  Add `--force` to replace an existing registration, and `--allow-plaintext` only for a hub entry on
+  a trusted plaintext tunnel. `--data` defaults to the running executable's parent plus `data`,
+  which on an installed binary is **not** the service's store — so pass
+  `--data C:\ProgramData\Summrise`, as above. After command-line enrollment, restart the
+  `SummriseLaunch` service yourself.
 
-The machine appears online in **Machines** when the channel is up. Choosing it opens **Device →
-Overview**.
+The machine appears online in **Machines** when it joins the hub's mesh. Choosing it opens
+**Device → Terminal**.
 
 ## The mesh broker's key: provisioning and rotation
 
@@ -278,10 +281,10 @@ it once, and every device enrolled afterwards receives it.
 
 5. Enroll each device. The registration answer carries the record, and `--enroll` merges it into
    `<data>\console.json` (`mesh_broker`, `mesh_broker_pin`, `mesh_broker_pin_next`) with the same
-   owner-only atomic write as the console token:
+   owner-only atomic write as the boot credential:
 
    ```bat
-   summrise-device.exe --enroll <console-url> <code> --data <data>
+   summrise-device.exe --enroll <hub-entry-url> <code> --data <data>
    ```
 
    A device enrolled before the record existed keeps its file: re-enroll with `--force`, or edit
@@ -526,12 +529,14 @@ compiled into the binary and served by the entry.
   `POST /mcp` without a credential is `401 {"error":"unauthorized"}`; the bearer doors
   (`/mcp/all`, `/mcp/<device>`) answer `401` with `WWW-Authenticate: Bearer
   realm="summrise-console"`. `POST /devices` is the one pre-auth route (enrollment).
-  `POST /entry/mcp` is the browser call door: it mounts only when a resolved root anchor and a
-  mesh broker exist (on by default; `SUMMRISE_P5_ENTRY=0` disables), and without the mesh facts
-  the route is the closed `404 entry_route_unknown`. Loopback APIs (`/api/panel`, `/api/health`)
-  are never merged into the entry; they answer `404 entry_route_unknown` there.
-- `GET /devices/:id/channel` is refused on the hub entry (`403 entry_route_refused`): channel
-  sockets stay on the topology that owns them.
+  `POST /entry/mcp` is the browser call door: it mounts whenever a resolved root anchor and a
+  mesh broker exist (the `SUMMRISE_P5_ENTRY` flag retired with S5 P4; rollback is the previous
+  signed release), and without the mesh facts the route is the closed `404 entry_route_unknown`.
+  Loopback APIs (`/api/panel`, `/api/health`) are never merged into the entry; they answer
+  `404 entry_route_unknown` there.
+- `GET /devices/:id/channel` is retired (S5 P4): the console channel and the entry's device stream
+  carrier were removed, so the path is a plain `404 entry_route_unknown` at the hub entry (and a
+  plain 404 at the console) with no `Allow`, no WebSocket upgrade and no denial row.
 
 **The hub's audit index (S4b).** At the hub origin the audit is the **hub entry's** index:
 `<hub data>/audit.db`, one `summrise-record` capped at 8 MiB

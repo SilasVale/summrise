@@ -1,6 +1,6 @@
 //! The panel page's facts: one read of every source `/api/panel` answers from.
 //!
-//! [`panel_facts`] gathers the state document, the bounded audit tail, the console link and the
+//! [`panel_facts`] gathers the state document, the bounded audit tail, the hub origin and the
 //! session/transaction projections for the rendered page. The page handler and the panel reads
 //! call it; the router in [`crate::http`] mounts them.
 
@@ -16,16 +16,6 @@ pub(super) fn panel_facts(app: &AppState) -> panel::PanelFacts {
             Ok(tail) => (Some(tail.lines), tail.truncated),
             Err(_) => (None, false),
         };
-    let console_url = std::fs::read_to_string(app.data.join("console.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| {
-            value
-                .get("url")
-                .and_then(serde_json::Value::as_str)
-                .filter(|url| !url.is_empty())
-                .map(str::to_owned)
-        });
     let rendered_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
@@ -38,7 +28,9 @@ pub(super) fn panel_facts(app: &AppState) -> panel::PanelFacts {
         channel: app.release.channel.clone(),
         audit,
         audit_truncated,
-        console_url,
+        // The deployment link's `url`, read as the hub origin by the config loader (S5 P4 retired
+        // the console link); the panel's one "linked" fact is that same origin.
+        hub_origin: app.hub_origin.clone(),
         sessions,
         txns,
     }

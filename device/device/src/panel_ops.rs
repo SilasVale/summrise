@@ -111,7 +111,7 @@ mod tests {
             channel: "test".to_owned(),
             audit: Some(Vec::new()),
             audit_truncated: false,
-            console_url: None,
+            hub_origin: None,
             sessions: Vec::new(),
             txns: Vec::new(),
         }

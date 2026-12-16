@@ -116,11 +116,12 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // this thread reads them every second so neither a pending stage nor a finished swap stays
     // stale between restarts (the request is transient — the supervisor consumes it on a 2 s poll).
     crate::store::spawn_swap_result_watcher(store.clone());
-    // A configured console link is loaded before serving: an unreadable registration is a startup
-    // error naming the file, not a device that silently cannot be reached remotely.
+    // The enrollment credential is loaded before serving: an unreadable or unverifiable credential
+    // is a startup error naming the file, not a device that silently boots unpinned.
     // A deployment that cannot pass a code on a command line leaves `<data>/console-bootstrap.json`:
     // one enrolment, at first start, and the file deletes itself as the receipt. It runs before the
-    // console link is loaded, because a successful enrolment is what writes that link.
+    // credential is loaded, because a successful enrolment is what writes the credential and the
+    // deployment link.
     // A node may carry a bootstrap enrollment file; the hub is a node first and self-enrolls
     // through its control role, so the one-shot bootstrap client is a node path only.
     if config.role.role == crate::config::Role::Node {
@@ -138,18 +139,23 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
             }
         }
     }
-    let console = crate::console::ConsoleEndpoint::from_config(&config)?;
+    // S5 P4: the console-free enrollment credential loader (`<data>/console-token.json`). When the
+    // file exists it verifies the node identity and any v1 credential unconditionally; absence is
+    // the legacy unpinned node (`None`).
+    let boot_credential = crate::enroll::load_boot_credential(&config.data)?;
     // M5: the persisted workspace pin is loaded (or seeded from the verified credential) and
     // installed before anything serves. The entry door reads the boot pin and the process floor
-    // when it opens (http::serve), so this must not be left to the console task, which starts
-    // later and may race it. `load_or_mint` creates `<data>/identity.key` on a first start — the
-    // same identity the mesh link loads below and the pin file is signed with.
+    // when it opens (http::serve), so this must not be left to a later task that may race it.
+    // `load_or_mint` creates `<data>/identity.key` on a first start — the same identity the mesh
+    // link loads below and the pin file is signed with.
     if !hub_boot_pin {
         let identity = crate::identity::load_or_mint(&config.data)?;
         crate::node::boot_pin(
             &config.data,
             &identity,
-            console.as_ref().and_then(|endpoint| endpoint.pin()),
+            boot_credential
+                .as_ref()
+                .and_then(|credential| credential.pin()),
             crate::http::now_ms().max(0) as u64,
         )?;
     }
@@ -162,11 +168,11 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // exactly what it was before this existed. An unreadable source is a startup error naming the
     // file rather than a device that silently never updates.
     //
-    // The checker is the one way a check starts: this start, the console channel's return and the
-    // schedule all call it, and its guard makes three wake-ups one check. The start check is a
-    // task, not an await: a slow mirror must not keep the device from serving, and the schedule's
-    // jittered first check is skipped by the guard rather than run five minutes after this one.
-    let mut update_check = None;
+    // The checker is the one way a check starts: this start and the schedule both call it, and
+    // its guard makes two wake-ups one check. The start check is a task, not an await: a slow
+    // mirror must not keep the device from serving, and the schedule's jittered first check is
+    // skipped by the guard rather than run five minutes after this one. S5 P4 retired the console
+    // channel's reconnect wake; the schedule is the remaining trigger beside this start.
     if let Some(source) = crate::update_source::UpdateSource::load(&config.data)? {
         // The source's transport choice is the check's transport choice: a scheduler that fetched
         // with the default (https-only) config would refuse the very mirror the operator named with
@@ -187,7 +193,6 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
         ));
         drop(checker.start());
         crate::update_source::spawn(config.data.clone(), source, std::sync::Arc::clone(&checker));
-        update_check = Some(checker);
     }
     // The helper is optional. Without its token the logged-in user's shell can never register, and
     // every tool still works; the only loss is a browser in the user's session.
@@ -241,12 +246,10 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     let serving = crate::http::serve(
         config,
         store,
-        console,
         mesh,
         hub,
         helper,
         std::sync::Arc::clone(&plugin_host),
-        update_check,
         bus,
         txn_boot,
     )
@@ -667,21 +670,8 @@ mod tests {
             state.last_verdict.detail, "started 0.3.289",
             "the verdict stays this start's sentence; the apply is update.outcome"
         );
-        // The console's Machine line reads this exact section from `/fleet`; the panel reads the
-        // document. One write feeds both, so they cannot tell two stories.
-        let story = crate::host::update_story(after.data_dir())
-            .expect("the frame's update story is readable");
-        assert_eq!(story["current"], serde_json::json!("0.3.289"));
-        assert_eq!(story["last_update"]["to"], serde_json::json!("0.3.289"));
-        assert_eq!(
-            story["last_update"]["outcome"],
-            serde_json::json!("applied")
-        );
-        assert_eq!(
-            story["last_update"]["at_ms"],
-            serde_json::json!(START_MS),
-            "the frame carries the boot moment the journal also records"
-        );
+        // The panel reads the document directly, so the state assertions above are the whole
+        // story now that the console status frame retired (S5 P4).
     }
 
     /// The measured CPH shape adds the check the device kept: the apply that made 0.3.289 is the

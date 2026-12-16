@@ -7,9 +7,10 @@ use axum::http::Method;
 
 use super::*;
 
-/// The 44 method+path pairs left of `r48-route-inventory.md:26-87` after S4b retired `/denials`
-/// and S5 retired the ops, terminal-stream, evidence-shot and fleet-tools rows, plus the 13 control
-/// rows C5b M3b added to the hub entry matrix, copied by hand.
+/// The 43 method+path pairs left of `r48-route-inventory.md:26-87` after S4b retired `/denials`,
+/// S5 retired the ops, terminal-stream, evidence-shot and fleet-tools rows, and S5 P4 retired the
+/// device channel (`devices.channel`), plus the 13 control rows C5b M3b added to the hub entry
+/// matrix, copied by hand.
 ///
 /// The second copy is the point: the matrix and the inventory are written independently, so a
 /// row lost or invented in either shows up as a mismatch.
@@ -22,7 +23,6 @@ const INVENTORY: &[(&str, &str)] = &[
     ("POST", "/enroll"),
     ("GET", "/enroll/status"),
     ("POST", "/devices"),
-    ("GET", "/devices/:id/channel"),
     ("GET", "/mesh"),
     ("GET", "/fleet/:id/mesh"),
     ("GET", "/fleet"),

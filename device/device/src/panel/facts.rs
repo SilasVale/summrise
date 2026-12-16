@@ -87,9 +87,9 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
 
 /// Everything the panel shows, read from the same sources `/api/panel` reads.
 #[derive(Debug)]
-// The page renderer that read `version`, `channel` and `console_url` retired with panel-retirement
-// S4; the surviving reads project the audit, sessions and transactions, and the tests still read
-// the whole vocabulary.
+// The page renderer that read `version`, `channel` and the hub origin retired with
+// panel-retirement S4; the surviving reads project the audit, sessions and transactions, and the
+// tests still read the whole vocabulary.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct PanelFacts {
     pub(crate) version: String,
@@ -100,8 +100,8 @@ pub(crate) struct PanelFacts {
     /// True when the audit held more lines than [`TIMELINE_LINES`], so the page says older lines are
     /// not shown instead of presenting the tail as the whole record.
     pub(crate) audit_truncated: bool,
-    /// The console this machine is linked to, when `console.json` names one.
-    pub(crate) console_url: Option<String>,
+    /// The hub entry origin this machine was enrolled through, when the deployment link names one.
+    pub(crate) hub_origin: Option<String>,
     pub(crate) sessions: Vec<SessionFacts>,
     /// Every working registry record plus the transactions the audit names: this process's retained
     /// endings and, with `retained: false`, groups read only from the audit — present so the page can
