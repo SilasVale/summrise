@@ -382,6 +382,7 @@ mod tests {
                         subkey_key_file: PathBuf::from("/etc/summrise/subkey.seed"),
                         subkey_certificate_file: PathBuf::from("/etc/summrise/subkey.cert.json"),
                         root_public_key_file: Some(PathBuf::from("/etc/summrise/root.pub")),
+                        operator_token_file: None,
                         min_epoch: 3,
                     },
                 },

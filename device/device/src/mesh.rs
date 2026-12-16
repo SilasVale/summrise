@@ -279,6 +279,21 @@ impl MeshLink {
         self.punch_timeout_ms = ms;
     }
 
+    /// Enable the serving route door for a fixture that exercises P5 routes without the process
+    /// env flag. Test-only, like `set_punch_timeout_for_test`: production reads
+    /// `SUMMRISE_P5_MESH` in `from_config`.
+    #[cfg(test)]
+    pub(crate) fn set_route_for_test(&mut self, route: bool) {
+        self.route = route;
+    }
+
+    /// Enable the caller dial for a fixture that exercises the production dial path without the
+    /// process env flag. Test-only: production reads `SUMMRISE_P5_DIAL` in `from_config`.
+    #[cfg(test)]
+    pub(crate) fn set_dial_for_test(&mut self, dial: bool) {
+        self.dial = dial;
+    }
+
     /// The session configuration this link joins with.
     fn mesh_config(&self) -> MeshConfig {
         MeshConfig {
