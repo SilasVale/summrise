@@ -78,6 +78,7 @@ pub async fn serve(
             let crate::hub::HubRuntime {
                 auth,
                 control_state,
+                audit_index,
                 ..
             } = hub;
             entry::serve_entry_with_mcp(
@@ -85,6 +86,7 @@ pub async fn serve(
                 auth,
                 Some(control_state),
                 bus,
+                Some(audit_index),
                 entry::mcp::McpWiring {
                     server: Some(server),
                     mesh: mesh_for_entry,

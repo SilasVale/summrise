@@ -19,11 +19,13 @@ use ed25519_dalek::VerifyingKey;
 use crate::config::{Config, Role};
 
 pub(crate) mod audit;
+pub(crate) mod audit_log;
 pub(crate) mod auth;
 pub(crate) mod browser;
 pub(crate) mod directory;
 pub(crate) mod door;
 pub(crate) mod events;
+pub(crate) mod reads;
 pub(crate) mod frames;
 pub(crate) mod headers;
 pub(crate) mod identity;
@@ -148,8 +150,17 @@ pub(crate) async fn serve_entry(
     facts: HubAuthFacts,
     control: Option<summrise_control::serve::ControlState>,
     bus: Option<Arc<summrise_bus::Bus>>,
+    audit_index: Option<Arc<audit_log::AuditLog>>,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
-    serve_entry_with_mcp(config, facts, control, bus, mcp::McpWiring::default()).await
+    serve_entry_with_mcp(
+        config,
+        facts,
+        control,
+        bus,
+        audit_index,
+        mcp::McpWiring::default(),
+    )
+    .await
 }
 
 /// [`serve_entry`] with the hub process's self-execution and mesh-dial handles wired into the
@@ -160,6 +171,7 @@ pub(crate) async fn serve_entry_with_mcp(
     facts: HubAuthFacts,
     control: Option<summrise_control::serve::ControlState>,
     bus: Option<Arc<summrise_bus::Bus>>,
+    audit_index: Option<Arc<audit_log::AuditLog>>,
     mcp_wiring: mcp::McpWiring,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
     if config.role.role != Role::Hub {
@@ -184,11 +196,19 @@ pub(crate) async fn serve_entry_with_mcp(
     let own_peer = identity.public_hex();
     let page_id: String = own_peer.chars().take(32).collect();
     let browser = browser::from_config(config, control.clone());
+    // S4b: the MCP doors' `mcp`/`denied` rows go to the hub audit index through the S4 audit seam.
+    // A fixture that opened no index keeps the S4 default sink (rows dropped, no fact published).
+    let audit_sink: Arc<dyn mcp::audit::McpAuditSink> = match &audit_index {
+        Some(audit) => Arc::new(audit_log::McpCallAudit::new(Arc::clone(audit))),
+        None => Arc::new(mcp::audit::NoAudit),
+    };
+    let mesh = mcp_wiring.mesh.clone();
     let mcp_state = mcp::build_state(
         config,
         &facts,
         control.as_ref(),
         mcp_wiring,
+        audit_sink,
         browser.as_ref().map(|entry| Arc::clone(&entry.directory)),
         &own_peer,
     );
@@ -198,6 +218,18 @@ pub(crate) async fn serve_entry_with_mcp(
             .map(|elapsed| elapsed.as_millis() as u64)
             .unwrap_or(0)
     };
+    // S4b: the J-row reads share the boot facts: control resolution/route minting, the mesh link
+    // (with the entry's pinned trust) and the hub's own bus for in-process self reads.
+    let reads = control.as_ref().map(|control_state| {
+        Arc::new(reads::ReadState::production(
+            control_state.clone(),
+            &facts,
+            mesh,
+            &config.data,
+            bus.clone(),
+        ))
+    });
+
     let auth = Arc::new(auth::EntryAuth::new(
         sessions,
         facts.control,
@@ -236,6 +268,10 @@ pub(crate) async fn serve_entry_with_mcp(
         // The control router's one ingress row goes to the same audit log as every other door
         // row (the data directory `browser.rs`'s ingress row is built from).
         audit: Arc::new(crate::mcp::Audit::new(&config.data)),
+        // The hub audit index the `/audit*` reads answer from (`None` only in direct fixtures).
+        audit_index,
+        // The J-row read state: `None` only in direct fixtures with no control role.
+        reads,
         // The opened control state, when this entry is the hub (the hub boot opened it before
         // binding). A direct test fixture may serve the page/probes without one.
         control,

@@ -19,17 +19,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ed25519_dalek::VerifyingKey;
-use summrise_control::audit::{ControlAudit, Entry as AuditEntry};
+use summrise_control::audit::ControlAudit;
 use summrise_control::config::{ControlConfig, SubkeyConfig};
 use summrise_control::role::{
     ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
 };
-use summrise_control::serve::{ControlState, MeshRouteBroker};
+use summrise_control::workspace::WorkspaceId;
+use summrise_control::serve::{ControlState, DayView, FleetDay, MeshRouteBroker};
 use summrise_mesh::Identity;
 use summrise_protocol::{EntryCall, EntryReply};
 
 use crate::config::role_file::RoleOverrides;
 use crate::config::{Config, Role, RoleConfig};
+use crate::entry::audit_log::{AuditLog, DAY_SCAN_LIMIT};
 use crate::entry::upstream::{ControlPlane, UpstreamError, UpstreamFuture};
 use crate::entry::HubAuthFacts;
 
@@ -42,6 +44,9 @@ pub(crate) struct HubRuntime {
     pub(crate) identity: Arc<Identity>,
     /// The opened control role (store lock held for the life of the process).
     pub(crate) control: Arc<ControlRole>,
+    /// The hub audit index (`<hub data>/audit.db`): the one writer for control, entry-auth and
+    /// MCP-door rows and the source of the hub entry's `/audit*` reads (S4b).
+    pub(crate) audit_index: Arc<AuditLog>,
     /// The control state the hub entry's in-process control router and `/health` read: the
     /// opened role with the hub's audit bridge, mesh route broker and fact sink attached.
     pub(crate) control_state: ControlState,
@@ -111,19 +116,24 @@ impl ControlPlane for LocalControlPlane {
     }
 }
 
-/// The audit bridge: the control role's action rows go to the hub's one `events.jsonl`, like
-/// every other hub audit row (the console's `ControlAudit` adapter is the same shape).
-struct DeviceControlAudit {
-    audit: Arc<crate::mcp::Audit>,
+/// The fleet's `today` counts over the hub audit index (M3b R12 / S4b): one device's calendar-day
+/// buckets, or `None` when the day holds no row naming it (the fleet omits `today` rather than
+/// printing a zero the day never measured). The same reader `/audit/day` serves, so the two
+/// surfaces cannot count two different sets of rows.
+struct HubFleetDay {
+    audit: Arc<AuditLog>,
+    now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
-impl ControlAudit for DeviceControlAudit {
-    fn append<'a>(
-        &'a self,
-        row: &'a AuditEntry<'a>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            self.audit.record_control(row).await;
+impl FleetDay for HubFleetDay {
+    fn day(&self, _workspace: &WorkspaceId, device_id: &str) -> Option<DayView> {
+        let read = self.audit.day((self.now)());
+        read.devices.get(device_id).map(|buckets| DayView {
+            client_calls: buckets.client_calls,
+            failed: buckets.failed,
+            since_ms: read.since_ms,
+            bounded: read.bounded,
+            scan_limit: read.bounded.then_some(DAY_SCAN_LIMIT),
         })
     }
 }
@@ -169,18 +179,24 @@ impl PendingFactSink {
     }
 }
 
-/// Assemble the control state over an opened role: audit rows go to the hub's `events.jsonl`,
-/// route candidates come from the configured mesh broker lookup, and the fact seam is attached
-/// (M4a P7 owns delivery). Presence, mesh readiness, day counts and identity stay at their
-/// closed defaults until their owning slices wire them.
+/// Assemble the control state over an opened role: the control role's action rows go to the hub
+/// audit index, route candidates come from the configured mesh broker lookup, the fact seam is
+/// attached (M4a P7 owns delivery) and `/fleet`'s `today` counts come from the same audit day
+/// reader `/audit/day` serves. Presence, mesh readiness and identity stay at their closed defaults
+/// until their owning slices wire them.
 fn control_state_for(
-    config: &Config,
+    _config: &Config,
     role: &Arc<ControlRole>,
     fact_sink: Arc<PendingFactSink>,
+    audit_index: Arc<AuditLog>,
 ) -> ControlState {
-    let audit = Arc::new(crate::mcp::Audit::new(&config.data));
+    let now = Arc::new(|| crate::http::now_ms().max(0) as u64);
     ControlState::new(Arc::clone(role))
-        .with_audit(Arc::new(DeviceControlAudit { audit }))
+        .with_audit(audit_index.clone() as Arc<dyn ControlAudit>)
+        .with_fleet_day(Arc::new(HubFleetDay {
+            audit: Arc::clone(&audit_index),
+            now,
+        }))
         .with_route_broker(Arc::new(MeshRouteBroker))
         .with_fact_sink(fact_sink)
 }
@@ -254,7 +270,17 @@ pub(crate) fn open_with_root(
         .map_err(|error| HubError::Custody(error.to_string()))?,
     );
     let fact_sink = Arc::new(PendingFactSink::default());
-    let control_state = control_state_for(config, &role, Arc::clone(&fact_sink));
+    // The hub audit index is opened before the entry binds: a store that cannot open is a startup
+    // refusal, never a silently dropped audit history.
+    let audit_index = Arc::new(AuditLog::open(&config.data, Arc::new(|| crate::http::now_ms().max(0) as u64)).map_err(|error| {
+        HubError::Custody(format!("the hub audit index cannot open: {error}"))
+    })?);
+    let control_state = control_state_for(
+        config,
+        &role,
+        Arc::clone(&fact_sink),
+        Arc::clone(&audit_index),
+    );
     // Publish the boot epoch fact through the attached sink (the frame is signed by the current
     // subkey); M4a P7 replaces the pending sink with the mesh delivery.
     role.publish_epoch_fact(role.grant_epoch(), now_ms);
@@ -262,6 +288,7 @@ pub(crate) fn open_with_root(
         identity,
         root_key,
         role,
+        audit_index,
         control_state,
         fact_sink,
     ))
@@ -272,6 +299,7 @@ fn runtime_from_role(
     identity: Identity,
     root_key: VerifyingKey,
     role: Arc<ControlRole>,
+    audit_index: Arc<AuditLog>,
     control_state: ControlState,
     fact_sink: Arc<PendingFactSink>,
 ) -> HubRuntime {
@@ -291,6 +319,7 @@ fn runtime_from_role(
         },
         identity: Arc::new(identity),
         control: role,
+        audit_index,
         control_state,
         fact_sink,
     }
@@ -781,6 +810,7 @@ mod tests {
             runtime.auth,
             Some(runtime.control_state.clone()),
             None,
+            Some(Arc::clone(&runtime.audit_index)),
         )
         .await
         .expect("the hub entry binds")

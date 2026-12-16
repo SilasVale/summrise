@@ -247,7 +247,8 @@ pub(crate) const MATRIX: &[Route] = &[
         Target,
         C3_6
     ),
-    route!("denials.list", GET, "/denials", Control, C3_4),
+    // /denials is retired (S4b): no matrix row; the route answers the unknown-route 404 and no
+    // store is read. The hub audit index is the one audit store the remaining J rows read.
     route!("ops.query", GET, "/ops/query", Control, C3_4),
     route!("ops.events", GET, "/ops/events", Control, C3_4),
     route!("ops.capability", POST, "/ops/capability", Control, C3_4),

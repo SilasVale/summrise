@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use super::audit::NoAudit;
+use super::audit::McpAuditSink;
 use super::control::McpControl;
 use super::forward::{Dialed, GrantDialer};
 use super::production::ProductionControl;
@@ -124,6 +124,7 @@ pub(crate) fn build_state(
     facts: &HubAuthFacts,
     control: Option<&summrise_control::serve::ControlState>,
     wiring: McpWiring,
+    audit_sink: Arc<dyn McpAuditSink>,
     directory: Option<Arc<DirectoryStore>>,
     own_peer: &str,
 ) -> McpState {
@@ -165,7 +166,7 @@ pub(crate) fn build_state(
         config.role.role,
         control,
         Arc::new(crate::mcp::Audit::new(&config.data)),
-        Arc::new(NoAudit),
+        audit_sink,
         version,
         Arc::from(own_peer),
         workspace_hex,

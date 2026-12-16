@@ -73,6 +73,25 @@ pub(crate) fn grant_frame_payload(
     Ok(Value::Object(payload))
 }
 
+/// The exact payload of one S4b internal read frame: the grant-authority payload plus the
+/// additive `read` sibling (`{"route": "<internal route>"}`). The target reads this raw payload
+/// before its MCP dispatch, so no protocol `Frame` field and no `mcp` shape changes.
+pub(crate) fn read_frame_payload(
+    mcp: &Value,
+    grant: &GrantEnvelope,
+    grant_subkey: Option<&SubkeyCertificate>,
+    route: &IssuedRoute,
+    trace: &str,
+    frame_id: u64,
+    read_route: &str,
+) -> Result<Value, serde_json::Error> {
+    let mut payload = grant_frame_payload(mcp, grant, grant_subkey, route, trace, frame_id)?;
+    if let Some(member) = payload.as_object_mut() {
+        member.insert("read".to_owned(), serde_json::json!({ "route": read_route }));
+    }
+    Ok(payload)
+}
+
 /// The exact payload of a principal-authority frame for one forward attempt.
 pub(crate) fn principal_frame_payload(
     mcp: &Value,
@@ -315,6 +334,18 @@ pub(crate) fn check_issued_route(
     now_ms: u64,
 ) -> Result<(), ForwardError> {
     let trust = state.route_trust.as_ref().ok_or(ForwardError::BadAnswer)?;
+    check_issued_route_against(trust, &state.own_peer, target, route, now_ms)
+}
+
+/// [`check_issued_route`] against the explicit trust and caller peer, so S4b's J-read forwarder
+/// runs the exact same route check without an [`McpState`].
+pub(crate) fn check_issued_route_against(
+    trust: &crate::entry::subkey::SubkeyTrust,
+    own_peer: &str,
+    target: &DeviceRef,
+    route: &IssuedRoute,
+    now_ms: u64,
+) -> Result<(), ForwardError> {
     let envelope = &route.envelope;
     if !envelope.understood() {
         return Err(ForwardError::BadAnswer);
@@ -329,7 +360,7 @@ pub(crate) fn check_issued_route(
         .map_err(|_| ForwardError::BadAnswer)?;
     key.verify_strict(envelope.canonical_message().as_bytes(), &signature)
         .map_err(|_| ForwardError::BadAnswer)?;
-    if body.caller != state.own_peer.as_ref() || body.target == state.own_peer.as_ref() {
+    if body.caller != own_peer || body.target == own_peer {
         return Err(ForwardError::BadAnswer);
     }
     if now_ms >= body.expires_at_ms {

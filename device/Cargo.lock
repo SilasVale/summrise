@@ -3748,6 +3748,7 @@ dependencies = [
  "summrise-mesh",
  "summrise-plugin-host",
  "summrise-protocol",
+ "summrise-record",
  "summrise-release",
  "summrise-ui",
  "summrise-winsec",
