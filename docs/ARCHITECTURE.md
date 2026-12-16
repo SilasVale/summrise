@@ -68,7 +68,9 @@ committed `dist/index.html` and the brand mark (plus its 16/32 px faces) are com
 `include_str!`/`include_bytes!`, and `static_router` serves them at `/`, `/app`, `/favicon.ico` and
 `/assets/icon*.png`. The hub entry serves that page at its public origin and every local entry at
 its loopback address; the entry owns `/events` (gated on an entry assertion) and `/next` (the
-login-code route C5c-2 wires). There is no page directory, no signed page-subkey/manifest chain and
+login-code route: the hub control role spends the code and mints the entry assertion through the
+in-process identity, C5c-1; C5c-2 adds the device CLI that mints the code). There is no page
+directory, no signed page-subkey/manifest chain and
 no runtime page override: a page change ships in the next signed device release. The console
 mounts none of these paths and answers every page-shaped path with a plain 404 (C5c-3).
 

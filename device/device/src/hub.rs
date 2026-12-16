@@ -21,13 +21,14 @@ use std::sync::Arc;
 use ed25519_dalek::VerifyingKey;
 use summrise_control::audit::{ControlAudit, Entry as AuditEntry};
 use summrise_control::config::{ControlConfig, SubkeyConfig};
+use summrise_control::identity::{ControlIdentity, ExchangeCredential};
 use summrise_control::role::{
     ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
 };
 use summrise_control::serve::{ControlState, DayView, FleetDay, MeshRouteBroker};
 use summrise_control::workspace::WorkspaceId;
 use summrise_mesh::Identity;
-use summrise_protocol::{EntryCall, EntryReply};
+use summrise_protocol::{EntryCall, EntryReply, ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH};
 
 use crate::config::role_file::RoleOverrides;
 use crate::config::{Config, Role, RoleConfig};
@@ -133,16 +134,90 @@ impl std::error::Error for HubError {}
 
 /// The in-process control plane for exchange/refresh.
 ///
-/// Until the control role's identity flow is wired, `call` answers the typed unavailable error;
-/// the entry's `/auth` then refuses closed rather than falling back to a console link.
-pub(crate) struct LocalControlPlane;
+/// The hub boot builds it over the opened control role's
+/// [`summrise_control::identity::Identity`]; `call` translates the entry's `auth.exchange` and
+/// `auth.refresh` calls into identity operations and puts the answer back on the existing
+/// `EntryReply` wire. Every other operation is refused closed: the hub entry serves its control
+/// rows in-process and never relays an auth call to a console link or the mesh.
+pub(crate) struct LocalControlPlane {
+    identity: Arc<dyn ControlIdentity>,
+}
+
+impl LocalControlPlane {
+    /// Wrap the identity the hub boot built from the opened control role.
+    pub(crate) fn new(identity: Arc<dyn ControlIdentity>) -> Self {
+        Self { identity }
+    }
+
+    /// Translate one entry call into the identity operation it names. Malformed bodies and
+    /// operations that are not exchange/refresh are closed `EntryReply` refusals, never a panic
+    /// and never a silent success.
+    async fn answer(&self, call: EntryCall) -> EntryReply {
+        match call.op.as_str() {
+            ENTRY_OP_EXCHANGE => self.exchange(call.body).await,
+            ENTRY_OP_REFRESH => self.refresh(call.body).await,
+            _ => EntryReply::refused("control_op_unsupported"),
+        }
+    }
+
+    async fn exchange(&self, body: serde_json::Value) -> EntryReply {
+        let Some(holder) = body.get("holder").and_then(serde_json::Value::as_str) else {
+            return EntryReply::refused("bad_request");
+        };
+        let Some(credential) = body
+            .get("credential")
+            .and_then(serde_json::Value::as_object)
+        else {
+            return EntryReply::refused("bad_request");
+        };
+        let credential = match (
+            credential.get("token").and_then(serde_json::Value::as_str),
+            credential.get("code").and_then(serde_json::Value::as_str),
+        ) {
+            (Some(token), None) => ExchangeCredential::Token(token),
+            (None, Some(code)) => ExchangeCredential::Code(code),
+            _ => return EntryReply::refused("bad_request"),
+        };
+        match self.identity.exchange(holder, credential).await {
+            Ok(credential) => EntryReply::ok(credential.to_value()),
+            Err(refusal) => EntryReply::refused(refusal.code()),
+        }
+    }
+
+    async fn refresh(&self, body: serde_json::Value) -> EntryReply {
+        let Some(holder) = body.get("holder").and_then(serde_json::Value::as_str) else {
+            return EntryReply::refused("bad_request");
+        };
+        let Some(refresh) = body.get("refresh").and_then(serde_json::Value::as_str) else {
+            return EntryReply::refused("bad_request");
+        };
+        let revoke = match body.get("revoke") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(flag)) => *flag,
+            Some(_) => return EntryReply::refused("bad_request"),
+        };
+        let assertion = match body.get("assertion") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(text)) => Some(text.as_str()),
+            Some(_) => return EntryReply::refused("bad_request"),
+        };
+        match self
+            .identity
+            .refresh(holder, refresh, revoke, assertion)
+            .await
+        {
+            Ok(reply) => EntryReply::ok(reply.to_value()),
+            Err(refusal) => EntryReply::refused(refusal.code()),
+        }
+    }
+}
 
 impl ControlPlane for LocalControlPlane {
     fn call<'a>(
         &'a self,
-        _call: EntryCall,
+        call: EntryCall,
     ) -> UpstreamFuture<'a, Result<EntryReply, UpstreamError>> {
-        Box::pin(async { Err(UpstreamError::Unavailable) })
+        Box::pin(async move { Ok(self.answer(call).await) })
     }
 }
 
@@ -431,17 +506,21 @@ fn open_with_control(
     // Publish the boot epoch fact through the attached sink (the frame is signed by the current
     // subkey); the serve path attaches the mesh broadcaster, which flushes this pending fact.
     role.publish_epoch_fact(role.grant_epoch(), now_ms);
-    Ok(runtime_from_role(
+    runtime_from_role(
         identity,
         root_key,
         role,
         audit_index,
         control_state,
         fact_sink,
-    ))
+    )
 }
 
 /// Assemble the entry facts from an opened control role.
+///
+/// The live [`summrise_control::identity::Identity`] is built here, on the one boot path that
+/// already opened the role: it shares that role's subkey, root anchor, chain and floor (never a
+/// second pin or a second control store), and its refresh custody is `<control>/refresh.json`.
 fn runtime_from_role(
     identity: Identity,
     root_key: VerifyingKey,
@@ -449,15 +528,19 @@ fn runtime_from_role(
     audit_index: Arc<AuditLog>,
     control_state: ControlState,
     fact_sink: Arc<PendingFactSink>,
-) -> HubRuntime {
+) -> Result<HubRuntime, HubError> {
+    let control_identity = summrise_control::identity::Identity::open(Arc::clone(&role))
+        .map_err(|error| HubError::refused("refresh_store_unusable", error.to_string()))?;
+    let control: Arc<dyn ControlPlane> =
+        Arc::new(LocalControlPlane::new(Arc::new(control_identity)));
     let workspace = role.workspace_id().as_hex();
     let epoch = role.grant_epoch();
     let subkey = role.subkey();
     let subkey_key = subkey.key.verifying_key();
     let subkey_min_epoch = subkey.min_epoch;
-    HubRuntime {
+    Ok(HubRuntime {
         auth: HubAuthFacts {
-            control: Arc::new(LocalControlPlane),
+            control,
             root_key: Some(root_key),
             subkey: Some(subkey_key),
             subkey_certificate: Some(subkey.certificate),
@@ -469,7 +552,7 @@ fn runtime_from_role(
         audit_index,
         control_state,
         fact_sink,
-    }
+    })
 }
 
 /// The parsed one-shot invocation: the data directory and the role overrides the flags named.
@@ -1554,5 +1637,237 @@ mod tests {
             parse_designate_args(&unknown),
             Err(HubError::Usage(_))
         ));
+    }
+
+    /// C5c-1: the hub boot builds its one live identity over the opened control role and the
+    /// entry's `LocalControlPlane` translates `auth.exchange`/`auth.refresh` onto it — real
+    /// operator-token custody, real epoch-subkey mint, real refresh custody; no scripted reply.
+    /// Other operations and malformed bodies are closed refusals on the existing wire.
+    #[tokio::test]
+    async fn the_hub_control_plane_translates_exchange_refresh_and_revoke_to_the_live_identity() {
+        use ed25519_dalek::Verifier as _;
+        use summrise_protocol::principal::Role as ClaimRole;
+        use summrise_protocol::{Audience, ENTRY_OP_HTTP_REQUEST};
+
+        let (_dir, config) = fixture("hub-identity-wire");
+        // The identity mints on the wall clock, so the fixture certificate is signed for that
+        // instant (not the tests' fixed NOW) to chain at the assertion's epoch.
+        let wall = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let certificate = summrise_protocol::sign_subkey(
+            &root(),
+            1,
+            &subkey().verifying_key(),
+            wall.saturating_sub(1_000),
+        );
+        write_private(
+            &config.data.join("control/subkey.cert.json"),
+            &serde_json::to_string(&certificate.to_value()).expect("cert json"),
+        );
+        let token = "7c".repeat(32);
+        write_private(&config.data.join("operator.token"), &format!("{token}\n"));
+        let runtime = open_with_root(&config, root().verifying_key(), wall).expect("the hub opens");
+        let holder = hex(&ed25519_dalek::SigningKey::from_bytes(&[0x5b; 32])
+            .verifying_key()
+            .to_bytes());
+
+        // auth.exchange → one owner assertion under the epoch subkey, plus a refresh row.
+        let exchange = runtime
+            .auth
+            .control
+            .call(EntryCall::new(
+                ENTRY_OP_EXCHANGE,
+                serde_json::json!({ "holder": holder, "credential": { "token": token } }),
+            ))
+            .await
+            .expect("the local plane answers");
+        assert!(exchange.ok, "{exchange:?}");
+        assert_eq!(exchange.body["role"], "admin");
+        assert_eq!(exchange.body["principal_id"], "00".repeat(16));
+        assert_eq!(
+            exchange.body["workspace"],
+            runtime.control.workspace_id().as_hex()
+        );
+        assert_eq!(exchange.body["epoch"], 1);
+        let refresh = exchange.body["refresh"]
+            .as_str()
+            .expect("a refresh credential")
+            .to_owned();
+        assert_eq!(refresh.len(), 64);
+        let assertion = exchange.body["assertion"]
+            .as_str()
+            .expect("an assertion")
+            .to_owned();
+        assert!(
+            !exchange.body.to_string().contains(&token),
+            "the operator token never appears in the answer"
+        );
+        let envelope = summrise_protocol::AssertionEnvelope::from_value(
+            &serde_json::from_str(&assertion).expect("assertion JSON"),
+        )
+        .expect("an assertion envelope");
+        assert_eq!(envelope.assertion.holder, holder);
+        assert_eq!(envelope.assertion.role, ClaimRole::Admin);
+        assert_eq!(envelope.assertion.principal, "00".repeat(16));
+        assert_eq!(envelope.assertion.grant_epoch, 1);
+        assert_eq!(envelope.assertion.audience, Audience::Workspace);
+        // The certificate rides the answer beside the assertion, chains to the fixture root and
+        // signed the assertion's canonical message.
+        let carried = summrise_protocol::SubkeyCertificate::from_value(&exchange.body["subkey"])
+            .expect("the carried certificate");
+        let signer = carried
+            .verify_chain(&root().verifying_key(), 1, 1, wall)
+            .expect("the carried certificate chains at the assertion epoch");
+        assert_eq!(signer, subkey().verifying_key());
+        let signature = ed25519_dalek::Signature::from_bytes(
+            &summrise_control::hex::decode_64(&envelope.signature).expect("signature hex"),
+        );
+        signer
+            .verify(
+                envelope.assertion.canonical_message().as_bytes(),
+                &signature,
+            )
+            .expect("the epoch subkey signed the assertion");
+        let rows = summrise_control::identity::RefreshCustody::open(config.data.join("control"))
+            .expect("the refresh custody opens")
+            .rows()
+            .expect("the rows read");
+        assert_eq!(rows.len(), 1, "exchange writes one hashed refresh row");
+        assert_eq!(
+            rows[0].refresh_hash,
+            summrise_control::identity::RefreshCustody::hash_refresh(&refresh)
+        );
+        // The live identity mints on the wall clock, so the row's 30-day window starts between
+        // the test's own two wall-clock reads.
+        let minted_between = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        assert!(
+            rows[0].expires_at_ms >= wall + summrise_control::identity::REFRESH_LIFETIME_MS
+                && rows[0].expires_at_ms
+                    <= minted_between + summrise_control::identity::REFRESH_LIFETIME_MS,
+            "the row lives thirty days from the exchange: {}",
+            rows[0].expires_at_ms
+        );
+
+        // auth.refresh rotates the row once; the old refresh is closed `bad_refresh`.
+        let rotated = runtime
+            .auth
+            .control
+            .call(EntryCall::new(
+                ENTRY_OP_REFRESH,
+                serde_json::json!({ "holder": holder, "refresh": refresh, "revoke": false }),
+            ))
+            .await
+            .expect("the local plane answers");
+        assert!(rotated.ok, "{rotated:?}");
+        let next_refresh = rotated.body["refresh"]
+            .as_str()
+            .expect("the next refresh")
+            .to_owned();
+        assert_ne!(next_refresh, refresh);
+        assert_eq!(rotated.body["role"], "admin");
+        assert_eq!(
+            rotated.body["principal_id"],
+            "00".repeat(16),
+            "refresh re-mints the row's principal"
+        );
+        let stale = runtime
+            .auth
+            .control
+            .call(EntryCall::new(
+                ENTRY_OP_REFRESH,
+                serde_json::json!({ "holder": holder, "refresh": refresh }),
+            ))
+            .await
+            .expect("the local plane answers");
+        assert!(!stale.ok, "{stale:?}");
+        assert_eq!(stale.body["error"], "bad_refresh");
+
+        // revoke → `{revoked: true}`, and the rotated refresh dies with the row.
+        let revoked = runtime
+            .auth
+            .control
+            .call(EntryCall::new(
+                ENTRY_OP_REFRESH,
+                serde_json::json!({
+                    "holder": holder,
+                    "refresh": next_refresh,
+                    "revoke": true,
+                    "assertion": assertion,
+                }),
+            ))
+            .await
+            .expect("the local plane answers");
+        assert!(revoked.ok, "{revoked:?}");
+        assert_eq!(revoked.body, serde_json::json!({ "revoked": true }));
+        let dead = runtime
+            .auth
+            .control
+            .call(EntryCall::new(
+                ENTRY_OP_REFRESH,
+                serde_json::json!({ "holder": holder, "refresh": next_refresh }),
+            ))
+            .await
+            .expect("the local plane answers");
+        assert!(!dead.ok, "{dead:?}");
+        assert_eq!(dead.body["error"], "bad_refresh");
+
+        // Other ops and malformed bodies are closed refusals on the existing wire.
+        let other = runtime
+            .auth
+            .control
+            .call(EntryCall::new(ENTRY_OP_HTTP_REQUEST, serde_json::json!({})))
+            .await
+            .expect("the local plane answers");
+        assert!(!other.ok);
+        assert_eq!(other.body["error"], "control_op_unsupported");
+        for malformed in [
+            serde_json::json!({ "holder": holder, "credential": { "token": token, "code": "ab" } }),
+            serde_json::json!({ "holder": holder, "credential": {} }),
+            serde_json::json!({ "holder": holder }),
+        ] {
+            let refused = runtime
+                .auth
+                .control
+                .call(EntryCall::new(ENTRY_OP_EXCHANGE, malformed))
+                .await
+                .expect("the local plane answers");
+            assert!(!refused.ok, "{refused:?}");
+            assert_eq!(refused.body["error"], "bad_request");
+        }
+        let malformed_revoke = runtime
+            .auth
+            .control
+            .call(EntryCall::new(
+                ENTRY_OP_REFRESH,
+                serde_json::json!({ "holder": holder, "refresh": "00".repeat(32), "revoke": "yes" }),
+            ))
+            .await
+            .expect("the local plane answers");
+        assert!(!malformed_revoke.ok, "{malformed_revoke:?}");
+        assert_eq!(malformed_revoke.body["error"], "bad_request");
+    }
+
+    /// C5c-1: a corrupt refresh custody file refuses the hub boot with its closed code before any
+    /// listener binds, rather than silently resetting the store.
+    #[test]
+    fn a_corrupt_refresh_store_refuses_the_hub_open_with_its_closed_code() {
+        let (_dir, config) = fixture("hub-corrupt-refresh");
+        std::fs::write(config.data.join("control/refresh.json"), b"not-json")
+            .expect("the corrupt file is written");
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("a corrupt refresh store refuses the hub open");
+        assert_eq!(error.code(), Some("refresh_store_unusable"), "{error}");
+        assert!(
+            error.to_string().starts_with("refresh_store_unusable: "),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string().matches("refresh_store_unusable").count(),
+            1,
+            "the code is printed once: {error}"
+        );
+        assert!(
+            !error.to_string().contains("not-json"),
+            "detail never repeats the file bytes: {error}"
+        );
     }
 }

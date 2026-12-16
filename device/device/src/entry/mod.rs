@@ -47,8 +47,9 @@ pub(crate) mod upstream;
 /// only receives the verified subkey, the workspace pin and the in-process control plane, never
 /// the control store or a console link.
 pub(crate) struct HubAuthFacts {
-    /// The in-process exchange/refresh plane (`LocalControlPlane`; unavailable until the
-    /// identity flow is wired).
+    /// The in-process exchange/refresh plane (`LocalControlPlane`, holding the live identity the
+    /// hub boot built over its opened control role). A hub that wires no identity answers the
+    /// closed `control_identity_unavailable`, never a console link.
     pub(crate) control: Arc<dyn upstream::ControlPlane>,
     /// The resolved workspace root anchor the assertion verifies against (the anchor the hub
     /// boot resolved through `ControlConfig::load_root_anchor`, never a second build-pin read).

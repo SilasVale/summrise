@@ -339,6 +339,17 @@ pub(crate) fn header<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Every value of one header in a raw HTTP answer (the name matched case-insensitively).
+pub(crate) fn header_values<'a>(answer: &'a str, name: &str) -> Vec<&'a str> {
+    answer
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+        .collect()
+}
+
 /// The status line of a raw HTTP answer.
 pub(crate) fn status(answer: &str) -> &str {
     answer.lines().next().unwrap_or("")
@@ -361,6 +372,8 @@ const CONTROL_SUBKEY_SEED: [u8; 32] = [0x42; 32];
 /// drive through the public door (cookie assertion, CSRF/origin, ingress rows, pre-auth).
 pub(crate) struct ControlDoor {
     pub(crate) address: SocketAddr,
+    /// The resolved hub configuration this door was started from (premise assertions).
+    pub(crate) config: Config,
     pub(crate) workspace: String,
     pub(crate) epoch: u64,
     /// The hub's own node id (its registry row + `/fleet` row).
@@ -485,6 +498,7 @@ pub(crate) async fn control_door_with(
     .expect("the hub entry binds");
     ControlDoor {
         address: door.address,
+        config,
         workspace,
         epoch,
         hub_node_id,
