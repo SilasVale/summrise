@@ -142,7 +142,13 @@ const state = {
     ['locked.txt', 'the console may not write this\n']
   ]),
   plugins: [],
-  pluginSeq: 0
+  pluginSeq: 0,
+  /**
+   * The page's hidden work session and transaction (B2b). The device keeps the page's umbrella in
+   * a dedicated pty session marked by its goal; these journeys never open Terminal, so every
+   * session here is that hidden one, and every Required no-session call must carry its txn id.
+   */
+  work: { seq: 0, sessions: new Map(), txns: new Map() }
 };
 
 // What the fixture observed, per scenario: the calls are the evidence a step actually reached
@@ -171,10 +177,85 @@ const refused = (message) => ({
   result: { isError: true, content: [{ type: 'text', text: message }] }
 });
 
+// The page's `TxnPolicy::Required` tools that name no session (mirrors
+// `device/core/src/registry/txn.rs`; `terminal.*`/`txn.*`/exempt tools are deliberately absent).
+const REQUIRED_NO_SESSION = new Set([
+  'browser.close', 'browser.eval', 'browser.navigate', 'browser.open', 'browser.screenshot',
+  'browser.shutdown', 'files.list', 'files.mkdir', 'files.read', 'files.write', 'host.restart',
+  'memory.list', 'memory.search', 'monitor.add', 'monitor.probe', 'monitor.remove', 'plugins.add',
+  'plugins.logs', 'plugins.remove', 'plugins.restart', 'runs.exec', 'screen.capture',
+  'system.net_test', 'system.process_kill'
+]);
+const SESSION_REQUIRED = (name) =>
+  `${name}: session_required: this call must ride a session: create one with \`terminal.create\`, then \`txn.begin {session, purpose}\` and pass \`txn\` on calls that name no session`;
+
 /** One MCP tools/call, answered from the fixture like a device would. */
 function mcpReply(name, args) {
   observed.mcp.push({ name, args });
+  const work = state.work;
+  // **THE DEVICE'S TXN GATE, MIRRORED.** A Required no-session call without the page's working
+  // transaction is refused exactly as a real target refuses it; a missing `txn` argument fails the
+  // journey rather than being silently accepted by the fixture.
+  if (REQUIRED_NO_SESSION.has(name) && !work.txns.has(String(args.txn ?? ''))) {
+    return refused(SESSION_REQUIRED(name));
+  }
   switch (name) {
+    case 'terminal.create': {
+      // Only the page's umbrella passes a goal; an operator New session passes none. Keeping the
+      // hidden session out of the operator count is what lets the real page's filter be observed.
+      if (typeof args.goal === 'string' && args.goal.length > 0) {
+        work.seq += 1;
+        const id = `journey-work-${work.seq}`;
+        work.sessions.set(id, { txn: null, goal: args.goal });
+        return text({ id });
+      }
+      return text({ id: 'journey-pty-1' });
+    }
+    case 'txn.begin': {
+      const session = String(args.session ?? '');
+      const hidden = work.sessions.get(session);
+      if (hidden) {
+        const txn = `journey-work-txn-${work.seq}`;
+        hidden.txn = txn;
+        work.txns.set(txn, session);
+        return text({ txn, started_at_ms: NOW, goal_at_start: null });
+      }
+      return text({ txn: `journey-txn-${session}`, started_at_ms: NOW, goal_at_start: null });
+    }
+    case 'txn.commit':
+    case 'txn.abort': {
+      const txn = String(args.txn ?? '');
+      work.txns.delete(txn);
+      for (const entry of work.sessions.values()) if (entry.txn === txn) entry.txn = null;
+      return text({ txn, state: name === 'txn.commit' ? 'committed' : 'aborted' });
+    }
+    case 'terminal.list':
+      return text(
+        [...work.sessions].map(([id, entry]) => ({
+          id,
+          kind: 'pty',
+          started_at_ms: NOW,
+          holder: { kind: 'mesh', token_id: null },
+          goal: { text: entry.goal, by: { kind: 'mesh', token_id: null }, at_ms: NOW }
+        }))
+      );
+    case 'terminal.close': {
+      const id = String(args.id ?? '');
+      const hidden = work.sessions.get(id);
+      if (hidden) {
+        work.sessions.delete(id);
+        if (hidden.txn) work.txns.delete(hidden.txn);
+        return text({ closed: true, txn_aborted: hidden.txn });
+      }
+      return text({ closed: true });
+    }
+    case 'terminal.read':
+      return text({ data: '', cursor: 0 });
+    case 'terminal.write':
+    case 'terminal.resize':
+      return text({});
+    case 'terminal.screen':
+      return text({ lines: [] });
     case 'system.process_list':
       return text(state.processes);
     case 'system.process_kill': {
@@ -188,6 +269,8 @@ function mcpReply(name, args) {
     }
     case 'host.restart':
       return text({ restarting: true });
+    case 'system.net_test':
+      return text({ ok: true, reachable: true });
     case 'host.facts':
       return text({
         os: { name: 'Linux', release: '6.8.0', arch: 'x64' },
@@ -247,6 +330,40 @@ function mcpReply(name, args) {
     case 'plugins.remove':
       state.plugins = state.plugins.filter((entry) => entry.namespace !== args.namespace);
       return text({ removed: true });
+    case 'runs.exec':
+      return text({ id: 'journey-run-1', exit_code: 0, timed_out: false, duration_ms: 1, stdout: '', stderr: '', truncated: false, history_recorded: true });
+    case 'runs.list':
+      return text([]);
+    case 'runs.get':
+      return text({ id: String(args.id ?? 'journey-run-1'), command: 'echo', args: [], cwd: '.', exit_code: 0, timed_out: false, duration_ms: 1, started_at_ms: NOW, stdout_bytes: 0, stderr_bytes: 0 });
+    case 'runs.status':
+      return text({ id: String(args.id ?? 'journey-run-1'), state: 'succeeded', exit_code: 0, output: '', cursor: 0, next_cursor: null, truncated: false, pruned: false, history_recorded: true });
+    case 'memory.list':
+    case 'memory.search':
+      return text({ ok: true, results: [] });
+    case 'monitor.add':
+      return text({ ok: true, target: { id: 'journey-watch', host: String(args.host ?? ''), port: Number(args.port ?? 0) } });
+    case 'monitor.remove':
+      return text({ removed: true });
+    case 'monitor.probe':
+      return text({ ok: true, status: 200 });
+    case 'monitor.status':
+      return text({ ok: true, up_now: true });
+    case 'browser.list':
+      return text([]);
+    case 'browser.open':
+    case 'browser.navigate':
+      return text({ target: 'journey-browser-page' });
+    case 'browser.eval':
+      return text({ ok: true, value: null });
+    case 'browser.screenshot':
+      return text({ data: '', bytes: 0 });
+    case 'browser.close':
+      return text({ closed: true });
+    case 'browser.shutdown':
+      return text({ stopped: true });
+    case 'screen.capture':
+      return text({ data: '', width: 1, height: 1 });
     default:
       return refused(`unknown tool: ${name}`);
   }
@@ -738,6 +855,10 @@ await runScenario({
   check('the page reports the ended pid and the re-read table no longer lists it', '.system-kill + .system-table');
   const killCall = findMcp('system.process_kill').at(-1);
   expect(killCall?.args?.pid === 4242, `the machine was asked for ${JSON.stringify(killCall?.args)}`);
+  expect(
+    typeof killCall?.args?.txn === 'string' && state.work.txns.has(killCall.args.txn),
+    `the kill did not ride the page's work transaction: ${JSON.stringify(killCall?.args)}`
+  );
 
   const refusedRow = page.locator('.system-table tbody tr').filter({ has: page.locator('td.system-pid', { hasText: /^9001$/ }) });
   await openMenu(refusedRow.locator('summary[aria-label="Actions for PID 9001 (summrise-console.exe)"]'));
@@ -874,6 +995,10 @@ await runScenario({
   const write = findMcp('files.write').at(-1);
   expect(write?.args?.path === 'notes.txt', `the write went to ${write?.args?.path}`);
   expect(write?.args?.content === draft, 'the write did not carry the draft');
+  expect(
+    typeof write?.args?.txn === 'string' && state.work.txns.has(write.args.txn),
+    `the write did not ride the page's work transaction: ${JSON.stringify(write?.args)}`
+  );
   expect(state.files.get('notes.txt') === draft, 'the fixture did not receive the draft');
   check('the note names the file and bytes; the stored bytes are the draft', '.files-viewer header + action note');
 
@@ -958,6 +1083,11 @@ await runScenario({
   const firstAdd = observed.mcp.findIndex((entry) => entry.name === 'plugins.add');
   expect(firstInspect >= 0 && firstInspect < firstAdd, 'plugins.add ran before plugins.inspect');
   expect(findMcp('plugins.add').length === 1, `add ran ${findMcp('plugins.add').length} times`);
+  const addCall = findMcp('plugins.add').at(-1);
+  expect(
+    typeof addCall?.args?.txn === 'string' && state.work.txns.has(addCall.args.txn),
+    `plugins.add did not ride the page's work transaction: ${JSON.stringify(addCall?.args)}`
+  );
 
   const pluginRow = page.locator('.plugin-row').filter({ hasText: 'Hello' }).first();
   await openMenu(pluginRow.locator('summary[aria-label="Actions for Hello"]'));
@@ -1218,6 +1348,11 @@ await runScenario({
   await page.getByText('The app is restarting through its launcher. It will reconnect in a few seconds; terminals, browser tabs and runs on this machine ended.', { exact: true }).waitFor();
   await page.getByText('This page will not offer another restart: reload it once the machine reconnects.', { exact: true }).waitFor();
   expect(findMcp('host.restart').length === 1, `the restart call ran ${findMcp('host.restart').length} times`);
+  const restartCall = findMcp('host.restart').at(-1);
+  expect(
+    typeof restartCall?.args?.txn === 'string' && state.work.txns.has(restartCall.args.txn),
+    `host.restart did not ride the page's work transaction: ${JSON.stringify(restartCall?.args)}`
+  );
   expect(await restartButton.isDisabled(), 'the page still offers a second restart');
   check('the page reports the restart and refuses a second one until a reload', '.machine-app');
   return 'The dialog stated the consequences and the launcher budget; Cancel sent nothing; the confirmed restart was reported once and the button is disabled afterwards.';
