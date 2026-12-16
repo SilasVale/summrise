@@ -870,15 +870,20 @@ async fn logout(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap) -> Respo
 }
 
 /// `GET /next?code=...`: redeem a one-time code, set the cookies and land on the page.
+///
+/// The cross-site check runs first, so a foreign navigation never reaches the exchange. A request
+/// with no code (or an empty one) is a plain navigation to the page: `303 /`, no cookies, no
+/// control call.
 async fn next(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap, uri: Uri) -> Response {
     if let Err(error) = check_sign_in(&headers, &auth.allowed_hosts) {
         return auth_error(error);
     }
     let code = Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
         .ok()
-        .and_then(|Query(params)| params.get("code").cloned());
+        .and_then(|Query(params)| params.get("code").cloned())
+        .filter(|code| !code.is_empty());
     let Some(code) = code else {
-        return auth_error(AuthError::BadRequest);
+        return Redirect::to("/").into_response();
     };
     match upstream::exchange(
         &*auth.control,

@@ -1139,6 +1139,72 @@ PY
   ok "hub-acceptance fails wrong hub scope, wrong local device id, a 200 /next and a local entry that ignores the Host gate"
 }
 
+# --- hub-acceptance B2/C1 after the post-import mesh record (B-7) -------------
+test_hub_acceptance_mesh_delta() {
+  local t="$WORK/acceptance-mesh"
+  make_acceptance_env "$t" accmesh
+  # The real 9VH shape: a source workspace with no mesh record, in the compact JSON the Rust
+  # console/designate persists. Regenerate the reports and the migrated store from it.
+  python3 - "$t/source/workspace.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+doc = json.load(open(p, encoding="utf-8"))
+doc.pop("mesh", None)
+open(p, "w", encoding="utf-8").write(json.dumps(doc, separators=(",", ":")))
+PY
+  rm -rf "$t/hub/control"
+  python3 "$DEPLOY/migrate-control-state.py" inventory --source "$t/source" --report "$t/inventory.json" --now-ms 1700000000000 >/dev/null
+  python3 "$DEPLOY/migrate-control-state.py" import --source "$t/source" --hub-data "$t/hub" --report "$t/migration.json" --now-ms 1700000000000 >/dev/null 2>&1
+  acceptance_args
+
+  # Without the mesh record: B2 still matches the import manifest, C1 fails with the supported
+  # offline remediation (hub-ceremony.sh --set-mesh ...).
+  expect_rc 1 "acceptance mesh absent after import" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'PASS B2-control-hashes:'
+  contains "$WORK/out" 'FAIL C1-workspace-mesh:'
+  contains "$WORK/out" 'hub-ceremony.sh --set-mesh --broker <broker-url> --pin <pin>'
+
+  # Simulate the verified offline write: the same compact JSON shape the device persists with
+  # the mesh record added, matching the fixture broker pin and origin.
+  # Rust's `StoredWorkspace` writes `mesh` just before `hub` (or near the end in this fixture),
+  # not necessarily last: insert it before the last existing member to exercise the raw splice.
+  python3 - "$t/hub/control/workspace.json" "$BROKER_PIN" <<'PY'
+import json, sys
+p, pin = sys.argv[1], sys.argv[2]
+doc = json.load(open(p, encoding="utf-8"))
+items = list(doc.items())
+out = {}
+for key, value in items[:-1]:
+    out[key] = value
+out["mesh"] = {"broker": "https://100.85.163.159:8443", "pins": [pin]}
+if items:
+    out[items[-1][0]] = items[-1][1]
+open(p, "w", encoding="utf-8").write(json.dumps(out, separators=(",", ":")))
+PY
+  need_ok "acceptance with post-import mesh record" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --evidence-dir "$t/ev-mesh"
+  contains "$WORK/out" 'hub-acceptance: FIXTURE_OK'
+  contains "$WORK/out" 'PASS B2-control-hashes:'
+  contains "$WORK/out" 'verified post-import mesh record'
+  contains "$WORK/out" 'PASS C1-workspace-mesh:'
+  [[ "$(grep -c '^PASS ' "$WORK/out")" == "37" ]] || fail "expected 37 PASS rows with the mesh delta (got $(grep -c '^PASS ' "$WORK/out"))"
+  if grep -q '^FAIL ' "$WORK/out"; then fail "acceptance mesh-delta run had FAIL rows"; fi
+
+  # Any other change to workspace.json fails B2: the pre-mesh bytes must still hash to the
+  # import manifest (the C1 mesh record is the only accepted post-import delta).
+  cp -p "$t/hub/control/workspace.json" "$t/workspace.mesh.bak"
+  python3 - "$t/hub/control/workspace.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+doc = json.load(open(p, encoding="utf-8"))
+doc["name"] = "tampered-after-import"
+open(p, "w", encoding="utf-8").write(json.dumps(doc, separators=(",", ":")))
+PY
+  expect_rc 1 "acceptance mesh delta tamper" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  cp -p "$t/workspace.mesh.bak" "$t/hub/control/workspace.json"
+  ok "hub-acceptance accepts only the verified post-import mesh-record delta in B2 and still fails any other workspace.json change"
+}
+
 # --- hub-ceremony.sh ---------------------------------------------------------
 test_hub_ceremony() {
   local t="$WORK/ceremony" user
@@ -1156,7 +1222,10 @@ usage:
   summrise-device --subkey-init --epoch <N> --key-out <file> [--pub-out <file>]
   summrise-device --sign-subkey --root-key-file <seed> --epoch <N> --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>
   summrise-device --control-bump-epoch --data <data> --expect-epoch <N>
+  summrise-device --set-workspace-mesh --data <data> --broker <URL> --pin <hex> [--pin <hex>]
+  summrise-device --set-workspace-mesh --data <data> --clear
   summrise-device --designate-hub --data <data>
+  --broker <URL>
   --root-public-key-file <file>
 H
     exit 0 ;;
@@ -1199,6 +1268,50 @@ if ws.get("grant_epoch") != expect:
 ws["grant_epoch"] = expect + 1
 p.write_text(json.dumps(ws, indent=2) + "\n")
 print(f"control bump-epoch: workspace={ws.get('id', '')} hub={ws.get('hub', '')} epoch {expect} -> {expect + 1}")
+PY2
+    ;;
+  --set-workspace-mesh)
+    shift
+    data=""; broker=""; clear=0; pins=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --data) data="$2"; shift ;;
+        --broker) broker="$2"; shift ;;
+        --pin) pins+=("$2"); shift ;;
+        --clear) clear=1 ;;
+        *) echo "unexpected fake mesh args: $*" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    if [ -n "${FAKE_MESH_FAIL:-}" ]; then echo "set-workspace-mesh: hub_store_locked: fake refusal" >&2; exit 2; fi
+    python3 - "$data" "$broker" "$clear" ${pins[@]+"${pins[@]}"} <<'PY2'
+import json, os, sys
+from pathlib import Path
+data, broker, clear = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
+pins = sys.argv[4:]
+p = data / "control" / "workspace.json"
+try:
+    ws = json.loads(p.read_text())
+except Exception as exc:
+    sys.exit(f"set-workspace-mesh: hub_store_invalid: {exc}")
+if clear:
+    prev = ws.pop("mesh", None)
+    p.write_text(json.dumps(ws, separators=(",", ":")))
+    if prev is None:
+        print(f"workspace mesh clear: workspace={ws.get('id', '')} hub={ws.get('hub', '')} cleared=false")
+    else:
+        print(f"workspace mesh clear: workspace={ws.get('id', '')} hub={ws.get('hub', '')} cleared=true "
+              f"broker={prev.get('broker', '')} pins={','.join(prev.get('pins', []))}")
+else:
+    want_broker = broker.rstrip("/")
+    if os.environ.get("FAKE_MESH_MANGLE"):
+        pins_out = ["0" * 64]
+    else:
+        pins_out = pins
+    ws["mesh"] = {"broker": want_broker, "pins": pins_out}
+    p.write_text(json.dumps(ws, separators=(",", ":")))
+    print(f"workspace mesh set: workspace={ws.get('id', '')} hub={ws.get('hub', '')} "
+          f"broker={want_broker} pins={','.join(pins_out)}")
 PY2
     ;;
   *) echo "unexpected fake device args: $*" >&2; exit 2 ;;
@@ -1301,6 +1414,52 @@ PY2
   need_ok "hub-ceremony --check after bump" "${C[@]}" --check
   contains "$WORK/out" 'workspace grant_epoch=2'
   ok "hub-ceremony --bump dry-runs, restores role.json on a refused offline bump, and applies N->N+1 under control.lock"
+
+  # --set-mesh: wrapper validates args, calls the one-shot, reads the record back and reports
+  # public broker/pins; --clear-mesh is idempotent; a bad device result fails closed.
+  local mesh_pin_a="$(printf 'a%.0s' {1..64})" mesh_pin_b="$(printf 'b%.0s' {1..64})"
+  local mesh_broker="https://100.85.163.159:8443"
+  need_ok "hub-ceremony --set-mesh one pin" "${C[@]}" --set-mesh --broker "$mesh_broker" --pin "$mesh_pin_a"
+  contains "$WORK/out" 'workspace mesh set:'
+  contains "$WORK/out" 'MESH_OK'
+  contains "$WORK/out" "broker=$mesh_broker"
+  contains "$WORK/out" "pins=$mesh_pin_a"
+  contains "$t/hub/control/workspace.json" "\"broker\":\"$mesh_broker\""
+  contains "$t/hub/control/workspace.json" "\"pins\":[\"$mesh_pin_a\"]"
+  need_ok "hub-ceremony --set-mesh two pins" "${C[@]}" --set-mesh --broker "$mesh_broker" --pin "$mesh_pin_a" --pin "$mesh_pin_b"
+  contains "$WORK/out" "pins=$mesh_pin_a,$mesh_pin_b"
+  contains "$t/hub/control/workspace.json" "\"pins\":[\"$mesh_pin_a\",\"$mesh_pin_b\"]"
+  expect_rc 1 "hub-ceremony --set-mesh device refusal" env FAKE_MESH_FAIL=1 "${C[@]}" --set-mesh --broker "$mesh_broker" --pin "$mesh_pin_a"
+  contains "$WORK/err" 'hub_store_locked'
+  contains "$t/hub/control/workspace.json" "\"pins\":[\"$mesh_pin_a\",\"$mesh_pin_b\"]"
+  expect_rc 1 "hub-ceremony --set-mesh failed verification" env FAKE_MESH_MANGLE=1 "${C[@]}" --set-mesh --broker "$mesh_broker" --pin "$mesh_pin_a"
+  contains "$WORK/err" 'did not verify'
+  # restore the verified record after the mangled fake write
+  need_ok "hub-ceremony --set-mesh restore" "${C[@]}" --set-mesh --broker "$mesh_broker" --pin "$mesh_pin_a"
+  ok "hub-ceremony --set-mesh validates the record through the one-shot, verifies workspace.json and prints public broker/pins"
+
+  # wrapper argument validation and the clear path
+  expect_rc 2 "hub-ceremony --set-mesh missing broker" "${C[@]}" --set-mesh --pin "$mesh_pin_a"
+  contains "$WORK/err" 'requires --broker'
+  expect_rc 2 "hub-ceremony --set-mesh no pins" "${C[@]}" --set-mesh --broker "$mesh_broker"
+  contains "$WORK/err" 'at least one --pin'
+  expect_rc 2 "hub-ceremony --set-mesh three pins" "${C[@]}" --set-mesh --broker "$mesh_broker" --pin "$mesh_pin_a" --pin "$mesh_pin_b" --pin "$(printf 'c%.0s' {1..64})"
+  contains "$WORK/err" 'at most two --pin'
+  expect_rc 2 "hub-ceremony --set-mesh bad pin" "${C[@]}" --set-mesh --broker "$mesh_broker" --pin 'zz'
+  contains "$WORK/err" '--pin must be 64 lowercase hex'
+  expect_rc 2 "hub-ceremony --set-mesh bad broker" "${C[@]}" --set-mesh --broker 'not-a-url' --pin "$mesh_pin_a"
+  contains "$WORK/err" '--broker must be an http(s) origin URL'
+  expect_rc 2 "hub-ceremony --clear-mesh with pins" "${C[@]}" --clear-mesh --pin "$mesh_pin_a"
+  contains "$WORK/err" '--clear-mesh takes no --broker or --pin'
+  contains "$t/hub/control/workspace.json" "\"pins\":[\"$mesh_pin_a\"]"
+  need_ok "hub-ceremony --clear-mesh" "${C[@]}" --clear-mesh
+  contains "$WORK/out" 'MESH_CLEARED'
+  contains "$WORK/out" 'cleared=true'
+  not_contains "$t/hub/control/workspace.json" '"mesh"'
+  need_ok "hub-ceremony --clear-mesh idempotent" "${C[@]}" --clear-mesh
+  contains "$WORK/out" 'MESH_ALREADY_CLEAR'
+  not_contains "$t/hub/control/workspace.json" '"mesh"'
+  ok "hub-ceremony --clear-mesh clears through the one-shot and is idempotent"
 
   # negative checks: stale cert, missing anchor
   python3 - "$t/hub/secrets/epoch-2.cert.json" <<'PY2'
@@ -1443,8 +1602,60 @@ test_deploy_hub
 test_mesh_infra
 test_nginx_switch
 test_exposure_audit
+test_m5_drill() {
+  local t="$WORK/m5-drill" script="$DEPLOY/c5b-m4m5-drill.sh"
+  local fixture_seed="3131313131313131313131313131313131313131313131313131313131313131"
+  [[ -x "$script" ]] || fail "c5b-m4m5-drill.sh is not executable"
+  for pat in '127.0.0.1' 'DRILL OK' 'trap cleanup EXIT' 'hub_store_locked' 'stale_epoch' \
+             'pin: pin_io' 'custody-t0-readiness.json' 'summrise-custody-t0-v1' \
+             'SUMMRISE_CONSOLE_GRANT_KEY' '--subkey-init' '--sign-subkey' '--designate-hub' \
+             '--control-bump-epoch' '--expect-epoch' 'root_anchor_mismatch' \
+             'subkey_chain_invalid' 'expect_epoch_mismatch' '--enroll'; do
+    contains "$script" "$pat"
+  done
+  not_contains_active "$script" '--allow-public-bind'
+  not_contains_active "$script" '0.0.0.0'
+  contains_active "$script" 'DRILL OK'
+  ok "c5b-m4m5-drill.sh: loopback-only, real ceremony/bump/enroll/P7 paths, fixture-derived T0 record"
+
+  # --help is usage only: no processes, no evidence, no fixture files.
+  need_ok "m5 drill --help" "$script" --help
+  contains "$WORK/out" 'c5b-m4m5-drill.sh'
+  contains "$WORK/out" '--evidence-dir'
+  ok "m5 drill --help prints usage and exits 0"
+
+  # An explicitly given non-empty evidence directory must be refused rather than mixed.
+  mkdir -p "$t/nonempty" "$t/bin"
+  printf 'existing\n' >"$t/nonempty/keep.txt"
+  expect_rc 2 "m5 drill refuses a non-empty evidence dir" "$script" --no-build --bin-dir "$t/bin" \
+    --ports-auto --evidence-dir "$t/nonempty"
+  [[ -f "$t/nonempty/keep.txt" ]] || fail "non-empty evidence guard removed existing content"
+  ok "m5 drill refuses a non-empty evidence directory"
+
+  # A binary without the fixture build pin is refused before any process starts.
+  printf '#!/bin/sh\nexit 0\n' >"$t/bin/summrise-device"
+  printf '#!/bin/sh\nexit 0\n' >"$t/bin/summrise-broker"
+  printf '#!/bin/sh\nexit 0\n' >"$t/bin/summrise-relay"
+  chmod +x "$t/bin/summrise-device" "$t/bin/summrise-broker" "$t/bin/summrise-relay"
+  expect_rc 1 "m5 drill refuses a non-fixture binary" "$script" --no-build --bin-dir "$t/bin" \
+    --ports-auto --evidence-dir "$t/ev"
+  contains "$WORK/err" 'not built with the fixture root pin'
+  [[ -f "$t/ev/drill-summary.json" ]] || fail "refused run did not record a failure summary"
+  contains "$t/ev/drill-summary.json" '"verdict": "fail"'
+  if grep -Rq -- "$fixture_seed" "$t/ev" "$WORK/out" "$WORK/err"; then
+    fail "fixture root seed leaked into output/evidence"
+  fi
+  ok "m5 drill refuses a production/non-fixture binary and records a fail verdict without leaking the fixture root seed"
+
+  expect_rc 2 "m5 drill unknown argument" "$script" --definitely-not-a-flag
+  contains "$WORK/err" 'unknown argument'
+  ok "m5 drill rejects unknown arguments with exit 2"
+}
+
 test_hub_acceptance
+test_hub_acceptance_mesh_delta
 test_hub_ceremony
 test_windows_scripts
+test_m5_drill
 
 printf 'SHELL_TOOLS_OK\n'

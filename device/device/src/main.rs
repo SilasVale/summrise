@@ -89,9 +89,9 @@ async fn main() -> ExitCode {
     if let Some(exit) = ceremony::one_shot(&args).await {
         return exit;
     }
-    // The hub-move designation is a one-shot; `hub` owns the flag, inventory and exit code.
-    if hub::is_designate(&args) {
-        return hub::designate_main(&args).await;
+    // The hub one-shots (--designate-hub, --login-link) never bind; hub owns both.
+    if let Some(exit) = hub::one_shot_main(&args).await {
+        return exit;
     }
     if args.first().and_then(|argument| argument.to_str()) == Some("--stage") {
         return match stage_from_args(&args[1..]) {

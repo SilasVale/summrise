@@ -24,12 +24,13 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
 | Role/config | `deploy/hub/role.json.template`, `deploy/hub/README.md` |
 | nginx | `deploy/nginx/console-saisi.conf.template`, `summrise-static-artifacts.conf.template`, `README.md`; `scripts/deploy/hub-nginx-switch.sh` |
 | Hub install/update | `scripts/deploy/install-hub.sh`, `scripts/deploy/deploy-hub.sh`, `scripts/deploy/lib/hub-unit.sh` |
-| Custody/ceremony | `scripts/deploy/hub-ceremony.sh` (M4a `--subkey-init`/`--sign-subkey`/`--control-bump-epoch` wrapper, cert install/renewal, `--check`); `docs/OPERATIONS.md` M4a section |
+| Custody/ceremony | `scripts/deploy/hub-ceremony.sh` (M4a `--subkey-init`/`--sign-subkey`/`--control-bump-epoch` wrapper, cert install/renewal, `--check`; B-7 stopped-hub `--set-mesh`/`--clear-mesh` for the workspace `mesh` record); `docs/OPERATIONS.md` M4a section and "Setting the workspace mesh record (B-7)" |
 | Hub state | `scripts/deploy/hub-state.py` (`backup`/`verify`/`restore`: control store, workspace, role, refresh store, custody certs) |
 | Mirror/pointer | `scripts/deploy/mirror-pointer.py` (read-only local mirror + origin: pointer, 8/22 leaves, `READY`/`SHA256SUMS`, retained 2.0.50, console 404) |
 | Mesh infra | `scripts/deploy/install-mesh-infra.sh` |
 | Migration | `scripts/deploy/migrate-control-state.py`, `scripts/deploy/hub-token-proof.py`; `deploy/runbooks/control-store-migration.md` |
 | Acceptance/exposure | `scripts/deploy/hub-acceptance.sh`, `scripts/deploy/exposure-audit.sh`, `scripts/deploy/candidate-check.py`; `deploy/runbooks/acceptance.md`, `exposure-audit.md` |
+| Epoch-rotation drill (M5) | `scripts/deploy/c5b-m4m5-drill.sh` (fixture/loopback only; refuses non-fixture-pinned binaries; evidence + `custody-t0.json` readiness); `docs/OPERATIONS.md` "Epoch-rotation drill (M5)" |
 | 9VH rollback kit | `scripts/deploy/backup-console-host.ps1` (full or `-StateOnly`; `%VAR%`-expanding cmd parser, bounded audit export, owner-only kit ACL), `restore-console-host.ps1` (expands real `%DIR%` cmd), `console-retire.ps1`, `verify-rollback-kit.py`; `deploy/runbooks/rollback.md`; real state root `C:\SummriseConsole` (no `data\`), state-only snapshots, 9VH has no Python/SSH |
 | Snapshot transfer | `scripts/deploy/snapshot-receiver.py` (one-shot tailnet-only upload receiver for 9VH→vm2; token/allowlist/caps/atomic 0600); `runbooks/rollback.md` §2.2, `m6-cutover.md` E3 |
 | Runbooks | `deploy/runbooks/{m6-cutover,candidate-release,control-store-migration,rollback,hub-move,exposure-audit,acceptance}.md` |

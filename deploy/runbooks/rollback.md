@@ -262,6 +262,14 @@ same day as any later 2.1.x binary deploy. `import/` and `evidence/` are exclude
 the separate 9VH object). A certificate older than 7 days is refused unless `--allow-stale-cert`
 (recorded as a warning); renew before restoring an old kit, or the restored hub will refuse boot.
 
+**Workspace mesh record (B-7).** The kit carries `control/workspace.json` including the workspace
+`mesh` record written with `hub-ceremony.sh --set-mesh` (hub stopped). Restoring a pre-write kit
+reverts the record with the rest of the control store. To revert only the mesh write, stop the hub
+and run `hub-ceremony.sh --clear-mesh` or re-run `--set-mesh --broker <old-origin> --pin <old-pin>`
+(both are audited `workspace.mesh` admin rows and leave `grant_epoch`/custody untouched; the device
+refuses `hub_store_locked` if the hub is still running). Never hand-edit `workspace.json`; a mesh
+set/clear does not move the epoch and is independent of the epoch rollback boundary below.
+
 **Epoch rollback boundary (M4a).** Restoring the `hub-state.py` kit restores `control/`, `role.json`
 and the epoch-N seed/certificate. That is safe only while no node has confirmed epoch N+1 (the node
 pin floor and `workspace-pin.json` then refuse epoch-N facts): before any confirmation, stop the hub,
@@ -293,7 +301,8 @@ Run while devices are still 2.0.50; do not advance the pointer.
    - stop `SummriseConsole`; remove the injected seed and re-seal it with the holder; scan the live
      tree to confirm no seed/`summrise-console` is running;
    - rebuild the hub control store **fresh** (move the drill copy aside; re-run inventory → import →
-     designate → compare from the frozen snapshot) — or, when the pre-drill `hub-state.py` kit was
+     designate → compare from the frozen snapshot, then B-7 `hub-ceremony.sh --set-mesh` while the
+     hub is still stopped so C1 holds) — or, when the pre-drill `hub-state.py` kit was
      taken and no node confirmed a newer epoch, restore it with `restore --apply --force`
      (dry-run first; it archives the replaced state to a sibling dir, refuses a held `control.lock`,
      and leaves the 9VH/console origin rollback untouched) — never copy over a live store;
