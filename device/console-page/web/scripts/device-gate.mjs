@@ -40,8 +40,10 @@
 //
 //          It also asserts the console is gone from the path: no console process, no console arguments or
 //          channel request, no `sessions.json` anywhere, one hash-only `entry-sessions.json` row
-//          with no raw cookie, the login code spent and absent, and the page's `<meta
-//          name="console-version">` equal to `/health.version`.
+//          with no raw cookie, the login code spent and absent, no `console.json`/`console-token.json`
+//          (and no `entry-sessions.json.bak`) under the hub data dir, no console field in
+//          `role.json`, the retired entry installer probe (`/installer`) answering closed 404 (C5e),
+//          and the page's `<meta name="console-version">` equal to `/health.version`.
 //
 //   local  — a plain `summrise-device` (no hub role, no mesh, no console link, no install token)
 //          serving its loopback local entry. The same embedded page renders in local scope
@@ -900,7 +902,11 @@ function expectedBadFor(leg) {
   return leg === 'hub'
     ? [
         { path: '/api/panel/bootstrap', status: 404 }, // local-bootstrap probe on a hub origin
-        { path: '/installer', status: 501 } // entry installer route not mounted yet (C5e/M4)
+        // C5e retired the two entry installer rows (`installer.facts`, `installer.download`): the
+        // page's old closed probe now answers closed 404 like any unknown entry route. The gate
+        // only sees `/installer` (the page does not request `/installer/download`; the entry route
+        // tests pin both closed).
+        { path: '/installer', status: 404 }
       ]
     : [
         { path: '/api/panel/bootstrap', status: 404 }, // F2: the local entry mounts no panel bootstrap
@@ -909,6 +915,32 @@ function expectedBadFor(leg) {
         { path: '/audit/day', status: 404 }, // known page gap: rereadDay on local scope
         { path: '/audit/source', status: 404 } // known page gap: the same reread's companion
       ];
+}
+
+/**
+ * C5e / S5 P4 hub-side console-link absence findings.
+ *
+ * A hub data directory carries no node deployment link (`console.json`), no boot credential
+ * (`console-token.json`), no `.bak` sibling of `entry-sessions.json`, and its `role.json` names
+ * no console field. Returns the findings so the caller asserts every list is empty: the proof is
+ * a failing assertion, not merely the `dataFiles` evidence. (The local leg keeps its own
+ * `forbiddenNames`/allowed-whitelist for the local-entry node; node B's "credential present,
+ * link absent" split stays in `journal_fanout.rs` F3 and the smokes.)
+ */
+function hubConsoleLinkFindings(allFiles, roleDoc) {
+  const bannedFiles = ['console.json', 'console-token.json'];
+  const presentConsoleFiles = allFiles.filter((file) => bannedFiles.includes(path.basename(file)));
+  const entrySessionBaks = allFiles.filter((file) => path.basename(file) === 'entry-sessions.json.bak');
+  const roleConsoleFields = ['console', 'console_url', 'console_token_file'].filter(
+    (field) => roleDoc !== null && typeof roleDoc === 'object' && field in roleDoc
+  );
+  return {
+    bannedFiles,
+    presentConsoleFiles,
+    entrySessionBaks,
+    roleConsoleFields,
+    roleTextNamesConsole: roleDoc === null || typeof roleDoc !== 'object' || /console/i.test(JSON.stringify(roleDoc))
+  };
 }
 
 async function screenshotPath(page, file) {
@@ -1967,6 +1999,28 @@ async function runHubLeg() {
     const allFiles = walkFiles(dirs.data);
     assert(!allFiles.includes('sessions.json'), 'sessions.json exists under the hub data dir');
     assert(allFiles.filter((file) => path.basename(file) === 'sessions.json').length === 0, 'a sessions.json exists under the hub data dir');
+    // C5e / task-44: the hub fixture must not carry a node's deployment link or boot credential,
+    // no entry-sessions backup, and no console field in its role. Explicit assertions here (the
+    // earlier role check only covered the raw role text), recorded in noConsole evidence.
+    const roleDocOnDisk = JSON.parse(readFileSync(path.join(dirs.data, 'role.json'), 'utf8'));
+    const hubConsole = hubConsoleLinkFindings(allFiles, roleDocOnDisk);
+    assert(
+      hubConsole.presentConsoleFiles.length === 0,
+      `hub data holds node console-link file(s): ${hubConsole.presentConsoleFiles.join(', ')}`
+    );
+    assert(
+      hubConsole.entrySessionBaks.length === 0,
+      `hub data holds entry-sessions backup file(s): ${hubConsole.entrySessionBaks.join(', ')}`
+    );
+    assert(
+      hubConsole.roleConsoleFields.length === 0,
+      `hub role.json names console field(s): ${hubConsole.roleConsoleFields.join(', ')}`
+    );
+    assert(!hubConsole.roleTextNamesConsole, 'hub role.json names a console endpoint anywhere');
+    evidence.noConsole.consoleLinkFilesAbsent = hubConsole.bannedFiles;
+    evidence.noConsole.consoleLinkFilesPresent = hubConsole.presentConsoleFiles;
+    evidence.noConsole.entrySessionsBakAbsent = true;
+    evidence.noConsole.roleConsoleFieldsAbsent = ['console', 'console_url', 'console_token_file'];
     evidence.dataFiles = allFiles;
 
     evidence.passed = true;
