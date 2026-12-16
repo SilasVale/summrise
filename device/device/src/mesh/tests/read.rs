@@ -94,7 +94,11 @@ impl ReadFixture {
             route_grant: grant_route,
             signature: hex(&signature.to_bytes()),
         };
-        let grant = grant_for(&self.target.peer_id(), grant_tools, now_ms() as u64 + 60_000);
+        let grant = grant_for(
+            &self.target.peer_id(),
+            grant_tools,
+            now_ms() as u64 + 60_000,
+        );
         let frame_id = self.route_seq;
         let mcp = json!({
             "jsonrpc": "2.0",
@@ -146,7 +150,10 @@ fn halves(config: &Config, tool: &str) -> (usize, usize, usize) {
         .iter()
         .filter(|line| line["event"] == "begin" && line["tool"] == tool)
         .collect();
-    let ids: Vec<u64> = begins.iter().filter_map(|line| line["id"].as_u64()).collect();
+    let ids: Vec<u64> = begins
+        .iter()
+        .filter_map(|line| line["id"].as_u64())
+        .collect();
     let ends = lines
         .iter()
         .filter(|line| line["event"] == "end")
@@ -173,7 +180,8 @@ fn expected_document(fixture: &ReadFixture, tool: &str, args: &Value) -> Value {
         .as_object()
         .expect("the read arguments are an object")
         .clone();
-    let text = match crate::capabilities::journal::call(tool, arguments, Some(fixture.bus.as_ref())) {
+    let text = match crate::capabilities::journal::call(tool, arguments, Some(fixture.bus.as_ref()))
+    {
         Ok(text) => text,
         Err(_) => panic!("the journal capability answers"),
     };
@@ -200,8 +208,14 @@ async fn read_routes_answer_the_capability_document_under_one_allow_pair_and_no_
     ];
     for (index, (tool, args)) in cases.iter().enumerate() {
         let trace = format!("{:032x}", 0xabc0 + index + 1);
-        let answer = fixture.dial(tool, tool, args.clone(), &[tool], &trace).await;
-        assert_eq!(answer["id"], index as u64 + 1, "{tool}: the frame id echoes");
+        let answer = fixture
+            .dial(tool, tool, args.clone(), &[tool], &trace)
+            .await;
+        assert_eq!(
+            answer["id"],
+            index as u64 + 1,
+            "{tool}: the frame id echoes"
+        );
         assert!(
             answer.get("error").is_none(),
             "{tool}: the read answers a result, not an error: {answer}"
@@ -214,8 +228,15 @@ async fn read_routes_answer_the_capability_document_under_one_allow_pair_and_no_
         let (begin, end) = pair_for(&fixture.target.config, tool);
         assert_eq!(begin["decision"], "allow", "{tool}: {begin}");
         assert_eq!(begin["transport"], "mesh", "{tool}: {begin}");
-        assert_eq!(begin["peer"], fixture.dialer_device.peer_id(), "{tool}: {begin}");
-        assert_eq!(begin["call"], trace, "{tool}: the frame trace joins the pair: {begin}");
+        assert_eq!(
+            begin["peer"],
+            fixture.dialer_device.peer_id(),
+            "{tool}: {begin}"
+        );
+        assert_eq!(
+            begin["call"], trace,
+            "{tool}: the frame trace joins the pair: {begin}"
+        );
         assert!(
             begin["args"].is_null(),
             "{tool}: a read pair carries no arguments: {begin}"
@@ -224,14 +245,19 @@ async fn read_routes_answer_the_capability_document_under_one_allow_pair_and_no_
             begin["token_id"].is_null(),
             "{tool}: no token on a grant read: {begin}"
         );
-        assert!(begin["txn"].is_null(), "{tool}: no txn on a read pair: {begin}");
+        assert!(
+            begin["txn"].is_null(),
+            "{tool}: no txn on a read pair: {begin}"
+        );
         assert_eq!(end["ok"], true, "{tool}: {end}");
         assert_eq!(halves(&fixture.target.config, tool), (1, 1, 0), "{tool}");
     }
     assert!(
         audit_lines(&fixture.target.config)
             .iter()
-            .all(|line| !line["tool"].as_str().is_some_and(|tool| tool.starts_with("call."))),
+            .all(|line| !line["tool"]
+                .as_str()
+                .is_some_and(|tool| tool.starts_with("call."))),
         "a read dispatches no MCP call and writes no call.* journal row"
     );
     assert_eq!(
@@ -272,7 +298,11 @@ async fn a_grant_not_covering_the_read_is_refused_with_one_deny_pair_and_no_jour
     let (begin, end) = pair_for(&fixture.target.config, "journal.read");
     assert_eq!(begin["decision"], "deny");
     assert_eq!(end["ok"], false);
-    assert_eq!(journal_rows(&fixture), before, "no journal row for a denied read");
+    assert_eq!(
+        journal_rows(&fixture),
+        before,
+        "no journal row for a denied read"
+    );
     fixture.serving.abort();
 }
 

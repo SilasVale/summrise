@@ -404,10 +404,7 @@ fn machine_row(row: &Value) -> Option<MachineRow> {
         trace: row.get("trace").and_then(Value::as_str).map(str::to_owned),
         tool: row.get("tool").and_then(Value::as_str).map(str::to_owned),
         ok: row.get("ok").and_then(Value::as_bool),
-        reason: row
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        reason: row.get("reason").and_then(Value::as_str).map(str::to_owned),
         door: row.get("door").and_then(Value::as_str).map(str::to_owned),
         payload_bytes: row.get("payload_bytes").and_then(Value::as_u64),
     })

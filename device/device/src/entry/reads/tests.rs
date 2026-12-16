@@ -93,8 +93,9 @@ fn fake_route(caller: &str, target: &str) -> IssuedRoute {
         grant_epoch: 0,
         issued_at_ms: now,
         expires_at_ms: now + 30_000,
-        candidates: vec![RouteCandidate::new(CandidateKind::Tcp, "127.0.0.1:9")
-            .expect("a loopback candidate")],
+        candidates: vec![
+            RouteCandidate::new(CandidateKind::Tcp, "127.0.0.1:9").expect("a loopback candidate")
+        ],
     };
     let signature = signing().sign(route_grant.canonical_message().as_bytes());
     IssuedRoute {
@@ -369,7 +370,13 @@ async fn j_reads_require_the_operator_assertion() {
         &self_id(),
         vec![device(&remote_id(), &remote_peer())],
     ));
-    let door = door_for(read_state(control, Some(forwarder.clone()), None, morning())).await;
+    let door = door_for(read_state(
+        control,
+        Some(forwarder.clone()),
+        None,
+        morning(),
+    ))
+    .await;
     let paths = [
         "/audit",
         "/audit/export?from=0&to=1",
@@ -391,8 +398,14 @@ async fn j_reads_require_the_operator_assertion() {
         assert_eq!(status_of(&forged), 401, "{path}: {forged}");
         assert_eq!(json_of(&forged)["error"], "entry_auth_required", "{path}");
     }
-    assert!(ingress_rows(&door).is_empty(), "no cookie writes no ingress row");
-    assert!(door.index_rows().is_empty(), "no cookie writes no audit row");
+    assert!(
+        ingress_rows(&door).is_empty(),
+        "no cookie writes no ingress row"
+    );
+    assert!(
+        door.index_rows().is_empty(),
+        "no cookie writes no audit row"
+    );
     assert!(forwarder.dials().is_empty(), "no cookie dials nothing");
 }
 
@@ -425,10 +438,50 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     let b = "dd".repeat(32);
     // Append oldest to newest (record order is the newest-first read order): A(+1000), C(+1500),
     // B(+2000), D(+3000); the newest reply is D, B, C, A.
-    seed(&door, day_start + 1_000, "mcp", Some(&a), 200, Some(HubCaller::Client), Some("state.get"), Some(&"11".repeat(16)), Some("tok-1"));
-    seed(&door, day_start + 1_500, "grant", None, 200, None, None, None, None);
-    seed(&door, day_start + 2_000, "mcp", Some(&a), 500, Some(HubCaller::Client), Some("runs.exec"), Some(&"22".repeat(16)), None);
-    seed(&door, day_start + 3_000, "mcp", Some(&b), 200, Some(HubCaller::Console), Some("files.read"), Some(&"33".repeat(16)), None);
+    seed(
+        &door,
+        day_start + 1_000,
+        "mcp",
+        Some(&a),
+        200,
+        Some(HubCaller::Client),
+        Some("state.get"),
+        Some(&"11".repeat(16)),
+        Some("tok-1"),
+    );
+    seed(
+        &door,
+        day_start + 1_500,
+        "grant",
+        None,
+        200,
+        None,
+        None,
+        None,
+        None,
+    );
+    seed(
+        &door,
+        day_start + 2_000,
+        "mcp",
+        Some(&a),
+        500,
+        Some(HubCaller::Client),
+        Some("runs.exec"),
+        Some(&"22".repeat(16)),
+        None,
+    );
+    seed(
+        &door,
+        day_start + 3_000,
+        "mcp",
+        Some(&b),
+        200,
+        Some(HubCaller::Console),
+        Some("files.read"),
+        Some(&"33".repeat(16)),
+        None,
+    );
     let index_before = door.index_rows().len();
     let ingress_before = ingress_rows(&door).len();
 
@@ -442,7 +495,9 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     assert_eq!(lines[2]["ts_ms"], day_start + 1_500);
     assert_eq!(lines[3]["ts_ms"], day_start + 1_000);
     assert_eq!(lines[0]["sentence"], "Read a file");
-    assert!(lines[0]["sentence"].as_str().is_some_and(|text| !text.is_empty()));
+    assert!(lines[0]["sentence"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
     assert_eq!(lines[0]["caller"], "console");
     assert_eq!(lines[1]["sentence"], "`runs.exec` failed");
     assert!(lines.iter().all(|line| line.get("ms").is_none()));
@@ -470,12 +525,8 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     // Range view: [from, to), the scan facts, device after the scan, and `at_limit`.
     let from = day_start + 1_000;
     let to = day_start + 2_000;
-    let (status, range, _) = get(
-        &door,
-        Some(&cookie),
-        &format!("/audit?from={from}&to={to}"),
-    )
-    .await;
+    let (status, range, _) =
+        get(&door, Some(&cookie), &format!("/audit?from={from}&to={to}")).await;
     assert_eq!(status, 200, "{range}");
     let range_lines = range["lines"].as_array().expect("the range object lines");
     assert_eq!(
@@ -485,8 +536,14 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     );
     assert_eq!(range_lines[0]["ts_ms"], day_start + 1_500, "newest first");
     assert_eq!(range_lines[1]["ts_ms"], day_start + 1_000);
-    assert_eq!(range["lines_read"], 4, "the scan read all four rows >= `from`: {range}");
-    assert!(range.get("since_ms").is_none(), "coverage starts at `from`: {range}");
+    assert_eq!(
+        range["lines_read"], 4,
+        "the scan read all four rows >= `from`: {range}"
+    );
+    assert!(
+        range.get("since_ms").is_none(),
+        "coverage starts at `from`: {range}"
+    );
     assert!(range.get("bounded").is_none());
     assert!(range.get("scan_limit").is_none());
     assert!(range.get("at_limit").is_none());
@@ -505,8 +562,14 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
         &format!("/audit?from={from}&to={}&device={b}", day_start + 4_000),
     )
     .await;
-    let ranged_device_lines = ranged_device["lines"].as_array().expect("the device-filtered lines");
-    assert_eq!(ranged_device_lines.len(), 1, "the device filters the scanned range: {ranged_device}");
+    let ranged_device_lines = ranged_device["lines"]
+        .as_array()
+        .expect("the device-filtered lines");
+    assert_eq!(
+        ranged_device_lines.len(),
+        1,
+        "the device filters the scanned range: {ranged_device}"
+    );
     assert_eq!(ranged_device_lines[0]["device_id"], b);
 
     // Day summary: [local midnight, now), the page's buckets, and the fresh-record since.
@@ -522,7 +585,11 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     assert_eq!(day["unattributed"], 1);
     assert_eq!(day["unattributed_failed"], 0);
     assert_eq!(day["lines_read"], 4);
-    assert_eq!(day["since_ms"], day_start + 1_000, "coverage starts at the first row");
+    assert_eq!(
+        day["since_ms"],
+        day_start + 1_000,
+        "coverage starts at the first row"
+    );
     assert!(day.get("bounded").is_none());
     assert!(day.get("scan_limit").is_none());
     let (_, day_a, _) = get(&door, Some(&cookie), &format!("/audit/day?device={a}")).await;
@@ -543,7 +610,11 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     assert_eq!(source["newest_ts_ms"], day_start + 3_000);
     assert!(source["bytes"].as_u64().is_some_and(|bytes| bytes > 0));
 
-    assert_eq!(door.index_rows().len(), index_before, "/audit* writes no audit row");
+    assert_eq!(
+        door.index_rows().len(),
+        index_before,
+        "/audit* writes no audit row"
+    );
     assert_eq!(
         ingress_rows(&door).len(),
         ingress_before,
@@ -560,8 +631,28 @@ async fn audit_export_is_chronological_with_the_declared_headers() {
     let door = door_for(read_state(control, None, None, clock)).await;
     let cookie = door.cookie(PrincipalRole::Operator);
     let a = remote_id();
-    seed(&door, day_start + 1_000, "grant", None, 200, None, None, None, None);
-    seed(&door, day_start + 2_000, "mcp", Some(&a), 200, Some(HubCaller::Client), Some("state.get"), Some(&"44".repeat(16)), None);
+    seed(
+        &door,
+        day_start + 1_000,
+        "grant",
+        None,
+        200,
+        None,
+        None,
+        None,
+        None,
+    );
+    seed(
+        &door,
+        day_start + 2_000,
+        "mcp",
+        Some(&a),
+        200,
+        Some(HubCaller::Client),
+        Some("state.get"),
+        Some(&"44".repeat(16)),
+        None,
+    );
     let from = day_start;
     let to = day_start + 10_000;
     let answer = door
@@ -600,7 +691,9 @@ async fn audit_export_is_chronological_with_the_declared_headers() {
     assert_eq!(lines.len(), 2, "oldest first: {body}");
     assert_eq!(lines[0]["kind"], "grant", "the older row is first");
     assert_eq!(lines[1]["kind"], "mcp");
-    assert!(lines[1]["sentence"].as_str().is_some_and(|text| !text.is_empty()));
+    assert!(lines[1]["sentence"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
     assert!(lines.iter().all(|line| line.get("body").is_none()));
 
     // A device-filtered export names the short id in the filename and keeps only its rows.
@@ -633,7 +726,10 @@ async fn audit_export_is_chronological_with_the_declared_headers() {
     .await;
     assert_eq!(status, 400);
     assert_eq!(body["error"], "invalid_range");
-    assert!(ingress_rows(&door).is_empty(), "an export writes no ingress row");
+    assert!(
+        ingress_rows(&door).is_empty(),
+        "an export writes no ingress row"
+    );
 }
 
 /// **A RANGE THE 50,000-LINE SCAN BOUND CANNOT PROVE IS REFUSED 413 WITH THE BOUND NAMED.**
@@ -685,8 +781,13 @@ async fn audit_export_refuses_a_range_past_the_scan_bound() {
     assert_eq!(range["bounded"], true, "{range}");
     assert_eq!(range["scan_limit"], 50_000);
     assert_eq!(range["lines_read"], 50_000);
-    assert_eq!(range["at_limit"], true, "the 100-line default draw cut the 50k range");
-    assert!(range["lines"].as_array().is_some_and(|lines| lines.len() == 100));
+    assert_eq!(
+        range["at_limit"], true,
+        "the 100-line default draw cut the 50k range"
+    );
+    assert!(range["lines"]
+        .as_array()
+        .is_some_and(|lines| lines.len() == 100));
     // A day read hits the same bound and says so.
     let (_, day, _) = get(&door, Some(&cookie), "/audit/day").await;
     assert_eq!(day["bounded"], true);
@@ -711,7 +812,13 @@ async fn journal_reads_refuse_unknown_devices_identically() {
             device(&remote_id(), &remote_peer()),
         ],
     ));
-    let door = door_for(read_state(control, Some(forwarder.clone()), None, morning())).await;
+    let door = door_for(read_state(
+        control,
+        Some(forwarder.clone()),
+        None,
+        morning(),
+    ))
+    .await;
     let cookie = door.cookie(PrincipalRole::Operator);
 
     for path in [
@@ -761,16 +868,31 @@ async fn journal_query_refusals_name_their_rule() {
         &self_id(),
         vec![device(&remote_id(), &remote_peer())],
     ));
-    let door = door_for(read_state(control, Some(forwarder.clone()), None, morning())).await;
+    let door = door_for(read_state(
+        control,
+        Some(forwarder.clone()),
+        None,
+        morning(),
+    ))
+    .await;
     let cookie = door.cookie(PrincipalRole::Operator);
     let b = remote_id();
     let cases: Vec<(String, &str)> = vec![
         ("/journal/read".to_owned(), "device_required"),
         (format!("/journal/read?device={b}&limit=0"), "invalid_limit"),
-        (format!("/journal/read?device={b}&limit=201"), "invalid_limit"),
+        (
+            format!("/journal/read?device={b}&limit=201"),
+            "invalid_limit",
+        ),
         (format!("/journal/read?device={b}&limit=x"), "invalid_limit"),
-        (format!("/journal/read?device={b}&before=0"), "invalid_before"),
-        (format!("/journal/read?device={b}&before=x"), "invalid_before"),
+        (
+            format!("/journal/read?device={b}&before=0"),
+            "invalid_before",
+        ),
+        (
+            format!("/journal/read?device={b}&before=x"),
+            "invalid_before",
+        ),
         (format!("/journal/day?device={b}&to=2"), "invalid_day_from"),
         (format!("/journal/day?device={b}&from=2"), "invalid_day_to"),
         (
@@ -805,7 +927,10 @@ async fn journal_query_refusals_name_their_rule() {
         assert_eq!(body["error"], "invalid_traces", "{path}: {body}");
     }
     assert!(forwarder.dials().is_empty(), "no query refusal dials");
-    assert!(ingress_rows(&door).is_empty(), "no query refusal writes a row");
+    assert!(
+        ingress_rows(&door).is_empty(),
+        "no query refusal writes a row"
+    );
     assert!(door.index_rows().is_empty());
 }
 
@@ -896,8 +1021,14 @@ async fn self_journal_reads_are_in_process_and_write_zero_rows() {
         control.prepared().is_empty(),
         "a self read mints no grant/route"
     );
-    assert!(ingress_rows(&door).is_empty(), "a self read writes no ingress row");
-    assert!(door.index_rows().is_empty(), "a self read writes no audit row");
+    assert!(
+        ingress_rows(&door).is_empty(),
+        "a self read writes no ingress row"
+    );
+    assert!(
+        door.index_rows().is_empty(),
+        "a self read writes no audit row"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1038,12 +1169,26 @@ async fn remote_journal_reads_dial_once_and_write_one_ingress_row_each() {
     let rows = ingress_rows(&door);
     assert_eq!(rows.len(), 1, "one ingress row: {rows:?}");
     assert_eq!(rows[0]["route"], "journal.read");
-    assert_eq!(rows[0]["target"], remote_peer(), "the row targets the peer id");
-    assert_eq!(rows[0]["trace"], dial.trace.as_str(), "the row joins the dial trace");
+    assert_eq!(
+        rows[0]["target"],
+        remote_peer(),
+        "the row targets the peer id"
+    );
+    assert_eq!(
+        rows[0]["trace"],
+        dial.trace.as_str(),
+        "the row joins the dial trace"
+    );
     assert_eq!(rows[0]["status"], 200);
-    assert_eq!(rows[0]["bytes"], bytes as u64, "bytes is the answer body's length");
+    assert_eq!(
+        rows[0]["bytes"], bytes as u64,
+        "bytes is the answer body's length"
+    );
     assert!(rows[0]["latency_ms"].as_u64().is_some());
-    assert!(door.index_rows().is_empty(), "a read writes no hub audit row");
+    assert!(
+        door.index_rows().is_empty(),
+        "a read writes no hub audit row"
+    );
 
     // journal.day: the exact view, the day arguments, one row.
     let from = clock - 10_000;
@@ -1070,7 +1215,10 @@ async fn remote_journal_reads_dial_once_and_write_one_ingress_row_each() {
     let dials = forwarder.dials();
     assert_eq!(dials.len(), 2);
     assert_eq!(dials[1].tool, "journal.day");
-    assert_eq!(dials[1].mcp["params"]["arguments"], json!({ "day_start_ms": from, "day_end_ms": to }));
+    assert_eq!(
+        dials[1].mcp["params"]["arguments"],
+        json!({ "day_start_ms": from, "day_end_ms": to })
+    );
     assert_eq!(dials[1].grant_tools, vec!["journal.day".to_owned()]);
     let rows = ingress_rows(&door);
     assert_eq!(rows.len(), 2);
@@ -1100,7 +1248,10 @@ async fn remote_journal_reads_dial_once_and_write_one_ingress_row_each() {
     assert_eq!(join["read_at_ms"], clock);
     let dials = forwarder.dials();
     assert_eq!(dials.len(), 3);
-    assert_eq!(dials[2].tool, "journal.get", "the join's target tool is journal.get");
+    assert_eq!(
+        dials[2].tool, "journal.get",
+        "the join's target tool is journal.get"
+    );
     assert_eq!(
         dials[2].mcp["params"]["arguments"],
         json!({ "traces": ["a", "b", "c"] }),
@@ -1109,12 +1260,18 @@ async fn remote_journal_reads_dial_once_and_write_one_ingress_row_each() {
     assert_eq!(dials[2].grant_tools, vec!["journal.get".to_owned()]);
     let rows = ingress_rows(&door);
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[2]["route"], "audit.join", "the ingress route id is the matrix row");
+    assert_eq!(
+        rows[2]["route"], "audit.join",
+        "the ingress route id is the matrix row"
+    );
     assert_eq!(rows[2]["target"], remote_peer());
     assert_eq!(rows[2]["trace"], dials[2].trace.as_str());
     assert_eq!(rows[2]["status"], 200);
     assert_eq!(rows[2]["bytes"], bytes as u64);
-    assert!(door.index_rows().is_empty(), "no hub audit row for any read");
+    assert!(
+        door.index_rows().is_empty(),
+        "no hub audit row for any read"
+    );
 }
 
 /// **A TARGET THAT ANSWERED UNKNOWN IS A 200 VIEW WITH `unknown: true` AND A CLOSED REASON.**
@@ -1141,7 +1298,10 @@ async fn target_refusals_and_malformed_documents_map_to_200_unknown() {
             error_envelope(-32603, "unknown tool: journal.read"),
             "unknown_tool",
         ),
-        (error_envelope(-32001, "the grant does not cover journal.read"), "refused"),
+        (
+            error_envelope(-32001, "the grant does not cover journal.read"),
+            "refused",
+        ),
         (
             error_envelope(-32602, "journal.read: `limit` is between 1 and 200 rows"),
             "refused",
@@ -1150,14 +1310,20 @@ async fn target_refusals_and_malformed_documents_map_to_200_unknown() {
             json!({ "id": 1, "result": { "isError": true, "content": [] } }),
             "refused",
         ),
-        (json!({ "id": 1, "result": { "hello": "world" } }), "malformed"),
+        (
+            json!({ "id": 1, "result": { "hello": "world" } }),
+            "malformed",
+        ),
     ];
     let path = format!("/journal/read?device={b}");
     let mut rows_before = ingress_rows(&door).len();
     for (index, (answer, reason)) in cases.into_iter().enumerate() {
         forwarder.set_ok(answer);
         let (status, body, _) = get(&door, Some(&cookie), &path).await;
-        assert_eq!(status, 200, "case {index}: an answered unknown is 200: {body}");
+        assert_eq!(
+            status, 200,
+            "case {index}: an answered unknown is 200: {body}"
+        );
         assert_eq!(body["unknown"], true, "case {index}: {body}");
         assert_eq!(body["reason"], reason, "case {index}: {body}");
         assert_eq!(body["device"], b);
@@ -1268,16 +1434,27 @@ async fn closed_failures_are_never_unknown_and_rows_follow_attempts() {
         assert_eq!(status_of(&answer), status_code, "{error:?}: {answer}");
         let body = json_of(&answer);
         assert_eq!(body["error"], code, "{error:?}: {body}");
-        assert!(body.get("unknown").is_none(), "{error:?}: closed is not unknown: {body}");
+        assert!(
+            body.get("unknown").is_none(),
+            "{error:?}: closed is not unknown: {body}"
+        );
         let rows = ingress_rows(&door);
         if writes_row {
-            assert_eq!(rows.len(), rows_before + 1, "{error:?}: one row for a started attempt");
+            assert_eq!(
+                rows.len(),
+                rows_before + 1,
+                "{error:?}: one row for a started attempt"
+            );
             assert_eq!(rows.last().unwrap()["status"], status_code);
             assert_eq!(rows.last().unwrap()["route"], "journal.read");
             assert_eq!(rows.last().unwrap()["target"], remote_peer());
             rows_before += 1;
         } else {
-            assert_eq!(rows.len(), rows_before, "{error:?}: a pre-dial refusal writes no row");
+            assert_eq!(
+                rows.len(),
+                rows_before,
+                "{error:?}: a pre-dial refusal writes no row"
+            );
         }
     }
 
@@ -1298,7 +1475,10 @@ async fn closed_failures_are_never_unknown_and_rows_follow_attempts() {
     assert_eq!(status_of(&answer), 502, "{answer}");
     assert_eq!(json_of(&answer)["error"], "bad_gateway");
     assert_eq!(ingress_rows(&door).len(), rows_before + 2);
-    assert!(door.index_rows().is_empty(), "closed failures write no hub audit row");
+    assert!(
+        door.index_rows().is_empty(),
+        "closed failures write no hub audit row"
+    );
 }
 
 /// **PRESENCE `Offline` REFUSES WITH ZERO DIAL AND ZERO ROW; A PREPARE REFUSAL DIALS NOTHING.**
@@ -1308,7 +1488,8 @@ async fn offline_presence_and_prepare_refusals_refuse_before_any_dial() {
     let b = remote_id();
     let offline_forwarder = FakeForwarder::new();
     let offline_control = Arc::new(
-        FakeControl::new(&self_id(), vec![device(&b, &remote_peer())]).with_presence(ReadPresence::Offline),
+        FakeControl::new(&self_id(), vec![device(&b, &remote_peer())])
+            .with_presence(ReadPresence::Offline),
     );
     let door = door_for(read_state(
         offline_control.clone(),
@@ -1319,13 +1500,24 @@ async fn offline_presence_and_prepare_refusals_refuse_before_any_dial() {
     .await;
     let cookie = door.cookie(PrincipalRole::Operator);
     let answer = door
-        .call("GET", &format!("/journal/read?device={b}"), Some(&cookie), "")
+        .call(
+            "GET",
+            &format!("/journal/read?device={b}"),
+            Some(&cookie),
+            "",
+        )
         .await;
     assert_eq!(status_of(&answer), 503, "{answer}");
     assert_eq!(json_of(&answer)["error"], "device not connected");
     assert!(offline_forwarder.dials().is_empty(), "offline never dials");
-    assert!(offline_control.prepared().is_empty(), "offline never mints a grant/route");
-    assert!(ingress_rows(&door).is_empty(), "offline writes no ingress row");
+    assert!(
+        offline_control.prepared().is_empty(),
+        "offline never mints a grant/route"
+    );
+    assert!(
+        ingress_rows(&door).is_empty(),
+        "offline writes no ingress row"
+    );
     assert!(door.index_rows().is_empty());
 
     for (refusal, status_code, code) in [
@@ -1339,12 +1531,20 @@ async fn offline_presence_and_prepare_refusals_refuse_before_any_dial() {
         let door = door_for(read_state(control, Some(forwarder.clone()), None, clock)).await;
         let cookie = door.cookie(PrincipalRole::Operator);
         let answer = door
-            .call("GET", &format!("/journal/read?device={b}"), Some(&cookie), "")
+            .call(
+                "GET",
+                &format!("/journal/read?device={b}"),
+                Some(&cookie),
+                "",
+            )
             .await;
         assert_eq!(status_of(&answer), status_code, "{refusal:?}: {answer}");
         assert_eq!(json_of(&answer)["error"], code, "{refusal:?}");
         assert!(forwarder.dials().is_empty(), "{refusal:?}: no dial");
-        assert!(ingress_rows(&door).is_empty(), "{refusal:?}: no ingress row");
+        assert!(
+            ingress_rows(&door).is_empty(),
+            "{refusal:?}: no ingress row"
+        );
         assert!(door.index_rows().is_empty());
     }
 }
@@ -1384,7 +1584,9 @@ async fn denials_is_retired_and_non_hub_j_routes_are_hub_only() {
         assert_eq!(status_of(&answer), 403, "{path}: {answer}");
         assert_eq!(json_of(&answer)["error"], "hub_only", "{path}");
     }
-    let answer = node_door.call("GET", "/denials", Some(&node_cookie), "").await;
+    let answer = node_door
+        .call("GET", "/denials", Some(&node_cookie), "")
+        .await;
     assert_eq!(status_of(&answer), 404, "{answer}");
 }
 
@@ -1444,16 +1646,25 @@ async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_au
     assert_eq!(status, 200, "{newest}");
     let lines = newest.as_array().expect("a bare array");
     assert_eq!(lines.len(), 2, "{newest}");
-    assert_eq!(lines[0]["kind"], "mcp", "the sink's row is newest: {newest}");
+    assert_eq!(
+        lines[0]["kind"], "mcp",
+        "the sink's row is newest: {newest}"
+    );
     assert_eq!(lines[0]["device_id"], hub);
     assert_eq!(lines[0]["caller"], "client");
     assert_eq!(lines[0]["token_id"], "tok-1");
     assert_eq!(lines[0]["trace"], trace);
     assert_eq!(lines[0]["tool"], "state.get");
     assert_eq!(lines[0]["sentence"], "Read the machine's state");
-    assert!(lines[0].get("ms").is_none(), "the live `ms` is never stored");
+    assert!(
+        lines[0].get("ms").is_none(),
+        "the live `ms` is never stored"
+    );
     assert!(lines[0].get("txn").is_none(), "absent txn is omitted");
-    assert!(lines[0].get("machine_seq").is_none(), "absent machine_seq is omitted");
+    assert!(
+        lines[0].get("machine_seq").is_none(),
+        "absent machine_seq is omitted"
+    );
     assert_eq!(lines[1]["kind"], "grant");
     assert_eq!(lines[1]["sentence"], "Issued a grant");
 
@@ -1463,12 +1674,7 @@ async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_au
     assert_eq!(day_all["failed"], 0);
     assert_eq!(day_all["unattributed"], 1);
     assert_eq!(day_all["lines_read"], 2);
-    let (_, day_device, _) = get(
-        &door,
-        Some(&cookie),
-        &format!("/audit/day?device={hub}"),
-    )
-    .await;
+    let (_, day_device, _) = get(&door, Some(&cookie), &format!("/audit/day?device={hub}")).await;
     assert_eq!(day_device["client_calls"], 1);
     assert_eq!(day_device["failed"], 0);
     let fleet = door.call("GET", "/fleet", Some(&cookie), "").await;
@@ -1492,7 +1698,9 @@ async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_au
         "the control mount still writes its ingress row to events.jsonl: {reads_rows:?}"
     );
     assert!(
-        door.index_rows().iter().all(|row| row["kind"] != "entry_route"),
+        door.index_rows()
+            .iter()
+            .all(|row| row["kind"] != "entry_route"),
         "no entry_route row is ever written into audit.db"
     );
 }

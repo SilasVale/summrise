@@ -150,7 +150,6 @@ impl Audit {
         self.append_line(row).await
     }
 
-
     /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
     /// byte-identical begin line: no `call` key is written when none was minted.
     #[allow(clippy::too_many_arguments)]

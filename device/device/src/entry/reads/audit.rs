@@ -53,7 +53,10 @@ struct AuditDayQuery {
 enum AuditWindow {
     Newest,
     /// `[from_ms, to_ms)`.
-    Range { from_ms: u64, to_ms: u64 },
+    Range {
+        from_ms: u64,
+        to_ms: u64,
+    },
 }
 
 /// A range's answer: the lines and the facts the page needs to state the bounds it drew.
@@ -182,9 +185,7 @@ pub(crate) fn list(
                 .lines
                 .into_iter()
                 .filter(|line| match query.device.as_deref() {
-                    Some(device) => {
-                        line.get("device_id").and_then(Value::as_str) == Some(device)
-                    }
+                    Some(device) => line.get("device_id").and_then(Value::as_str) == Some(device),
                     None => true,
                 })
                 .collect();
@@ -385,8 +386,11 @@ fn export_filename(
 /// canonical id's alphabet. A caller string outside that alphabet is not put in a filename.
 fn export_device_short(device: &str) -> Option<String> {
     let short: String = device.chars().take(12).collect();
-    (!short.is_empty() && short.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'))
-        .then_some(short)
+    (!short.is_empty()
+        && short
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-'))
+    .then_some(short)
 }
 
 /// Put one ASCII header on a response.

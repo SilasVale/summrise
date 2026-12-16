@@ -24,8 +24,8 @@ use summrise_control::config::{ControlConfig, SubkeyConfig};
 use summrise_control::role::{
     ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
 };
-use summrise_control::workspace::WorkspaceId;
 use summrise_control::serve::{ControlState, DayView, FleetDay, MeshRouteBroker};
+use summrise_control::workspace::WorkspaceId;
 use summrise_mesh::Identity;
 use summrise_protocol::{EntryCall, EntryReply};
 
@@ -272,9 +272,13 @@ pub(crate) fn open_with_root(
     let fact_sink = Arc::new(PendingFactSink::default());
     // The hub audit index is opened before the entry binds: a store that cannot open is a startup
     // refusal, never a silently dropped audit history.
-    let audit_index = Arc::new(AuditLog::open(&config.data, Arc::new(|| crate::http::now_ms().max(0) as u64)).map_err(|error| {
-        HubError::Custody(format!("the hub audit index cannot open: {error}"))
-    })?);
+    let audit_index = Arc::new(
+        AuditLog::open(
+            &config.data,
+            Arc::new(|| crate::http::now_ms().max(0) as u64),
+        )
+        .map_err(|error| HubError::Custody(format!("the hub audit index cannot open: {error}")))?,
+    );
     let control_state = control_state_for(
         config,
         &role,

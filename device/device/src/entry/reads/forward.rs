@@ -39,11 +39,11 @@ use super::control::{PrepareReadRefusal, PreparedRead};
 use super::ReadState;
 use crate::entry::audit::Ingress;
 use crate::entry::door::DoorState;
-use crate::entry::routes::RouteId;
 use crate::entry::mcp::control::DeviceRef;
 use crate::entry::mcp::forward::{
     check_frame_budget, check_issued_route_against, grant_frame_id, read_frame_payload,
 };
+use crate::entry::routes::RouteId;
 use crate::entry::subkey::SubkeyTrust;
 use crate::mesh::read::{READ_TOO_LARGE_CODE, READ_TOO_LARGE_MESSAGE};
 use crate::mesh::{DialError, MeshLink};
@@ -315,7 +315,8 @@ fn unpack_answer(payload: Value) -> Unpacked {
             return Unpacked::TooLarge;
         }
         let lower = message.to_ascii_lowercase();
-        if code == Some(-32601) || lower.contains("unknown tool") || lower.contains("no such tool") {
+        if code == Some(-32601) || lower.contains("unknown tool") || lower.contains("no such tool")
+        {
             return Unpacked::Outcome(ReadOutcome::Unanswered("unknown_tool"));
         }
         return Unpacked::Outcome(ReadOutcome::Unanswered("refused"));

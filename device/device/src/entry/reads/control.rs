@@ -30,7 +30,8 @@ pub(crate) enum PrepareReadRefusal {
     /// No usable device/route material: the closed 503 `unavailable`.
     Unavailable,
     /// Produced facts did not verify: the closed 502 `bad_gateway`.
-    #[allow(dead_code)] // the seam's typed variant; production refuses as Unavailable, tests inject it
+    #[allow(dead_code)]
+    // the seam's typed variant; production refuses as Unavailable, tests inject it
     BadFacts,
 }
 

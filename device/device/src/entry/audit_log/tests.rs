@@ -130,7 +130,10 @@ fn retention_prunes_the_oldest_rows_under_the_byte_budget() {
     let mut previous = u64::MAX;
     for row in &retained {
         let ts = row["ts_ms"].as_u64().expect("a moment");
-        assert!(ts < previous, "strictly newest-first: {ts} after {previous}");
+        assert!(
+            ts < previous,
+            "strictly newest-first: {ts} after {previous}"
+        );
         previous = ts;
         assert_eq!(row["kind"], "mcp");
     }
@@ -317,10 +320,21 @@ fn the_mcp_adapter_maps_the_door_row_and_uses_the_hub_clock() {
     });
     let rows = audit.newest(10);
     assert_eq!(rows.len(), 3, "{rows:?}");
-    let denied = rows.iter().find(|row| row["kind"] == "denied").expect("denied row");
+    let denied = rows
+        .iter()
+        .find(|row| row["kind"] == "denied")
+        .expect("denied row");
     assert_eq!(denied["status"], 401);
     assert_eq!(denied["detail"], "unauthorized");
-    for key in ["device_id", "tool", "token_id", "caller", "txn", "machine_seq", "actor"] {
+    for key in [
+        "device_id",
+        "tool",
+        "token_id",
+        "caller",
+        "txn",
+        "machine_seq",
+        "actor",
+    ] {
         assert!(
             denied.get(key).is_none(),
             "an absent fact is omitted, never null: {key} in {denied}"
@@ -373,21 +387,42 @@ fn an_entry_carries_no_payload_or_secret_field() {
     // and the live broadcast add (the console's own stored shape has no `sentence` either).
     let mut expected = vec!["ts_ms", "kind", "status"];
     expected.sort_unstable();
-    assert!(stored.get("sentence").is_none(), "the stored row carries no sentence: {stored}");
+    assert!(
+        stored.get("sentence").is_none(),
+        "the stored row carries no sentence: {stored}"
+    );
     let mut actual: Vec<&str> = keys
         .iter()
         .copied()
         .filter(|key| {
             ![
-                "device_id", "detail", "tool", "txn", "token_id", "caller", "machine_seq",
-                "trace", "actor",
+                "device_id",
+                "detail",
+                "tool",
+                "txn",
+                "token_id",
+                "caller",
+                "machine_seq",
+                "trace",
+                "actor",
             ]
             .contains(key)
         })
         .collect();
     actual.sort_unstable();
-    assert_eq!(actual, expected, "the required keys are exactly these: {keys:?}");
-    for forbidden in ["body", "args", "arguments", "secret", "credential", "assertion", "cookie"] {
+    assert_eq!(
+        actual, expected,
+        "the required keys are exactly these: {keys:?}"
+    );
+    for forbidden in [
+        "body",
+        "args",
+        "arguments",
+        "secret",
+        "credential",
+        "assertion",
+        "cookie",
+    ] {
         assert!(
             stored.get(forbidden).is_none(),
             "an audit row never carries {forbidden}: {stored}"
@@ -401,7 +436,12 @@ fn newest_for_filters_during_the_scan() {
     let audit = open(&dir);
     let a = "a".repeat(64);
     let b = "b".repeat(64);
-    for (device, ts) in [(a.as_str(), 10u64), (a.as_str(), 20), (b.as_str(), 30), (b.as_str(), 40)] {
+    for (device, ts) in [
+        (a.as_str(), 10u64),
+        (a.as_str(), 20),
+        (b.as_str(), 30),
+        (b.as_str(), 40),
+    ] {
         let mut row = entry("mcp", 200);
         row.ts_ms = ts;
         row.device_id = Some(device);
@@ -409,7 +449,10 @@ fn newest_for_filters_during_the_scan() {
     }
     let rows = audit.newest_for(&a, 1);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["ts_ms"], 20, "another device's newer rows do not push it out: {rows:?}");
+    assert_eq!(
+        rows[0]["ts_ms"], 20,
+        "another device's newer rows do not push it out: {rows:?}"
+    );
     let newest = audit.newest(2);
     assert_eq!(newest[0]["ts_ms"], 40);
 }
@@ -420,7 +463,10 @@ fn the_day_reads_the_local_calendar_day_half_open_and_buckets_by_the_page_rule()
     let audit = open(&dir);
     let now = NOW;
     let midnight = local_day_start_ms(now);
-    assert!(midnight > 0 && midnight < now, "midnight={midnight} now={now}");
+    assert!(
+        midnight > 0 && midnight < now,
+        "midnight={midnight} now={now}"
+    );
     let device = "ab".repeat(32);
     // Append oldest to newest: the scan runs newest-first by record sequence, so the one row
     // before midnight must be the record's first row for the scan to stop on it.
@@ -459,12 +505,20 @@ fn the_day_reads_the_local_calendar_day_half_open_and_buckets_by_the_page_rule()
         },
         "the day's buckets: {day:?}"
     );
-    assert_eq!(day.devices.len(), 1, "only one device named: {:?}", day.devices.keys());
+    assert_eq!(
+        day.devices.len(),
+        1,
+        "only one device named: {:?}",
+        day.devices.keys()
+    );
     let device_day = day.devices.get(&device).expect("the device's day");
     assert_eq!(device_day.client_calls, 2);
     assert_eq!(device_day.console, 2);
     assert_eq!(device_day.unattributed, 0, "the grant row names no device");
-    assert_eq!(day.lines_read, 7, "every scanned row was counted, including the outside ones");
+    assert_eq!(
+        day.lines_read, 7,
+        "every scanned row was counted, including the outside ones"
+    );
     assert!(!day.bounded);
     // The scan reached the record's first retained row at `midnight - 1` (older than the cut), so
     // coverage starts before midnight and the day is whole.
@@ -523,12 +577,18 @@ fn range_is_half_open_and_states_since_and_bounded() {
     // `< to_ms` is exclusive and `>= from_ms` inclusive.
     let read = audit.range(20, 30);
     assert_eq!(
-        read.lines.iter().map(|row| row["ts_ms"].as_u64().unwrap()).collect::<Vec<_>>(),
+        read.lines
+            .iter()
+            .map(|row| row["ts_ms"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
         vec![20],
         "the row at `to` is not in the range: {:?}",
         read.lines
     );
-    assert_eq!(read.lines_read, 3, "the scan examined 30, 20 and stopped at 10");
+    assert_eq!(
+        read.lines_read, 3,
+        "the scan examined 30, 20 and stopped at 10"
+    );
     assert!(!read.bounded);
     assert_eq!(read.since_ms, None);
 
@@ -536,11 +596,18 @@ fn range_is_half_open_and_states_since_and_bounded() {
     let read = audit.range(5, 40);
     assert_eq!(read.lines.len(), 3);
     assert_eq!(
-        read.lines.iter().map(|row| row["ts_ms"].as_u64().unwrap()).collect::<Vec<_>>(),
+        read.lines
+            .iter()
+            .map(|row| row["ts_ms"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
         vec![30, 20, 10],
         "newest first"
     );
-    assert_eq!(read.since_ms, Some(10), "coverage starts at the oldest retained row");
+    assert_eq!(
+        read.since_ms,
+        Some(10),
+        "coverage starts at the oldest retained row"
+    );
     assert!(!read.bounded);
 
     // A range that starts exactly at the oldest row is whole: coverage starts at `from`.
@@ -560,13 +627,19 @@ fn local_midnight_is_the_local_day_start() {
     use chrono::{Datelike, Local, TimeZone};
     let now = NOW;
     let midnight = local_day_start_ms(now);
-    let now_local = Local.timestamp_millis_opt(now as i64).single().expect("a local moment");
+    let now_local = Local
+        .timestamp_millis_opt(now as i64)
+        .single()
+        .expect("a local moment");
     let midnight_local = Local
         .timestamp_millis_opt(midnight as i64)
         .single()
         .expect("a local midnight");
     assert_eq!(midnight_local.date_naive(), now_local.date_naive());
-    assert_eq!(midnight_local.time(), chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+    assert_eq!(
+        midnight_local.time(),
+        chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap()
+    );
     assert_eq!(midnight_local.year(), now_local.year());
     assert_eq!(midnight_local.month(), now_local.month());
     assert_eq!(midnight_local.day(), now_local.day());
@@ -613,15 +686,26 @@ fn the_bucketing_rule_is_the_shared_table() {
             skipped += 1;
             continue;
         }
-        assert_eq!(is_poll(line), case["poll"].as_bool().unwrap(), "{why}: poll");
-        assert_eq!(is_client_call(line), case["client"].as_bool().unwrap(), "{why}: client");
+        assert_eq!(
+            is_poll(line),
+            case["poll"].as_bool().unwrap(),
+            "{why}: poll"
+        );
+        assert_eq!(
+            is_client_call(line),
+            case["client"].as_bool().unwrap(),
+            "{why}: client"
+        );
         assert_eq!(
             is_console_read(line),
             case["console"].as_bool().unwrap(),
             "{why}: console"
         );
     }
-    assert_eq!(skipped, 2, "the shared table's two boundary cases are the retired class");
+    assert_eq!(
+        skipped, 2,
+        "the shared table's two boundary cases are the retired class"
+    );
 }
 
 #[test]
@@ -634,9 +718,14 @@ fn every_case_but_a_boundary_lands_in_at_most_one_bucket() {
             continue;
         }
         let line = &case["line"];
-        let count =
-            usize::from(is_poll(line)) + usize::from(is_client_call(line)) + usize::from(is_console_read(line));
-        assert!(count <= 1, "a row is in at most one bucket: {}", case["why"]);
+        let count = usize::from(is_poll(line))
+            + usize::from(is_client_call(line))
+            + usize::from(is_console_read(line));
+        assert!(
+            count <= 1,
+            "a row is in at most one bucket: {}",
+            case["why"]
+        );
         if count == 0 {
             unattributed += 1;
         }
@@ -652,14 +741,20 @@ fn failure_is_proven_by_status_ok_or_jsonrpc_detail() {
     assert!(day_failed(&json!({ "status": 400 })));
     assert!(day_failed(&json!({ "status": 502 })));
     assert!(day_failed(&json!({ "status": 200, "ok": false })));
-    assert!(day_failed(&json!({ "status": 200, "detail": "jsonrpc error -32001" })));
+    assert!(day_failed(
+        &json!({ "status": 200, "detail": "jsonrpc error -32001" })
+    ));
     assert!(!day_failed(&json!({ "status": 200 })));
     assert!(!day_failed(&json!({ "status": 200, "ok": true })));
     // A 424 is a tool-level failure the hub stored as a refusal; the optional `ok` never clears
     // a failing status (the shared table names the same case).
-    assert!(day_failed(&json!({ "status": 424, "detail": "device_error", "ok": true })));
+    assert!(day_failed(
+        &json!({ "status": 424, "detail": "device_error", "ok": true })
+    ));
     // A 200 with a non-jsonrpc detail stays a success: the rule reads the two failure proofs.
-    assert!(!day_failed(&json!({ "status": 200, "detail": "device_error", "ok": true })));
+    assert!(!day_failed(
+        &json!({ "status": 200, "detail": "device_error", "ok": true })
+    ));
     assert!(!day_failed(&json!({})));
 }
 
@@ -724,7 +819,10 @@ fn the_sentence_table_names_only_declared_tools() {
 
 #[test]
 fn stored_lines_get_generic_sentences_never_a_raw_tool_name() {
-    assert_eq!(line_sentence(&json!({ "kind": "mcp", "tool": "runs.exec", "status": 200 })), "Ran a command");
+    assert_eq!(
+        line_sentence(&json!({ "kind": "mcp", "tool": "runs.exec", "status": 200 })),
+        "Ran a command"
+    );
     assert_eq!(
         line_sentence(&json!({ "kind": "mcp", "tool": "host.facts", "status": 200 })),
         "Read the machine's facts"
@@ -750,14 +848,26 @@ fn stored_lines_get_generic_sentences_never_a_raw_tool_name() {
         line_sentence(&json!({ "kind": "mcp", "status": 200 })),
         "Listed the machine's tools"
     );
-    assert_eq!(line_sentence(&json!({ "kind": "grant", "status": 200 })), "Issued a grant");
-    assert_eq!(line_sentence(&json!({ "kind": "token", "status": 200 })), "Issued a client token");
+    assert_eq!(
+        line_sentence(&json!({ "kind": "grant", "status": 200 })),
+        "Issued a grant"
+    );
+    assert_eq!(
+        line_sentence(&json!({ "kind": "token", "status": 200 })),
+        "Issued a client token"
+    );
     assert_eq!(
         line_sentence(&json!({ "kind": "token_revoke", "status": 200 })),
         "Revoked a client token"
     );
-    assert_eq!(line_sentence(&json!({ "kind": "register", "status": 200 })), "A machine registered");
-    assert_eq!(line_sentence(&json!({ "kind": "enroll", "status": 200 })), "Created an enrollment code");
+    assert_eq!(
+        line_sentence(&json!({ "kind": "register", "status": 200 })),
+        "A machine registered"
+    );
+    assert_eq!(
+        line_sentence(&json!({ "kind": "enroll", "status": 200 })),
+        "Created an enrollment code"
+    );
     assert_eq!(
         line_sentence(&json!({ "kind": "denied", "tool": "terminal.write", "status": 403 })),
         "Refused `terminal.write`"

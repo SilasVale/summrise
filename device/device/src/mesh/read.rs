@@ -93,7 +93,11 @@ pub(crate) async fn answer(
         return refuse("read_malformed", "the read marker names no route").await;
     };
     if !READ_ROUTES.contains(&route) {
-        return refuse("read_route_unknown", "the read route is not one this device serves").await;
+        return refuse(
+            "read_route_unknown",
+            "the read route is not one this device serves",
+        )
+        .await;
     }
     if tool != route {
         return refuse(
@@ -128,61 +132,61 @@ pub(crate) async fn answer(
     };
 
     // 3. The capability directly, not the MCP registry.
-    let (answer, end) = match crate::capabilities::journal::call(route, arguments, server.bus().as_deref())
-    {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(document) => {
-                let answer = json!({ "id": frame.id, "result": document });
-                if frame_len(&answer) > MAX_FRAME_BYTES {
-                    (
-                        error_answer(
-                            frame.id,
-                            request_id,
-                            READ_TOO_LARGE_CODE,
-                            READ_TOO_LARGE_MESSAGE,
-                        ),
-                        (false, Some("read_too_large")),
-                    )
-                } else {
-                    (answer, (true, None))
+    let (answer, end) =
+        match crate::capabilities::journal::call(route, arguments, server.bus().as_deref()) {
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(document) => {
+                    let answer = json!({ "id": frame.id, "result": document });
+                    if frame_len(&answer) > MAX_FRAME_BYTES {
+                        (
+                            error_answer(
+                                frame.id,
+                                request_id,
+                                READ_TOO_LARGE_CODE,
+                                READ_TOO_LARGE_MESSAGE,
+                            ),
+                            (false, Some("read_too_large")),
+                        )
+                    } else {
+                        (answer, (true, None))
+                    }
                 }
-            }
-            Err(_) => (
-                error_answer(
-                    frame.id,
-                    request_id,
-                    INTERNAL_ERROR_CODE,
-                    "the journal capability answered an unreadable document",
+                Err(_) => (
+                    error_answer(
+                        frame.id,
+                        request_id,
+                        INTERNAL_ERROR_CODE,
+                        "the journal capability answered an unreadable document",
+                    ),
+                    (false, Some("internal")),
                 ),
-                (false, Some("internal")),
-            ),
-        },
-        Err(error) => {
-            let (kind, code, message): (&'static str, i32, String) = match &error {
-                ToolError::Arguments(message) => ("arguments", INVALID_PARAMS_CODE, message.clone()),
-                ToolError::Refused(message) => ("refused", INTERNAL_ERROR_CODE, message.clone()),
-                ToolError::ExecutedFailure { message, .. } => {
-                    ("executed_failure", INTERNAL_ERROR_CODE, message.clone())
-                }
-                ToolError::Declined { message, .. } => {
-                    ("refused", INTERNAL_ERROR_CODE, message.clone())
-                }
-                ToolError::Internal(message) => ("internal", INTERNAL_ERROR_CODE, message.clone()),
-            };
-            (
-                error_answer(frame.id, request_id, code, &message),
-                (false, Some(kind)),
-            )
-        }
-    };
+            },
+            Err(error) => {
+                let (kind, code, message): (&'static str, i32, String) = match &error {
+                    ToolError::Arguments(message) => {
+                        ("arguments", INVALID_PARAMS_CODE, message.clone())
+                    }
+                    ToolError::Refused(message) => {
+                        ("refused", INTERNAL_ERROR_CODE, message.clone())
+                    }
+                    ToolError::ExecutedFailure { message, .. } => {
+                        ("executed_failure", INTERNAL_ERROR_CODE, message.clone())
+                    }
+                    ToolError::Declined { message, .. } => {
+                        ("refused", INTERNAL_ERROR_CODE, message.clone())
+                    }
+                    ToolError::Internal(message) => {
+                        ("internal", INTERNAL_ERROR_CODE, message.clone())
+                    }
+                };
+                (
+                    error_answer(frame.id, request_id, code, &message),
+                    (false, Some(kind)),
+                )
+            }
+        };
     server
-        .audit_read_close(
-            audit_id,
-            end.0,
-            end.1,
-            Arrival::Mesh,
-            Some(peer),
-        )
+        .audit_read_close(audit_id, end.0, end.1, Arrival::Mesh, Some(peer))
         .await;
     answer
 }
@@ -222,12 +226,7 @@ mod tests {
 
     #[test]
     fn an_error_answer_is_the_mesh_answer_shape() {
-        let answer = error_answer(
-            7,
-            json!(3),
-            READ_TOO_LARGE_CODE,
-            READ_TOO_LARGE_MESSAGE,
-        );
+        let answer = error_answer(7, json!(3), READ_TOO_LARGE_CODE, READ_TOO_LARGE_MESSAGE);
         assert_eq!(answer["id"], 7);
         assert_eq!(answer["error"]["jsonrpc"], "2.0");
         assert_eq!(answer["error"]["id"], 3);

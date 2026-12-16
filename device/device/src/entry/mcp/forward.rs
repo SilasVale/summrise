@@ -87,7 +87,10 @@ pub(crate) fn read_frame_payload(
 ) -> Result<Value, serde_json::Error> {
     let mut payload = grant_frame_payload(mcp, grant, grant_subkey, route, trace, frame_id)?;
     if let Some(member) = payload.as_object_mut() {
-        member.insert("read".to_owned(), serde_json::json!({ "route": read_route }));
+        member.insert(
+            "read".to_owned(),
+            serde_json::json!({ "route": read_route }),
+        );
     }
     Ok(payload)
 }

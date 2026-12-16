@@ -374,8 +374,7 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         "/journal/read",
         "/journal/day",
     ] {
-        let answer =
-            test_support::http(door.address, &test_support::get("localhost", path)).await;
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 503 Service Unavailable",

@@ -20,9 +20,9 @@ mod adapter;
 pub(crate) mod record;
 pub(crate) mod sentence;
 mod store;
-pub(crate) mod window;
 #[cfg(test)]
 mod tests;
+pub(crate) mod window;
 
 use std::io;
 use std::path::Path;
@@ -120,4 +120,3 @@ impl AuditLog {
         true
     }
 }
-
