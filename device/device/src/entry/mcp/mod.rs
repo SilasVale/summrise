@@ -15,6 +15,7 @@ pub(crate) mod audit;
 pub(crate) mod control;
 pub(crate) mod credentials;
 pub(crate) mod forward;
+pub(crate) mod page_bridge;
 pub(crate) mod present;
 pub(crate) mod principal_gate;
 pub(crate) mod production;

@@ -203,7 +203,8 @@ pub(crate) async fn serve_entry_with_mcp(
         None => Arc::new(mcp::audit::NoAudit),
     };
     let mesh = mcp_wiring.mesh.clone();
-    let mcp_state = mcp::build_state(
+    // O18's page bridge writes `page_auth` after the entry auth state exists (below).
+    let mut mcp_state = mcp::build_state(
         config,
         &facts,
         control.as_ref(),
@@ -242,6 +243,9 @@ pub(crate) async fn serve_entry_with_mcp(
         Arc::new(entry.allowed_hosts.clone()),
         Arc::new(now),
     ));
+    // O18: the page-door verifier the `/mcp` bridge uses for a presented page credential. The
+    // same entry auth state that verifies cookies/headers owns the pinned trust and replay log.
+    mcp_state.page_auth = Some(Arc::clone(&auth));
     // S3b: the hub entry's fleet follows the hub's own journal in-process plus one
     // `events.follow` per fleet device the presence source lists online. Without a local
     // journal there is no source at all: `/events` answers closed 503, never a console fallback.

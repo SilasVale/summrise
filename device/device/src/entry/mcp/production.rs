@@ -10,8 +10,8 @@ use summrise_control::token as control_token;
 use summrise_control::tokens::TokenKind;
 
 use super::control::{
-    DeviceRef, GrantRefusalCode, IssuedRoute, McpControl, PrepareRefusal, Prepared, Resolution,
-    TokenFacts, TokenRefusal, WireRefusal,
+    BridgeMintRefusal, DeviceRef, GrantRefusalCode, IssuedRoute, McpControl, MintedAssertion,
+    PageAuthority, PrepareRefusal, Prepared, Resolution, TokenFacts, TokenRefusal, WireRefusal,
 };
 use summrise_control::workspace::Role as ControlRole;
 
@@ -267,6 +267,56 @@ impl McpControl for ProductionControl {
             .await
             .map(Self::route_out)
             .map_err(map_route_refusal)
+    }
+
+    fn mint_page_bridge(
+        &self,
+        authority: &PageAuthority,
+        target_peer: &str,
+        holder_hex: &str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<MintedAssertion, BridgeMintRefusal> {
+        let workspace = self.state.workspace_id();
+        if authority.workspace != workspace.as_hex() {
+            return Err(BridgeMintRefusal::Denied);
+        }
+        let principal_id = summrise_control::workspace::PrincipalId::from_hex(&authority.principal)
+            .ok_or(BridgeMintRefusal::Denied)?;
+        let caller = summrise_control::assertion::Caller {
+            principal: summrise_control::workspace::Principal {
+                workspace,
+                role: role_to_control(authority.role),
+                principal: principal_id,
+            },
+            services: authority.services.clone(),
+            allow_destructive: authority.allow_destructive,
+            // A page credential's signed audience is the workspace; the child narrows that to
+            // the one resolved target device below, never wider.
+            device_scope: None,
+            credential_expires_at_ms: Some(authority.expires_at_ms),
+        };
+        let request = summrise_control::assertion::MintRequest {
+            holder: holder_hex.to_owned(),
+            audience: format!("device:{target_peer}"),
+            ttl_ms: Some(ttl_ms),
+        };
+        let minted = self
+            .state
+            .role()
+            // `ControlRole::mint_assertion` has no root arm: it mints under the current epoch
+            // subkey only and refuses closed when that chain is not usable.
+            .mint_assertion(&caller, &request, now_ms)
+            .map_err(|refusal| match refusal {
+                summrise_control::assertion::MintRefusal::SubkeyInvalid => {
+                    BridgeMintRefusal::Unavailable
+                }
+                _ => BridgeMintRefusal::Denied,
+            })?;
+        Ok(MintedAssertion {
+            envelope: minted.envelope,
+            subkey: minted.subkey,
+        })
     }
 
     fn record_used(&self, token_id: &str, now_ms: u64) {

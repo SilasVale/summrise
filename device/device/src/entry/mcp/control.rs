@@ -8,7 +8,9 @@
 //! audit rows call the device; the **peer id** is the 64-lower-hex mesh identity that a route,
 //! frame, ingress target and admission name. A [`DeviceRef`] carries both.
 
-use summrise_protocol::{GrantEnvelope, Role, RouteGrantEnvelope, SubkeyCertificate};
+use summrise_protocol::{
+    AssertionEnvelope, GrantEnvelope, Role, RouteGrantEnvelope, ServiceName, SubkeyCertificate,
+};
 
 /// One device as S4's control facts describe it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +178,46 @@ pub(crate) enum PrepareRefusal {
     BadFacts,
 }
 
+/// The authority a verified page-door credential carries into the bridge's child assertion.
+///
+/// Every field comes from the control-signed assertion the page proved; the bridge copies it
+/// exactly and narrows only the `audience` to the one target device (and the lifetime to at most
+/// the parent's expiry). No field is promoted here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageAuthority {
+    /// The 32-hex principal id the assertion names.
+    pub principal: String,
+    /// The role the assertion names.
+    pub role: Role,
+    /// The signed capability narrowing, preserved as-is.
+    pub services: Option<Vec<ServiceName>>,
+    /// The signed destructive consent, preserved as-is.
+    pub allow_destructive: bool,
+    /// The workspace pin the assertion verified under.
+    pub workspace: String,
+    /// The parent assertion's expiry: the child may not outlive it.
+    pub expires_at_ms: u64,
+}
+
+/// A child assertion minted by the control role for the O18 page bridge.
+#[derive(Clone, Debug)]
+pub(crate) struct MintedAssertion {
+    /// The signed assertion envelope.
+    pub envelope: AssertionEnvelope,
+    /// The epoch-subkey certificate that signed it, when a subkey signed.
+    pub subkey: Option<SubkeyCertificate>,
+}
+
+/// Why the control role did not mint the bridge's child assertion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BridgeMintRefusal {
+    /// The verified page authority could not be represented as a narrower child (policy,
+    /// scope, lifetime or claims): closed as an authority refusal, never widened.
+    Denied,
+    /// The control role has no usable signing chain right now: closed as unavailable.
+    Unavailable,
+}
+
 /// The control role S4 asks; the production adapter is in the hub wiring, tests use a fake.
 #[axum::async_trait]
 pub(crate) trait McpControl: Send + Sync {
@@ -213,6 +255,16 @@ pub(crate) trait McpControl: Send + Sync {
         target: &DeviceRef,
         now_ms: u64,
     ) -> Result<IssuedRoute, PrepareRefusal>;
+    /// Mint one short-lived child assertion for the O18 page bridge, preserving the verified
+    /// page authority and narrowing its audience to `target_peer`.
+    fn mint_page_bridge(
+        &self,
+        authority: &PageAuthority,
+        target_peer: &str,
+        holder_hex: &str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<MintedAssertion, BridgeMintRefusal>;
     /// Record that a token was used; best-effort and never a response dependency.
     fn record_used(&self, token_id: &str, now_ms: u64);
     /// Record a control-decided denial; best-effort.

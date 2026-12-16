@@ -2,7 +2,9 @@
 // `x-summrise-principal-credential` header. `callTool` is the page's one `/mcp` call site
 // (`pluginApi`, `forwardApi`, `hostFactsApi`, `memoryApi` and `monitorApi` all call it), so the
 // header must ride on its POST — proven for the exact body the door will read — and a 401 must
-// wipe the refused principal, exactly as it does for `api.call`.
+// wipe the refused principal, exactly as it does for `api.call`. The actual hub-entry path
+// (page-door verification, bridge to a target-bound child, remote and self calls) is exercised
+// end-to-end by the O23 `mcp_hub` fixture's `page_credential_*` tests.
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -13,11 +15,21 @@ import {
   holderState,
   PRINCIPAL_CREDENTIAL_HEADER,
   principalState,
-  type AssertionEnvelope
+  type AssertionEnvelope,
+  type SubkeyCertificate
 } from "./principal";
 import { callTool, ToolError, type Grant } from "./terminal";
 
 const grant: Grant = { deviceId: "device-1", envelope: null };
+
+// A mint's epoch subkey certificate rides the credential as a sibling member; the actual hub
+// entry verifies it as part of the page bridge, so the O18 credential shape carries it here too.
+const subkeyCertificate: SubkeyCertificate = {
+  epoch: 1,
+  public_key: "44".repeat(32),
+  issued_at_ms: Date.now() - 1_000,
+  signature: "55".repeat(64)
+};
 
 function assertion(holder: string, expiresAtMs: number): AssertionEnvelope {
   return {
@@ -43,7 +55,10 @@ function assertion(holder: string, expiresAtMs: number): AssertionEnvelope {
 async function readyHolder(): Promise<void> {
   const key = await ensureHolder();
   if (key.kind !== "ready") throw new Error(`no holder: ${JSON.stringify(key)}`);
-  const refusal = await acceptAssertion(assertion(key.publicHex, Date.now() + 10 * 60 * 1000));
+  const refusal = await acceptAssertion(
+    assertion(key.publicHex, Date.now() + 10 * 60 * 1000),
+    subkeyCertificate
+  );
   expect(refusal).toBeNull();
 }
 
@@ -106,10 +121,12 @@ describe("O18: callTool carries the page principal on POST /mcp", () => {
     const presented = JSON.parse(raw) as {
       assertion: AssertionEnvelope;
       proof: { proof: { request_hash: string; target: string } };
+      subkey?: SubkeyCertificate;
     };
     expect(presented.assertion.assertion.holder).toBe(
       (holderState() as { kind: "ready"; publicHex: string }).publicHex
     );
+    expect(presented.subkey).toEqual(subkeyCertificate);
 
     // The request hash is the one the device recomputes over `method\npath\ncanonical(body)`: a
     // proof built for the call body, not for some earlier or empty one.
