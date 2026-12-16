@@ -9,8 +9,8 @@
 use serde_json::{json, Value};
 
 use crate::channels::{Reply, RequestAuth, RequestError};
+use crate::http::audit::LiveToolsError;
 use crate::http::begin::begin_refusal;
-use crate::http::tools::LiveToolsError;
 use crate::http::{
     device_txn, forget_console_txn, operator_scope, request_arguments_mut, transaction_gone,
     AppState, TxnUnavailable,

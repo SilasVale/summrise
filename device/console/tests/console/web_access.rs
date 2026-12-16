@@ -1,9 +1,9 @@
 //! the web surface: sign-in, sessions, access headers and served pages.
 
 use crate::common::{
-    answer, answer_error, audit_lines, c1_assertions, connected_device, get, get_with_cookie, hex,
-    next_json, post_json, post_json_bearer, post_token, router_env, send, send_bytes, send_text,
-    send_with_headers, sign_in_cookie, signing_key, Fixture, TestServer, MINUTE_MS, OPERATOR_TOKEN,
+    audit_lines, c1_assertions, denial_lines, get, get_with_cookie, hex, post_json, router_env,
+    send, send_bytes, send_text, send_with_headers, sign_in_cookie, Fixture, MINUTE_MS,
+    OPERATOR_TOKEN,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -18,7 +18,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
-use summrise_console::LoginCode;
 
 /// C5c-4: silent Access and trusted-proxy operator identity retire. The flags that configured
 /// them are gone, so naming one is an unknown argument (not a silently ignored value).
@@ -256,9 +255,9 @@ async fn the_session_probe_sees_a_sign_in_cookie() {
     assert_eq!(body["via"], "session");
 }
 
-/// A sign-in leaves an audit line naming the way, and nothing about the credential. The token way
-/// is the console's only remaining way in: the Access and `/next` ways left with the page (the
-/// entry owns `/next` now), and the console session itself retires in C5c-5.
+/// A sign-in leaves an audit line naming the way, and nothing about the credential. The typed
+/// operator token is the console's only way in: Access left with C5c-4, login codes moved to the
+/// hub entry's `/next`, and the console session itself retires in C5c-5.
 #[tokio::test]
 async fn each_way_in_writes_an_auth_line() {
     let fixture = Fixture::new("auth-audit");
@@ -283,6 +282,75 @@ async fn each_way_in_writes_an_auth_line() {
     // The row names the way in, never the secret it came with.
     let text = rows.to_string();
     assert!(!text.contains(&hex(&OPERATOR_TOKEN)), "{text}");
+}
+
+/// C5c-2: the console no longer accepts a login code at `/auth`. A legacy `<data>/login.code`
+/// left by an older build is not read (or spent): `{"code":…}` is refused like an absent token,
+/// while the typed operator token remains the console's only way in.
+#[tokio::test]
+async fn a_console_login_code_is_no_longer_an_auth_credential() {
+    let fixture = Fixture::new("login-code-retired");
+    let data = &fixture.config.data;
+    let code = "a".repeat(64);
+    let login_code = data.join("login.code");
+    fs::write(
+        &login_code,
+        json!({ "code": code, "expires_at_ms": fixture.now_ms() + 2 * MINUTE_MS }).to_string(),
+    )
+    .expect("the legacy login code file");
+    let before = fs::read(&login_code).expect("the legacy file reads");
+
+    let (status, headers, body) =
+        send_with_headers(fixture.app(), post_json("/auth", json!({ "code": code }))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "unauthorized", "{body}");
+    assert!(
+        headers.get(header::SET_COOKIE).is_none(),
+        "a refused code sets no session cookie"
+    );
+    assert_eq!(
+        fs::read(&login_code).expect("the legacy file reads"),
+        before,
+        "the legacy login.code is untouched (never spent, never rewritten)"
+    );
+    assert!(
+        audit_lines(&fixture).is_empty(),
+        "a refused code writes no auth audit row"
+    );
+    let denied = denial_lines(&fixture);
+    assert_eq!(
+        denied.last().map(|row| row["detail"].clone()),
+        Some(json!("bad_operator_token")),
+        "the refusal is a bad-token denial: {denied:?}"
+    );
+
+    // A typed token of the wrong shape is refused the same way.
+    let (status, headers, body) = send_with_headers(
+        fixture.app(),
+        post_json("/auth", json!({ "token": "cd".repeat(32) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "unauthorized", "{body}");
+    assert!(headers.get(header::SET_COOKIE).is_none());
+    assert!(audit_lines(&fixture).is_empty());
+
+    // The typed operator token is the only console credential left.
+    let (status, headers, body) = send_with_headers(
+        fixture.app(),
+        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        headers.get(header::SET_COOKIE).is_some(),
+        "a valid typed token still sets the session cookie"
+    );
+    assert_eq!(
+        audit_lines(&fixture).len(),
+        1,
+        "one auth row for the sign-in"
+    );
 }
 
 /// The page reads `features.service_uri` from this answer to decide whether the aggregate `device`
@@ -453,40 +521,6 @@ async fn the_session_file_is_readable_only_by_its_owner() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600, "a session hash is credential-grade");
-}
-
-/// A one-time code must not outlive itself in the recovery copy: minting a second link must not
-/// leave the first code on disk, and spending one must clear a leftover copy from an older build.
-/// The console's own `/auth {code}` still spends a code until C5c-2; the entry owns `/next`.
-#[tokio::test]
-async fn a_login_code_leaves_no_recovery_copy() {
-    let fixture = Fixture::new("login-code-backup");
-    let data = &fixture.config.data;
-    let first = LoginCode {
-        code: "d".repeat(64),
-        expires_at_ms: fixture.now_ms() + MINUTE_MS,
-    };
-    let second = LoginCode {
-        code: "e".repeat(64),
-        expires_at_ms: fixture.now_ms() + MINUTE_MS,
-    };
-    summrise_console::write_login_code(data, &first).expect("the first code is written");
-    summrise_console::write_login_code(data, &second).expect("the second code is written");
-
-    let backup = data.join("login.json.bak");
-    assert!(
-        !backup.exists(),
-        "the previous code must not survive in a copy"
-    );
-
-    fs::write(&backup, "a leftover from an older build").expect("the leftover exists");
-    let (status, _, _) = send_text(
-        fixture.app(),
-        post_json("/auth", json!({ "code": second.code })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!backup.exists(), "spending the code removes the copy too");
 }
 
 #[tokio::test]
@@ -677,138 +711,6 @@ async fn the_console_refuses_framing_on_the_sign_in() {
 /// The operator's own scope is `["*"]`, and the proxy must read that as a wildcard: an exact
 /// comparison here silently refused every grantless `tools/call` while the page had already stopped
 /// signing grants.
-#[tokio::test]
-async fn an_operator_mcp_call_without_a_grant_reaches_the_device() {
-    let fixture = Fixture::new("mcp-operator-scope");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xe4)).await;
-    let session = fixture.authenticate().await;
-
-    let app = fixture.app();
-    let request = post_json_bearer(
-        "/mcp",
-        &session,
-        json!({
-            "device_id": device_id,
-            "request": {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": "files.read", "arguments": { "path": "notes.txt" } }
-            }
-        }),
-    );
-    let call = tokio::spawn(async move { send_with_headers(app, request).await });
-
-    let frame = next_json(&mut device).await;
-    assert_eq!(
-        frame["mcp"]["params"]["name"],
-        json!("files.read"),
-        "the frame carries the call, not a refusal: {frame}"
-    );
-    answer(
-        &mut device,
-        &frame,
-        json!({
-            "content": [{ "type": "text", "text": "hello" }],
-            "isError": false,
-        }),
-    )
-    .await;
-
-    let (status, _, body) = call.await.expect("the call finishes");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["content"][0]["text"], json!("hello"));
-}
-
-/// A token that already consents is never asked again: a device answering -32002 to it is refusing
-/// for its own reasons, and the console must not stall the caller for the whole deadline.
-#[tokio::test]
-async fn a_consenting_token_is_not_asked_for_approval() {
-    let fixture = Fixture::new("approval-consenting");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xca)).await;
-    let session = fixture.authenticate().await;
-    let (status, created) = fixture
-        .create_token(&session, &device_id, "trusted", &["terminal.create"], true)
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let plaintext = created["token"].as_str().expect("the token").to_owned();
-    let call = json!({
-        "jsonrpc": "2.0",
-        "id": 65,
-        "method": "tools/call",
-        "params": { "name": "terminal.create", "arguments": { "kind": "pty" } },
-    });
-    let app = fixture.app();
-    let request = post_token(&device_id, &plaintext, call.clone());
-    let client = tokio::spawn(async move { send(app, request).await });
-
-    let frame = next_json(&mut device).await;
-    assert_eq!(frame["mcp"], call, "{frame}");
-    answer_error(
-        &mut device,
-        &frame,
-        json!({ "jsonrpc": "2.0", "id": 65, "error": { "code": -32002, "message": "the device refuses this one" } }),
-    )
-    .await;
-
-    let (status, body) = client.await.expect("the client finishes");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["error"]["code"], json!(-32002), "{body}");
-}
-
-/// A token that did not consent to destruction is refused immediately, with a sentence that says
-/// how to authorize it. There is no ninety-second hold for the operator to answer.
-#[tokio::test]
-async fn a_destructive_call_without_token_consent_is_refused_immediately() {
-    let fixture = Fixture::new("approval-no-consent");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xcb)).await;
-    let session = fixture.authenticate().await;
-    let (status, created) = fixture
-        .create_token(
-            &session,
-            &device_id,
-            "cautious",
-            &["terminal.create"],
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let plaintext = created["token"].as_str().expect("the token").to_owned();
-    let call = json!({
-        "jsonrpc": "2.0",
-        "id": 66,
-        "method": "tools/call",
-        "params": { "name": "terminal.create", "arguments": { "kind": "pty" } },
-    });
-    let app = fixture.app();
-    let request = post_token(&device_id, &plaintext, call.clone());
-    let client = tokio::spawn(async move { send(app, request).await });
-
-    let frame = next_json(&mut device).await;
-    answer_error(
-        &mut device,
-        &frame,
-        json!({ "jsonrpc": "2.0", "id": 66, "error": { "code": -32002, "message": "'terminal.create' is destructive and needs approval" } }),
-    )
-    .await;
-
-    let (status, body) = client.await.expect("the client finishes");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["error"]["code"], json!(-32002), "{body}");
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("does not allow destructive calls")),
-        "{body}"
-    );
-}
-
 #[tokio::test]
 async fn a_session_survives_a_console_restart() {
     // Every deploy used to sign the operator out, because sessions were memory only. A session is

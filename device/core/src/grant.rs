@@ -49,13 +49,6 @@ pub const CLOCK_SKEW_MS: i64 = 5 * 60 * 1_000;
 /// Legacy epoch-0 credentials are unaffected - they carry no revocation claim to outlive.
 pub const MAX_EPOCH_CREDENTIAL_AGE_MS: u64 = 10 * 60 * 1_000;
 
-/// The header a console grant travels in on the device's `/ops/frames` handshake.
-///
-/// It lives here, with the grant type, because both ends of the signature depend on it: the
-/// console writes it and the device reads it, and two literals that can drift would fail as a
-/// runtime 403 rather than a compile error.
-pub const CONSOLE_GRANT_HEADER: &str = "x-summrise-console-grant";
-
 /// The signed facts a device can verify offline.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {

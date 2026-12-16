@@ -40,9 +40,6 @@ pub(crate) struct Inner {
     pub(crate) devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
     pub(crate) tokens: Mutex<Tokens>,
-    /// The last screen captures, bounded and memory only: an activity row can open the image the
-    /// device just sent, and a restart forgets every one of them.
-    pub(crate) captures: crate::captures::Captures,
     /// One-time join codes, in their own file so an old console cannot spend one as an enrollment
     /// code. Loaded once; a code is spent by the join that uses it.
     pub(crate) joins: Mutex<JoinCodes>,
@@ -59,9 +56,6 @@ pub(crate) struct Inner {
     pub(crate) channels: ChannelRegistry,
     pub(crate) audit: Audit,
     pub(crate) denials: Denials,
-    /// The calls the proxy is still waiting on, for the live stream's running line. Memory only:
-    /// it is not the audit and nothing here is written to a file.
-    pub(crate) running: Arc<crate::running::Running>,
     pub(crate) mcp_timeout: Duration,
     pub(crate) now: Now,
     pub(crate) started: Instant,
@@ -72,20 +66,10 @@ pub(crate) struct Inner {
     /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
     /// router and delivered to every live device that advertised it.
     pub(super) revocations: crate::revocations::Revocations,
-    /// What an authenticated operator may do in `/ops`. Derived at startup; a request header never
-    /// widens it.
-    pub(crate) ops_policy: OpsPolicy,
     /// The console's own transactions: one device-scope per machine and one per session a person is
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
     /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
     pub(super) txns: TxnBook,
-    /// The ops namespace's rollout mode and bounded event buffer. `off` is the default, so adding
-    /// this field changes no legacy route's answer; the buffer is memory-only and forgotten on restart.
-    pub(crate) ops: ops::OpsHub,
-    /// The frame relay's one registry: where it may dial, with which device token, and the feeds
-    /// it owns. All of it comes from startup configuration only; a request can neither read nor
-    /// replace it.
-    pub(crate) ops_frames: Arc<ops::frames::FeedRegistry>,
     /// `--entry-listener on`: the device-channel entry dispatch is served. Off by default, so a
     /// console that was never told about an entry refuses its frames like any unknown frame.
     pub(crate) entry_listener: bool,
@@ -121,13 +105,11 @@ const COMPRESS_MIN_BYTES: u16 = 256;
 
 /// What the compression layer may encode: a JSON answer, and nothing else.
 ///
-/// The console carries bodies that must cross untouched: the terminal stream is server-sent events
-/// (a reader consumes them as it is written, so a coding on top would have to buffer to buy
-/// anything), the installer download is a two-hundred-megabyte executable, and a screenshot is
-/// PNG. The page and its brand mark are served by the device entry, not here. The allow-list is
-/// the content type, not a list of paths: every JSON answer - the MCP
-/// door included, which answers JSON by contract and refuses a stream-only client - is covered,
-/// and a route added later is covered without touching this.
+/// The console carries bodies that must cross untouched: the installer download is a
+/// two-hundred-megabyte executable. The page and its brand mark are served by the device entry,
+/// not here. The allow-list is the content type, not a list of paths: every JSON answer the
+/// remaining routes write - `/health` included - is covered, and a route added later is covered
+/// without touching this.
 pub(crate) fn compressible() -> impl Predicate {
     SizeAbove::new(COMPRESS_MIN_BYTES)
         .and(NotForContentType::GRPC)

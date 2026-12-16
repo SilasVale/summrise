@@ -22,8 +22,7 @@ pub(super) struct JournalReadQuery {
 /// Loopback plus this boot's panel token, like `/api/activity`. The cap is 200 rows, a missing
 /// limit asks for 50, and `before` is the exclusive cursor of a row already drawn. The answer is
 /// the capability's own window document (`journal`, `oldest_seq`, `last_seq`, `rows`, `more`),
-/// relayed unchanged when the gate is off. With the gate on, the canonical `call` join key is
-/// also emitted from the row's own `trace` — additive, never inferred from a payload value.
+/// relayed unchanged: the row shapes are the capability's own.
 pub(super) async fn journal_read_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -59,23 +58,9 @@ pub(super) async fn journal_read_api(
                 return error_response(StatusCode::BAD_REQUEST, "journal_read_refused", None);
             }
         };
-    let mut window: serde_json::Value = match serde_json::from_str(&text) {
+    let window: serde_json::Value = match serde_json::from_str(&text) {
         Ok(window) => window,
         Err(_) => return error_response(StatusCode::BAD_REQUEST, "journal_read_refused", None),
     };
-    if ops_stream_enabled() {
-        if let Some(rows) = window
-            .get_mut("rows")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for row in rows.iter_mut() {
-                if row.get("call").is_none() {
-                    if let Some(call) = row.get("trace").and_then(serde_json::Value::as_str) {
-                        row["call"] = serde_json::json!(call);
-                    }
-                }
-            }
-        }
-    }
     Json(window).into_response()
 }

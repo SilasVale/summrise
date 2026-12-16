@@ -24,10 +24,13 @@ The console page is **React 19** (`device/console-page/web`). Vite builds it int
 file; `summrise-console-page` embeds that file with `include_str!` as a static role, and the **device
 entry** serves it (`/` and `/app`, plus the brand assets and the entry's `/events` stream). The
 console serves no page: every page-shaped path on the console is a closed 404 (C5c-3). `GET /next`
-is the entry's login-code route (the entry forwards a `?code=` query on `/` to it; C5c-2 wires the
-exchange). The console's `--login-link <public-url> --data <dir>` command still mints the code
-until C5c-2: pass the entry origin as `<public-url>` so the link lands there. The maud pages behind
-the old console shim were deleted on 2026-11-04. There is no Node at runtime.
+is the entry's login-code route (the entry forwards a `?code=` query on `/` to it); the hub control
+role spends the code and mints the entry assertion through its `auth.exchange` seam, and
+`summrise-device --login-link <entry-origin> --data <hub-data>` mints `<hub-data>/control/login.code`
+(hash-only, two-minute TTL) and prints the ready-to-open entry URL. The console has no
+`--login-link` mode any more: its old `<data>/login.code` is never read or migrated, and any code
+it left expires within two minutes. Sign in with the typed operator token or the printed link.
+The maud pages behind the old console shim were deleted on 2026-11-04. There is no Node at runtime.
 
 ```bash
 cd device/console-page/web
@@ -475,12 +478,15 @@ compiled into the binary and served by the entry.
   `device_id`. `tls.mode` is `proxy` because TLS is the proxy's; the entry never reads a
   certificate. A missing nonce is `400 nonce_required`.
 - `POST /auth` (`{"token":…}` or `{"code":…}`) and `GET /next?code=…` are the entry's sign-in
-  routes, origin-checked; `/auth` requires `Content-Type: application/json`. The exchange is not
-  wired on this tree yet (C5c-1/2: `LocalControlPlane` answers unavailable), so a well-formed
-  sign-in answers `503 entry_upstream_unavailable`; a malformed body or a missing JSON content
-  type answers 400/415 `bad_request`, and a foreign origin `403 entry_cross_origin`. The operator
-  routes that mint codes and tokens are the
-  in-process control mount, behind the assertion cookie.
+  routes, origin-checked; `/auth` requires `Content-Type: application/json`. A valid typed token
+  or a live one-time login code is exchanged through the hub control identity and answers with
+  the two HttpOnly cookies (`POST /auth` answers `200 {token, expires_at_ms}`; `GET /next`
+  answers `303 /` carrying both cookies); a wrong, expired, spent or foreign-workspace credential
+  answers `401 entry_auth_required` with no cookie. `GET /next` without a code (or with an empty
+  one) is a plain navigation and answers `303 /` with no cookie and no exchange. A cross-site
+  `GET /next` or `POST /auth` is `403 entry_cross_origin` before the code is spent; a malformed
+  body or a missing JSON content type answers 400/415 `bad_request`. The operator routes that
+  mint codes and tokens are the in-process control mount, behind the assertion cookie.
 - `GET /events` is the entry-local event feed; without the assertion cookie it answers
   `401 {"error":"entry_auth_required","route":"events.stream","status":401}`.
 - Control rows (`/workspace`, `/workspace/policy`, …) and the MCP doors are mounted in-process on
@@ -500,7 +506,7 @@ compiled into the binary and served by the entry.
 `<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
 (`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`), with the same retention rule
 as above (one record, oldest rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is
-written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows (C5c-1/2)
+written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows
 and the hub entry's MCP call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
 and `/audit/day` at the hub origin read it in-process; `/fleet`'s `today` counts the same day through
 the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot disagree.
@@ -532,6 +538,8 @@ curl -s http://localhost:7736/health
 curl -s http://localhost:7736/ | head -c 200
 curl -s 'http://localhost:7736/entry/identity?nonce=<64 hex>'
 curl -s -X POST -H 'content-type: application/json' -d '{}' http://localhost:7736/auth
+# mint a two-minute one-time login link for the hub entry (run as the hub data-dir owner)
+summrise-device --login-link http://localhost:7736 --data <hub-data>   # prints http://localhost:7736?code=<64 hex>
 ```
 
 The smokes (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,
@@ -587,8 +595,8 @@ is given the public root anchor and certificates the holder signed.
   `root_anchor_unreadable`, `root_anchor_malformed`, `root_anchor_mismatch`, `subkey_key_unreadable`,
   `subkey_cert_unreadable`, `subkey_bad_secret`, `subkey_permissions`, `subkey_chain_invalid`,
   `subkey_key_mismatch`, `hub_store_locked`, `hub_store_invalid`, `hub_unbound`, `hub_mismatch`,
-  `legacy_epoch0`. The same names prefix the refusal lines of `--designate-hub` and the ceremony
-  modes (exit 2).
+  `legacy_epoch0`, `refresh_store_unusable`. The same names prefix the refusal lines of
+  `--designate-hub` and the ceremony modes (exit 2).
 
 ### Ceremony commands
 
@@ -657,6 +665,124 @@ runuser -u summrise -- /opt/summrise-hub/summrise-device \
   Revocation snapshots are not sent on this path; they stay on the existing revocation channel.
   A node offline at boot/bump receives the current epoch fact on its reconnect retry or the
   heartbeat (5 s); retries after a failed round run every 500 ms.
+
+### Epoch-rotation drill (M5)
+
+Before the live M6 B7 rotation (see [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md)),
+the rotation is proven end to end against real processes on loopback:
+
+- **In-tree tests** — `device/device/tests/m5_drill.rs` (fixture in `tests/common/drill.rs`) starts a
+  real hub and two real nodes over the loopback broker/relay, performs the real ceremony
+  (`--subkey-init`, `--sign-subkey` for epochs 1 and 2, `--designate-hub`), enrolls both nodes
+  through the hub entry's `POST /devices`, rotates 1→2 with
+  `--control-bump-epoch --expect-epoch 1`, and asserts: P7 confirmation/pin persistence; no D3
+  refusal row for an admitted control fact (a forged fact is audited, a foreign-workspace fact
+  confirms nothing); pre-bump epoch-1 token 401 `stale_epoch` vs legacy 200 vs fresh epoch-2 200
+  (R3); rollback before confirmation restores epoch 1, after confirmation the below-floor fact is
+  refused `bad_grant` with the pin unchanged, and fix-forward restores epoch 2; a pin-write
+  failure (`workspace-pin.json.tmp` blocked) degrades `/api/health` and `/api/status` to 503
+  `pin: pin_io` and the drill verdict is fail until recovery with
+  `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH=2`. `revocations/tests.rs` proves the revocation pin
+  ratchet/floor across a rotation — revocation facts do not travel over P7 (R1).
+- **Operator script** — `scripts/deploy/c5b-m4m5-drill.sh` performs the whole fixture drill with
+  the real binaries and ceremony CLI, loopback ports `17736/17737/18443/18444` (or `--ports-auto`),
+  enrolling two throwaway fixture nodes and writing machine-readable evidence under
+  `/mnt/build/lanes24/c5b-m4m5-drill/<UTC>/`: `drill.jsonl` (one line per check),
+  `drill-summary.json`, `custody-t0-readiness.json`, token-proof JSONs, pin snapshots, `role.json`
+  and logs. It builds with `SUMMRISE_CONSOLE_GRANT_KEY=<public O23 fixture root pub>` and
+  **refuses** a supplied binary that does not carry that pin, so a production/candidate binary is
+  never exercised against a test root. It exits 0 and prints `DRILL OK` only when every check
+  passed; a red run exits 1 and records the failed step. `--no-build --bin-dir DIR` reuses a
+  fixture-pinned build; `--keep` keeps the temp workdir; the fixture root seed lives only in the
+  temp workdir (0600, removed on exit) and never in the evidence. See `--help`.
+- **T0 boundary (R2)** — the script records the fixture T0 readiness: only the two root-signed
+  subkey certificates (`--sign-subkey`, anchor-chain maintenance) exist; there are zero root-signed
+  acceptance documents (the enrollment credentials are subkey-signed, tokens are store records, and
+  the fixture signs no revocation snapshot), so `last_root_signed_acceptance_issuance_utc` is
+  `null` and the fixture T0 is the drill start. The real
+  `/var/lib/summrise-hub/evidence/custody-t0.json` (`summrise-custody-t0-v1`) is written in the
+  M6 window after Drill A/B and soak, not by this script; the M4b cutover also needs a
+  holder-signed subkey certificate within the previous 7 days.
+- **Scope** — fixture/loopback only: it does not prove Windows/Electron, real nginx/TLS/origin,
+  systemd, holder custody, vm2/9VH or live fleet nodes. Pre-window Stage A (non-disruptive fixture
+  on vm2) and window-only Stage B (live B7) are planned in the M5 drill record and
+  [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md); do not run the script against
+  live hub state or on the `7736/7737/8443/8444` ports.
+
+```bash
+# fixture drill (builds with the fixture pin; writes evidence under /mnt/build/lanes24/c5b-m4m5-drill/)
+scripts/deploy/c5b-m4m5-drill.sh
+# reuse an existing fixture-pinned build
+scripts/deploy/c5b-m4m5-drill.sh --no-build --bin-dir /mnt/build/lanes24/target-m5drill/debug
+# the tests behind it
+cargo test --offline --manifest-path device/Cargo.toml -p summrise-device --test m5_drill
+cargo test --offline --manifest-path device/Cargo.toml -p summrise-device revocations
+bash scripts/deploy/test-shell-tools.sh
+```
+
+### Browser sign-in, refresh and login-code custody
+
+A hub's browser signs in at the **hub entry**, never through a console link: there is no console
+process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
+`/session` or `/logout` dependency. The entry keeps `entry-sessions.json` as its only browser
+session file; `sessions.json` is never created.
+
+- **Credentials.** `POST /auth` takes exactly one of `{"token": "<64 hex>"}` or
+  `{"code": "<64 hex>"}`; `GET /next?code=` redeems the same one-time code and lands on `/`
+  (`303 /` with both cookies). A `GET /next` with no code or an empty code is a plain `303 /`
+  with no cookie and no exchange; a wrong, expired, replayed or foreign-workspace code answers
+  `401 entry_auth_required` with no cookie. A cross-site `GET /next` or `POST /auth` is
+  `403 entry_cross_origin` before any code is spent.
+  The typed token is the operator token at `control.operator_token_file` (default
+  `<data>/operator.token`, `0600`, 64 hex, compared in constant time; a missing, malformed or
+  world-readable file refuses `bad_credential` without naming the fault on the wire).
+- **Login-code custody.** `<control>/login.code` (hash-only, `0600`, atomic, no `.bak`) holds one
+  one-time code: 64 random hex, two-minute TTL (`120_000` ms), the issuing workspace, and its
+  SHA-256. A wrong code or a code from another workspace is refused without burning it; an
+  expired code is removed; a successful spend removes the file before a replay could read it.
+  Mint one with `summrise-device --login-link <entry-origin> --data <hub-data>` (through
+  `summrise-control::identity::mint_login_code`): it resolves `<data>/role.json` (the hub role is
+  required; a node or absent role file is refused, exit 2, nothing written), reads
+  `<control>/workspace.json` (`no control workspace at <path>; run --designate-hub first` when
+  absent), and writes `<control>/login.code` without taking `control.lock` — the serving hub
+  holds that lock, so the one-shot never opens or waits on the control role. It prints
+  `<entry-origin>?code=<64 hex>` (or `&code=` when the origin already carries a `?`) on stdout and
+  `summrise-device: wrote <path> (valid two minutes)` on stderr. One waiting code exists at a
+  time: a second mint replaces the first. The console `--login-link` mode is gone; the legacy
+  `<data>/login.code` at the data root is never read and is not migrated — a code left by an older
+  build expires within two minutes, and the hub never mints one there.
+- **Exchange.** The control role's `Identity` verifies the credential, then mints one
+  workspace-audience assertion under the current epoch subkey only (`mint_subkey_only`; root
+  anchor, certificate chain and floor are the M4a ones, and no root acceptance is added or
+  removed — M4b owns that). Operator-token and login-code exchanges mint the **owner** facts
+  (`Principal::admin(workspace.id)`, role `admin`, owner principal `00…00`); a join code is not
+  an exchange credential (Q1 — member redemption is retired with the console session path).
+  The answer is the existing wire: `{assertion, refresh, expires_at_ms, principal_id, workspace,
+  role, epoch, subkey}`; the assertion default lifetime is five minutes and never outlives its
+  refresh row.
+- **Refresh custody.** `<control>/refresh.json` is the control role's authority for live refresh
+  credentials (`0600`, atomic write, no `.bak`, hash-only). Each row is
+  `{refresh_hash, principal_id, workspace, role, expires_at_ms, created_at_ms}` with
+  `refresh_hash = sha256(64-hex refresh)` and a thirty-day window. Rotation replaces the hash in
+  one atomic write and **preserves the window**, so refreshing cannot extend a session forever;
+  the old hash dies immediately in the control store (no grace copy there — the entry's own
+  `entry-sessions.json` grace and single-flight lock make one browser rotation one upstream
+  call). Expired rows are pruned and live rows are capped at 256. `revoke: true` removes the row
+  and answers `{revoked: true}`; an unknown, expired, rotated or revoked refresh answers
+  `bad_refresh` for rotate and revoke alike.
+- **Member safety.** A refresh re-mints the row's own `workspace`, `role` and `principal_id`;
+  a member row stays `member` with its own principal and never becomes `admin` or the owner, and
+  a row naming another workspace is refused `bad_refresh` without being rotated or revoked.
+- **Token store untouched.** C5c-1 adds no field to `tokens.json` and changes no `srm_` token
+  door: existing `srm_` tokens keep working at the hub origin, and the token store's bytes are
+  identical before and after exchanges/refreshes.
+- **Closed codes.** `bad_credential` (wrong/malformed token, code or holder), `bad_refresh`
+  (every non-live refresh), `invalid_holder` (malformed held key), `control_identity_unavailable`
+  (identity/refresh store fault), `control_op_unsupported` (an entry call that is not
+  `auth.exchange`/`auth.refresh`), `bad_request` (malformed call body). A corrupt
+  `refresh.json` refuses hub startup with `refresh_store_unusable`; it is never silently reset.
+  Nothing in this path audits or logs an assertion, refresh credential, login code or operator
+  token.
 
 ## Deploying the 2.1.0 hub (final, console-free architecture)
 
@@ -766,6 +892,7 @@ The full procedure, the evidence it must produce and the rollback are in [RELEAS
 |---|---|
 | publishing, deploying and proving a release | [RELEASE.md](RELEASE.md) |
 | deploying the 2.1.0 hub on `vm2`, switching origin, retiring 9VH, rolling back | this section; [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md), [rollback.md](../deploy/runbooks/rollback.md), [deploy/hub/README.md](../deploy/hub/README.md) |
+| rotating the workspace epoch (M5 fixture drill; M6 B7 live procedure) | [Epoch-rotation drill (M5)](#epoch-rotation-drill-m5); `scripts/deploy/c5b-m4m5-drill.sh`; [m6-cutover.md](../deploy/runbooks/m6-cutover.md) |
 | migrating the 9VH console state and backing up/restoring hub state | [control-store-migration.md](../deploy/runbooks/control-store-migration.md); `scripts/deploy/hub-state.py` |
 | deploying the legacy console and rolling it back (retiring with C5e) | [console-deploy.md](console-deploy.md) |
 | the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |

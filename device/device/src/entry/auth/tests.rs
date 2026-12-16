@@ -323,25 +323,6 @@ async fn a_valid_cookie_is_verified_without_any_upstream_call() {
     assert_eq!(fixture.control.calls(), 0, "offline verification");
 }
 
-#[test]
-fn the_ws_gate_accepts_only_a_live_assertion() {
-    let fixture = fixture();
-    let gate = WsGate::new(Arc::clone(&fixture.auth), "/ops/frames".to_owned());
-    let live = encode_assertion(&fixture.live());
-    assert!(
-        gate.valid(Some(&live)),
-        "a live assertion opens the upgrade"
-    );
-    assert!(!gate.valid(None), "no assertion presented: refused");
-    assert!(
-        !gate.valid(Some("forged")),
-        "a malformed assertion: refused"
-    );
-    let expired = encode_assertion(&fixture.assertion(START - 1_200_000, START - 600_000));
-    assert!(!gate.valid(Some(&expired)), "an expired assertion: refused");
-    assert_eq!(fixture.control.calls(), 0, "the gate never calls upstream");
-}
-
 #[tokio::test]
 async fn an_expired_assertion_is_refused_and_clears_the_cookies() {
     let fixture = fixture();
@@ -762,6 +743,51 @@ async fn a_cross_site_next_navigation_is_refused() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(set_cookies(&headers).is_empty());
     assert_eq!(fixture.control.calls(), 0);
+}
+
+/// Q2: `/next` without a code (or with an empty one) is a plain navigation to the page: 303 `/`,
+/// no cookie, and no exchange call.
+#[tokio::test]
+async fn a_next_without_a_code_lands_on_the_page() {
+    let fixture = fixture();
+    let router = fixture.router();
+    for path in ["/next", "/next?code="] {
+        let (status, headers, _body) = ask(&router, get(path, &[])).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(
+            headers
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/"),
+            "{path}"
+        );
+        assert!(set_cookies(&headers).is_empty(), "{path} sets no cookie");
+        assert_eq!(
+            fixture.control.calls(),
+            0,
+            "{path} never reaches the control plane"
+        );
+    }
+}
+
+/// F2: a cross-site sign-in POST carrying a login code is refused before the code is spent.
+#[tokio::test]
+async fn a_cross_site_sign_in_code_post_is_refused_before_spend() {
+    let fixture = fixture();
+    let router = fixture.router();
+    let (status, headers, _body) = ask(
+        &router,
+        post(
+            "/auth",
+            &[],
+            Some("https://evil.test"),
+            &json!({ "code": "ab".repeat(32) }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(set_cookies(&headers).is_empty(), "no cookie is minted");
+    assert_eq!(fixture.control.calls(), 0, "the code is never sent");
 }
 
 #[tokio::test]

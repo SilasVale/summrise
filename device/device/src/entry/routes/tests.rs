@@ -7,8 +7,9 @@ use axum::http::Method;
 
 use super::*;
 
-/// The 55 method+path pairs of `r48-route-inventory.md:26-87` (minus `/denials`, retired by S4b),
-/// plus the 13 control rows C5b M3b added to the hub entry matrix, copied by hand.
+/// The 44 method+path pairs left of `r48-route-inventory.md:26-87` after S4b retired `/denials`
+/// and S5 retired the ops, terminal-stream, evidence-shot and fleet-tools rows, plus the 13 control
+/// rows C5b M3b added to the hub entry matrix, copied by hand.
 ///
 /// The second copy is the point: the matrix and the inventory are written independently, so a
 /// row lost or invented in either shows up as a mismatch.
@@ -29,7 +30,6 @@ const INVENTORY: &[(&str, &str)] = &[
     ("GET", "/fleet/:id/connections"),
     ("POST", "/fleet/:id/connections"),
     ("DELETE", "/fleet/:id/connections/:connection"),
-    ("GET", "/fleet/:id/tools"),
     ("DELETE", "/fleet/:id"),
     ("GET", "/tools"),
     ("POST", "/grants"),
@@ -66,16 +66,6 @@ const INVENTORY: &[(&str, &str)] = &[
     ("GET", "/audit/join"),
     ("GET", "/journal/read"),
     ("GET", "/journal/day"),
-    ("GET", "/activity/shot/:device/:id"),
-    ("GET", "/ops/query"),
-    ("GET", "/ops/events"),
-    ("POST", "/ops/capability"),
-    ("POST", "/ops/heartbeat"),
-    ("GET", "/ops/frames"),
-    ("GET", "/ops/replay"),
-    ("GET", "/ops/frames/pack"),
-    ("GET", "/ops/health"),
-    ("POST", "/ops/takeover"),
     ("GET", "/"),
     ("GET", "/favicon.ico"),
     ("GET", "/assets/icon.png"),

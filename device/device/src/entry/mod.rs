@@ -25,7 +25,6 @@ pub(crate) mod browser;
 pub(crate) mod directory;
 pub(crate) mod door;
 pub(crate) mod events;
-pub(crate) mod frames;
 pub(crate) mod headers;
 pub(crate) mod identity;
 pub(crate) mod mcp;
@@ -40,7 +39,6 @@ pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod upstream;
-pub(crate) mod ws;
 
 /// The in-process facts the hub entry needs to authenticate a browser assertion and answer the
 /// two sign-in bootstrap calls.
@@ -49,8 +47,9 @@ pub(crate) mod ws;
 /// only receives the verified subkey, the workspace pin and the in-process control plane, never
 /// the control store or a console link.
 pub(crate) struct HubAuthFacts {
-    /// The in-process exchange/refresh plane (`LocalControlPlane`; unavailable until the
-    /// identity flow is wired).
+    /// The in-process exchange/refresh plane (`LocalControlPlane`, holding the live identity the
+    /// hub boot built over its opened control role). A hub that wires no identity answers the
+    /// closed `control_identity_unavailable`, never a console link.
     pub(crate) control: Arc<dyn upstream::ControlPlane>,
     /// The resolved workspace root anchor the assertion verifies against (the anchor the hub
     /// boot resolved through `ControlConfig::load_root_anchor`, never a second build-pin read).

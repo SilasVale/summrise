@@ -78,7 +78,7 @@ use std::fs;
 
 /// The environment variable that turns the node identity check on.
 ///
-/// It is read directly, the `SUMMRISE_OPS_STREAM` precedent in `http.rs`: there is no `Config`
+/// It is read directly, like `SUMMRISE_DEVICE_CONSOLE_PAGE` before it: there is no `Config`
 /// field, so the flag itself is the rollback - unset it, or deploy the prior signed binary.
 const NODE_ENV: &str = "SUMMRISE_NODE";
 

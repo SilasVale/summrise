@@ -35,7 +35,6 @@ use summrise_protocol::{AssertionEnvelope, PrincipalCredential};
 
 use super::sessions::{EntrySession, EntrySessions, REFRESH_LIFETIME_MS};
 use super::upstream::{self, ControlPlane, ExchangeCredential, UpstreamError};
-use super::ws::WsAssertionGate;
 use crate::principal::{AssertionContext, ReplayLog, RequestBinding};
 
 /// The assertion cookie. HttpOnly: the page never reads it.
@@ -528,31 +527,6 @@ impl EntryAuth {
     }
 }
 
-/// The C3-6 WebSocket seam ([`super::ws::WsAssertionGate`]) over this door's offline check:
-/// the presented assertion is verified exactly as a cookie is, bound to the upgrade's path.
-/// The C3-6 WS handler ([`super::frames`]) is its production caller; the tests below prove the
-/// gate against the real verifier too.
-pub(crate) struct WsGate {
-    auth: Arc<EntryAuth>,
-    path: String,
-}
-
-impl WsGate {
-    /// A gate for upgrades to `path` (the matrix row the handler will mount).
-    pub(crate) fn new(auth: Arc<EntryAuth>, path: String) -> WsGate {
-        WsGate { auth, path }
-    }
-}
-
-impl WsAssertionGate for WsGate {
-    fn valid(&self, assertion: Option<&str>) -> bool {
-        match assertion {
-            Some(cookie) => self.auth.verify(cookie, "GET", &self.path, None).is_ok(),
-            None => false,
-        }
-    }
-}
-
 /// The verified assertion's envelope JSON text, for the control plane's own re-verification.
 ///
 /// The cookie carries `base64url(envelope JSON)`; the console's `verify_assertion` eats the JSON
@@ -770,6 +744,13 @@ async fn session(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap, uri: Ur
                 refresh,
                 expires_at_ms,
             }) => {
+                // The control plane's assertion is envelope JSON; the cookie carries its
+                // base64url form, exactly as sign-in encodes it. Never set the raw JSON as a
+                // cookie value: the verifier reads base64url and would refuse it as malformed.
+                let assertion = match encode_assertion_len(&assertion) {
+                    Ok(assertion) => assertion,
+                    Err(_) => return signed_out(),
+                };
                 let max_age = expires_at_ms.saturating_sub(auth.now_ms()) / 1000;
                 let mut response = authenticated(&Verified {
                     principal_id: session.principal_id,
@@ -882,15 +863,20 @@ async fn logout(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap) -> Respo
 }
 
 /// `GET /next?code=...`: redeem a one-time code, set the cookies and land on the page.
+///
+/// The cross-site check runs first, so a foreign navigation never reaches the exchange. A request
+/// with no code (or an empty one) is a plain navigation to the page: `303 /`, no cookies, no
+/// control call.
 async fn next(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap, uri: Uri) -> Response {
     if let Err(error) = check_sign_in(&headers, &auth.allowed_hosts) {
         return auth_error(error);
     }
     let code = Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
         .ok()
-        .and_then(|Query(params)| params.get("code").cloned());
+        .and_then(|Query(params)| params.get("code").cloned())
+        .filter(|code| !code.is_empty());
     let Some(code) = code else {
-        return auth_error(AuthError::BadRequest);
+        return Redirect::to("/").into_response();
     };
     match upstream::exchange(
         &*auth.control,

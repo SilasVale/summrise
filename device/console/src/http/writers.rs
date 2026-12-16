@@ -1,4 +1,4 @@
-//! The Inner writers: audit lines, denials and live call events.
+//! The Inner writers: audit lines and denials.
 //!
 //! Split from the parent `http.rs`; the methods are `pub(super)` where a sibling
 //! route module calls them, and private where only this module does.
@@ -6,13 +6,13 @@
 use std::net::IpAddr;
 
 use axum::http::{HeaderMap, StatusCode};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::audit::Caller;
 use crate::denials::CredentialFacts;
 
 use super::ApiError;
-use super::{AuditFacts, Inner, LiveCall, RunningCall};
+use super::{AuditFacts, Inner};
 
 impl Inner {
     /// Write one audit line for an action that succeeded.
@@ -90,109 +90,6 @@ impl Inner {
             event["sentence"] = json!(sentence);
             self.audit.publish(event);
         }
-    }
-
-    /// Publish one proxied call to the live stream: the sentence, the tool, the device, the outcome,
-    /// why it failed, how long the device took, whether the console or a client made the call, the
-    /// token record when one authenticated it, and the trace both records are joined by. The newest
-    /// rows are these events, so a field the audit line has and the event lacks disappears exactly
-    /// where the page reads first.
-    fn publish_call(&self, call: LiveCall<'_>) {
-        let mut event = json!({
-            "ts_ms": (self.now)(),
-            "kind": "mcp",
-            "status": call.status.as_u16(),
-            "ok": call.ok,
-            "live": true,
-            "ms": call.ms,
-            "sentence": call.sentence,
-            "caller": call.caller,
-        });
-        if let Some(device_id) = call.device_id {
-            event["device_id"] = json!(device_id);
-        }
-        if let Some(tool) = call.tool {
-            event["tool"] = json!(tool);
-        }
-        if let Some(token_id) = call.token_id {
-            event["token_id"] = json!(token_id);
-        }
-        if let Some(trace) = call.trace {
-            event["trace"] = json!(trace);
-        }
-        if let Some(txn) = call.txn {
-            event["txn"] = json!(txn);
-        }
-        if let Some(machine_seq) = call.machine_seq {
-            event["machine_seq"] = json!(machine_seq);
-        }
-        if !call.detail.is_empty() {
-            event["detail"] = json!(call.detail);
-        }
-        if let Some(evidence) = call.evidence {
-            event["evidence"] = evidence;
-        }
-        // Additive run verdict: no existing key is touched, and a frame that is not a run carries
-        // neither field. The page reads these beside `ok`, which remains the transport fact.
-        if let Some(error_kind) = call.error_kind {
-            event["error_kind"] = json!(error_kind);
-        }
-        if let Some(outcome) = call.outcome {
-            event["outcome"] = json!(outcome);
-        }
-        self.audit.publish(event);
-    }
-
-    /// Publish one finished call unless it was the console's own poll.
-    ///
-    /// A poll is the console reading the screen it already shows: the record keeps only its failure,
-    /// and even that is not work to watch live. Every ordinary call takes [`Inner::publish_call`].
-    pub(super) fn publish_work(&self, poll: bool, call: LiveCall<'_>) {
-        if !poll {
-            self.publish_call(call);
-        }
-    }
-
-    /// Announce one proxied call on the live stream, before the wait for the device.
-    ///
-    /// **THIS IS NOT AN AUDIT LINE.** The frame goes to [`Audit::publish`], which only broadcasts;
-    /// nothing is appended to the file, because a call that has not finished is not a record. The
-    /// returned guard clears it however the wait ends.
-    ///
-    /// The evidence and token travel with the announcement because the page scopes a running call by
-    /// `evidence.session` and names its actor from the caller/token. The evidence is the proxy's own
-    /// bounded argument object, built before the wait, so it never carries the device's answer.
-    pub(super) fn start_call(
-        &self,
-        caller: Caller,
-        device_id: Option<&str>,
-        tool: &str,
-        evidence: Option<&Value>,
-        token_id: Option<&str>,
-    ) -> RunningCall<'_> {
-        let started = self.running.start(
-            (self.now)(),
-            caller,
-            device_id,
-            tool,
-            evidence.cloned(),
-            token_id,
-        );
-        self.audit.publish(json!({
-            "started": started.value(),
-            "caller": caller,
-        }));
-        RunningCall {
-            app: self,
-            id: started.id().to_owned(),
-        }
-    }
-
-    /// Publish a call's clear and forget it. The snapshot must stop naming the call too, or a page
-    /// that reconnects would keep a phantom from the registry's copy.
-    pub(super) fn finish_call(&self, id: &str) {
-        self.running.finish(id);
-        self.audit.publish(json!({ "finished": { "id": id } }));
     }
 
     /// Write one audit line, naming the tool when the action was a `tools/call` and the permanent
@@ -277,8 +174,8 @@ impl Inner {
     /// [`Self::refuse_as`] with the denial log's attribution filled in: the route, the peer, and
     /// a one-way fingerprint of the presented credential.
     ///
-    /// The header is read again here, on the failure path only, exactly as
-    /// [`crate::mcp::bearer_problem`] already does. The presented value is hashed and dropped:
+    /// The header is read again here, on the failure path only. The presented value is hashed and
+    /// dropped:
     /// only eight hex characters of the digest and a length class reach the line.
     pub(super) async fn refuse_attributed(
         &self,

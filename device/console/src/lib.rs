@@ -6,10 +6,10 @@
 //! workspace/member routes, mesh status and the principal-assertion mint) lives in
 //! `summrise-control` since C5b M3b; this crate keeps only the console rows the later slices still
 //! own (C5c sessions, S3 terminal, S4/S5 MCP, S4b/S5 audit/journal/denials, S5 ops/channel/live
-//! tools, C5e installer) until C5d retires the console. Storage is the atomic JSON files
-//! (`login.code`, `sessions.json`) plus the append-only records (`audit.db` for authenticated
-//! actions and `denials.db` for failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is
-//! imported once on first open.
+//! tools, C5e installer) until C5d retires the console. Storage is the atomic JSON file
+//! (`sessions.json`) plus the append-only records (`audit.db` for authenticated actions and
+//! `denials.db` for failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is imported
+//! once on first open.
 //!
 //! The embedded page itself lives in `summrise-console-page` as a static role (the built page and
 //! its brand assets) and is served by the device entry at `/`, `/app`, the icon paths and `/events`;
@@ -22,7 +22,6 @@
 mod activity;
 mod audit;
 mod auth;
-mod captures;
 mod channels;
 mod config;
 pub mod cutover;
@@ -34,7 +33,6 @@ mod http;
 mod jsonl;
 mod mcp;
 mod migration;
-mod running;
 mod setup;
 mod store;
 
@@ -53,8 +51,7 @@ pub use summrise_control::{
 };
 
 pub use config::{
-    Config, ConfigError, OpsPolicy, StartupError, SubkeyConfig, BIND_FLAG, DEFAULT_BIND,
-    DEFAULT_PORT,
+    Config, ConfigError, StartupError, SubkeyConfig, BIND_FLAG, DEFAULT_BIND, DEFAULT_PORT,
 };
 pub use devices::Device;
 pub use grants::{
@@ -62,7 +59,4 @@ pub use grants::{
 };
 pub use http::Console;
 pub use migration::{rollback, snapshot, MigrationError};
-pub use setup::{
-    new_login_code, run as setup, write_login_code, Setup, GRANT_SEED_FILE, OPERATOR_TOKEN_FILE,
-};
-pub use store::LoginCode;
+pub use setup::{run as setup, Setup, GRANT_SEED_FILE, OPERATOR_TOKEN_FILE};

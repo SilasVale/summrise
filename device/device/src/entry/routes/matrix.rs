@@ -99,7 +99,7 @@ macro_rules! route {
     };
 }
 
-/// Every method+path pair the entry door can answer, in inventory order (1-55) plus the one
+/// Every method+path pair the entry door can answer, in inventory order plus the one
 /// entry-local addition (`/entry/identity`).
 ///
 /// The order is documentary. Matching prefers the most specific row (fewest `:name` segments), so
@@ -147,7 +147,6 @@ pub(crate) const MATRIX: &[Route] = &[
         Control,
         C3_4
     ),
-    route!("fleet.tools", GET, "/fleet/:id/tools", Control, C3_4),
     route!("fleet.remove", DELETE, "/fleet/:id", Control, C3_4),
     route!("tools.list", GET, "/tools", Control, C3_4),
     route!("grants.create", POST, "/grants", Control, C3_4),
@@ -240,24 +239,9 @@ pub(crate) const MATRIX: &[Route] = &[
     route!("audit.join", GET, "/audit/join", Control, C3_4),
     route!("journal.read", GET, "/journal/read", Control, C3_4),
     route!("journal.day", GET, "/journal/day", Control, C3_4),
-    route!(
-        "activity.shot",
-        GET,
-        "/activity/shot/:device/:id",
-        Target,
-        C3_6
-    ),
-    // /denials is retired (S4b): no matrix row; the route answers the unknown-route 404 and no
-    // store is read. The hub audit index is the one audit store the remaining J rows read.
-    route!("ops.query", GET, "/ops/query", Control, C3_4),
-    route!("ops.events", GET, "/ops/events", Control, C3_4),
-    route!("ops.capability", POST, "/ops/capability", Control, C3_4),
-    route!("ops.heartbeat", POST, "/ops/heartbeat", Control, C3_4),
-    route!("ops.frames", GET, "/ops/frames", Target, C3_6),
-    route!("ops.replay", GET, "/ops/replay", Control, C3_4),
-    route!("ops.frames.pack", GET, "/ops/frames/pack", Control, C3_4),
-    route!("ops.health", GET, "/ops/health", Control, C3_4),
-    route!("ops.takeover", POST, "/ops/takeover", Control, C3_4),
+    // /denials is retired at the hub entry (S4b): no matrix row; the route answers the unknown-route
+    // 404. S5 P2/P3 also retired the evidence-shot and nine `/ops/*` console rows; the hub entry
+    // mounts none of them.
     // 51-55: the page role and its one private stream.
     route!("page.root", GET, "/", Local, C3_1),
     route!("page.favicon", GET, "/favicon.ico", Local, C3_1),

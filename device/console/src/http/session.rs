@@ -9,7 +9,7 @@
 
 use super::*;
 
-/// `POST /auth`: exchange the operator token or a one-time code for a session token.
+/// `POST /auth`: exchange the typed operator token for a session token.
 /// `GET /session`: whether this request already carries an operator identity — an entry principal,
 /// a bearer session, or the page's own cookie.
 ///
@@ -101,40 +101,16 @@ fn bad_operator_token() -> ApiError {
     )
 }
 
-/// Verify the operator's secret: a typed token, or a one-time login code. `/auth` is the caller,
-/// and the denial line is written here so every sign-in failure records the same thing.
-async fn operator_from_credentials(
-    app: &AppState,
-    code: Option<&str>,
-    token: Option<&str>,
-) -> Result<(), ApiError> {
-    let accepted = if let Some(code) = code {
-        let now = (app.now)();
-        match crate::store::spend_login_code(&app.data, code, now) {
-            Ok(()) => true,
-            Err(reason) => {
-                eprintln!("summrise-console: refused a login code: {reason}");
-                return Err(app
-                    .refuse_as(
-                        None,
-                        ApiError::unauthorized().saying(
-                            "that sign-in code was not accepted; it may have expired, been used, \
-                             or belong to another workspace. Mint a new one with --login-link",
-                        ),
-                        "bad_login_code",
-                    )
-                    .await);
-            }
-        }
-    } else {
-        let Some(presented) = token.and_then(hex::decode_32) else {
-            return Err(app
-                .refuse_as(None, bad_operator_token(), "bad_operator_token")
-                .await);
-        };
-        constant_time_eq(&presented, &app.operator_token)
+/// Verify the operator's secret: the typed operator token. `/auth` is the caller, and the denial
+/// line is written here so every sign-in failure records the same thing. A login code is the hub
+/// entry's credential (`/next`); the console no longer reads or spends one.
+async fn operator_from_credentials(app: &AppState, token: Option<&str>) -> Result<(), ApiError> {
+    let Some(presented) = token.and_then(hex::decode_32) else {
+        return Err(app
+            .refuse_as(None, bad_operator_token(), "bad_operator_token")
+            .await);
     };
-    if !accepted {
+    if !constant_time_eq(&presented, &app.operator_token) {
         return Err(app
             .refuse_as(None, bad_operator_token(), "bad_operator_token")
             .await);
@@ -154,7 +130,7 @@ pub(crate) fn local_workspace(app: &AppState) -> Result<Workspace, StartupError>
 
 /// Mint a session, persist it, and write the audit line that says how it was bought.
 ///
-/// `via` is one of `token`, `login-link`, `join`. The line is written here rather than at each
+/// `via` is one of `token`, `join`. The line is written here rather than at each
 /// caller so no future way in can forget it: the audit is where "how did this credential enter?"
 /// gets answered, and an answer with holes is not an answer.
 pub(crate) async fn new_session(
@@ -171,8 +147,8 @@ pub(crate) async fn new_session(
         expires_at_ms: now.saturating_add(SESSION_LIFETIME_MS),
         csrf: random_32(),
         workspace: *workspace,
-        // The typed operator token and the one-time login code are the owner's explicit way in; a
-        // join passes the role its code carried and a freshly minted principal id.
+        // The typed operator token is the owner's explicit way in; a join passes the role its code
+        // carried and a freshly minted principal id.
         role,
         principal,
     };
@@ -216,7 +192,7 @@ pub(crate) async fn authenticate(
             )
             .await);
     }
-    operator_from_credentials(&app, request.code.as_deref(), request.token.as_deref()).await?;
+    operator_from_credentials(&app, request.token.as_deref()).await?;
     // A session is a thing that happened. It has no device, so it goes in as `auth` with the
     // detail a reader needs and nothing about the credential itself.
     let Ok(workspace) = local_workspace(&app) else {

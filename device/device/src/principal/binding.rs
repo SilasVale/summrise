@@ -15,8 +15,6 @@ pub(crate) enum RequestBinding<'a> {
     /// An MCP frame: the JSON-RPC request. `method` and `params` are hashed; `id` and `jsonrpc`
     /// are correlation, not the call, and an absent `params` is the JSON `null`.
     Mcp(&'a Value),
-    /// A WebSocket handshake for the ops or panel door: the request path, with no query.
-    WsOpen(&'a str),
     /// A page API call: the method, the path and the parsed body (nothing when there is none).
     PageApi {
         method: &'a str,
@@ -34,7 +32,6 @@ impl RequestBinding<'_> {
                 let params = request.get("params").cloned().unwrap_or_default();
                 canonical_json(json!({ "method": method, "params": params }))
             }
-            RequestBinding::WsOpen(path) => format!("ws-open\n{path}"),
             RequestBinding::PageApi { method, path, body } => {
                 let body = match body {
                     Some(body) => canonical_json((*body).clone()),
