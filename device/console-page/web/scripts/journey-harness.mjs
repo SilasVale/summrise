@@ -393,6 +393,9 @@ export function createFixture() {
         state.sessions += 1;
         return text({ id: `sim-pty-${state.sessions}` });
       }
+      if (name === 'txn.begin') {
+        return text({ txn: `sim-txn-${state.sessions}`, started_at_ms: NOW, goal_at_start: null });
+      }
       if (name === 'terminal.list') return text([]);
       if (name === 'terminal.write') {
         state.echoWrites += String(args.data ?? '');

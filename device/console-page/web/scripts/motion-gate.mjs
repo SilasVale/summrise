@@ -70,6 +70,7 @@ function toolReply(name, args) {
     case "terminal.list": return answer(opened ? [{ id: "motion-session", kind: "pty", started_at_ms: NOW,
       holder: { kind: "console", token_id: null }, goal: { text: LONG, by: { kind: "console", token_id: null }, at_ms: NOW } }] : []);
     case "terminal.create": opened = true; return answer({ id: "motion-session" });
+    case "txn.begin": return answer({ txn: "motion-txn-1", started_at_ms: NOW, goal_at_start: null });
     case "terminal.resize": return answer({ cols: 80, rows: 24 });
     case "terminal.read": return answer({ data: "", cursor: args.cursor ?? 0 });
     case "terminal.screen": return answer({ lines: ["Motion fixture / 动态效果夹具"] });

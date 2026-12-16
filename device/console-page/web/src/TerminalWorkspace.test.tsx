@@ -18,6 +18,7 @@ const mockedXterm = vi.hoisted(() => ({
   instances: [] as {
     options: Record<string, unknown>;
     loadAddon: Mock;
+    onData: Mock;
     write: Mock;
     rows: number;
     cols: number;
@@ -177,6 +178,7 @@ beforeEach(() => {
     if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
     if (name === "terminal.list") return JSON.stringify([]);
     if (name === "terminal.close") return JSON.stringify({ closed: true });
+    if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
     throw new Error(`the test did not expect a ${name} call`);
   });
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:test") });
@@ -314,6 +316,7 @@ describe("TerminalWorkspace hidden fallback replies", () => {
       callToolMock.mockImplementation(async (_grant, name, args) => {
         if (name === "terminal.list") return JSON.stringify([]);
         if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+        if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
         if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
         if (name === "terminal.read") {
           readArgs.push(args);
@@ -823,6 +826,7 @@ describe("TerminalWorkspace transcript", () => {
     const readCursors: number[] = [];
     callToolMock.mockImplementation(async (_grant, name, args) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([{ id: "t1", kind: "pty" }]);
       if (name === "terminal.read") {
@@ -868,6 +872,7 @@ describe("TerminalWorkspace transcript", () => {
     const readCursors: number[] = [];
     callToolMock.mockImplementation(async (_grant, name, args) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([{ id: "t1", kind: "pty" }]);
       if (name === "terminal.read") {
@@ -900,6 +905,7 @@ describe("TerminalWorkspace transcript", () => {
     let attempts = 0;
     callToolMock.mockImplementation(async (_grant, name, args) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([{ id: "t1", kind: "pty" }]);
       if (name === "terminal.read") {
@@ -934,6 +940,7 @@ describe("TerminalWorkspace transcript", () => {
 
     callToolMock.mockImplementation(async (_grant, name, args) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([{ id: "t1", kind: "pty" }]);
       if (name === "terminal.read") {
@@ -1428,6 +1435,7 @@ describe("TerminalWorkspace session end", () => {
     let reads = 0;
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([{ id: "t1", kind: "pty" }]);
       if (name === "terminal.read") {
@@ -1474,6 +1482,7 @@ describe("TerminalWorkspace session end", () => {
     let reads = 0;
     callToolMock.mockImplementation(async (_grant, name, args) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([]);
       if (name === "terminal.read") {
@@ -1506,6 +1515,7 @@ describe("TerminalWorkspace session end", () => {
     let release: (value: string) => void = () => {};
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.create") return JSON.stringify({ id: "slow-1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([]);
       if (name === "terminal.read") {
@@ -1567,6 +1577,7 @@ describe("TerminalWorkspace session end", () => {
     let attempts = 0;
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.list") return JSON.stringify([{ id: "t1", kind: "pty" }]);
       if (name === "terminal.read") {
@@ -1836,6 +1847,7 @@ describe("TerminalWorkspace recovery", () => {
         return JSON.stringify([{ id: "t1", kind: "pty", started_at_ms: 1_000 }]);
       }
       if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
       if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
       if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
       throw new Error(`the test did not expect a ${name} call`);
@@ -1934,6 +1946,83 @@ describe("TerminalWorkspace recovery", () => {
     );
     expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.getByRole("tab", { name: /pty · / })).toBeInTheDocument();
+  });
+});
+
+describe("TerminalWorkspace session transaction", () => {
+  it("begins the session transaction before the page reads, writes or resizes the session", async () => {
+    const order: string[] = [];
+    const base = callToolMock.getMockImplementation()!;
+    callToolMock.mockImplementation(async (grant, name, args) => {
+      order.push(name);
+      return base(grant, name, args);
+    });
+
+    render(<TerminalWorkspace grant={GRANT} />);
+    await startPtyTab();
+    await waitFor(() => expect(order).toContain("terminal.read"));
+    await waitFor(() => expect(mockedXterm.instances[0].onData).toHaveBeenCalled());
+    const onData = mockedXterm.instances[0].onData.mock.calls[0][0] as (data: string) => void;
+    await act(async () => {
+      onData("x");
+    });
+    await waitFor(() => expect(order).toContain("terminal.write"));
+
+    const begin = order.indexOf("txn.begin");
+    expect(begin).toBeGreaterThan(order.indexOf("terminal.create"));
+    expect(callToolMock).toHaveBeenCalledWith(GRANT, "txn.begin", {
+      session: "t1",
+      purpose: "the operator's terminal session"
+    });
+    for (const name of ["terminal.read", "terminal.write", "terminal.resize"]) {
+      const at = order.indexOf(name);
+      if (at !== -1) expect(at, `${name} ran before txn.begin`).toBeGreaterThan(begin);
+    }
+  });
+
+  it("reports a txn.begin refusal without adding a tab or starting reads, even when close is gated", async () => {
+    const refusal = "txn.begin: txn_already_open: the session already has a working transaction";
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") return JSON.stringify([]);
+      if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") throw new ToolError(refusal, 200, null, true);
+      if (name === "terminal.close") {
+        throw new ToolError("terminal.close: session_required: no working transaction", 200, null, true);
+      }
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+
+    const shown = await screen.findByText(
+      "Could not open the session. Check the connection details, then try again."
+    );
+    expect(shown).toHaveAttribute("title", refusal);
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(callToolMock.mock.calls.filter(([, name]) => name === "terminal.read")).toHaveLength(0);
+    await waitFor(() =>
+      expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.close", { id: "t1" })
+    );
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("ends a normally closed session through terminal.close", async () => {
+    render(<TerminalWorkspace grant={GRANT} />);
+    await startPtyTab();
+    await waitFor(() =>
+      expect(callToolMock).toHaveBeenCalledWith(GRANT, "txn.begin", {
+        session: "t1",
+        purpose: "the operator's terminal session"
+      })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Close pty · / }));
+    const dialog = await screen.findByRole("dialog", { name: /^Close pty · / });
+    fireEvent.click(within(dialog).getByRole("button", { name: "End session" }));
+
+    await waitFor(() => expect(screen.queryByRole("tab")).not.toBeInTheDocument());
+    expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.close", { id: "t1" });
   });
 });
 

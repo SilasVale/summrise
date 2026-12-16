@@ -1146,6 +1146,25 @@ function apiReply(request, url) {
         result: { content: [{ type: 'text', text: JSON.stringify({ id: `gate-pty-${state.created}` }) }] }
       });
     }
+    // The page's terminal work rides the session's transaction: it begins one after
+    // `terminal.create`, and `terminal.close` ends that transaction with the session. The fixture
+    // answers the begin the way the device does; the device's own tests own the policy.
+    if (name === 'txn.begin') {
+      return json({
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                txn: `gate-txn-${state.created}`,
+                started_at_ms: NOW,
+                goal_at_start: null
+              })
+            }
+          ]
+        }
+      });
+    }
     if (name === 'terminal.resize') {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ rows: 24, cols: 80 }) }] } });
     }
