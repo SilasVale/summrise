@@ -45,7 +45,8 @@
 //! ## Reuse seam for the deferred S4b `journal_fanout` fixture
 //!
 //! `tests/journal_fanout.rs` is **not present**: the real-process J-read fixture (T5) is deferred
-//! to C5c-2/C5c-6, so no real-process J cookie is minted here and no test-only auth bypass exists.
+//! to C5c-6 (C5c-2 landed without it), so no real-process J cookie is minted here and no
+//! test-only auth bypass exists.
 //! The in-process production read adapters are proven in `entry::reads::tests` against the real
 //! control role and a real loopback mesh. This module remains the shared two-process fixture for
 //! that lane when it lands: [`Fixture`] owns the seed/start/HTTP helpers, and [`read_events`],
