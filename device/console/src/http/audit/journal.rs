@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::channels::Reply;
+use crate::http::audit::LiveToolsError;
 use crate::http::reply::{error_code, error_message, tool_result, tool_text};
-use crate::http::tools::LiveToolsError;
 use crate::http::{
     audit_device_id, owned_address, unknown_device, ApiError, AppState, OperatorSession,
 };

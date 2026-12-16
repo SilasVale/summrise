@@ -2,17 +2,20 @@
 
 > In a hurry? [`QUICKSTART.md`](QUICKSTART.md) is the five-minute path from an installed device to a working client; this document is the long form.
 
-The console carries a standard streamable-HTTP MCP endpoint for each device, plus one aggregate endpoint for a token that spans several. It is **not** the page's
-`POST /mcp` envelope: that route belongs to the console's own page and requires an operator session.
-This endpoint is for an MCP client (DeepSeek Harness, any `StreamableHTTPClientTransport`), and its
-credential is a bearer the console accepts: a console-signed grant for a session, or a permanent token
-for a configuration that must not change.
+The hub entry carries a standard streamable-HTTP MCP endpoint for each device, plus one aggregate
+endpoint for a token that spans several. It is **not** the page's `POST /mcp` envelope: that route
+on the same hub-entry origin belongs to the page and takes its principal credential. This endpoint
+is for an MCP client (DeepSeek Harness, any `StreamableHTTPClientTransport`), and its credential
+is a bearer the hub entry accepts: a signed grant for a session, or a permanent token for a
+configuration that must not change. S5 P3 retired the console's own `/mcp*` rows; the doors are
+the hub entry's (`device/device/src/entry/mcp/`), and the path and bearer are unchanged from the
+console's contract. In the examples below, `<console>` names the hub-entry origin that serves the
+page and the MCP door.
 
-The hub did not change that contract: the path and the bearer are the same. What can appear behind the
-endpoint is larger. The device advertises its built-in tools plus every running plugin's tools; the
-console reads that live list for the page and the token form, and the endpoint forwards `tools/list`
-to the device so the client sees the same catalogue. A plugin tool is called exactly like a built-in,
-with the same token scope and the same audit row.
+What can appear behind the endpoint is larger than the static registry. The device advertises its
+built-in tools plus every running plugin's tools; the endpoint forwards `tools/list` to the device
+so the client sees the same catalogue. A plugin tool is called exactly like a built-in, with the
+same token scope and the same audit row.
 
 ## The page's own `/mcp` call
 
@@ -161,21 +164,23 @@ it was created with. An **aggregate** token is bound to the list of devices it w
 [One endpoint for several devices](#one-endpoint-for-several-devices). The path must match: a device token for device A sent to `/mcp/<device B>` is refused with `401`, and
 a tool outside its set never reaches the device, because the minted grant does not name it.
 A token is not an operator session: it cannot mint grants, list devices, read the audit, or create
-another token. The console accepts at most 64 tokens.
+another token. The control role accepts at most 64 tokens per workspace.
 
 ### Plugin tools in the scope
 
 A plugin tool enters a token's scope the same way a built-in does, with one device-side fact the
-console checks first. When a token names a tool outside the built-in registry, the console reads the
-device's live `tools/list` at mint time: the name is accepted only if the device advertises it. If
-the machine is offline the request is refused with `unknown_tool` and "connect the machine, then mint
-the token" — rather than minting a scope that may be a typo. An **aggregate** token stays on the
-static registry in v1: a plugin tool is per-device, so it is refused with a sentence that says so.
+control role checks first. When a token names a tool outside the built-in registry, the control role
+reads the machine's advertised tools from the presence seam at mint time: the name is accepted only
+if the device advertises it. If the machine is offline the request is refused with `unknown_tool`
+and "connect the machine, then mint the token" — rather than minting a scope that may be a typo.
+An **aggregate** token stays on the static registry in v1: a plugin tool is per-device, so it is
+refused with a sentence that says so.
 
-The page no longer reads a per-device catalogue. Its one catalogue is the console's static `GET /tools`
-registry, which answers `{name, destructive, description}` for the built-in tools; the page caches that
-answer for the session, and when the registry cannot be read (an empty answer or a transport failure) it
-keeps the embedded built-in fallback list and never prints a destructive count it did not read.
+The page no longer reads a per-device catalogue. Its one catalogue is the control role's static
+`GET /tools` registry, which answers `{name, destructive, description}` for the built-in tools; the
+page caches that answer for the session, and when the registry cannot be read (an empty answer or a
+transport failure) it keeps the embedded built-in fallback list and never prints a destructive count
+it did not read.
 **Device → Tools**, the plugin section and the token form all count that static catalogue; an offline
 machine still lists its built-in tools and is named as offline in the token form's coverage. The old
 per-device `GET /fleet/:id/tools` read is retired. A machine's own `tools/list` over MCP remains the live
@@ -523,8 +528,8 @@ Both forms need the two edge headers if the console is behind Cloudflare Access 
 ## Cloudflare Access
 
 The endpoint must be its own Access application for `console.example.com/mcp/*` — the wildcard path,
-**not** the exact `/mcp`, which is the console page's own envelope and must keep its operator-session
-gate:
+**not** the exact `/mcp`, which is the hub entry page's own envelope and takes the page's principal
+credential rather than an MCP bearer:
 
 - **bypass** — the bearer (a signed grant or an `srm_` token) is the credential; the client sends no
   Access headers; or

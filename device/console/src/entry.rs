@@ -3,10 +3,10 @@
 //! C4 of C5b M3b removed the unary entry arms (`auth.exchange`, `auth.refresh`, `route.grant`,
 //! `http.request`) from the console: they now belong to `summrise-control` and the device entry.
 //! What the console keeps is the stream carrier the device's entry door opens on its channel:
-//! one `stream.request` opens an inner page stream (the `/ops/frames` feed) and relays its frames
-//! down the channel, and the upstream receive arm feeds that stream. The assertion is still
-//! verified against the console's own root key; the claimed route is checked against its own
-//! forwardable enumeration (the claim is never believed on its own).
+//! one `stream.request` opens an inner route stream and relays its frames down the channel, and
+//! the upstream receive arm feeds that stream. The assertion is still verified against the
+//! console's own root key; the claimed route is checked against its own forwardable enumeration
+//! (the claim is never believed on its own).
 //!
 //! **The assertion is the only thing that left.** The reply carries no session and no secret;
 //! a refusal is one closed code and nothing else.
@@ -19,13 +19,11 @@ use axum::Router;
 #[cfg(test)]
 use serde_json::{json, Value};
 #[cfg(test)]
-use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame, EntryStreamUp};
+use summrise_protocol::{EntryStreamFrame, EntryStreamUp};
 
 mod audit;
 
 mod dispatch;
-
-mod frames;
 
 mod stream;
 
@@ -46,9 +44,8 @@ mod tests_stream;
 
 #[cfg(test)]
 mod tests {
-    use super::frames::frames_stream;
     use super::*;
-    use crate::config::{Config, OpsPolicy};
+    use crate::config::Config;
     use crate::http::{AppState, Console};
     use crate::workspace::PrincipalId;
     use summrise_protocol::StreamKind;
@@ -148,12 +145,8 @@ mod tests {
             data: dir.path().to_path_buf(),
             bind: "127.0.0.1".parse().unwrap(),
             port: 0,
-            ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
-            ops_frame_upstream: None,
-            ops_device_token_file: None,
-            ops_frame_device: None,
             version: "entry-test".to_owned(),
             entry_listener: true,
         };
@@ -300,146 +293,5 @@ mod tests {
                 "an error terminal is never followed by an end: {frames:?}"
             );
         }
-    }
-
-    // --- S2: the `/ops/frames` stream half reads the frame hub ---
-
-    /// One `stream.request` body for the WS-only frames route, with its `?target=` query.
-    fn frames_body(assertion: &str, query: Option<&str>, request_id: &str) -> Value {
-        let mut body = stream_body(assertion, "ops.frames", "/ops/frames", request_id);
-        body["query"] = match query {
-            Some(query) => json!(query),
-            None => Value::Null,
-        };
-        body
-    }
-
-    /// The JSON one stream chunk carried, decoded from its base64 body.
-    fn chunk_json(frame: &EntryStreamFrame) -> Value {
-        let bytes = crate::captures::decode_base64(
-            frame.body_b64.as_deref().expect("a chunk carries a body"),
-        )
-        .expect("the chunk body is base64");
-        serde_json::from_slice(&bytes).expect("the chunk body is JSON")
-    }
-
-    #[tokio::test]
-    async fn frames_stream_relays_hub_messages_and_ends_after_e6() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let assertion = minted_assertion(&console);
-        let registry = app.ops_frames_registry().clone();
-        registry.install_test_feed("t1");
-        let (stream_handler, _up) = stream_handlers(console.router(), &app);
-        let (sink, frames) = collecting_sink();
-        let task = tokio::spawn(stream_handler(
-            caller_id(),
-            EntryCall::new(
-                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
-                frames_body(
-                    &assertion,
-                    Some("target=t1"),
-                    "77777777777777777777777777777777",
-                ),
-            ),
-            sink,
-        ));
-        // The handler takes its subscription asynchronously: a broadcast with no receiver
-        // drops a message, so a publish waits for the viewer count it creates.
-        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
-        while registry.counts().viewers != 1 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the frame subscription is taken"
-            );
-            tokio::task::yield_now().await;
-        }
-        registry.publish_test("t1", json!({ "frame": { "frame_id": "dev:1:7" } }));
-        registry.publish_test("t1", json!({ "gap": { "reason": "relay_rejected" } }));
-        registry.publish_test(
-            "t1",
-            json!({
-                "empty_state": { "code": "E6-no-managed-chrome", "key": "E6" },
-                "transport": "none",
-                "label": "no managed Chrome pack",
-            }),
-        );
-        let outcome = tokio::time::timeout(tokio::time::Duration::from_secs(5), task)
-            .await
-            .expect("E6 ends the stream")
-            .expect("the stream task joins");
-        assert_eq!(outcome, None, "an opened stream sends no unary reply");
-        let frames = frames.lock().unwrap();
-        assert_stream_frame_discipline(&frames);
-        assert_eq!(
-            frames.len(),
-            4,
-            "two hub messages, E6 and one end: {frames:?}"
-        );
-        assert_eq!(chunk_json(&frames[0])["frame"]["frame_id"], "dev:1:7");
-        assert_eq!(chunk_json(&frames[1])["gap"]["reason"], "relay_rejected");
-        assert_eq!(
-            chunk_json(&frames[2])["empty_state"]["key"],
-            "E6",
-            "E6 is relayed verbatim"
-        );
-        assert_eq!(frames[3].kind, StreamKind::End);
-        assert_eq!(
-            registry.counts().viewers,
-            0,
-            "the subscription is released with the body"
-        );
-    }
-
-    #[tokio::test]
-    async fn frames_stream_refuses_when_the_hub_is_full() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let assertion = minted_assertion(&console);
-        let registry = app.ops_frames_registry().clone();
-        registry.install_test_feed("t1");
-        let held = registry.fill_test_viewers(&app, "t1");
-        let (stream_handler, _up) = stream_handlers(console.router(), &app);
-        let (sink, frames) = collecting_sink();
-        let refused = stream_handler(
-            caller_id(),
-            EntryCall::new(
-                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
-                frames_body(
-                    &assertion,
-                    Some("target=t1"),
-                    "88888888888888888888888888888888",
-                ),
-            ),
-            sink,
-        )
-        .await;
-        assert_eq!(refused, Some(EntryReply::refused("viewer_limit")));
-        assert!(
-            frames.lock().unwrap().is_empty(),
-            "a refused stream sends no frames"
-        );
-        drop(held);
-    }
-
-    #[tokio::test]
-    async fn frames_stream_without_a_resolvable_target_keeps_the_route_answer() {
-        let (console, _dir) = console();
-        let app = console.app();
-        // No target named and no fixed target configured: the WS door would be list-only, and
-        // the stream half has no hub to read, so the caller keeps the route's ordinary answer.
-        assert!(
-            frames_stream(&app, &json!({ "query": null }), caller_id().as_str())
-                .await
-                .is_none()
-        );
-        // An invalid target is refused by that same route answer, not turned into a hub read.
-        assert!(frames_stream(
-            &app,
-            &json!({ "query": "target=a/b" }),
-            caller_id().as_str()
-        )
-        .await
-        .is_none());
     }
 }

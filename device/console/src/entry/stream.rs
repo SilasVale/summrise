@@ -1,8 +1,7 @@
 //! The stream half of the entry door (C3-4/N2): opening one inner stream and carrying it.
 //!
 //! `stream_request` opens one stream through `stream_dispatch`, writes the one `entry_route`
-//! row, and turns the inner body into bounded `entry.stream.v1` frames; the `/ops/frames`
-//! branch that reads the frame hub is [`super::frames::frames_stream`]; `stream_up_receive` is
+//! row, and turns the inner body into bounded `entry.stream.v1` frames; `stream_up_receive` is
 //! the upstream arm that judges one frame and forwards at most once. The body/header helpers and
 //! the `entry_route` audit row live in [`super::audit`].
 
@@ -23,6 +22,51 @@ use crate::http::AppState;
 
 use super::audit::{audit_http_dispatch, base64_encode, http_header_forwarded};
 use super::{verify_assertion, EntryStreamSink, FeedKey};
+
+/// Standard, padded base64, decoded for the entry's `body_b64` carrier.
+///
+/// The console needs exactly one direction and one alphabet here (the entry's stream-open body),
+/// so the dozen lines live beside their one caller instead of a new dependency.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let chunks = bytes.len() / 4;
+    let mut out = Vec::with_capacity(chunks * 3);
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let last = index + 1 == chunks;
+        let mut values = [0u8; 4];
+        let mut padding = 0usize;
+        for (slot, byte) in chunk.iter().copied().enumerate() {
+            values[slot] = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' => {
+                    padding += 1;
+                    0
+                }
+                _ => return None,
+            };
+        }
+        // At most two characters are padding, and only the final chunk may carry any: `=AAA` and
+        // `AA=A` are not base64, and neither is a `=` in the middle of a long body.
+        if padding > 2 || (padding > 0 && !last) || chunk[..4 - padding].contains(&b'=') {
+            return None;
+        }
+        out.push((values[0] << 2) | (values[1] >> 4));
+        if padding < 2 {
+            out.push((values[1] << 4) | (values[2] >> 2));
+        }
+        if padding < 1 {
+            out.push((values[2] << 6) | values[3]);
+        }
+    }
+    Some(out)
+}
 
 /// What opening one stream settled: the inner response to carry, or the one pre-open refusal.
 pub(super) enum StreamOpen {
@@ -227,7 +271,7 @@ async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> Strea
     let request_bytes = match body.get("body_b64") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::String(text)) if text.is_empty() => Vec::new(),
-        Some(Value::String(text)) => match crate::captures::decode_base64(text) {
+        Some(Value::String(text)) => match decode_base64(text) {
             Some(bytes) => bytes,
             None => {
                 return StreamOpen::Refused {
@@ -250,16 +294,6 @@ async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> Strea
             reply: EntryReply::refused("route_mismatch"),
             actor: Some(actor),
         };
-    }
-    // `/ops/frames` is WebSocket-only: the router answers a plain GET with 501, so the stream
-    // half reads the same frame hub a viewer socket reads. The target is the request's
-    // `?target=` query - the key the channel registration already carries - resolved through
-    // the registry's own fixed-target rule. A request the WS door would serve list-only, or
-    // refuse, keeps the route's ordinary answer (the branch falls through).
-    if claimed_route == "ops.frames" && method == "GET" && path == "/ops/frames" {
-        if let Some(opened) = super::frames::frames_stream(app, body, &actor).await {
-            return opened;
-        }
     }
     let method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
     let uri = match body.get("query").and_then(Value::as_str) {

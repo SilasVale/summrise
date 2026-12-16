@@ -36,15 +36,11 @@ impl Inner {
             return Some(Operator {
                 email: entry.email.clone(),
                 via: "entry",
-                role: entry.role,
-                principal: entry.principal,
             });
         }
-        self.session_from(headers).map(|session| Operator {
+        self.session_from(headers).map(|_session| Operator {
             email: None,
             via: "session",
-            role: session.role,
-            principal: session.principal,
         })
     }
 

@@ -103,5 +103,6 @@ and exactly one destination/tab carries `aria-current` at a time — there is no
 rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail
 labels the fifth destination **Device**, as the product statement calls it; the **Machine** tab
 inside it keeps its own name. The gated Ops workspace that was an alternate shell with its own
-status bar retired on 2026-12-14; its browser takeover card now lives on Device > Screen, and no Ops
-tree may be mounted beside the hub shell again.
+status bar retired on 2026-12-14; its browser takeover card retired with the Ops surface in S5 P2
+(Device > Screen keeps screen capture and the MCP browser controls), and no Ops tree may be mounted
+beside the hub shell again.

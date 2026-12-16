@@ -276,7 +276,7 @@ async fn the_identity_document_refuses_a_missing_or_unbounded_nonce() {
 
 /// **NO DEVICE API IS PUBLIC.** The loopback API's names are not routes on the public door:
 /// unknown ones are the closed 404, and the two that are matrix rows now (`/mcp`,
-/// `/ops/frames`) answer their row's 501 - never a device API answer. The panel token's only
+/// `/mcp`) answer their row's 501 - never a device API answer. The panel token's only
 /// carrier (its meta tag) is never rendered.
 #[tokio::test]
 async fn the_public_router_serves_no_device_api_route() {
@@ -611,8 +611,6 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                 && route.id.as_str() != "events.stream"
                 // N8 mounted `GET /terminal/:device/:session/stream` for the same reason.
                 && route.id.as_str() != "terminal.stream"
-                // N7 mounted `GET /ops/frames` for the same reason.
-                && route.id.as_str() != "ops.frames"
                 // S4 mounted the three MCP rows (`mcp.aggregate` is Control-class but served by
                 // the hub MCP door; `mcp.proxy`/`mcp.device` are Target-class and no longer the
                 // S1 browser relay). Their closed gate is asserted by `the_mcp_rows_*` below.
@@ -817,7 +815,6 @@ async fn c36_placeholders_still_answer_501() {
     let door = test_support::start().await;
     for (path, route) in [
         ("/events", "events.stream"),
-        ("/ops/frames", "ops.frames"),
         ("/terminal/dev1/sess1/stream", "terminal.stream"),
     ] {
         let answer = ask(&door, "GET", path, "").await;
@@ -840,12 +837,7 @@ async fn c36_placeholders_still_answer_501() {
 #[tokio::test]
 async fn c36_wrong_method_stays_closed_404() {
     let door = test_support::start().await;
-    for path in [
-        "/events",
-        "/ops/frames",
-        "/terminal/dev1/sess1/stream",
-        "/activity/shot/dev1/id1",
-    ] {
+    for path in ["/events", "/terminal/dev1/sess1/stream"] {
         let answer = ask(&door, "POST", path, "").await;
         assert_eq!(status_code(&answer), 404, "{path}");
         let body = json_body(&answer);
@@ -860,11 +852,32 @@ async fn c36_wrong_method_stays_closed_404() {
 fn registry_same_key_shares_one_feed() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
-    let second = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let first = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
+    let second = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(Arc::ptr_eq(&first, &second));
-    assert!(registry.evict(&FeedKey::OpsFrames));
-    let third = registry.get_or_create(FeedKey::OpsFrames, limits);
+    assert!(registry.evict(&FeedKey::Terminal {
+        device: "dev-ops".to_owned(),
+        session: "sess-ops".to_owned()
+    }));
+    let third = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(!Arc::ptr_eq(&first, &third));
 }
 
@@ -891,10 +904,9 @@ fn registry_keys_do_not_cross_sessions() {
             device: "dev2".to_owned(),
             session: "sess2".to_owned(),
         },
-        FeedKey::OpsFrames,
     ];
     let unique: HashSet<&FeedKey> = keys.iter().collect();
-    assert_eq!(unique.len(), keys.len(), "the five keys are distinct");
+    assert_eq!(unique.len(), keys.len(), "the four keys are distinct");
 
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
@@ -923,14 +935,29 @@ fn registry_resubscribe_distinguishes_ended_vs_full() {
     let limits = RelayLimits::default();
 
     // (a) terminal: replaced exactly once by the open path.
-    let (ended, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (ended, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener);
-    registry.finish_open(&FeedKey::OpsFrames);
+    registry.finish_open(&FeedKey::Terminal {
+        device: "dev-ops".to_owned(),
+        session: "sess-ops".to_owned(),
+    });
     assert!(ended.subscribe(&caps).is_some());
     ended.end(StreamEnd::UpstreamEnd);
     assert!(ended.is_ended());
     assert!(ended.subscribe(&caps).is_none());
-    let (replacement, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (replacement, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener);
     assert!(!Arc::ptr_eq(&ended, &replacement));
     assert!(replacement.subscribe(&caps).is_some());
@@ -970,8 +997,20 @@ fn viewer_caps_bound_across_feeds() {
         viewers_per_feed: 64,
         ..RelayLimits::default()
     };
-    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
-    let second = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let first = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
+    let second = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     let caps = Arc::new(ViewerCaps::new(16));
     let mut viewers = Vec::new();
     for index in 0..16 {
@@ -1004,26 +1043,77 @@ fn door_state_clone_shares_registry() {
 fn registry_open_once_is_atomic() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let (feed, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (feed, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener);
-    let (again, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (again, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(!opener, "the key is already opening");
     assert!(Arc::ptr_eq(&feed, &again));
-    registry.finish_open(&FeedKey::OpsFrames);
-    let (after, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    registry.finish_open(&FeedKey::Terminal {
+        device: "dev-ops".to_owned(),
+        session: "sess-ops".to_owned(),
+    });
+    let (after, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(!opener, "a live feed is not reopened");
     assert!(Arc::ptr_eq(&feed, &after));
 
-    let foreign = StreamRegistry::default().get_or_create(FeedKey::OpsFrames, limits);
-    assert!(!registry.evict_if_same(&FeedKey::OpsFrames, &foreign));
-    let still = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let foreign = StreamRegistry::default().get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
+    assert!(!registry.evict_if_same(
+        &FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned()
+        },
+        &foreign
+    ));
+    let still = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(
         Arc::ptr_eq(&feed, &still),
         "a foreign cleanup deleted nothing"
     );
 
-    assert!(registry.evict_if_same(&FeedKey::OpsFrames, &feed));
-    let (fresh, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    assert!(registry.evict_if_same(
+        &FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned()
+        },
+        &feed
+    ));
+    let (fresh, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener, "an evicted key opens again");
     assert!(!Arc::ptr_eq(&feed, &fresh));
 }

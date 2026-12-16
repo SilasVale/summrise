@@ -118,8 +118,8 @@ async fn entry_stream_request_spawns_through_the_pump_channel() {
             "body": {
                 "schema": "entry.request.v1",
                 "method": "GET",
-                "route": "ops.frames",
-                "path": "/ops/frames",
+                "route": "terminal.stream",
+                "path": "/terminal/dev-1/session-1/stream",
                 "query": "target=cdp-1",
                 "headers": {},
                 "body_b64": null,
@@ -195,8 +195,8 @@ async fn two_streams_pump_with_frame_id_isolation() {
                 "body": {
                     "schema": "entry.request.v1",
                     "method": "GET",
-                    "route": "ops.frames",
-                    "path": "/ops/frames",
+                    "route": "terminal.stream",
+                    "path": "/terminal/device-1/session-1/stream",
                     "query": format!("target={target}"),
                     "headers": {},
                     "body_b64": null,

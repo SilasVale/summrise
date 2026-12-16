@@ -4,8 +4,7 @@
 //! These tests live beside the door they pin instead of in [`super::tests`]; the
 //! shared fixtures (`console`, `minted_assertion`, `stream_body`,
 //! `collecting_sink`, `stream_handlers`, `assert_stream_frame_discipline`) stay
-//! there and are lent to this module at `pub(super)`. The `/ops/frames` tests
-//! stay in [`super::tests`] for now and use the same fixtures from there.
+//! there and are lent to this module at `pub(super)`.
 
 #[cfg(test)]
 mod tests {

@@ -74,11 +74,7 @@ async fn revoking_an_accepted_subscription_is_disconnected_and_cleans_its_sink()
 #[tokio::test]
 async fn a_b_session_cannot_subscribe_to_as_stream_or_read_its_events() {
     use crate::audit::{Audit, AuditDenied};
-    use crate::captures::Captures;
     use crate::workspace::{Workspace, WS_AUDIT_DENIED, WS_STREAM_DENIED};
-    // A 1×1 PNG, the same evidence the captures module stores byte for byte.
-    const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-
     let a = Workspace::fixture(1);
     let b = Workspace::fixture(2);
     let device = device_id();
@@ -96,16 +92,7 @@ async fn a_b_session_cannot_subscribe_to_as_stream_or_read_its_events() {
         "device_event": { "device": device, "event": { "seq": 7 } }
     }));
 
-    let captures = Captures::new();
-    let shot = captures
-        .remember_for(&device, ONE_PIXEL, &a.id)
-        .expect("a real PNG is evidence");
-
     // B is refused by every store, with no content and no frame bytes.
-    assert!(
-        captures.get_for(&device, &shot, &b.id).is_none(),
-        "B must get no capture bytes"
-    );
     assert_eq!(
         audit.events_after_for(&device, 0, &b.id),
         Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED))
@@ -136,7 +123,6 @@ async fn a_b_session_cannot_subscribe_to_as_stream_or_read_its_events() {
     assert!(lock(&registry.state.streams).is_empty());
 
     // The same calls from A succeed, without reclassifying B's refusal.
-    assert!(captures.get_for(&device, &shot, &a.id).is_some());
     assert_eq!(audit.events_after_for(&device, 0, &a.id).unwrap().len(), 1);
     let subscription = registry.subscribe_for(
         &device,

@@ -2,7 +2,6 @@
 //! signing keys, the in-process test server and device-channel plumbing.
 
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::http::header;
 use axum::http::Request;
 use axum::http::StatusCode;
@@ -14,7 +13,6 @@ use serde_json::json;
 use serde_json::Value;
 use std::fs;
 use std::net::Ipv4Addr;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -25,7 +23,6 @@ use std::time::Duration;
 use summrise_console::testing;
 use summrise_console::Config;
 use summrise_console::Console;
-use summrise_console::OpsPolicy;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -119,12 +116,8 @@ impl Fixture {
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             entry_listener: false,
-            ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
-            ops_frame_upstream: None,
-            ops_device_token_file: None,
-            ops_frame_device: None,
         };
         let clock = Arc::new(AtomicU64::new(START_MS));
         let reader = clock.clone();
@@ -171,25 +164,6 @@ impl Fixture {
 
     pub(crate) async fn authenticate(&self) -> String {
         authenticate_on(&self.console).await
-    }
-
-    /// A real member session: seed a join code in the console's own store, then spend it on the
-    /// kept `/join` route. `/members/join-codes` moved to the control role (C3), so the code is
-    /// seeded through the test-only `testing` seam instead of the removed HTTP route.
-    pub(crate) async fn member_session(&self) -> String {
-        let (code, _expires) = testing::seed_join_code(
-            &self.console,
-            summrise_console::workspace::Role::Member,
-            self.now_ms(),
-        )
-        .await
-        .expect("a join code is seeded");
-        let (status, body) = send(self.app(), post_json("/join", json!({ "code": code }))).await;
-        assert_eq!(status, StatusCode::OK, "join: {body}");
-        body["token"]
-            .as_str()
-            .expect("a member session token")
-            .to_owned()
     }
 
     /// Seed one outstanding enrollment code, as `POST /enroll` did before C3b removed the route.
@@ -271,96 +245,6 @@ impl Fixture {
         .await
         .expect("the grant is signed")
     }
-
-    /// `POST /tokens`: the operator's permanent-token mint, with every field named.
-    pub(crate) async fn create_token(
-        &self,
-        session: &str,
-        device_id: &str,
-        name: &str,
-        tools: &[&str],
-        allow_destructive: bool,
-    ) -> (StatusCode, Value) {
-        self.create_token_with_expiry(session, device_id, name, tools, allow_destructive, None)
-            .await
-    }
-
-    /// `POST /tokens` with an explicit lifetime, or with the field absent entirely when `None`:
-    /// permanence is the body's silence, not a sentinel.
-    pub(crate) async fn create_token_with_expiry(
-        &self,
-        session: &str,
-        device_id: &str,
-        name: &str,
-        tools: &[&str],
-        allow_destructive: bool,
-        expires_in_s: Option<u64>,
-    ) -> (StatusCode, Value) {
-        let _ = session;
-        let role = summrise_console::workspace::Role::Admin;
-        match testing::seed_token(
-            &self.console,
-            name,
-            Some(device_id),
-            None,
-            tools,
-            &[],
-            allow_destructive,
-            expires_in_s,
-            role,
-            self.now_ms(),
-        )
-        .await
-        {
-            Ok(body) => (StatusCode::CREATED, body),
-            Err(error) => (
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "seed_refused", "detail": error }),
-            ),
-        }
-    }
-
-    /// An aggregate token, as `POST /tokens` minted it before C3b removed the route: an explicit
-    /// device list, no single device, seeded through the test-only `testing` seam.
-    pub(crate) async fn create_aggregate_token(
-        &self,
-        session: &str,
-        name: &str,
-        device_ids: &[String],
-        tools: &[&str],
-    ) -> (StatusCode, Value) {
-        let _ = session;
-        let role = summrise_console::workspace::Role::Admin;
-        match testing::seed_token(
-            &self.console,
-            name,
-            None,
-            Some(device_ids),
-            tools,
-            &[],
-            false,
-            None,
-            role,
-            self.now_ms(),
-        )
-        .await
-        {
-            Ok(body) => (StatusCode::CREATED, body),
-            Err(error) => (
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "seed_refused", "detail": error }),
-            ),
-        }
-    }
-}
-
-/// The connection's peer address, exactly as axum's connect-info service inserts it before routing.
-pub(crate) fn from_peer(request: Request<Body>, peer: Ipv4Addr) -> Request<Body> {
-    let mut request = request;
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from((peer, 40_000))));
-    request
 }
 
 pub(crate) fn get(uri: &str, session: Option<&str>) -> Request<Body> {
@@ -376,16 +260,6 @@ pub(crate) fn post_json(uri: &str, body: Value) -> Request<Body> {
         .method("POST")
         .uri(uri)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("the request builds")
-}
-
-pub(crate) fn post_json_bearer(uri: &str, session: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {session}"))
         .body(Body::from(body.to_string()))
         .expect("the request builds")
 }
@@ -483,15 +357,6 @@ pub(crate) fn registration_token() -> [u8; 32] {
     token
 }
 
-pub(crate) fn decode_signature(hex_signature: &str) -> ed25519_dalek::Signature {
-    let bytes: Vec<u8> = (0..hex_signature.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&hex_signature[index..index + 2], 16).expect("hex"))
-        .collect();
-    let array: [u8; 64] = bytes.try_into().expect("a 64-byte signature");
-    ed25519_dalek::Signature::from_bytes(&array)
-}
-
 pub(crate) async fn register_fixture_device(fixture: &Fixture, key: &SigningKey) -> String {
     fixture.register(key).await.0
 }
@@ -510,18 +375,6 @@ pub(crate) async fn wait_until_online(app: Router, _session: &str, _device_id: &
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the channel never counted as online in /health");
-}
-
-/// Wait until the console has processed the dropped socket and `/health` counts no online device.
-pub(crate) async fn wait_until_offline(app: Router, _session: &str, _device_id: &str) -> Value {
-    for _ in 0..100 {
-        let (status, health) = send(app.clone(), get("/health", None)).await;
-        if status == StatusCode::OK && health["online"] == json!(0) {
-            return health;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the dropped channel still counts as online in /health");
 }
 
 // ---- the device channel and the operator's /mcp proxy -------------------------------------------
@@ -720,26 +573,6 @@ pub(crate) async fn answer_begin(socket: &mut DeviceSocket, frame: &Value, txn: 
     .await;
 }
 
-/// Answer a `txn.begin` with the device's already-open refusal, naming the record it kept.
-///
-/// A restart leaves the console's holder on the device; the refusal carries the open id and the
-/// purpose it declared in `structuredContent`, which is what lets a restarted console recover.
-pub(crate) async fn answer_already_open(
-    socket: &mut DeviceSocket,
-    frame: &Value,
-    txn: &str,
-    purpose: &str,
-) {
-    let mut answer_body = tools_call_answer(
-        frame["id"].clone(),
-        "txn.begin: txn_already_open: a transaction is already open for that scope; commit or \
-         abort it first",
-        true,
-    );
-    answer_body["result"]["structuredContent"] = json!({ "txn": txn, "purpose": purpose });
-    answer(socket, frame, answer_body).await;
-}
-
 /// The next frame must be a `tools/call` naming `tool`.
 pub(crate) async fn expect_call(socket: &mut DeviceSocket, tool: &str) -> Value {
     let frame = next_json_raw(socket).await;
@@ -850,36 +683,6 @@ pub(crate) fn seed_audit_file(fixture: &Fixture, name: &str, lines: &[Value]) {
         .expect("the lines are recorded");
 }
 
-/// One token record as persisted in `<data>/tokens.json`, found by id.
-///
-/// The token CRUD/list routes moved to the control role (C3), so a kept console test that needs a
-/// token fact reads the registry file the console still writes to.
-pub(crate) fn stored_token(fixture: &Fixture, id: &str) -> Value {
-    let text = fs::read_to_string(fixture.config.data.join("tokens.json"))
-        .expect("the tokens file is readable");
-    let records: Vec<Value> = serde_json::from_str(&text).expect("the tokens file is JSON");
-    records
-        .into_iter()
-        .find(|record| record["id"] == json!(id))
-        .unwrap_or_else(|| panic!("the token {id} is in the registry"))
-}
-
-/// Remove a seeded token's record from `<data>/tokens.json`.
-///
-/// This is the state a successful `DELETE /tokens/:id` leaves (the registry keeps no revoked flag,
-/// the record is gone). The caller reloads the console: `fixture.console = fixture.restart()`.
-pub(crate) fn drop_token_record(fixture: &Fixture, id: &str) {
-    let path = fixture.config.data.join("tokens.json");
-    let text = fs::read_to_string(&path).expect("the tokens file is readable");
-    let mut records: Vec<Value> = serde_json::from_str(&text).expect("the tokens file is JSON");
-    records.retain(|record| record["id"] != json!(id));
-    fs::write(
-        &path,
-        serde_json::to_string(&records).expect("the tokens file serializes"),
-    )
-    .expect("the token record is removed");
-}
-
 /// The audit lines as text, for "no body was logged" checks.
 pub(crate) fn audit_text(fixture: &Fixture) -> String {
     let mut text = String::new();
@@ -901,16 +704,6 @@ pub(crate) async fn connected_device(
     key: &SigningKey,
 ) -> (String, String, DeviceSocket) {
     connected_with(fixture, server, key, None).await
-}
-
-/// [`connected_device`] for a device that must carry a display name; see [`Fixture::register_named`].
-pub(crate) async fn connected_device_named(
-    fixture: &Fixture,
-    server: &TestServer,
-    key: &SigningKey,
-    name: &str,
-) -> (String, String, DeviceSocket) {
-    connected_with(fixture, server, key, Some(name)).await
 }
 
 async fn connected_with(
@@ -965,171 +758,6 @@ pub(crate) async fn present_device(
     (device_id, token, device)
 }
 
-/// A device whose status frame advertises the epoch pin (`features.control_state: 1`).
-///
-/// The compatibility branch signs an epoch-bearing grant only for a device that advertised the
-/// pin, so tests about the six-line grant bytes and epoch staleness need this setup. Waiting for
-/// `/fleet` to say online is the barrier: the console records the capability in the same status
-/// frame handler that makes the device online.
-pub(crate) async fn pinned_device(
-    fixture: &Fixture,
-    server: &TestServer,
-    key: &SigningKey,
-) -> (String, String, DeviceSocket) {
-    let (device_id, token, mut device) = connected_device(fixture, server, key).await;
-    device
-        .send(WsMessage::Text(
-            json!({
-                "host": { "machine": "workshop", "caps": [] },
-                "features": { "control_state": 1 }
-            })
-            .to_string(),
-        ))
-        .await
-        .expect("the status frame is sent");
-    let session = fixture.authenticate().await;
-    wait_until_online(fixture.app(), &session, &device_id).await;
-    (device_id, token, device)
-}
-
-// ---- the standard MCP endpoint -------------------------------------------------------------------
-
-/// Lowercase hex, as the grant header carries it.
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-pub(crate) fn standard_request(
-    device_id: &str,
-    authorization: Option<&str>,
-    content_type: Option<&str>,
-    accept: Option<&str>,
-    body: Body,
-) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri(format!("/mcp/{device_id}"));
-    if let Some(value) = authorization {
-        builder = builder.header(header::AUTHORIZATION, value);
-    }
-    if let Some(value) = content_type {
-        builder = builder.header(header::CONTENT_TYPE, value);
-    }
-    if let Some(value) = accept {
-        builder = builder.header(header::ACCEPT, value);
-    }
-    builder.body(body).expect("the request builds")
-}
-
-/// One standard MCP request with the grant in the header and the JSON-RPC body the endpoint reads.
-pub(crate) fn post_standard(device_id: &str, grant: &Value, body: Value) -> Request<Body> {
-    let bytes = serde_json::to_vec(grant).expect("the grant serializes");
-    let authorization = format!("Bearer {}", hex_encode(&bytes));
-    standard_request(
-        device_id,
-        Some(&authorization),
-        Some("application/json"),
-        Some("application/json, text/event-stream"),
-        Body::from(body.to_string()),
-    )
-}
-
-/// One standard MCP request with a permanent token in the header.
-pub(crate) fn post_token(device_id: &str, token: &str, body: Value) -> Request<Body> {
-    standard_request(
-        device_id,
-        Some(&format!("Bearer {token}")),
-        Some("application/json"),
-        Some("application/json, text/event-stream"),
-        Body::from(body.to_string()),
-    )
-}
-
-pub(crate) fn aggregate_request(token: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri("/mcp/all")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("the aggregate request builds")
-}
-
-/// One aggregate `tools/call` whose `device` argument is `device`.
-pub(crate) fn aggregate_call(token: &str, id: u64, device: &str) -> Request<Body> {
-    aggregate_request(
-        token,
-        json!({
-            "jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": {"name": "files.read", "arguments": {"path": "routed", "device": device}}
-        }),
-    )
-}
-
-pub(crate) async fn aggregate_token_for(
-    fixture: &Fixture,
-    session: &str,
-    ids: &[String],
-    tools: &[&str],
-) -> (String, String) {
-    let (status, created) = fixture
-        .create_aggregate_token(session, "aggregate", ids, tools)
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    (
-        created["id"].as_str().expect("a token id").to_owned(),
-        created["token"]
-            .as_str()
-            .expect("the one-time secret")
-            .to_owned(),
-    )
-}
-
-pub(crate) fn ping_request() -> Value {
-    json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })
-}
-
-pub(crate) async fn answer_error(socket: &mut DeviceSocket, frame: &Value, error: Value) {
-    let reply = json!({ "id": frame["id"].clone(), "error": error });
-    socket
-        .send(WsMessage::Text(reply.to_string()))
-        .await
-        .expect("the device answers");
-}
-
-pub(crate) fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method("GET")
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .expect("the request builds")
-}
-
-/// The session cookie a JSON sign-in sets; the cookie is the credential every operator route takes.
-pub(crate) async fn sign_in_cookie(fixture: &Fixture) -> String {
-    let (status, headers, _) = send_text(
-        fixture.app(),
-        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    headers
-        .get(header::SET_COOKIE)
-        .expect("a session cookie")
-        .to_str()
-        .expect("a cookie is ASCII")
-        .split(';')
-        .next()
-        .expect("the name=value pair")
-        .to_owned()
-}
-
 // ---- the machine's own record, and the window the page draws of it ------------------------------
 
 /// One `journal.read` answer as the device sends it: both ends of the retained journal, the window's
@@ -1149,51 +777,6 @@ pub(crate) fn journal_read_answer(
     })
 }
 
-// ---- the terminal stream: the page's one open connection per session --------------------------
-
-/// A raw HTTP/1.1 GET whose body is read as it arrives.
-///
-/// The SSE route never ends on its own while a session is live, so a tower `oneshot` (which waits
-/// for the whole body) cannot see it; this is the smallest client that can, and it reads the same
-/// socket the browser does.
-pub(crate) async fn raw_get(server: &TestServer, path: &str, headers: &str, until: &str) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut socket = tokio::net::TcpStream::connect(server.addr)
-        .await
-        .expect("a connection to the test server");
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nConnection: close\r\n{headers}\r\n"
-    );
-    socket
-        .write_all(request.as_bytes())
-        .await
-        .expect("the request is written");
-    let mut seen: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match tokio::time::timeout_at(deadline, socket.read(&mut chunk)).await {
-            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
-            Ok(Ok(read)) => {
-                seen.extend_from_slice(&chunk[..read]);
-                if String::from_utf8_lossy(&seen).contains(until) {
-                    break;
-                }
-            }
-        }
-    }
-    String::from_utf8_lossy(&seen).into_owned()
-}
-
-pub(crate) fn bearer(session: &str) -> String {
-    format!("Authorization: Bearer {session}\r\n")
-}
-
-/// One tool's text answer, as a device sends it: the MCP content envelope around JSON.
-pub(crate) fn tool_result(value: Value) -> Value {
-    json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": false })
-}
-
 /// A response that is not JSON: an image's exact bytes and headers.
 pub(crate) async fn send_bytes(
     app: Router,
@@ -1209,11 +792,10 @@ pub(crate) async fn send_bytes(
     (status, headers, bytes)
 }
 
-/// Whether a probe reads the answer body. An SSE answer never ends, so its row stops at the status.
+/// Whether a probe reads the answer body. Every remaining route answers a bounded body.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BodyRead {
     Read,
-    Drop,
 }
 
 pub(crate) struct Answer {
@@ -1237,7 +819,6 @@ pub(crate) async fn probe(app: Router, request: Request<Body>, read: BodyRead) -
             .await
             .expect("the body is readable")
             .to_vec(),
-        BodyRead::Drop => Vec::new(),
     };
     Answer {
         status,
@@ -1336,4 +917,39 @@ pub(crate) fn router_env() -> RouterEnv {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::set_var("SUMMRISE_P4_ROUTER", "0");
     RouterEnv { _lock: lock }
+}
+
+pub(crate) async fn answer_error(socket: &mut DeviceSocket, frame: &Value, error: Value) {
+    let reply = json!({ "id": frame["id"].clone(), "error": error });
+    socket
+        .send(WsMessage::Text(reply.to_string()))
+        .await
+        .expect("the device answers");
+}
+
+pub(crate) fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {
+    Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("the request builds")
+}
+
+pub(crate) async fn sign_in_cookie(fixture: &Fixture) -> String {
+    let (status, headers, _) = send_text(
+        fixture.app(),
+        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    headers
+        .get(header::SET_COOKIE)
+        .expect("a session cookie")
+        .to_str()
+        .expect("a cookie is ASCII")
+        .split(';')
+        .next()
+        .expect("the name=value pair")
+        .to_owned()
 }

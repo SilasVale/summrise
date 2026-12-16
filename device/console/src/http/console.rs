@@ -96,9 +96,7 @@ impl Console {
         // are what the fleet subtracts, so the registry must not read the wall clock itself.
         let now: Now = Arc::new(now);
         let audit = Audit::new(&config.data, audit_max_bytes);
-        let running = Arc::new(crate::running::Running::new(RUNS_MAX_PROXY_WAIT));
 
-        let ops_mode = ops::OpsMode::from_env();
         Ok(Console {
             inner: Arc::new(Inner {
                 operator_token,
@@ -108,7 +106,6 @@ impl Console {
                 sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),
                 devices: Mutex::new(devices),
                 tokens: Mutex::new(tokens),
-                captures: crate::captures::Captures::new(),
                 joins: Mutex::new(joins),
                 c1_assertions,
                 allowed_origins,
@@ -116,24 +113,13 @@ impl Console {
                 channels: ChannelRegistry::recording(audit.clone(), now.clone()),
                 audit,
                 denials: Denials::new(&config.data),
-                running,
                 mcp_timeout,
                 now,
                 started: Instant::now(),
                 version: config.version.clone(),
                 data: config.data.clone(),
                 revocations,
-                ops_policy: config.ops_policy.clone(),
                 txns: TxnBook::default(),
-                ops: ops::OpsHub::new(ops_mode),
-                ops_frames: ops::frames::FeedRegistry::new(ops::frames::FrameFeedSettings::new(
-                    config.ops_frame_upstream.clone(),
-                    match &config.ops_device_token_file {
-                        Some(path) => Some(load_ops_device_token(path)?),
-                        None => None,
-                    },
-                    config.ops_frame_device.clone(),
-                )),
                 entry_listener: config.entry_listener,
             }),
         })
@@ -141,9 +127,10 @@ impl Console {
 
     /// Resolve one service question in this console's own workspace, for a verified allow-list.
     ///
-    /// A library seam for the P4 router role: no route is mounted and no `/mcp/all` answer changes.
-    /// The workspace, its epoch and the caller's epoch come from verified console state, never from
-    /// the request, so a caller cannot name another workspace or replay a revoked credential.
+    /// A library seam for the P4 router role: no route is mounted (the console's `/mcp*` doors
+    /// retired in S5 P3). The workspace, its epoch and the caller's epoch come from verified
+    /// console state, never from the request, so a caller cannot name another workspace or replay a
+    /// revoked credential.
     pub fn resolve_service(
         &self,
         request: &summrise_protocol::ResolveRequest,
@@ -204,12 +191,11 @@ impl Console {
     /// the principal-assertion mint moved to `summrise-control` (or were retired/replaced there).
     /// C5c-3 moved the page origin to the device entry: the seven page-role routes (`/`, `/app`,
     /// `/favicon.ico`, `/assets/icon*`, `/events`) and the console `/next` row are no longer
-    /// mounted here. Every page-shaped path is a closed 404 (`http/middleware.rs::not_found`), the
-    /// entry serves the page and its assets, and the entry's `/next` owns login-code redemption
-    /// (C5c-2). What remains is the console rows still owned by later slices: `/auth`, `/session`,
-    /// `/logout` (C5c-5), the device channel and live tool catalogue (S5), `/join` (C5c-5),
-    /// `/mcp*` (S4/S5), the terminal stream (S3), `/audit*`, `/journal*`, `/denials`,
-    /// `/activity/shot` (S4b/S5), `/ops/*` (S5) and the installer rows (C5e).
+    /// mounted here. S5 P2/P3 retired the nine `/ops/*` rows, the three `/mcp*` doors, the terminal
+    /// stream, `/activity/shot` and `/fleet/:id/tools`: every page-shaped path is a closed 404
+    /// (`http/middleware.rs::not_found`). What remains is the console rows still owned by later
+    /// slices: `/auth`, `/session`, `/logout` (C5c-5), the device channel (C5d), `/join` (C5c-5),
+    /// `/audit*`, `/journal*`, `/denials` (S4b) and the installer rows (C5e).
     fn control_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
         vec![
             ("/health", get(health)),
@@ -220,25 +206,9 @@ impl Console {
             // (`POST /devices`) moved to the control role's pre-auth router; this row stays with
             // the channel until S5 deletes it.
             ("/devices/:id/channel", get(device_channel)),
-            // The page's live catalogue: the selected device's own `tools/list`, read over the same
-            // channel and operator scope `/mcp` uses. The console keeps no copy and no cache; a
-            // device that cannot answer is an offline state, never a fabricated list. The static
-            // `/tools` catalogue and `GET /fleet/:id/tools`'s retirement are S5/C3's.
-            ("/fleet/:id/tools", get(live_tool_catalogue)),
             // The one workspace-named route that stays with the console's own sessions until
             // C5c-5 retires it; it spends a join code and mints a session, no control handler.
             ("/join", post(join_workspace)),
-            ("/mcp", post(proxy_mcp)),
-            ("/mcp/all", post(aggregate_mcp)),
-            ("/mcp/:id", post(standard_mcp)),
-            // **THE TERMINAL'S OUTPUT AS ONE OPEN STREAM.** The page asked for each chunk with a
-            // `terminal.read` long-poll, so every answer cost a request and the device had no reader
-            // parked between them; a stream keeps the read parked and writes each answer down the
-            // connection the moment it lands, which is the shape the device's own panel always had.
-            (
-                "/terminal/:device/:session/stream",
-                get(terminal_stream::terminal_stream),
-            ),
             ("/audit", get(audit::list_audit)),
             // **THE INSTALLER THE CONSOLE WAS GIVEN.** The deployment stages
             // `SummriseSetup-<version>.exe` in `<data>/installer/`, and these two routes turn that
@@ -277,29 +247,9 @@ impl Console {
             // is what keeps the machine's own `call.*` pair for the read out of Activity.
             ("/journal/read", get(audit::journal_read)),
             ("/journal/day", get(audit::journal_day)),
-            // **THE FRAME ITSELF, NOT A DATA URL.** A screenshot can be megabytes; the event carries
-            // a same-origin path and this route answers the bytes, behind the same operator gate the
-            // page and `/audit` already use. The store is memory only, so an id that a restart or an
-            // older capture forgot is a JSON 404, never a broken image.
-            ("/activity/shot/:device/:id", get(audit::activity_shot)),
             // The same read as `/audit`, over the unauthenticated-refusal log. Operator-only: the
             // log holds what probing looks like, and it is surfaced read-only.
             ("/denials", get(audit::list_denials)),
-            // **THE AI OPS SURFACE — REGISTERED ONCE, OWNED HERE.** The whole table is in
-            // `ops::OPS_ROUTES`; M0 gave real query/events/capability/heartbeat/health handlers, and
-            // the replay and indexed frame-pack doors are implemented in their own modules. The
-            // capability layer below gates only `/ops/*`, so `/events` and every legacy route keep
-            // their exact bytes and 1.5 s poll. Never reopen this table in a later stage: add or
-            // replace the module under `ops/` instead.
-            ("/ops/query", get(ops::query::handle)),
-            ("/ops/events", get(ops::events::handle)),
-            ("/ops/capability", post(ops::capability::handle)),
-            ("/ops/heartbeat", post(ops::heartbeat::handle)),
-            ("/ops/frames", get(ops::frames::handle)),
-            ("/ops/replay", get(ops::replay::handle)),
-            ("/ops/frames/pack", get(ops::frames_pack::handle)),
-            ("/ops/health", get(ops::health::handle)),
-            ("/ops/takeover", post(ops::takeover::handle)),
         ]
     }
 
@@ -320,31 +270,14 @@ impl Console {
     /// the `/events` stream are the device entry's since C5c-3, so there is no page router to merge
     /// and no page gate to install.
     pub fn router(&self) -> Router {
-        // The table is the contract: every entry stays inside the namespace and is registered
-        // below. A new `/ops/*` route must be added to both or this assertion catches the drift.
-        debug_assert!(ops::OPS_ROUTES
-            .iter()
-            .all(|route| ops::is_ops_path(route.path)));
         let mut control: Router<AppState> = Router::new();
         for (path, route) in Self::control_route_table() {
             control = control.route(path, route);
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
-        let router = control
-            .layer(axum::middleware::from_fn(no_store))
-            // Innermost layer: a legacy path takes one `next.run` and is byte-identical; only the
-            // eight registered `/ops/*` routes get a viewer and a capability decision.
-            .layer(axum::middleware::from_fn_with_state(
-                self.inner.clone(),
-                ops_capability_gate,
-            ))
-            // CSRF-1 origin gate: outside the ops gate (a cross-origin /ops write answers
-            // csrf_origin_refused, not a capability decision). It covers every console row.
-            // Later-added layers run first, so this sits outside the ops gate above.
-            .layer(axum::middleware::from_fn_with_state(
-                self.inner.clone(),
-                origin_gate,
-            ));
+        let router = control.layer(axum::middleware::from_fn(no_store)).layer(
+            axum::middleware::from_fn_with_state(self.inner.clone(), origin_gate),
+        );
         // Outermost layer: every answer, from the installer's to the MCP door's, meets the client's
         // offered codings - and only a JSON one is taken up on the offer.
         let router = router.layer(CompressionLayer::new().compress_when(compressible()));

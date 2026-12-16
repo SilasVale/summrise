@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 31 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 16 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -27,13 +27,7 @@ enum Door {
     Public,
     CredentialInBody,
     Operator,
-    OperatorRole,
-    OperatorOps,
-    OperatorTakeover,
     DeviceToken,
-    FleetToken,
-    DeviceTokenOrGrant,
-    Heartbeat,
 }
 
 impl Door {
@@ -45,20 +39,8 @@ impl Door {
             Some(Door::Public)
         } else if cell.contains("credential in body") {
             Some(Door::CredentialInBody)
-        } else if cell.contains("heartbeat") {
-            Some(Door::Heartbeat)
-        } else if cell.contains("fleet token") {
-            Some(Door::FleetToken)
-        } else if cell.contains("device token or grant") {
-            Some(Door::DeviceTokenOrGrant)
         } else if cell.contains("device token") {
             Some(Door::DeviceToken)
-        } else if cell.contains("ops view grant") {
-            Some(Door::OperatorOps)
-        } else if cell.contains("takeover") {
-            Some(Door::OperatorTakeover)
-        } else if cell.contains("operator role") {
-            Some(Door::OperatorRole)
         } else if cell.contains("OperatorSession") {
             Some(Door::Operator)
         } else {
@@ -133,7 +115,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 31, "the doc names 31 method+path pairs");
+    assert_eq!(rows.len(), 16, "the doc names 16 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -215,14 +197,8 @@ async fn exercise_documented_row(
     match row.door {
         Door::Public => verify_public(fixture, row, &uri).await,
         Door::CredentialInBody => verify_credential_in_body(fixture, row).await,
-        Door::Operator | Door::OperatorOps | Door::OperatorTakeover | Door::Heartbeat => {
-            verify_operator(fixture, session, row, &uri).await
-        }
-        Door::OperatorRole => verify_operator_role(fixture, session, row, &uri).await,
+        Door::Operator => verify_operator(fixture, session, row, &uri).await,
         Door::DeviceToken => verify_device_token(fixture, session, row, &uri).await,
-        Door::FleetToken | Door::DeviceTokenOrGrant => {
-            verify_mcp_door(fixture, session, row, &uri).await
-        }
     }
 }
 
@@ -264,14 +240,6 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
             assert!(
                 probe_body.get("access").is_none(),
                 "/session carries no Access report: {probe_body}"
-            );
-        }
-        "/ops/health" => {
-            assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
-            assert!(
-                reply.json().is_object(),
-                "{} is a JSON diagnostic",
-                row.label()
             );
         }
         other => panic!("a public row with no probe: {other}"),
@@ -354,11 +322,7 @@ async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'
 
 /// The body a signed-in probe sends: the real shape where the handler reads one, `{}` elsewhere.
 fn operator_body(row: &DocRow) -> Option<Value> {
-    match row.path.as_str() {
-        "/mcp" => Some(json!({ "device_id": MATRIX_DEVICE, "request": {} })),
-        _ if row.method == "POST" => Some(json!({})),
-        _ => None,
-    }
+    (row.method == "POST").then(|| json!({}))
 }
 
 /// An `OperatorSession` row: anonymous is 401, and a real session is not refused as anonymous.
@@ -368,20 +332,10 @@ async fn verify_operator(
     row: &DocRow,
     uri: &str,
 ) -> Option<&'static str> {
-    // The SSE answers never end: their row is proven at the status line, not by reading.
-    let read = if matches!(
-        row.path.as_str(),
-        "/ops/events" | "/terminal/:device/:session/stream"
-    ) {
-        BodyRead::Drop
-    } else {
-        BodyRead::Read
-    };
-
     let anonymous = probe(
         fixture.app(),
         matrix_request(row.method, uri, None, operator_body(row)),
-        read,
+        BodyRead::Read,
     )
     .await;
     assert_eq!(
@@ -400,7 +354,7 @@ async fn verify_operator(
     let signed_in = probe(
         fixture.app(),
         matrix_request(row.method, uri, Some(&session), operator_body(row)),
-        read,
+        BodyRead::Read,
     )
     .await;
     assert_ne!(
@@ -409,65 +363,6 @@ async fn verify_operator(
         "{} accepts an operator session (got {})",
         row.label(),
         signed_in.status
-    );
-    None
-}
-
-/// A row that needs the operator role: a member session is authenticated but read-only.
-///
-/// The member is a real one: a join code minted by the admin session, spent on `/join`.
-async fn verify_operator_role(
-    fixture: &Fixture,
-    session: &str,
-    row: &DocRow,
-    uri: &str,
-) -> Option<&'static str> {
-    let read = if matches!(row.path.as_str(), "/terminal/:device/:session/stream") {
-        BodyRead::Drop
-    } else {
-        BodyRead::Read
-    };
-    let anonymous = probe(
-        fixture.app(),
-        matrix_request(row.method, uri, None, operator_body(row)),
-        read,
-    )
-    .await;
-    assert_eq!(
-        anonymous.status,
-        StatusCode::UNAUTHORIZED,
-        "{} refuses an anonymous caller",
-        row.label()
-    );
-
-    let admin = probe(
-        fixture.app(),
-        matrix_request(row.method, uri, Some(session), operator_body(row)),
-        read,
-    )
-    .await;
-    assert_ne!(
-        admin.status,
-        StatusCode::UNAUTHORIZED,
-        "{} accepts a session (got {})",
-        row.label(),
-        admin.status
-    );
-
-    // Read-only is not enough for a service call: the operator line answers 403.
-    let member = fixture.member_session().await;
-    let refused = probe(
-        fixture.app(),
-        matrix_request(row.method, uri, Some(&member), operator_body(row)),
-        read,
-    )
-    .await;
-    assert_eq!(
-        refused.status,
-        StatusCode::FORBIDDEN,
-        "{} refuses a member session (got {})",
-        row.label(),
-        refused.status
     );
     None
 }
@@ -509,34 +404,9 @@ async fn verify_device_token(
     None
 }
 
-/// An MCP door: no bearer and an operator session are both refused; these doors take a
-/// device/fleet token (or a grant).
-async fn verify_mcp_door(
-    fixture: &Fixture,
-    session: &str,
-    row: &DocRow,
-    uri: &str,
-) -> Option<&'static str> {
-    for (credential, bearer) in [("no bearer", None), ("an operator session", Some(session))] {
-        let reply = probe(
-            fixture.app(),
-            matrix_request("POST", uri, bearer, Some(json!({}))),
-            BodyRead::Read,
-        )
-        .await;
-        assert_eq!(
-            reply.status,
-            StatusCode::UNAUTHORIZED,
-            "{} refuses {credential}: it takes a device/fleet token",
-            row.label()
-        );
-    }
-    None
-}
-
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 31 pairs as a set, not just a count.
+/// is registered) this pins the 16 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let fixture = Fixture::new("route-method-matrix");
@@ -550,17 +420,7 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
         documented.entry(row.uri()).or_default().insert(row.method);
     }
 
-    let mut unverified = Vec::new();
     for (uri, methods) in &documented {
-        if uri.starts_with("/ops/") && uri.as_str() != "/ops/health" {
-            // The ops capability gate answers every /ops/* method before the router can report a
-            // 405, and its stream mode is process-global environment in this test binary: no
-            // in-process probe can ask the router here.
-            unverified.push(format!(
-                "PUT {uri}: the ops gate answers before method matching"
-            ));
-            continue;
-        }
         let request = matrix_request("PUT", uri, None, None);
         let reply = probe(fixture.app(), request, BodyRead::Read).await;
         assert_eq!(
@@ -585,16 +445,6 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
             "the router's methods for {uri} ({allow}) are the doc's"
         );
     }
-
-    let expected_unverified: Vec<String> = documented
-        .keys()
-        .filter(|uri| uri.starts_with("/ops/") && uri.as_str() != "/ops/health")
-        .map(|uri| format!("PUT {uri}: the ops gate answers before method matching"))
-        .collect();
-    assert_eq!(
-        unverified, expected_unverified,
-        "only the gated ops paths stay unproven"
-    );
 }
 
 /// The router is the list: every path the assembled router registers is in the doc. The runtime
@@ -638,7 +488,7 @@ fn every_registered_route_path_is_documented() {
             "{removed} left the console in C5c-3 but is still documented"
         );
     }
-    assert_eq!(registered.len(), 31, "31 method+path pairs over 31 paths");
+    assert_eq!(registered.len(), 16, "16 method+path pairs over 16 paths");
 }
 
 /// The 34 control pairs over 30 paths that C3b moved to `summrise-control` are gone from this

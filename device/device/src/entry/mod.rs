@@ -25,7 +25,6 @@ pub(crate) mod browser;
 pub(crate) mod directory;
 pub(crate) mod door;
 pub(crate) mod events;
-pub(crate) mod frames;
 pub(crate) mod headers;
 pub(crate) mod identity;
 pub(crate) mod mcp;
@@ -40,7 +39,6 @@ pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod upstream;
-pub(crate) mod ws;
 
 /// The in-process facts the hub entry needs to authenticate a browser assertion and answer the
 /// two sign-in bootstrap calls.

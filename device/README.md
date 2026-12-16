@@ -13,7 +13,7 @@ The workspace has twenty-one members (`device/Cargo.toml`), six of which own dec
 | `release` | the signed release document and its channels; **the one update decision** (`select`); the offline `summrise-release sign` tool | nothing at runtime |
 | `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (console **and** mesh facts), `<data>/launcher.pid`, `<data>/app.pid` |
 | `device` | the running app: sessions, HTTP/MCP, console and mesh channels, the hub entry's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json`, `<data>/console.json` (the console half; mesh fields are preserved), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the hub entry's audit index when this device is the hub; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
-| `console` | the operator's control plane: auth, device registry, grant signing, the device channel, the `/mcp` proxy and `/mcp/all` aggregate, the audit index | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
+| `console` | the operator's control plane: auth, device registry, grant signing, the device channel, the audit/journal/denials index and installer (the `/mcp*` doors are the hub entry's; the Ops workspace, terminal stream, screenshot store and live tool catalogue retired in S5 P2/P3) | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
@@ -301,8 +301,8 @@ the entry serves it at `/` and `/app` (the console serves none of it); `/next` i
 login-code route, and a `?code=` query on `/` is forwarded to it. The page asks for the operator
 token, exchanges it at `POST /auth`, and keeps the session token in memory, not in browser storage.
 
-A token can name several devices (`POST /tokens` with `device_ids`), and `POST /mcp/all` is the one
-standard MCP endpoint those tokens use: every tool takes a required `device` argument and every call
+A token can name several devices (`POST /tokens` with `device_ids`), and the hub entry's
+`POST /mcp/all` is the one standard MCP endpoint those tokens use: every tool takes a required `device` argument and every call
 still becomes an ordinary per-device sixty-second grant. Mint, list and revoke these tokens in one
 place, the **Connect a client** sheet's **Clients and tokens** tab, choosing **this machine** or
 **all machines** as the scope; there is no separate fleet-token page.
@@ -340,8 +340,8 @@ prints and removes unless `--keep`).
 
 ## Reading a device's state
 
-The console has no state route of its own, by design: the operator page at `/` reads a device by
-calling `/mcp` with a grant naming `state.get`. That tool (capability `state`, non-destructive)
+The hub entry has no state route of its own, by design: the operator page at `/` reads a device by
+calling the hub entry's `/mcp` door with a grant naming `state.get`. That tool (capability `state`, non-destructive)
 returns the same document `/api/state` would answer plus `health` — `status` (`ok` or `degraded`),
 the release `version`, the serving `pid`, and `poisoned`, which is `true` when `state.json` cannot be
 read. A poisoned document is a successful call with `state: null`, `health.status: "degraded"`,

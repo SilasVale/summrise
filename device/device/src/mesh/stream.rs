@@ -23,7 +23,7 @@
 //!   entry dials it and merges it into `/events`.
 //!
 //! A stream open naming another route is refused closed, never silently answered
-//! unary. `/ops/frames` is retired with the Ops surface (final-architecture
+//! unary. The old `/ops/frames` stream retired with the Ops surface (final-architecture
 //! 2026-12-15 §1.3).
 
 use super::*;

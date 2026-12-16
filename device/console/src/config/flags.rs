@@ -51,33 +51,6 @@ pub const MESH_BROKER_PIN_NEXT_FLAG: &str = "--mesh-broker-pin-next";
 /// The flag explicitly allowing plaintext HTTP to a non-local broker.
 pub const MESH_BROKER_ALLOW_INSECURE_FLAG: &str = "--mesh-broker-allow-insecure";
 
-/// Whether an authenticated operator may take the unredacted `/ops` view. On by default; the
-/// redacted read is always available.
-pub const OPS_VIEW_FLAG: &str = "--ops-view";
-
-/// Whether an authenticated operator may take over a device from `/ops`. Off by default.
-pub const OPS_TAKEOVER_FLAG: &str = "--ops-takeover";
-/// The flag naming the one upstream the frame relay may dial.
-///
-/// Optional. Without it the console relays no frames: the `/ops/frames` WebSocket upgrade fails
-/// closed instead of dialing something a request named. The value is a `ws://` or `wss://` URL and is
-/// the allowlist: nothing a client sends can replace it.
-pub const OPS_FRAME_UPSTREAM_FLAG: &str = "--ops-frame-upstream";
-
-/// The flag naming the private file holding the device capability token for that upstream.
-///
-/// Required with [`OPS_FRAME_UPSTREAM_FLAG`] and meaningless without it. A file rather than a value
-/// because it is a credential: command lines are visible to every process on the host.
-pub const OPS_DEVICE_TOKEN_FLAG: &str = "--ops-device-token-file";
-
-/// The flag naming the device a per-attempt frame grant is signed for.
-///
-/// The preferred credential: the console signs a short-lived, frames-only grant with the grant key
-/// the device already pins, instead of presenting this boot's broad panel token. Required with
-/// [`OPS_FRAME_UPSTREAM_FLAG`] unless the legacy [`OPS_DEVICE_TOKEN_FLAG`] is given, and mutually
-/// exclusive with it. The value is the device id: 64 lowercase hex characters.
-pub const OPS_FRAME_DEVICE_FLAG: &str = "--ops-frame-device";
-
 /// The port the console serves on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 18_082;
 

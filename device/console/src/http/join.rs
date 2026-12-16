@@ -101,7 +101,7 @@ pub(crate) async fn join_workspace(
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops_http_tests::real_console;
+    use super::super::test_support::real_console;
     use super::*;
     use crate::workspace::Role;
     use axum::body::Body;

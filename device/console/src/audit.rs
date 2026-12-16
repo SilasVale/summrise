@@ -71,10 +71,6 @@ pub(crate) struct Audit {
     /// A broadcast and not a queue: a page that falls behind is told it lagged and asks for the file's
     /// newest lines again, instead of the console holding a per-subscriber backlog nobody bounded.
     live: tokio::sync::broadcast::Sender<Value>,
-    /// The Ops frame namespace. Gap markers and Ops event frames go **only** here: `PageSource`
-    /// follows `live`, so a gap must never reach a legacy activity subscriber. Own queue of
-    /// [`OPS_SUBSCRIBER_CAPACITY`] frames per Ops viewer (backend §2 backpressure).
-    ops_live: tokio::sync::broadcast::Sender<Value>,
     /// The newest relayed device events, so a page that reconnects with a `Last-Event-ID` can be
     /// handed what it missed instead of only a snapshot. Bounded: a device event older than this is
     /// still in the device's journal, but the console does not ask for it during S1.
@@ -83,10 +79,6 @@ pub(crate) struct Audit {
     /// reconnect buffer is a property of the stream the page follows, not of the channel registry.
     /// Shared by every clone, like the broadcast.
     recent_device_events: std::sync::Arc<Mutex<VecDeque<Value>>>,
-    /// The Ops replay ring. Separate from `recent_device_events` on purpose: the legacy
-    /// `Last-Event-ID` path keeps its silent 512-row window, while Ops rows evicted here produce an
-    /// explicit `gap`. Shared by every clone, like the legacy buffer.
-    ops_replay: std::sync::Arc<Mutex<OpsReplayBuffer>>,
     /// Which workspace owns each device's journal. A cursor is served only to that workspace.
     /// Owners are in-process facts, never written into an audit line or an error.
     owners: Arc<Mutex<HashMap<String, WorkspaceId>>>,
@@ -103,20 +95,6 @@ pub(crate) const LIVE_AUDIT_CAPACITY: usize = 256;
 /// How many relayed device events the page's reconnect buffer keeps.
 pub(crate) const DEVICE_EVENT_REPLAY_CAPACITY: usize = 512;
 
-/// The Ops replay ring's cap (backend §2: device events 512). Eviction here is never silent: it
-/// emits a `gap` with the evicted sequence, a count and a reason.
-pub(crate) const OPS_REPLAY_CAPACITY: usize = DEVICE_EVENT_REPLAY_CAPACITY;
-
-/// The per-subscriber queue cap (backend §2 backpressure, 256). M0-T4 owns the queues; this is
-/// the shared bound and is the existing `LIVE_AUDIT_CAPACITY`, not a second number to keep in sync.
-#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
-pub(crate) const OPS_SUBSCRIBER_CAPACITY: usize = LIVE_AUDIT_CAPACITY;
-
-/// How many explicit gaps the ring remembers for a snapshot. Older gaps are coalesced into the
-/// next one, never dropped without a count.
-#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
-pub(crate) const OPS_GAP_HISTORY_CAPACITY: usize = LIVE_AUDIT_CAPACITY;
-
 /// Why a device journal cursor was refused before any buffered event was read.
 ///
 /// `Copy + Eq` so Task 8 can match it in a handler and map the single arm to `WS_AUDIT_DENIED`.
@@ -126,10 +104,6 @@ pub(crate) enum AuditDenied {
     /// The calling workspace does not own the device whose journal is being replayed.
     WorkspaceDenied(&'static str),
 }
-
-mod ops;
-
-pub(crate) use ops::{GapEvent, GapReason, LastEventId, OpsFrame, OpsReplay, OpsReplayBuffer};
 
 mod record;
 
@@ -145,118 +119,17 @@ pub(crate) use window::{
     DAY_SCAN_LIMIT, DEVICE_JOINED, DEVICE_LEFT, MAX_CHANNEL_GAP_MS,
 };
 
-#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
 impl Audit {
     /// The audit file under `data`, capped at `max_bytes`.
     pub(crate) fn new(data: &Path, max_bytes: u64) -> Audit {
         let (live, _) = tokio::sync::broadcast::channel(LIVE_AUDIT_CAPACITY);
-        let (ops_live, _) = tokio::sync::broadcast::channel(OPS_SUBSCRIBER_CAPACITY);
         Audit {
             file: std::sync::Arc::new(JsonLines::new(data.join(AUDIT_FILE), max_bytes)),
             live,
-            ops_live,
             recent_device_events: std::sync::Arc::new(Mutex::new(VecDeque::new())),
-            ops_replay: std::sync::Arc::new(Mutex::new(OpsReplayBuffer::new(OPS_REPLAY_CAPACITY))),
             owners: Arc::new(Mutex::new(HashMap::new())),
             local: WorkspaceId::mint(),
         }
-    }
-
-    /// Follow Ops frames only. This receiver sees `{event:…}` and `{gap:{…}}` frames; a legacy
-    /// [`Audit::follow`] receiver never sees either of those shapes from `ops_publish`.
-    #[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
-    pub(crate) fn follow_ops(&self) -> tokio::sync::broadcast::Receiver<Value> {
-        self.ops_live.subscribe()
-    }
-}
-
-/// The Ops surface's replay doors. These sit beside the legacy stream rather than replacing it:
-/// `publish`/`events_after` keep their exact shape and silent 512-row window for old consumers.
-#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
-impl Audit {
-    /// Publish one Ops row: buffer it, emit any eviction `gap`, then send the row through the
-    /// unchanged legacy stream. Returns the gaps so a caller can log them; never returns an event
-    /// it invented. A row with no sequence is not buffered and produces no gap.
-    pub(crate) fn ops_publish(&self, row: &Value) -> Vec<GapEvent> {
-        let mut buffer = self
-            .ops_replay
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let frames = buffer.push(row);
-        drop(buffer);
-        let gaps: Vec<GapEvent> = frames
-            .iter()
-            .filter_map(|frame| match frame {
-                OpsFrame::Gap(gap) => Some(gap.clone()),
-                OpsFrame::Event(_) => None,
-            })
-            .collect();
-        // The legacy stream gets only the row, in its unchanged shape. Every Ops frame — gaps
-        // included — stays in the Ops namespace, so `PageSource::follow()` cannot render a gap.
-        self.publish(row.clone());
-        for frame in frames {
-            let _ = self.ops_live.send(frame.into_value());
-        }
-        let _ = self
-            .ops_live
-            .send(OpsFrame::Event(row.clone()).into_value());
-        gaps
-    }
-
-    /// Emit an explicit loss marker from a caller that observed it (heartbeat lost, relay down).
-    /// These are real observations, never inferred device rows, and they stay off the legacy stream.
-    #[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
-    pub(crate) fn ops_note(
-        &self,
-        reason: GapReason,
-        source: &str,
-        device: Option<&str>,
-    ) -> GapEvent {
-        let mut buffer = self
-            .ops_replay
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let gap = buffer.note_gap(reason, source, device);
-        drop(buffer);
-        let _ = self.ops_live.send(OpsFrame::Gap(gap.clone()).into_value());
-        gap
-    }
-
-    /// Replay after a `Last-Event-ID` header. A malformed header is reported in
-    /// [`OpsReplay::rejected_cursor`] and serves no snapshot silently.
-    pub(crate) fn ops_resume(&self, last_event_id: Option<&str>) -> OpsReplay {
-        self.ops_resume_for(last_event_id, None)
-    }
-
-    /// [`Audit::ops_resume`] with a device filter, for one machine's Ops view.
-    pub(crate) fn ops_resume_for(
-        &self,
-        last_event_id: Option<&str>,
-        device: Option<&str>,
-    ) -> OpsReplay {
-        let parsed = last_event_id.map(LastEventId::parse);
-        let rejected_cursor = matches!(parsed, Some(None));
-        let cursor = parsed.flatten();
-        if rejected_cursor {
-            return OpsReplay {
-                rejected_cursor: true,
-                ..Default::default()
-            };
-        }
-        let buffer = self
-            .ops_replay
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        buffer.resume(cursor.as_ref(), device)
-    }
-
-    /// The gaps the ring currently remembers, for a snapshot's `gaps:[{from,to}]` field.
-    pub(crate) fn ops_gaps(&self) -> Vec<GapEvent> {
-        let buffer = self
-            .ops_replay
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        buffer.resume(None, None).gaps
     }
 }
 

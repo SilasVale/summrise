@@ -4,12 +4,10 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use super::{
-    default_version, panel_device, parse_switch, validate_frame_upstream, Config, ConfigError,
-    Flag, OpsPolicy, SubkeyConfig, BIND_FLAG, DATA_FLAG, DEFAULT_BIND, DEFAULT_PORT,
-    ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
-    MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_FRAME_DEVICE_FLAG, OPS_FRAME_UPSTREAM_FLAG,
-    OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
-    SUBKEY_MIN_EPOCH_FLAG,
+    default_version, parse_switch, Config, ConfigError, Flag, SubkeyConfig, BIND_FLAG, DATA_FLAG,
+    DEFAULT_BIND, DEFAULT_PORT, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG,
+    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, PORT_FLAG,
+    SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG,
 };
 
 impl Config {
@@ -36,11 +34,6 @@ impl Config {
         let mut mesh_broker_pin = None;
         let mut mesh_broker_pin_next = None;
         let mut mesh_broker_allow_insecure = false;
-        let mut ops_view = None;
-        let mut ops_takeover = None;
-        let mut ops_frame_upstream = None;
-        let mut ops_device_token_file = None;
-        let mut ops_frame_device = None;
         let mut entry_listener = None;
 
         let mut arguments = args.into_iter();
@@ -88,29 +81,8 @@ impl Config {
                     mesh_broker_pin_next = Some(value.to_string_lossy().into_owned())
                 }
                 Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
-                Flag::OpsView => ops_view = Some(parse_switch(OPS_VIEW_FLAG, &value)?),
-                Flag::OpsTakeover => ops_takeover = Some(parse_switch(OPS_TAKEOVER_FLAG, &value)?),
                 Flag::EntryListener => {
                     entry_listener = Some(parse_switch(ENTRY_LISTENER_FLAG, &value)?)
-                }
-                Flag::OpsFrameUpstream => {
-                    let text = value.to_string_lossy().into_owned();
-                    ops_frame_upstream =
-                        Some(validate_frame_upstream(&text).map_err(|_| ConfigError::Invalid {
-                            option: OPS_FRAME_UPSTREAM_FLAG,
-                            value: text,
-                            expected: "a ws:// or wss:// URL with a host, such as ws://127.0.0.1:7738/ops/frames",
-                        })?);
-                }
-                Flag::OpsDeviceToken => ops_device_token_file = Some(PathBuf::from(value)),
-                Flag::OpsFrameDevice => {
-                    let text = value.to_string_lossy().into_owned();
-                    panel_device(&text).map_err(|error| ConfigError::Invalid {
-                        option: OPS_FRAME_DEVICE_FLAG,
-                        value: text.clone(),
-                        expected: error.expected(),
-                    })?;
-                    ops_frame_device = Some(text);
                 }
                 Flag::Port => {
                     let text = value.to_string_lossy();
@@ -121,30 +93,6 @@ impl Config {
                     })?);
                 }
             }
-        }
-
-        // A half-configured frame relay is a startup error, not a runtime surprise: an upstream
-        // without its credential can never attach, and a credential without an upstream is a
-        // secret the operator thinks is in use when it is not. Two credentials at once would make
-        // which one is on the wire an accident, so one path is always chosen explicitly.
-        if ops_device_token_file.is_some() && ops_frame_device.is_some() {
-            return Err(ConfigError::Invalid {
-                option: OPS_FRAME_DEVICE_FLAG,
-                value: ops_frame_device.clone().unwrap_or_default(),
-                expected: "one credential: --ops-frame-device or --ops-device-token-file, not both",
-            });
-        }
-        match (&ops_frame_upstream, &ops_device_token_file, &ops_frame_device) {
-            (None, None, None) => {}
-            (None, _, _) => return Err(ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)),
-            (Some(_), None, None) => {
-                return Err(ConfigError::Invalid {
-                    option: OPS_FRAME_UPSTREAM_FLAG,
-                    value: ops_frame_upstream.clone().unwrap_or_default(),
-                    expected: "a frame credential: --ops-frame-device <device id> or --ops-device-token-file <file>",
-                })
-            }
-            _ => {}
         }
 
         let mesh_broker_trust = summrise_mesh::BrokerTrust::from_hex(
@@ -197,10 +145,6 @@ impl Config {
             port: port.unwrap_or(DEFAULT_PORT),
             version: version.unwrap_or_else(default_version),
             entry_listener: entry_listener.unwrap_or(false),
-            ops_policy: OpsPolicy {
-                view: ops_view.unwrap_or(true),
-                takeover: ops_takeover.unwrap_or(false),
-            },
             mesh_broker: match mesh_broker {
                 Some(value) => {
                     match summrise_mesh::BrokerEndpoint::parse_trusted(&value, &mesh_broker_trust) {
@@ -230,9 +174,6 @@ impl Config {
                 }
             },
             mesh_broker_trust,
-            ops_frame_upstream,
-            ops_device_token_file,
-            ops_frame_device,
         })
     }
 }
