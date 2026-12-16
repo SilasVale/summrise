@@ -407,6 +407,11 @@ front (`oldest_seq > 1`) is retention, not loss. Every read — `/audit`, `/audi
 `/audit/export`, the live activity stream — is by `seq`, newest first; a day read whose early lines
 were pruned reports `since` instead of passing a partial day off as the whole day.
 
+> **Origin note (T4b).** The console no longer mounts `/audit*`, `/journal/*` or `/denials`; the
+> hub entry's audit index serves them. The console-host `127.0.0.1:19000` commands in this section
+> are historical pre-T4b examples — read these routes from the hub entry origin with the entry's
+> session/cookie instead.
+
 **What `/audit/source` reports.** `GET /audit/source` needs an operator session and is read-only
 (it writes no audit row). It answers one JSON object:
 

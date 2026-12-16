@@ -66,11 +66,11 @@ async fn an_expired_session_is_401() {
     let fixture = Fixture::new("expired-session");
     let session = fixture.authenticate().await;
 
-    let (status, _) = send(fixture.app(), get("/audit", Some(&session))).await;
+    let (status, _) = send(fixture.app(), get("/installer", Some(&session))).await;
     assert_eq!(status, StatusCode::OK, "the session starts out valid");
 
     fixture.advance_ms(30 * DAY_MS);
-    let (status, body) = send(fixture.app(), get("/audit", Some(&session))).await;
+    let (status, body) = send(fixture.app(), get("/installer", Some(&session))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, json!({ "error": "unauthorized" }));
 }
@@ -79,13 +79,13 @@ async fn an_expired_session_is_401() {
 async fn operator_routes_refuse_a_missing_or_malformed_session() {
     let fixture = Fixture::new("no-session");
 
-    let (status, _) = send(fixture.app(), get("/audit", None)).await;
+    let (status, _) = send(fixture.app(), get("/installer", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) = send(fixture.app(), get("/audit", Some("not-a-token"))).await;
+    let (status, _) = send(fixture.app(), get("/installer", Some("not-a-token"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) = send(fixture.app(), get("/audit", Some(&"ab".repeat(32)))).await;
+    let (status, _) = send(fixture.app(), get("/installer", Some(&"ab".repeat(32)))).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
@@ -105,7 +105,7 @@ async fn logout_ends_only_the_session_that_presented_its_token() {
     // No edge session exists to end, so the answer is the empty object: nothing to follow.
     assert_eq!(body, json!({}), "{body}");
 
-    let (status, body) = send(fixture.app(), get("/audit", Some(&first))).await;
+    let (status, body) = send(fixture.app(), get("/installer", Some(&first))).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
@@ -122,7 +122,7 @@ async fn logout_ends_only_the_session_that_presented_its_token() {
         "the session left the list"
     );
 
-    let (status, _) = send(fixture.app(), get("/audit", Some(&second))).await;
+    let (status, _) = send(fixture.app(), get("/installer", Some(&second))).await;
     assert_eq!(
         status,
         StatusCode::OK,

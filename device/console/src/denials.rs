@@ -21,7 +21,6 @@
 use std::path::Path;
 
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::audit::Entry;
 use crate::jsonl::JsonLines;
@@ -161,16 +160,27 @@ impl Denials {
             window.suppressed += 1;
         }
     }
-
-    /// The newest `limit` denial lines, newest first.
-    pub(crate) async fn newest(&self, limit: usize) -> Vec<Value> {
-        self.file.newest(limit).await
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
+    /// The record's lines, newest first, read straight from `denials.db` through the record's own
+    /// API: the `/denials` route that used to expose them retired in T4b.
+    fn read_denials(dir: &Path) -> Vec<Value> {
+        let record = summrise_record::Record::open_file(dir.join("denials.db"), u64::MAX)
+            .expect("the denial record opens");
+        let mut lines: Vec<Value> = record
+            .read_from(0)
+            .expect("the denial record reads")
+            .iter()
+            .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
+            .collect();
+        lines.reverse();
+        lines
+    }
 
     /// A directory this test owns, removed with it.
     struct TempDir(std::path::PathBuf);
@@ -210,8 +220,8 @@ mod tests {
         )
         .expect("the old file writes");
 
-        let denials = Denials::new(&dir.0);
-        let lines = denials.newest(10).await;
+        let _denials = Denials::new(&dir.0);
+        let lines = read_denials(&dir.0);
         assert_eq!(lines.len(), 2, "both old lines were imported: {lines:?}");
         assert_eq!(lines[0]["ts_ms"], serde_json::json!(2), "newest first");
         assert_eq!(lines[1]["ts_ms"], serde_json::json!(1));
@@ -220,9 +230,9 @@ mod tests {
             "the record takes the name"
         );
 
-        let again = Denials::new(&dir.0);
+        let _again = Denials::new(&dir.0);
         assert_eq!(
-            again.newest(10).await.len(),
+            read_denials(&dir.0).len(),
             2,
             "a second open does not import again"
         );

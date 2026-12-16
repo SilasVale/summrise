@@ -1,5 +1,4 @@
-//! The console's own constructors, device resolution and router: the inherent methods of
-//! [`Console`](super::Console).
+//! The console's own constructors and router: the inherent methods of [`Console`](super::Console).
 //!
 //! Split from `http.rs` as one contiguous `impl Console` block. An inherent impl may live in any
 //! module of the crate, so this is a pure move: the methods stay callable as `Console::load` and
@@ -19,37 +18,16 @@ impl Console {
     where
         F: Fn() -> u64 + Send + Sync + 'static,
     {
-        Console::load_with_clock_and_timeout(config, now, Duration::from_secs(30))
+        Console::load_with_clock_and_audit_cap(config, now, crate::audit::AUDIT_MAX_BYTES)
     }
 
-    /// Load with an injected clock and `/mcp` timeout.
-    ///
-    /// The timeout is the operator's wait for a device answer: 30 seconds in production, shorter in
-    /// tests that observe the timeout rather than wait it out.
-    pub fn load_with_clock_and_timeout<F>(
-        config: &Config,
-        now: F,
-        mcp_timeout: Duration,
-    ) -> Result<Console, StartupError>
-    where
-        F: Fn() -> u64 + Send + Sync + 'static,
-    {
-        Console::load_with_clock_timeout_and_audit_cap(
-            config,
-            now,
-            mcp_timeout,
-            crate::audit::AUDIT_MAX_BYTES,
-        )
-    }
-
-    /// Load with every tunable injected: the clock, the `/mcp` bound, and the audit cap.
+    /// Load with the clock and the audit cap injected.
     ///
     /// The cap is a parameter for the same reason the clock is one: a rotation that takes 8 MiB to
     /// reach is a rotation no test observes, and the discipline it encodes is the device audit's.
-    pub fn load_with_clock_timeout_and_audit_cap<F>(
+    pub fn load_with_clock_and_audit_cap<F>(
         config: &Config,
         now: F,
-        mcp_timeout: Duration,
         audit_max_bytes: u64,
     ) -> Result<Console, StartupError>
     where
@@ -113,13 +91,11 @@ impl Console {
                 channels: ChannelRegistry::recording(audit.clone(), now.clone()),
                 audit,
                 denials: Denials::new(&config.data),
-                mcp_timeout,
                 now,
                 started: Instant::now(),
                 version: config.version.clone(),
                 data: config.data.clone(),
                 revocations,
-                txns: TxnBook::default(),
                 entry_listener: config.entry_listener,
             }),
         })
@@ -192,10 +168,12 @@ impl Console {
     /// C5c-3 moved the page origin to the device entry: the seven page-role routes (`/`, `/app`,
     /// `/favicon.ico`, `/assets/icon*`, `/events`) and the console `/next` row are no longer
     /// mounted here. S5 P2/P3 retired the nine `/ops/*` rows, the three `/mcp*` doors, the terminal
-    /// stream, `/activity/shot` and `/fleet/:id/tools`: every page-shaped path is a closed 404
-    /// (`http/middleware.rs::not_found`). What remains is the console rows still owned by later
-    /// slices: `/auth`, `/session`, `/logout` (C5c-5), the device channel (C5d), `/join` (C5c-5),
-    /// `/audit*`, `/journal*`, `/denials` (S4b) and the installer rows (C5e).
+    /// stream, `/activity/shot` and `/fleet/:id/tools`, leaving 16 pairs. T4b then retired the
+    /// eight console J rows (`/audit*`, `/journal*`, `/denials`): the hub entry serves the seven J
+    /// routes (`device/device/src/entry/reads/`) and `/denials` is retired, so every one of those
+    /// paths is now a closed 404 here (`http/middleware.rs::not_found`). What remains is the
+    /// console rows still owned by later slices: `/health`; `/auth`, `/session`, `/logout`
+    /// (C5c-5); the device channel (C5d); `/join` (C5c-5); and the installer rows (C5e).
     fn control_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
         vec![
             ("/health", get(health)),
@@ -209,47 +187,13 @@ impl Console {
             // The one workspace-named route that stays with the console's own sessions until
             // C5c-5 retires it; it spends a join code and mints a session, no control handler.
             ("/join", post(join_workspace)),
-            ("/audit", get(audit::list_audit)),
             // **THE INSTALLER THE CONSOLE WAS GIVEN.** The deployment stages
             // `SummriseSetup-<version>.exe` in `<data>/installer/`, and these two routes turn that
             // file into the Add-a-machine flow's download: the facts a person checks first, then
-            // the bytes. The page is the operator's own, so the session `/audit` needs is the gate
+            // the bytes. The page is the operator's own, so the `OperatorSession` gate is the one
             // here too. A console whose deployment staged nothing says so; it does not fail.
             ("/installer", get(installer::installer_facts)),
             ("/installer/download", get(installer::installer_download)),
-            // **A RANGE LEAVES AS A FILE.** `/audit?from=&to=` draws a range; this answers the same
-            // lines as JSON Lines, oldest first, with the filename and headers that make the file a
-            // portable fact instead of a screenshot of a page. Bounded by the same scan rule as the
-            // query, and a range the bound cannot prove is refused rather than silently shortened.
-            ("/audit/export", get(audit::export_audit)),
-            // **WHAT THE WINDOW READS.** `/audit` answers lines; this answers the file those lines
-            // came from — its name, size, both ends, the one older generation, and the retention
-            // rule as configured. The page states it once beside the cap sentence: that sentence
-            // says what is drawn, this fact says what is read.
-            ("/audit/source", get(audit::audit_source)),
-            // **THE DAY, NOT THE WINDOW.** `/audit` is a bounded window; this is the local calendar
-            // day, scanned backwards from the newest line to the same midnight the page's timeline
-            // cuts at. The hub's day line and Activity's header read it; the window sentence keeps
-            // describing the fetched window.
-            ("/audit/day", get(audit::audit_day)),
-            // **THE JOIN ACROSS THE TWO RECORDS.** One proxied call is a console line and a machine
-            // journal pair that share `trace.call`. Only the machine can say which pairs it still
-            // holds, so this route asks its own `journal.get` over the channel, once per Activity
-            // window, and relays the answer. It is a read about the window, not an operator action:
-            // it writes no audit line and no live event.
-            ("/audit/join", get(audit::audit_join)),
-            // **WHAT THE MACHINE ITSELF RECORDED.** Activity draws what the console proxied, but a
-            // call that never came through here — the device's own panel, a mesh peer, a direct
-            // loopback client — lives only in the machine's journal, and after a reload it exists
-            // nowhere the page can reach. The machine summarises the window; this route asks for it
-            // and relays the rows field by field. It is a read about the window the page draws, not
-            // an operator action: it writes no audit line and no live event, and the trace it mints
-            // is what keeps the machine's own `call.*` pair for the read out of Activity.
-            ("/journal/read", get(audit::journal_read)),
-            ("/journal/day", get(audit::journal_day)),
-            // The same read as `/audit`, over the unauthenticated-refusal log. Operator-only: the
-            // log holds what probing looks like, and it is surfaced read-only.
-            ("/denials", get(audit::list_denials)),
         ]
     }
 

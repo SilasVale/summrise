@@ -124,8 +124,10 @@ one `entry_route` ingress row per remote attempt; its own device is read in-proc
 rows or pair. Device resolution is ownership-only console parity and malformed/unknown/foreign ids
 answer one identical 404; read presence is tri-state (`Online`/`Offline`/`Unknown`, production
 `Unknown` until a presence source is wired, so the dial decides). `/denials` is retired at the hub
-entry (unknown-route 404, no store read). The console's own eight J rows remain its live surface
-until the deferred T4b deletion; no page source or bundle changes.
+entry (unknown-route 404, no store read). The console's own J routes are retired from the
+console (T4b): the console mounts no `/audit*`/`/journal*`/`/denials` row, the hub entry is the only
+origin that serves the seven J routes, and `/denials` stays retired. No page source or bundle
+changes.
 
 **The console process location is staged too (P6-D2).** The live console this release is the
 Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
@@ -142,6 +144,14 @@ relay-splice pin are unchanged, and the relay and the STUN reflector stay untrus
 does not authenticate clients, hide metadata from the broker host, or rate-limit `/lookup`.
 
 ## Console roles (A2)
+
+**Status after T4b/S5 P2–P3/C5c-3.** The console now mounts only eight rows
+(`/health`, `/auth`, `/session`, `/logout`, `/devices/:id/channel`, `/join`,
+`/installer`, `/installer/download`); C5c-5 retires the session rows, S5 P4
+retires the channel, and C5e deletes the crate. The control plane (directory,
+token minting, route issuance, audit index) and the J reads live in the hub
+entry / control role; the paragraphs below record the A2 boundary history and
+are superseded wherever they name a console J route or transaction book.
 
 The console process plays three roles - directory, token minting and relay (the architecture
 design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
@@ -175,16 +185,19 @@ grows, so this section cites symbols, not lines (r48 audit m2).
 - **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
   in-flight calls, streams and the directory; the device channel route is `device_channel` in
   `device/console/src/http/registration.rs`. S5 P2/P3 retired the Ops workspace, the console's
-  MCP doors, the terminal stream and the live tool catalogue: after P3 the channel serves only the
-  S4b audit/journal reads (and the `/auth` exchange boundary). The remaining bearer reader is
-  `device/console/src/mcp.rs` (`bearer_value` for the denial log); the console's transaction book
-  is `TxnBook`, used by the audit/journal read exchange.
+  MCP doors, the terminal stream and the live tool catalogue, and T4b retired the console's eight
+  J rows (`/audit*`, `/journal/*`, `/denials`): after T4b the channel remains only for the
+  device channel row (S5 P4 retires it). The remaining bearer reader is
+  `device/console/src/mcp.rs` (`bearer_value` for the denial log); the console side keeps no
+  transaction book or J exchange. The hub entry serves the J reads from the control role and its
+  audit index (`device/device/src/entry/reads/**`).
 
 **Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
-The audit/journal routes read a device's journal through the relay (`http/audit/exchange.rs`). The page host is
+The hub entry's J reads resolve devices through the control role and its audit index, not a
+console relay. The page host is
 not a console role: the static page crate (`summrise-console-page`) is mounted by the device entry,
 which owns `/events` and `/next`.
 
@@ -281,9 +294,10 @@ so the address bar settles on the real destination after one navigation.
 ## Console HTTP routes
 
 The console serves one HTTP surface from its control role in
-`device/console/src/http/console.rs`: **16 method+path pairs over 16 paths** after S5 P2/P3
+`device/console/src/http/console.rs`: **8 method+path pairs over 8 paths** after S5 P2/P3
 retired the Ops rows, the console MCP doors, the terminal stream, `/activity/shot` and
-`/fleet/:id/tools`. The complete table — each row's auth class, purpose and response shape,
+`/fleet/:id/tools`, and T4b retired the eight console J rows (`/audit*`, `/journal*`, `/denials`).
+The complete table — each row's auth class, purpose and response shape,
 grouped by area, plus every public route and its justification — is
 [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
 step with it. The page and its brand assets are not console routes: the device entry is their
