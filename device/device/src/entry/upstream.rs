@@ -14,6 +14,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -23,11 +24,27 @@ use summrise_protocol::{
     EntryCall, EntryReply, EntryStreamFrame, StreamKind, ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH,
 };
 
-use crate::console_entry::StreamFail;
 use crate::entry::stream::StreamSource;
 
 /// A boxed future, so the trait stays object-safe without an `async-trait` dependency.
 pub(crate) type UpstreamFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// How many frames one stream's delivery channel holds before the stream is deregistered.
+///
+/// The channel is bounded and delivery is a `try_send`: a full one deregisters the stream and
+/// closes its sender, so the serve loop never waits on a slow consumer (GU-N3-3).
+///
+/// Moved here from `console_entry::stream` in S2 so the target's local stream producer and the
+/// mesh source share one definition; `console_entry` re-exports it until S5 P4 retires the
+/// console link.
+pub(crate) const STREAM_CHANNEL_SLOTS: usize = 64;
+
+/// Why a stream's delivery channel closed with no terminal frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamFail {
+    /// The registry deregistered the stream or the link went away: no terminal frame follows.
+    Closed,
+}
 
 /// Why an upstream call did not produce a usable answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,9 +391,13 @@ pub(crate) struct MeshStreamSource {
     #[allow(dead_code)]
     send: Option<summrise_mesh::ChannelSendHalf>,
     reader: Option<tokio::task::JoinHandle<()>>,
+    /// The producer's cancellation flag, for a source fed by an in-process producer (the hub's
+    /// own device, S2). Dropping the source flips it before the reader is aborted, so the
+    /// producer writes its one audit end within its park bound instead of waiting for a send to
+    /// fail on a quiet stream.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // entry wiring lands with S2; the terminal seam is tested
 impl MeshStreamSource {
     /// The source over one opened mesh stream's split channel.
     pub(crate) fn from_channel(
@@ -384,7 +405,7 @@ impl MeshStreamSource {
         send: summrise_mesh::ChannelSendHalf,
         mut recv: summrise_mesh::ChannelRecvHalf,
     ) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::channel(crate::console_entry::STREAM_CHANNEL_SLOTS);
+        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
         let reader = tokio::spawn(async move {
             let mut guard = MeshSeqGuard::new();
             'frames: loop {
@@ -436,12 +457,29 @@ impl MeshStreamSource {
             rx,
             send: Some(send),
             reader: Some(reader),
+            cancel: None,
         }
     }
 
     /// [`Self::from_channel`] over a dialed stream: the production seam.
     pub(crate) fn from_dialed(route: String, dialed: crate::mesh::DialedStream) -> Self {
         Self::from_channel(route, dialed.send, dialed.recv)
+    }
+
+    /// The source over an in-process producer's channel (S2's self target): `cancel` is the
+    /// producer's cancellation flag, set when this source is dropped.
+    pub(crate) fn from_local_receiver(
+        route: String,
+        rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            route,
+            rx,
+            send: None,
+            reader: None,
+            cancel: Some(cancel),
+        }
     }
 
     /// A source over a bare receiver, for tests of the decode mapping.
@@ -455,12 +493,16 @@ impl MeshStreamSource {
             rx,
             send: None,
             reader: None,
+            cancel: None,
         }
     }
 }
 
 impl Drop for MeshStreamSource {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::SeqCst);
+        }
         if let Some(reader) = self.reader.take() {
             reader.abort();
         }
@@ -476,16 +518,16 @@ impl StreamSource for MeshStreamSource {
     }
 }
 
-/// The terminal handler's mesh seam (C5a-S3): open one terminal stream over the
-/// mesh instead of the console link, given the assembled `stream.request` call
-/// and the device the path names.
+/// The terminal handler's opener seam (C5a-S3, production-wired by S2): open one
+/// terminal stream given the assembled `stream.request` call and the device the
+/// path names.
 ///
-/// `None` in the door state is the transition default: the handler falls back to
-/// the console `stream_open`, byte-for-byte the pre-S3 path. Production
-/// construction of an opener waits on S2 (device-addressed route lookup and the
-/// credential material a dial needs); this lane leaves the interface, the dial
-/// leg ([`crate::entry::browser::MeshStreamDial`]) and the source, and hard-wires
-/// nothing.
+/// S2's [`crate::entry::terminal::ProductionTerminalStreams`] is the only production
+/// implementation: it resolves the device against the hub control role, mints the
+/// one-tool `terminal.read` child grant (and a one-shot route for a remote target),
+/// dials the mesh grant stream door, or serves the hub's own device through the same
+/// target admission/producer in-process. There is no console fallback: a door with no
+/// opener answers the closed `503 entry_upstream_unavailable`.
 pub(crate) trait TerminalStreamOpener: Send + Sync {
     /// Open the stream the call names, or say why the upstream could not.
     fn open_terminal<'a>(
@@ -652,7 +694,6 @@ mod tests {
 
     // ---- N3: the production stream source (C3-6) ----
 
-    use crate::console_entry::{StreamFail, STREAM_CHANNEL_SLOTS};
     use crate::entry::stream::StreamSource;
     use std::sync::Arc;
     use summrise_protocol::{EntryStreamFrame, StreamKind, ENTRY_CALL_VERSION};

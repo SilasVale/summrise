@@ -8,7 +8,6 @@ use std::net::IpAddr;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::json;
 
-use crate::audit::Caller;
 use crate::denials::CredentialFacts;
 
 use super::ApiError;
@@ -116,46 +115,6 @@ impl Inner {
             machine_seq: None,
         })
         .await;
-    }
-
-    /// Audit an **authenticated** refusal as `denied` and hand the error back.
-    pub(super) async fn deny(&self, device_id: Option<&str>, error: ApiError) -> ApiError {
-        self.deny_from(None, device_id, error).await
-    }
-
-    /// [`Inner::deny`] for a route that knows the refusal's audience.
-    ///
-    /// `None` is an operator action (a grant, a token, a sign-in) or a line older than the field; the
-    /// page treats both as "not an AI client's call", never as one.
-    pub(super) async fn deny_from(
-        &self,
-        caller: Option<Caller>,
-        device_id: Option<&str>,
-        error: ApiError,
-    ) -> ApiError {
-        self.record_facts(AuditFacts {
-            kind: "denied",
-            device_id,
-            status: error.status(),
-            detail: Some(error.code()),
-            tool: None,
-            token_id: None,
-            caller,
-            trace: None,
-            txn: None,
-            machine_seq: None,
-        })
-        .await;
-        error
-    }
-
-    /// Record an **unauthenticated** refusal in the denial log and hand the error back.
-    ///
-    /// These never reach `audit.jsonl`: a caller with no credential must not be able to rotate the
-    /// operator's audit history away, so the denial log is a separate, rate-limited file.
-    pub(super) async fn refuse(&self, device_id: Option<&str>, error: ApiError) -> ApiError {
-        let detail = error.code();
-        self.refuse_as(device_id, error, detail).await
     }
 
     /// Record an unauthenticated refusal with a reason more specific than its wire code.

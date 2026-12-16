@@ -7,8 +7,6 @@ use std::path::PathBuf;
 /// Everything the service needs to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The file holding the operator token: 64 hex characters.
-    pub operator_token_file: PathBuf,
     /// The file holding the grant key's 32-byte Ed25519 seed, mode 0600.
     pub grant_key_file: PathBuf,
     /// The deployment's epoch subkey, when the console mints with one instead of the root.

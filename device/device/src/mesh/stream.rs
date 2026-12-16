@@ -38,6 +38,7 @@ use summrise_protocol::{
 
 use crate::capabilities::terminal::{PtyError, SessionId};
 use crate::entry::events::wire;
+use crate::entry::upstream::{MeshStreamSource, StreamFail, STREAM_CHANNEL_SLOTS};
 use crate::mcp::Arrival;
 
 /// The tool a terminal stream performs and is audited under: the read its chunks
@@ -121,6 +122,16 @@ pub(super) async fn answer_stream_open(
     id_in_use: bool,
 ) -> StreamOpen {
     let request_id = frame.payload.get("id").cloned().unwrap_or(Value::Null);
+    // S2: the entry's stream trace rides the open payload at the top level (the `trace` member of
+    // the same wire `Frame` shape the unary doors use). It joins the target's allow/deny audit
+    // pair to the entry's one `entry_route` row; absent (S3/S3b callers and `events.follow`),
+    // every audit row keeps its previous shape with no `call`.
+    let trace = frame
+        .payload
+        .get("trace")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let trace = trace.as_deref();
     let refuse =
         |server: &DeviceServer, tool: &'static str, kind: &'static str, message: &'static str| {
             let server = server.clone();
@@ -128,7 +139,7 @@ pub(super) async fn answer_stream_open(
             let request_id = request_id.clone();
             async move {
                 server
-                    .audit_refused(tool, kind, Arrival::Mesh, Some(&peer))
+                    .audit_stream_refused(tool, kind, Arrival::Mesh, Some(&peer), trace)
                     .await;
                 StreamOpen::Refuse(json!({
                     "id": request_id,
@@ -303,7 +314,7 @@ pub(super) async fn answer_stream_open(
         Ok(admitted) => admitted,
         Err(refusal) => {
             server
-                .audit_refused(tool, refusal.detail(), Arrival::Mesh, Some(peer))
+                .audit_stream_refused(tool, refusal.detail(), Arrival::Mesh, Some(peer), trace)
                 .await;
             return StreamOpen::Refuse(json!({
                 "id": request_id,
@@ -342,7 +353,7 @@ pub(super) async fn answer_stream_open(
             }
             let args = json!({ "session": session.as_str(), "cursor": cursor }).to_string();
             let Some(audit_id) = server
-                .audit_stream_open(STREAM_TOOL, Arrival::Mesh, Some(peer), Some(&args))
+                .audit_stream_open(STREAM_TOOL, Arrival::Mesh, Some(peer), Some(&args), trace)
                 .await
             else {
                 // The unary audit gate's rule: no begin line, no work.
@@ -385,7 +396,7 @@ pub(super) async fn answer_stream_open(
             }
             let args = json!({ "cursor": cursor }).to_string();
             let Some(audit_id) = server
-                .audit_stream_open(EVENT_TOOL, Arrival::Mesh, Some(peer), Some(&args))
+                .audit_stream_open(EVENT_TOOL, Arrival::Mesh, Some(peer), Some(&args), trace)
                 .await
             else {
                 return StreamOpen::Refuse(json!({
@@ -447,6 +458,144 @@ async fn send_stream_frame(
     send.lock().await.send_frame(&frame).await.is_ok()
 }
 
+/// The one downstream sink a terminal stream producer writes through (S2).
+///
+/// A mesh stream writes `Kind::Stream` frames on its channel; the hub's own device (self target)
+/// writes the same `EntryStreamFrame`s into an in-memory bounded channel. One producer loop
+/// serves both, so the SSE shapes, revocation re-checks and the one audit pair are identical on
+/// both legs.
+#[axum::async_trait]
+pub(super) trait StreamSink: Send + Sync {
+    /// Deliver one frame; `false` means the receiver is gone or full and the producer ends as
+    /// closed, never blocking on a slow consumer.
+    async fn send(&self, frame: EntryStreamFrame) -> bool;
+}
+
+/// The mesh channel sink: today's `send_stream_frame` behind the common sink.
+pub(super) struct MeshChannelSink {
+    send: Arc<tokio::sync::Mutex<summrise_mesh::ChannelSendHalf>>,
+    frame_id: u64,
+}
+
+impl MeshChannelSink {
+    pub(super) fn new(
+        send: Arc<tokio::sync::Mutex<summrise_mesh::ChannelSendHalf>>,
+        frame_id: u64,
+    ) -> Self {
+        MeshChannelSink { send, frame_id }
+    }
+}
+
+#[axum::async_trait]
+impl StreamSink for MeshChannelSink {
+    async fn send(&self, frame: EntryStreamFrame) -> bool {
+        send_stream_frame(&self.send, self.frame_id, frame).await
+    }
+}
+
+/// The in-process sink for the hub's own device: a bounded mpsc channel the entry's
+/// [`MeshStreamSource`] reads; a full or closed channel ends the stream, never blocks the
+/// producer (the same bounded-channel rule the mesh source applies).
+struct MpscSink {
+    tx: tokio::sync::mpsc::Sender<Result<EntryStreamFrame, StreamFail>>,
+}
+
+#[axum::async_trait]
+impl StreamSink for MpscSink {
+    async fn send(&self, frame: EntryStreamFrame) -> bool {
+        self.tx.try_send(Ok(frame)).is_ok()
+    }
+}
+
+/// Why the hub's own device refused to open the stream: the target's pre-open refusal message.
+pub(crate) struct LocalStreamRefusal {
+    /// The closed message the target's `Res` refusal carried (never the presented id).
+    pub(crate) message: String,
+}
+
+/// Serve one terminal stream for the hub's own device in-process (S2).
+///
+/// Builds the same `{id, entry, grant, subkey?, trace}` open payload a mesh peer would send and
+/// runs it through the same [`answer_stream_open`] one-pass admission (`route_enabled = false`,
+/// peer = own peer, grant branch still verifies the grant, target, tool, expiry and signature),
+/// then spawns the same producer feeding an in-memory bounded channel. No route is minted or
+/// checked, no dial happens, and the target's one allow/deny audit pair carries the entry's
+/// trace. The caller writes the entry's one `entry_route` row.
+#[allow(clippy::too_many_arguments)] // one argument per open fact, as the mesh Frame carries
+pub(crate) async fn open_local_terminal_stream(
+    server: Arc<DeviceServer>,
+    key: Option<VerifyingKey>,
+    device_id: &str,
+    peer: &str,
+    entry: EntryCall,
+    grant: &summrise_protocol::GrantEnvelope,
+    grant_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+    trace: &str,
+) -> Result<MeshStreamSource, LocalStreamRefusal> {
+    let message = || "the terminal stream cannot be opened".to_owned();
+    // No pinned trust means the target cannot verify the child grant: refuse closed, never admit
+    // an unverified grant. (Production's hub entry resolves the root anchor before wiring.)
+    let Some(key) = key else {
+        return Err(LocalStreamRefusal { message: message() });
+    };
+    let mut payload = serde_json::Map::new();
+    payload.insert("id".to_owned(), Value::from(0u64));
+    let entry =
+        serde_json::to_value(&entry).map_err(|_| LocalStreamRefusal { message: message() })?;
+    let grant =
+        serde_json::to_value(grant).map_err(|_| LocalStreamRefusal { message: message() })?;
+    payload.insert("entry".to_owned(), entry);
+    payload.insert("grant".to_owned(), grant);
+    if let Some(certificate) = grant_subkey {
+        payload.insert("subkey".to_owned(), certificate.to_value());
+    }
+    payload.insert("trace".to_owned(), Value::String(trace.to_owned()));
+    let frame = Frame {
+        kind: Kind::Req,
+        id: 0,
+        payload: Value::Object(payload),
+    };
+    match answer_stream_open(&server, &key, device_id, peer, &frame, false, false).await {
+        StreamOpen::Opened(OpenedStream::Terminal {
+            session,
+            cursor,
+            audit_id,
+        }) => {
+            let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let sink: Arc<dyn StreamSink> = Arc::new(MpscSink { tx });
+            tokio::spawn(run_terminal_stream(
+                DeviceServer::clone(&server),
+                peer.to_owned(),
+                device_id.to_owned(),
+                session,
+                cursor,
+                audit_id,
+                sink,
+                Arc::clone(&cancelled),
+            ));
+            Ok(MeshStreamSource::from_local_receiver(
+                TERMINAL_STREAM_ROUTE.to_owned(),
+                rx,
+                cancelled,
+            ))
+        }
+        // `terminal.stream` never opens an events follow; treat any other opened shape as a
+        // refusal rather than serving a producer the caller did not ask for.
+        StreamOpen::Opened(OpenedStream::Events { .. }) => {
+            Err(LocalStreamRefusal { message: message() })
+        }
+        StreamOpen::Refuse(payload) => {
+            let message = payload
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("the terminal stream cannot be opened")
+                .to_owned();
+            Err(LocalStreamRefusal { message })
+        }
+    }
+}
+
 /// Produce one admitted terminal stream until its session ends, it faults, the
 /// peer is revoked, or the channel's receive loop ended (the entry went away).
 ///
@@ -458,11 +607,10 @@ pub(super) async fn run_terminal_stream(
     server: DeviceServer,
     peer: String,
     device_id: String,
-    frame_id: u64,
     session: SessionId,
     cursor: u64,
     audit_id: u64,
-    send: Arc<tokio::sync::Mutex<summrise_mesh::ChannelSendHalf>>,
+    sink: Arc<dyn StreamSink>,
     cancelled: Arc<AtomicBool>,
 ) {
     let mut cursor = cursor;
@@ -475,12 +623,9 @@ pub(super) async fn run_terminal_stream(
             break;
         }
         if server.revocations().is_revoked(&peer) || server.revocations().is_revoked(&device_id) {
-            let _ = send_stream_frame(
-                &send,
-                frame_id,
-                terminal_frame(seq, StreamKind::Error, Some("revoked_peer")),
-            )
-            .await;
+            let _ = sink
+                .send(terminal_frame(seq, StreamKind::Error, Some("revoked_peer")))
+                .await;
             outcome = (false, Some("revoked_peer"));
             break;
         }
@@ -494,20 +639,15 @@ pub(super) async fn run_terminal_stream(
                 // The console pump's fault: one `fault` event carrying the refused
                 // read's sentence, then the stream ends (its `end` entry frame).
                 let payload = json!({ "sentence": error.to_string(), "status": 502 });
-                if !send_stream_frame(
-                    &send,
-                    frame_id,
-                    chunk_frame(seq, &sse_event("fault", payload)),
-                )
-                .await
+                if !sink
+                    .send(chunk_frame(seq, &sse_event("fault", payload)))
+                    .await
                 {
                     outcome = (false, Some("stream_closed"));
                     break 'produce;
                 }
                 seq += 1;
-                let _ =
-                    send_stream_frame(&send, frame_id, terminal_frame(seq, StreamKind::End, None))
-                        .await;
+                let _ = sink.send(terminal_frame(seq, StreamKind::End, None)).await;
                 outcome = (false, Some("stream_fault"));
                 break;
             }
@@ -518,23 +658,17 @@ pub(super) async fn run_terminal_stream(
             // while this read parked never receives the chunk it produced.
             if server.revocations().is_revoked(&peer) || server.revocations().is_revoked(&device_id)
             {
-                let _ = send_stream_frame(
-                    &send,
-                    frame_id,
-                    terminal_frame(seq, StreamKind::Error, Some("revoked_peer")),
-                )
-                .await;
+                let _ = sink
+                    .send(terminal_frame(seq, StreamKind::Error, Some("revoked_peer")))
+                    .await;
                 outcome = (false, Some("revoked_peer"));
                 break;
             }
             let data = String::from_utf8_lossy(&answer.data).into_owned();
             let payload = json!({ "data": data, "cursor": cursor });
-            if !send_stream_frame(
-                &send,
-                frame_id,
-                chunk_frame(seq, &sse_event("output", payload)),
-            )
-            .await
+            if !sink
+                .send(chunk_frame(seq, &sse_event("output", payload)))
+                .await
             {
                 outcome = (false, Some("stream_closed"));
                 break;
@@ -551,19 +685,15 @@ pub(super) async fn run_terminal_stream(
                 "exit_code": end.exit_code.map_or(Value::Null, |code| json!(code)),
                 "signal": end.signal.as_ref().map_or(Value::Null, |s| json!(s)),
             });
-            if !send_stream_frame(
-                &send,
-                frame_id,
-                chunk_frame(seq, &sse_event("end", payload)),
-            )
-            .await
+            if !sink
+                .send(chunk_frame(seq, &sse_event("end", payload)))
+                .await
             {
                 outcome = (false, Some("stream_closed"));
                 break;
             }
             seq += 1;
-            let _ = send_stream_frame(&send, frame_id, terminal_frame(seq, StreamKind::End, None))
-                .await;
+            let _ = sink.send(terminal_frame(seq, StreamKind::End, None)).await;
             break;
         }
         // Empty and alive: the parked read timed out quietly; park again.

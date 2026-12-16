@@ -407,12 +407,8 @@ front (`oldest_seq > 1`) is retention, not loss. Every read — `/audit`, `/audi
 `/audit/export`, the live activity stream — is by `seq`, newest first; a day read whose early lines
 were pruned reports `since` instead of passing a partial day off as the whole day.
 
-> **Origin note (T4b).** The console no longer mounts `/audit*`, `/journal/*` or `/denials`; the
-> hub entry's audit index serves them. The console-host `127.0.0.1:19000` commands in this section
-> are historical pre-T4b examples — read these routes from the hub entry origin with the entry's
-> session/cookie instead.
-
-**What `/audit/source` reports.** `GET /audit/source` needs an operator session and is read-only
+**What `/audit/source` reports.** `GET /audit/source` is the hub entry's read (the console J rows
+retired in T4b): it needs the entry assertion cookie of a signed-in hub operator and is read-only
 (it writes no audit row). It answers one JSON object:
 
 | Field | Meaning |
@@ -424,17 +420,19 @@ were pruned reports `since` instead of passing a partial day off as the whole da
 | `rotations` | always `0` in the record build (kept for the page's shape) |
 | `rotated` | omitted in the record build |
 
-The read-only check, on the console host:
+The read-only check, at the hub origin:
 
 ```bash
-# exchange the operator token for a session, then read the source facts
-curl -s -X POST http://127.0.0.1:19000/auth -H 'content-type: application/json' \
-  -d "{\"token\":\"$(cat operator.token)\"}" | jq -r .token > session
-curl -s http://127.0.0.1:19000/audit/source -H "Authorization: Bearer $(cat session)"
+# sign in at the hub entry with the typed operator token, then read the source facts
+curl -s -c jar -X POST https://console.saisi.online/auth -H 'content-type: application/json' \
+  -d "{\"token\":\"$(cat <hub-data>/secrets/operator.token)\"}" >/dev/null
+curl -s -b jar https://console.saisi.online/audit/source
 ```
 
-A browser's explicit session cookie works the same way once the operator has signed in:
-`curl -s -b 'summrise_session=…' http://127.0.0.1:19000/audit/source`.
+A login link signs a browser in the same way: `summrise-device --login-link <entry-origin> --data
+<hub-data>` prints an entry URL whose `GET /next` sets the two HttpOnly entry cookies, and the
+browser then reads `/audit/source` at the hub origin. The console has no `/auth`, `/session`,
+`/logout` or session cookie any more (C5c-5), so a console URL cannot perform this read.
 
 **Expected steady state.** `rotations: 0`; `newest_ts_ms` at the last authenticated action;
 `oldest_ts_ms` at the earliest retained row, moving forward whenever pruning runs; `bytes` may sit
@@ -445,7 +443,7 @@ payload budget, not by the file size.
 **How a stuck rotation looks.** `bytes > max_bytes` with `rotations: 0` was the JSONL build's
 signature of a rotation that never ran: the current file had passed its cap and no rotated
 generation existed. In the record build `rotations` is always `0`, so that pair alone proves
-nothing. Sample `/audit/source` twice, minutes apart, while the console is serving calls:
+nothing. Sample `/audit/source` twice, minutes apart, while the hub is serving calls:
 
 - healthy: `newest_ts_ms` advances, and `oldest_ts_ms` advances too once the budget is full (or
   `bytes` stays bounded while it does not);
@@ -453,9 +451,9 @@ nothing. Sample `/audit/source` twice, minutes apart, while the console is servi
   samples.
 
 On a stuck sample, keep both answers and the sizes of `audit.db` and `audit.db-wal`, then restart
-the console ([console-deploy.md](console-deploy.md) has the start and rollback commands). Never
-delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
-part of it.
+the hub ([console-deploy.md](console-deploy.md) has the start and rollback commands). Never
+delete or rename `audit.db` by hand: it is the record, the hub holds it open, and the WAL is part
+of it.
 
 ## The hub entry (page, identity and doors)
 
@@ -814,7 +812,16 @@ bash scripts/deploy/test-shell-tools.sh
 A hub's browser signs in at the **hub entry**, never through a console link: there is no console
 process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
 `/session` or `/logout` dependency. The entry keeps `entry-sessions.json` as its only browser
-session file; `sessions.json` is never created.
+session file; `sessions.json` is never created. The C5c-5 console build keeps no browser session of
+its own: `/auth`, `/session`, `/logout` and `/join` answer a closed 404 there (no `Allow`, no
+`Location`, no `Set-Cookie`), it reads no `summrise_session` cookie or bearer as an operator, and it
+never reads, writes or migrates `sessions.json` (the legacy reader in
+`device/console/src/migration.rs` names it only for snapshot/rollback and dies with the crate in
+C5e). A legacy console `<data>/sessions.json` is therefore ignored at cutover; old console sessions
+die, and hub browsers hold only the entry's `entry-sessions.json` plus control's
+`<control>/refresh.json`. `/join` (member redemption) is retired (Q1): `/members/join-codes`
+issuance remains at control, no hub-entry `/join` exists, and a join code is not an exchange
+credential.
 
 - **Credentials.** `POST /auth` takes exactly one of `{"token": "<64 hex>"}` or
   `{"code": "<64 hex>"}`; `GET /next?code=` redeems the same one-time code and lands on `/`

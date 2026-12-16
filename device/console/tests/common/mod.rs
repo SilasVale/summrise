@@ -28,8 +28,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
-pub(crate) const OPERATOR_TOKEN: [u8; 32] = [0x11; 32];
-
 pub(crate) const GRANT_SEED: [u8; 32] = [0x22; 32];
 
 pub(crate) const START_MS: u64 = 1_000_000;
@@ -84,13 +82,10 @@ impl Fixture {
         let data = dir.join("data");
         fs::create_dir_all(&data).expect("the data directory is creatable");
 
-        let token_file = dir.join("operator.token");
-        write_key(&token_file, &OPERATOR_TOKEN);
         let grant_key_file = dir.join("grant.key");
         write_key(&grant_key_file, &GRANT_SEED);
 
         let config = Config {
-            operator_token_file: token_file,
             grant_key_file,
             subkey: None,
             data,
@@ -121,10 +116,6 @@ impl Fixture {
         self.clock.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn advance_ms(&self, milliseconds: u64) {
-        self.clock.fetch_add(milliseconds, Ordering::Relaxed);
-    }
-
     /// Reload from the same files with the same injected clock: a restart must not move time.
     pub(crate) fn restart(&self) -> Console {
         let reader = self.clock.clone();
@@ -132,16 +123,10 @@ impl Fixture {
             .expect("the console reloads from its own files")
     }
 
-    pub(crate) async fn authenticate(&self) -> String {
-        authenticate_on(&self.console).await
-    }
-
     /// Register a device as `POST /devices` did before C3b removed the route: the registry row
     /// (with the channel token's hash) and the `register` audit row are seeded through the
     /// test-only `testing` seam. The exact token is returned so a channel test can present it.
     pub(crate) async fn register(&self, key: &SigningKey) -> (String, String) {
-        let session = self.authenticate().await;
-        let _ = session;
         let token = registration_token();
         let id = testing::seed_device(&self.console, &public_hex(key), None, &token, self.now_ms())
             .await
@@ -168,12 +153,31 @@ impl Fixture {
     }
 }
 
-pub(crate) fn get(uri: &str, session: Option<&str>) -> Request<Body> {
-    let mut request = Request::builder().method("GET").uri(uri);
-    if let Some(session) = session {
-        request = request.header(header::AUTHORIZATION, format!("Bearer {session}"));
-    }
-    request.body(Body::empty()).expect("the request builds")
+/// One `GET` with no credential: the request an anonymous caller or a browser sends.
+///
+/// Operator identity is not a header, cookie or bearer any more (C5c-5): a test that needs an
+/// operator wraps this request with [`with_entry_principal`].
+pub(crate) fn get(uri: &str) -> Request<Body> {
+    Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Body::empty())
+        .expect("the request builds")
+}
+
+/// The in-process entry-principal test seam: the only operator identity the console believes.
+///
+/// It is the extension the entry dispatch inserts after verifying a signed assertion, not a
+/// session replacement. No header, cookie or route can produce it; the console keeps no browser
+/// session.
+pub(crate) fn entry_principal() -> summrise_console::EntryPrincipal {
+    summrise_console::testing::entry_principal(summrise_console::workspace::PrincipalId::OWNER)
+}
+
+/// Attach the entry-principal extension to a request the test builds as the entry would.
+pub(crate) fn with_entry_principal(mut request: Request<Body>) -> Request<Body> {
+    request.extensions_mut().insert(entry_principal());
+    request
 }
 
 pub(crate) fn post_json(uri: &str, body: Value) -> Request<Body> {
@@ -183,20 +187,6 @@ pub(crate) fn post_json(uri: &str, body: Value) -> Request<Body> {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))
         .expect("the request builds")
-}
-
-pub(crate) async fn authenticate_on(console: &Console) -> String {
-    let (status, body) = send(
-        console.router(),
-        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "the fixture token must authenticate"
-    );
-    body["token"].as_str().expect("a session token").to_owned()
 }
 
 pub(crate) async fn send(app: Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -287,9 +277,9 @@ pub(crate) async fn register_fixture_device(fixture: &Fixture, key: &SigningKey)
 /// The `/fleet` row that used to be the presence barrier moved to the control role (C3), so the
 /// kept console tests observe the same channel-presence decision through `/health`'s `online`
 /// count instead. A single-device test sees `online` go from 0 to 1 when its channel is counted.
-pub(crate) async fn wait_until_online(app: Router, _session: &str, _device_id: &str) -> Value {
+pub(crate) async fn wait_until_online(app: Router, _device_id: &str) -> Value {
     for _ in 0..100 {
-        let (status, health) = send(app.clone(), get("/health", None)).await;
+        let (status, health) = send(app.clone(), get("/health")).await;
         if status == StatusCode::OK && health["online"].as_u64().unwrap_or(0) >= 1 {
             return health;
         }
@@ -445,8 +435,8 @@ async fn connected_with(
 /// Open a registered device's channel, send the host frame a real device sends on connect, and wait
 /// until the console calls it online.
 ///
-/// The wait reads `/fleet` as an operator, so this helper creates a session; the auth line it writes
-/// is why a test that counts the audit's every line keeps using [`connected_device`] instead.
+/// The wait reads the public `/health` online count, so it writes no audit line; a test that counts
+/// the audit's every line can use this helper too.
 pub(crate) async fn present_device(
     fixture: &Fixture,
     server: &TestServer,
@@ -459,8 +449,7 @@ pub(crate) async fn present_device(
         ))
         .await
         .expect("the first host frame is sent");
-    let session = fixture.authenticate().await;
-    wait_until_online(fixture.app(), &session, &device_id).await;
+    wait_until_online(fixture.app(), &device_id).await;
     (device_id, token, device)
 }
 
@@ -514,16 +503,10 @@ pub(crate) async fn probe(app: Router, request: Request<Body>, read: BodyRead) -
     }
 }
 
-pub(crate) fn matrix_request(
-    method: &str,
-    uri: &str,
-    bearer: Option<&str>,
-    body: Option<Value>,
-) -> Request<Body> {
+/// One request built from the route matrix: no credential by default; wrap it with
+/// [`with_entry_principal`] for an operator row.
+pub(crate) fn matrix_request(method: &str, uri: &str, body: Option<Value>) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(token) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
     let payload = match body {
         Some(value) => {
             builder = builder
@@ -604,31 +587,4 @@ pub(crate) fn router_env() -> RouterEnv {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::set_var("SUMMRISE_P4_ROUTER", "0");
     RouterEnv { _lock: lock }
-}
-
-pub(crate) fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method("GET")
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .expect("the request builds")
-}
-
-pub(crate) async fn sign_in_cookie(fixture: &Fixture) -> String {
-    let (status, headers, _) = send_text(
-        fixture.app(),
-        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    headers
-        .get(header::SET_COOKIE)
-        .expect("a session cookie")
-        .to_str()
-        .expect("a cookie is ASCII")
-        .split(';')
-        .next()
-        .expect("the name=value pair")
-        .to_owned()
 }

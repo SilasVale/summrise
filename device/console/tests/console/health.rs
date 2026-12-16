@@ -1,7 +1,7 @@
 //! `/health` and the browser mitigations every answer carries.
 //!
 //! Moved from `presence.rs` when C3b removed the `/fleet` route: the channel-presence and outage
-//! rows those tests read are the control role's now (crate-lane handoff), while the unauthenticated
+//! rows those tests read are the control role's now (crate-lane handoff), while the anonymous
 //! health counts and the browser-mitigation headers stay console-owned.
 
 use crate::common::{
@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 async fn every_answer_carries_the_browser_mitigations() {
     let fixture = Fixture::new("security-headers");
 
-    let (status, headers, _) = send_with_headers(fixture.app(), get("/health", None)).await;
+    let (status, headers, _) = send_with_headers(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
@@ -53,7 +53,7 @@ async fn every_answer_carries_the_browser_mitigations() {
 async fn health_reports_status_device_count_and_uptime_without_auth() {
     let fixture = Fixture::new("health");
 
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], json!("ok"));
     assert_eq!(body["devices"], json!(0));
@@ -69,7 +69,7 @@ async fn health_reports_status_device_count_and_uptime_without_auth() {
     );
 
     register_fixture_device(&fixture, &signing_key(0x7c)).await;
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["devices"], json!(1));
     // Registered is not connected: the count that answers "is anything up" stays 0 until a channel
@@ -85,7 +85,7 @@ async fn health_counts_a_connected_device_as_online() {
     let server = TestServer::start(&fixture.console).await;
     let (_device_id, _token, _device) = present_device(&fixture, &server, &signing_key(0x7b)).await;
 
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["devices"], json!(1), "{body}");
     assert_eq!(
@@ -105,7 +105,7 @@ async fn health_stops_counting_a_device_whose_channel_closed() {
     let server = TestServer::start(&fixture.console).await;
     let (_device_id, _token, device) = present_device(&fixture, &server, &signing_key(0x7a)).await;
 
-    let (_, body) = send(fixture.app(), get("/health", None)).await;
+    let (_, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(body["online"], json!(1), "the channel is open: {body}");
 
     drop(device);
@@ -114,7 +114,7 @@ async fn health_stops_counting_a_device_whose_channel_closed() {
     let mut last = body;
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let (_, body) = send(fixture.app(), get("/health", None)).await;
+        let (_, body) = send(fixture.app(), get("/health")).await;
         if body["online"] == json!(0) {
             assert_eq!(
                 body["devices"],
@@ -128,7 +128,7 @@ async fn health_stops_counting_a_device_whose_channel_closed() {
     panic!("the dropped channel still counts as online: {last}");
 }
 
-/// C4-6: `/health` is unauthenticated, so it may state aggregate numbers and nothing that names
+/// C4-6: `/health` is public, so it may state aggregate numbers and nothing that names
 /// anything. The workspace, a device (id and operator-given name), the service its live channel
 /// serves and the operator's session are all in the state the answer is built from; none of them
 /// may appear in it, and every member it does carry is one of the aggregate fields below.
@@ -160,10 +160,9 @@ async fn health_carries_no_workspace_device_service_or_principal_name() {
         ))
         .await
         .expect("the host frame is sent");
-    let session = fixture.authenticate().await;
-    wait_until_online(fixture.app(), &session, &connected_id).await;
+    wait_until_online(fixture.app(), &connected_id).await;
 
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let text = body.to_string();
     for secret in [
@@ -172,11 +171,10 @@ async fn health_carries_no_workspace_device_service_or_principal_name() {
         connected_id.as_str(),
         named,
         "healthprobe",
-        session.as_str(),
     ] {
         assert!(
             !text.contains(secret),
-            "the unauthenticated answer names {secret}: {text}"
+            "the anonymous answer names {secret}: {text}"
         );
     }
     let mut members: Vec<&str> = body

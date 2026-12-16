@@ -23,7 +23,6 @@ impl Console {
 }
 
 pub(crate) struct Inner {
-    pub(crate) operator_token: [u8; 32],
     pub(crate) grant_key: SigningKey,
     /// The configured epoch subkey, when this console mints with one instead of the root.
     ///
@@ -36,23 +35,12 @@ pub(crate) struct Inner {
     /// Behind a lock because the profile and its grants are the one part of the workspace an
     /// admin can change while the console runs; the id is never rewritten.
     pub(crate) workspace: Mutex<Workspace>,
-    pub(crate) sessions: Mutex<Vec<Session>>,
     pub(crate) devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
     pub(crate) tokens: Mutex<Tokens>,
-    /// One-time join codes, in their own file so an old console cannot spend one as an enrollment
-    /// code. Loaded once; a code is spent by the join that uses it.
-    pub(crate) joins: Mutex<JoinCodes>,
     /// `SUMMRISE_C1_ASSERTIONS=1`: the console mints portable principal assertions on
     /// [`assertion::MINT_PATH`]. Off registers no route at all, so the surface is exactly today's.
     pub(crate) c1_assertions: bool,
-    /// The whole origins a cookie-ambient state-changing request may carry
-    /// (`SUMMRISE_CONSOLE_ALLOWED_ORIGINS`, CSRF-1): `None` derives the one
-    /// expected origin from the request Host and forwarded-proto signal.
-    pub(crate) allowed_origins: Option<Vec<String>>,
-    /// Whether the session cookie carries `Secure`
-    /// (`SUMMRISE_CONSOLE_SECURE_COOKIE`, CSRF-1 §8).
-    pub(super) secure_cookie: SecureCookieMode,
     pub(crate) channels: ChannelRegistry,
     pub(crate) audit: Audit,
     pub(crate) denials: Denials,
@@ -60,7 +48,8 @@ pub(crate) struct Inner {
     pub(crate) started: Instant,
     /// What `/health` reports as this build.
     pub(crate) version: String,
-    /// The data directory: the login-code file lives here.
+    /// The data directory: the staged installer directory (`<data>/installer`) and the console's
+    /// legacy stores live here.
     pub(crate) data: std::path::PathBuf,
     /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
     /// router and delivered to every live device that advertised it.
@@ -137,12 +126,12 @@ impl Inner {
 
     /// The verified local principal for every server edge.
     ///
-    /// Sessions, enrollment codes and device tokens are all minted into the one workspace persisted
-    /// in `<data>/workspace.json`; that id is therefore the workspace behind a verified credential.
-    /// It is never read from a request body, a header or a self-reported email.
+    /// Enrollment codes, device tokens and the entry principal are all bound to the one workspace
+    /// persisted in `<data>/workspace.json`; that id is therefore the workspace behind a verified
+    /// credential. It is never read from a request body, a header or a self-reported email.
     pub(super) fn principal(&self) -> Principal {
-        // The verified session is the workspace's admin: it is the one credential that can change
-        // the workspace profile. Token and device edges still only use the workspace id.
+        // A verified credential acts in this workspace only. The console keeps no session and
+        // holds no browser identity: the server edges use the workspace id, never a claimed role.
         Principal::admin(self.workspace_id())
     }
 }

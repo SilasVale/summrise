@@ -436,17 +436,20 @@ impl DeviceServer {
         self.audit.next_id()
     }
 
-    /// Open the one audit pair a mesh stream runs under (C5a-S3): the `begin` half at
-    /// open, the `end` half in [`Self::audit_stream_close`] at terminal frame or
-    /// disconnect — one pair per stream, exactly the unary call's shape, never one
-    /// pair per chunk. Returns the pair's id, or `None` when the log refused the
-    /// `begin` (the caller refuses the open, as the unary audit gate does).
+    /// Open the one audit pair a mesh stream runs under (C5a-S3, trace joined by S2): the
+    /// `begin` half at open, the `end` half in [`Self::audit_stream_close`] at terminal frame or
+    /// disconnect — one pair per stream, exactly the unary call's shape, never one pair per
+    /// chunk. `trace` is the 32-hex stream trace the entry's `entry_route` row also carries, so a
+    /// reader can join the entry row and the target pair on `call == trace`. Returns the pair's
+    /// id, or `None` when the log refused the `begin` (the caller refuses the open, as the unary
+    /// audit gate does).
     pub(crate) async fn audit_stream_open(
         &self,
         tool: &str,
         arrival: Arrival,
         peer: Option<&str>,
         args: Option<&str>,
+        trace: Option<&str>,
     ) -> Option<u64> {
         let id = self.next_call_id();
         let allowed = self
@@ -460,11 +463,42 @@ impl DeviceServer {
                 None,
                 args,
                 None,
-                None,
+                trace,
                 false,
             )
             .await;
         allowed.then_some(id)
+    }
+
+    /// Write one refused stream-open audit pair: the stream door's refusal before any
+    /// chunk, carrying the same `trace` the entry minted (when the open named one).
+    /// One deny pair per refused open, never an allow begin and never one pair per chunk.
+    pub(crate) async fn audit_stream_refused(
+        &self,
+        tool: &str,
+        error_kind: &'static str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        trace: Option<&str>,
+    ) {
+        let id = self.next_call_id();
+        let now_ms = crate::http::now_ms();
+        self.audit_begin(
+            id, now_ms, tool, "deny", arrival, peer, None, None, None, trace, false,
+        )
+        .await;
+        self.audit_end(
+            id,
+            false,
+            Some(error_kind),
+            arrival,
+            peer,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
     }
 
     /// Close the pair [`Self::audit_stream_open`] opened: `ok` with no kind for a

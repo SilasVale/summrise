@@ -735,7 +735,6 @@ mod tests {
         let odd = serde_json::json!({ "device_ids": 5 });
         assert_eq!(token_device(&odd), None, "a shape the store cannot read");
     }
-    const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
     const GRANT_SEED: [u8; 32] = [0x32; 32];
     const DEVICE_A_KEY: u8 = 0xa1;
     const DEVICE_B_KEY: u8 = 0xb2;
@@ -771,8 +770,6 @@ mod tests {
         let dir = TestDir::new("g6-migration");
         let data = dir.join("data");
         fs::create_dir_all(&data).expect("the data directory is creatable");
-        let operator = dir.join("operator.token");
-        write_private(&operator, hex(&OPERATOR_TOKEN));
         let grant_key = dir.join("grant.key");
         write_private(&grant_key, hex(&GRANT_SEED));
 
@@ -859,7 +856,6 @@ mod tests {
         }
 
         let config = Config {
-            operator_token_file: operator,
             grant_key_file: grant_key,
             subkey: None,
             data: data.clone(),
@@ -945,8 +941,6 @@ mod tests {
         let dir = TestDir::new("g6b-acl");
         let data = dir.join("data");
         fs::create_dir_all(&data).expect("the data directory is creatable");
-        let operator = dir.join("operator.token");
-        write_private(&operator, hex(&OPERATOR_TOKEN));
         let grant_key = dir.join("grant.key");
         write_private(&grant_key, hex(&GRANT_SEED));
 
@@ -1114,7 +1108,6 @@ mod tests {
         }
 
         let config = Config {
-            operator_token_file: operator,
             grant_key_file: grant_key,
             subkey: None,
             data: data.clone(),

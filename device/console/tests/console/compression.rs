@@ -1,6 +1,6 @@
 //! response compression.
 
-use crate::common::{get, Fixture, BODY_LIMIT};
+use crate::common::{get, with_entry_principal, Fixture, BODY_LIMIT};
 use axum::body::Body;
 use axum::http::header;
 use axum::http::HeaderMap;
@@ -27,14 +27,12 @@ async fn send_raw(app: Router, request: Request<Body>) -> (StatusCode, HeaderMap
     (status, headers, bytes.to_vec())
 }
 
-fn get_accepting(uri: &str, session: Option<&str>, accept_encoding: &str) -> Request<Body> {
-    let mut builder = Request::builder()
+fn get_accepting(uri: &str, accept_encoding: &str) -> Request<Body> {
+    Request::builder()
         .uri(uri)
-        .header(header::ACCEPT_ENCODING, accept_encoding);
-    if let Some(session) = session {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {session}"));
-    }
-    builder.body(Body::empty()).expect("the request builds")
+        .header(header::ACCEPT_ENCODING, accept_encoding)
+        .body(Body::empty())
+        .expect("the request builds")
 }
 
 fn content_encoding(headers: &HeaderMap) -> Option<&str> {
@@ -84,11 +82,10 @@ fn write_big_installer(fixture: &Fixture) {
 #[tokio::test]
 async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
     let fixture = Fixture::new("compression-gzip");
-    let session = fixture.authenticate().await;
     write_big_installer(&fixture);
     let (status, headers, bytes) = send_raw(
         fixture.app(),
-        get_accepting("/installer", Some(&session), "gzip"),
+        with_entry_principal(get_accepting("/installer", "gzip")),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -101,7 +98,7 @@ async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
         Some("no-store"),
         "compressing does not make the answer cacheable"
     );
-    let (_, _, identity) = send_raw(fixture.app(), get("/installer", Some(&session))).await;
+    let (_, _, identity) = send_raw(fixture.app(), with_entry_principal(get("/installer"))).await;
     assert!(
         identity.len() > 256,
         "the fixture answer is over the compression floor: {} bytes",
@@ -133,18 +130,17 @@ async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
 #[tokio::test]
 async fn compression_a_json_answer_is_gzip_when_the_client_accepts_both() {
     let fixture = Fixture::new("compression-both");
-    let session = fixture.authenticate().await;
     write_big_installer(&fixture);
     let (status, headers, bytes) = send_raw(
         fixture.app(),
-        get_accepting("/installer", Some(&session), "gzip, br"),
+        with_entry_principal(get_accepting("/installer", "gzip, br")),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(content_encoding(&headers), Some("gzip"));
     assert!(vary_names_accept_encoding(&headers), "{headers:?}");
 
-    let (_, _, identity) = send_raw(fixture.app(), get("/installer", Some(&session))).await;
+    let (_, _, identity) = send_raw(fixture.app(), with_entry_principal(get("/installer"))).await;
     assert_eq!(
         gunzip(&bytes),
         identity,
@@ -156,11 +152,10 @@ async fn compression_a_json_answer_is_gzip_when_the_client_accepts_both() {
 #[tokio::test]
 async fn compression_a_quality_value_picks_the_coding_and_zero_refuses_it() {
     let fixture = Fixture::new("compression-quality");
-    let session = fixture.authenticate().await;
     write_big_installer(&fixture);
     let (_, headers, _) = send_raw(
         fixture.app(),
-        get_accepting("/installer", Some(&session), "gzip;q=0.5, br;q=0.9"),
+        with_entry_principal(get_accepting("/installer", "gzip;q=0.5, br;q=0.9")),
     )
     .await;
     assert_eq!(
@@ -171,7 +166,7 @@ async fn compression_a_quality_value_picks_the_coding_and_zero_refuses_it() {
 
     let (status, headers, bytes) = send_raw(
         fixture.app(),
-        get_accepting("/installer", Some(&session), "gzip;q=0, br;q=0"),
+        with_entry_principal(get_accepting("/installer", "gzip;q=0, br;q=0")),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -188,19 +183,23 @@ async fn compression_a_quality_value_picks_the_coding_and_zero_refuses_it() {
 #[tokio::test]
 async fn compression_a_json_answer_is_identity_when_no_encoding_is_offered() {
     let fixture = Fixture::new("compression-identity");
-    let (status, headers, bytes) = send_raw(fixture.app(), get("/session", None)).await;
+    let (status, headers, bytes) = send_raw(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(content_encoding(&headers), None);
     serde_json::from_slice::<Value>(&bytes).expect("the answer is plain JSON");
 }
 
 /// A body too small to shrink is left alone even when the client accepts gzip: the coding's own
-/// header would cost more than it saves.
+/// header would cost more than it saves. The empty installer's `{"available":false}` is the
+/// smallest JSON answer the console still serves (C5c-5 retired the `/session` probe).
 #[tokio::test]
 async fn compression_a_small_json_answer_is_left_identity() {
     let fixture = Fixture::new("compression-small");
-    let (status, headers, bytes) =
-        send_raw(fixture.app(), get_accepting("/session", None, "gzip")).await;
+    let (status, headers, bytes) = send_raw(
+        fixture.app(),
+        with_entry_principal(get_accepting("/installer", "gzip")),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         content_encoding(&headers),

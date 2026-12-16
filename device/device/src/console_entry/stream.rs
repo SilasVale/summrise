@@ -12,18 +12,10 @@ use super::link::{cell, EntryLink, Tables};
 use crate::console::Outbound;
 use crate::entry::upstream::{ConsoleStreamSource, UpstreamError};
 
-/// How many frames one stream's delivery channel holds before the stream is deregistered.
-///
-/// The channel is bounded and delivery is a `try_send`: a full one deregisters the stream and
-/// closes its sender, so the serve loop never waits on a slow consumer (GU-N3-3).
-pub(crate) const STREAM_CHANNEL_SLOTS: usize = 64;
-
-/// Why a stream's delivery channel closed with no terminal frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StreamFail {
-    /// The registry deregistered the stream or the link went away: no terminal frame follows.
-    Closed,
-}
+// S2 moved the channel bound and the failure marker to `entry::upstream` so the mesh source and
+// the target's in-process producer share one definition; this module re-exports them until S5 P4
+// retires the console link.
+pub(crate) use crate::entry::upstream::{StreamFail, STREAM_CHANNEL_SLOTS};
 
 /// Open one stream over the current link, or [`UpstreamError::Unavailable`] without one.
 ///

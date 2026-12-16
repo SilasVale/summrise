@@ -7,8 +7,7 @@
 use super::*;
 
 impl Console {
-    /// Load the operator secret, the grant key, the registry and the outstanding codes, using the
-    /// system clock.
+    /// Load the grant key, the registry and the outstanding codes, using the system clock.
     pub fn load(config: &Config) -> Result<Console, StartupError> {
         Console::load_with_clock(config, system_now_ms)
     }
@@ -33,7 +32,6 @@ impl Console {
     where
         F: Fn() -> u64 + Send + Sync + 'static,
     {
-        let operator_token = load_operator_token(&config.operator_token_file)?;
         let grant_key = load_grant_key(&config.grant_key_file)?;
         // One workspace id, resolved once at load from the persisted file. The registries below
         // adopt legacy rows into this same id, so every store agrees on what "owned" means.
@@ -55,21 +53,8 @@ impl Console {
         );
         let devices = DeviceRegistry::load(&config.data)?;
         let tokens = Tokens::load(&config.data)?;
-        let joins = JoinCodes::load(&config.data)?;
         let c1_assertions =
             std::env::var_os("SUMMRISE_C1_ASSERTIONS").is_some_and(|value| value == "1");
-        let allowed_origins = parse_allowed_origins(
-            std::env::var_os(ALLOWED_ORIGINS_ENV).map(|value| value.to_string_lossy().into_owned()),
-        )?;
-        let secure_cookie = parse_secure_cookie(
-            std::env::var_os(SECURE_COOKIE_ENV).map(|value| value.to_string_lossy().into_owned()),
-        )?;
-        if secure_cookie == SecureCookieMode::Never {
-            eprintln!(
-                "summrise-console: {SECURE_COOKIE_ENV}=0: session cookies will not carry Secure; \
-                 use this only on a plaintext deployment"
-            );
-        }
         // One clock for the console and the channel registry: the audit's lines, timestamped here,
         // are what the fleet subtracts, so the registry must not read the wall clock itself.
         let now: Now = Arc::new(now);
@@ -77,17 +62,12 @@ impl Console {
 
         Ok(Console {
             inner: Arc::new(Inner {
-                operator_token,
                 grant_key,
                 subkey,
                 workspace: Mutex::new(workspace),
-                sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),
                 devices: Mutex::new(devices),
                 tokens: Mutex::new(tokens),
-                joins: Mutex::new(joins),
                 c1_assertions,
-                allowed_origins,
-                secure_cookie,
                 channels: ChannelRegistry::recording(audit.clone(), now.clone()),
                 audit,
                 denials: Denials::new(&config.data),
@@ -171,27 +151,25 @@ impl Console {
     /// stream, `/activity/shot` and `/fleet/:id/tools`, leaving 16 pairs. T4b then retired the
     /// eight console J rows (`/audit*`, `/journal*`, `/denials`): the hub entry serves the seven J
     /// routes (`device/device/src/entry/reads/`) and `/denials` is retired, so every one of those
-    /// paths is now a closed 404 here (`http/middleware.rs::not_found`). What remains is the
-    /// console rows still owned by later slices: `/health`; `/auth`, `/session`, `/logout`
-    /// (C5c-5); the device channel (C5d); `/join` (C5c-5); and the installer rows (C5e).
+    /// paths is now a closed 404 here (`http/middleware.rs::not_found`). C5c-5 retired the
+    /// console's own browser session: `/auth`, `/session`, `/logout` and `/join` are closed 404s
+    /// too (a browser signs in at the hub entry; member redemption through `/join` is retired),
+    /// and no cookie, CSRF origin gate or operator token is read here. What remains is the four
+    /// console rows still owned by later slices: `/health`, the device channel (C5d) and the
+    /// installer rows (C5e).
     fn control_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
         vec![
             ("/health", get(health)),
-            ("/auth", post(authenticate)),
-            ("/session", get(session_probe)),
-            ("/logout", post(logout)),
             // The device channel is what a registered machine holds. Registration itself
             // (`POST /devices`) moved to the control role's pre-auth router; this row stays with
             // the channel until S5 deletes it.
             ("/devices/:id/channel", get(device_channel)),
-            // The one workspace-named route that stays with the console's own sessions until
-            // C5c-5 retires it; it spends a join code and mints a session, no control handler.
-            ("/join", post(join_workspace)),
             // **THE INSTALLER THE CONSOLE WAS GIVEN.** The deployment stages
             // `SummriseSetup-<version>.exe` in `<data>/installer/`, and these two routes turn that
             // file into the Add-a-machine flow's download: the facts a person checks first, then
-            // the bytes. The page is the operator's own, so the `OperatorSession` gate is the one
-            // here too. A console whose deployment staged nothing says so; it does not fail.
+            // the bytes. The page is the operator's own, so the same entry-principal gate guards
+            // them: no browser session, no cookie. A console whose deployment staged nothing says
+            // so; it does not fail.
             ("/installer", get(installer::installer_facts)),
             ("/installer/download", get(installer::installer_download)),
         ]
@@ -219,9 +197,7 @@ impl Console {
             control = control.route(path, route);
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
-        let router = control.layer(axum::middleware::from_fn(no_store)).layer(
-            axum::middleware::from_fn_with_state(self.inner.clone(), origin_gate),
-        );
+        let router = control.layer(axum::middleware::from_fn(no_store));
         // Outermost layer: every answer, from the installer's to the MCP door's, meets the client's
         // offered codings - and only a JSON one is taken up on the offer.
         let router = router.layer(CompressionLayer::new().compress_when(compressible()));

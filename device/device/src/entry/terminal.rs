@@ -2,9 +2,14 @@
 //!
 //! The handler is the cookie gate, then one feed per `(device, session)` instance key, then one
 //! viewer writing the upstream's frames as they arrive. The first viewer of a feed opens the one
-//! upstream stream (a `stream.request` for the console's `terminal.stream` route) and drives it
-//! with [`fanout`], every later viewer only subscribes; the registry replaces a terminal feed at
-//! most once, and the opener owns that row's cleanup after its relay returns.
+//! upstream stream and drives it with [`fanout`], every later viewer only subscribes; the registry
+//! replaces a terminal feed at most once, and the opener owns that row's cleanup after its relay
+//! returns.
+//!
+//! S2: the only upstream opener is [`ProductionTerminalStreams`] — the hub's device-addressed
+//! mesh grant stream door (or the same target admission/producer in-process for the hub's own
+//! device). The console `stream_open` fallback is gone: a door with no opener answers the closed
+//! `503 entry_upstream_unavailable`.
 //!
 //! Frames are relayed verbatim: the entry does not parse or rewrite the console's
 //! `output`/`end`/`fault` event blocks (U-C36-6, default branch A, same as N6). The entry only
@@ -34,14 +39,16 @@ use super::door::{c36_route_id, entry_error, DoorState, FeedKey};
 use super::routes::RouteId;
 use super::stream::{fanout, upstream_cursor, FeedEvent, RelayLimits, StreamEnd, Viewer};
 use super::upstream::UpstreamError;
-use crate::console_entry::stream_open;
 
+mod control;
 mod handler;
+mod opener;
 mod refusal;
 mod request;
 mod sse;
 
 pub(crate) use handler::terminal_stream_handler;
+pub(crate) use opener::ProductionTerminalStreams;
 use refusal::{auth_refusal, capacity_refusal, upstream_refusal};
 use request::{cursor_from, stream_request_body};
 use sse::sse_response;

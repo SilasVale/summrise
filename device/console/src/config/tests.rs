@@ -8,14 +8,7 @@ fn args(values: &[&str]) -> Vec<OsString> {
 
 #[test]
 fn the_mesh_broker_is_optional_and_validated_at_startup() {
-    let base = [
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
-        GRANT_KEY_FLAG,
-        "grant.key",
-        DATA_FLAG,
-        "data",
-    ];
+    let base = [GRANT_KEY_FLAG, "grant.key", DATA_FLAG, "data"];
     let mut with_mesh = base.to_vec();
     with_mesh.extend([MESH_BROKER_FLAG, "http://127.0.0.1:8080/"]);
     let config = Config::parse(args(&with_mesh)).expect("an http origin is accepted");
@@ -128,31 +121,22 @@ fn the_mesh_broker_is_optional_and_validated_at_startup() {
 
 #[test]
 fn a_missing_flag_is_named() {
-    let error = Config::parse(args(&[GRANT_KEY_FLAG, "grant.key", DATA_FLAG, "data"]))
-        .expect_err("the operator token flag is required");
+    let error =
+        Config::parse(args(&[DATA_FLAG, "data"])).expect_err("the grant key flag is required");
 
-    assert_eq!(error, ConfigError::Missing(OPERATOR_TOKEN_FLAG));
-    assert!(error.to_string().contains(OPERATOR_TOKEN_FLAG));
+    assert_eq!(error, ConfigError::Missing(GRANT_KEY_FLAG));
+    assert!(error.to_string().contains(GRANT_KEY_FLAG));
 }
 
 #[test]
 fn the_listener_defaults_to_loopback_and_binds_what_the_flag_names() {
-    let config = Config::parse(args(&[
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
-        GRANT_KEY_FLAG,
-        "grant.key",
-        DATA_FLAG,
-        "data",
-    ]))
-    .expect("the three required flags are enough");
+    let config = Config::parse(args(&[GRANT_KEY_FLAG, "grant.key", DATA_FLAG, "data"]))
+        .expect("the two required flags are enough");
 
     assert_eq!(config.bind, DEFAULT_BIND);
     assert_eq!(DEFAULT_BIND, IpAddr::V4(Ipv4Addr::LOCALHOST));
 
     let exposed = Config::parse(args(&[
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
         GRANT_KEY_FLAG,
         "grant.key",
         DATA_FLAG,
@@ -168,8 +152,6 @@ fn the_listener_defaults_to_loopback_and_binds_what_the_flag_names() {
 #[test]
 fn a_bad_bind_address_is_an_error_not_a_default() {
     let error = Config::parse(args(&[
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
         GRANT_KEY_FLAG,
         "grant.key",
         DATA_FLAG,
@@ -185,8 +167,6 @@ fn a_bad_bind_address_is_an_error_not_a_default() {
 #[test]
 fn a_bad_port_is_an_error_not_a_default() {
     let error = Config::parse(args(&[
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
         GRANT_KEY_FLAG,
         "grant.key",
         DATA_FLAG,
@@ -201,14 +181,7 @@ fn a_bad_port_is_an_error_not_a_default() {
 
 #[test]
 fn the_subkey_flags_are_one_deployment_fact() {
-    let base = [
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
-        GRANT_KEY_FLAG,
-        "grant.key",
-        DATA_FLAG,
-        "data",
-    ];
+    let base = [GRANT_KEY_FLAG, "grant.key", DATA_FLAG, "data"];
     assert_eq!(
         Config::parse(args(&base)).expect("the root path").subkey,
         None

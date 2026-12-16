@@ -24,11 +24,14 @@ mod stream;
 
 pub(crate) use link::{install, EntryLink};
 pub(crate) use reply::deliver_reply;
-pub(crate) use stream::{deliver_stream, stream_open, StreamFail, StreamUp};
-// The channel capacity is read by the upstream tests and, since C5a-S3, by the mesh stream
-// source in production (`entry::upstream::MeshStreamSource` bounds its delivery channel by the
-// same slots rule), so the re-export is unconditional and the constant stays stream's own.
-pub(crate) use stream::STREAM_CHANNEL_SLOTS;
+pub(crate) use stream::{deliver_stream, StreamUp};
+// S2 removed the terminal handler's console fallback, so `stream_open` has no production caller;
+// the console link's own tests still open a stream through it until S5 P4 retires the module.
+#[cfg(test)]
+pub(crate) use stream::stream_open;
+// S2: `StreamFail` and `STREAM_CHANNEL_SLOTS` now live in `entry::upstream` and are re-exported
+// by `console_entry::stream` for the console link's own modules; S5 P4 retires the link and the
+// re-export with it.
 
 #[cfg(test)]
 mod tests;
