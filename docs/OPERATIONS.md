@@ -853,6 +853,11 @@ session file; `sessions.json` is never created.
   The answer is the existing wire: `{assertion, refresh, expires_at_ms, principal_id, workspace,
   role, epoch, subkey}`; the assertion default lifetime is five minutes and never outlives its
   refresh row.
+- **Page assertion consent.** After signing in, the page mints its own page assertion at
+  `POST /principal/assertion`; an operator/admin session's assertion carries
+  `allow_destructive: true` for the page's own terminal and workspace tools, while a member
+  session's keeps `false`. The `/auth` cookie assertion above stays `allow_destructive: false`;
+  issued tokens and grants keep their own flags.
 - **Refresh custody.** `<control>/refresh.json` is the control role's authority for live refresh
   credentials (`0600`, atomic write, no `.bak`, hash-only). Each row is
   `{refresh_hash, principal_id, workspace, role, expires_at_ms, created_at_ms}` with

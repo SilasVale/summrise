@@ -35,6 +35,13 @@ proofs, wrong targets, expired assertions and replayed proofs are closed `403` r
 no ingress row or target pair. The bridge never signs with the root; the hub control role mints
 with its epoch subkey only.
 
+A page assertion is minted for the signed-in browser session at `POST /principal/assertion`: an
+operator or admin session's page assertion carries `allow_destructive: true` (the page's own
+terminal and workspace actions are the operator's own browser), while a member session's
+assertion keeps `false`. Issued tokens and grants, and the entry's `/auth` cookie assertion, keep
+their own `allow_destructive` flags; the child copies the page assertion's destructive consent
+unchanged.
+
 ## The endpoint
 
 ```

@@ -9,6 +9,12 @@
 //! principal come from the verified extension: a member mints a member assertion for its own
 //! principal id and can never mint as owner/admin.
 //!
+//! Destructive consent is derived from that same verified role, never from the request: an
+//! operator or admin browser session's page assertion carries `allow_destructive: true` (the
+//! page's terminal and workspace actions are the operator's own browser), while a member
+//! assertion keeps it `false`. This is the page-assertion mint only: the entry's `/auth` cookie
+//! assertion and every token and grant keep their own `allow_destructive` values.
+//!
 //! One `auth` audit row is appended per successful mint (`detail: "assertion"`, actor = the
 //! verified role as the console wrote it); the mint's epoch subkey certificate rides the
 //! `x-summrise-subkey` response header (never the body), with `Access-Control-Expose-Headers`,
@@ -20,6 +26,7 @@ use axum::Json;
 use summrise_protocol::{AssertionEnvelope, PrincipalCredential, SubkeyCertificate};
 
 use crate::assertion::{Caller, MintRequest, SUBKEY_HEADER};
+use crate::workspace::Role;
 
 use super::super::error::ApiError;
 use super::super::state::{ControlCaller, ControlState};
@@ -80,10 +87,14 @@ pub async fn mint_assertion(
     // The caller is the verified extension: its principal and role, never anything from the
     // request. The minted assertion may not outlive the credential that asked for it.
     let verified = caller.verified().clone();
+    // An operator or admin browser session is the operator's own page: its page assertion
+    // carries destructive consent for the page's terminal and workspace tools. A member only
+    // sees the console and never gets it. The flag is role-derived and never request-supplied.
+    let allow_destructive = caller.role() >= Role::Operator;
     let assertion_caller = Caller {
         principal: caller.principal(),
         services: None,
-        allow_destructive: false,
+        allow_destructive,
         device_scope: None,
         credential_expires_at_ms: Some(verified.expires_at_ms),
     };
