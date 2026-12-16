@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import {
   acceptAssertion,
+  ASSERTION_REFRESH_SKEW_MS,
   assertionHashHex,
+  assertionStale,
   canonicalJson,
   credentialFor,
   ensureHolder,
@@ -346,7 +348,7 @@ describe("holder key lifecycle", () => {
     const key = await ensureHolder();
     if (key.kind !== "ready") throw new Error("no holder");
     // An assertion inside the refresh skew: still live, but the page asks for a fresh one first.
-    expect(await acceptAssertion(assertion(key.publicHex, Date.now() + 60_000))).toBeNull();
+    expect(await acceptAssertion(assertion(key.publicHex, Date.now() + 30_000))).toBeNull();
     const fresh = assertion(key.publicHex, Date.now() + 10 * 60 * 1000);
     const fetchMock = vi
       .fn()
@@ -375,6 +377,47 @@ describe("holder key lifecycle", () => {
     expect(
       (sessionCall[1].headers as Record<string, string>)["x-summrise-principal-credential"]
     ).toBeDefined();
+  });
+
+  it("a_fresh_full_ttl_assertion_is_not_stale_until_the_last_minute", async () => {
+    const key = await ensureHolder();
+    if (key.kind !== "ready") throw new Error("no holder");
+    const now = Date.now();
+    const fullTtl = 5 * 60 * 1000;
+    expect(await acceptAssertion(assertion(key.publicHex, now + fullTtl))).toBeNull();
+    // Fresh at the start and through the first four minutes (60 s skew on a 300 s TTL).
+    expect(assertionStale(now)).toBe(false);
+    expect(assertionStale(now + fullTtl - ASSERTION_REFRESH_SKEW_MS - 1)).toBe(false);
+    // Stale in the final minute, including the boundary the wasm uses (`now >= expires - skew`).
+    expect(assertionStale(now + fullTtl - ASSERTION_REFRESH_SKEW_MS)).toBe(true);
+    expect(assertionStale(now + fullTtl - ASSERTION_REFRESH_SKEW_MS + 1)).toBe(true);
+  });
+
+  it("a_fresh_full_ttl_assertion_is_reused_across_requests_without_re_minting", async () => {
+    const key = await ensureHolder();
+    if (key.kind !== "ready") throw new Error("no holder");
+    const now = Date.now();
+    expect(await acceptAssertion(assertion(key.publicHex, now + 5 * 60 * 1000))).toBeNull();
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      text: async () => JSON.stringify({ authenticated: true })
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.session();
+    await api.session();
+
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(["/session", "/session"]);
+    const credentials = fetchMock.mock.calls.map((call) =>
+      JSON.parse(
+        (call[1].headers as Record<string, string>)["x-summrise-principal-credential"]
+      )
+    ) as PrincipalCredential[];
+    expect(credentials[0].assertion.assertion.expires_at_ms).toBe(now + 5 * 60 * 1000);
+    expect(credentials[1].assertion.assertion.expires_at_ms).toBe(now + 5 * 60 * 1000);
+    expect(credentials[1].proof.proof.assertion_hash).toBe(credentials[0].proof.proof.assertion_hash);
   });
 
   it("starting_the_holder_never_logs_the_key", async () => {
