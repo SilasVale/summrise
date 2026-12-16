@@ -107,6 +107,9 @@ pub(crate) enum ExchangeCredential<'a> {
 
 /// Ask the control plane for a fresh assertion from a refresh token, or revoke it.
 ///
+/// Rotation answers one credential; a revocation answers `{"revoked":true}` and is returned as
+/// [`RefreshAnswer::Revoked`], never misread as malformed data.
+///
 /// A revocation is best effort by contract: the caller clears its own cookies either way, and a
 /// control plane that cannot be reached leaves the refresh to expire on its own.
 pub(crate) async fn refresh(
@@ -115,24 +118,32 @@ pub(crate) async fn refresh(
     refresh: &str,
     revoke: bool,
     assertion: Option<&str>,
-) -> Result<EntryCredential, UpstreamError> {
+) -> Result<RefreshAnswer, UpstreamError> {
     let mut body = json!({ "holder": holder, "refresh": refresh, "revoke": revoke });
     if let Some(assertion) = assertion {
         body["assertion"] = Value::String(assertion.to_owned());
     }
     let reply = control.call(EntryCall::new(ENTRY_OP_REFRESH, body)).await?;
-    read_credential(reply)
+    if revoke {
+        read_revocation(reply)
+    } else {
+        read_credential(reply).map(RefreshAnswer::Credential)
+    }
+}
+
+/// What one `auth.refresh` answer was: a rotated credential or a completed revocation.
+#[derive(Clone, Debug)]
+pub(crate) enum RefreshAnswer {
+    /// A rotation answered a fresh assertion and refresh credential.
+    Credential(EntryCredential),
+    /// A revocation removed the control row and answered `{"revoked":true}`.
+    Revoked,
 }
 
 /// Read the answer of an exchange/refresh: one credential, or the closed refusal code.
 fn read_credential(reply: EntryReply) -> Result<EntryCredential, UpstreamError> {
-    if !reply.ok {
-        let code = reply
-            .body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("upstream_refused");
-        return Err(UpstreamError::Refused(code.to_owned()));
+    if let Some(error) = refusal(&reply) {
+        return Err(error);
     }
     let text = |name: &str| reply.body.get(name).and_then(Value::as_str);
     let assertion = text("assertion").ok_or(UpstreamError::Malformed)?;
@@ -161,6 +172,31 @@ fn read_credential(reply: EntryReply) -> Result<EntryCredential, UpstreamError> 
         role,
         epoch,
     })
+}
+
+/// Read a revocation answer: the closed refusal, or `{"revoked":true}` as success.
+fn read_revocation(reply: EntryReply) -> Result<RefreshAnswer, UpstreamError> {
+    if let Some(error) = refusal(&reply) {
+        return Err(error);
+    }
+    if reply.body.get("revoked") == Some(&Value::Bool(true)) {
+        Ok(RefreshAnswer::Revoked)
+    } else {
+        Err(UpstreamError::Malformed)
+    }
+}
+
+/// The closed refusal code an unsuccessful entry reply carries, if it was not ok.
+fn refusal(reply: &EntryReply) -> Option<UpstreamError> {
+    if reply.ok {
+        return None;
+    }
+    let code = reply
+        .body
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("upstream_refused");
+    Some(UpstreamError::Refused(code.to_owned()))
 }
 
 /// The entry's first production [`StreamSource`]: the receiving half of one registered stream.
@@ -572,10 +608,46 @@ mod tests {
         );
         assert_eq!(
             refresh(&control, "cd", "ef", true, None).await.err(),
-            Some(UpstreamError::Malformed)
+            Some(UpstreamError::Malformed),
+            "an ok reply that is neither a credential (rotate) nor revoked:true (revoke) is malformed"
         );
         assert_eq!(control.calls(), 2);
         assert!(control.seen()[1].body["revoke"].as_bool().unwrap_or(false));
+    }
+
+    #[tokio::test]
+    async fn a_successful_revocation_is_a_success_and_a_refusal_stays_closed() {
+        let control = FakeControlPlane::new();
+        control.answer(vec![
+            Ok(EntryReply::ok(json!({ "revoked": true }))),
+            Ok(EntryReply::ok(json!({ "revoked": false }))),
+            Ok(EntryReply::refused("bad_refresh")),
+            Ok(EntryReply::ok(json!({ "revoked": true }))),
+        ]);
+        assert!(
+            matches!(
+                refresh(&control, "cd", "ef", true, None).await,
+                Ok(RefreshAnswer::Revoked)
+            ),
+            "a successful revoke is not parsed as malformed data"
+        );
+        assert_eq!(
+            refresh(&control, "cd", "ef", true, None).await.err(),
+            Some(UpstreamError::Malformed),
+            "revoked must be boolean true"
+        );
+        assert_eq!(
+            refresh(&control, "cd", "ef", true, None).await.err(),
+            Some(UpstreamError::Refused("bad_refresh".to_owned())),
+            "a revocation refusal stays closed"
+        );
+        assert_eq!(
+            refresh(&control, "cd", "ef", false, None).await.err(),
+            Some(UpstreamError::Malformed),
+            "a rotate never accepts a revocation body"
+        );
+        assert_eq!(control.calls(), 4);
+        assert_eq!(control.seen()[0].body["revoke"], true);
     }
 
     // ---- N3: the production stream source (C3-6) ----

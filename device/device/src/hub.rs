@@ -385,10 +385,10 @@ fn floor(configured: u64) -> u64 {
     configured.max(crate::node::process_min_epoch())
 }
 
-/// The control-role configuration the role facts name (store, custody paths, root anchor and
-/// the configured/process floor), without the hub entry's mesh-broker coordinates. Shared by
-/// the hub boot, the one-shot designation and the offline epoch bump so all three read the same
-/// custody paths and floor.
+/// The control-role configuration the role facts name (store, custody paths, root anchor,
+/// operator token path and the configured/process floor), without the hub entry's mesh-broker
+/// coordinates. Shared by the hub boot, the one-shot designation and the offline epoch bump so
+/// all three read the same custody paths and floor.
 pub(crate) fn control_config_from_role(data: &Path, role_config: &RoleConfig) -> ControlConfig {
     let deployment = &role_config.control;
     let subkey = SubkeyConfig {
@@ -399,6 +399,7 @@ pub(crate) fn control_config_from_role(data: &Path, role_config: &RoleConfig) ->
     let mut control = ControlConfig::for_store(data, subkey);
     control.control_dir = deployment.store_path(data);
     control.root_public_key_file = deployment.root_anchor_path(data);
+    control.operator_token_file = deployment.operator_token_path(data);
     control
 }
 
@@ -1664,7 +1665,11 @@ mod tests {
             &serde_json::to_string(&certificate.to_value()).expect("cert json"),
         );
         let token = "7c".repeat(32);
-        write_private(&config.data.join("operator.token"), &format!("{token}\n"));
+        fs::create_dir_all(config.data.join("secrets")).expect("the secrets dir");
+        write_private(
+            &config.data.join("secrets/operator.token"),
+            &format!("{token}\n"),
+        );
         let runtime = open_with_root(&config, root().verifying_key(), wall).expect("the hub opens");
         let holder = hex(&ed25519_dalek::SigningKey::from_bytes(&[0x5b; 32])
             .verifying_key()
@@ -1844,6 +1849,282 @@ mod tests {
             .expect("the local plane answers");
         assert!(!malformed_revoke.ok, "{malformed_revoke:?}");
         assert_eq!(malformed_revoke.body["error"], "bad_request");
+    }
+
+    /// F1: the role.json mapping resolves the operator token path under `<data>`, defaulting to
+    /// the canonical `<data>/secrets/operator.token` and honoring an explicit relative field.
+    #[test]
+    fn control_config_from_role_threads_the_role_json_operator_token_path() {
+        let dir = crate::test_support::TempDir::new("hub-role-token-map");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data dir");
+        let write_role = |control: serde_json::Value| {
+            let role = serde_json::json!({
+                "role": "hub",
+                "entry": {"bind": "127.0.0.1:7736", "allowed_hosts": ["localhost"]},
+                "control": control,
+            });
+            write_private(
+                &data.join("role.json"),
+                &serde_json::to_string(&role).expect("role json"),
+            );
+        };
+        let parse = || {
+            crate::config::Config::parse(
+                [
+                    OsString::from("--install"),
+                    data.join("install").into_os_string(),
+                    OsString::from("--data"),
+                    data.clone().into_os_string(),
+                ],
+                |_| None,
+            )
+            .expect("the role.json layout parses")
+        };
+
+        write_role(serde_json::json!({ "min_epoch": 1 }));
+        let config = parse();
+        assert_eq!(
+            control_config_from_role(&data, &config.role).operator_token_file,
+            data.join("secrets/operator.token"),
+            "omitted role.json field defaults to the canonical secrets path"
+        );
+
+        write_role(serde_json::json!({
+            "operator_token_file": "secrets/operator.token",
+            "min_epoch": 1
+        }));
+        let config = parse();
+        assert_eq!(
+            control_config_from_role(&data, &config.role).operator_token_file,
+            data.join("secrets/operator.token")
+        );
+
+        write_role(serde_json::json!({
+            "operator_token_file": "operator.token",
+            "min_epoch": 1
+        }));
+        let config = parse();
+        assert_eq!(
+            control_config_from_role(&data, &config.role).operator_token_file,
+            data.join("operator.token"),
+            "an explicit relative field wins over the default"
+        );
+    }
+
+    /// F1 end-to-end: a hub laid out by `role.json` with its operator token at the canonical
+    /// `<data>/secrets/operator.token` signs a browser in at `POST /auth` through the real opened
+    /// identity (200 + two HttpOnly/Secure cookies), and a wrong token answers 401 with no cookie
+    /// and no new refresh row.
+    #[tokio::test]
+    async fn a_role_json_hub_with_the_canonical_secrets_operator_token_signs_in() {
+        use base64::Engine as _;
+        use ed25519_dalek::Verifier as _;
+        use summrise_protocol::principal::Role as ClaimRole;
+        use summrise_protocol::{AssertionEnvelope, Audience};
+
+        let dir = crate::test_support::TempDir::new("hub-role-signin");
+        let data = dir.join("data");
+        fs::create_dir_all(data.join("control")).expect("the control dir");
+        fs::create_dir_all(data.join("secrets")).expect("the secrets dir");
+        let wall = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let token = "6d".repeat(32);
+        write_private(
+            &data.join("secrets/epoch-1.seed"),
+            &format!("{}\n", hex(&SUBKEY_SEED)),
+        );
+        let certificate = summrise_protocol::sign_subkey(
+            &root(),
+            1,
+            &subkey().verifying_key(),
+            wall.saturating_sub(1_000),
+        );
+        write_private(
+            &data.join("secrets/epoch-1.cert.json"),
+            &serde_json::to_string(&certificate.to_value()).expect("cert json"),
+        );
+        write_private(
+            &data.join("secrets/root.pub"),
+            &format!("{}\n", hex(&root().verifying_key().to_bytes())),
+        );
+        write_private(&data.join("secrets/operator.token"), &format!("{token}\n"));
+        let role = serde_json::json!({
+            "role": "hub",
+            "entry": {"bind": "127.0.0.1:0", "allowed_hosts": ["localhost"]},
+            "control": {
+                "store_dir": "control",
+                "subkey_key_file": "secrets/epoch-1.seed",
+                "subkey_certificate_file": "secrets/epoch-1.cert.json",
+                "root_public_key_file": "secrets/root.pub",
+                "operator_token_file": "secrets/operator.token",
+                "min_epoch": 1,
+            },
+        });
+        write_private(
+            &data.join("role.json"),
+            &serde_json::to_string_pretty(&role).expect("role json"),
+        );
+
+        let config = crate::config::Config::parse(
+            [
+                OsString::from("--install"),
+                dir.join("install").into_os_string(),
+                OsString::from("--data"),
+                data.clone().into_os_string(),
+            ],
+            |_| None,
+        )
+        .expect("the role.json hub layout parses");
+        assert_eq!(config.role.role, Role::Hub);
+        assert_eq!(
+            control_config_from_role(&data, &config.role).operator_token_file,
+            data.join("secrets/operator.token")
+        );
+
+        let runtime = open_with_pin(&config, None, wall).expect("the role.json hub opens");
+        let workspace = runtime.control.workspace_id().as_hex();
+        let epoch = runtime.control.grant_epoch();
+        let door = crate::entry::serve_entry(
+            &config,
+            runtime.auth,
+            Some(runtime.control_state.clone()),
+            None,
+            Some(Arc::clone(&runtime.audit_index)),
+        )
+        .await
+        .expect("the hub entry binds")
+        .expect("a hub has an entry");
+        assert!(
+            !data.join("operator.token").exists(),
+            "the canonical layout has no legacy <data>/operator.token"
+        );
+
+        let post_auth = |body: &str| {
+            format!(
+                "POST /auth HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let answer = crate::entry::test_support::http(
+            door.address,
+            &post_auth(&serde_json::json!({ "token": token }).to_string()),
+        )
+        .await;
+        assert_eq!(
+            crate::entry::test_support::status(&answer),
+            "HTTP/1.1 200 OK",
+            "{answer}"
+        );
+        let raw_cookies = crate::entry::test_support::header_values(&answer, "set-cookie");
+        assert_eq!(
+            raw_cookies.len(),
+            2,
+            "one assertion and one refresh cookie: {raw_cookies:?}"
+        );
+        for header in &raw_cookies {
+            for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
+                assert!(header.contains(attribute), "{attribute}: {header}");
+            }
+        }
+        let cookie_value = |name: &str| -> String {
+            raw_cookies
+                .iter()
+                .find_map(|header| {
+                    let (cookie_name, rest) = header.split_once('=')?;
+                    (cookie_name == name).then(|| rest.split(';').next().unwrap_or("").to_owned())
+                })
+                .unwrap_or_else(|| panic!("the {name} cookie is set: {raw_cookies:?}"))
+        };
+        let assertion_cookie = cookie_value("summrise_entry");
+        let refresh_cookie = cookie_value("summrise_entry_refresh");
+        assert!(
+            !answer.contains(&token) && !answer.contains("assertion"),
+            "the operator token and assertion never appear in the answer: {answer}"
+        );
+
+        // The assertion is a real epoch-subkey signature for the owner of this workspace.
+        let assertion_json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&assertion_cookie)
+            .expect("the assertion cookie is base64url");
+        let assertion_value: serde_json::Value =
+            serde_json::from_slice(&assertion_json).expect("assertion JSON");
+        let envelope =
+            AssertionEnvelope::from_value(&assertion_value).expect("an assertion envelope");
+        assert_eq!(envelope.assertion.holder.len(), 64);
+        assert_eq!(envelope.assertion.role, ClaimRole::Admin);
+        assert_eq!(envelope.assertion.principal, "00".repeat(16));
+        assert_eq!(envelope.assertion.workspace, workspace);
+        assert_eq!(envelope.assertion.grant_epoch, epoch);
+        assert_eq!(envelope.assertion.audience, Audience::Workspace);
+        let signature = ed25519_dalek::Signature::from_bytes(
+            &summrise_control::hex::decode_64(&envelope.signature).expect("signature hex"),
+        );
+        subkey()
+            .verifying_key()
+            .verify(
+                envelope.assertion.canonical_message().as_bytes(),
+                &signature,
+            )
+            .expect("the hub's epoch subkey signed the assertion");
+
+        // The control refresh custody holds the hash of the browser's refresh cookie.
+        let rows = summrise_control::identity::RefreshCustody::open(data.join("control"))
+            .expect("the refresh custody opens")
+            .rows()
+            .expect("the rows read");
+        assert_eq!(rows.len(), 1, "the real exchange mints one refresh row");
+        assert_eq!(
+            rows[0].refresh_hash,
+            summrise_control::identity::RefreshCustody::hash_refresh(&refresh_cookie)
+        );
+        assert_eq!(rows[0].workspace, workspace);
+        assert_eq!(rows[0].role, summrise_control::workspace::Role::Admin);
+
+        // The cookies sign the browser in at the entry; verification is offline.
+        let session_request = format!(
+            "GET /session HTTP/1.1\r\nHost: localhost\r\nCookie: summrise_entry={assertion_cookie}; \
+             summrise_entry_refresh={refresh_cookie}\r\nConnection: close\r\n\r\n"
+        );
+        let answer = crate::entry::test_support::http(door.address, &session_request).await;
+        assert_eq!(
+            crate::entry::test_support::status(&answer),
+            "HTTP/1.1 200 OK",
+            "{answer}"
+        );
+        let session: serde_json::Value =
+            serde_json::from_str(crate::entry::test_support::body(&answer)).expect("session JSON");
+        assert_eq!(session["authenticated"], true, "{session}");
+        assert_eq!(session["via"], "entry", "{session}");
+        assert_eq!(session["scope"], "hub", "{session}");
+        assert_eq!(session["role"], "admin", "{session}");
+        assert_eq!(session["workspace"], workspace, "{session}");
+
+        // A wrong token is a closed 401 with no cookie and no refresh row written.
+        let wrong = "00".repeat(32);
+        let answer = crate::entry::test_support::http(
+            door.address,
+            &post_auth(&serde_json::json!({ "token": wrong }).to_string()),
+        )
+        .await;
+        assert_eq!(
+            crate::entry::test_support::status(&answer),
+            "HTTP/1.1 401 Unauthorized",
+            "{answer}"
+        );
+        assert!(
+            crate::entry::test_support::header_values(&answer, "set-cookie").is_empty(),
+            "a wrong token sets no cookie: {answer}"
+        );
+        assert!(
+            !answer.contains(&wrong),
+            "the presented token is never echoed: {answer}"
+        );
+        let rows = summrise_control::identity::RefreshCustody::open(data.join("control"))
+            .expect("the refresh custody opens")
+            .rows()
+            .expect("the rows read");
+        assert_eq!(rows.len(), 1, "a wrong token adds no refresh row");
     }
 
     /// C5c-1: a corrupt refresh custody file refuses the hub boot with its closed code before any

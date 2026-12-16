@@ -187,10 +187,11 @@ assert doc["entry"]["trusted_proxy"] == "127.0.0.1"
 assert doc["control"]["store_dir"] == "control"
 assert doc["control"]["min_epoch"] == 1
 assert doc["control"]["root_public_key_file"] == "secrets/root.pub"
+assert doc["control"]["operator_token_file"] == "secrets/operator.token"
 assert "tls" not in text.lower() and "cert" not in doc["entry"]
 open(dst, "w", encoding="utf-8").write(text + "\n")
 PY
-  ok "role.json template renders to the hub-role shape (entry/control/root anchor)"
+  ok "role.json template renders to the hub-role shape (entry/control/root anchor/operator token)"
 
   # Vhost template: review mirror with the one cutover line and no old console upstream in a directive.
   contains "$vhost" 'proxy_pass http://127.0.0.1:7736;'
@@ -289,9 +290,10 @@ assert d["role"] == "hub", d
 assert d["entry"] == {"bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1"}, d["entry"]
 assert d["control"] == {"store_dir": "control", "subkey_key_file": "secrets/epoch-1.seed",
                         "subkey_certificate_file": "secrets/epoch-1.cert.json",
-                        "root_public_key_file": "secrets/root.pub", "min_epoch": 1}, d["control"]
+                        "root_public_key_file": "secrets/root.pub",
+                        "operator_token_file": "secrets/operator.token", "min_epoch": 1}, d["control"]
 PY
-  ok "install-hub renders the approved role.json (secrets outside control/, M4a root anchor field)"
+  ok "install-hub renders the approved role.json (secrets outside control/, M4a root anchor field, secrets/operator.token)"
 
   # --no-root-anchor omits the field (compiled build pin is the only anchor).
   need_ok "install-hub --render-role-json --no-root-anchor" "$DEPLOY/install-hub.sh" --render-role-json \
@@ -345,6 +347,7 @@ PY
   contains "$data/role.json" '"min_epoch": 1'
   contains_data="$(cat "$data/role.json")"
   [[ "$contains_data" == *'"store_dir": "control"'* && "$contains_data" == *'"subkey_key_file": "secrets/epoch-1.seed"'* ]] || fail "role.json controls unexpected"
+  [[ "$contains_data" == *'"operator_token_file": "secrets/operator.token"'* ]] || fail "role.json does not name the canonical operator token path"
   local unit="$unitdir/summrise-hub.service"
   contains "$unit" "ExecStart=$opt/summrise-device --install $opt --data $data --port 7737"
   contains "$unit" "--release-version 2.1.0 --release-sha $sha --release-channel canary"

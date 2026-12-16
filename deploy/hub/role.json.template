@@ -10,6 +10,7 @@
     "subkey_key_file": "__SUBKEY_KEY_FILE__",
     "subkey_certificate_file": "__SUBKEY_CERTIFICATE_FILE__",
     "root_public_key_file": "__ROOT_PUBLIC_KEY_FILE__",
+    "operator_token_file": "secrets/operator.token",
     "min_epoch": __MIN_EPOCH__
   }
 }

@@ -435,6 +435,11 @@ pub(crate) async fn control_door_with(
     );
     let mut config = config(&data);
     config.role.control.min_epoch = 1;
+    // This fixture serves the door tests whose `write_operator_token` helper writes at the
+    // legacy `<data>/operator.token` path. The canonical deploy layout (`secrets/operator.token`,
+    // selected by `control.operator_token_file` or the default) is covered by the role.json-driven
+    // end-to-end sign-in test in `hub.rs`.
+    config.role.control.operator_token_file = Some(PathBuf::from("operator.token"));
     let runtime = crate::hub::open_with_root(&config, root.verifying_key(), now)
         .expect("the hub control role opens");
     let workspace = runtime.control.workspace_id().as_hex();

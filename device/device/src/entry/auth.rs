@@ -599,9 +599,15 @@ impl EntryAuth {
             .resolve(&hash, now)
             .map_err(|_| AuthError::UnknownRefresh)?;
         let credential =
-            upstream::refresh(&*self.control, &self.holder_hex(), presented, false, None)
+            match upstream::refresh(&*self.control, &self.holder_hex(), presented, false, None)
                 .await
-                .map_err(AuthError::Upstream)?;
+                .map_err(AuthError::Upstream)?
+            {
+                upstream::RefreshAnswer::Credential(credential) => credential,
+                upstream::RefreshAnswer::Revoked => {
+                    return Err(AuthError::Upstream(upstream::UpstreamError::Malformed));
+                }
+            };
         let rotated = self
             .sessions
             .rotate(&hash, &credential.refresh, now)
@@ -841,8 +847,9 @@ async fn logout(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap) -> Respo
         if let Ok(session) = auth.sessions.resolve(&hash, auth.now_ms()) {
             let _ = auth.sessions.remove(&session.id);
         }
-        // The assertion rides along when it is still readable: the control plane verifies it for
-        // the record, while the refresh hash is what actually ends the session.
+        // The assertion rides along when it is still readable, for wire compatibility only: the
+        // control plane never trusts or audits it; the refresh row is what actually ends the
+        // session.
         let assertion = cookies.assertion.clone();
         let _ = upstream::refresh(
             &*auth.control,
