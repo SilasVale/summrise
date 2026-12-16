@@ -1790,3 +1790,367 @@ async fn a_member_stays_a_member_and_foreign_workspace_credentials_are_refused_a
         "no console session file is created on any refusal"
     );
 }
+
+/// The page's `/` forwards a `?code=` query to `/next`; following that link redeems the code once
+/// with the two entry cookies and lands on `/`. A non-code query stays on the page.
+#[tokio::test]
+async fn the_root_forwards_a_login_code_query_to_next_and_signs_in_once() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let minted = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"))
+        .mint(&workspace, now_ms())
+        .expect("a login code");
+    let code_path = door.data.join("control/login.code");
+
+    let forwarded = format!("/?code={}", minted.code);
+    let answer =
+        test_support::http(door.address, &test_support::get("localhost", &forwarded)).await;
+    assert_eq!(status_code(&answer), 303, "{answer}");
+    let expected_next = format!("/next?code={}", minted.code);
+    assert_eq!(
+        test_support::header(&answer, "location"),
+        Some(expected_next.as_str()),
+        "{answer}"
+    );
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "the forwarding root sets no cookie: {answer}"
+    );
+    assert!(
+        code_path.exists(),
+        "forwarding is not a spend: the waiting code stays"
+    );
+
+    let next = format!("/next?code={}", minted.code);
+    let answer = test_support::http(door.address, &test_support::get("localhost", &next)).await;
+    assert_eq!(status_code(&answer), 303, "{answer}");
+    assert_eq!(
+        test_support::header(&answer, "location"),
+        Some("/"),
+        "{answer}"
+    );
+    let cookies = set_cookie_pairs(&answer);
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    for cookie in test_support::header_values(&answer, "set-cookie") {
+        assert!(cookie.contains("HttpOnly"), "HttpOnly: {cookie}");
+        assert!(cookie.contains("Secure"), "Secure: {cookie}");
+        assert!(cookie.contains("SameSite=Lax"), "SameSite=Lax: {cookie}");
+        assert!(cookie.contains("Path=/"), "Path=/: {cookie}");
+    }
+    assert!(cookies
+        .iter()
+        .any(|cookie| cookie.starts_with("summrise_entry=")));
+    assert!(cookies
+        .iter()
+        .any(|cookie| cookie.starts_with("summrise_entry_refresh=")));
+    assert!(!code_path.exists(), "the followed link spends the code");
+
+    let answer = test_support::http(door.address, &test_support::get("localhost", "/?v=1")).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    assert!(
+        test_support::header(&answer, "content-type")
+            .is_some_and(|value| value.contains("text/html")),
+        "a non-code query is the page: {answer}"
+    );
+    assert!(
+        test_support::body(&answer).contains("id=\"root\""),
+        "the page skeleton is served"
+    );
+}
+
+/// Q2: `/next` with no code (or an empty code) is a plain `303 /`: no cookie, no exchange, and a
+/// waiting login code is left untouched.
+#[tokio::test]
+async fn a_next_without_a_code_redirects_to_the_page() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let minted = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"))
+        .mint(&workspace, now_ms())
+        .expect("a waiting login code");
+    let code_path = door.data.join("control/login.code");
+    let before = std::fs::read(&code_path).expect("the waiting code file");
+
+    for path in ["/next", "/next?code="] {
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
+        assert_eq!(status_code(&answer), 303, "{path}: {answer}");
+        assert_eq!(
+            test_support::header(&answer, "location"),
+            Some("/"),
+            "{path}: {answer}"
+        );
+        assert!(
+            set_cookie_pairs(&answer).is_empty(),
+            "{path} sets no cookie: {answer}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&code_path).expect("the waiting code file"),
+        before,
+        "the waiting login code is untouched"
+    );
+    assert_eq!(minted.code.len(), 64);
+}
+
+/// A wrong code at `/next` is refused without a cookie or a redirect and leaves the waiting code
+/// unspent; the real code then redeems it once.
+#[tokio::test]
+async fn a_wrong_code_at_next_is_refused_and_leaves_the_waiting_code_unspent() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let minted = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"))
+        .mint(&workspace, now_ms())
+        .expect("a login code");
+    let code_path = door.data.join("control/login.code");
+
+    let wrong = "00".repeat(32);
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={wrong}")),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert_eq!(
+        json_body(&answer)["error"],
+        "entry_auth_required",
+        "{answer}"
+    );
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie on a wrong code: {answer}"
+    );
+    assert!(
+        test_support::header(&answer, "location").is_none(),
+        "no redirect on a refusal: {answer}"
+    );
+    assert!(
+        code_path.exists(),
+        "a wrong code leaves the waiting code in place"
+    );
+
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={}", minted.code)),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 303, "{answer}");
+    assert_eq!(
+        test_support::header(&answer, "location"),
+        Some("/"),
+        "{answer}"
+    );
+    let cookies = set_cookie_pairs(&answer);
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    assert!(!code_path.exists(), "the real code is spent once");
+}
+
+/// The TTL is pinned to two minutes (`120_000` ms): a code minted just past its lifetime is
+/// refused and removed, a fresh one expires at `now + 120_000`, and a redeemed code cannot
+/// replay.
+#[tokio::test]
+async fn an_expired_or_replayed_code_at_next_is_refused_without_a_cookie() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let custody = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"));
+    let code_path = door.data.join("control/login.code");
+
+    assert_eq!(
+        summrise_control::config::LOGIN_CODE_TTL_MS,
+        120_000,
+        "the default login-code lifetime is two minutes"
+    );
+    let expired = custody
+        .mint(&workspace, now_ms().saturating_sub(120_001))
+        .expect("an expired login code");
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={}", expired.code)),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie on an expired code: {answer}"
+    );
+    assert!(
+        !code_path.exists(),
+        "an expired code is removed so it cannot replay"
+    );
+
+    let now = now_ms();
+    let fresh = custody.mint(&workspace, now).expect("a fresh login code");
+    assert_eq!(
+        fresh.expires_at_ms,
+        now.saturating_add(120_000),
+        "the mint carries the two-minute TTL"
+    );
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(&code_path).expect("the waiting login code"))
+            .expect("login.code is JSON");
+    assert_eq!(stored["expires_at_ms"], json!(now + 120_000));
+    assert_eq!(stored["workspace"], json!(door.workspace));
+
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={}", fresh.code)),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 303, "{answer}");
+    assert_eq!(set_cookie_pairs(&answer).len(), 2, "{answer}");
+    assert!(!code_path.exists());
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={}", fresh.code)),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 401, "a replay is refused: {answer}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie on a replay: {answer}"
+    );
+}
+
+/// A cross-site `GET /next` or `POST /auth` carrying a login code is refused before the spend:
+/// the waiting code survives, the same-origin request then redeems it, and a cross-site attempt
+/// can never have consumed another waiting code either.
+#[tokio::test]
+async fn a_cross_site_next_or_auth_code_is_refused_before_spend() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let custody = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"));
+    let code_path = door.data.join("control/login.code");
+
+    let first = custody.mint(&workspace, now_ms()).expect("a first code");
+    let cross_site_next = format!(
+        "GET /next?code={} HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n",
+        first.code
+    );
+    let answer = test_support::http(door.address, &cross_site_next).await;
+    assert_eq!(status_code(&answer), 403, "{answer}");
+    assert_eq!(
+        json_body(&answer)["error"],
+        "entry_cross_origin",
+        "{answer}"
+    );
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie cross-site: {answer}"
+    );
+    assert!(
+        test_support::header(&answer, "location").is_none(),
+        "no redirect cross-site: {answer}"
+    );
+    assert!(code_path.exists(), "a cross-site GET spends nothing");
+
+    let body = json!({ "code": first.code }).to_string();
+    let cross_site_post = door.request("POST", "/auth", None, Some("https://evil.test"), &body);
+    let answer = test_support::http(door.address, &cross_site_post).await;
+    assert_eq!(status_code(&answer), 403, "{answer}");
+    assert_eq!(
+        json_body(&answer)["error"],
+        "entry_cross_origin",
+        "{answer}"
+    );
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie cross-site: {answer}"
+    );
+    assert!(code_path.exists(), "a cross-site POST spends nothing");
+
+    let answer = door.call("POST", "/auth", None, &body).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    assert_eq!(set_cookie_pairs(&answer).len(), 2, "{answer}");
+    assert!(
+        !code_path.exists(),
+        "the same-origin POST spent the untouched code"
+    );
+
+    let second = custody.mint(&workspace, now_ms()).expect("a second code");
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={}", second.code)),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 303, "{answer}");
+    assert_eq!(
+        test_support::header(&answer, "location"),
+        Some("/"),
+        "{answer}"
+    );
+    assert_eq!(set_cookie_pairs(&answer).len(), 2, "{answer}");
+}
+
+/// A member's join code is never an exchange credential: `/next` and `POST /auth` refuse it with
+/// no cookie, no `login.code` is written, no refresh row is minted and no owner/admin cookie
+/// appears; the join code itself still redeems as `Member`.
+#[tokio::test]
+async fn a_member_join_code_never_signs_in_and_never_mints_the_owner() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let control_dir = door.data.join("control");
+    let mut joins =
+        summrise_control::joins::JoinCodes::load(&control_dir).expect("the join-code store loads");
+    let (join_code, _) = joins
+        .issue(
+            now_ms(),
+            &workspace,
+            summrise_control::workspace::Role::Member,
+        )
+        .expect("a member join code");
+
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", &format!("/next?code={join_code}")),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "a join code sets no cookie at /next: {answer}"
+    );
+    assert!(
+        test_support::header(&answer, "location").is_none(),
+        "a join code never redirects a sign-in: {answer}"
+    );
+
+    let answer = door
+        .call(
+            "POST",
+            "/auth",
+            None,
+            &json!({ "code": join_code }).to_string(),
+        )
+        .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "a join code sets no cookie at /auth: {answer}"
+    );
+
+    let rows = summrise_control::identity::RefreshCustody::open(&control_dir)
+        .expect("refresh custody opens")
+        .rows()
+        .expect("refresh rows read");
+    assert!(
+        rows.is_empty(),
+        "a join code never mints a control refresh row: {rows:?}"
+    );
+    assert!(
+        !control_dir.join("login.code").exists(),
+        "a join code never writes a login code"
+    );
+    assert!(
+        files_named(&door.data, "sessions.json").is_empty(),
+        "no console session file is created"
+    );
+
+    let role = joins
+        .redeem(&join_code, now_ms(), &workspace)
+        .expect("the join code still redeems");
+    assert_eq!(role, summrise_control::workspace::Role::Member);
+}

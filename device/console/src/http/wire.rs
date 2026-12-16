@@ -13,16 +13,13 @@ pub(crate) fn audit_device_id(presented: &str) -> Option<String> {
     hex::decode_32(presented).map(|bytes| hex::encode(&bytes))
 }
 
-/// `POST /auth`: the operator's credential, typed into the sign-in form or carried by a
-/// `--login-link` URL. Exactly one of the two members is used.
+/// `POST /auth`: the operator's typed credential. The typed operator token is the console's only
+/// sign-in credential; the old one-time login code is the hub entry's (`/next`) now.
 #[derive(Deserialize)]
 pub(crate) struct AuthRequest {
     /// The operator token, typed into the sign-in form.
     #[serde(default)]
     pub(crate) token: Option<String>,
-    /// A one-time code from `--login-link`, which the link puts in the URL.
-    #[serde(default)]
-    pub(crate) code: Option<String>,
 }
 
 #[derive(Serialize)]
