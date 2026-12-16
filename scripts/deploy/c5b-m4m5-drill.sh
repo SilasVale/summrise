@@ -939,7 +939,7 @@ enroll_node() { # enroll_node <a|b> <code>
   esac
   helper write-json "$WORK/nodes.json" node_a_id="$NODE_A_ID" node_b_id="$NODE_B_ID" \
     node_a_port="$NODE_A_PORT" node_b_port="$NODE_B_PORT"
-  helper record "$EVIDENCE_DIR/drill.jsonl" ok "enroll-node-$name" "device_id=$id"
+  check "enroll-node-$name" "device_id=$id"
 }
 
 # ---------------------------------------------------------------------------------------------
