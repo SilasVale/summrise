@@ -123,6 +123,7 @@ pub(crate) fn help_text() -> String {
         "  summrise-device --sign-subkey --root-key-file <seed> --epoch <N> --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>",
         "  summrise-device --control-bump-epoch --data <data> --expect-epoch <N>",
         "  summrise-device --designate-hub --data <data>",
+        "  summrise-device --login-link <entry-origin> --data <data>",
         "  summrise-device --enroll <hub-url> <code>",
         "",
         "custody and ceremony flags:",
@@ -145,6 +146,7 @@ pub(crate) fn help_text() -> String {
         "  --subkey-certificate-file <file>  epoch subkey certificate override (dev/test)",
         "  --subkey-min-epoch <N>        accepted epoch floor override (dev/test)",
         "  --designate-hub               bind an existing control store to this hub's node id and exit",
+        "  --login-link <entry-origin>  mint a two-minute one-time login code for the hub entry and print the URL",
     ]
     .join("\n")
 }
@@ -647,6 +649,7 @@ mod tests {
             "--issued-at-ms",
             "--expect-epoch",
             "--designate-hub",
+            "--login-link",
         ] {
             assert!(help.contains(needle), "help names {needle}: {help}");
         }

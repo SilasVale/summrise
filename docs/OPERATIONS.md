@@ -25,13 +25,12 @@ file; `summrise-console-page` embeds that file with `include_str!` as a static r
 entry** serves it (`/` and `/app`, plus the brand assets and the entry's `/events` stream). The
 console serves no page: every page-shaped path on the console is a closed 404 (C5c-3). `GET /next`
 is the entry's login-code route (the entry forwards a `?code=` query on `/` to it); the hub control
-role spends the code and mints the entry assertion through its `auth.exchange` seam
-(C5c-1), and C5c-2 moves `--login-link` to `summrise-device` minting `<control>/login.code`. Until
-that CLI lands, the legacy console `--login-link <public-url> --data <dir>` still writes the old
-`<data>/login.code`, which the hub control role does not read: a code link is usable at the entry
-only once minted through `summrise_control::identity::mint_login_code` / the device CLI; otherwise
-sign in with the typed operator token. The maud pages behind the old console shim were deleted on
-2026-11-04. There is no Node at runtime.
+role spends the code and mints the entry assertion through its `auth.exchange` seam, and
+`summrise-device --login-link <entry-origin> --data <hub-data>` mints `<hub-data>/control/login.code`
+(hash-only, two-minute TTL) and prints the ready-to-open entry URL. The console has no
+`--login-link` mode any more: its old `<data>/login.code` is never read or migrated, and any code
+it left expires within two minutes. Sign in with the typed operator token or the printed link.
+The maud pages behind the old console shim were deleted on 2026-11-04. There is no Node at runtime.
 
 ```bash
 cd device/console-page/web
@@ -479,12 +478,15 @@ compiled into the binary and served by the entry.
   `device_id`. `tls.mode` is `proxy` because TLS is the proxy's; the entry never reads a
   certificate. A missing nonce is `400 nonce_required`.
 - `POST /auth` (`{"token":…}` or `{"code":…}`) and `GET /next?code=…` are the entry's sign-in
-  routes, origin-checked; `/auth` requires `Content-Type: application/json`. The exchange is not
-  wired on this tree yet (C5c-1/2: `LocalControlPlane` answers unavailable), so a well-formed
-  sign-in answers `503 entry_upstream_unavailable`; a malformed body or a missing JSON content
-  type answers 400/415 `bad_request`, and a foreign origin `403 entry_cross_origin`. The operator
-  routes that mint codes and tokens are the
-  in-process control mount, behind the assertion cookie.
+  routes, origin-checked; `/auth` requires `Content-Type: application/json`. A valid typed token
+  or a live one-time login code is exchanged through the hub control identity and answers with
+  the two HttpOnly cookies (`POST /auth` answers `200 {token, expires_at_ms}`; `GET /next`
+  answers `303 /` carrying both cookies); a wrong, expired, spent or foreign-workspace credential
+  answers `401 entry_auth_required` with no cookie. `GET /next` without a code (or with an empty
+  one) is a plain navigation and answers `303 /` with no cookie and no exchange. A cross-site
+  `GET /next` or `POST /auth` is `403 entry_cross_origin` before the code is spent; a malformed
+  body or a missing JSON content type answers 400/415 `bad_request`. The operator routes that
+  mint codes and tokens are the in-process control mount, behind the assertion cookie.
 - `GET /events` is the entry-local event feed; without the assertion cookie it answers
   `401 {"error":"entry_auth_required","route":"events.stream","status":401}`.
 - Control rows (`/workspace`, `/workspace/policy`, …) and the MCP doors are mounted in-process on
@@ -504,7 +506,7 @@ compiled into the binary and served by the entry.
 `<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
 (`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`), with the same retention rule
 as above (one record, oldest rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is
-written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows (C5c-1/2)
+written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows
 and the hub entry's MCP call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
 and `/audit/day` at the hub origin read it in-process; `/fleet`'s `today` counts the same day through
 the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot disagree.
@@ -536,6 +538,8 @@ curl -s http://localhost:7736/health
 curl -s http://localhost:7736/ | head -c 200
 curl -s 'http://localhost:7736/entry/identity?nonce=<64 hex>'
 curl -s -X POST -H 'content-type: application/json' -d '{}' http://localhost:7736/auth
+# mint a two-minute one-time login link for the hub entry (run as the hub data-dir owner)
+summrise-device --login-link http://localhost:7736 --data <hub-data>   # prints http://localhost:7736?code=<64 hex>
 ```
 
 The smokes (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,
@@ -662,7 +666,7 @@ runuser -u summrise -- /opt/summrise-hub/summrise-device \
   A node offline at boot/bump receives the current epoch fact on its reconnect retry or the
   heartbeat (5 s); retries after a failed round run every 500 ms.
 
-### Browser sign-in, refresh and login-code custody (C5c-1)
+### Browser sign-in, refresh and login-code custody
 
 A hub's browser signs in at the **hub entry**, never through a console link: there is no console
 process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
@@ -670,7 +674,11 @@ process, console URL or console token in the sign-in path, and no console `/auth
 session file; `sessions.json` is never created.
 
 - **Credentials.** `POST /auth` takes exactly one of `{"token": "<64 hex>"}` or
-  `{"code": "<64 hex>"}`; `GET /next?code=` redeems the same one-time code and lands on `/`.
+  `{"code": "<64 hex>"}`; `GET /next?code=` redeems the same one-time code and lands on `/`
+  (`303 /` with both cookies). A `GET /next` with no code or an empty code is a plain `303 /`
+  with no cookie and no exchange; a wrong, expired, replayed or foreign-workspace code answers
+  `401 entry_auth_required` with no cookie. A cross-site `GET /next` or `POST /auth` is
+  `403 entry_cross_origin` before any code is spent.
   The typed token is the operator token at `control.operator_token_file` (default
   `<data>/operator.token`, `0600`, 64 hex, compared in constant time; a missing, malformed or
   world-readable file refuses `bad_credential` without naming the fault on the wire).
@@ -678,10 +686,17 @@ session file; `sessions.json` is never created.
   one-time code: 64 random hex, two-minute TTL (`120_000` ms), the issuing workspace, and its
   SHA-256. A wrong code or a code from another workspace is refused without burning it; an
   expired code is removed; a successful spend removes the file before a replay could read it.
-  `summrise-control::identity::mint_login_code` / `Identity::mint_login_code` are the mint API;
-  C5c-2 wires the `summrise-device --login-link` CLI to them. The legacy console `--login-link`
-  still writes the old `<data>/login.code` at the data root, which the hub role does not read; it
-  is removed in C5c-2, and old console codes expire in two minutes.
+  Mint one with `summrise-device --login-link <entry-origin> --data <hub-data>` (through
+  `summrise-control::identity::mint_login_code`): it resolves `<data>/role.json` (the hub role is
+  required; a node or absent role file is refused, exit 2, nothing written), reads
+  `<control>/workspace.json` (`no control workspace at <path>; run --designate-hub first` when
+  absent), and writes `<control>/login.code` without taking `control.lock` — the serving hub
+  holds that lock, so the one-shot never opens or waits on the control role. It prints
+  `<entry-origin>?code=<64 hex>` (or `&code=` when the origin already carries a `?`) on stdout and
+  `summrise-device: wrote <path> (valid two minutes)` on stderr. One waiting code exists at a
+  time: a second mint replaces the first. The console `--login-link` mode is gone; the legacy
+  `<data>/login.code` at the data root is never read and is not migrated — a code left by an older
+  build expires within two minutes, and the hub never mints one there.
 - **Exchange.** The control role's `Identity` verifies the credential, then mints one
   workspace-audience assertion under the current epoch subkey only (`mint_subkey_only`; root
   anchor, certificate chain and floor are the M4a ones, and no root acceptance is added or

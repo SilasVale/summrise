@@ -43,7 +43,7 @@ themselves, and the `/ops/*` namespace is gated by middleware.
 | `device token` | The channel token a machine received at enrollment (held in its registry hash, never re-served). | `AppState::device_authorized` inside the handler |
 | `fleet token` | A permanent API token (`srm_…`) scoped to several machines. Grants are refused on this door. | `crate::mcp::bearer_from_headers` + `live_token` |
 | `device token or grant` | A permanent device token, or a signed one-device grant envelope. | same, with `verify_presented` for grants |
-| `credential in body` | No session yet: an operator token/login code (`/auth`) or a one-time join code (`/join`). | handler |
+| `credential in body` | No session yet: an operator token (`/auth`) or a one-time join code (`/join`). | handler |
 | `public` | Nothing. Diagnostics and the session probe; listed with their justification [below](#public-and-unauthenticated-routes). The page and its assets are the entry's, not the console's. | none |
 
 `/ops/*` adds a second decision after the session: the viewer's capability set, derived from the
@@ -56,7 +56,7 @@ authenticated principal and the server's ops policy, checked against the route
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| POST | `/auth` | credential in body | Exchange an operator token or login code for a session. | JSON `{token, expires_at_ms}` + `Set-Cookie: summrise_session=…` (401 on a bad code) |
+| POST | `/auth` | credential in body | Exchange the typed operator token for a session. | JSON `{token, expires_at_ms}` + `Set-Cookie: summrise_session=…` (401 on a bad token) |
 | GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?}` (no Access report) |
 | POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{}` + clearing `Set-Cookie` |
 
@@ -145,7 +145,7 @@ bounded in what it may say:
 | `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, the page capabilities it advertises (`service_uri` always; `assertion` while the mint is configured; `resolve` unless `SUMMRISE_P4_ROUTER=0`). No device details, no secrets. |
 | `GET /ops/health` | The ops diagnostic shape: the first question about a dark stream is "is it deliberately dark?" — so it must answer even at `off`. See [below](#opshealth). | Ops mode and state, buffer counts, configured frame target, uptime, source states. No viewer, no credential, no event payloads. |
 | `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request. Never another caller's data. |
-| `POST /auth` | A session cannot exist before this exchange; the credential is in the body. | A session token, only for a valid operator token or login code. |
+| `POST /auth` | A session cannot exist before this exchange; the credential is in the body. | A session token, only for a valid typed operator token. |
 | `POST /join` | A member has no session yet; the join code is the credential, spent atomically. | A session token, only for a valid unspent join code. |
 
 Everything else refuses an anonymous caller. The refusal is written to the denial log, never to

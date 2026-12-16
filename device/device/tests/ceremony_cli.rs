@@ -222,6 +222,7 @@ fn help_lists_the_ceremony_and_custody_flags() {
         "--epoch",
         "--root-public-key-file",
         "--subkey-certificate-file",
+        "--login-link",
     ] {
         assert!(text.contains(needle), "help names {needle}: {text}");
     }

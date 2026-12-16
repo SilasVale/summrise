@@ -12,6 +12,8 @@
 //! writes one audit row, prints the inventory and exits. It never bumps the epoch and never
 //! starts a listener.
 
+mod login_link;
+
 use std::ffi::OsString;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -690,6 +692,19 @@ pub(crate) async fn designate_main(args: &[OsString]) -> std::process::ExitCode 
             std::process::ExitCode::from(2)
         }
     }
+}
+
+/// The process entry's hub one-shot dispatch: `--login-link` mints a login code (no lock, no
+/// listener) and `--designate-hub` binds the control store; `None` hands the invocation back to
+/// the serving configuration. `main` keeps only the call; `hub` owns both flags and shapes.
+pub(crate) async fn one_shot_main(args: &[OsString]) -> Option<std::process::ExitCode> {
+    if args.first().and_then(|argument| argument.to_str()) == Some("--login-link") {
+        return Some(login_link::main(&args[1..]));
+    }
+    if is_designate(args) {
+        return Some(designate_main(args).await);
+    }
+    None
 }
 
 /// Bind the store to this hub's own node id under the build pin (`None` = placeholder build) and
