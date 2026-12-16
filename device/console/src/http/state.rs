@@ -5,6 +5,7 @@
 //! come in through the glob, so the moved block stays verbatim.
 
 use super::*;
+use axum::http::header;
 
 /// The loaded console. Cloning it is cloning the `Arc`; the router shares this state.
 #[derive(Clone)]
@@ -12,36 +13,9 @@ pub struct Console {
     pub(crate) inner: Arc<Inner>,
 }
 
-impl Console {
-    /// The state behind this console, for the entry tests that drive the dispatch through
-    /// the same router. Test-only: production wiring in `router()` clones `self.inner`
-    /// directly, so no non-test caller exists.
-    #[cfg(test)]
-    pub(crate) fn app(&self) -> AppState {
-        Arc::clone(&self.inner)
-    }
-}
-
 pub(crate) struct Inner {
-    pub(crate) grant_key: SigningKey,
-    /// The configured epoch subkey, when this console mints with one instead of the root.
-    ///
-    /// `None` is the root path, unchanged: the grant key signs and no certificate is carried.
-    pub(crate) subkey: Option<crate::assertion::Subkey>,
-    /// The one local workspace every verified credential is minted into. Loaded once at startup
-    /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
-    /// never selects it. This is the principal source for every server edge.
-    ///
-    /// Behind a lock because the profile and its grants are the one part of the workspace an
-    /// admin can change while the console runs; the id is never rewritten.
-    pub(crate) workspace: Mutex<Workspace>,
+    /// The registered devices the `/health` count reads.
     pub(crate) devices: Mutex<DeviceRegistry>,
-    /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
-    pub(crate) tokens: Mutex<Tokens>,
-    /// `SUMMRISE_C1_ASSERTIONS=1`: the console mints portable principal assertions on
-    /// [`assertion::MINT_PATH`]. Off registers no route at all, so the surface is exactly today's.
-    pub(crate) c1_assertions: bool,
-    pub(crate) channels: ChannelRegistry,
     pub(crate) audit: Audit,
     pub(crate) denials: Denials,
     pub(crate) now: Now,
@@ -51,12 +25,6 @@ pub(crate) struct Inner {
     /// The data directory: the staged installer directory (`<data>/installer`) and the console's
     /// legacy stores live here.
     pub(crate) data: std::path::PathBuf,
-    /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
-    /// router and delivered to every live device that advertised it.
-    pub(super) revocations: crate::revocations::Revocations,
-    /// `--entry-listener on`: the device-channel entry dispatch is served. Off by default, so a
-    /// console that was never told about an entry refuses its frames like any unknown frame.
-    pub(crate) entry_listener: bool,
 }
 
 /// Compress only a JSON answer.
@@ -104,34 +72,3 @@ pub(crate) fn compressible() -> impl Predicate {
 
 /// The state axum hands to every handler and extractor.
 pub(crate) type AppState = Arc<Inner>;
-
-impl Inner {
-    /// The local workspace as it stands now: the id is fixed, the profile and grants are not.
-    ///
-    /// The lock is held only for the clone, never across an await, so a caller may use the copy
-    /// freely and a writer is never blocked by a slow request.
-    pub(super) fn workspace(&self) -> Workspace {
-        lock(&self.workspace).clone()
-    }
-
-    /// The one workspace id, copied out of the lock.
-    pub(crate) fn workspace_id(&self) -> WorkspaceId {
-        lock(&self.workspace).id
-    }
-
-    /// The workspace's signed peer-revocation snapshot.
-    pub(crate) fn revocations(&self) -> &crate::revocations::Revocations {
-        &self.revocations
-    }
-
-    /// The verified local principal for every server edge.
-    ///
-    /// Enrollment codes, device tokens and the entry principal are all bound to the one workspace
-    /// persisted in `<data>/workspace.json`; that id is therefore the workspace behind a verified
-    /// credential. It is never read from a request body, a header or a self-reported email.
-    pub(super) fn principal(&self) -> Principal {
-        // A verified credential acts in this workspace only. The console keeps no session and
-        // holds no browser identity: the server edges use the workspace id, never a claimed role.
-        Principal::admin(self.workspace_id())
-    }
-}

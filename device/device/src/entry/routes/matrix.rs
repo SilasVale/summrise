@@ -13,18 +13,14 @@ pub(crate) enum RouteClass {
     Local,
     /// The control-plane class: the C3-4 rows are relayed by the proxy to the control
     /// plane's door; later-slice rows still answer 501. The relay target is the control
-    /// plane behind the `ControlPlane` seam — over the console channel in the M3a
-    /// transition, over the mesh to the control device's control door once the console
-    /// handlers retire (C5b M3b); the classification here does not change with the
-    /// transport, and neither does the wire.
+    /// plane behind the `ControlPlane` seam, mounted in-process by the hub entry (C5b M3b);
+    /// the classification here does not change with the transport, and neither does the wire.
     Control,
     /// A device-addressed class: dialed over the mesh in a later slice. 501 today.
     Target,
     /// The one pre-assertion bootstrap row (`POST /devices`): mounted by the hub entry outside
     /// the assertion gate, never behind the operator's verified principal.
     Enroll,
-    /// Never relayed, from any client, with any credential. 403 today and always.
-    Refused,
 }
 
 /// Which v1 slice makes a route work: the matrix's plan column, not a runtime decision.
@@ -40,14 +36,12 @@ pub(crate) enum Slice {
     /// Browser authentication at the entry (C3-3).
     C3_3,
     /// The control-plane class over the control door (C3-4; the door's transport is the
-    /// `ControlPlane` seam's choice, console channel today, mesh control door at C5b M3b).
+    /// `ControlPlane` seam's choice, mounted in-process by the hub entry at C5b M3b).
     C3_4,
     /// Target-addressed MCP routing over the mesh (C3-5).
     C3_5,
     /// Same-origin streaming, SSE and the ops WebSocket (C3-6).
     C3_6,
-    /// No slice ever carries it: the route is refused by design.
-    Never,
 }
 
 /// A route's stable name. It is what an error body carries - never the raw request path.
@@ -105,7 +99,9 @@ macro_rules! route {
 /// The order is documentary. Matching prefers the most specific row (fewest `:name` segments), so
 /// `/mcp/all` is the aggregate route even beside `/mcp/:id`.
 pub(crate) const MATRIX: &[Route] = &[
-    // 1-8: bootstrap, enrollment and the one device channel that is never a browser's.
+    // Bootstrap and enrollment. S5 P4 retired the device channel (`devices.channel`) with the
+    // console channel stack: `GET /devices/:id/channel` is not a row (the door answers 404), and
+    // the matrix carries no `Refused` class or `Never` slice any more.
     route!("health", GET, "/health", Local, C3_2),
     route!("auth.login", POST, "/auth", Control, C3_3),
     route!("auth.next", GET, "/next", Control, C3_3),
@@ -114,14 +110,7 @@ pub(crate) const MATRIX: &[Route] = &[
     route!("enroll.create", POST, "/enroll", Control, C3_4),
     route!("enroll.status", GET, "/enroll/status", Control, C3_4),
     route!("devices.register", POST, "/devices", Enroll, C3_4),
-    route!(
-        "devices.channel",
-        GET,
-        "/devices/:id/channel",
-        Refused,
-        Never
-    ),
-    // 9-26: the control-plane surface a browser may one day read.
+    // The control-plane surface a browser may read.
     route!("mesh.status", GET, "/mesh", Control, C3_4),
     route!("fleet.mesh", GET, "/fleet/:id/mesh", Control, C3_4),
     route!("fleet.list", GET, "/fleet", Control, C3_4),
@@ -212,11 +201,11 @@ pub(crate) const MATRIX: &[Route] = &[
         Control,
         C3_4
     ),
-    // 27-29: MCP. Two routes name a device (target class), one aggregates at the control plane.
+    // MCP. Two routes name a device (target class), one aggregates at the control plane.
     route!("mcp.proxy", POST, "/mcp", Target, C3_5),
     route!("mcp.aggregate", POST, "/mcp/all", Control, C3_4),
     route!("mcp.device", POST, "/mcp/:id", Target, C3_5),
-    // 30-50: reads, streams and the ops family.
+    // Reads, streams and the installer rows.
     route!(
         "terminal.stream",
         GET,
@@ -242,7 +231,7 @@ pub(crate) const MATRIX: &[Route] = &[
     // /denials is retired at the hub entry (S4b): no matrix row; the route answers the unknown-route
     // 404. S5 P2/P3 also retired the evidence-shot and nine `/ops/*` console rows; the hub entry
     // mounts none of them.
-    // 51-55: the page role and its one private stream.
+    // The page role and its one private stream.
     route!("page.root", GET, "/", Local, C3_1),
     route!("page.favicon", GET, "/favicon.ico", Local, C3_1),
     route!("page.icon", GET, "/assets/icon.png", Local, C3_1),

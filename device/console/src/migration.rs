@@ -862,7 +862,6 @@ mod tests {
             bind: Ipv4Addr::LOCALHOST.into(),
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            entry_listener: false,
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         };
@@ -1114,7 +1113,6 @@ mod tests {
             bind: Ipv4Addr::LOCALHOST.into(),
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            entry_listener: false,
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         };

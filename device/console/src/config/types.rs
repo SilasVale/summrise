@@ -35,8 +35,6 @@ pub struct Config {
     /// unanswerable without a file's timestamp. The deploy passes the label; a bare start reports the
     /// crate version, which is honest about being a development build.
     pub version: String,
-    /// Whether the entry-door dispatch is served on device channels. Off by default.
-    pub entry_listener: bool,
 }
 
 /// The epoch subkey a console mints with: where its seed and certificate live, and the

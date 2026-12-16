@@ -30,10 +30,6 @@ pub fn default_version() -> String {
 /// The flag naming the listening port.
 pub const PORT_FLAG: &str = "--port";
 
-/// Whether the console serves entry-door frames on its device channels (C3-3). Off by default:
-/// a console that was never told an entry exists refuses those frames like any unknown frame.
-pub const ENTRY_LISTENER_FLAG: &str = "--entry-listener";
-
 /// The flag naming the mesh broker this console asks about a device.
 ///
 /// Optional: without it the console has no mesh view and every readiness question answers "not

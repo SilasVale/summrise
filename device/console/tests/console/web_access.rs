@@ -1,8 +1,8 @@
 //! the web surface: sign-in, sessions, access headers and served pages.
 
 use crate::common::{
-    audit_lines, c1_assertions, get, hex, post_json, router_env, send, send_bytes, send_text,
-    send_with_headers, with_entry_principal, Fixture, DAY_MS, MINUTE_MS,
+    audit_lines, denial_lines, get, hex, post_json, send, send_bytes, send_text, send_with_headers,
+    signing_key, with_entry_principal, Fixture, DAY_MS, MINUTE_MS,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -28,6 +28,7 @@ fn retired_access_and_trusted_proxy_flags_are_unknown() {
         ("--access-aud", "aud"),
         ("--access-issuer", "https://team.cloudflareaccess.com"),
         ("--trusted-proxy", "100.85.163.159"),
+        ("--entry-listener", "on"),
     ] {
         let mut values = base.to_vec();
         values.extend([flag, value]);
@@ -140,6 +141,60 @@ async fn an_unknown_path_is_a_plain_404() {
     assert!(body.is_empty(), "the path is not echoed: {body}");
 }
 
+/// **S5 P4: THE DEVICE CHANNEL IS A PLAIN 404.** A machine's channel token no longer buys a
+/// channel on the console: with no credential and with a real registered device's bearer the
+/// path is the closed, empty 404 — no `Allow`, no upgrade, and no denial or audit line.
+#[tokio::test]
+async fn the_retired_device_channel_is_a_plain_404() {
+    let fixture = Fixture::new("retired-device-channel");
+    let (_device_id, token) = fixture.register(&signing_key(0xa6)).await;
+    for (label, request) in [
+        (
+            "no credential",
+            Request::builder()
+                .method("GET")
+                .uri("/devices/abc/channel")
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "registered device bearer",
+            Request::builder()
+                .method("GET")
+                .uri("/devices/abc/channel")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+    ] {
+        let (status, headers, body) = send_with_headers(fixture.app(), request).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{label}: the retired channel is a plain 404"
+        );
+        assert!(
+            headers.get(header::ALLOW).is_none(),
+            "{label}: an unregistered path names no methods"
+        );
+        assert!(
+            headers.get(header::UPGRADE).is_none() && headers.get("sec-websocket-accept").is_none(),
+            "{label}: no channel is opened"
+        );
+        assert!(body.is_null(), "{label}: the closed answer has no body");
+    }
+    assert_eq!(
+        audit_lines(&fixture).len(),
+        1,
+        "the seeded registration is the only audit line: a closed channel route writes none"
+    );
+    assert!(
+        denial_lines(&fixture).is_empty(),
+        "the retired path writes no denial line: {:?}",
+        denial_lines(&fixture)
+    );
+}
+
 /// **THE ENTRY IS THE PAGE ORIGIN NOW (C5c-3).** The console mounts no page, no brand asset and no
 /// `/events` stream, and the old page-shaped fallback is gone: every page-shaped path is a closed
 /// 404 — no HTML, no `Location` into a page, no cookie.
@@ -180,125 +235,6 @@ async fn the_console_serves_no_page_and_never_redirects_to_one() {
             "{path}: the closed answer has no body: {body}"
         );
     }
-}
-
-/// The page reads `features.service_uri` from this answer to decide whether the aggregate `device`
-/// argument accepts `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). It is a versioned
-/// capability number, not a boolean: `1` is the first version, and a page ignores a number it does
-/// not know. An answer without the member is the older-console path, which the page's own test
-/// covers (`App.test.tsx`, "sends the bare service name when the console does not advertise the
-/// URI capability").
-#[tokio::test]
-async fn health_advertises_the_service_uri_capability() {
-    // The P4 router flag adds an optional member to this same answer; hold the process-wide
-    // lock so this test pins the flag-off shape whatever else runs in parallel.
-    let _env = router_env();
-    // The C1 mint flag is process-wide too: a parallel suite may hold it on (adding the
-    // `assertion` member), so this test pins it off under its own lock rather than
-    // asserting the whole features object.
-    let _c1 = c1_assertions(false);
-    let fixture = Fixture::new("health-features");
-    let (status, body) = send(fixture.app(), get("/health")).await;
-    assert_eq!(status, StatusCode::OK);
-    for (field, want) in [
-        ("service_uri", 1),
-        ("cutover", 0),
-        ("data_plane", 0),
-        ("presence_view", 1),
-        ("control_ack", 1),
-    ] {
-        assert_eq!(
-            body["features"][field],
-            json!(want),
-            "the page compares the versioned number for {field}: {body}"
-        );
-    }
-    assert!(
-        body["features"].get("resolve").is_none(),
-        "the router member stays absent while its flag is explicitly off: {body}"
-    );
-    // Adding a member is the compatible direction: every field an older client reads is still
-    // there, under the same name.
-    for field in [
-        "status",
-        "devices",
-        "online",
-        "uptime_s",
-        "max_queued_frames",
-        "version",
-    ] {
-        assert!(
-            body.get(field).is_some(),
-            "the older field {field} is gone: {body}"
-        );
-    }
-}
-
-/// P4-4: `features.resolve` is the router's capability member - present as the versioned number
-/// `1` only while `SUMMRISE_P4_ROUTER` is exactly `1`, absent otherwise. A page that does not see
-/// it keeps today's behavior, and `service_uri` is unaffected either way.
-#[tokio::test]
-async fn the_health_capability_is_absent_only_when_the_flag_is_explicitly_zero() {
-    let env = router_env();
-    let fixture = Fixture::new("health-resolve-feature");
-    let features = || async {
-        let (status, body) = send(fixture.app(), get("/health")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        body["features"].clone()
-    };
-
-    env.set(false);
-    let off = features().await;
-    assert!(
-        off.get("resolve").is_none(),
-        "an explicit `0` advertises no router capability: {off}"
-    );
-    assert_eq!(off["service_uri"], json!(1));
-
-    env.set(true);
-    let on = features().await;
-    assert_eq!(on["resolve"], json!(1), "the flag on advertises it: {on}");
-    assert_eq!(on["service_uri"], json!(1));
-
-    // The door's own parse: anything but exactly `0` is on, unset included.
-    std::env::set_var("SUMMRISE_P4_ROUTER", "true");
-    let truthy = features().await;
-    assert_eq!(truthy["resolve"], json!(1), "\"true\" is not `0`: {truthy}");
-    std::env::remove_var("SUMMRISE_P4_ROUTER");
-    let unset = features().await;
-    assert!(
-        unset.get("resolve") == Some(&json!(1)),
-        "unset is the default-on state: {unset}"
-    );
-}
-
-/// C1: `features.assertion` is the page's capability member for the holder start - present as the
-/// versioned number `1` only while `SUMMRISE_C1_ASSERTIONS` is on (the mint route is mounted), and
-/// absent otherwise. A page that does not see it never starts a holder, so the default console
-/// keeps its cookie path byte for byte.
-#[tokio::test]
-async fn health_advertises_the_principal_assertion_capability() {
-    let off = c1_assertions(false);
-    let fixture = Fixture::new("health-assertion-feature-off");
-    let (status, body) = send(fixture.app(), get("/health")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body["features"].get("assertion").is_none(),
-        "the flag off advertises no assertion capability: {body}"
-    );
-    assert_eq!(body["features"]["service_uri"], json!(1));
-    drop(fixture);
-    drop(off);
-
-    let _on = c1_assertions(true);
-    let fixture = Fixture::new("health-assertion-feature-on");
-    let (status, body) = send(fixture.app(), get("/health")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["features"]["assertion"],
-        json!(1),
-        "the flag on advertises it: {body}"
-    );
 }
 
 #[tokio::test]

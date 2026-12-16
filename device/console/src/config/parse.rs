@@ -4,10 +4,10 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use super::{
-    default_version, parse_switch, Config, ConfigError, Flag, SubkeyConfig, BIND_FLAG, DATA_FLAG,
-    DEFAULT_BIND, DEFAULT_PORT, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG,
-    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG,
-    SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG,
+    default_version, Config, ConfigError, Flag, SubkeyConfig, BIND_FLAG, DATA_FLAG, DEFAULT_BIND,
+    DEFAULT_PORT, GRANT_KEY_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
+    MESH_BROKER_PIN_NEXT_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
+    SUBKEY_MIN_EPOCH_FLAG,
 };
 
 impl Config {
@@ -33,7 +33,6 @@ impl Config {
         let mut mesh_broker_pin = None;
         let mut mesh_broker_pin_next = None;
         let mut mesh_broker_allow_insecure = false;
-        let mut entry_listener = None;
 
         let mut arguments = args.into_iter();
         while let Some(argument) = arguments.next() {
@@ -79,9 +78,6 @@ impl Config {
                     mesh_broker_pin_next = Some(value.to_string_lossy().into_owned())
                 }
                 Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
-                Flag::EntryListener => {
-                    entry_listener = Some(parse_switch(ENTRY_LISTENER_FLAG, &value)?)
-                }
                 Flag::Port => {
                     let text = value.to_string_lossy();
                     port = Some(text.parse::<u16>().map_err(|_| ConfigError::Invalid {
@@ -140,7 +136,6 @@ impl Config {
             bind: bind.unwrap_or(DEFAULT_BIND),
             port: port.unwrap_or(DEFAULT_PORT),
             version: version.unwrap_or_else(default_version),
-            entry_listener: entry_listener.unwrap_or(false),
             mesh_broker: match mesh_broker {
                 Some(value) => {
                     match summrise_mesh::BrokerEndpoint::parse_trusted(&value, &mesh_broker_trust) {
