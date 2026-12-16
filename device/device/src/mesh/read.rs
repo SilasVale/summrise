@@ -137,7 +137,7 @@ pub(crate) async fn answer(
             Ok(text) => match serde_json::from_str::<Value>(&text) {
                 Ok(document) => {
                     let answer = json!({ "id": frame.id, "result": document });
-                    if frame_len(&answer) > MAX_FRAME_BYTES {
+                    if frame_len(frame.id, &answer) > MAX_FRAME_BYTES {
                         (
                             error_answer(
                                 frame.id,
@@ -200,11 +200,12 @@ fn error_answer(frame_id: u64, request_id: Value, code: i32, message: &str) -> V
 }
 
 /// The serialized size of one `Kind::Res` answer frame, measured on the exact bytes the mesh would
-/// send. `usize::MAX` when the answer cannot serialize (never true for a JSON value).
-fn frame_len(payload: &Value) -> usize {
+/// send with the request's own id (`handle_channel` frames the reply with `frame.id`). `usize::MAX`
+/// when the answer cannot serialize (never true for a JSON value).
+fn frame_len(frame_id: u64, payload: &Value) -> usize {
     let frame = summrise_mesh::Frame {
         kind: summrise_mesh::Kind::Res,
-        id: 0,
+        id: frame_id,
         payload: payload.clone(),
     };
     serde_json::to_vec(&frame)
@@ -239,11 +240,48 @@ mod tests {
     fn a_large_answer_frame_is_measured_on_the_exact_wire_bytes() {
         // A small document fits well under 1 MiB; a megabyte of rows does not.
         let small = json!({ "id": 1, "result": { "journal": true, "rows": [] } });
-        assert!(frame_len(&small) < MAX_FRAME_BYTES);
+        assert!(frame_len(1, &small) < MAX_FRAME_BYTES);
         let large = json!({
             "id": 1,
             "result": { "rows": vec![json!({ "payload": "x".repeat(1024) }); 1_100] },
         });
-        assert!(frame_len(&large) > MAX_FRAME_BYTES);
+        assert!(frame_len(1, &large) > MAX_FRAME_BYTES);
+    }
+
+    #[test]
+    fn a_frame_near_the_bound_is_measured_with_the_real_answer_id() {
+        // A `Kind::Res` frame whose payload is exactly at the cap when measured with a 1-byte id
+        // is over it with a 20-digit request id: the answer frame carries `frame.id`, so the
+        // measure must use it too (id 0 measured such an answer as fitting, then `send_frame`
+        // refused it after the pair had already closed `ok: true`).
+        let skeleton = json!({ "id": u64::MAX, "result": { "blob": "" } });
+        let zero = summrise_mesh::Frame {
+            kind: summrise_mesh::Kind::Res,
+            id: 0,
+            payload: skeleton,
+        };
+        let fill = MAX_FRAME_BYTES
+            - serde_json::to_vec(&zero)
+                .expect("the frame serializes")
+                .len();
+        let payload = json!({ "id": u64::MAX, "result": { "blob": "x".repeat(fill) } });
+        let wire = |id: u64| {
+            serde_json::to_vec(&summrise_mesh::Frame {
+                kind: summrise_mesh::Kind::Res,
+                id,
+                payload: payload.clone(),
+            })
+            .expect("the frame serializes")
+            .len()
+        };
+        assert_eq!(wire(0), MAX_FRAME_BYTES, "id 0 fits exactly at the cap");
+        assert_eq!(frame_len(0, &payload), wire(0));
+        assert_eq!(
+            wire(u64::MAX),
+            MAX_FRAME_BYTES + 19,
+            "the real 20-digit id makes the same answer 19 bytes larger"
+        );
+        assert_eq!(frame_len(u64::MAX, &payload), wire(u64::MAX));
+        assert!(frame_len(u64::MAX, &payload) > MAX_FRAME_BYTES);
     }
 }

@@ -425,6 +425,104 @@ pub(crate) struct ControlDoor {
     _dir: crate::test_support::TempDir,
 }
 
+/// A real hub runtime opened over a fresh data directory and the fixture control root/subkey,
+/// before any door binds: the production control role, the hub audit index and the entry auth
+/// facts, ready for `entry::serve_entry_with_mcp` or a direct `ReadState::production` call.
+pub(crate) struct HubFixture {
+    /// Keeps the temp tree alive for the fixture's duration.
+    pub(crate) _dir: crate::test_support::TempDir,
+    /// The resolved hub configuration the runtime was opened from.
+    pub(crate) config: Config,
+    /// The opened hub runtime (`auth`, `control`, `control_state`, `audit_index`, identity).
+    pub(crate) runtime: crate::hub::HubRuntime,
+    /// The control root key the fixture is pinned to, for minting assertion cookies.
+    pub(crate) root: ed25519_dalek::SigningKey,
+}
+
+/// Open a real hub runtime with the fixture control root/subkey and the same seed files
+/// `control_door_with` writes. `configure` may set the mesh broker/relay before the open.
+pub(crate) fn open_hub_fixture(label: &str, configure: impl FnOnce(&mut Config)) -> HubFixture {
+    use std::fs;
+
+    let dir = crate::test_support::TempDir::new(label);
+    let data = dir.join("data");
+    let control_dir = data.join("control");
+    fs::create_dir_all(&control_dir).expect("the control dir");
+    fs::create_dir_all(data.join("install")).expect("the install dir");
+    fs::create_dir_all(data.join("workspace")).expect("the files root");
+    let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+    let root = ed25519_dalek::SigningKey::from_bytes(&CONTROL_ROOT_SEED);
+    let subkey = ed25519_dalek::SigningKey::from_bytes(&CONTROL_SUBKEY_SEED);
+    fn write_private(path: &Path, text: &str) {
+        fs::write(path, text).expect("the fixture file is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+        }
+    }
+    write_private(
+        &control_dir.join("subkey.seed"),
+        &format!("{}\n", auth::hex(&CONTROL_SUBKEY_SEED)),
+    );
+    let certificate = summrise_protocol::sign_subkey(
+        &root,
+        1,
+        &subkey.verifying_key(),
+        now.saturating_sub(1_000),
+    );
+    write_private(
+        &control_dir.join("subkey.cert.json"),
+        &serde_json::to_string(&certificate.to_value()).expect("cert json"),
+    );
+    let mut config = config(&data);
+    config.role.control.min_epoch = 1;
+    configure(&mut config);
+    let runtime = crate::hub::open_with_root(&config, root.verifying_key(), now)
+        .expect("the hub control role opens");
+    HubFixture {
+        _dir: dir,
+        config,
+        runtime,
+        root,
+    }
+}
+
+/// One root- or subkey-signed assertion cookie for `holder`, workspace, role and epoch.
+pub(crate) fn assertion_cookie(
+    signing: &ed25519_dalek::SigningKey,
+    workspace: &str,
+    role: summrise_protocol::principal::Role,
+    epoch: u64,
+    holder: &str,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+) -> String {
+    use ed25519_dalek::Signer as _;
+    use summrise_protocol::principal::{Audience, Policy, PrincipalAssertion, ASSERTION_VERSION};
+    let claims = PrincipalAssertion {
+        v: ASSERTION_VERSION,
+        workspace: workspace.to_owned(),
+        principal: "11".repeat(16),
+        role,
+        services: None,
+        grant_epoch: epoch,
+        issued_at_ms,
+        expires_at_ms,
+        audience: Audience::Workspace,
+        policy: Policy::Open,
+        holder: holder.to_owned(),
+        allow_destructive: false,
+        nonce: auth::random_hex(16),
+    };
+    let signature = signing.sign(claims.canonical_message().as_bytes());
+    let envelope = summrise_protocol::AssertionEnvelope {
+        assertion: claims,
+        signature: auth::hex(&signature.to_bytes()),
+    };
+    auth::encode_assertion(&envelope)
+}
+
 /// Start the real hub entry over an opened hub control role: the fixture opens the control store
 /// (workspace + epoch-1 subkey certificate + hub self-enrollment) and mounts the control and
 /// pre-auth routers exactly as production `serve_entry` does.
@@ -604,31 +702,15 @@ impl ControlDoor {
         issued_at_ms: u64,
         expires_at_ms: u64,
     ) -> String {
-        use ed25519_dalek::Signer as _;
-        use summrise_protocol::principal::{
-            Audience, Policy, PrincipalAssertion, ASSERTION_VERSION,
-        };
-        let claims = PrincipalAssertion {
-            v: ASSERTION_VERSION,
-            workspace: workspace.to_owned(),
-            principal: "11".repeat(16),
+        assertion_cookie(
+            signing,
+            workspace,
             role,
-            services: None,
-            grant_epoch: epoch,
+            epoch,
+            &self.holder,
             issued_at_ms,
             expires_at_ms,
-            audience: Audience::Workspace,
-            policy: Policy::Open,
-            holder: self.holder.clone(),
-            allow_destructive: false,
-            nonce: auth::random_hex(16),
-        };
-        let signature = signing.sign(claims.canonical_message().as_bytes());
-        let envelope = summrise_protocol::AssertionEnvelope {
-            assertion: claims,
-            signature: auth::hex(&signature.to_bytes()),
-        };
-        auth::encode_assertion(&envelope)
+        )
     }
 
     /// One raw HTTP request to the door: loopback Host, optional assertion cookie and Origin.

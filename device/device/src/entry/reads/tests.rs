@@ -8,26 +8,42 @@
 //! and anti-oracle behavior under test without a mesh; the target end of the read is proven in
 //! `mesh::tests::read`.
 
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use summrise_bus::Bus;
 use summrise_control::audit::{ControlAudit, Entry as ControlEntry};
+use summrise_control::serve::ControlState;
+use summrise_control::store::devices::Device as ControlDevice;
+use summrise_control::token::WireRefusal;
+use summrise_control::workspace::{WorkspaceId, WorkspacePolicy};
 use summrise_core::grant::{canonical_message, Grant};
+use summrise_mesh::broker::Broker;
+use summrise_mesh::relay::RelayServer;
 use summrise_protocol::principal::Role as PrincipalRole;
 use summrise_protocol::route::{CandidateKind, RouteCandidate, RouteGrantEnvelope, RouteGrantV1};
 use summrise_protocol::{GrantEnvelope, ServiceName, ServiceRef, UriScheme};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 use super::control::{PrepareReadRefusal, PreparedRead, ReadControl};
-use super::forward::{ReadDialError, ReadForwarder};
+use super::forward::{ProductionReadForwarder, ReadDialError, ReadForwarder};
 use super::presence::ReadPresence;
 use super::ReadState;
+use crate::config::Config;
 use crate::entry::audit_log::window::local_day_start_ms;
-use crate::entry::audit_log::{Caller as HubCaller, Entry as HubEntry, McpCallAudit};
+use crate::entry::audit_log::{AuditLog, Caller as HubCaller, Entry as HubEntry, McpCallAudit};
+use crate::entry::door::EntryDoor;
 use crate::entry::mcp::audit::{Caller as McpCaller, McpAuditRow, McpAuditSink};
 use crate::entry::mcp::control::{DeviceRef, IssuedRoute};
-use crate::entry::test_support::{self, ControlDoor};
+use crate::entry::test_support::{self, open_hub_fixture, ControlDoor, HubFixture};
+use crate::entry::HubAuthFacts;
+use crate::mcp::DeviceServer;
+use crate::mesh::{MeshError, MeshLink};
 
 const SIGNING_SEED: [u8; 32] = [0x51; 32];
 
@@ -794,6 +810,84 @@ async fn audit_export_refuses_a_range_past_the_scan_bound() {
     assert_eq!(day["scan_limit"], 50_000);
     assert_eq!(day["lines_read"], 50_000);
     assert!(ingress_rows(&door).is_empty());
+}
+
+/// **EXACTLY 50,000 IN-RANGE ROWS EXPORT WHEN THEY ARE THE OLDEST RETAINED ROWS; ONE OLDER
+/// RETAINED ROW MAKES THE SAME 50,000 A 413.** The bound counts scanned lines: the older row that
+/// proves the range's lower edge is the 50,001st scanned line, so the same range becomes
+/// `range_too_large` rather than being served as a silently truncated export.
+#[tokio::test]
+async fn audit_export_50k_boundary_is_exact_when_50k_are_the_oldest_rows() {
+    let clock = morning();
+    let day_start = local_day_start_ms(clock);
+    let to = day_start + 60_000;
+    let path = format!("/audit/export?from={day_start}&to={to}");
+    let control = Arc::new(FakeControl::new(&self_id(), Vec::new()));
+    let door = door_for(read_state(control, None, None, clock)).await;
+    let cookie = door.cookie(PrincipalRole::Operator);
+    let rows: Vec<Value> = (0..50_000u64)
+        .map(|index| json!({ "ts_ms": day_start + index, "kind": "grant", "status": 200 }))
+        .collect();
+    assert!(
+        door.audit_index.append_many_for_test(&rows),
+        "the exact-bound seed appends in one transaction"
+    );
+    let answer = door.call("GET", &path, Some(&cookie), "").await;
+    assert_eq!(
+        status_of(&answer),
+        200,
+        "{}",
+        &answer[..answer.len().min(400)]
+    );
+    assert_eq!(
+        test_support::header(&answer, "x-audit-bounded"),
+        None,
+        "exactly 50,000 in-range rows that are the oldest retained rows are not bounded"
+    );
+    let exported: Vec<Value> = test_support::body(&answer)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an export line is JSON"))
+        .collect();
+    assert_eq!(exported.len(), 50_000, "all 50,000 in-range rows export");
+    assert_eq!(
+        exported.first().and_then(|row| row["ts_ms"].as_u64()),
+        Some(day_start),
+        "oldest first"
+    );
+    assert_eq!(
+        exported.last().and_then(|row| row["ts_ms"].as_u64()),
+        Some(day_start + 49_999)
+    );
+
+    // One older retained row below the range (seeded first, so it is older in the append-ordered
+    // log): proving the lower edge now needs the 50,001st scanned line, more than the bound
+    // allows, so the same range is refused rather than exported truncated.
+    let control = Arc::new(FakeControl::new(&self_id(), Vec::new()));
+    let cut_door = door_for(read_state(control, None, None, clock)).await;
+    let cut_cookie = cut_door.cookie(PrincipalRole::Operator);
+    assert!(
+        cut_door.audit_index.append_many_for_test(&[
+            json!({ "ts_ms": day_start - 1, "kind": "grant", "status": 200 })
+        ]),
+        "the older retained row seeds"
+    );
+    assert!(
+        cut_door.audit_index.append_many_for_test(&rows),
+        "the 50,000 in-range rows seed above the older row in one transaction"
+    );
+    let answer = cut_door.call("GET", &path, Some(&cut_cookie), "").await;
+    assert_eq!(status_of(&answer), 413, "{answer}");
+    let body = json_of(&answer);
+    assert_eq!(body["error"], "range_too_large");
+    assert_eq!(
+        body["message"],
+        "the range needs more than the 50,000-line scan bound; ask for a narrower range"
+    );
+    assert_eq!(
+        test_support::header(&answer, "x-audit-bounded"),
+        Some("50000")
+    );
+    assert!(ingress_rows(&cut_door).is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1701,5 +1795,1060 @@ async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_au
             .iter()
             .all(|row| row["kind"] != "entry_route"),
         "no entry_route row is ever written into audit.db"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. S4b follow-up: the production read adapters against a real control role and real loopback
+//    mesh (finding #2). No cookie bypass, no test-only env/file switch: the door is the real
+//    entry router over the real opened control role and entry auth, the cookie is a real
+//    root-signed assertion verified by that auth, and the target is a real serving device
+//    reached through a real broker/relay.
+// ---------------------------------------------------------------------------------------------
+
+/// A real broker on an ephemeral loopback port, serving for the test's lifetime.
+async fn start_read_broker() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback broker listener");
+    let address = listener.local_addr().expect("the bound broker address");
+    tokio::spawn(async move {
+        axum::serve(listener, Broker::new().router())
+            .await
+            .expect("the test broker serves");
+    });
+    format!("http://{address}")
+}
+
+/// A real relay on an ephemeral loopback port, serving for the test's lifetime.
+async fn start_read_relay() -> SocketAddr {
+    let bind: SocketAddr = "127.0.0.1:0".parse().expect("a loopback relay address");
+    let server = RelayServer::bind(bind, Duration::from_secs(5))
+        .await
+        .expect("a relay binds");
+    let address = server.local_addr();
+    tokio::spawn(async move { server.run().await });
+    address
+}
+
+/// One raw HTTP request to an entry address: `localhost` Host, optional assertion cookie, the
+/// same-origin Origin on state-changing methods, and a JSON body when non-empty.
+async fn entry_http(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: &str,
+) -> String {
+    let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+    if let Some(cookie) = cookie {
+        raw.push_str(&format!("Cookie: summrise_entry={cookie}\r\n"));
+    }
+    if matches!(method, "POST" | "PUT" | "DELETE" | "PATCH") {
+        raw.push_str("Origin: https://localhost\r\n");
+    }
+    if !body.is_empty() {
+        raw.push_str("Content-Type: application/json\r\n");
+    }
+    raw.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    test_support::http(address, &raw).await
+}
+
+/// One data directory's `events.jsonl` rows, in file order (empty when the file does not exist).
+fn audit_lines_at(data: &Path) -> Vec<Value> {
+    std::fs::read_to_string(data.join("events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+        .collect()
+}
+
+/// The `entry_route` ingress rows in one data directory's audit log.
+fn ingress_at(data: &Path) -> Vec<Value> {
+    audit_lines_at(data)
+        .into_iter()
+        .filter(|row| row["kind"] == "entry_route")
+        .collect()
+}
+
+/// The `(begin, end)` target audit pairs recorded in one data directory's audit log.
+fn target_pairs(data: &Path) -> (Vec<Value>, Vec<Value>) {
+    let lines = audit_lines_at(data);
+    (
+        lines
+            .iter()
+            .filter(|row| row["event"] == "begin")
+            .cloned()
+            .collect(),
+        lines
+            .iter()
+            .filter(|row| row["event"] == "end")
+            .cloned()
+            .collect(),
+    )
+}
+
+/// How many journal rows the target's bus holds now.
+fn journal_row_count(bus: &Bus) -> usize {
+    bus.scan_newest(10_000).expect("the journal scans").len()
+}
+
+/// One real target node for the hub's production read dial: its own data directory and identity,
+/// a journal with rows, and a mesh link on the test broker/relay.
+struct MeshTarget {
+    _dir: crate::test_support::TempDir,
+    data: PathBuf,
+    peer_id: String,
+    bus: Arc<Bus>,
+    server: DeviceServer,
+    link: MeshLink,
+}
+
+impl MeshTarget {
+    fn new(label: &str, broker: &str, relay: SocketAddr) -> MeshTarget {
+        use std::fs;
+        let dir = crate::test_support::TempDir::new(label);
+        let data = dir.join("data");
+        for path in [&data, &data.join("install"), &data.join("workspace")] {
+            fs::create_dir_all(path).expect("the target directory is creatable");
+        }
+        let mut config = test_support::config(&data);
+        config.role = crate::config::RoleConfig::default();
+        config.mesh_broker = Some(broker.to_owned());
+        config.mesh_relay = Some(relay.to_string());
+        let bus = Arc::new(Bus::open(&data).expect("the target's journal opens"));
+        let mut link = MeshLink::from_config(&config)
+            .expect("the target mesh config is usable")
+            .expect("the target has a broker");
+        link.set_route_for_test(true);
+        link.set_punch_timeout_for_test(2_000);
+        let peer_id = link.peer_id();
+        let server = DeviceServer::new(&config, crate::capabilities::terminal::Limits::default())
+            .with_bus(Some(Arc::clone(&bus)));
+        MeshTarget {
+            _dir: dir,
+            data,
+            peer_id,
+            bus,
+            server,
+            link,
+        }
+    }
+
+    /// Publish one plain row and one traced `call.finished` row for the read to relay.
+    fn publish_rows(&self, trace: &str) {
+        self.bus
+            .publish("session.opened", json!({ "n": 1 }))
+            .expect("the target row publishes");
+        self.bus
+            .publish_traced(
+                summrise_bus::Plane::Control,
+                "call.finished",
+                None,
+                Some(trace),
+                json!({ "tool": "state.get", "ok": true, "door": "mesh" }),
+            )
+            .expect("the traced target row publishes");
+    }
+
+    /// Publish a row whose `type` alone pushes the capability document over one mesh frame.
+    fn publish_huge(&self) {
+        self.bus
+            .publish(&"x".repeat(1_100_000), json!({ "n": 1 }))
+            .expect("the large-kind row publishes");
+    }
+
+    /// Join the mesh and serve every inbound channel under `root_key`, as a real node does.
+    async fn serve(&self, root_key: VerifyingKey) -> JoinHandle<Result<(), MeshError>> {
+        let session = self.link.join().await.expect("the target joins the mesh");
+        tokio::spawn(crate::mesh::serve(
+            session.serve_half(),
+            self.server.clone(),
+            root_key,
+            self.peer_id.clone(),
+            true,
+        ))
+    }
+}
+
+/// The production read fixture: the real hub door router over an opened control role, the real
+/// entry auth, audit index, hub bus and a real loopback mesh, with the production read state
+/// built by `ReadState::production`; plus two serving target nodes (one pinned to the hub's root,
+/// one to another workspace's root) and a real root-signed assertion cookie for the entry's own
+/// holder.
+///
+/// The door is assembled here rather than through `serve_entry_with_mcp`: on this base the
+/// in-process `/auth` exchange is not wired (`hub::LocalControlPlane` answers unavailable), so a
+/// booted entry's random auth holder key cannot be named to mint its cookie. Everything else —
+/// router, auth verifier, control role, read state and mesh adapters — is production code.
+struct ProductionReads {
+    _dir: crate::test_support::TempDir,
+    config: Config,
+    facts: HubAuthFacts,
+    control_state: ControlState,
+    workspace: String,
+    epoch: u64,
+    hub_node_id: String,
+    root_key: VerifyingKey,
+    address: SocketAddr,
+    cookie: String,
+    hub_bus: Arc<Bus>,
+    audit_index: Arc<AuditLog>,
+    good: MeshTarget,
+    deny: MeshTarget,
+    good_serving: JoinHandle<Result<(), MeshError>>,
+    deny_serving: JoinHandle<Result<(), MeshError>>,
+    foreign_id: String,
+    _door: EntryDoor,
+}
+
+impl Drop for ProductionReads {
+    fn drop(&mut self) {
+        self.good_serving.abort();
+        self.deny_serving.abort();
+    }
+}
+
+impl ProductionReads {
+    /// Start the whole fixture. The caller must hold `crate::node::EPOCH_TEST_LOCK`: the fixture
+    /// seeds the process workspace pin to its own workspace/epoch for the mesh route checks.
+    async fn start(label: &str) -> ProductionReads {
+        let broker = start_read_broker().await;
+        let relay = start_read_relay().await;
+        let good = MeshTarget::new(&format!("{label}-target"), &broker, relay);
+        let deny = MeshTarget::new(&format!("{label}-deny"), &broker, relay);
+        let broker_for_open = broker.clone();
+        let relay_for_open = relay.to_string();
+        let HubFixture {
+            _dir,
+            config,
+            runtime,
+            root,
+            ..
+        } = open_hub_fixture(label, move |config| {
+            config.mesh_broker = Some(broker_for_open);
+            config.mesh_relay = Some(relay_for_open);
+        });
+        let now = real_now();
+        let workspace_id = runtime.control.workspace_id();
+        let workspace = workspace_id.as_hex();
+        let epoch = runtime.control.grant_epoch();
+        let hub_node_id = runtime.control.hub_node_id().to_owned();
+        let root_key = runtime
+            .auth
+            .root_key
+            .expect("the fixture resolves a root anchor");
+        let control_state = runtime.control_state.clone();
+        let audit_index = Arc::clone(&runtime.audit_index);
+        // The mesh route door verifies against the process pin; pin this fixture's workspace/epoch
+        // while the caller's lock serialises it with the other pin tests.
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &workspace, epoch,
+        ));
+
+        // The hub journal: rows for the in-process self read.
+        let hub_bus = Arc::new(Bus::open(&config.data).expect("the hub journal opens"));
+        hub_bus
+            .publish("session.opened", json!({ "n": 1 }))
+            .expect("the hub row publishes");
+        hub_bus
+            .publish_traced(
+                summrise_bus::Plane::Control,
+                "call.finished",
+                None,
+                Some("call-self-1"),
+                json!({ "tool": "state.get", "ok": true, "door": "mesh" }),
+            )
+            .expect("the hub traced row publishes");
+        good.publish_rows("call-target-1");
+
+        // Register both real targets in the hub workspace plus one device row owned by another
+        // workspace (the foreign case). The workspace is then set to Strict with no explicit
+        // device grants: call-policy refuses even the registered targets, while J reads stay
+        // ownership-only (R2).
+        let foreign_sk = SigningKey::from_bytes(&[0x77; 32]);
+        let foreign_id = hex(foreign_sk.verifying_key().as_bytes());
+        {
+            let role = control_state.role();
+            let mut devices = role
+                .devices
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (peer, name) in [(&good.peer_id, "target"), (&deny.peer_id, "deny-target")] {
+                devices
+                    .register(peer, peer, Some((*name).to_owned()), &[0x71; 32], now)
+                    .unwrap_or_else(|error| panic!("the target {name} registers: {error:?}"));
+            }
+            let other_ws = WorkspaceId::from_seed(0x99);
+            devices
+                .register_for(
+                    ControlDevice {
+                        id: foreign_id.clone(),
+                        public_key: foreign_id.clone(),
+                        name: Some("foreign".to_owned()),
+                        registered_at_ms: now,
+                        last_seen_ms: now,
+                        last_version: None,
+                        owner: other_ws,
+                    },
+                    &other_ws,
+                )
+                .expect("the foreign-workspace row registers");
+        }
+        control_state
+            .role()
+            .workspace
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .policy = Some(WorkspacePolicy::Strict);
+
+        // The hub's own dialing link and the two targets' serving sessions.
+        let mut hub_link = MeshLink::from_config(&config)
+            .expect("the hub mesh config is usable")
+            .expect("the hub has a broker");
+        hub_link.set_dial_for_test(true);
+        hub_link.set_punch_timeout_for_test(2_000);
+        let good_serving = good.serve(root_key).await;
+        let deny_serving = deny
+            .serve(SigningKey::from_bytes(&[0x99; 32]).verifying_key())
+            .await;
+
+        // The real hub entry state, wired as production wires it for the J path: the real opened
+        // control role, the resolved root anchor, the production `ReadState` (with the real mesh
+        // link) and the real entry auth. The assertion cookie below is root-signed by the
+        // fixture's control root for the entry's own holder — the assertion a completed `/auth`
+        // exchange mints; the in-process exchange plane is not wired on this base (`/auth`
+        // answers the closed 503), so the fixture authenticates the way `control_door` tests do:
+        // a real signed assertion verified by the real entry auth, never a bypassed gate.
+        let boot_facts = HubAuthFacts {
+            control: Arc::clone(&runtime.auth.control),
+            root_key: runtime.auth.root_key,
+            subkey: runtime.auth.subkey,
+            subkey_certificate: runtime.auth.subkey_certificate.clone(),
+            subkey_min_epoch: runtime.auth.subkey_min_epoch,
+            workspace_pin: runtime.auth.workspace_pin.clone(),
+        };
+        let identity = Arc::clone(&runtime.identity);
+        let page_id: String = hub_node_id.chars().take(32).collect();
+        let sessions = crate::entry::sessions::EntrySessions::open(&config.data)
+            .expect("the entry sessions open");
+        let entry_auth = Arc::new(crate::entry::auth::EntryAuth::new(
+            sessions,
+            Arc::clone(&runtime.auth.control),
+            runtime.auth.root_key,
+            runtime.auth.subkey,
+            runtime.auth.subkey_certificate.clone(),
+            runtime.auth.subkey_min_epoch,
+            runtime.auth.workspace_pin.clone(),
+            format!("page:{page_id}"),
+            Arc::new(vec!["localhost".to_owned()]),
+            Arc::new(|| u64::try_from(crate::http::now_ms()).unwrap_or(0)),
+        ));
+        let cookie = test_support::assertion_cookie(
+            &root,
+            &workspace,
+            PrincipalRole::Operator,
+            epoch,
+            &entry_auth.holder_hex(),
+            now,
+            now + 300_000,
+        );
+        let state = crate::entry::door::DoorState {
+            page: Arc::new(summrise_console_page::StaticPage::new("test")),
+            identity,
+            role: crate::config::Role::Hub,
+            allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
+            trusted_proxy: None,
+            version: Arc::from("test"),
+            started: std::time::Instant::now(),
+            browser: None,
+            mcp: None,
+            auth: Some(Arc::clone(&entry_auth)),
+            audit: Arc::new(crate::mcp::Audit::new(&config.data)),
+            audit_index: Some(Arc::clone(&audit_index)),
+            reads: Some(Arc::new(ReadState::production(
+                control_state.clone(),
+                &boot_facts,
+                Some(hub_link),
+                &config.data,
+                Some(Arc::clone(&hub_bus)),
+            ))),
+            control: Some(control_state.clone()),
+            feeds: Arc::new(crate::entry::door::StreamRegistry::default()),
+            viewer_caps: Arc::new(crate::entry::stream::ViewerCaps::new(
+                crate::entry::stream::MAX_VIEWERS_TOTAL,
+            )),
+            terminal_streams: None,
+            events: None,
+        };
+        let door = crate::entry::door::serve(
+            "127.0.0.1:0".parse().expect("an address"),
+            crate::entry::door::public_router(state),
+        )
+        .await
+        .expect("the hub entry binds");
+
+        ProductionReads {
+            _dir,
+            config,
+            facts: runtime.auth,
+            control_state,
+            workspace,
+            epoch,
+            hub_node_id,
+            root_key,
+            address: door.address,
+            cookie,
+            hub_bus,
+            audit_index,
+            good,
+            deny,
+            good_serving,
+            deny_serving,
+            foreign_id,
+            _door: door,
+        }
+    }
+
+    /// One authenticated GET of a J read against the real hub entry.
+    async fn read(&self, path: &str) -> String {
+        entry_http(self.address, "GET", path, Some(&self.cookie), "").await
+    }
+}
+
+/// **THE PRODUCTION READ STATE AND CONTROL ADAPTER ARE BUILT FROM THE REAL CONTROL ROLE, AND
+/// `ControlRead` RESOLVES BY OWNERSHIP ONLY (R2).**
+///
+/// `ReadState::production` builds the forwarder only with both a mesh link and a resolved root
+/// anchor; `ControlRead::resolve_device` returns the hub's own row, the registered targets
+/// (including one the Strict call-policy refuses), `None` for another workspace's row and
+/// `None` for an unknown id; `prepare_read` mints the one-tool child grant and the one-shot route
+/// from the real subkey (and no route for self); a revoked peer still resolves by ownership but
+/// refuses preparation; and `ProductionReadForwarder::dial_read` against the real broker/target
+/// answers the capability document under one target allow pair, joined by the frame trace.
+#[allow(clippy::await_holding_lock)] // the pin guard serialises with the other process-pin tests
+#[tokio::test]
+async fn production_read_state_and_control_read_run_against_the_real_control_role() {
+    let _pin_guard = crate::node::EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let fx = ProductionReads::start("reads-prod-direct").await;
+    let now = real_now();
+
+    // --- ReadState::production: real facts + real mesh link; absence is closed, never fake ---
+    let mut link = MeshLink::from_config(&fx.config)
+        .expect("the hub mesh config is usable")
+        .expect("the hub has a broker");
+    link.set_dial_for_test(true);
+    link.set_punch_timeout_for_test(2_000);
+    let state = ReadState::production(
+        fx.control_state.clone(),
+        &fx.facts,
+        Some(link),
+        &fx.config.data,
+        Some(Arc::clone(&fx.hub_bus)),
+    );
+    assert!(
+        state.forwarder.is_some(),
+        "mesh + resolved root anchor build the production forwarder"
+    );
+    assert_eq!(state.control.own_peer(), fx.hub_node_id);
+    assert_eq!(
+        state
+            .control
+            .presence(&device(&fx.good.peer_id, &fx.good.peer_id)),
+        ReadPresence::Unknown,
+        "production has no presence source: the dial decides"
+    );
+    let no_mesh = ReadState::production(
+        fx.control_state.clone(),
+        &fx.facts,
+        None,
+        &fx.config.data,
+        None,
+    );
+    assert!(
+        no_mesh.forwarder.is_none(),
+        "no mesh link means no production forwarder"
+    );
+    let no_root = HubAuthFacts {
+        control: Arc::clone(&fx.facts.control),
+        root_key: None,
+        subkey: fx.facts.subkey,
+        subkey_certificate: fx.facts.subkey_certificate.clone(),
+        subkey_min_epoch: fx.facts.subkey_min_epoch,
+        workspace_pin: fx.facts.workspace_pin.clone(),
+    };
+    let mut link = MeshLink::from_config(&fx.config)
+        .expect("the hub mesh config is usable")
+        .expect("the hub has a broker");
+    link.set_dial_for_test(true);
+    let no_root_state = ReadState::production(
+        fx.control_state.clone(),
+        &no_root,
+        Some(link),
+        &fx.config.data,
+        None,
+    );
+    assert!(
+        no_root_state.forwarder.is_none(),
+        "no resolved root anchor means no production forwarder"
+    );
+
+    // --- ControlRead resolution: ownership only (R2), foreign/unknown absent ---
+    let me = state
+        .control
+        .resolve_device(&fx.hub_node_id)
+        .expect("the hub's own row resolves");
+    assert_eq!(
+        me,
+        DeviceRef {
+            wire_id: fx.hub_node_id.clone(),
+            name: Some("hub".to_owned()),
+            peer_id: fx.hub_node_id.clone(),
+        }
+    );
+    let target = state
+        .control
+        .resolve_device(&fx.good.peer_id)
+        .expect("a registered target resolves by ownership");
+    assert_eq!(
+        target,
+        DeviceRef {
+            wire_id: fx.good.peer_id.clone(),
+            name: Some("target".to_owned()),
+            peer_id: fx.good.peer_id.clone(),
+        }
+    );
+    assert!(
+        state.control.resolve_device(&fx.deny.peer_id).is_some(),
+        "the second registered target resolves by ownership too"
+    );
+    assert_eq!(
+        state.control.resolve_device(&fx.foreign_id),
+        None,
+        "another workspace's device id is absent from this workspace's registry"
+    );
+    assert_eq!(
+        state.control.resolve_device(&"ef".repeat(32)),
+        None,
+        "an unknown id resolves to nothing"
+    );
+    // The call-policy would refuse the strict workspace's ungranted target; the J read does not.
+    assert_eq!(
+        summrise_control::token::resolve_wire_device(&fx.control_state, &fx.good.peer_id, now),
+        Err(WireRefusal::PolicyDenied),
+        "the token door's call-policy refuses this device"
+    );
+    assert_eq!(
+        summrise_control::token::resolve_wire_device(&fx.control_state, &fx.foreign_id, now),
+        Err(WireRefusal::Unknown),
+        "a foreign id is unknown to the token door"
+    );
+
+    // --- prepare_read: a real one-tool child grant + one-shot route from the epoch subkey ---
+    let prepared = state
+        .control
+        .prepare_read(&target, "journal.read", now)
+        .await
+        .expect("the target's read prepares from the real control role");
+    assert_eq!(prepared.grant.grant.device_id, fx.good.peer_id);
+    assert_eq!(prepared.grant.grant.tools, vec!["journal.read".to_owned()]);
+    assert!(!prepared.grant.grant.allow_destructive);
+    assert_eq!(prepared.grant.grant.grant_epoch, fx.epoch);
+    assert!(
+        prepared.grant.grant.expires_at_ms > now,
+        "the child grant is live"
+    );
+    assert!(
+        prepared.grant_subkey.is_some(),
+        "the child grant is subkey-signed and carries its certificate"
+    );
+    let route = prepared
+        .route
+        .as_ref()
+        .expect("a remote read mints its one-shot route");
+    assert_eq!(route.envelope.route_grant.caller, fx.hub_node_id);
+    assert_eq!(route.envelope.route_grant.target, fx.good.peer_id);
+    assert_eq!(route.envelope.route_grant.workspace, fx.workspace);
+    assert_eq!(route.envelope.route_grant.grant_epoch, fx.epoch);
+    assert!(route.envelope.route_grant.expires_at_ms > now);
+    assert!(
+        !route.envelope.route_grant.candidates.is_empty(),
+        "the route carries the broker's candidates for the real target"
+    );
+    assert!(
+        route.subkey.is_some(),
+        "the route is subkey-signed and carries its certificate"
+    );
+    // Self: ownership resolves and preparation mints the child grant, but no route is needed.
+    let prepared_self = state
+        .control
+        .prepare_read(&me, "journal.read", now)
+        .await
+        .expect("the self read prepares");
+    assert!(
+        prepared_self.route.is_none(),
+        "the hub's own device is never dialed: no route"
+    );
+    assert_eq!(prepared_self.grant.grant.device_id, fx.hub_node_id);
+    assert_eq!(
+        prepared_self.grant.grant.tools,
+        vec!["journal.read".to_owned()]
+    );
+
+    // --- ProductionReadForwarder::dial_read against the real broker and target ---
+    let trust = crate::entry::subkey::SubkeyTrust {
+        root_key: fx.root_key,
+        min_epoch: fx.facts.subkey_min_epoch,
+    };
+    let mut link = MeshLink::from_config(&fx.config)
+        .expect("the hub mesh config is usable")
+        .expect("the hub has a broker");
+    link.set_dial_for_test(true);
+    link.set_punch_timeout_for_test(2_000);
+    let forwarder = ProductionReadForwarder::new(link, trust, &fx.config.data);
+    let trace = "ab".repeat(16);
+    let mcp = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "journal.read", "arguments": { "limit": 10 } },
+    });
+    let rows_before = journal_row_count(&fx.good.bus);
+    let answer = forwarder
+        .dial_read(
+            &fx.hub_node_id,
+            &target,
+            &prepared,
+            "journal.read",
+            mcp,
+            &trace,
+            now,
+        )
+        .await
+        .expect("the production dial reaches the real target");
+    assert_eq!(answer["id"], 1, "the answer echoes the frame id: {answer}");
+    let document = answer
+        .get("result")
+        .cloned()
+        .unwrap_or_else(|| panic!("a result document, not an error: {answer}"));
+    assert_eq!(document["journal"], true, "{document}");
+    let rows = document["rows"].as_array().expect("the capability rows");
+    assert!(
+        rows.iter().any(|row| row["type"] == "session.opened"),
+        "the relayed document carries the target's rows: {document}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["type"] == "call.finished" && row["trace"] == "call-target-1"),
+        "the traced row relays its trace: {document}"
+    );
+    assert_eq!(
+        journal_row_count(&fx.good.bus),
+        rows_before,
+        "the read wrote no journal row"
+    );
+    let (begins, ends) = target_pairs(&fx.good.data);
+    assert_eq!(begins.len(), 1, "one target allow pair: {begins:?}");
+    assert_eq!(ends.len(), 1, "one target allow end: {ends:?}");
+    assert_eq!(begins[0]["decision"], "allow");
+    assert_eq!(begins[0]["tool"], "journal.read");
+    assert_eq!(begins[0]["transport"], "mesh");
+    assert_eq!(
+        begins[0]["peer"], fx.hub_node_id,
+        "the pair names the hub's mesh peer id"
+    );
+    assert_eq!(
+        begins[0]["call"],
+        trace.as_str(),
+        "the frame's trace joins the target pair"
+    );
+    assert!(
+        begins[0]["args"].is_null(),
+        "a read pair carries no arguments: {}",
+        begins[0]
+    );
+    assert!(begins[0]["token_id"].is_null());
+    assert!(begins[0]["txn"].is_null());
+    assert_eq!(ends[0]["ok"], true);
+    assert_eq!(ends[0]["id"], begins[0]["id"]);
+    assert!(
+        audit_lines_at(&fx.good.data)
+            .iter()
+            .all(|line| !line["tool"]
+                .as_str()
+                .is_some_and(|tool| tool.starts_with("call."))),
+        "the read ran no MCP dispatch and wrote no call.* row"
+    );
+    assert!(
+        ingress_at(&fx.config.data).is_empty(),
+        "dial_read itself writes no ingress row; serve_read owns that row"
+    );
+
+    // --- revoked while still registered: ownership still resolves, prepare refuses closed ---
+    fx.control_state
+        .role()
+        .revoke_peer(&fx.good.peer_id, fx.epoch, now)
+        .expect("the target peer is revoked");
+    assert!(
+        fx.control_state
+            .role()
+            .revocations
+            .is_revoked(&fx.good.peer_id),
+        "the revocation snapshot names the target"
+    );
+    let still = state
+        .control
+        .resolve_device(&fx.good.peer_id)
+        .expect("a revoked row still resolves by ownership (no 404 oracle)");
+    assert_eq!(still.peer_id, fx.good.peer_id);
+    assert!(
+        matches!(
+            state
+                .control
+                .prepare_read(&target, "journal.read", now)
+                .await,
+            Err(PrepareReadRefusal::Unavailable)
+        ),
+        "a revoked peer's read refuses before any grant, route or dial"
+    );
+}
+
+/// **THE PRODUCTION `/journal/read` PATH ANSWERS ALLOW, DENY AND `read_too_large` FROM REAL
+/// TARGETS, WITH ONE INGRESS ROW PER STARTED ATTEMPT AND NO ROW FOR MISSES OR PREPARE REFUSALS.**
+///
+/// The real hub entry is driven over HTTP with a root-signed assertion cookie verified by the
+/// real entry auth; the targets are real serving nodes on a loopback broker/relay. The reads
+/// are ownership-only: the Strict workspace's call-policy refuses the target yet the read
+/// proceeds.
+#[allow(clippy::await_holding_lock)] // the pin guard serialises with the other process-pin tests
+#[tokio::test]
+async fn production_read_path_dials_the_real_target_and_maps_allow_deny_and_too_large() {
+    let _pin_guard = crate::node::EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let fx = ProductionReads::start("reads-prod-http").await;
+    let now = real_now();
+
+    // --- anti-oracle 404: malformed, unknown and foreign-workspace ids are byte-identical ---
+    let good_before = target_pairs(&fx.good.data);
+    let ingress_before = ingress_at(&fx.config.data).len();
+    let mut bodies = Vec::new();
+    for presented in ["not-a-device-id", &"ef".repeat(32), &fx.foreign_id] {
+        let answer = fx.read(&format!("/journal/read?device={presented}")).await;
+        assert_eq!(status_of(&answer), 404, "{presented}: {answer}");
+        let body = json_of(&answer);
+        assert_eq!(body["error"], "unknown_device", "{presented}: {body}");
+        let raw = test_support::body(&answer).to_owned();
+        assert!(
+            !raw.contains(presented),
+            "the 404 never echoes the presented id: {raw}"
+        );
+        bodies.push(raw);
+    }
+    assert_eq!(
+        bodies[0], bodies[1],
+        "malformed and unknown ids get identical 404 bytes"
+    );
+    assert_eq!(
+        bodies[1], bodies[2],
+        "unknown and foreign-workspace ids get identical 404 bytes"
+    );
+    assert_eq!(
+        ingress_at(&fx.config.data).len(),
+        ingress_before,
+        "a miss dials nothing and writes no ingress row"
+    );
+    assert_eq!(
+        target_pairs(&fx.good.data),
+        good_before,
+        "a miss writes no target pair"
+    );
+
+    // --- self read: in-process, zero ingress rows and zero target pair ---
+    let hub_events_before = audit_lines_at(&fx.config.data)
+        .iter()
+        .filter(|row| row["event"] == "begin" || row["event"] == "end")
+        .count();
+    let ingress_before = ingress_at(&fx.config.data).len();
+    let answer = fx
+        .read(&format!("/journal/read?device={}&limit=10", fx.hub_node_id))
+        .await;
+    assert_eq!(status_of(&answer), 200, "{answer}");
+    let body = json_of(&answer);
+    assert_eq!(body["device"], fx.hub_node_id);
+    assert_eq!(body["journal"], true);
+    assert_eq!(body["unknown"], false);
+    let rows = body["rows"].as_array().expect("the hub's own rows");
+    assert!(
+        rows.iter().any(|row| row["type"] == "session.opened"),
+        "the self read relays the hub's own journal: {body}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["type"] == "call.finished" && row["trace"] == "call-self-1"),
+        "the traced row relays its trace: {body}"
+    );
+    assert_eq!(
+        ingress_at(&fx.config.data).len(),
+        ingress_before,
+        "a self read writes no ingress row"
+    );
+    assert_eq!(
+        audit_lines_at(&fx.config.data)
+            .iter()
+            .filter(|row| row["event"] == "begin" || row["event"] == "end")
+            .count(),
+        hub_events_before,
+        "a self read writes no target audit pair"
+    );
+
+    // --- remote allow: policy-refused target still reads (R2), one ingress row, one allow pair ---
+    assert_eq!(
+        summrise_control::token::resolve_wire_device(&fx.control_state, &fx.good.peer_id, now),
+        Err(WireRefusal::PolicyDenied),
+        "call-policy refuses the Strict workspace's ungranted device"
+    );
+    let ingress_before = ingress_at(&fx.config.data).len();
+    let good_before = target_pairs(&fx.good.data);
+    let rows_before = journal_row_count(&fx.good.bus);
+    let answer = fx
+        .read(&format!(
+            "/journal/read?device={}&limit=10",
+            fx.good.peer_id
+        ))
+        .await;
+    assert_eq!(status_of(&answer), 200, "{answer}");
+    let raw_body = test_support::body(&answer).to_owned();
+    assert!(
+        !raw_body.contains("workspace_policy_denied") && !raw_body.contains("policy"),
+        "no policy refusal leaks into the ownership-only read: {raw_body}"
+    );
+    let body = json_of(&answer);
+    assert_eq!(body["device"], fx.good.peer_id);
+    assert_eq!(body["journal"], true);
+    assert_eq!(body["unknown"], false);
+    let rows = body["rows"].as_array().expect("the relayed rows");
+    assert!(
+        rows.iter().any(|row| row["type"] == "session.opened"),
+        "the read relays the target's rows: {body}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["type"] == "call.finished" && row["trace"] == "call-target-1"),
+        "the read relays the target's traced row: {body}"
+    );
+    assert!(body["read_at_ms"].as_u64().is_some());
+    let ingress = ingress_at(&fx.config.data);
+    assert_eq!(
+        ingress.len(),
+        ingress_before + 1,
+        "one ingress row for one remote attempt: {ingress:?}"
+    );
+    let row = ingress.last().expect("the ingress row");
+    assert_eq!(row["kind"], "entry_route");
+    assert_eq!(row["route"], "journal.read");
+    assert_eq!(
+        row["target"], fx.good.peer_id,
+        "the ingress row targets the peer id"
+    );
+    assert_eq!(row["status"], 200);
+    assert_eq!(
+        row["bytes"].as_u64(),
+        Some(raw_body.len() as u64),
+        "the row's bytes are the answer body's length"
+    );
+    assert!(row["latency_ms"].as_u64().is_some());
+    let trace = row["trace"].as_str().expect("an ingress trace").to_owned();
+    assert_eq!(trace.len(), 32, "a 32-hex join key");
+    let (begins, ends) = target_pairs(&fx.good.data);
+    let new_begins = &begins[good_before.0.len()..];
+    let new_ends = &ends[good_before.1.len()..];
+    assert_eq!(new_begins.len(), 1, "one target allow pair: {new_begins:?}");
+    assert_eq!(new_ends.len(), 1, "one target allow end: {new_ends:?}");
+    assert_eq!(new_begins[0]["decision"], "allow");
+    assert_eq!(new_begins[0]["tool"], "journal.read");
+    assert_eq!(new_begins[0]["transport"], "mesh");
+    assert_eq!(
+        new_begins[0]["peer"], fx.hub_node_id,
+        "the target pair names the hub's mesh peer id"
+    );
+    assert_eq!(
+        new_begins[0]["call"],
+        trace.as_str(),
+        "the target pair joins the ingress row by the shared trace"
+    );
+    assert!(
+        new_begins[0]["args"].is_null(),
+        "a read pair carries no arguments: {}",
+        new_begins[0]
+    );
+    assert!(new_begins[0]["token_id"].is_null());
+    assert!(new_begins[0]["txn"].is_null());
+    assert_eq!(new_ends[0]["ok"], true);
+    assert_eq!(new_ends[0]["id"], new_begins[0]["id"]);
+    assert_eq!(
+        journal_row_count(&fx.good.bus),
+        rows_before,
+        "the read wrote no journal row"
+    );
+    assert!(
+        audit_lines_at(&fx.good.data)
+            .iter()
+            .all(|line| !line["tool"]
+                .as_str()
+                .is_some_and(|tool| tool.starts_with("call."))),
+        "the read ran no MCP dispatch"
+    );
+
+    // --- remote deny: a target pinned to another workspace root denies the route at admission;
+    //     the view is 200 unknown/refused with one ingress row and one target deny pair ---
+    let ingress_before = ingress_at(&fx.config.data).len();
+    let deny_before = target_pairs(&fx.deny.data);
+    let answer = fx
+        .read(&format!(
+            "/journal/read?device={}&limit=10",
+            fx.deny.peer_id
+        ))
+        .await;
+    assert_eq!(status_of(&answer), 200, "{answer}");
+    let body = json_of(&answer);
+    assert_eq!(body["device"], fx.deny.peer_id);
+    assert_eq!(body["unknown"], true);
+    assert_eq!(body["reason"], "refused");
+    assert_eq!(body["journal"], false);
+    assert_eq!(body["rows"], json!([]));
+    let ingress = ingress_at(&fx.config.data);
+    assert_eq!(ingress.len(), ingress_before + 1);
+    let row = ingress.last().expect("the ingress row");
+    assert_eq!(row["route"], "journal.read");
+    assert_eq!(row["target"], fx.deny.peer_id);
+    assert_eq!(row["status"], 200);
+    let deny_trace = row["trace"].as_str().expect("the ingress trace").to_owned();
+    let (begins, ends) = target_pairs(&fx.deny.data);
+    assert_eq!(
+        begins.len(),
+        deny_before.0.len() + 1,
+        "one target deny pair: {begins:?}"
+    );
+    assert_eq!(ends.len(), deny_before.1.len() + 1);
+    let begin = begins.last().expect("the deny begin");
+    let end = ends.last().expect("the deny end");
+    assert_eq!(
+        begin["decision"], "deny",
+        "the target refused the route at admission"
+    );
+    assert_eq!(begin["tool"], "journal.read");
+    assert_eq!(begin["transport"], "mesh");
+    assert_eq!(begin["peer"], fx.hub_node_id);
+    // Admission refusal happens before a frame trace is trusted into the audit pair: the deny
+    // pair names the peer and the closed error, while the ingress row still carries the trace.
+    assert!(
+        begin["call"].is_null(),
+        "an admission refusal carries no trace join key: {begin}"
+    );
+    assert_eq!(deny_trace.len(), 32);
+    assert_eq!(end["ok"], false);
+    assert_eq!(end["id"], begin["id"]);
+    assert_eq!(
+        end["error_kind"], "bad_grant",
+        "the cross-workspace route refuses as a bad route/grant signature: begin={begin} end={end}"
+    );
+
+    // --- read_too_large: the target answers -32004 and closes its allow pair; the hub maps it to
+    //     the closed 502 with one ingress row and no `unknown` view ---
+    fx.good.publish_huge();
+    let ingress_before = ingress_at(&fx.config.data).len();
+    let good_before = target_pairs(&fx.good.data);
+    let rows_before = journal_row_count(&fx.good.bus);
+    let answer = fx
+        .read(&format!(
+            "/journal/read?device={}&limit=10",
+            fx.good.peer_id
+        ))
+        .await;
+    assert_eq!(status_of(&answer), 502, "{answer}");
+    let body = json_of(&answer);
+    assert_eq!(body["error"], "read_too_large");
+    assert_eq!(
+        body["message"],
+        "the read's answer is larger than one mesh frame can carry; ask for a smaller page"
+    );
+    assert_eq!(
+        body["unknown"],
+        Value::Null,
+        "a closed 502 is not a 200 unknown view"
+    );
+    let ingress = ingress_at(&fx.config.data);
+    assert_eq!(ingress.len(), ingress_before + 1);
+    let row = ingress.last().expect("the ingress row");
+    assert_eq!(row["route"], "journal.read");
+    assert_eq!(row["target"], fx.good.peer_id);
+    assert_eq!(row["status"], 502);
+    assert_eq!(row["bytes"], 0);
+    let too_large_trace = row["trace"].as_str().expect("the ingress trace").to_owned();
+    let (begins, ends) = target_pairs(&fx.good.data);
+    let new_begins = &begins[good_before.0.len()..];
+    let new_ends = &ends[good_before.1.len()..];
+    assert_eq!(new_begins.len(), 1, "one allow begin for the admitted read");
+    assert_eq!(new_begins[0]["decision"], "allow");
+    assert_eq!(new_begins[0]["tool"], "journal.read");
+    assert_eq!(new_begins[0]["call"], too_large_trace.as_str());
+    assert_eq!(new_ends.len(), 1, "the pair is closed by the frame bound");
+    assert_eq!(new_ends[0]["ok"], false);
+    assert_eq!(new_ends[0]["id"], new_begins[0]["id"]);
+    assert_eq!(new_ends[0]["error_kind"], "read_too_large");
+    assert_eq!(
+        journal_row_count(&fx.good.bus),
+        rows_before,
+        "the oversized answer wrote no journal row"
+    );
+
+    // --- revoked while registered: closed 503, zero ingress row, zero target pair ---
+    fx.control_state
+        .role()
+        .revoke_peer(&fx.good.peer_id, fx.epoch, now)
+        .expect("the target peer is revoked");
+    let ingress_before = ingress_at(&fx.config.data).len();
+    let good_before = target_pairs(&fx.good.data);
+    let answer = fx
+        .read(&format!(
+            "/journal/read?device={}&limit=10",
+            fx.good.peer_id
+        ))
+        .await;
+    assert_eq!(
+        status_of(&answer),
+        503,
+        "a revoked peer is a closed 503, not the unknown 404: {answer}"
+    );
+    let body = json_of(&answer);
+    assert_eq!(body["error"], "unavailable");
+    assert_eq!(
+        body["message"],
+        "this hub cannot reach the machine's read route right now; try again"
+    );
+    assert_eq!(
+        ingress_at(&fx.config.data).len(),
+        ingress_before,
+        "a prepare refusal writes no ingress row"
+    );
+    assert_eq!(
+        target_pairs(&fx.good.data),
+        good_before,
+        "a prepare refusal dials nothing and writes no target pair"
+    );
+
+    // --- a J read writes no audit row: the hub audit index holds no mcp/denied/entry_route row ---
+    let audit = fx.audit_index.newest(10_000);
+    assert!(
+        audit
+            .iter()
+            .all(|row| !matches!(row["kind"].as_str(), Some("mcp" | "denied" | "entry_route"))),
+        "a J read writes no audit row: {audit:?}"
     );
 }

@@ -1,5 +1,5 @@
-//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof and the S4b journal
-//! fan-out proof.
+//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof and the (deferred)
+//! S4b journal fan-out proof.
 //!
 //! Two real `summrise-device` processes (a hub and a target node) joined through an in-process
 //! mesh broker on loopback, with the hub's control store seeded through `summrise_control`'s
@@ -42,12 +42,16 @@
 //! [`Fixture::start`] scans the binary for the root public key and fails with that instruction when
 //! the built pin does not match, so the fixture never silently tests an unpinned binary.
 //!
-//! ## Reuse seam for S4b
+//! ## Reuse seam for the deferred S4b `journal_fanout` fixture
 //!
-//! `tests/journal_fanout.rs` includes this module with `mod common;` and drives the same hub and
-//! node: [`Fixture`] owns the seed/start/HTTP helpers, and [`read_events`], [`ingress_rows`],
-//! [`begin_for_trace`], [`end_for_id`] and [`assert_target_pair`] read `<data>/events.jsonl` and
-//! join the ingress row to the target audit pair on the 32-hex trace.
+//! `tests/journal_fanout.rs` is **not present**: the real-process J-read fixture (T5) is deferred
+//! to C5c-2/C5c-6, so no real-process J cookie is minted here and no test-only auth bypass exists.
+//! The in-process production read adapters are proven in `entry::reads::tests` against the real
+//! control role and a real loopback mesh. This module remains the shared two-process fixture for
+//! that lane when it lands: [`Fixture`] owns the seed/start/HTTP helpers, and [`read_events`],
+//! [`ingress_rows`], [`begin_for_trace`], [`end_for_id`] and [`assert_target_pair`] read
+//! `<data>/events.jsonl` and join the ingress row to the target audit pair on the 32-hex trace. A
+//! future `tests/journal_fanout.rs` includes this module with `mod common;`.
 
 #![allow(dead_code)]
 
