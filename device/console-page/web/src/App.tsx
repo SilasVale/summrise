@@ -1160,14 +1160,25 @@ export function App() {
     // Those reads are hub-only (`/fleet`, `/tokens`, `/audit`): a local-scope entry serves this
     // device only and mounts none of them, so it does not ask. The local page lane owns the
     // device-local reads; Access consumes the same scope signal and hides itself.
+    // Start `/health` with those reads, not after them: it advertises `features.assertion`, and a
+    // child's first `/mcp` (e.g. the monitor chip's `monitor.list`) can fire while `/fleet`,
+    // `/tokens` or `/audit` are still in flight. Starting the probe here keeps `principalFetch`
+    // waiting on its in-flight capability decision and pre-minting, instead of sending a
+    // credential-less `/mcp` first. A failed probe still only leaves the build label unset.
+    const healthRequest = api.health().then(
+      (health) => ({ ok: true as const, health }),
+      () => ({ ok: false as const })
+    );
     if (state.scope !== "local") {
       setFleetRead({ state: "reading" });
       await refreshData();
       if (owner !== activitySession.current) return;
     }
+    const healthAnswer = await healthRequest;
+    if (owner !== activitySession.current) return;
+    if (!healthAnswer.ok) return;
+    const health = healthAnswer.health;
     try {
-      const health = await api.health();
-      if (owner !== activitySession.current) return;
       setConsoleVersion(health.version);
       setConsoleHealth(health);
       setServiceUriCapability(health.features?.service_uri === 1);
