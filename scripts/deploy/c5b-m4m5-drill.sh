@@ -1133,17 +1133,16 @@ helper events-summary "$HUB_DATA/events.jsonl" >"$WORK/events-hub-bumped.json"
 # The rehearsal bump earlier in this run also left a workspace.epoch row in the same journal;
 # the real bump must append one more `grant_epoch 1 -> 2` row as the latest one.
 EPOCH_ROWS_AFTER_BUMP="$(helper json-get "$WORK/events-hub-bumped.json" epoch_rows)"
-helper audit-summary "$HUB_DATA/audit.db" >"$WORK/audit-hub-bumped.json"
-python3 - "$WORK/events-hub-bumped.json" "$WORK/audit-hub-bumped.json" <<'PY'
+# The offline bump CLI records its control action in `events.jsonl` (DeviceControlAudit); the
+# running hub's entry doors write their audit rows to the S4b `audit.db` index instead (token
+# denials below), so the epoch row is asserted from the CLI journal, not the index.
+python3 - "$WORK/events-hub-bumped.json" <<'PY'
 import json, sys
 events = json.load(open(sys.argv[1], encoding="utf-8"))
-audit = json.load(open(sys.argv[2], encoding="utf-8"))
 assert events["epoch_details"], events["epoch_details"]
 assert events["epoch_details"][-1] == "grant_epoch 1 -> 2", events["epoch_details"]
-assert audit["epoch_details"], audit["epoch_details"]
-assert audit["epoch_details"][-1] == "grant_epoch 1 -> 2", audit["epoch_details"]
 PY
-check "bump-1-to-2" exit=0 event_epoch_rows="$EPOCH_ROWS_AFTER_BUMP" audit_epoch_rows="$(helper json-get "$WORK/audit-hub-bumped.json" epoch_rows)" last_detail="grant_epoch 1 -> 2"
+check "bump-1-to-2" exit=0 epoch_rows="$EPOCH_ROWS_AFTER_BUMP" last_detail="grant_epoch 1 -> 2"
 
 # Fresh epoch-2-bound token minted AFTER the bump (the control handler's grant_epoch shape).
 TOKEN_FRESH_EPOCH2="$WORK/secrets/fresh-epoch-2.token"
