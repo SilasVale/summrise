@@ -12,7 +12,9 @@ These files are **review mirrors and policy**, not drop-in replacements:
   exact-leaf list. The live snippet is `/etc/nginx/snippets/summrise-static-artifacts.conf`; its
   directive layout is authoritative. During the rollback window it must serve both the old
   `console|shell` leaves (for v2.0.49/v2.0.50 rollback) and the v2.1.0 leaves
-  (`helper|desktop|hub|broker|relay` + fixed leaves). Prune old names and directories only after
+  (`helper|desktop|hub|broker|relay` + fixed leaves; final R1 set = 8 roles/22 assets, helper rev-9,
+  Linux `hub`/`broker`/`relay`). C5e deleted the console from the repo, so the old leaves exist in
+  the union only for the rollback window; prune old names and directories only after
   the rollback window closes (D11/D20), recording the date.
 - **Canonical sidecar names** (release convention; `candidate-check.py` enforces the same):
   extension-bearing leaves replace the extension (`SummriseSetup-<v>-<ch>.sidecar.json`,

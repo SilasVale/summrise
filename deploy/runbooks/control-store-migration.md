@@ -1,5 +1,11 @@
 # Control-store migration: 2.0.50 console store → hub control store
 
+> **C5e context:** the console crate/routes/deploy scripts are gone from the repo; this migration
+> applies only to the pre-cutover **9VH 2.0.50** host and its state-only snapshot. The final 2.1.0
+> release is the console-free 8-role/22-asset set; the hub entry answers `/installer*` 404 and
+> serves the embedded page (legacy `<data>/console.json` and `<data>/console-token.json` on-disk names
+> are kept for 2.1.0 devices).
+
 Copy-based, **one-way**, **no live dual-run**. Source is the 9VH console **state-only** snapshot
 (`snapshot\data` from `backup-console-host.ps1`, full or `-StateOnly`) taken while the console is
 stopped and quiesced (taskbook §4, §5.2, Phase E; `tokens.json` drifts while it runs). The real 9VH

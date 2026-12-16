@@ -974,9 +974,9 @@ merge; the M6 deployment is operator-run with evidence.
 ### Install, custody and cutover (short form)
 
 1. **Install** (root; console still running): `scripts/deploy/install-hub.sh --check-only` → `--dry-run`
-   → apply with the signed Linux hub artifact (final release 8 roles/22 assets includes `hub`,
-   `broker`, `relay` Linux binaries; current main after C5e is 3 roles/12 assets; the 4/14 P2
-   interim was the pre-C5e set),
+   → apply with the signed Linux hub artifact (the 2.1.0 release is 8 roles/22 assets and includes the
+   `hub`, `broker`, `relay` Linux binaries built by `linux-artifacts`; C5e's 3/12 interim and P2's
+   4/14 are historical),
    `--sha256`, `--version 2.1.0`, `--min-epoch <N>` and `--root-public-key-file <holder-pub-key>` (copied
    to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor/operator token
    path, `min_epoch`), renders
@@ -1018,7 +1018,7 @@ merge; the M6 deployment is operator-run with evidence.
    ([deploy/runbooks/acceptance.md](../deploy/runbooks/acceptance.md)), then release-lane pointer CAS
    and `mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` (`MIRROR_POINTER_OK`;
    pointer, 8/22 leaves, `READY`/`SHA256SUMS`, retained 2.0.50 16/16, console 404; parameterize
-   `--roles`/`--expect-assets` for the current 3/12 C5e set or the 6/18 D3 fallback).
+   `--roles`/`--expect-assets` only for the approved D3 6/18 fallback or the D16 7/20 option).
 7. **Retire 9VH** only after acceptance and soak: `console-retire.ps1 -DryRun`/`-VerifyOnly` then
    `-ConfirmRetire`; prune the mirror's 2.0.50 directory and console/shell snippet leaves only after
    the rollback window closes, then re-run `mirror-pointer.py --previous-version ""`.

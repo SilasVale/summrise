@@ -4,6 +4,14 @@ Design reference: taskbook §8. This runbook records the repo-tooling path (`bac
 `restore-console-host.ps1`, `verify-rollback-kit.py`, `hub-nginx-switch.sh`) and the drill order.
 Nothing here runs automatically.
 
+> **First-release rollback uses the 9VH kit, not the repo (C5e):** C5e deleted the console crate,
+> routes, assets and deploy scripts; the final 2.1.0 release is the console-free **8-role/22-asset**
+> set (helper revision-9, Linux `hub`/`broker`/`relay` from `linux-artifacts`). The 2.0.50 console is
+> restored only from the pre-cutover 9VH kit plus the retained `SummriseSetup-2.0.50-canary.exe` and
+> the retained v2.0.50 mirror **16/16** — never rebuilt or re-staged from the tree. The hub's own
+> rollback is the `hub-state.py` kit (E6) and `deploy-hub.sh --rollback --previous`; after the
+> pointer CAS (2.1.0) the product is forward-only (2.1.1).
+
 ## 1. Decision tree (short)
 
 | Situation | Action |

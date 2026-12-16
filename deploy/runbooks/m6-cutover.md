@@ -88,14 +88,23 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
    Linux names append) and per-role signatures: Windows artifacts with the **launcher** public key,
    Linux artifacts plus the release document/inventory with the **release** public key
    (`--launcher-public-key`, `--release-public-key`, `--release-cmd`; see `candidate-release.md`).
-   The D3 fallback shape is 6 roles / 18 assets (`launch,device,setup,hub,broker,relay`).
+   **R1 landed (`165becde`): the 2.1.0 default is 8 roles / 22 assets** (`launch,device,helper,
+   desktop,hub,broker,relay,setup`; per role artifact+sidecar = 16, fixed 6 = release doc+sidecar,
+   inventory+sidecar, `SHA256SUMS` with **20 entries**, `READY`); helper revision-9
+   (`49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486`, 19,615 B); six
+   release-source pins; the `linux-artifacts` CI job builds native `hub`/`broker`/`relay` and
+   `windows-installer` (`needs: linux-artifacts`) stages the 22-asset draft. The D3 fallback is
+   **6 roles / 18 assets** (`launch,device,setup,hub,broker,relay`) only with recorded Lead approval
+   (D16 7/20 no-desktop separate). C5e's 3-role/12-asset interim and P2's 4-role/14-asset set are
+   historical; rollback keeps the 2.0.50 mirror **16/16**.
 8. **No STUN in 2.1.0** (D8): `--mesh-stun`/`MESH_STUN` stay unset; record as a known limit (C5) — no
    reflector is installed or claimed.
 9. **PowerShell scripts** are not executed on the dev/CI host; their `-DryRun`/`-VerifyOnly` runs happen
    on 9VH in Phase 1/Phase K and are recorded there.
 10. **Docs/CI handoff**: live docs (`docs/OPERATIONS.md`, `RELEASE*`, `ENVIRONMENT.md`,
-    `MAINTENANCE.md`, `docs/console-deploy.md`) and `.github/workflows/**` are owned by other lanes;
-    this lane's handoff deltas are in the lane report, not edits there.
+    `MAINTENANCE.md`) and `.github/workflows/**` are owned by other lanes; `docs/console-deploy.md`
+    was deleted by C5e. This lane's handoff deltas are in the lane report
+    (`/mnt/build/lanes24/c5d-final.md`), not edits there.
 11. **Hub release facts**: the hub unit carries the existing `summrise-device` flags
     `--release-version <v> --release-sha <hub artifact sha> --release-channel <channel>`.
     `install-hub.sh` renders the `packaging/linux/summrise-hub.service` template placeholders;
@@ -130,13 +139,33 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
     hash to the import manifest) and C1 stays strict. Undo: `--clear-mesh` (or a previous
     `--pin`/`--pin` set) with the hub stopped, or restore the pre-write `hub-state.py` kit.
 
+13. **Final console-free topology (C5e, landed) + R1 interfaces**:
+    - The console crate/service/binary/routes and console deploy scripts are **gone**. The entry
+      serves the embedded page at `/` and `/app` and answers `/installer*` with a **closed 404**;
+      the page's installer action reads failed until the M5/R1 page. A10 asserts 404, never a page.
+    - Hub entry routes: `/`, `/app`, `/next` (login-code exchange; `?code=` on `/` forwarded),
+      `/auth`, `/session`, `/logout`, `/events`, `/health`, `/mcp*`, `/audit*`, `/journal*`, plus the
+      control mount. Local entry stays `127.0.0.1:7737`; public entry loopback `127.0.0.1:7736`.
+    - **Legacy on-disk names are kept for 2.1.0:** `console.json` (hub origin + mesh facts) and
+      `console-token.json` (0600 boot credential) under the device data dir; do not rename them.
+    - **`SUMMRISE_CONSOLE_GRANT_KEY`** is the build-time root-anchor pin (real candidate root for
+      deployment; public test root for fixtures and `npm run gate:device`); **`--allow-plaintext`**
+      is only for a plain-http mirror or hub entry on a trusted tunnel.
+    - **`--login-link`** and **`--set-workspace-mesh`** are `summrise-device` CLI one-shots carried
+      by the Linux hub asset (wrapped for ops by `hub-ceremony.sh --set-mesh`), **not** helper
+      revision-9 flags; helper rev-9 is the Windows helper binary family only.
+    - Phase K removes the old 9VH console: `SummriseConsole` task + `C:\SummriseConsole` dir, the
+      v2.0.50 mirror/console-snippet leaves, and any leftover `summrise-console-staging` unit.
+
 ## Phase A — Preconditions (no host change)
 
 - [ ] `main` has the final architecture and the M6 gate set green (taskbook A.1–A.4); the tree you
       deploy is that commit; record git HEAD/tag and candidate sha.
 - [ ] Release lane asset map/`ROLES` consistent (8 roles/22 assets default; D3 fallback 6 roles/18
-      assets = `launch,device,setup,hub,broker,relay` only with recorded Lead approval);
-      `summrise-broker`/`summrise-relay` are in the signed release; no console/shell assets (B-11).
+      assets = `launch,device,setup,hub,broker,relay` only with recorded Lead approval; D16 7/20
+      no-desktop separate); helper revision-9 pin `49479614…` (19,615 B), six release-source pins,
+      `SHA256SUMS` 20 entries; the `linux-artifacts` job produced the native `summrise-hub`/
+      `summrise-broker`/`summrise-relay` Linux artifacts; no console/shell assets (B-11 resolved).
 - [ ] `deploy/interfaces-pending.md` B-1…B-12 re-verified on the landed tree + Phase 0 survey; any
       material contradiction reported to Lead before continuing.
 - [ ] Phase 0 survey completed (2026-12-16): live console exe `bf55e3a4…` (15,832,064 B); `run-console.cmd`
@@ -164,7 +193,9 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 ## Phase B — Candidate 2.1.0 build/sign (release lane; no pointer)
 
 - [ ] Release lane builds/signs the candidate (taskbook Phase B); candidate dir + S4 evidence; pointer
-      remains 2.0.50.
+      remains 2.0.50. The candidate is the final **22-asset** set (8 roles + 6 fixed + 16 sidecars;
+      helper revision-9; Linux artifacts from `linux-artifacts`); rejected shapes are C5e 3/12 and
+      P2 4/14 unless reproducing an interim review.
 - [ ] Run `candidate-check.py` per `candidate-release.md` with the launcher + release public keys and
       pinned `--release-cmd`; save report; fix/re-run on FAIL; record pointer raw sha +
       `--previous-version 2.0.50`. Do not advance the pointer. (Signature rows SKIPPED via
@@ -295,13 +326,18 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 
 - [ ] `hub-token-proof.py` (existing device token; never printed) → 200 JSON-RPC; record target/device.
 - [ ] Origin route matrix (inside `hub-acceptance.sh` A10): `/installer*`, `/ops/*`, `/peer/resolve`,
-      `/devices/x/channel` retired (404/410); `/fleet` `/tokens` `/workspace` `/members` unauth 401;
-      `/auth` typed error; `/next` redirect/typed refusal (record actual, C5c); `/session` hub scope.
+      `/devices/x/channel` closed **404** (C5e; `/installer*` was the console installer route);
+      `/fleet` `/tokens` `/workspace` `/members` unauth 401; `/auth` typed error; `/next` redirect or
+      typed refusal (C5c-2: `?code=` exchange; record actual); `/session` hub scope. The page
+      installer action reads failed until the M5/R1 page — record the actual page bytes.
 - [ ] No `sessions.json`/`sessions.db*` under hub data; old console cookie does not authenticate;
-      browser fresh sign-in works (manual, redacted).
+      browser fresh sign-in works (manual, redacted) via a C5c-2 link minted on the hub host:
+      `summrise-device --login-link https://console.saisi.online --data /var/lib/summrise-hub`
+      (device CLI one-shot, 120 s; never a helper rev-9 flag).
 - [ ] Run `exposure-audit.sh` in deployment mode (`exposure-audit.md`); fix failures before proceeding.
-- [ ] Dev/CI smoke-hub checks (B-8 closed on main `f68cac1b`): `bash scripts/smoke-entry-door.sh` and
-      the CI `smoke-hub` steps exercise the plain-HTTP entry/enrollment doors against fixtures; record
+- [ ] Dev/CI smoke-hub checks (B-8 closed): `bash scripts/smoke-entry-door.sh`,
+      `scripts/smoke-enroll-hub.sh`, `scripts/mirror-proof-entry.sh` and the CI `smoke-hub` steps
+      exercise the plain-HTTP entry/enrollment doors against `scripts/hub-entry-fixture.sh`; record
       if run, but they never replace deployment-mode acceptance/exposure on the real host.
 - [ ] Optional baseline `hub-acceptance.sh` run (37 rows) before devices/drills; pass
       `--expected-release-sha <hub sha> --expected-release-channel canary` (or let it default to the
@@ -311,10 +347,11 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 ## Phase G — Drill A (origin/console rollback) and re-cutover (before devices upgrade)
 
 - [ ] Execute `rollback.md` §4: hub stop/disable; `hub-nginx-switch.sh --to console`; restore console
-      from the kit + holder seed (`restore-console-host.ps1 -Force -Start`); if the hub binary/unit
+      from the **9VH 2.0.50 kit** + holder seed (`restore-console-host.ps1 -Force -Start`) — the repo
+      console is gone (C5e), so never rebuild/re-stage 2.0.50 from the tree; if the hub binary/unit
       changed, roll back through `deploy-hub.sh --rollback --previous` (it restores both binary and
-      unit release facts); verify 2.0.50 origin
-      health/page meta/token/`/installer`; record timings.
+      unit release facts); verify 2.0.50 origin health/page meta/token/`/installer` and the retained
+      2.0.50 mirror **16/16**; record timings.
 - [ ] Re-cutover: stop console; remove and re-seal the seed; fresh control-store import/designate/
       compare — or, when the hub state was not modified during the drill, restore the pre-drill
       `hub-state.py` kit (`restore --kit ... --apply --force`; dry-run first; it archives the replaced
@@ -328,7 +365,10 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 - [ ] Taskbook Phase H / D1–D8: 9VH first, then 84T; install 2.1.0 Setup; Electron main/fallback,
       local-first under hub outage, update state, no console; 84T `work.saisi.online` untouched; CPH
       left offline; Drill B (2.1.0 → 2.0.50 → 2.1.0); node mesh delivery (`console.json` broker/pins/
-      relay; `/fleet` online).
+      relay; `/fleet` online; legacy `console-token.json` boot credential kept). Helper revision-9
+      (`49479614…`, 19,615 B) and the Electron payload are the Windows payload; `gate:device` /
+      `gate:browser` remain CI/browser gates, not deployment evidence. Setup 2.1.0 installs the
+      desktop zip + helper; `--allow-plaintext` is not used for the real hub origin.
 - [ ] Evidence: `install-9vh.txt`, `install-84t.txt`, `update-*.txt`, `electron-9vh.md`,
       `local-scope.txt`, `no-console-all.txt`, `84t.txt`, `cph.txt`, `rollback-device.txt` (D rows,
       `acceptance.md`).
@@ -356,13 +396,14 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       https://console.saisi.online --out $EV/mirror-pointer-2.1.0.json` → `MIRROR_POINTER_OK` (pointer,
       8-role/22-asset leaves, `READY`/`SHA256SUMS`, inventory roles, no console leaf, retained 2.0.50
       16/16, origin `no-store` pointer / `immutable` leaves / console 404 / unknown 404). Replace
-      `--roles`/`--expect-assets` only for the approved C5e 3/12 interim or D3 6/18 fallback.
+      `--roles`/`--expect-assets` only for the approved D3 6/18 fallback (or D16 7/20 option); the
+      C5e 3/12 interim is historical.
 - [ ] `candidate-check.py` now fails (`candidate-before-pointer violated`) — expected; do not use as a
       post-advance gate. `mirror-pointer.py` is the post-advance mirror/pointer check. Take a fresh
       `hub-state.py backup` kit after acceptance for the rollback window.
 - [ ] Soak ≥ 60 min: pointer stable, 2 devices 2.1.0 online, one update each, no restart loop, page
       meta 2.1.0, hub uptime increasing, `.bak` exists, no console (`soak/`).
-- [ ] E5 `RELEASE.md`: 22 pins (or 18 for the approved fallback), tag/source, topology, migration,
+- [ ] E5 `RELEASE.md`: 22 pins (or 18 for the approved fallback; helper rev-9), tag/source, topology, migration,
       rollback/kit/retention, known limits
       (no STUN 2.1.0, Electron fallback, pending shapes), evidence paths; E6 docs/CI gates (other lanes).
 
@@ -374,10 +415,12 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       `C:\SummriseRollback\retired-<TS>\console`, writes `retire.json`, verifies live path absent,
       preserves device/Electron. Record `decommission-9vh.txt`; scan for console exe in the checked
       paths; no process/listener.
-- [ ] vm2: no `summrise-console-staging` unit/paths; `nginx -T` no console upstream; mirror regex pruned
-      of `console|shell` **only after** the rollback window closes (and v2.0.50/v2.0.49 dirs only if the
-      kit is fully held offline); after pruning re-run `mirror-pointer.py --previous-version ""`
-      (or the pruned previous) → `MIRROR_POINTER_OK`; record `decommission-vm2.txt`.
+- [ ] vm2: no `summrise-console-staging` unit/paths (C5e deleted the unit from the repo — any live
+      one is leftover from 2.0.50); `nginx -T` no console upstream; mirror regex pruned of
+      `console|shell` **only after** the rollback window closes (and v2.0.50/v2.0.49 dirs only if the
+      kit is fully held offline and the 2.0.50 16/16 rollback copy is no longer needed); after pruning
+      re-run `mirror-pointer.py --previous-version ""` (or the pruned previous) → `MIRROR_POINTER_OK`;
+      record `decommission-vm2.txt`.
 - [ ] Do **not** edit `cloudflared`/DNS during the cutover; `mcp.saisi.online` retirement is a separate
       approved follow-up (D9).
 - [ ] E7 evidence; git grep for console scripts/docs (other lanes/C5e).
@@ -388,11 +431,13 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       owner/date and destruction plan; holder custody statement.
 - [ ] Fold corrections found by drills/acceptance back into the taskbook/runbooks (F4) — record deltas,
       including any surveyed values that differed from `deploy/site-values.md`.
-- [ ] Known limits recorded honestly: no STUN (D8); open items from `deploy/interfaces-pending.md`
-      at the window (B-7 workspace mesh record path, B-8 H4/C5e scripts, B-11 R1 asset map where the
-      landed release shape differs); PS scripts dry-run/verified on 9VH (not on CI/dev); test evidence
-      is fixture-only; fixture-mode output never cited as acceptance; certificate 7-day renewal
-      cadence and holder availability recorded; hub-state kit location/retention recorded.
+- [ ] Known limits recorded honestly: no STUN (D8); `deploy/interfaces-pending.md` opens at the
+      window (B-7/B-8/B-11 are resolved on the landed tree; record any candidate-shape drift found in
+      Phase A); page installer action failed-read until the M5/R1 page; `/installer*` closed 404;
+      PS scripts dry-run/verified on 9VH (not on CI/dev); test evidence is fixture-only; fixture-mode
+      output never cited as acceptance; certificate 7-day renewal cadence and holder availability
+      recorded; hub-state kit location/retention recorded; C5e console deletion means 2.0.50 rollback
+      depends on the 9VH kit + retained 16/16 mirror.
 - [ ] Sign-off: Lead/operator/witness; stop conditions closed; next steps (mirror prune after window,
       follow-ups).
 

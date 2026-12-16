@@ -88,8 +88,9 @@ all custody facts come from `role.json`.
    old upstream for the 2.0.50 rollback; `--restore <backup>` replays exact bytes.
 6. **Mirror/pointer**: the static mirror is root-owned `/var/lib/summrise`, served by the same vhost
    snippet. `scripts/deploy/mirror-pointer.py` checks the pointer, the 8-role/22-asset leaf set (or
-   parameterized 3-role/12-asset C5e interim), `READY`/`SHA256SUMS`, the retained `2.0.50` directory
-   and optionally the origin's `no-store`/`immutable`/404 behavior without editing anything.
+   the approved 6-role/18-asset D3 fallback; C5e's 3/12 is historical), `READY`/`SHA256SUMS`, the
+   retained `2.0.50` directory (16/16), and optionally the origin's `no-store`/`immutable`/404
+   behavior without editing anything.
 7. **Backup/rollback**: `scripts/deploy/hub-state.py backup --hub-data ... --kit ...` refuses while
    `control.lock` is held by a running hub, verifies custody allowlists and the 7-day certificate,
    and writes a 0700/0600 kit with a manifest; `verify` re-checks it; `restore` is dry-run unless
@@ -97,7 +98,8 @@ all custody facts come from `role.json`.
    with rollback modes. `deploy-hub.sh --rollback` covers binary/unit release rollback; the 9VH
    console kit and origin rollback switch are in `deploy/runbooks/rollback.md`.
 8. **Decommission 9VH** only after acceptance and soak: `console-retire.ps1 -DryRun`/`-VerifyOnly`
-   then `-ConfirmRetire`; prune the 2.0.50 mirror directory and console/shell snippet leaves only
+   then `-ConfirmRetire` (deletes the `SummriseConsole` task, moves `C:\SummriseConsole` to
+   `C:\SummriseRollback\retired-<TS>\`); prune the 2.0.50 mirror directory and console/shell snippet leaves only
    after the rollback window closes (`mirror-pointer.py --previous-version ""` verifies the pruned
    state). Never run console and hub against the same origin or state.
 

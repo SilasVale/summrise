@@ -15,20 +15,22 @@ Ownership is split:
   and internally consistent, contains no console/shell assets, verifies the sidecar/document
   signatures with the per-role keys, and that the public pointer is still at the previous release.
 
-**Current main `f68cac1b` status:** `device/release` still carries the 4-role P2 interim
-(`launch,device,console,setup`; 14 assets) and `device/console` still exists pending C5e. C5e removes
-the console and its deploy scripts → 3 roles / 12 assets interim (`launch,device,setup`); R1 then lands
-the final 8 roles / 22 assets (`launch,device,helper,desktop,hub,broker,relay,setup`), with the D3 6/18
-fallback (`launch,device,setup,hub,broker,relay`). `candidate-check.py`'s contract stays 8/22 default +
-6/18 fallback; it is unchanged by C5e/R1. For the C5e 3/12 interim pass
-`--expected-roles launch,device,setup --expected-count 12` (and `mirror-pointer.py --roles
-launch,device,setup --expect-assets 12`). Do not edit release asset stems, roles or the candidate-check
-contract in the deploy lane.
+**Current tree (`165becde`, R1 landed):** C5e retired the console crate/routes/assets/deploy scripts
+and R1 landed the final **8 roles / 22 assets** shape (`launch,device,helper,desktop,hub,broker,relay,
+setup`; helper revision-9 `49479614…`, 19,615 B; six release-source pins; Linux `hub`/`broker`/`relay`
+built by the `linux-artifacts` CI job; 22-file draft; `SHA256SUMS` 20 entries). C5e's 3-role/12-asset
+interim and P2's 4-role/14-asset set are historical. The D3 fallback is **6 roles / 18 assets**
+(`launch,device,setup,hub,broker,relay`) only with recorded Lead approval; D16 7 roles/20 assets
+(no `desktop`) is a separate option. `candidate-check.py` defaults to 8/22 with the 6/18 fallback
+(unchanged by C5e/R1); the historical C5e 3/12 flags (`--expected-roles launch,device,setup
+--expected-count 12`, `mirror-pointer.py --roles launch,device,setup --expect-assets 12`) remain only
+for reproducing an interim review. Rollback keeps the 2.0.50 mirror **16/16**. `summrise-console*` /
+`summrise-shell*` remain forbidden in a 2.1.0 candidate.
 
-Re-verify B-11 on the landed release tree before Phase B: release R1 lands the 8-role/22-asset map
-after P1/P2/C5e. If the landed role list, suffixes or signing-key map differs from the contract below,
-update `candidate-check.py` (`--expected-roles`, asset-name map, key map) and the fixture tests in the
-same commit, or report the contradiction to Lead.
+B-11 is resolved: the 8-role/22-asset map, helper revision-9 and Linux artifacts landed in R1
+(`165becde`). At Phase A re-verify the candidate role list, suffixes and signing-key map against this
+contract; if the landed release differs, stop and report to Lead rather than editing the contract from
+the deploy lane.
 
 ## Expected set and canonical names
 
@@ -36,12 +38,16 @@ same commit, or report the contradiction to Lead.
 
 - per role: the artifact + its canonical sidecar (16)
 - fixed 6: `release-<v>-<ch>.json` + sidecar, `inventory.json` + sidecar, `SHA256SUMS`, `READY`
+- `SHA256SUMS` lists **20 entries** (22 assets minus `SHA256SUMS` + `READY`); helper revision-9
+  (`49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486`, 19,615 B) and six
+  release-source pins are R1 facts; Linux `hub`/`broker`/`relay` come from the `linux-artifacts` job
 
 **Canonical sidecar names** (release convention, taskbook §1.2; `candidate-check.py` enforces these):
 
 - extension-bearing leaves **replace** the extension: `Path(artifact).with_suffix(".sidecar.json")`:
   - `summrise-launch-<v>-<ch>.exe` → `summrise-launch-<v>-<ch>.sidecar.json` (same for `device`,
-    `helper`; `summrise-console`/`summrise-shell` sidecars follow the same rule in the old union)
+    `helper`; `summrise-console`/`summrise-shell` sidecars follow the same rule in the old union,
+    which remains only for the v2.0.50 rollback window and is forbidden in a 2.1.0 candidate)
   - `SummriseSetup-<v>-<ch>.exe` → `SummriseSetup-<v>-<ch>.sidecar.json`
   - `SummriseDesktop-<v>-<ch>.zip` → `SummriseDesktop-<v>-<ch>.sidecar.json`
   - `release-<v>-<ch>.json` → `release-<v>-<ch>.sidecar.json`

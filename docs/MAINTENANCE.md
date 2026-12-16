@@ -234,11 +234,16 @@ serves the origin from loopback `127.0.0.1:7736`. Procedures: `docs/OPERATIONS.m
 | Origin switch / rollback | `scripts/deploy/hub-nginx-switch.sh --to hub|console` | one active `proxy_pass` line, exact backup, `nginx -t`, reload, probe; `--restore <backup>` |
 | Mirror/pointer check | `scripts/deploy/mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` | read-only; previous 2.0.50 retention; `--previous-version ""` after pruning |
 | Acceptance / exposure | `hub-acceptance.sh` / `exposure-audit.sh` (deployment mode) | `--fixture` is test-only, never evidence; 9VH kit tools remain for rollback |
+| Release shape (R1) | `device/release` `ROLES`: 8 roles / 22 assets (`launch,device,helper,desktop,hub,broker,relay,setup`); helper revision-9 (`49479614…`, 19,615 B); Linux `hub`/`broker`/`relay` from the `linux-artifacts` CI job | C5e's 3-role/12-asset interim and P2's 4-role/14-asset set are historical; D3 6/18 fallback only with recorded Lead approval; `candidate-check.py` 8/22 + 6/18; rollback keeps 2.0.50 16/16; release lane runs `scripts/rehearse-release.sh` / `scripts/publish-canary.bash` |
+| Retire old 9VH console (Phase K) | `console-retire.ps1 -DryRun` / `-VerifyOnly` then `-ConfirmRetire` | only after S6 + soak; deletes the `SummriseConsole` task, moves `C:\SummriseConsole` to `C:\SummriseRollback\retired-<TS>\`, writes `retire.json`; prune `console|shell` mirror leaves and v2.0.50/v2.0.49 dirs only after the rollback window (kit held offline), verify no `summrise-console-staging` unit, then `mirror-pointer.py --previous-version ""`; C5e removed the console crate/scripts from the repo — rollback uses the 9VH kit and the retained 2.0.50 mirror, never a repo rebuild |
 
 Do not restart DSH/cloudflared; do not hand-edit the pointer or a live control store; do not run the
-old console and the hub against the same origin/state. Known limits at 2.1.0: no STUN; certificate
-renewal needs the holder every 7 days; `mirror-proof-entry.sh`/`smoke-*` are plain-HTTP hub smokes
-(no TLS entry).
+old console and the hub against the same origin/state. C5e deleted the console crate and its routes;
+the entry answers `/installer*` with a closed 404 and the page's installer action reads failed until
+the M5/R1 page; the legacy on-disk names `console.json` (hub origin + mesh facts) and
+`console-token.json` (0600 boot credential) are kept for 2.1.0. Known limits at 2.1.0: no STUN;
+certificate renewal needs the holder every 7 days; `mirror-proof-entry.sh`/`smoke-*` are plain-HTTP
+hub smokes (no TLS entry).
 
 ## Safety rules
 

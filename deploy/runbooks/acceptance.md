@@ -11,6 +11,17 @@ Where the hub-role/M3b/C5c wire shape is still pending (B-4), the scripts assert
 401/403/421/404 statuses) and **record the actual JSON**; compare the recorded actual against the landed
 tree and paste it into the evidence — do not invent keys.
 
+**Final-architecture context (C5e + R1, `165becde`):** the console crate/service/binary/routes are
+gone; the entry serves the embedded page and answers `/installer*` **404** (the page's installer
+action reads failed until the M5/R1 page), so A10 asserts a closed 404 rather than a console page.
+The release is **8 roles/22 assets** (`launch,device,helper,desktop,hub,broker,relay,setup`; helper
+revision-9; Linux `hub`/`broker`/`relay` from `linux-artifacts`); C5e's 3/12 interim and P2's 4/14
+are historical; rollback keeps the 2.0.50 mirror **16/16**. Legacy on-disk `console.json` (hub origin
++ mesh facts) and `console-token.json` (0600 boot credential) names are kept; `--login-link` and
+`--set-workspace-mesh` are device CLI one-shots (not helper flags); `--allow-plaintext` is only for a
+plain-http mirror/hub on a trusted tunnel; `SUMMRISE_CONSOLE_GRANT_KEY` is the build-time root-anchor
+pin (real candidate root; public test root for fixtures/`gate:device`).
+
 ## 0. Prerequisites and the two command runs
 
 Run after Phase E/F (hub + origin up, migration reports saved) and Phase G/H (drills + devices), before
@@ -67,7 +78,7 @@ evidence files, fix, re-run — **do not advance the pointer while any row fails
 entry `/api/health`, `/`, `/session` (local scope + own `device_id`), local control rows closed
 (403/404), `/mcp/all` → 403 `hub_only`, local Host gate 421; A4 origin `/health` + `/` page meta;
 A10 origin `/session` hub scope unauthenticated, retired `/installer*` `/ops/*` `/peer/resolve`
-`/devices/x/channel` (404/410), `/fleet` `/tokens` `/workspace` `/members` unauth 401, POST `/auth`
+`/devices/x/channel` (**closed 404**; C5e), `/fleet` `/tokens` `/workspace` `/members` unauth 401, POST `/auth`
 typed error (not a console session), `/next` redirect or typed refusal (never a 200 page), unauth
 `POST /mcp/<id>` 401/403, loopback `/session` hub scope; A11 journal scan (root-seed/page-dir/panic/
 ERROR counts, redacted), unit scan (no secret/root-seed/page-dir/public-bind/STUN flags; hub
@@ -149,7 +160,7 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
 |---|---|
 | E1 | Release lane pointer CAS; verify `curl $ORIGIN/installers/release-canary.json` version 2.1.0, raw sha/bytes = S4, `artifactUrl` v2.1.0/canary device exe; previous 2.0.50 sha; `pointer.txt` |
 | E2 | Release lane `verify-release.py` (all PASS, 22 assets or the approved 18-asset D3 fallback, hub checks, git tag/source); deploy `candidate-check.py` is the pre-pointer gate (`candidate-release.md`; per-role launcher/release keys) |
-| E3 | Release lane mirror `SHA256SUMS` 22/22 (or 18/18 fallback), console URL 404, v2.0.50 mirror 16/16 intact (`mirror-2.1.0.txt`); deploy read-only cross-check `mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` → `MIRROR_POINTER_OK` (pointer, leaves, READY/SHA256SUMS, inventory roles, previous 16/16, origin no-store/immutable/404; use `--roles`/`--expect-assets` for the approved interim shape) |
+| E3 | Release lane mirror `SHA256SUMS` 22/22 (or 18/18 D3 fallback), console URL 404, v2.0.50 mirror 16/16 intact (`mirror-2.1.0.txt`); deploy read-only cross-check `mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` → `MIRROR_POINTER_OK` (pointer, leaves, READY/SHA256SUMS, inventory roles, previous 16/16, origin no-store/immutable/404; use `--roles`/`--expect-assets` only for the approved D3 6/18 fallback or D16 7/20 option) |
 | E4 | Phase J soak ≥60 min (`SOAK-GREEN`: pointer stable, 2 devices 2.1.0 online, one update each, no restart loop, page meta 2.1.0, hub uptime increasing, `.bak` exists, no console) |
 | E5 | Release lane `RELEASE.md` record: 22 pins (or 18 for the approved fallback), tag/source, topology, migration, rollback, known limits (no STUN), evidence paths |
 | E6 | Docs/CI lanes: `git grep` live docs/scripts, doc gates, CI green, deleted console routes/scripts, `build-web.sh --check`, verifier self-tests |
@@ -172,7 +183,7 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
   loopback fixtures, PS static guards.
 - `python3 scripts/deploy/test-python-tools.py -v` — migration (incl. root anchor checks), token
   proof, rollback-kit verifier, hub-state backup/verify/restore (live lock/root seed/tamper/stale
-  cert/archive), mirror-pointer (8/22 + 6/18 + C5e 3/12 interim, origin, previous retention, failure
+  cert/archive), mirror-pointer (8/22 + 6/18 D3 + historical C5e 3/12, origin, previous retention, failure
   modes), candidate check (22-asset default and 6-role/18-asset fallback fixtures, canonical sidecar
   names, per-role launcher/release key verification, skipped-signature marking).
 Main's smoke-hub suite (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,

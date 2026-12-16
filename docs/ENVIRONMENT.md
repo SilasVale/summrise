@@ -80,8 +80,8 @@ runtime change): `install-hub.sh` renders `role.json` with `control.root_public_
 stays strict (`mesh.broker` == broker URL; `--print-pin` in `mesh.pins`); `migrate-control-state.py`
 is import-only and never synthesizes a `mesh` record; `mirror-pointer.py` verifies the static mirror
 pointer/leaf set against the final
-8-role/22-asset 2.1.0 shape (C5e 3/12 interim still accepted; D3 also allows the 6-role/18-asset
-fallback and D16 the 7-role/20-asset shape without hub/broker/relay). Procedures: `docs/OPERATIONS.md`
+8-role/22-asset 2.1.0 shape (C5e's 3/12 interim is historical; D3 also allows the 6-role/18-asset
+fallback with recorded Lead approval and D16 the 7-role/20-asset shape without `desktop`). Procedures: `docs/OPERATIONS.md`
 "Deploying the 2.1.0 hub" and `deploy/runbooks/m6-cutover.md`. `SUMMRISE_MESH_RELAY` remains the only deployment env
 fact in the hub unit; no secret is ever put in the unit or argv.
 
