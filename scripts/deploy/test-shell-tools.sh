@@ -996,6 +996,21 @@ test_hub_acceptance() {
   local t="$WORK/acceptance"
   make_acceptance_env "$t" acc
   acceptance_args
+  # C5c-1/C5c-2 signed-in hub state: hash-only control/refresh.json (0600, after the first
+  # exchange) and the transient control/login.code are accepted by B2 as non-migrated state.
+  python3 - "$t/hub/control" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+doc = {"schema": "control.refresh.v1", "rows": [{
+    "refresh_hash": hashlib.sha256(b"browser-refresh-credential").hexdigest(),
+    "principal_id": "0" * 32, "workspace": "1" * 32, "role": "admin",
+    "created_at_ms": 1700000000000, "expires_at_ms": 1700000000000 + 30 * 24 * 3600 * 1000}]}
+(root / "refresh.json").write_text(json.dumps(doc) + "\n")
+os.chmod(root / "refresh.json", 0o600)
+(root / "login.code").write_text("login-code-SECRET-value\n")
+os.chmod(root / "login.code", 0o600)
+PY
   local ev="$t/ev-positive"
   need_ok "hub acceptance positive fixture" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --evidence-dir "$ev"
   contains "$WORK/out" 'hub-acceptance: FIXTURE_OK'
@@ -1006,6 +1021,10 @@ test_hub_acceptance() {
   [[ -f "$ev/token-proof.json" && -f "$ev/local-page.html" && -f "$ev/origin-page.html" && -f "$ev/routes.txt" ]] || fail "acceptance evidence files missing"
   ls "$ev"/control-files-*.txt >/dev/null 2>&1 || fail "acceptance control-files evidence missing"
   if grep -Rq -- "$HUB_TOKEN_VALUE" "$ev" "$WORK/out" "$WORK/err"; then fail "acceptance output/evidence leaked the token value"; fi
+  local rhash; rhash="$(python3 -c 'import hashlib; print(hashlib.sha256(b"browser-refresh-credential").hexdigest())')"
+  if grep -Rq -e "$rhash" -e 'login-code-SECRET-value' "$ev" "$WORK/out" "$WORK/err"; then fail "acceptance output/evidence leaked refresh store material"; fi
+  contains "$WORK/out" 'control/refresh.json present after sign-in (1 hash-only rows, schema control.refresh.v1, mode 0600)'
+  contains "$WORK/out" 'transient skipped: login.code (not migrated state)'
   contains "$ev/routes.txt" '/fleet 401'
   ok "hub-acceptance passes all 37 fixture rows across A1-A4/A10-A11/B1-B3/B6/B8/C1-C2/C5 without leaking tokens"
 
@@ -1026,6 +1045,59 @@ test_hub_acceptance() {
   contains "$WORK/out" 'FAIL B2-control-hashes:'
   cp -p "$t/tokens.bak" "$t/hub/control/tokens.json"
   ok "hub-acceptance detects a control-store file that diverges from the import report"
+
+  # F2: control/refresh.json is accepted only as hash-only C5c-1 rows (0600, schema-exact); a
+  # plaintext row, wrong schema, loose mode, import-manifest listing or non-regular transient
+  # login.code fails B2. Values never appear in output.
+  cp -p "$t/hub/control/refresh.json" "$t/refresh.bak"
+  python3 - "$t/hub/control/refresh.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+doc = json.load(open(p))
+doc["rows"][0]["refresh"] = "refresh-SECRET-plaintext"
+open(p, "w").write(json.dumps(doc) + "\n")
+PY
+  chmod 600 "$t/hub/control/refresh.json"
+  expect_rc 1 "acceptance refresh plaintext row" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  contains "$WORK/out" 'control/refresh.json invalid: row 0 keys must be exactly'
+  if grep -q 'refresh-SECRET-plaintext' "$WORK/out" "$WORK/err"; then fail "refresh plaintext leaked into acceptance output"; fi
+  cp -p "$t/refresh.bak" "$t/hub/control/refresh.json"; chmod 640 "$t/hub/control/refresh.json"
+  expect_rc 1 "acceptance refresh loose mode" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  contains "$WORK/out" 'control/refresh.json invalid: mode 0640 != 0600'
+  contains "$WORK/out" 'FAIL B2-control-perms:'
+  contains "$WORK/out" 'refresh.json mode 0640 != 0600'
+  cp -p "$t/refresh.bak" "$t/hub/control/refresh.json"; chmod 600 "$t/hub/control/refresh.json"
+  python3 - "$t/hub/control/refresh.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+doc = json.load(open(p)); doc["schema"] = "control.refresh.v2"
+open(p, "w").write(json.dumps(doc) + "\n")
+PY
+  expect_rc 1 "acceptance refresh wrong schema" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  contains "$WORK/out" "schema 'control.refresh.v2'"
+  cp -p "$t/refresh.bak" "$t/hub/control/refresh.json"; chmod 600 "$t/hub/control/refresh.json"
+  python3 - "$t/migration.json" "$t/migration-list-refresh.json" "$t/hub/control/refresh.json" <<'PY'
+import hashlib, json, sys
+src, dst, refresh = sys.argv[1:]
+doc = json.load(open(src))
+data = open(refresh, "rb").read()
+doc["after"]["files"]["manifest"].append({"path": "refresh.json", "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+open(dst, "w").write(json.dumps(doc) + "\n")
+PY
+  expect_rc 1 "acceptance refresh listed in import manifest" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --migration-report "$t/migration-list-refresh.json"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  contains "$WORK/out" 'never migrated'
+  mv "$t/hub/control/login.code" "$t/login.code.real"
+  ln -s "$t/login.code.real" "$t/hub/control/login.code"
+  expect_rc 1 "acceptance transient login.code symlink" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  contains "$WORK/out" 'control/login.code must be a regular file'
+  rm -f "$t/hub/control/login.code"; mv "$t/login.code.real" "$t/hub/control/login.code"; chmod 600 "$t/hub/control/login.code"
+  need_ok "acceptance refresh store + transient login.code accepted" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  ok "hub-acceptance B2 accepts hash-only control/refresh.json + transient login.code and fails plaintext/schema/loose-mode/manifest/non-regular entries"
 
   # unexpected root seed + sessions store
   printf 'ROOT-SEED-SHOULD-NEVER-BE-HERE\n' >"$t/hub/grant.key"

@@ -19,7 +19,9 @@ console files/shapes directly under `<data>/control/`. What this tool does:
   compare    diff two inventory reports (before vs after); exit 1 on any structural difference.
 
 What is never copied: `sessions.json`, `audit.db*`/`audit.jsonl`, `denials.db*`/`denials.jsonl`,
-`p3-migration.json`, `login.code`, `page/`, `installer/`, console logs/backups, the root seed /
+`p3-migration.json`, `login.code` (transient one-time code, <=2 min TTL), `refresh.json` (the
+C5c-1 hub-only signed-in browser refresh store: hash-only rows, recorded as skipped and never
+migrated into or over a hub store), `page/`, `installer/`, console logs/backups, the root seed /
 subkey seeds (`*.seed`, `grant.key`, `subkey.*`), and `operator.token` (a config secret, copied
 only when `--operator-token-dest` names an explicit destination outside the store).
 
@@ -69,7 +71,8 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 SKIP_NAMES = {
     "sessions.json": "sessions are not migrated; browsers re-sign in",
     "operator.token": "config secret: copied only with --operator-token-dest, never into control/",
-    "login.code": "one-time console login code",
+    "login.code": "one-time login code (transient, <=2 min TTL, hash-only; never migrated)",
+    "refresh.json": "hub-only C5c-1 browser refresh store (hash-only rows; never migrated from or over a hub store)",
     "p3-migration.json": "console-only migration marker",
     "control.lock": "control-store lock; not migrated",
     "audit.jsonl": "audit archive (exported separately)",

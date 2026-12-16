@@ -272,8 +272,11 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
        `sudo python3 scripts/deploy/hub-state.py backup --hub-data /var/lib/summrise-hub --kit
        /var/backups/summrise-hub-$TS --out $EV/hub-state-backup-$TS.json` → `BACKUP_OK`;
        `verify --kit ...` → `VERIFY_OK`. It includes control/workspace, role, refresh store
-       (`entry-sessions.json`), custody certs/seeds/anchor/operator token and `identity.key`, refuses a
-       live `control.lock` and any root seed. Keep the 0700/0600 kit with custody material.
+       (`entry-sessions.json`), `control/refresh.json` when a browser has signed in (hash-only rows
+       0600; not `control.lock`/transient `login.code`), custody certs/seeds/anchor/operator token and
+       `identity.key`; refuses a live `control.lock` and any root seed. Keep the 0700/0600 kit with
+       custody material. After a restore, re-mint a login link with `summrise-device --login-link
+       <origin> --data /var/lib/summrise-hub` (the transient `login.code` is never restored).
 7. [ ] Start hub: `sudo systemctl enable --now summrise-hub`; wait; loopback
        `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200
        `status=ok, version=2.1.0, role=hub, scope=hub` (the version comes from the unit's
