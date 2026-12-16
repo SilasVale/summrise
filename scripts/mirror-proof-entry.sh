@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Compare the page, /health and the MCP door of a live device ENTRY origin with a staged mirror
+# Compare the page, /health and the MCP door of a live hub ENTRY origin with a staged mirror hub
 # ENTRY origin — the entry-origin successor of scripts/mirror-proof-console.sh.
 #
 #   scripts/mirror-proof-entry.sh \
-#       --live-origin https://<live-entry-host> \
-#       --mirror-origin https://localhost:<mirror-entry-port> \
+#       --live-origin http://localhost:<live-entry-port> \
+#       --mirror-origin http://localhost:<mirror-entry-port> \
 #       --out /tmp/mirror-proof-entry.jsonl
 #
 # WHY THIS SCRIPT EXISTS (the C5e gate). The console-retirement inventory
@@ -15,57 +15,58 @@
 # retirement-design.md, C5e gate) says the same: the mirror-proof successor (entry-origin proof)
 # must pass before the deployment surface is removed. This script is that successor. It proves the
 # same invariant the console proof proved — a staged mirror serves the same page, health and MCP
-# door as the live origin — but both origins are device ENTRY doors (summrise-device's serve_entry,
-# device/device/src/entry/), never the console binary. Nothing here talks to a console origin.
+# door as the live origin — but both origins are hub ENTRY doors (a hub-role summrise-device's
+# entry, device/device/src/entry/), never the console binary. Nothing here talks to a console
+# origin.
 #
 # ORIGINS. Both are required; there is deliberately no default for either.
 #   --live-origin    $SUMMRISE_LIVE_ENTRY    the production entry door.
 #   --mirror-origin  $SUMMRISE_MIRROR_ENTRY  the staged mirror entry door.
-# The entry door has no fixed port and no canonical deployed URL on this tree: its bind, certificate
-# and allowed hosts are operator-chosen (entry.json or the --entry-bind/--entry-cert/--entry-key/
-# --entry-host flags, device/device/src/entry/mod.rs), so inventing a default would guess. For the
-# same reason these variables deliberately do NOT fall back to SUMMRISE_LIVE_CONSOLE /
+# The entry door has no single deployed URL: a hub's `<data>/role.json` names `entry.bind` (default
+# `127.0.0.1:7736`), `entry.allowed_hosts` and, when a proxy fronts it, `entry.trusted_proxy`;
+# `--entry-bind`/`--entry-host` override the file for a development start. TLS is the reverse
+# proxy's, never the entry's: the entry serves plain HTTP on loopback, so a local/CI origin is
+# `http://localhost:<port>` (the smokes in this repo start plain-HTTP hub entries), while a
+# deployed origin is the proxy's `https://` name. Because both the bind and the public name are
+# operator-chosen, inventing a default would guess; a missing origin is a usage failure (exit 2),
+# never a skipped check. The variables deliberately do NOT fall back to SUMMRISE_LIVE_CONSOLE /
 # SUMMRISE_MIRROR_CONSOLE: silently pointing an entry proof at a console origin would prove the
-# wrong door. A missing origin is a usage failure (exit 2), never a skipped check. The two origins
-# must differ, exactly as in the console proof.
-# The entry listener is TLS-only (a plaintext connection fails the handshake and gets no HTTP
-# answer), so a real entry origin is https://; pass --insecure when the mirror presents a
-# self-signed or fixture leaf whose chain curl cannot verify. --insecure is off by default and is
-# the operator's explicit choice; the proof compares bytes and door answers, and with --insecure
-# it no longer also authenticates the mirror's certificate. The entry also refuses any Host it was
-# not configured to answer (421): a loopback mirror must allowlist the host this script dials
-# (localhost in the runbook), or every check records unreachable and the proof fails closed.
+# wrong door. The two origins must differ, exactly as in the console proof.
+# Pass --insecure only for an https:// mirror whose certificate chain curl cannot verify (a fixture
+# or private leaf). It is off by default and is the operator's explicit choice; the proof compares
+# bytes and door answers, and with --insecure it no longer also authenticates the mirror's
+# certificate. The entry also refuses any Host it was not configured to answer (421): a loopback
+# mirror must allowlist the host this script dials (localhost in the runbook and CI), or every
+# check records unreachable and the proof fails closed.
 #
 # CHECKS (read-only: two GETs and one unauthenticated POST per origin; nothing is changed).
 # Console assertion -> entry-origin equivalent, at the same strength:
 #   health  GET /health: reachable, status == "ok" on both, version equal and present.
-#           Entry addition: "entry" == true on both. The console's /health carried fleet facts
-#           (devices/online); the entry's carries its own identity facts (entry:true, uptime_s,
-#           control_plane.configured). Requiring entry:true is what proves the origin answered is
-#           the device entry door and not a console or loopback API that happens to share the
-#           path. uptime_s is never compared (it differs by construction), and
-#           control_plane.configured, devices and online are recorded but not compared: they are
-#           per-deployment or per-data-directory facts, exactly as the console proof treated its
-#           devices/online counts.
+#           Entry addition: "entry" == true, "role" == "hub", "scope" == "hub" on both, so the
+#           origin that answered is the hub entry door and not a console or local API that happens
+#           to share the path. uptime_s is never compared (it differs by construction); devices,
+#           online, control_pending, control_stuck and features are recorded but not compared:
+#           they are per-deployment or per-data-directory facts (a mirror may hold its own control
+#           store), exactly as the console proof treated its devices/online counts.
 #   page    GET /: reachable and sha256 of the served bytes equal. The entry mounts the same
 #           summrise-console-page artifact the console served (StaticPage, no page directory
 #           configured), so a mirror built from the same release must serve byte-identical pages;
 #           a difference is a failed proof, not a warning. The console-version and ops-stream
 #           meta tags are recorded as observed facts, as before.
-#   mcp     POST /mcp: the same unauthenticated JSON-RPC initialize probe (zero device_id),
+#   mcp     POST /mcp: the same unauthenticated JSON-RPC wrapper probe (zero device_id),
 #           comparing HTTP status, response body and whether a WWW-Authenticate challenge is
 #           issued — plus, at the entry, whether an mcp-session-id is issued, because a door
 #           that opens a session for an unauthenticated probe is a different door. Equality is
 #           asserted, not a fixed status: on this tree /mcp is the entry matrix's mcp.proxy
-#           Target row and the closed answer is 501 entry_not_routed on both origins (no
-#           session, no JSON-RPC result — device/device/src/entry/door/tests.rs); when target
-#           routing lands, both origins must instead move together to whatever closed or
-#           challenged answer replaces it. Deliberately unauthenticated either way: a passive
-#           mirror has no device channels, so an authenticated call would measure the absence
-#           of devices rather than the door.
-# Not probed, on purpose: /entry/mcp (the assertion-gated browser call door; an unauthenticated
-# probe there measures whether pin+mesh facts arm it on each side, not mirror equivalence) and
-# /entry/identity (a per-device signed document; live and mirror identities differ by design).
+#           Target row (the page-credential bridge), and without a principal credential the
+#           closed answer is 401 {"error":"unauthorized"} on both origins (no challenge, no
+#           session); if the auth wiring changes, both origins must move together. Deliberately
+#           unauthenticated either way: a passive mirror has no principals, so an authenticated
+#           call would measure the absence of credentials rather than the door.
+# Not probed, on purpose: /entry/mcp (the browser call door armed only with a pinned root and a
+# mesh broker; a probe there measures whether pin+mesh facts arm it on each side, not mirror
+# equivalence) and /entry/identity (a per-device signed document; live and mirror identities
+# differ by design).
 #
 # OUTPUT AND EXIT. Same discipline and same machine-readable surface as the console proof, so a
 # consumer written against mirror-proof-console.sh reads this successor unchanged: one OK/FAIL
@@ -113,7 +114,7 @@ if [ "$check_only" = 1 ]; then
     echo "mirror-proof-entry: plan"
     echo "  live    ${live_origin:-<unset: pass --live-origin or set SUMMRISE_LIVE_ENTRY>}"
     echo "  mirror  ${mirror_origin:-<unset: pass --mirror-origin or set SUMMRISE_MIRROR_ENTRY>}"
-    echo "  checks  /health (status+version+entry), / (page sha256), POST /mcp (status+body+challenge+session)"
+    echo "  checks  /health (status+version+entry+role/scope), / (page sha256), POST /mcp (status+body+challenge+session)"
     echo "  out     ${out:-stdout only}"
     echo "  insecure  $insecure"
     echo "  nothing was requested (--check)"
@@ -182,10 +183,14 @@ def health_facts(side):
         'status': data.get('status'),
         'version': data.get('version'),
         'entry': data.get('entry'),
+        'role': data.get('role'),
+        'scope': data.get('scope'),
         'uptime_s': data.get('uptime_s'),
-        'control_plane': data.get('control_plane'),
         'devices': data.get('devices'),
         'online': data.get('online'),
+        'control_pending': data.get('control_pending'),
+        'control_stuck': data.get('control_stuck'),
+        'features': data.get('features'),
     }
 
 
@@ -237,16 +242,20 @@ def record(check, ok, live, mirror, note=None):
 live, mirror = health_facts('live'), health_facts('mirror')
 observed_differ = (
     live.get('uptime_s') != mirror.get('uptime_s')
-    or live.get('control_plane') != mirror.get('control_plane')
     or live.get('devices') != mirror.get('devices')
     or live.get('online') != mirror.get('online')
+    or live.get('control_pending') != mirror.get('control_pending')
+    or live.get('control_stuck') != mirror.get('control_stuck')
+    or live.get('features') != mirror.get('features')
 )
 record('health', live.get('reachable') and mirror.get('reachable')
        and live.get('version') is not None
        and live.get('status') == mirror.get('status') == 'ok'
        and live.get('version') == mirror.get('version')
-       and live.get('entry') is True and mirror.get('entry') is True, live, mirror,
-       'uptime_s/control_plane (and devices/online if present) are observed, not compared: uptime differs by construction and the rest are per-deployment or per-data-directory facts' if observed_differ else None)
+       and live.get('entry') is True and mirror.get('entry') is True
+       and live.get('role') == mirror.get('role') == 'hub'
+       and live.get('scope') == mirror.get('scope') == 'hub', live, mirror,
+       'uptime_s/devices/online/control_* /features are observed, not compared: uptime differs by construction and the rest are per-deployment or per-data-directory facts' if observed_differ else None)
 
 live, mirror = page_facts('live'), page_facts('mirror')
 record('page', live.get('reachable') and mirror.get('reachable') and live.get('sha256') == mirror.get('sha256'),

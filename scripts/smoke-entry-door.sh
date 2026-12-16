@@ -1,46 +1,44 @@
 #!/usr/bin/env bash
-# scripts/smoke-entry-door.sh — the product loop through the ENTRY door, with no console binary.
+# scripts/smoke-entry-door.sh — the product loop through the HUB ENTRY and the local entry.
 #
-# It starts ONE `summrise-device` process with throwaway directories: the loopback API (local page,
-# MCP, audit, journal — the same legs `smoke-local.sh` proves) plus the public entry door on a
-# second, TLS listener (`--entry-*` flags). The console leg of `smoke-local.sh` (`--setup`,
-# `/health`, `GET /` from `summrise-console`) is replaced by the entry door's own answers: the
-# embedded React page at `GET /`, `GET /health` with `"entry": true`, the signed identity
-# document at `GET /entry/identity`, the signed-out `GET /session` shape, the unauthenticated
-# `/entry/mcp` refusal pinned for this fixture configuration (see the boundary below), the 421
-# host gate, and the refusal to serve loopback routes. When the console binary retires
-# (C5d/C5e), deleting its legs from `smoke-local.sh` loses none of this proof. It touches no
-# product code.
+# ONE `summrise-device` process, no `summrise-console` binary, no TLS. The process is a **hub**
+# (`<data>/role.json` `"role":"hub"`): its loopback local entry still serves the device's own
+# API, local page, MCP server, audit and record — the legs the retired `smoke-local.sh` proved for
+# a node — and the hub entry (plain loopback HTTP behind the deployment's TLS reverse proxy) serves the
+# embedded page and brand assets, `/health`, `/session`, the signed `/entry/identity` document,
+# the entry-local sign-in routes, the in-process control mount, the S3b `/events` feed and the S4
+# hub MCP doors. No console process exists and none is needed: the entry serves the page itself.
 #
-# Boundary, stated precisely: the full browser assertion exchange (`POST /entry/mcp` with a
-# portable principal assertion) needs a control plane and a mesh link, which a one-process smoke
-# must not invent. This door is configured without `--entry-control-plane`, so it serves the page
-# and the signed identity document and answers `/session` signed-out. The unauthenticated
-# `/entry/mcp` shape pinned below is for THIS configuration only, and it is a statement about the
-# door's arming, not about MCP: the browser call door (`browser/door.rs::from_config`) is built
-# only when a pinned console grant key exists AND a mesh broker is configured, and neither fact
-# holds here (the smoke build carries the placeholder grant key, and no broker flag is passed —
-# either missing fact alone leaves the door unmounted). `/entry/mcp` is therefore not a mounted
-# route and has no row in the route matrix, so the door's fallback demultiplexer classifies it
-# `Unknown` and answers the closed 404 `{"error":"entry_route_unknown","status":404}` (POST and
-# GET alike). An armed door — a real grant key at build time plus a mesh link — mounts
-# `POST /entry/mcp` instead and refuses the same unauthenticated call with 401
-# `{"error":"unauthorized"}` from the browser call handler; a valid assertion exchange would
-# answer 200 with a JSON-RPC result. The pin below FAILs on either of those shapes by design: it
-# proves this fixture door routes nothing at `/entry/mcp`, and it must be re-pinned, not widened,
-# if the smoke ever arms the browser door. If the entry door does not come up, or a fixture is
-# missing, this script FAILs by name — it never skips the entry leg.
+# The fixture is `scripts/hub-entry-fixture.sh`: a throwaway data dir with `role.json`, a hub
+# identity, an epoch-1 subkey seed + root-signed certificate (the PUBLIC test root `[0x31;32]`,
+# public key `48075a…15dd`, the `SUMMRISE_CONSOLE_GRANT_KEY` pin this script compiles into the
+# binary), and a fresh control store bound by the documented `--designate-hub` one-shot. The
+# assertions below are real signatures and closed door shapes, never mocks.
+#
+# Boundary, stated precisely: a full browser session needs the `/auth` identity exchange, which
+# is not wired on this tree (C5c-1/2: `LocalControlPlane` answers unavailable), so this smoke
+# does not claim an authenticated console session. What it proves is the sign-in and origin gate
+# itself: `/auth` refuses malformed bodies and foreign origins, `/session` is signed out,
+# `/logout` clears the cookies, control rows and `/events` refuse a missing assertion cookie, a
+# same-origin POST with a bad cookie is an auth refusal, and a foreign origin is refused before
+# any verification. The page-credential and bearer MCP flows that need a principal or a token
+# are proved end-to-end in `scripts/smoke-enroll-hub.sh` (real hub + mesh + enrolled node) and in
+# the O23 Rust suite (`device/device/tests/mcp_hub.rs`). The browser call door `/entry/mcp` is
+# armed only with BOTH a pinned root key and a mesh broker; this fixture has the pin but no
+# broker, so the closed `404 entry_route_unknown` pin below is for THIS configuration and must be
+# re-pinned, never widened, if the smoke ever configures a broker.
 #
 # Usage:
 #   bash scripts/smoke-entry-door.sh
 #
 # Environment:
-#   CARGO       the cargo binary (default /home/zss/.cargo/bin/cargo, then PATH)
-#   SMOKE_KEEP  1 keeps the temp directories even on success
-#   SMOKE_NO_BUILD  1 skips the cargo build and smokes the binaries already present
+#   CARGO            the cargo binary (default /home/zss/.cargo/bin/cargo, then PATH)
+#   SMOKE_KEEP       1 keeps the temp directories even on success
+#   SMOKE_NO_BUILD   1 smokes the binary already present (it must carry the fixture root pin)
 #
-# Exits 0 and prints `SMOKE OK` only when every assertion passed. On the first failure it prints the
-# failing request/response (or path), the reason, and keeps the temp directory as evidence.
+# A dedicated `CARGO_TARGET_DIR` is recommended: the fixture root pin is a compile-time input.
+# Exits 0 and prints `SMOKE OK` only when every assertion passed. On the first failure it prints
+# the failing request/response (or path), the reason, and keeps the temp directory as evidence.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,9 +53,6 @@ else
     esac
 fi
 DEVICE_BIN="$TARGET_DIR/debug/summrise-device"
-# The committed entry-door TLS fixture (the same leaf/key the door's unit tests serve): the
-# two-cert PEM chain and its key. The key copy is chmodded 0600 below, which the door requires.
-ENTRY_FIXTURE_DIR="$ROOT/device/device/tests/fixtures/entry-tls"
 CARGO_BIN="${CARGO:-/home/zss/.cargo/bin/cargo}"
 
 DEVICE_DIR=""
@@ -68,28 +63,26 @@ LAST_STATUS=""
 LAST_BODY=""
 LAST_HDR=""
 DEVICE_LOG=""
-ENTRY_CERT=""
-ENTRY_KEY=""
 ENTRY_PORT=""
+DEVICE_PORT=""
+ROOT_PUB=""
+HUB_ID=""
 
 pass() {
     printf 'PASS %s\n' "$*"
 }
 
-# A failure body must not become a credential leak: the bootstrap answer carries this boot's panel
-# token, and a malformed token file is still a secret-shaped value. Redact both before any body or
-# log is printed.
+# A failure body must not become a credential leak: the bootstrap/install token and a bearer are
+# secret-shaped values. Redact 64-hex runs and the known token before any body or log is printed.
 redact() {
     local text
     text="$(cat)"
-    # The panel token is read from the bootstrap answer, so a failure before that read still has to
-    # hide it.
     text="$(printf '%s' "$text" | LC_ALL=C sed -E 's/[0-9a-f]{64}/***REDACTED***/g')"
     if [ -n "${TOKEN:-}" ]; then
         text="${text//$TOKEN/***REDACTED***}"
     fi
-    if [ -n "${PANEL_TOKEN:-}" ]; then
-        text="${text//$PANEL_TOKEN/***REDACTED***}"
+    if [ -n "${MCP_TOKEN:-}" ]; then
+        text="${text//$MCP_TOKEN/***REDACTED***}"
     fi
     printf '%s' "$text"
 }
@@ -202,14 +195,14 @@ wait_for_200() {
     return 1
 }
 
-# One HTTPS exchange against the entry door: the fixture chain verifies the TLS leg (its CA
-# signed the leaf and the leaf names `localhost`), and `--resolve` pins that name to loopback, so
-# the `Host` the door gates on is `localhost` exactly as a browser's would be.
+# One plain-HTTP exchange against the hub entry. `--resolve` pins localhost to loopback so the
+# request cannot leave the machine and the Host the door gates on is `localhost` exactly as a
+# reverse proxy's would be; the entry itself never terminates TLS.
 entry_request() {
     local label="$1" method="$2" url="$3" data="${4:-}"
     shift 4
     request "$label" "$method" "$url" "$data" \
-        --cacert "$ENTRY_CERT" --resolve "localhost:$ENTRY_PORT:127.0.0.1" "$@"
+        --resolve "localhost:$ENTRY_PORT:127.0.0.1" "$@"
 }
 
 wait_for_200_entry() {
@@ -256,42 +249,50 @@ print(json.dumps(message, separators=(",", ":")))
 PY
 }
 
-for tool in curl python3; do
+# A closed entry error: status, a JSON error code, and optional extra fields.
+assert_entry_error() {
+    local expected_status="$1" expected_error="$2" what="$3"
+    if [ "$LAST_STATUS" != "$expected_status" ]; then
+        fail "$what: expected HTTP $expected_status, got ${LAST_STATUS:-<none>}"
+    fi
+    if ! CLOSED_ERROR="$(python3 - "$LAST_BODY" "$expected_status" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(document, dict):
+    raise SystemExit(f"the refusal is not a JSON object: {document!r}")
+if not isinstance(document.get("error"), str) or not document["error"]:
+    raise SystemExit(f"the refusal carries no error code: {document}")
+if not isinstance(document.get("status"), int) or document["status"] != int(sys.argv[2]):
+    raise SystemExit(f"the refusal's status field disagrees: {document}")
+print(document["error"])
+PY
+)"; then
+    fail "$what did not answer the closed error shape"
+fi
+    if [ "$CLOSED_ERROR" != "$expected_error" ]; then
+        fail "$what: expected error '$expected_error', got '$CLOSED_ERROR'"
+    fi
+    pass "$what -> HTTP $expected_status ($expected_error)"
+}
+
+for tool in curl python3 openssl; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing required tool: $tool"
 done
-
-# ALWAYS ASK CARGO TO BRING THE BINARIES TO HEAD. An incremental build costs a fraction of a second
-# when they are fresh, and a stale binary would smoke the wrong code — measured once: a build from
-# before the last four commits passed every assertion because the process it tested was not HEAD.
-if [ -z "${SMOKE_NO_BUILD:-}" ]; then
-    if [ ! -x "$CARGO_BIN" ]; then
-        CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
-    fi
-    [ -x "$CARGO_BIN" ] || fail "no cargo was found (set CARGO, or SMOKE_NO_BUILD=1 for a binary-only run)"
-    echo "smoke: building (incremental) with $CARGO_BIN"
-    (cd "$ROOT" && "$CARGO_BIN" build --manifest-path device/Cargo.toml -p summrise-device) \
-        || fail "cargo build failed"
+if [ -z "${SMOKE_NO_BUILD:-}" ] && [ ! -x "$CARGO_BIN" ]; then
+    CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
 fi
-[ -x "$DEVICE_BIN" ] || fail "missing binary: $DEVICE_BIN"
-[ -f "$ENTRY_FIXTURE_DIR/leaf.pem" ] || fail "missing entry TLS fixture: $ENTRY_FIXTURE_DIR/leaf.pem"
-[ -f "$ENTRY_FIXTURE_DIR/leaf-key.pem" ] || fail "missing entry TLS fixture: $ENTRY_FIXTURE_DIR/leaf-key.pem"
+if [ -z "${SMOKE_NO_BUILD:-}" ] && [ ! -x "$CARGO_BIN" ]; then
+    fail "no cargo was found (set CARGO, or SMOKE_NO_BUILD=1 for a binary-only run)"
+fi
 
-DEVICE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/summrise-smoke-device.XXXXXX")" || fail "mktemp -d failed"
+DEVICE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/summrise-smoke-entry.XXXXXX")" || fail "mktemp -d failed"
 DEVICE_DATA="$DEVICE_DIR/data"
 DEVICE_INSTALL="$DEVICE_DIR/install"
 HTTP_DIR="$DEVICE_DIR/http"
-ENTRY_TLS_DIR="$DEVICE_DIR/entry-tls"
 DEVICE_LOG="$DEVICE_DIR/device.log"
-mkdir -p "$DEVICE_DATA" "$DEVICE_INSTALL" "$HTTP_DIR" "$ENTRY_TLS_DIR" || fail "cannot create temp directories"
-ENTRY_CERT="$ENTRY_TLS_DIR/leaf.pem"
-ENTRY_KEY="$ENTRY_TLS_DIR/leaf-key.pem"
-cp "$ENTRY_FIXTURE_DIR/leaf.pem" "$ENTRY_CERT" || fail "cannot copy $ENTRY_FIXTURE_DIR/leaf.pem"
-cp "$ENTRY_FIXTURE_DIR/leaf-key.pem" "$ENTRY_KEY" || fail "cannot copy $ENTRY_FIXTURE_DIR/leaf-key.pem"
-chmod 600 "$ENTRY_KEY" || fail "cannot chmod $ENTRY_KEY (the entry door refuses a readable key)"
-
-echo "smoke: device dir  $DEVICE_DIR"
-echo "smoke: device binary  $DEVICE_BIN"
-echo "smoke: entry TLS fixture $ENTRY_FIXTURE_DIR (copied to $ENTRY_TLS_DIR)"
+mkdir -p "$HTTP_DIR" || fail "cannot create temp directories"
 
 # Two ports, held open together so they cannot collide, then released for the two listeners.
 if ! read -r DEVICE_PORT ENTRY_PORT < <(python3 - <<'PY'
@@ -320,33 +321,93 @@ esac
 [ "$DEVICE_PORT" != "$ENTRY_PORT" ] || fail "the two ports collided: $DEVICE_PORT"
 echo "smoke: device port $DEVICE_PORT, entry port $ENTRY_PORT"
 
-# The device's install token: 64 hex characters, which its `parse_token_file` decodes to 32 bytes.
-# The default path is <data>/token; the file is written before the process starts, because
-# `load_token` reads it once at startup.
-TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" || fail "could not mint a token"
-printf '%s\n' "$TOKEN" >"$DEVICE_DATA/token" || fail "cannot write $DEVICE_DATA/token"
-chmod 600 "$DEVICE_DATA/token" || fail "cannot chmod $DEVICE_DATA/token"
-TOKEN_READ="$(tr -d '\r\n' <"$DEVICE_DATA/token")"
-case "$TOKEN_READ" in
-    *[!0-9a-f]*) fail "the token file is not lowercase hex" ;;
-esac
-[ "${#TOKEN_READ}" -eq 64 ] || fail "the token file is ${#TOKEN_READ} characters, not 64"
-[ "$TOKEN_READ" = "$TOKEN" ] || fail "the token file did not round-trip"
-pass "device install token file is 64 lowercase hex characters (32 bytes)"
+# --- the hub fixture: role.json, identity, epoch-1 subkey cert, control store -------------------
+FIXTURE_OUT="$(bash "$ROOT/scripts/hub-entry-fixture.sh" init \
+    --data "$DEVICE_DATA" --install "$DEVICE_INSTALL" \
+    --entry-bind "127.0.0.1:$ENTRY_PORT" --allowed-host localhost)" \
+    || fail "the hub entry fixture could not be written"
+ROOT_PUB="$(printf '%s\n' "$FIXTURE_OUT" | sed -n 's/^root_public_key=//p')"
+HUB_ID="$(printf '%s\n' "$FIXTURE_OUT" | sed -n 's/^hub_node_id=//p')"
+[ -n "$ROOT_PUB" ] || fail "the fixture printed no root_public_key"
+[ -n "$HUB_ID" ] || fail "the fixture printed no hub_node_id"
+echo "smoke: device dir  $DEVICE_DIR"
+echo "smoke: fixture root pin ${ROOT_PUB:0:12}…  hub $HUB_ID"
 
-# --- the device -------------------------------------------------------------------------------
-# One process, two listeners: loopback HTTP below, and the entry door's TLS listener beside it
-# (`--entry-host localhost` is the fixture leaf's name; no `--entry-control-plane`, by design —
-# see the header). A door that cannot bind or load its certificate refuses startup before the
-# loopback listener, and the health waits below fail by name on the dead process.
+if [ -z "${SMOKE_NO_BUILD:-}" ]; then
+    echo "smoke: building (incremental) with $CARGO_BIN (SUMMRISE_CONSOLE_GRANT_KEY=$ROOT_PUB)"
+    export SUMMRISE_CONSOLE_GRANT_KEY="$ROOT_PUB"
+    (cd "$ROOT" && "$CARGO_BIN" build --manifest-path device/Cargo.toml -p summrise-device) \
+        || fail "cargo build failed"
+fi
+[ -x "$DEVICE_BIN" ] || fail "missing binary: $DEVICE_BIN"
+# The hub's compiled root anchor must be the fixture root the subkey certificate chains to. Cargo
+# tracks option_env! as a rebuild input; if an older binary still carries another pin (or the
+# all-zero placeholder), rebuild once explicitly instead of failing with a chain error.
+if ! grep -aqF "$ROOT_PUB" "$DEVICE_BIN"; then
+    if [ -z "${SMOKE_NO_BUILD:-}" ] && [ -w "$ROOT/device/device/src/console.rs" ]; then
+        touch "$ROOT/device/device/src/console.rs"
+        (cd "$ROOT" && "$CARGO_BIN" build --manifest-path device/Cargo.toml -p summrise-device) \
+            || fail "cargo build failed"
+    fi
+    grep -aqF "$ROOT_PUB" "$DEVICE_BIN" \
+        || fail "the binary at $DEVICE_BIN was not built with the fixture root pin $ROOT_PUB (build with SUMMRISE_CONSOLE_GRANT_KEY=$ROOT_PUB)"
+fi
+pass "device binary carries the fixture root pin ($ROOT_PUB)"
+
+# The documented hub-move one-shot: opens a fresh store in Designate mode, binds the workspace to
+# this hub's node id, self-enrolls the hub row and prints the inventory. It never listens.
+if ! "$DEVICE_BIN" --designate-hub --data "$DEVICE_DATA" \
+    >"$DEVICE_DIR/designate.out" 2>"$DEVICE_DIR/designate.err"; then
+    sed 's/^/  designate: /' "$DEVICE_DIR/designate.err" >&2 || true
+    fail "--designate-hub refused the fixture hub"
+fi
+if ! DESIGNATE_SUMMARY="$(python3 - "$DEVICE_DIR/designate.out" "$HUB_ID" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read().strip()
+hub_id = sys.argv[2]
+pattern = re.compile(
+    r"^hub designated: workspace=([0-9a-f]{32}) epoch=([0-9]+) hub=([0-9a-f]{64}) "
+    r"binding=([a-z]+) devices=([0-9]+) tokens=([0-9]+)$"
+)
+match = pattern.match(text)
+if not match:
+    raise SystemExit(f"--designate-hub did not print the designated inventory: {text!r}")
+workspace, epoch, hub, binding, devices, tokens = match.groups()
+if hub != hub_id:
+    raise SystemExit(f"--designate-hub bound hub {hub}, not the fixture identity {hub_id}")
+if epoch != "1":
+    raise SystemExit(f"--designate-hub left the fresh workspace at epoch {epoch}, not 1")
+if binding != "written":
+    raise SystemExit(f"--designate-hub did not write the binding: {text!r}")
+if int(devices) != 1:
+    raise SystemExit(f"--designate-hub self-enrolled {devices} devices, not the hub row alone")
+if int(tokens) != 0:
+    raise SystemExit(f"--designate-hub found {tokens} tokens on a fresh store")
+print(f"workspace {workspace}, epoch {epoch}, hub {hub[:12]}…, devices {devices}")
+PY
+)"; then
+    fail "--designate-hub did not bind the fresh control store"
+fi
+pass "--designate-hub bound the fresh store ($DESIGNATE_SUMMARY)"
+
+# --- the hub process ---------------------------------------------------------------------------
+# role.json names the hub role and the entry bind/allowed_hosts; no entry flag is passed. The
+# loopback listener is the device's own port; the entry is the second listener.
 "$DEVICE_BIN" --install "$DEVICE_INSTALL" --data "$DEVICE_DATA" --port "$DEVICE_PORT" \
-    --entry-bind "127.0.0.1:$ENTRY_PORT" \
-    --entry-cert "$ENTRY_CERT" --entry-key "$ENTRY_KEY" \
-    --entry-host localhost \
     >"$DEVICE_LOG" 2>&1 &
 DEVICE_PID=$!
 DEVICE_BASE="http://127.0.0.1:$DEVICE_PORT"
+ENTRY_BASE="http://localhost:$ENTRY_PORT"
 
+if ! wait_for_200_entry "$ENTRY_BASE/health" entry-health 20; then
+    fail "entry GET /health did not answer 200 within 20 s"
+fi
+ENTRY_HEALTH_BODY="$LAST_BODY"
+pass "entry GET /health -> HTTP 200"
+
+# --- the loopback local entry: the device is a hub, and its local surface is unchanged --------
 if ! wait_for_200 "$DEVICE_BASE/api/health" device-health "$DEVICE_PID" 15; then
     fail "device GET /api/health did not answer 200 within 15 s"
 fi
@@ -360,86 +421,52 @@ import sys
 document = json.load(open(sys.argv[1], encoding="utf-8"))
 if document.get("status") != "ok":
     raise SystemExit(f"health status is {document.get('status')!r}: {document}")
+if document.get("role") != "hub":
+    raise SystemExit(f"local /api/health does not report the hub role: {document}")
+if document.get("scope") != "local":
+    raise SystemExit(f"local /api/health does not report the local scope: {document}")
 if not isinstance(document.get("pid"), int):
     raise SystemExit(f"health has no integer pid: {document}")
-print(f"version {document.get('version')}, pid {document['pid']}")
+if not isinstance(document.get("version"), str):
+    raise SystemExit(f"health has no version string: {document}")
+print(f"version {document.get('version')}, pid {document['pid']}, role {document['role']}")
 PY
 )"; then
-    fail "device /api/health did not report status ok"
+    fail "device /api/health did not report status ok with the hub role"
 fi
 pass "device /api/health reports status ok ($DEVICE_HEALTH)"
 
-# --- the device's local page and its panel token ----------------------------------------------
-# The panel document retired (panel-retirement S4): `/` now serves the React local page, which is
-# public bytes and cannot carry this boot's secret. The token comes from the one-time bootstrap
-# exchange: a loopback caller mints a ticket and redeems it, once, for this boot's panel token.
 request device-local-page GET "$DEVICE_BASE/" ""
 assert_status 200 "device GET /"
-LOCAL_PAGE="$LAST_BODY"
+LOCAL_PAGE="$DEVICE_DIR/local-page.body"
+cp "$LAST_BODY" "$LOCAL_PAGE" || fail "cannot copy the local page"
 if ! grep -qF '<div id="root"></div>' "$LOCAL_PAGE"; then
     fail "device / does not carry the React local page's <div id=\"root\"></div> mount point"
 fi
 pass "device GET / serves the React local page"
 
-request panel-bootstrap GET "$DEVICE_BASE/api/panel/bootstrap" ""
-assert_status 200 "device GET /api/panel/bootstrap"
-if ! PANEL_TICKET="$(python3 - "$LAST_BODY" <<'PY'
-import json
-import sys
-
-document = json.load(open(sys.argv[1], encoding="utf-8"))
-ticket = document.get("ticket") if isinstance(document, dict) else None
-if not isinstance(ticket, str) or not ticket:
-    raise SystemExit(f"the bootstrap answer has no ticket: {document}")
-print(ticket)
-PY
-)"; then
-    fail "device /api/panel/bootstrap did not mint a ticket"
-fi
-pass "device GET /api/panel/bootstrap mints a ticket"
-
-BOOTSTRAP_REDEEM_BODY="$(python3 -c \
-    'import json, sys; print(json.dumps({"ticket": sys.argv[1]}))' "$PANEL_TICKET")" \
-    || fail "could not encode the bootstrap ticket as JSON"
-request panel-bootstrap-redeem POST "$DEVICE_BASE/api/panel/bootstrap/redeem" \
-    "$BOOTSTRAP_REDEEM_BODY" -H 'content-type: application/json'
-assert_status 200 "device POST /api/panel/bootstrap/redeem"
-if ! PANEL_TOKEN="$(python3 - "$LAST_BODY" <<'PY'
-import json
-import sys
-
-document = json.load(open(sys.argv[1], encoding="utf-8"))
-token = document.get("panel_token") if isinstance(document, dict) else None
-if not isinstance(token, str) or not token:
-    raise SystemExit(f"the redeem answer has no panel_token: {document}")
-print(token)
-PY
-)"; then
-    fail "device /api/panel/bootstrap/redeem did not return this boot's panel token"
-fi
-case "$PANEL_TOKEN" in
-    *[!0-9a-f]*) fail "the panel token is not lowercase hex" ;;
-esac
-[ "${#PANEL_TOKEN}" -eq 64 ] || fail "the panel token is ${#PANEL_TOKEN} characters, not 64"
-pass "device /api/panel/bootstrap/redeem returns a 64-hex panel token"
-
-# `/api/panel` is a loopback read gated by this boot's panel token, like the other panel routes
-# (`/api/panel/update`, `/api/enroll`, `/api/terminal/*`). The header is the credential the
-# bootstrap exchange delivers; a read without it answers 403.
-request device-api-panel GET "$DEVICE_BASE/api/panel" "" -H "x-summrise-panel: $PANEL_TOKEN"
-assert_status 200 "device GET /api/panel with the panel token"
-if ! PANEL_SUMMARY="$(python3 - "$LAST_BODY" <<'PY'
+# The local entry has no sign-in, cookie or panel token: the loopback listener and the
+# local-workspace trust boundary are the proof (`http/gate.rs`), and the token bootstrap route
+# M3b retired is gone — a loopback read works without a credential, and the retired route is 404.
+request device-api-panel GET "$DEVICE_BASE/api/panel" ""
+assert_status 200 "device GET /api/panel without a panel token (loopback trust)"
+if ! PANEL_SUMMARY="$(python3 - "$LAST_BODY" "$DEVICE_PORT" <<'PY'
 import json
 import sys
 
 document = json.load(open(sys.argv[1], encoding="utf-8"))
 if not isinstance(document, dict):
     raise SystemExit("the snapshot is not a JSON object")
-for key in ("version", "pid", "state", "data_dir"):
+for key in ("version", "pid", "state", "data_dir", "mcp_endpoint"):
     if key not in document:
         raise SystemExit(f"the snapshot has no {key!r}: {sorted(document)}")
 if not isinstance(document["pid"], int):
     raise SystemExit("the snapshot's pid is not an integer")
+expected = f"http://127.0.0.1:{sys.argv[2]}/mcp"
+if document["mcp_endpoint"] != expected:
+    raise SystemExit(f"the snapshot's mcp_endpoint is {document['mcp_endpoint']!r}, not {expected!r}")
+if "panel_token" in document:
+    raise SystemExit("the snapshot carries a panel_token, which the local entry no longer has")
 print(f"version {document['version']}, pid {document['pid']}, data_dir {document['data_dir']}")
 PY
 )"; then
@@ -447,11 +474,77 @@ PY
 fi
 pass "device /api/panel is JSON ($PANEL_SUMMARY)"
 
-# --- MCP: streamable HTTP, initialize -> notifications/initialized -> tools/list -> tools/call --
+request device-panel-bootstrap GET "$DEVICE_BASE/api/panel/bootstrap" ""
+assert_status 404 "device GET /api/panel/bootstrap (retired with the panel token)"
+if ! grep -qF '"error":"not_found"' "$LAST_BODY" && ! python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("error") != "not_found":
+    raise SystemExit(f"unexpected retired-route answer: {document}")
+PY
+then
+    fail "the retired panel bootstrap did not answer the closed not_found error"
+fi
+pass "the panel-token bootstrap route is retired (404 not_found)"
+
+request device-local-health GET "$DEVICE_BASE/health" ""
+assert_status 200 "device GET /health (local scope)"
+if ! LOCAL_HEALTH="$(python3 - "$LAST_BODY" "$HUB_ID" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("status") != "ok":
+    raise SystemExit(f"local /health status is {document.get('status')!r}: {document}")
+if document.get("role") != "hub":
+    raise SystemExit(f"local /health does not report the hub role: {document}")
+if document.get("scope") != "local":
+    raise SystemExit(f"local /health does not report the local scope: {document}")
+if document.get("devices") != 0:
+    raise SystemExit(f"local /health reports {document.get('devices')} fleet devices, not 0: {document}")
+if not isinstance(document.get("uptime_s"), int):
+    raise SystemExit(f"local /health has no integer uptime_s: {document}")
+print(f"role {document['role']}, scope {document['scope']}, devices {document['devices']}")
+PY
+)"; then
+    fail "device /health did not report the local hub scope"
+fi
+pass "device /health reports the local hub scope ($LOCAL_HEALTH)"
+
+request device-local-session GET "$DEVICE_BASE/session" ""
+assert_status 200 "device GET /session (local)"
+if ! LOCAL_SESSION="$(python3 - "$LAST_BODY" "$HUB_ID" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("authenticated") is not True:
+    raise SystemExit(f"local /session is not the trusted local shape: {document}")
+if document.get("via") != "local" or document.get("scope") != "local":
+    raise SystemExit(f"local /session does not name the local scope: {document}")
+if document.get("device_id") != sys.argv[2]:
+    raise SystemExit(f"local /session names device {document.get('device_id')!r}, not the hub {sys.argv[2]}")
+print(f"device {document['device_id'][:12]}…, via {document['via']}, scope {document['scope']}")
+PY
+)"; then
+    fail "device /session did not answer the local scope shape"
+fi
+pass "device /session reports the trusted local scope ($LOCAL_SESSION)"
+
+# --- MCP on the loopback listener: initialize -> notifications/initialized -> tools/list -> tools/call
+# The install token is the loopback MCP bearer, exactly as before; the hub role does not change it.
+TOKEN="$(tr -d '\r\n' <"$DEVICE_DATA/token")" || fail "cannot read the device install token"
+case "$TOKEN" in
+    ''|*[!0-9a-f]*) fail "the install token is not lowercase hex" ;;
+esac
+[ "${#TOKEN}" -eq 64 ] || fail "the install token is ${#TOKEN} characters, not 64"
+pass "device install token file is 64 lowercase hex characters (32 bytes)"
 MCP_URL="$DEVICE_BASE/mcp"
 AUTH=(-H "Authorization: Bearer $TOKEN")
 MCP_HEADERS=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
-INIT_REQUEST='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke-local","version":"0.1.0"}}}'
+INIT_REQUEST='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke-entry-door","version":"0.1.0"}}}'
 
 request mcp-initialize POST "$MCP_URL" "$INIT_REQUEST" "${AUTH[@]}" "${MCP_HEADERS[@]}"
 assert_status 200 "mcp initialize"
@@ -569,7 +662,7 @@ PY
 fi
 pass "mcp tools/call $MCP_TOOL returned a JSON-RPC result with no error ($CALL_SUMMARY)"
 
-# --- the record: audit and journal -------------------------------------------------------------
+# --- the device record: audit and journal ------------------------------------------------------
 AUDIT_FILE="$DEVICE_DATA/events.jsonl"
 deadline=$((SECONDS + 5))
 while [ "$SECONDS" -lt "$deadline" ]; do
@@ -619,8 +712,29 @@ PY
 fi
 pass "device audit events.jsonl records $MCP_TOOL ($AUDIT_SUMMARY)"
 
+# The one-shot designation writes its own journal row to the same file; the hub boot's
+# device.started and the MCP call pair are in record.db.
+if ! python3 - "$AUDIT_FILE" <<'PY'
+import json
+import sys
+
+rows = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if line:
+        try:
+            rows.append(json.loads(line))
+        except Exception:
+            pass
+if not any(row.get("tool") == "hub.designate" for row in rows):
+    raise SystemExit("events.jsonl has no hub.designate row for the one-shot")
+PY
+then
+    fail "device audit events.jsonl has no hub.designate row for the one-shot"
+fi
+pass "device audit events.jsonl records the one-shot hub.designate row"
+
 RECORD_FILE="$DEVICE_DATA/record.db"
-# The committed SQLite feed owns startup and the successful same-trace call pair.
 if ! CALL_PAIR="$(python3 - "$RECORD_FILE" "$MCP_TOOL" <<'PY'
 import json
 from pathlib import Path
@@ -690,17 +804,8 @@ fi
 pass "device journal record.db contains device.started"
 pass "device journal carries the call pair ($CALL_PAIR)"
 
-# --- the entry door (the console leg's replacement) ---------------------------------------------
-# The device process above already serves the door on its TLS listener. `GET /health` is the
-# entry's own probe — the console leg's `/health` question, answered by the door itself.
-ENTRY_BASE="https://localhost:$ENTRY_PORT"
-
-if ! wait_for_200_entry "$ENTRY_BASE/health" entry-health 15; then
-    fail "entry GET /health did not answer 200 within 15 s"
-fi
-ENTRY_HEALTH_BODY="$LAST_BODY"
-pass "entry GET /health -> HTTP 200"
-
+# --- the hub entry: health, page and assets, identity, session/auth, gates, doors --------------
+# GET /health: the entry's own probe — role hub, entry true, the hub's self-enrolled device row.
 if ! ENTRY_HEALTH="$(python3 - "$ENTRY_HEALTH_BODY" <<'PY'
 import json
 import sys
@@ -710,40 +815,85 @@ if document.get("status") != "ok":
     raise SystemExit(f"health status is {document.get('status')!r}: {document}")
 if document.get("entry") is not True:
     raise SystemExit(f"health does not report the entry door: {document}")
+if document.get("role") != "hub" or document.get("scope") != "hub":
+    raise SystemExit(f"entry /health does not report the hub role/scope: {document}")
 if not isinstance(document.get("version"), str):
     raise SystemExit(f"health has no version string: {document}")
 if not isinstance(document.get("uptime_s"), int):
     raise SystemExit(f"health has no integer uptime_s: {document}")
-print(f"version {document['version']}")
+if document.get("devices") != 1:
+    raise SystemExit(f"entry /health devices is {document.get('devices')}, not the hub row alone")
+for key in ("online", "control_pending", "control_stuck"):
+    if not isinstance(document.get(key), int):
+        raise SystemExit(f"entry /health has no integer {key}: {document}")
+features = document.get("features")
+if not isinstance(features, dict):
+    raise SystemExit(f"entry /health has no features object: {document}")
+for key in ("assertion", "service_uri", "resolve", "data_plane", "presence_view", "control_ack"):
+    if not isinstance(features.get(key), int):
+        raise SystemExit(f"entry /health features has no integer {key}: {features}")
+if features["assertion"] != 1 or features["service_uri"] != 1 or features["data_plane"] != 1:
+    raise SystemExit(f"entry /health features do not advertise the mounted control plane: {features}")
+print(f"version {document['version']}, devices {document['devices']}, features assertion {features['assertion']}")
 PY
 )"; then
-    fail "entry /health did not report status ok with entry true"
+    fail "entry /health did not report status ok with entry true and the hub facts"
 fi
-pass "entry /health reports status ok ($ENTRY_HEALTH)"
+pass "entry /health reports status ok, entry true, role hub ($ENTRY_HEALTH)"
 
-# The page proof the console leg carried, now through the door: `GET /` is the static page
-# role's React page, served by the device entry (no console process exists in this smoke).
+# The page and its brand assets are the entry's own (C5c-3 moved the page origin here).
 entry_request entry-root GET "$ENTRY_BASE/" ""
 assert_status 200 "entry GET /"
 if ! grep -qF '<div id="root"></div>' "$LAST_BODY"; then
     fail "entry GET / is not the embedded React page (no <div id=\"root\"></div>)"
 fi
-pass 'entry GET / serves the embedded React page (<div id="root"></div>)'
+if ! grep -qi '^content-type:[[:space:]]*text/html' "$LAST_HDR"; then
+    fail "entry GET / is not text/html"
+fi
+if ! grep -qi '^cache-control:[[:space:]]*no-store' "$LAST_HDR" \
+    || ! grep -qi '^x-frame-options:[[:space:]]*DENY' "$LAST_HDR" \
+    || ! grep -qi '^x-content-type-options:[[:space:]]*nosniff' "$LAST_HDR"; then
+    fail "entry GET / is missing the door's no-store / framing / sniffing headers"
+fi
+if ! cmp -s "$LOCAL_PAGE" "$LAST_BODY"; then
+    fail "entry GET / bytes differ from the local page bytes (both are the embedded page)"
+fi
+pass 'entry GET / serves the embedded React page with the door headers and the same bytes as the local page'
 
-# The signed identity document: the door signs the caller-chosen nonce with the device identity
-# it minted at startup (`load_or_mint` under --data). Shape assertions only — signature
-# verification over the canonical message is the entry unit suites' proof; this leg proves the
-# real binary's door loads the identity and signs.
+entry_request entry-app GET "$ENTRY_BASE/app" ""
+assert_status 200 "entry GET /app"
+if ! cmp -s "$LOCAL_PAGE" "$LAST_BODY"; then
+    fail "entry GET /app bytes differ from the embedded page"
+fi
+pass "entry GET /app serves the same embedded page"
+
+for asset in /favicon.ico /assets/icon.png /assets/icon-16.png /assets/icon-32.png; do
+    entry_request "entry-asset" GET "$ENTRY_BASE$asset" ""
+    assert_status 200 "entry GET $asset"
+    if ! grep -qi '^content-type:[[:space:]]*image/png' "$LAST_HDR"; then
+        fail "entry GET $asset is not image/png"
+    fi
+    if [ ! -s "$LAST_BODY" ]; then
+        fail "entry GET $asset returned an empty body"
+    fi
+done
+pass "entry serves the brand assets as non-empty image/png"
+
+# The signed identity document: proxy mode only (the reverse proxy owns TLS), device_id = this
+# hub's mesh identity, nonce echoed, and the Ed25519 signature verified against that public key.
 NONCE="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" || fail "could not mint a nonce"
 entry_request entry-identity GET "$ENTRY_BASE/entry/identity?nonce=$NONCE" ""
 assert_status 200 "entry GET /entry/identity"
-if ! IDENTITY_SUMMARY="$(python3 - "$LAST_BODY" "$NONCE" <<'PY'
+if ! IDENTITY_SUMMARY="$(python3 - "$LAST_BODY" "$NONCE" "$HUB_ID" <<'PY'
+import base64
 import json
 import re
+import subprocess
 import sys
+import tempfile
 
 document = json.load(open(sys.argv[1], encoding="utf-8"))
-nonce = sys.argv[2]
+nonce, hub_id = sys.argv[2], sys.argv[3]
 if document.get("schema") != "entry.identity.v1":
     raise SystemExit(f"unexpected schema: {document}")
 if document.get("nonce") != nonce:
@@ -752,26 +902,74 @@ if document.get("host") != "localhost":
     raise SystemExit(f"the document names another host: {document}")
 device_id = document.get("device_id") or ""
 signature = document.get("signature") or ""
-if not re.fullmatch(r"[0-9a-f]{64}", device_id):
-    raise SystemExit(f"device_id is not 64 lowercase hex: {device_id!r}")
+issued_at_ms = document.get("issued_at_ms")
+if device_id != hub_id:
+    raise SystemExit(f"the document names device {device_id!r}, not the fixture hub {hub_id}")
 if not re.fullmatch(r"[0-9a-f]{128}", signature):
     raise SystemExit(f"signature is not 128 lowercase hex: {signature!r}")
+if not isinstance(issued_at_ms, int) or issued_at_ms <= 0:
+    raise SystemExit(f"issued_at_ms is not a positive integer: {issued_at_ms!r}")
 tls = document.get("tls") or {}
-if tls.get("mode") != "direct":
-    raise SystemExit(f"tls mode is not direct: {document}")
-spki = tls.get("spki_sha256") or ""
-if not re.fullmatch(r"[0-9a-f]{64}", spki):
-    raise SystemExit(f"spki_sha256 is not 64 lowercase hex: {spki!r}")
-print(f"device {device_id[:16]}…, signature {signature[:16]}…")
+if tls.get("mode") != "proxy":
+    raise SystemExit(f"tls mode is not proxy: {document}")
+if tls.get("spki_sha256") is not None:
+    raise SystemExit(f"proxy mode must carry no spki pin: {document}")
+message = "\n".join(
+    [
+        "entry.identity.v1",
+        device_id,
+        "proxy",
+        "",
+        document["host"],
+        nonce,
+        str(issued_at_ms),
+    ]
+).encode("utf-8")
+public_der = bytes.fromhex("302a300506032b6570032100") + bytes.fromhex(device_id)
+public_body = base64.b64encode(public_der).decode("ascii")
+public_pem = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    + "\n".join(public_body[i : i + 64] for i in range(0, len(public_body), 64))
+    + "\n-----END PUBLIC KEY-----\n"
+)
+with tempfile.TemporaryDirectory() as work:
+    message_path = f"{work}/message.bin"
+    signature_path = f"{work}/signature.bin"
+    key_path = f"{work}/device.pub.pem"
+    open(message_path, "wb").write(message)
+    open(signature_path, "wb").write(bytes.fromhex(signature))
+    open(key_path, "w", encoding="utf-8").write(public_pem)
+    check = subprocess.run(
+        [
+            "openssl",
+            "pkeyutl",
+            "-verify",
+            "-rawin",
+            "-pubin",
+            "-inkey",
+            key_path,
+            "-in",
+            message_path,
+            "-sigfile",
+            signature_path,
+        ],
+        capture_output=True,
+    )
+    if check.returncode != 0:
+        detail = check.stderr.decode("utf-8", "replace").strip()
+        raise SystemExit(f"the identity signature does not verify against device_id: {detail}")
+print(f"device {device_id[:12]}…, issued_at_ms {issued_at_ms}, signature verified")
 PY
 )"; then
-    fail "entry /entry/identity did not answer the signed identity document"
+    fail "entry /entry/identity did not answer the signed proxy-mode identity document"
 fi
-pass "entry /entry/identity is the signed identity document ($IDENTITY_SUMMARY)"
+pass "entry /entry/identity is the signed proxy-mode identity document ($IDENTITY_SUMMARY)"
 
-# Without a control plane the door is C3-2's: the page is served and `/session` answers the
-# signed-out shape the page already reads. A configured control plane is the C5b harness, not
-# this smoke's to invent (see the header).
+entry_request entry-identity-nonce GET "$ENTRY_BASE/entry/identity" ""
+assert_entry_error 400 nonce_required "entry GET /entry/identity without a nonce"
+
+# Signed-out /session, cookie-clearing /logout, and the sign-in body/CSRF gates. No authenticated
+# session is claimed (the /auth exchange is C5c-1/2's); the closed shapes are real.
 entry_request entry-session GET "$ENTRY_BASE/session" ""
 assert_status 200 "entry GET /session"
 if ! python3 - "$LAST_BODY" <<'PY'
@@ -781,24 +979,173 @@ import sys
 document = json.load(open(sys.argv[1], encoding="utf-8"))
 if document.get("authenticated") is not False:
     raise SystemExit(f"session is not the signed-out shape: {document}")
-if document.get("via") != "entry":
-    raise SystemExit(f"session does not name the entry: {document}")
+if document.get("via") != "entry" or document.get("scope") != "hub":
+    raise SystemExit(f"session does not name the entry hub scope: {document}")
+if document.get("email") is not None:
+    raise SystemExit(f"session carries an email: {document}")
+if "access" in document:
+    raise SystemExit(f"session still carries the retired access facts: {document}")
 PY
 then
-    fail "entry /session did not answer the signed-out entry shape"
+    fail "entry /session did not answer the signed-out entry hub shape"
 fi
-pass "entry GET /session reports the signed-out entry shape"
+if ! grep -qi '^set-cookie:.*summrise_entry=' "$LAST_HDR" \
+    || ! grep -qi '^set-cookie:.*summrise_entry_refresh=' "$LAST_HDR"; then
+    fail "signed-out /session did not clear both entry cookies"
+fi
+pass "entry GET /session reports the signed-out entry hub shape and clears cookies"
 
-# The unauthenticated `/entry/mcp` refusal, pinned for THIS fixture configuration only (see the
-# header): no `--entry-control-plane`, no mesh broker and a placeholder-key build leave the
-# browser call door unmounted, `/entry/mcp` has no matrix row, and the fallback demultiplexer
-# answers the closed 404 below. The probe is the loopback leg's own `initialize` body with the
-# MCP headers but deliberately NO credential (no `Authorization`, no principal header). This pin
-# FAILs if the door instead routes the call — a mounted browser handler would refuse 401
-# `unauthorized` unauthenticated, and a routed assertion exchange would answer 200 with a
-# JSON-RPC `result` — because both the status and the body fields below would differ.
+entry_request entry-logout POST "$ENTRY_BASE/logout" ""
+assert_status 200 "entry POST /logout without a session"
+if ! python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document != {}:
+    raise SystemExit(f"logout answered {document}, not the closed empty object")
+PY
+then
+    fail "entry POST /logout did not answer {}"
+fi
+if ! grep -qi '^set-cookie:.*summrise_entry=' "$LAST_HDR" \
+    || ! grep -qi '^set-cookie:.*summrise_entry_refresh=' "$LAST_HDR"; then
+    fail "logout did not clear both entry cookies"
+fi
+pass "entry POST /logout clears both cookies and answers {}"
+
+entry_request entry-auth-no-json POST "$ENTRY_BASE/auth" '{}'
+assert_entry_error 415 bad_request "entry POST /auth without a JSON content type"
+
+entry_request entry-auth-empty POST "$ENTRY_BASE/auth" '{}' -H 'Content-Type: application/json'
+assert_entry_error 400 bad_request "entry POST /auth with neither token nor code"
+
+entry_request entry-auth-foreign POST "$ENTRY_BASE/auth" '{}' \
+    -H 'Content-Type: application/json' -H 'Origin: https://evil.example'
+assert_entry_error 403 entry_cross_origin "entry POST /auth from a foreign origin"
+
+entry_request entry-next-no-code GET "$ENTRY_BASE/next" ""
+assert_entry_error 400 bad_request "entry GET /next without a code"
+
+# The S3b events feed is mounted on the hub entry and needs the assertion cookie.
+entry_request entry-events GET "$ENTRY_BASE/events" ""
+assert_status 401 "entry GET /events without an assertion cookie"
+if ! EVENTS_REFUSAL="$(python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("error") != "entry_auth_required":
+    raise SystemExit(f"events refusal carries another code: {document}")
+if document.get("route") != "events.stream":
+    raise SystemExit(f"events refusal names another route: {document}")
+if document.get("status") != 401:
+    raise SystemExit(f"events refusal does not carry its integer status: {document}")
+print("route events.stream, error entry_auth_required")
+PY
+)"; then
+    fail "entry GET /events did not answer the closed assertion refusal"
+fi
+if ! grep -qi '^content-type:[[:space:]]*application/json' "$LAST_HDR" \
+    || ! grep -qi '^cache-control:[[:space:]]*no-store' "$LAST_HDR"; then
+    fail "entry /events refusal is not application/json with cache-control no-store"
+fi
+pass "entry GET /events refuses a missing assertion ($EVENTS_REFUSAL)"
+
+# The M3b control mount is real on this hub: a control row without the assertion cookie is the
+# closed auth refusal (not 404/501), and the origin policy runs before the assertion check.
+entry_request entry-workspace GET "$ENTRY_BASE/workspace" ""
+assert_status 401 "entry GET /workspace without an assertion cookie"
+if ! python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("error") != "entry_auth_required" or document.get("status") != 401:
+    raise SystemExit(f"control row refusal is not the closed auth refusal: {document}")
+PY
+then
+    fail "control row GET /workspace did not answer entry_auth_required"
+fi
+pass "entry GET /workspace (control mount) -> HTTP 401 entry_auth_required"
+
+entry_request entry-control-foreign POST "$ENTRY_BASE/workspace/policy" '{}' \
+    -H 'Content-Type: application/json' \
+    -H 'Cookie: summrise_entry=deadbeef; summrise_entry_refresh=deadbeef' \
+    -H 'Origin: https://evil.example'
+assert_entry_error 403 entry_cross_origin "entry POST /workspace/policy with a cookie from a foreign origin"
+
+entry_request entry-control-same-origin POST "$ENTRY_BASE/workspace/policy" '{}' \
+    -H 'Content-Type: application/json' \
+    -H 'Cookie: summrise_entry=deadbeef; summrise_entry_refresh=deadbeef' \
+    -H "Origin: http://localhost:$ENTRY_PORT"
+assert_entry_error 401 entry_auth_required "entry POST /workspace/policy with a bad cookie from this origin"
+
+# The S4 hub MCP doors are mounted on the hub entry: their unauthenticated shapes are closed
+# refusals, never a JSON-RPC answer and never the pre-S4 fallback.
+entry_request entry-mcp-proxy POST "$ENTRY_BASE/mcp" \
+    "{\"device_id\":\"$HUB_ID\",\"request\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"state.get\",\"arguments\":{}}}}" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json'
+assert_status 401 "entry POST /mcp (principal proxy) without a credential"
+if ! python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document != {"error": "unauthorized"}:
+    raise SystemExit(f"/mcp refusal is not the closed unauthorized code: {document}")
+PY
+then
+    fail "entry POST /mcp did not answer the closed unauthorized refusal"
+fi
+pass "entry POST /mcp (principal proxy) -> HTTP 401 unauthorized"
+
+entry_request entry-mcp-all POST "$ENTRY_BASE/mcp/all" "$INIT_REQUEST" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json'
+assert_status 401 "entry POST /mcp/all without a bearer"
+if ! grep -qi '^www-authenticate:[[:space:]]*Bearer realm="summrise-console"' "$LAST_HDR"; then
+    fail "entry POST /mcp/all refusal carries no bearer challenge"
+fi
+if ! python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("error") != "unauthorized":
+    raise SystemExit(f"/mcp/all refusal carries another error: {document}")
+message = document.get("message")
+if not isinstance(message, str) or "/mcp/all" not in message:
+    raise SystemExit(f"/mcp/all refusal does not name its door: {document}")
+PY
+then
+    fail "entry POST /mcp/all did not answer the closed bearer refusal"
+fi
+pass "entry POST /mcp/all -> HTTP 401 with the bearer challenge"
+
+entry_request entry-mcp-device POST "$ENTRY_BASE/mcp/$HUB_ID" "$INIT_REQUEST" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json'
+assert_status 401 "entry POST /mcp/<device> without a bearer"
+if ! grep -qi '^www-authenticate:[[:space:]]*Bearer realm="summrise-console"' "$LAST_HDR"; then
+    fail "entry POST /mcp/<device> refusal carries no bearer challenge"
+fi
+if ! python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if document.get("error") != "unauthorized":
+    raise SystemExit(f"/mcp/<device> refusal carries another error: {document}")
+PY
+then
+    fail "entry POST /mcp/<device> did not answer the closed bearer refusal"
+fi
+pass "entry POST /mcp/<device> -> HTTP 401 with the bearer challenge"
+
+# The browser call door /entry/mcp is off in this configuration (pinned root is present, but no
+# mesh broker is configured), so the route is not mounted: the closed unknown-route 404. See the
+# header boundary.
 entry_request entry-mcp-unauthenticated POST "$ENTRY_BASE/entry/mcp" "$INIT_REQUEST" "${MCP_HEADERS[@]}"
-assert_status 404 "entry POST /entry/mcp unauthenticated"
+assert_status 404 "entry POST /entry/mcp unauthenticated (no mesh broker: browser door off)"
 if ! ENTRY_MCP_REFUSAL="$(python3 - "$LAST_BODY" <<'PY'
 import json
 import sys
@@ -825,8 +1172,6 @@ if ! grep -qi '^content-type:[[:space:]]*application/json' "$LAST_HDR" \
 fi
 pass "entry POST /entry/mcp refusal is application/json with cache-control no-store"
 
-# The mounted browser route is POST-only, and unmounted it shares the fallback's `Unknown`
-# classification, so GET is refused with the same closed 404 — never a JSON-RPC answer.
 entry_request entry-mcp-get GET "$ENTRY_BASE/entry/mcp" ""
 if [ "$LAST_STATUS" != "404" ] || ! grep -qF '"error":"entry_route_unknown"' "$LAST_BODY"; then
     fail "entry GET /entry/mcp: expected HTTP 404 entry_route_unknown, got HTTP ${LAST_STATUS:-<none>}"
@@ -841,12 +1186,15 @@ if [ "$LAST_STATUS" != "421" ] || ! grep -qF 'host_not_allowed' "$LAST_BODY"; th
 fi
 pass "entry GET /health with a foreign Host -> HTTP 421 (host_not_allowed)"
 
-# No loopback route is ever merged into the door: the bootstrap that mints this boot's panel
-# ticket is loopback-only, and the entry port must not serve it.
-entry_request entry-panel-bootstrap GET "$ENTRY_BASE/api/panel/bootstrap" ""
-if [ "$LAST_STATUS" = "200" ]; then
-    fail "entry door served the loopback /api/panel/bootstrap (HTTP 200)"
-fi
-pass "entry door does not serve the loopback /api/panel/bootstrap (HTTP $LAST_STATUS)"
+# No loopback route is ever merged into the door: the local entry's own API answers only on the
+# local port, and the entry answers the unknown-route shape for those paths.
+for path in /api/panel /api/panel/bootstrap /api/health; do
+    label="entry-loopback$(printf '%s' "$path" | tr '/' '-')"
+    entry_request "$label" GET "$ENTRY_BASE$path" ""
+    if [ "$LAST_STATUS" != "404" ] || ! grep -qF '"error":"entry_route_unknown"' "$LAST_BODY"; then
+        fail "entry $path: expected HTTP 404 entry_route_unknown, got HTTP ${LAST_STATUS:-<none>}"
+    fi
+done
+pass "entry door serves none of the loopback API paths (404 entry_route_unknown)"
 
 printf 'SMOKE OK\n'

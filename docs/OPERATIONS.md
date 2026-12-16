@@ -426,65 +426,95 @@ the console ([console-deploy.md](console-deploy.md) has the start and rollback c
 delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
 part of it.
 
-## The entry door (device-hosted page over TLS)
+## The hub entry (page, identity and doors)
 
-A device can serve the embedded operator page (and its brand assets), the `/events` stream and a
-signed identity document over TLS on an explicitly configured address. There is no page directory
-and no page-manifest override: the page is compiled into the device and served from the entry. It
-is **off by default**: with no `public_bind` the device binds only `127.0.0.1:<port>` exactly as
-before, and no certificate or identity is read.
-
-`entry.json` lives under the device data directory and must be private to its owner (0600 on
-Unix, a protected DACL on Windows):
+Only a **hub-role** device serves the entry: `<data>/role.json` names `"role": "hub"` and its
+`entry` block. The custody facts in the same file are described under
+[The hub role and key custody](#the-hub-role-and-key-custody-m4a). TLS is the reverse proxy's,
+never the entry's: `entry.bind` is loopback-only and the entry speaks plain HTTP behind the proxy.
+There is no `entry.json`, no `--entry-cert`/`--entry-key` flag and no page directory — the page is
+compiled into the binary and served by the entry.
 
 ```json
 {
-  "public_bind": "0.0.0.0:7738",
-  "tls_cert_file": "C:\\ProgramData\\SummriseBridge\\entry\\leaf.pem",
-  "tls_key_file": "C:\\ProgramData\\SummriseBridge\\entry\\leaf-key.pem",
-  "allowed_hosts": ["9vh.summrise.internal"],
-  "trusted_proxy": "100.85.163.159"
+  "role": "hub",
+  "entry": {
+    "bind": "127.0.0.1:7736",
+    "allowed_hosts": ["console.example"],
+    "trusted_proxy": "127.0.0.1"
+  }
 }
 ```
 
-- `public_bind` absent = the door is off. Present requires `tls_cert_file`, `tls_key_file` and a
-  non-empty `allowed_hosts`; a half-configured door is a startup error and no listener is bound.
-- `allowed_hosts` are the `Host` values answered (lowercase; the port is not part of the name).
-  Everything else is refused with 421, which is the DNS-rebinding guard.
-- `trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` survive the
-  hygiene layer; every other forwarded or identity header is stripped before a handler runs. Those
-  headers are never an operator identity (the entry signs in only through an explicit `/auth`
-  exchange). When the proxy terminates TLS, `/entry/identity` reports `"mode":"proxy"` and a null
-  `spki_sha256` - a weaker pin (device id only).
+- `entry.allowed_hosts` are the `Host` names answered (lowercase; the port is not part of the
+  name). Every other `Host` is refused with `421 {"error":"host_not_allowed"}` before a handler
+  runs — the DNS-rebinding guard.
+- `entry.trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` survive
+  the hygiene layer; those headers are never an operator identity (the entry signs in only through
+  its own `/auth` exchange).
+- Development overrides: `--entry-bind`, `--entry-host` (repeatable), `--entry-trusted-proxy`,
+  `--role hub`. There are no TLS flags and no page-directory override.
+- The page is the hub page at `/` and `/app` (a `?code=` query on `/` forwards to `/next`), with
+  `/favicon.ico` and `/assets/icon{,-16,-32}.png`; every answer carries `cache-control: no-store`
+  and the page hardening (`x-frame-options: DENY`, `x-content-type-options: nosniff`,
+  `referrer-policy: no-referrer`, and a CSP that forbids framing, a foreign base, foreign form
+  posts and plugins).
+- `GET /health` is the entry's probe:
+  `{"status":"ok","entry":true,"role":"hub","scope":"hub","version":"…","uptime_s":N,"devices":N,
+  "online":N,"control_pending":N,"control_stuck":N,"features":{"assertion":N,"service_uri":N,
+  "resolve":N,"data_plane":N,"presence_view":N,"control_ack":N}}`. `devices` counts the workspace
+  registry (the hub row plus enrolled nodes); `online` stays 0 until presence is wired.
+- `GET /session` without a session answers `{"authenticated":false,"email":null,"via":"entry",
+  "scope":"hub"}` and clears both cookies; an authenticated session adds `principal_id`,
+  `workspace`, `role` and `expires_at_ms`. `POST /logout` clears both cookies and answers `{}`.
+- `GET /entry/identity?nonce=<32..128 lowercase hex>` is the signed proxy-mode identity document:
+  `{"schema":"entry.identity.v1","device_id":"<64 hex>","tls":{"mode":"proxy","spki_sha256":null},
+  "host":"<allowed host>","nonce":"<echo>","issued_at_ms":<ms>,"signature":"<128 hex>"}`. The
+  device signs the newline-joined lines `entry.identity.v1`, device id, `proxy`, empty spki, host,
+  nonce, `issued_at_ms` with its mesh identity key (`<data>/identity.key`); a page pins
+  `device_id`. `tls.mode` is `proxy` because TLS is the proxy's; the entry never reads a
+  certificate. A missing nonce is `400 nonce_required`.
+- `POST /auth` (`{"token":…}` or `{"code":…}`) and `GET /next?code=…` are the entry's sign-in
+  routes, origin-checked; `/auth` requires `Content-Type: application/json`. The exchange is not
+  wired on this tree yet (C5c-1/2: `LocalControlPlane` answers unavailable), so a well-formed
+  sign-in answers `503 entry_upstream_unavailable`; a malformed body or a missing JSON content
+  type answers 400/415 `bad_request`, and a foreign origin `403 entry_cross_origin`. The operator
+  routes that mint codes and tokens are the
+  in-process control mount, behind the assertion cookie.
+- `GET /events` is the entry-local event feed; without the assertion cookie it answers
+  `401 {"error":"entry_auth_required","route":"events.stream","status":401}`.
+- Control rows (`/workspace`, `/workspace/policy`, …) and the MCP doors are mounted in-process on
+  the hub entry. A control request from a foreign origin is `403 entry_cross_origin` before
+  verification; a missing or bad assertion is `401 entry_auth_required`. The principal door
+  `POST /mcp` without a credential is `401 {"error":"unauthorized"}`; the bearer doors
+  (`/mcp/all`, `/mcp/<device>`) answer `401` with `WWW-Authenticate: Bearer
+  realm="summrise-console"`. `POST /devices` is the one pre-auth route (enrollment).
+  `POST /entry/mcp` is the browser call door: it mounts only when a resolved root anchor and a
+  mesh broker exist (on by default; `SUMMRISE_P5_ENTRY=0` disables), and without the mesh facts
+  the route is the closed `404 entry_route_unknown`. Loopback APIs (`/api/panel`, `/api/health`)
+  are never merged into the entry; they answer `404 entry_route_unknown` there.
+- `GET /devices/:id/channel` is refused on the hub entry (`403 entry_route_refused`): channel
+  sockets stay on the topology that owns them.
 
-The development flags override the file fact by fact: `--entry-bind`, `--entry-cert`,
-`--entry-key`, `--entry-host` (repeatable), `--entry-trusted-proxy`. There is no page-directory
-override (flag or environment variable): the entry always serves the embedded page.
+**Verify** (dev host, plain HTTP; through the proxy use `https://<allowed host>`):
 
-`GET /entry/identity?nonce=<32..128 lowercase hex>` answers:
-
-```json
-{"schema":"entry.identity.v1","device_id":"<64 hex>",
- "tls":{"mode":"direct","spki_sha256":"<64 hex>"},
- "host":"9vh.summrise.internal","nonce":"<echo>","issued_at_ms":1765000000000,
- "signature":"<128 hex>"}
+```bash
+curl -s http://localhost:7736/health
+curl -s http://localhost:7736/ | head -c 200
+curl -s 'http://localhost:7736/entry/identity?nonce=<64 hex>'
+curl -s -X POST -H 'content-type: application/json' -d '{}' http://localhost:7736/auth
 ```
 
-The device signs the newline-joined lines `entry.identity.v1`, device id, mode, `spki_sha256`,
-host, nonce, `issued_at_ms` with the mesh identity key (`<data>/identity.key`). A page pins
-`device_id` and, on a direct connection, `spki_sha256` (SHA-256 of the leaf certificate's
-SubjectPublicKeyInfo).
+The smokes (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,
+`scripts/mirror-proof-entry.sh`) start their own hub fixtures through
+`scripts/hub-entry-fixture.sh` (the public test root `[0x31;32]`, never a production key) and drive
+these doors over loopback HTTP. The same loopback entry on a node still serves the device's own
+`/api/panel`, `/mcp` and local page (see `scripts/device-unix-smoke.sh`); the function-level
+assertions live in `device/device/src/entry/**/tests` and `device/device/tests/mcp_hub.rs`.
 
-**Certificate provisioning.** Use a certificate the browser trusts for the `allowed_hosts` name:
-a CA-issued certificate for the device host, or a fleet CA whose root is installed in the operator
-browser. A self-signed certificate still works for `curl --cacert`.
-
-**Verify.** `curl --cacert leaf.pem https://<host>:7738/` is the page;
-`curl --cacert leaf.pem 'https://<host>:7738/entry/identity?nonce=<32 hex>'` is the signed JSON;
-`curl http://<host>:7738/` fails before any HTTP answer.
-
-**Rollback.** Remove `entry.json` (or clear `public_bind`) and restart the device: the listener
-is gone and the loopback surface never changed. The certificate and key files may stay.
+**Rollback.** Stop the hub and remove `<data>/role.json` (or change `role` to `node`): the next
+start binds only the loopback listener and serves no entry. No entry-owned certificate or key
+exists to clean up.
 
 ## The hub role and key custody (M4a)
 
