@@ -1,10 +1,10 @@
 # Interfaces pending landing / survey — re-verify before Phase C
 
-Status at **main `414a30ac`** plus this C5d F2 branch (T4b S4b-console-J retirement, C5c-1 fixes and
-B-7 mesh admin landed; C5c-5, S2 and R1 pending; this branch carries the F2 refresh/login-code deploy
-allowlist; console crate still present pending C5e).
+Status at **main `b5fc8487`** plus this C5d F2 branch (T4b, s4b, C5c-1 fixes, B-7 mesh admin and F1
+page destructive consent landed; C5c-5, S2 and R1 pending; this branch carries the F2
+refresh/login-code deploy allowlist; console crate still present pending C5e).
 
-| ID | Interface / assumption | Status on `f68cac1b` | Parameterization / re-verify |
+| ID | Interface / assumption | Status on `b5fc8487` + F2 | Parameterization / re-verify |
 |---|---|---|---|
 | B-1 | `workspace.hub` binding on the hub | **Landed (M3b/M4a).** Migration copies the 5/7 present state files with `hub` unset; `summrise-device --designate-hub --data <data>` (hub stopped) binds `workspace.hub` and self-enrolls the hub row/pin; `--designate-hub` resolves the root anchor and epoch chain. `migrate-control-state.py import --designate-hub` runs it after the copy; `--hub-node-id` stays fixture/recovery only. | Re-verify on the candidate binary: `summrise-device --help` lists `--designate-hub`; `deploy/runbooks/control-store-migration.md`. |
 | B-2 | role.json custody paths | **Landed.** `device/device/src/config/role_file.rs` reads `role`/`entry`/`control` (store_dir, subkey_key_file, subkey_certificate_file, optional root_public_key_file, optional operator_token_file, min_epoch). `control.operator_token_file` is relative to `<data>` (no `..`, outside `control.store_dir`) and defaults to `secrets/operator.token`. Deployment uses `secrets/epoch-<N>.seed`, `secrets/epoch-<N>.cert.json`, `secrets/root.pub`, `secrets/operator.token`, `store_dir: "control"`. `install-hub.sh` renders `root_public_key_file: "secrets/root.pub"` (default; `--no-root-anchor` omits it) and `operator_token_file: "secrets/operator.token"`; `migrate-control-state.py --role-json` and `hub-acceptance.sh` B2 validate anchor/custody; `hub-ceremony.sh --check` validates the full shape. | Run `install-hub.sh --check-only` / the real binary against the rendered role.json; drift in field names is a STOP. |
