@@ -267,8 +267,9 @@ pub struct Fixture {
     pub fleet_token: String,
     /// Fleet token over B only (`Devices([node])`): the hub is registered but out of scope.
     pub fleet_b_only: String,
-    /// The hub's typed operator token at `<hub data>/operator.token`: signs a browser in at
-    /// `POST /auth` (the page's own real session path).
+    /// The hub's typed operator token at `<hub data>/secrets/operator.token` (the C5c-1 canonical
+    /// `control.operator_token_file`): signs a browser in at `POST /auth` (the page's own real
+    /// session path).
     pub operator_token: String,
     /// Device token for node B (`Device(node)`), tools `files.read`/`runs.exec`.
     pub node_token: String,
@@ -365,7 +366,7 @@ impl Fixture {
         let entry_addr = format!("127.0.0.1:{}", free_port());
         let operator_token = "6b".repeat(32);
         write_private(
-            &hub_data.join("operator.token"),
+            &hub_data.join("secrets/operator.token"),
             &format!("{operator_token}\n"),
         );
         write_private(
@@ -380,6 +381,7 @@ impl Fixture {
                     "store_dir": "control",
                     "subkey_key_file": "control/subkey.seed",
                     "subkey_certificate_file": "control/subkey.cert.json",
+                    "operator_token_file": "secrets/operator.token",
                     "min_epoch": 1,
                 },
             }))
