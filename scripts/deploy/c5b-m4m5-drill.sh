@@ -32,19 +32,19 @@
 #      (`grant_epoch` 2, `confirmed_at_ms`), write no refusal audit row for the admitted fact, keep
 #      the enrollment credential unchanged, and never write `peer-revocations.json` (revocations
 #      are not carried over P7).
-#   7. Token evidence: the pre-bump epoch-1 token is refused 401 (the hub writes one `denied` row
-#      `stale_epoch`), the legacy token still returns 200, and the fresh epoch-2 token returns 200
-#      through the hub entry to the node.
+#   7. Token evidence: the pre-bump epoch-1 token is refused 401 (the hub audit index, S4b
+#      `<hub>/audit.db`, records one `denied` row `stale_epoch`), the legacy token still returns
+#      200, and the fresh epoch-2 token returns 200 through the hub entry to the node.
 #   8. Records the post-confirmation rollback refusal: the epoch-1 backup is restored and the hub
 #      reopened at epoch 1; each node refuses the below-floor epoch-1 fact (`bad_grant`, audited),
 #      keeps its epoch-2 pin byte-for-byte and stays healthy. Restoring the epoch-2 state recovers
 #      the drill without touching any pin file.
 #   9. Writes machine-readable evidence under `--evidence-dir` (default
-#      `/mnt/build/lanes24/c5b-m4m5-drill/<UTC>`): `drill.jsonl` (one JSON line per check),
-#      `drill-summary.json`, `custody-t0-readiness.json` (schema `summrise-custody-t0-v1`, fixture
-#      only: the two root-signed subkey certificates are anchor-chain maintenance and do NOT
-#      count toward T0; no root-signed acceptance document exists), token proof JSONs, pin
-#      snapshots, role snapshot and the hub/node/broker/relay logs.
+#      `/mnt/build/lanes24/c5b-m4m5-drill/<UTC>`): `preflight.txt`, `drill.jsonl` (one JSON line
+#      per check), `drill-summary.json`, `custody-t0-readiness.json` (schema
+#      `summrise-custody-t0-v1`, fixture only: the two root-signed subkey certificates are
+#      anchor-chain maintenance and do NOT count toward T0; no root-signed acceptance document
+#      exists), token proof JSONs, pin snapshots, role snapshot and the hub/node/broker/relay logs.
 #
 # Safety / limits
 #   - Loopback only: the hub entry, hub local API, both node APIs, broker and relay bind
@@ -389,6 +389,26 @@ def cmd_assert_json(args):
     return 0
 
 
+def summarize_rows(rows):
+    deny_begins = [r for r in rows if r.get("event") == "begin" and r.get("decision") == "deny"]
+    failed_ends = [r for r in rows if r.get("event") == "end" and r.get("ok") is False]
+    bad_grant = [r for r in failed_ends if r.get("error_kind") == "bad_grant"]
+    denied = [r for r in rows if r.get("kind") == "denied"]
+    stale = [r for r in denied if r.get("detail") == "stale_epoch"]
+    epoch = [r for r in rows if r.get("kind") == "workspace.epoch"]
+    return {
+        "rows": len(rows),
+        "deny_begins": len(deny_begins),
+        "unknown_deny_begins": sum(1 for r in deny_begins if r.get("tool") == "(unknown)"),
+        "failed_ends": len(failed_ends),
+        "bad_grant_ends": len(bad_grant),
+        "denied_rows": len(denied),
+        "stale_denied": len(stale),
+        "epoch_rows": len(epoch),
+        "epoch_details": [r.get("detail") for r in epoch],
+    }
+
+
 def cmd_events_summary(args):
     if len(args) != 1:
         die("events-summary <events.jsonl>")
@@ -404,24 +424,29 @@ def cmd_events_summary(args):
                     rows.append(json.loads(line))
                 except ValueError:
                     pass
-    deny_begins = [r for r in rows if r.get("event") == "begin" and r.get("decision") == "deny"]
-    failed_ends = [r for r in rows if r.get("event") == "end" and r.get("ok") is False]
-    bad_grant = [r for r in failed_ends if r.get("error_kind") == "bad_grant"]
-    denied = [r for r in rows if r.get("kind") == "denied"]
-    stale = [r for r in denied if r.get("detail") == "stale_epoch"]
-    epoch = [r for r in rows if r.get("kind") == "workspace.epoch"]
-    out = {
-        "rows": len(rows),
-        "deny_begins": len(deny_begins),
-        "unknown_deny_begins": sum(1 for r in deny_begins if r.get("tool") == "(unknown)"),
-        "failed_ends": len(failed_ends),
-        "bad_grant_ends": len(bad_grant),
-        "denied_rows": len(denied),
-        "stale_denied": len(stale),
-        "epoch_rows": len(epoch),
-        "epoch_details": [r.get("detail") for r in epoch],
-    }
-    print(json.dumps(out, separators=(",", ":"), sort_keys=True))
+    print(json.dumps(summarize_rows(rows), separators=(",", ":"), sort_keys=True))
+    return 0
+
+
+def cmd_audit_summary(args):
+    """Read the hub audit index (`audit.db`, S4b): control rows and MCP-door `mcp`/`denied` rows."""
+    if len(args) != 1:
+        die("audit-summary <audit.db>")
+    import sqlite3
+
+    rows = []
+    path = args[0]
+    if os.path.exists(path):
+        conn = sqlite3.connect(path, timeout=10)
+        try:
+            for (raw,) in conn.execute("SELECT json FROM feed ORDER BY seq ASC"):
+                try:
+                    rows.append(json.loads(raw))
+                except ValueError:
+                    pass
+        finally:
+            conn.close()
+    print(json.dumps(summarize_rows(rows), separators=(",", ":"), sort_keys=True))
     return 0
 
 
@@ -465,6 +490,7 @@ COMMANDS = {
     "write-json": cmd_write_json,
     "assert-json": cmd_assert_json,
     "events-summary": cmd_events_summary,
+    "audit-summary": cmd_audit_summary,
     "proof-check": cmd_proof_check,
 }
 
@@ -608,7 +634,10 @@ wait_events() { # wait_events <desc> <timeout_s> <jsonl> <python-expr-over-summa
   local desc=$1 timeout=$2 jsonl=$3 expr=$4
   local deadline=$(( $(date +%s) + timeout ))
   while :; do
-    helper events-summary "$jsonl" >"$WORK/events-now.json" 2>/dev/null || true
+    case "$jsonl" in
+      *.db) helper audit-summary "$jsonl" >"$WORK/events-now.json" 2>/dev/null || true ;;
+      *) helper events-summary "$jsonl" >"$WORK/events-now.json" 2>/dev/null || true ;;
+    esac
     if python3 - "$WORK/events-now.json" "$expr" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -637,6 +666,12 @@ pin_sha() { sha256sum "$1/workspace-pin.json" | awk '{print $1}'; }
 # ---------------------------------------------------------------------------------------------
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STARTED_EPOCH="$(date +%s)"
+REPO_TIP="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null | head -n 1)" ]; then REPO_DIRTY=true; else REPO_DIRTY=false; fi
+HOST_NAME="$(hostname 2>/dev/null || echo unknown)"
+KERNEL="$(uname -sr 2>/dev/null || echo unknown)"
+DISK_FREE_MIB="$(df -Pm "$WORKDIR" 2>/dev/null | awk 'NR==2{print $4}' || true)"
+MEM_AVAILABLE_MIB="$(awk '/^MemAvailable:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || true)"
 say "M5 epoch-rotation drill (fixture custody, loopback only)"
 say "repo: $REPO"
 say "evidence: $EVIDENCE_DIR"
@@ -652,6 +687,9 @@ if [ "$PORTS_AUTO" -eq 1 ]; then
   HUB_RELAY="127.0.0.1:$RELAY_PORT"
 fi
 for port in "$ENTRY_PORT" "$HUB_API_PORT" "$NODE_A_PORT" "$NODE_B_PORT" "$BROKER_PORT" "$RELAY_PORT"; do
+  case "$port" in
+    7736|7737|8443|8444) die_usage "drill port $port collides with the live hub/mesh defaults (7736/7737/8443/8444); the fixture drill must never use them" ;;
+  esac
   if ! helper port-free "$port"; then
     die_usage "127.0.0.1:$port is already in use; stop the listener or pass --ports-auto"
   fi
@@ -696,7 +734,33 @@ helper write-json "$WORK/binaries.json" \
   relay="$RELAY_BIN" relay_sha256="$RELAY_SHA" \
   build_mode="$([ "$BUILD" -eq 1 ] && echo cargo-build || echo prebuilt)" \
   fixture_root_public_key="$FIXTURE_ROOT_PUB"
-check "preflight-binaries" device_sha256="$DEVICE_SHA" broker_sha256="$BROKER_SHA" relay_sha256="$RELAY_SHA"
+cat >"$EVIDENCE_DIR/preflight.txt" <<EOF
+utc_start: $STARTED_AT
+repo: $REPO
+repo_tip: $REPO_TIP
+repo_dirty: $REPO_DIRTY
+host: $HOST_NAME
+kernel: $KERNEL
+disk_free_mib: ${DISK_FREE_MIB:-unknown}
+mem_available_mib: ${MEM_AVAILABLE_MIB:-unknown}
+device: $DEVICE_BIN
+device_sha256: $DEVICE_SHA
+broker: $BROKER_BIN
+broker_sha256: $BROKER_SHA
+relay: $RELAY_BIN
+relay_sha256: $RELAY_SHA
+build_mode: $([ "$BUILD" -eq 1 ] && echo cargo-build || echo prebuilt)
+fixture_root_public_key: $FIXTURE_ROOT_PUB
+fixture_root_is_production: false
+ports_entry: 127.0.0.1:$ENTRY_PORT
+ports_hub_api: 127.0.0.1:$HUB_API_PORT
+ports_node_a: 127.0.0.1:$NODE_A_PORT
+ports_node_b: 127.0.0.1:$NODE_B_PORT
+ports_broker: 127.0.0.1:$BROKER_PORT
+ports_relay: 127.0.0.1:$RELAY_PORT
+live_ports_touched: none (7736/7737/8443/8444 refused)
+EOF
+check "preflight-binaries" repo_tip="$REPO_TIP" repo_dirty="$REPO_DIRTY" device_sha256="$DEVICE_SHA" broker_sha256="$BROKER_SHA" relay_sha256="$RELAY_SHA"
 check "preflight-fixture-pin" fixture_root_public_key="$FIXTURE_ROOT_PUB" production_binary_refused=true
 check "preflight-loopback-only" binds="127.0.0.1:$ENTRY_PORT,127.0.0.1:$HUB_API_PORT,127.0.0.1:$NODE_A_PORT,127.0.0.1:$NODE_B_PORT,127.0.0.1:$BROKER_PORT,127.0.0.1:$RELAY_PORT" public_bind=false
 
@@ -942,8 +1006,8 @@ positive_proof() { # positive_proof <name> <token_file> <out_name> <timeout_s>
 }
 positive_proof baseline-epoch-1 "$TOKEN_PRE_EPOCH1" baseline-epoch-1 30 || fail "epoch-1 token did not work at epoch 1"
 positive_proof baseline-legacy "$TOKEN_LEGACY" baseline-legacy 30 || fail "legacy token did not work at epoch 1"
-helper events-summary "$HUB_DATA/events.jsonl" >"$WORK/events-hub-baseline.json"
-helper assert-json "$WORK/events-hub-baseline.json" denied_rows 0 || fail "hub denied a token at epoch 1"
+helper audit-summary "$HUB_DATA/audit.db" >"$WORK/audit-hub-baseline.json"
+helper assert-json "$WORK/audit-hub-baseline.json" denied_rows 0 || fail "hub denied a token at epoch 1"
 check "baseline-tokens-epoch-1-and-legacy" epoch1_token=200 legacy_token=200 hub_denied=0
 
 # ---------------------------------------------------------------------------------------------
@@ -1069,13 +1133,17 @@ helper events-summary "$HUB_DATA/events.jsonl" >"$WORK/events-hub-bumped.json"
 # The rehearsal bump earlier in this run also left a workspace.epoch row in the same journal;
 # the real bump must append one more `grant_epoch 1 -> 2` row as the latest one.
 EPOCH_ROWS_AFTER_BUMP="$(helper json-get "$WORK/events-hub-bumped.json" epoch_rows)"
-python3 - "$WORK/events-hub-bumped.json" <<'PY'
+helper audit-summary "$HUB_DATA/audit.db" >"$WORK/audit-hub-bumped.json"
+python3 - "$WORK/events-hub-bumped.json" "$WORK/audit-hub-bumped.json" <<'PY'
 import json, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-assert doc["epoch_details"], doc["epoch_details"]
-assert doc["epoch_details"][-1] == "grant_epoch 1 -> 2", doc["epoch_details"]
+events = json.load(open(sys.argv[1], encoding="utf-8"))
+audit = json.load(open(sys.argv[2], encoding="utf-8"))
+assert events["epoch_details"], events["epoch_details"]
+assert events["epoch_details"][-1] == "grant_epoch 1 -> 2", events["epoch_details"]
+assert audit["epoch_details"], audit["epoch_details"]
+assert audit["epoch_details"][-1] == "grant_epoch 1 -> 2", audit["epoch_details"]
 PY
-check "bump-1-to-2" exit=0 epoch_rows="$EPOCH_ROWS_AFTER_BUMP" last_detail="grant_epoch 1 -> 2"
+check "bump-1-to-2" exit=0 event_epoch_rows="$EPOCH_ROWS_AFTER_BUMP" audit_epoch_rows="$(helper json-get "$WORK/audit-hub-bumped.json" epoch_rows)" last_detail="grant_epoch 1 -> 2"
 
 # Fresh epoch-2-bound token minted AFTER the bump (the control handler's grant_epoch shape).
 TOKEN_FRESH_EPOCH2="$WORK/secrets/fresh-epoch-2.token"
@@ -1169,12 +1237,12 @@ python3 "$REPO/scripts/deploy/hub-token-proof.py" \
   >"$WORK/proof-stale.out" 2>"$WORK/proof-stale.err" || STALE_RC=$?
 [ "$STALE_RC" = 1 ] || fail "the pre-bump epoch-1 token was not refused at epoch 2 (exit $STALE_RC)"
 helper proof-check "$STALE_OUT" 401 false stale >/dev/null || fail "the stale token refusal was not the expected 401 stale answer"
-wait_events "hub denied row stale_epoch" 20 "$HUB_DATA/events.jsonl" 's["stale_denied"] >= 1' || fail "no hub denied row with detail stale_epoch"
+wait_events "hub audit denied row stale_epoch" 20 "$HUB_DATA/audit.db" 's["stale_denied"] >= 1' || fail "no hub audit denied row with detail stale_epoch"
 positive_proof epoch-2-legacy "$TOKEN_LEGACY" epoch-2-legacy 30 || fail "the legacy token stopped working at epoch 2"
 positive_proof epoch-2-fresh "$TOKEN_FRESH_EPOCH2" epoch-2-fresh 30 || fail "the fresh epoch-2 token did not work at epoch 2"
-helper events-summary "$HUB_DATA/events.jsonl" >"$WORK/events-hub-epoch-2.json"
-helper assert-json "$WORK/events-hub-epoch-2.json" stale_denied 1 || fail "expected exactly one stale_epoch denial"
-helper assert-json "$WORK/events-hub-epoch-2.json" denied_rows 1 || fail "expected exactly one hub denied row (the stale token)"
+helper audit-summary "$HUB_DATA/audit.db" >"$WORK/audit-hub-epoch-2.json"
+helper assert-json "$WORK/audit-hub-epoch-2.json" stale_denied 1 || fail "expected exactly one stale_epoch audit denial"
+helper assert-json "$WORK/audit-hub-epoch-2.json" denied_rows 1 || fail "expected exactly one hub denied audit row (the stale token)"
 check "tokens-at-epoch-2" stale_epoch1_401=true stale_denied_rows=1 legacy_token_200=true fresh_epoch2_token_200=true
 
 # ---------------------------------------------------------------------------------------------
@@ -1284,13 +1352,16 @@ cat >"$EVIDENCE_DIR/checks.md" <<EOF
 - broker_sha256: $BROKER_SHA
 - relay_sha256: $RELAY_SHA
 - fixture_root_public_key: $FIXTURE_ROOT_PUB (public test root; never a production root)
-- evidence: drill.jsonl (checks), token-*.json (hub-token-proof), pins/ (pin snapshots),
-  custody-t0-readiness.json (T0/root-signing boundary), logs/, role.json
+- repo_tip: $REPO_TIP (dirty: $REPO_DIRTY)
+- host: $HOST_NAME / $KERNEL
+- evidence: preflight.txt, drill.jsonl (checks), token-*.json (hub-token-proof), pins/ (pin
+  snapshots), custody-t0-readiness.json (T0/root-signing boundary), logs/, role.json
 EOF
 
 helper write-json "$EVIDENCE_DIR/drill-summary.json" \
   schema=m5-drill-v1 verdict=pass drill_ok=true started_at="$STARTED_AT" finished_at="$FINISHED_AT" \
   duration_s="$DURATION" checks_ok="$CHECKS_OK" workspace="$WS" hub_id="$HUB_ID" \
+  repo_tip="$REPO_TIP" repo_dirty="$REPO_DIRTY" host="$HOST_NAME" kernel="$KERNEL" \
   nodes=@"$WORK/nodes.json" binaries=@"$WORK/binaries.json" ports=@"$WORK/ports.json" \
   custody_t0=@"$EVIDENCE_DIR/custody-t0-readiness.json" \
   evidence_dir="$EVIDENCE_DIR" \

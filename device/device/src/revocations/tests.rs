@@ -874,7 +874,12 @@ fn the_revocation_state_stays_pinned_and_unspoofable_across_a_rotation() {
 
     // The re-signed epoch-2 snapshot (the existing revocation channel, not P7) replaces the pin
     // and persists with its epoch-2 certificate; it keeps the earlier revocation.
-    let after = signed(3, &[&peer(0x11), &peer(0x22)], WORKSPACE, &rotation_signing());
+    let after = signed(
+        3,
+        &[&peer(0x11), &peer(0x22)],
+        WORKSPACE,
+        &rotation_signing(),
+    );
     assert_eq!(
         pin.apply_signed(
             &after,
@@ -888,7 +893,10 @@ fn the_revocation_state_stays_pinned_and_unspoofable_across_a_rotation() {
         Ok(Applied::Replaced)
     );
     assert_eq!(pin.epoch(), Some(3));
-    assert!(pin.is_revoked(&peer(0x11)), "an earlier revocation stays revoked");
+    assert!(
+        pin.is_revoked(&peer(0x11)),
+        "an earlier revocation stays revoked"
+    );
     assert!(pin.is_revoked(&peer(0x22)));
     let rotated_bytes = std::fs::read(pin.path()).expect("the pin file reads");
     let stored: serde_json::Value =

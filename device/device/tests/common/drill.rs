@@ -97,8 +97,9 @@ fn copy_tree(src: &Path, dst: &Path) {
         if file_type.is_dir() {
             copy_tree(&path, &target);
         } else if file_type.is_file() {
-            fs::copy(&path, &target)
-                .unwrap_or_else(|error| panic!("copy {} to {}: {error}", path.display(), target.display()));
+            fs::copy(&path, &target).unwrap_or_else(|error| {
+                panic!("copy {} to {}: {error}", path.display(), target.display())
+            });
             #[cfg(unix)]
             fs::set_permissions(&target, fs::Permissions::from_mode(0o600))
                 .expect("the copied private file is 0600");
@@ -176,7 +177,7 @@ impl Drill {
     pub async fn setup(node_count: usize) -> Drill {
         assert_binary_pin();
         assert!(
-            node_count >= 1 && node_count <= 2,
+            (1..=2).contains(&node_count),
             "the drill fixture supports one or two nodes"
         );
         let dir = TempDir::new("m5-drill");
@@ -199,10 +200,7 @@ impl Drill {
         fs::set_permissions(&holder, fs::Permissions::from_mode(0o700)).expect("holder dir 0700");
 
         let root_seed_file = holder.join("root.seed");
-        write_private(
-            &root_seed_file,
-            &format!("{}\n", hex(&ROOT_SEED)),
-        );
+        write_private(&root_seed_file, &format!("{}\n", hex(&ROOT_SEED)));
         write_private(
             &hub_data.join("secrets/root.pub"),
             &format!("{ROOT_PUBLIC_HEX}\n"),
@@ -213,10 +211,7 @@ impl Drill {
         );
         let entry_port = free_port();
         let hub_port = free_port();
-        write_private(
-            &hub_data.join("role.json"),
-            &role_json(entry_port, 1),
-        );
+        write_private(&hub_data.join("role.json"), &role_json(entry_port, 1));
 
         // Real ceremony: generate epoch-1 and pre-signed epoch-2 custody, then designate the hub
         // with the configured root anchor (the fixture build pin is the same root).
@@ -264,10 +259,7 @@ impl Drill {
                 fs::create_dir_all(path).expect("the node directory is creatable");
             }
             let id = public_hex(&seed);
-            write_private(
-                &data.join("identity.key"),
-                &format!("{}\n", hex(&seed)),
-            );
+            write_private(&data.join("identity.key"), &format!("{}\n", hex(&seed)));
             let code = format!(
                 "drill-{label}-{}-{}",
                 std::process::id(),
@@ -323,7 +315,10 @@ impl Drill {
     /// Start (or restart) the hub process at the epoch `role.json` names and wait for its entry
     /// `/health` to answer 200.
     pub async fn start_hub(&mut self) {
-        assert!(self.hub_child.is_none(), "the hub process is already running");
+        assert!(
+            self.hub_child.is_none(),
+            "the hub process is already running"
+        );
         let mut cmd = command(env!("CARGO_BIN_EXE_summrise-device"));
         cmd.arg("--install")
             .arg(&self.hub_install)
@@ -441,7 +436,10 @@ impl Drill {
         let url = format!("http://127.0.0.1:{port}/api/health");
         wait_http(
             &self.client,
-            self.nodes[index].child.as_mut().expect("node child is present"),
+            self.nodes[index]
+                .child
+                .as_mut()
+                .expect("node child is present"),
             &url,
             &logs,
             label,
@@ -625,6 +623,23 @@ impl Drill {
         read_events(&self.hub_data)
     }
 
+    /// The hub audit index (`<hub data>/audit.db`, S4b): control action rows (`workspace.epoch`,
+    /// `denied`) and the MCP doors' `mcp`/`denied` rows (`stale_epoch` etc.). The `entry_route`
+    /// ingress rows and the `workspace.epoch` event stay in `events.jsonl` (`hub_events`); the two
+    /// files are distinct — a token denial is recorded in the audit index, not in `events.jsonl`.
+    pub fn hub_audit_rows(&self) -> Vec<Value> {
+        let path = self.hub_data.join("audit.db");
+        let Ok(record) = summrise_record::Record::open_file(&path, 64 * 1024 * 1024) else {
+            return Vec::new();
+        };
+        let Ok(rows) = record.read_from(1) else {
+            return Vec::new();
+        };
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_str(&row.json).ok())
+            .collect()
+    }
+
     /// Node `index`'s `events.jsonl` (the device audit sink).
     pub fn node_events(&self, index: usize) -> Vec<Value> {
         read_events(&self.nodes[index].data)
@@ -666,7 +681,8 @@ impl Drill {
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            stdout.starts_with("control bump-epoch: ") && stdout.contains(&format!("epoch {expect} -> {next}")),
+            stdout.starts_with("control bump-epoch: ")
+                && stdout.contains(&format!("epoch {expect} -> {next}")),
             "bump output: {stdout}"
         );
         let workspace: Value = serde_json::from_str(
@@ -686,8 +702,7 @@ impl Drill {
         #[cfg(unix)]
         fs::set_permissions(&dst, fs::Permissions::from_mode(0o700)).expect("backup root 0700");
         copy_tree(&self.hub_data.join("control"), &dst.join("control"));
-        fs::copy(self.hub_data.join("role.json"), dst.join("role.json"))
-            .expect("backup role.json");
+        fs::copy(self.hub_data.join("role.json"), dst.join("role.json")).expect("backup role.json");
         #[cfg(unix)]
         fs::set_permissions(dst.join("role.json"), fs::Permissions::from_mode(0o600))
             .expect("backup role.json 0600");
@@ -826,7 +841,7 @@ impl Drill {
             .await
             .expect("the probe peer joins the broker");
         let channel = session
-            .connect(&peer.to_owned(), now_ms())
+            .connect(peer, now_ms())
             .await
             .expect("the probe peer dials the node");
         (session, channel)
@@ -834,10 +849,8 @@ impl Drill {
 
     /// Read the hub's `secrets/epoch-<epoch>.seed` seed (a test fixture root/subkey seed).
     pub fn subkey_seed(&self, epoch: u64) -> SigningKey {
-        let text = fs::read_to_string(
-            self.hub_data.join(format!("secrets/epoch-{epoch}.seed")),
-        )
-        .unwrap_or_else(|error| panic!("read epoch-{epoch} seed: {error}"));
+        let text = fs::read_to_string(self.hub_data.join(format!("secrets/epoch-{epoch}.seed")))
+            .unwrap_or_else(|error| panic!("read epoch-{epoch} seed: {error}"));
         let bytes = summrise_mesh::keys::hex_decode(text.trim())
             .unwrap_or_else(|_| panic!("epoch-{epoch} seed is hex"));
         let raw: [u8; 32] = bytes.try_into().expect("a 32-byte seed");
@@ -1010,7 +1023,7 @@ pub fn refusal_rows(events: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The `kind == "denied"` rows in the hub's `events.jsonl` with their closed `detail`.
+/// The `kind == "denied"` rows the hub recorded (read from its `audit.db` index) with their closed `detail`.
 pub fn hub_denied_rows(events: &[Value]) -> Vec<Value> {
     events
         .iter()

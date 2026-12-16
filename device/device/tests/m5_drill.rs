@@ -35,7 +35,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 
 use common::drill::{
-    hub_denied_rows, refusal_rows, run_device, Drill, NODE_A_SEED, DRILL_PATIENCE,
+    hub_denied_rows, refusal_rows, run_device, Drill, DRILL_PATIENCE, NODE_A_SEED,
 };
 use common::*;
 
@@ -124,35 +124,35 @@ async fn wait_denials(drill: &Drill, index: usize, want: usize) -> Vec<Value> {
     }
 }
 
-/// Wait until the hub `events.jsonl` has a `denied` row with `detail` (e.g. `stale_epoch`).
+/// Wait until the hub audit index has a `denied` row with `detail` (e.g. `stale_epoch`).
 async fn wait_hub_denied(drill: &Drill, detail: &str) -> Vec<Value> {
     let deadline = Instant::now() + DRILL_PATIENCE;
     loop {
-        let rows = hub_denied_rows(&drill.hub_events());
+        let rows = hub_denied_rows(&drill.hub_audit_rows());
         if rows.iter().any(|row| row["detail"] == detail) {
             return rows;
         }
         if Instant::now() >= deadline {
-            panic!("no hub denied row with detail {detail}; events: {:?}", drill.hub_events());
+            panic!(
+                "no hub denied row with detail {detail}; audit rows: {:?}",
+                drill.hub_audit_rows()
+            );
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
 }
 
 /// A signed `ControlStateV1` fact as JSON: the control member of a control-only frame.
-fn signed_control_fact(workspace: &str, epoch: u64, issued_at_ms: u64, signer: &SigningKey) -> Value {
-    let mut fact = summrise_protocol::ControlStateV1::new(
-        workspace,
-        epoch,
-        issued_at_ms,
-        &"00".repeat(64),
-    )
-    .expect("a valid control fact");
-    fact.signature = hex(
-        &signer
-            .sign(fact.canonical_message().as_bytes())
-            .to_bytes(),
-    );
+fn signed_control_fact(
+    workspace: &str,
+    epoch: u64,
+    issued_at_ms: u64,
+    signer: &SigningKey,
+) -> Value {
+    let mut fact =
+        summrise_protocol::ControlStateV1::new(workspace, epoch, issued_at_ms, &"00".repeat(64))
+            .expect("a valid control fact");
+    fact.signature = hex(&signer.sign(fact.canonical_message().as_bytes()).to_bytes());
     serde_json::to_value(&fact).expect("the fact serializes")
 }
 
@@ -175,10 +175,15 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
     assert_eq!(hub_health["role"], "hub", "{hub_health}");
     assert_eq!(hub_health["scope"], "hub", "{hub_health}");
     for index in 0..2 {
-        let pin = drill.pin_json(index).expect("the boot fact persisted a pin");
+        let pin = drill
+            .pin_json(index)
+            .expect("the boot fact persisted a pin");
         assert_eq!(pin["workspace"], json!(drill.workspace_hex));
         assert_eq!(pin["grant_epoch"], 1, "{pin}");
-        assert!(pin["confirmed_at_ms"].is_u64(), "the boot fact confirmed: {pin}");
+        assert!(
+            pin["confirmed_at_ms"].is_u64(),
+            "the boot fact confirmed: {pin}"
+        );
         assert_eq!(drill.node_health(index).await.status(), 200);
         assert!(
             refusal_rows(&drill.node_events(index)).is_empty(),
@@ -186,7 +191,10 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
             drill.node_events(index)
         );
         assert!(
-            !drill.nodes[index].data.join("peer-revocations.json").exists(),
+            !drill.nodes[index]
+                .data
+                .join("peer-revocations.json")
+                .exists(),
             "no revocation was carried to the node"
         );
     }
@@ -197,13 +205,21 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
     // A running hub holds the control lock: the offline bump refuses with its closed code and
     // changes nothing.
     let busy = drill.run_bump(1);
-    assert_eq!(busy.status.code(), Some(2), "a running hub refuses the bump");
+    assert_eq!(
+        busy.status.code(),
+        Some(2),
+        "a running hub refuses the bump"
+    );
     let busy_err = String::from_utf8_lossy(&busy.stderr);
     assert!(
         busy_err.starts_with("summrise-device: hub_store_locked: "),
         "running hub refusal: {busy_err}"
     );
-    assert_eq!(workspace_epoch(&drill), 1, "the locked refusal changed nothing");
+    assert_eq!(
+        workspace_epoch(&drill),
+        1,
+        "the locked refusal changed nothing"
+    );
 
     // Mint the pre-bump tokens while the hub is stopped: one epoch-1-bound token (the only token
     // that can later prove `stale_epoch`) and one legacy token (`grant_epoch` absent).
@@ -221,7 +237,7 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
     assert_eq!(baseline_legacy.status(), 200, "{}", baseline_legacy.text());
     assert_state_ok(&baseline_legacy);
     assert!(
-        hub_denied_rows(&drill.hub_events()).is_empty(),
+        hub_denied_rows(&drill.hub_audit_rows()).is_empty(),
         "no token denial at epoch 1"
     );
 
@@ -298,7 +314,11 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
         .filter(|row| row["kind"] == "workspace.epoch")
         .collect();
     assert_eq!(epoch_rows.len(), 1, "one epoch audit row: {epoch_rows:?}");
-    assert_eq!(epoch_rows[0]["detail"], "grant_epoch 1 -> 2", "{}", epoch_rows[0]);
+    assert_eq!(
+        epoch_rows[0]["detail"], "grant_epoch 1 -> 2",
+        "{}",
+        epoch_rows[0]
+    );
 
     // Mint a fresh epoch-2-bound token *after* the bump (the same `grant_epoch: Some(epoch)` the
     // control handler writes), and keep the epoch-2 backup for the restore step below.
@@ -313,7 +333,10 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
     for (index, pin) in [(0, &pin_a), (1, &pin_b)] {
         assert_eq!(pin["workspace"], json!(drill.workspace_hex), "{pin}");
         assert_eq!(pin["grant_epoch"], 2, "{pin}");
-        assert!(pin["confirmed_at_ms"].is_u64(), "confirmed_at_ms persisted: {pin}");
+        assert!(
+            pin["confirmed_at_ms"].is_u64(),
+            "confirmed_at_ms persisted: {pin}"
+        );
         let health = drill.node_health(index).await;
         assert_eq!(health.status(), 200, "{}", health.text());
         let events = drill.node_events(index);
@@ -323,7 +346,10 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
             drill.nodes[index].label
         );
         assert!(
-            !drill.nodes[index].data.join("peer-revocations.json").exists(),
+            !drill.nodes[index]
+                .data
+                .join("peer-revocations.json")
+                .exists(),
             "no revocation fact travels over P7"
         );
     }
@@ -393,15 +419,18 @@ async fn the_drill_rotates_two_nodes_over_p7_refuses_stale_tokens_and_keeps_d3_c
     assert_state_ok(&fresh);
 
     // Only the epoch-1 token was denied at the hub; the legacy and fresh calls wrote no denial.
-    let hub_events = drill.hub_events();
+    let hub_audit = drill.hub_audit_rows();
     assert_eq!(
-        hub_denied_rows(&hub_events).len(),
+        hub_denied_rows(&hub_audit).len(),
         1,
         "one denied row only: {:?}",
-        hub_denied_rows(&hub_events)
+        hub_denied_rows(&hub_audit)
     );
     assert_eq!(drill.node_health(1).await.status(), 200);
-    assert!(drill_passes(&drill).await, "the rotation drill verdict passes");
+    assert!(
+        drill_passes(&drill).await,
+        "the rotation drill verdict passes"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -446,7 +475,11 @@ async fn rollback_before_confirmation_restores_epoch_n_and_after_confirmation_re
     drill.hub_epoch = 1;
     assert_eq!(workspace_epoch(&drill), 1);
     drill.start_hub().await;
-    assert_eq!(drill.hub_health().await.status(), 200, "the restored epoch-1 hub opens");
+    assert_eq!(
+        drill.hub_health().await.status(),
+        200,
+        "the restored epoch-1 hub opens"
+    );
 
     // Both nodes come back at epoch 1; the restored hub serves N and the epoch-1 token works.
     drill.start_node(0).await;
@@ -489,7 +522,11 @@ async fn rollback_before_confirmation_restores_epoch_n_and_after_confirmation_re
     drill.restore(&backup_one);
     drill.hub_epoch = 1;
     drill.start_hub().await;
-    assert_eq!(drill.hub_health().await.status(), 200, "the old epoch-1 hub opens");
+    assert_eq!(
+        drill.hub_health().await.status(),
+        200,
+        "the old epoch-1 hub opens"
+    );
     assert_eq!(workspace_epoch(&drill), 1);
 
     // Each node's persisted floor refuses the epoch-1 fact: the refusal is audited (this is a
@@ -522,7 +559,10 @@ async fn rollback_before_confirmation_restores_epoch_n_and_after_confirmation_re
         pin_b_confirmed,
         "the node pin file is never rewritten by a refused downgrade"
     );
-    assert!(!drill_passes(&drill).await, "a rolled-back hub is not the drill state");
+    assert!(
+        !drill_passes(&drill).await,
+        "a rolled-back hub is not the drill state"
+    );
 
     // Fix forward: restore the epoch-2 state and start the hub again. The nodes stay at floor 2.
     drill.stop_hub();
@@ -580,9 +620,7 @@ async fn a_pin_write_failure_degrades_readiness_and_never_passes_the_drill() {
 
     // Node B: in-memory floor moved (the fact was admitted) but the pin could not be persisted,
     // so both readiness probes answer 503 with the closed `pin: pin_io` reason.
-    let degraded = drill
-        .wait_node_health(1, &[503], Some("pin: pin_io"))
-        .await;
+    let degraded = drill.wait_node_health(1, &[503], Some("pin: pin_io")).await;
     assert_eq!(degraded.status(), 503);
     let body = degraded.json();
     assert_eq!(body["status"], "degraded", "{body}");
@@ -596,9 +634,11 @@ async fn a_pin_write_failure_degrades_readiness_and_never_passes_the_drill() {
         status_probe.text()
     );
     let pin_b = drill.pin_json(1).expect("the old pin file is still there");
-    assert_eq!(pin_b["grant_epoch"], 1, "the failed write left the old pin: {pin_b}");
-    let stderr = fs::read_to_string(node_b(&drill).logs.join("node-b.err"))
-        .unwrap_or_default();
+    assert_eq!(
+        pin_b["grant_epoch"], 1,
+        "the failed write left the old pin: {pin_b}"
+    );
+    let stderr = fs::read_to_string(node_b(&drill).logs.join("node-b.err")).unwrap_or_default();
     assert!(
         stderr.contains("the workspace pin was not persisted: pin_io"),
         "node B names the failed write: {stderr}"
@@ -664,13 +704,8 @@ async fn a_forged_control_fact_is_refused_and_audited_and_a_foreign_fact_confirm
         "control": signed_control_fact(FOREIGN_WORKSPACE, 2, now, &epoch_two_subkey),
         "subkey": epoch_two_cert,
     });
-    let foreign_answer = Drill::send_frame(
-        &mut channel,
-        1,
-        foreign,
-        Duration::from_millis(1_200),
-    )
-    .await;
+    let foreign_answer =
+        Drill::send_frame(&mut channel, 1, foreign, Duration::from_millis(1_200)).await;
     assert!(
         foreign_answer.is_none(),
         "a verified foreign-workspace control fact is admitted as control and answered with \
@@ -682,14 +717,9 @@ async fn a_forged_control_fact_is_refused_and_audited_and_a_foreign_fact_confirm
         "id": 0,
         "control": signed_control_fact(&drill.workspace_hex, 2, now, &forged_signer),
     });
-    let forged_answer = Drill::send_frame(
-        &mut channel,
-        2,
-        forged,
-        Duration::from_secs(10),
-    )
-    .await
-    .expect("a forged control fact is refused with an answer");
+    let forged_answer = Drill::send_frame(&mut channel, 2, forged, Duration::from_secs(10))
+        .await
+        .expect("a forged control fact is refused with an answer");
     assert!(
         forged_answer.get("error").is_some(),
         "the forged fact answers a refusal: {forged_answer}"
@@ -699,7 +729,11 @@ async fn a_forged_control_fact_is_refused_and_audited_and_a_foreign_fact_confirm
     // node over the probe channel (the forge answer proves the earlier frame was processed first).
     let events = drill.node_events(0);
     let begins = denial_begins(&events);
-    assert_eq!(begins.len(), 1, "only the forged fact is audited: {events:?}");
+    assert_eq!(
+        begins.len(),
+        1,
+        "only the forged fact is audited: {events:?}"
+    );
     assert_eq!(begins[0]["tool"], "(unknown)", "{}", begins[0]);
     assert_eq!(begins[0]["peer"], json!(probe_id), "{}", begins[0]);
     let ends = failed_ends(&events);
