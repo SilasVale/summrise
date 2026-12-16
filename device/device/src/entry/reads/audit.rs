@@ -10,7 +10,10 @@
 //!   scan's cost (`lines_read`), where coverage starts (`since_ms`), the bound and `at_limit`.
 //! - `/audit/export`: a range as JSON Lines **oldest first**, the same lines/sentence as `/audit`,
 //!   downloadable with `Content-Disposition` and `x-audit-range` / `x-audit-since`; a range the
-//!   50,000-line scan bound cannot prove is `413 range_too_large` with `x-audit-bounded`.
+//!   50,000-line scan bound cannot prove is `413 range_too_large` with `x-audit-bounded`. The
+//!   bound counts scanned lines (the older row that proves the cut included): 50,000 in-range
+//!   rows that are the oldest retained rows export, while the same 50,000 followed by any older
+//!   retained row refuse, because the cut would be line 50,001.
 //! - `/audit/source`: the file's name, size, span and cap (`audit.db`, `rotations: 0`).
 //! - `/audit/day`: the local calendar day's page buckets plus `day_start_ms` and the scan facts.
 

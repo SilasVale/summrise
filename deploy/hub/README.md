@@ -14,7 +14,7 @@ data dir), entry `127.0.0.1:7736` with `Host: console.saisi.online`, local port 
 
 | Path | Mode | Purpose |
 |---|---|---|
-| `role.json` | 0600 | hub role, entry bind/hosts/trusted proxy, control store dir, custody paths, root anchor, `min_epoch` |
+| `role.json` | 0600 | hub role, entry bind/hosts/trusted proxy, control store dir, custody paths, root anchor, operator token path, `min_epoch` |
 | `control/` | 0700 | control store (state files, `workspace.json`, `control.lock`); the single writer |
 | `secrets/epoch-<N>.seed` | 0600 | epoch-`N` subkey seed (never the root seed) |
 | `secrets/epoch-<N>.cert.json` | 0600 | root-signed epoch certificate (7-day lifetime, renew before expiry) |
@@ -43,6 +43,7 @@ data dir), entry `127.0.0.1:7736` with `Host: console.saisi.online`, local port 
     "subkey_key_file": "secrets/epoch-1.seed",
     "subkey_certificate_file": "secrets/epoch-1.cert.json",
     "root_public_key_file": "secrets/root.pub",
+    "operator_token_file": "secrets/operator.token",
     "min_epoch": 1
   }
 }
@@ -52,8 +53,10 @@ data dir), entry `127.0.0.1:7736` with `Host: console.saisi.online`, local port 
 optional: when absent the compiled build pin is the anchor (a configured anchor and a real build pin
 must be equal, or the hub refuses `root_anchor_mismatch`). `install-hub.sh` renders the field as
 `secrets/root.pub` by default (`--root-public-key-file FILE` installs the source there; `--no-root-anchor`
-omits it). The unit passes no secret and no role flag: the role and all custody facts come from
-`role.json`.
+omits it). `operator_token_file` is an optional relative path under `<data>` (outside `control/`)
+that defaults to `secrets/operator.token`; `install-hub.sh` renders `secrets/operator.token` and
+the typed sign-in reads only that file. The unit passes no secret and no role flag: the role and
+all custody facts come from `role.json`.
 
 ## Lifecycle
 

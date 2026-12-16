@@ -1,7 +1,6 @@
 //! The control state the hub entry mounts: the opened [`ControlRole`] plus the seams the
-//! console used to hold internally — audit, clock, presence, mesh readiness, route candidates,
-//! daily counts and the optional identity — and the verified principal the entry's assertion
-//! gate inserts.
+//! console used to hold internally — audit, clock, presence, mesh readiness, route candidates
+//! and daily counts — and the verified principal the entry's assertion gate inserts.
 //!
 //! **No second auth truth.** [`ControlCaller`] reads [`VerifiedPrincipal`] from the request
 //! extensions the hub entry's gate inserted (cookie assertion verified once against the pinned
@@ -25,7 +24,6 @@ use summrise_protocol::principal::Role as ClaimRole;
 
 use crate::audit::{ControlAudit, Entry, NoAudit};
 use crate::directory::ServiceDirectory;
-use crate::identity::ControlIdentity;
 use crate::role::{ControlFactSink, ControlRole};
 use crate::workspace::{owns, Principal, PrincipalId, Role, WorkspaceId};
 
@@ -423,14 +421,13 @@ pub struct ControlState {
     broker: Arc<dyn RouteBroker>,
     fleet_day: Arc<dyn FleetDay>,
     directory: Arc<Mutex<ServiceDirectory>>,
-    identity: Option<Arc<dyn ControlIdentity>>,
     fact_sink: Option<Arc<dyn ControlFactSink>>,
 }
 
 impl ControlState {
     /// The state over one opened control role, with every seam at its closed default: a no-op
     /// audit, the wall clock, no presence, no mesh source, no broker, no day counts, an empty
-    /// directory, no identity and no fact sink.
+    /// directory and no fact sink.
     pub fn new<R: Into<Arc<ControlRole>>>(role: R) -> Self {
         ControlState {
             role: role.into(),
@@ -441,7 +438,6 @@ impl ControlState {
             broker: Arc::new(NoRouteBroker),
             fleet_day: Arc::new(NoFleetDay),
             directory: Arc::new(Mutex::new(ServiceDirectory::new())),
-            identity: None,
             fact_sink: None,
         }
     }
@@ -485,13 +481,6 @@ impl ControlState {
     /// Replace the service directory (the in-memory registrations S3b/S4/hub-role feed).
     pub fn with_directory(mut self, directory: Arc<Mutex<ServiceDirectory>>) -> Self {
         self.directory = directory;
-        self
-    }
-
-    /// Wire the browser identity seam (C5c-1). Absent is the typed
-    /// `control_identity_unavailable` default.
-    pub fn with_identity(mut self, identity: Arc<dyn ControlIdentity>) -> Self {
-        self.identity = Some(identity);
         self
     }
 
@@ -553,11 +542,6 @@ impl ControlState {
         self.directory
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// The browser identity seam, when one is wired.
-    pub fn identity(&self) -> Option<&Arc<dyn ControlIdentity>> {
-        self.identity.as_ref()
     }
 
     /// The control-fact sink, when one is wired.

@@ -61,7 +61,9 @@ pub struct ControlConfig {
     /// falls back to the build pin; a configured file is cross-checked against a real build
     /// pin.
     pub root_public_key_file: Option<PathBuf>,
-    /// The operator token file the identity seam verifies (64 hex, mode 0600).
+    /// The operator token file the identity verifies (64 hex, mode 0600). Resolved from
+    /// `control.operator_token_file` under `<data>`; defaults to
+    /// `<data>/secrets/operator.token`.
     pub operator_token_file: PathBuf,
     /// The mesh broker the workspace record falls back to, when it has none.
     pub mesh_broker: Option<String>,
@@ -94,12 +96,12 @@ impl Default for ControlConfig {
 
 impl ControlConfig {
     /// The default TTLs and coordinates for a store rooted at `data_dir`:
-    /// `<data>/control/`, operator token at `<data>/operator.token`, mesh broker from the
-    /// workspace record, login codes 10 minutes, browser routes 30 s, token grants 60 s.
+    /// `<data>/control/`, operator token at `<data>/secrets/operator.token`, mesh broker from
+    /// the workspace record, login codes 2 minutes, browser routes 30 s, token grants 60 s.
     pub fn for_store(data_dir: impl Into<PathBuf>, subkey: SubkeyConfig) -> Self {
         let data_dir = data_dir.into();
         let control_dir = data_dir.join("control");
-        let operator_token_file = data_dir.join("operator.token");
+        let operator_token_file = data_dir.join("secrets").join("operator.token");
         Self {
             data_dir,
             control_dir,
@@ -506,6 +508,19 @@ mod tests {
             .expect("the chained subkey loads");
         assert_eq!(loaded.key.verifying_key(), subkey().verifying_key());
         assert_eq!(loaded.min_epoch, 3);
+    }
+
+    #[test]
+    fn for_store_puts_the_operator_token_under_secrets() {
+        let dir = crate::test_support::TempDir::new("control-config-token");
+        let root: &Path = &dir;
+        let config = ControlConfig::for_store(root, SubkeyConfig::default());
+        assert_eq!(config.control_dir, root.join("control"));
+        assert_eq!(
+            config.operator_token_file,
+            root.join("secrets/operator.token"),
+            "for_store keeps the canonical deploy default"
+        );
     }
 
     #[test]

@@ -505,16 +505,18 @@ compiled into the binary and served by the entry.
   nonce, `issued_at_ms` with its mesh identity key (`<data>/identity.key`); a page pins
   `device_id`. `tls.mode` is `proxy` because TLS is the proxy's; the entry never reads a
   certificate. A missing nonce is `400 nonce_required`.
-- `POST /auth` (`{"token":…}` or `{"code":…}`) and `GET /next?code=…` are the entry's sign-in
-  routes, origin-checked; `/auth` requires `Content-Type: application/json`. A valid typed token
-  or a live one-time login code is exchanged through the hub control identity and answers with
-  the two HttpOnly cookies (`POST /auth` answers `200 {token, expires_at_ms}`; `GET /next`
-  answers `303 /` carrying both cookies); a wrong, expired, spent or foreign-workspace credential
-  answers `401 entry_auth_required` with no cookie. `GET /next` without a code (or with an empty
-  one) is a plain navigation and answers `303 /` with no cookie and no exchange. A cross-site
-  `GET /next` or `POST /auth` is `403 entry_cross_origin` before the code is spent; a malformed
-  body or a missing JSON content type answers 400/415 `bad_request`. The operator routes that
-  mint codes and tokens are the in-process control mount, behind the assertion cookie.
+- `POST /auth` (`{"token":"<64 hex>"}` or `{"code":"<64 hex>"}`) and `GET /next?code=<64 hex>` are
+  the entry's sign-in routes, origin-checked; `/auth` requires `Content-Type: application/json`.
+  A typed operator token or a live one-time login code is exchanged through the hub control
+  identity for a workspace assertion and a refresh credential: `POST /auth` answers `200 {token,
+  expires_at_ms}` and `GET /next` answers `303 /`, both carrying the two `HttpOnly; Secure;
+  SameSite=Lax; Path=/` cookies (`summrise_entry`, `summrise_entry_refresh`). A wrong, expired,
+  spent or foreign-workspace credential answers `401 entry_auth_required` with no cookie. `GET
+  /next` without a code (or with an empty one) is a plain navigation and answers `303 /` with no
+  cookie and no exchange. A cross-site `GET /next` or `POST /auth` is `403 entry_cross_origin`
+  before the code is spent; a malformed body or a missing JSON content type answers 400/415
+  `bad_request`. The operator routes that mint codes and tokens are the in-process control
+  mount, behind the assertion cookie.
 - `GET /events` is the entry-local event feed; without the assertion cookie it answers
   `401 {"error":"entry_auth_required","route":"events.stream","status":401}`.
 - Control rows (`/workspace`, `/workspace/policy`, …) and the MCP doors are mounted in-process on
@@ -534,8 +536,8 @@ compiled into the binary and served by the entry.
 `<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
 (`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`), with the same retention rule
 as above (one record, oldest rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is
-written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows
-and the hub entry's MCP call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
+written through one `AuditLog` handle: control actions (`ControlAudit`) and the hub entry's MCP
+call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
 and `/audit/day` at the hub origin read it in-process; `/fleet`'s `today` counts the same day through
 the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot disagree.
 
@@ -600,6 +602,7 @@ is given the public root anchor and certificates the holder signed.
     "subkey_key_file": "secrets/epoch-1.seed",
     "subkey_certificate_file": "secrets/epoch-1.cert.json",
     "root_public_key_file": "secrets/root.pub",
+    "operator_token_file": "secrets/operator.token",
     "min_epoch": 1
   }
 }
@@ -611,6 +614,12 @@ is given the public root anchor and certificates the holder signed.
   they must be equal (`root_anchor_mismatch`). A placeholder build (no build pin) with a configured
   anchor is allowed. The anchor file is one 64-lowercase-hex Ed25519 public key with an optional
   trailing newline; no ownership or mode requirement.
+- **Operator token path:** `control.operator_token_file` is optional and relative to `<data>`
+  (no `..`, outside `control.store_dir`); omitted it defaults to
+  `<data>/secrets/operator.token`. `install-hub.sh` renders
+  `operator_token_file: "secrets/operator.token"`. The file is the typed sign-in credential
+  (`0600`, 64 lowercase hex); a missing, malformed or world-readable file refuses
+  `bad_credential` without naming the fault on the wire.
 - **Subkey custody:** the hub holds only the epoch subkey seed (`0600`, owner `summrise`) and the
   root-signed certificate JSON (`secrets/epoch-N.cert.json`). A certificate lives at most 7 days
   (`MAX_SUBKEY_CERT_AGE_MS`); renew or rotate before it expires. Missing, unreadable, malformed,
@@ -813,9 +822,10 @@ session file; `sessions.json` is never created.
   with no cookie and no exchange; a wrong, expired, replayed or foreign-workspace code answers
   `401 entry_auth_required` with no cookie. A cross-site `GET /next` or `POST /auth` is
   `403 entry_cross_origin` before any code is spent.
-  The typed token is the operator token at `control.operator_token_file` (default
-  `<data>/operator.token`, `0600`, 64 hex, compared in constant time; a missing, malformed or
-  world-readable file refuses `bad_credential` without naming the fault on the wire).
+  The typed token is the operator token at `control.operator_token_file` (relative to `<data>`;
+  default `<data>/secrets/operator.token`, `0600`, 64 hex, compared in constant time; a missing,
+  malformed or world-readable file refuses `bad_credential` without naming the fault on the
+  wire).
 - **Login-code custody.** `<control>/login.code` (hash-only, `0600`, atomic, no `.bak`) holds one
   one-time code: 64 random hex, two-minute TTL (`120_000` ms), the issuing workspace, and its
   SHA-256. A wrong code or a code from another workspace is refused without burning it; an
@@ -861,8 +871,8 @@ session file; `sessions.json` is never created.
 - **Token store untouched.** C5c-1 adds no field to `tokens.json` and changes no `srm_` token
   door: existing `srm_` tokens keep working at the hub origin, and the token store's bytes are
   identical before and after exchanges/refreshes.
-- **Closed codes.** `bad_credential` (wrong/malformed token, code or holder), `bad_refresh`
-  (every non-live refresh), `invalid_holder` (malformed held key), `control_identity_unavailable`
+- **Closed codes.** `bad_credential` (wrong/malformed token or code), `bad_refresh` (every
+  non-live refresh), `invalid_holder` (malformed holder key), `control_identity_unavailable`
   (identity/refresh store fault), `control_op_unsupported` (an entry call that is not
   `auth.exchange`/`auth.refresh`), `bad_request` (malformed call body). A corrupt
   `refresh.json` refuses hub startup with `refresh_store_unusable`; it is never silently reset.
@@ -896,7 +906,8 @@ merge; the M6 deployment is operator-run with evidence.
    → apply with the signed Linux hub artifact (final release 8 roles/22 assets includes `hub`,
    `broker`, `relay` Linux binaries; C5e interim 3/12; current main is the 4/14 P2 interim),
    `--sha256`, `--version 2.1.0`, `--min-epoch <N>` and `--root-public-key-file <holder-pub-key>` (copied
-   to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor, `min_epoch`), renders
+   to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor/operator token
+   path, `min_epoch`), renders
    `summrise-hub.service` with `--release-version 2.1.0 --release-sha <sha> --release-channel canary`,
    enables but never starts the unit. See [deploy/hub/README.md](../deploy/hub/README.md).
 2. **Custody (M4a)** — no root seed on the hub, no secret in argv/logs:

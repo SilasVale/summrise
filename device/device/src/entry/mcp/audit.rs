@@ -1,8 +1,10 @@
 //! The S4 → S4b audit seam for the hub's MCP call rows.
 //!
 //! S4 writes one row through [`McpAuditSink`] per forward attempt (the `mcp` row) and one `denied`
-//! row for an S4-owned pre-control refusal; the default [`NoAudit`] drops them until S4b's
-//! `AuditLog` adapter is wired at hub boot. Handlers never name the sink's concrete type.
+//! row for an S4-owned pre-control refusal. The running hub entry wires the hub audit index's
+//! `McpCallAudit` adapter at boot; [`NoAudit`] is the fixture/node default that drops rows when no
+//! index is attached (a direct entry fixture without an audit log). Handlers never name the sink's
+//! concrete type.
 //!
 //! Field names and JSON spelling mirror the console's `AuditFacts` row (`device/console/src/http/
 //! writers.rs`): `kind`, `device_id`, `status`, `detail`, `tool`, `token_id`, `caller`, `trace`,
