@@ -1,5 +1,25 @@
+import { useEffect } from "react";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { releasePageTxn } from "./terminalTxn";
 import { message } from "./format";
+
+export { filterPageSessions } from "./terminalTxn";
+
+/**
+ * Close the page's hidden work session when the device-keyed workspace unmounts.
+ *
+ * The workspace is keyed by device, so a machine switch or the page leaving unmounts it. The
+ * device's `close_with_txn` ends the session's transaction with it; the device's idle reaper is
+ * the safety net when the page dies without running this. `releasePageTxn` never throws.
+ */
+export function useReleasePageTxnOnUnmount(grantRef: { current: Grant }): void {
+  useEffect(() => {
+    const deviceId = grantRef.current.deviceId;
+    return () => {
+      void releasePageTxn(deviceId, { reason: "workspace-unmount" });
+    };
+  }, [grantRef]);
+}
 
 /**
  * Whether the empty session list may be polled right now.

@@ -209,8 +209,25 @@ const fixture = {
   cursor: 0,
   streamOpened: false,
   streamEchoed: false,
-  unhandled: []
+  unhandled: [],
+  /**
+   * The page's hidden work session and transaction (B2b). `created` stays the operator's terminal
+   * count; the umbrella's `terminal.create {goal}` has its own id sequence, and every Required
+   * no-session call must carry its txn id or the fixture refuses it like a real target.
+   */
+  work: { seq: 0, sessions: new Map(), txns: new Map() }
 };
+
+// Mirrors `device/core/src/registry/txn.rs`: the Required tools the page calls that name no session.
+const REQUIRED_NO_SESSION = new Set([
+  'browser.close', 'browser.eval', 'browser.navigate', 'browser.open', 'browser.screenshot',
+  'browser.shutdown', 'files.list', 'files.mkdir', 'files.read', 'files.write', 'host.restart',
+  'memory.list', 'memory.search', 'monitor.add', 'monitor.probe', 'monitor.remove', 'plugins.add',
+  'plugins.logs', 'plugins.remove', 'plugins.restart', 'runs.exec', 'screen.capture',
+  'system.net_test', 'system.process_kill'
+]);
+const SESSION_REQUIRED = (name) =>
+  `${name}: session_required: this call must ride a session: create one with \`terminal.create\`, then \`txn.begin {session, purpose}\` and pass \`txn\` on calls that name no session`;
 
 /** A task starts from a clean server state: no minted tokens, no writes, no sessions. */
 function resetFixture({ tokens = [] } = {}) {
@@ -225,6 +242,7 @@ function resetFixture({ tokens = [] } = {}) {
   fixture.streamOpened = false;
   fixture.streamEchoed = false;
   fixture.unhandled = [];
+  fixture.work = { seq: 0, sessions: new Map(), txns: new Map() };
 }
 
 // ── the slim fixture (browser-gate.mjs:701-1225 is the source of every branch below) ─────────
@@ -417,23 +435,64 @@ function apiReply(request, url) {
     const call = bodyOf(request)?.request?.params;
     const name = call?.name;
     const args = call?.arguments ?? {};
+    if (REQUIRED_NO_SESSION.has(name) && !fixture.work.txns.has(String(args.txn ?? ''))) {
+      return json({ result: { isError: true, content: [{ type: 'text', text: SESSION_REQUIRED(name) }] } });
+    }
     if (name === 'terminal.list') {
-      const sessions = fixture.created > 0
-        ? [{ id: `flow-pty-${fixture.created}`, kind: 'pty', started_at_ms: NOW,
-             holder: { kind: 'console', token_id: null }, goal: null }]
-        : [];
+      const sessions = [...fixture.work.sessions].map(([id, entry]) => ({
+        id,
+        kind: 'pty',
+        started_at_ms: NOW,
+        holder: { kind: 'mesh', token_id: null },
+        goal: { text: entry.goal, by: { kind: 'mesh', token_id: null }, at_ms: NOW }
+      }));
+      if (fixture.created > 0) {
+        sessions.push({
+          id: `flow-pty-${fixture.created}`,
+          kind: 'pty',
+          started_at_ms: NOW,
+          holder: { kind: 'console', token_id: null },
+          goal: null
+        });
+      }
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(sessions) }] } });
     }
     if (name === 'terminal.screen') {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ lines: [MARKER] }) }] } });
     }
     if (name === 'terminal.create') {
+      if (typeof args.goal === 'string' && args.goal.length > 0) {
+        fixture.work.seq += 1;
+        const id = `flow-work-${fixture.work.seq}`;
+        fixture.work.sessions.set(id, { txn: null, goal: args.goal });
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ id }) }] } });
+      }
       fixture.created += 1;
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ id: `flow-pty-${fixture.created}` }) }] } });
     }
     // The page's terminal work rides the session's transaction: it begins one after
-    // `terminal.create`, and `terminal.close` ends that transaction with the session.
+    // `terminal.create`, and `terminal.close` ends that transaction with the session. The hidden
+    // work session's umbrella begins here too.
     if (name === 'txn.begin') {
+      const session = String(args.session ?? '');
+      const hidden = fixture.work.sessions.get(session);
+      if (hidden) {
+        if (hidden.txn) {
+          return json({
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'txn.begin: txn_already_open: a transaction is already open for that scope; commit or abort it first' }],
+              structuredContent: { txn: hidden.txn, purpose: args.purpose }
+            }
+          });
+        }
+        const txn = `flow-work-txn-${session.slice('flow-work-'.length)}`;
+        hidden.txn = txn;
+        fixture.work.txns.set(txn, session);
+        return json({
+          result: { content: [{ type: 'text', text: JSON.stringify({ txn, started_at_ms: NOW, goal_at_start: null }) }] }
+        });
+      }
       return json({
         result: {
           content: [
@@ -467,7 +526,20 @@ function apiReply(request, url) {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ data: '', cursor: fixture.cursor }) }] } });
     }
     if (name === 'terminal.close') {
+      const id = String(args.id ?? '');
+      const hidden = fixture.work.sessions.get(id);
+      if (hidden) {
+        fixture.work.sessions.delete(id);
+        if (hidden.txn) fixture.work.txns.delete(hidden.txn);
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ closed: true, txn_aborted: hidden.txn }) }] } });
+      }
       return json({ result: { content: [{ type: 'text', text: '{}' }] } });
+    }
+    if (name === 'txn.commit' || name === 'txn.abort') {
+      const txn = String(args.txn ?? '');
+      fixture.work.txns.delete(txn);
+      for (const entry of fixture.work.sessions.values()) if (entry.txn === txn) entry.txn = null;
+      return json({ result: { content: [{ type: 'text', text: JSON.stringify({ txn, state: name === 'txn.commit' ? 'committed' : 'aborted' }) }] } });
     }
     // Memory is a Tools section since the Memory tab retired, so opening Tools reads the
     // machine's memory. The slim fixture answers an empty store: this walk reads the catalogue

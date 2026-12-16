@@ -64,13 +64,72 @@ const streams = new Set();
 const errors = [];
 let opened = false;
 let signedIn = false;
+// The page's hidden work session and transaction (B2b): the umbrella's `terminal.create {goal}`
+// never flips `opened` and never takes the operator's `motion-session` id.
+const work = { seq: 0, sessions: new Map(), txns: new Map() };
+const REQUIRED_NO_SESSION = new Set([
+  "browser.close", "browser.eval", "browser.navigate", "browser.open", "browser.screenshot",
+  "browser.shutdown", "files.list", "files.mkdir", "files.read", "files.write", "host.restart",
+  "memory.list", "memory.search", "monitor.add", "monitor.probe", "monitor.remove", "plugins.add",
+  "plugins.logs", "plugins.remove", "plugins.restart", "runs.exec", "screen.capture",
+  "system.net_test", "system.process_kill"
+]);
+const SESSION_REQUIRED = (name) =>
+  `${name}: session_required: this call must ride a session: create one with \`terminal.create\`, then \`txn.begin {session, purpose}\` and pass \`txn\` on calls that name no session`;
 const answer = (body) => ({ result: { content: [{ type: "text", text: typeof body === "string" ? body : JSON.stringify(body) }] } });
 function toolReply(name, args) {
+  if (REQUIRED_NO_SESSION.has(name) && !work.txns.has(String(args?.txn ?? ""))) {
+    return { result: { isError: true, content: [{ type: "text", text: SESSION_REQUIRED(name) }] } };
+  }
   switch (name) {
-    case "terminal.list": return answer(opened ? [{ id: "motion-session", kind: "pty", started_at_ms: NOW,
-      holder: { kind: "console", token_id: null }, goal: { text: LONG, by: { kind: "console", token_id: null }, at_ms: NOW } }] : []);
-    case "terminal.create": opened = true; return answer({ id: "motion-session" });
-    case "txn.begin": return answer({ txn: "motion-txn-1", started_at_ms: NOW, goal_at_start: null });
+    case "terminal.list": {
+      const sessions = [...work.sessions].map(([id, entry]) => ({ id, kind: "pty", started_at_ms: NOW,
+        holder: { kind: "mesh", token_id: null }, goal: { text: entry.goal, by: { kind: "mesh", token_id: null }, at_ms: NOW } }));
+      if (opened) sessions.push({ id: "motion-session", kind: "pty", started_at_ms: NOW,
+        holder: { kind: "console", token_id: null }, goal: { text: LONG, by: { kind: "console", token_id: null }, at_ms: NOW } });
+      return answer(sessions);
+    }
+    case "terminal.create": {
+      if (typeof args?.goal === "string" && args.goal.length > 0) {
+        work.seq += 1;
+        const id = `motion-work-${work.seq}`;
+        work.sessions.set(id, { txn: null, goal: args.goal });
+        return answer({ id });
+      }
+      opened = true;
+      return answer({ id: "motion-session" });
+    }
+    case "txn.begin": {
+      const session = String(args?.session ?? "");
+      const hidden = work.sessions.get(session);
+      if (hidden) {
+        if (hidden.txn) {
+          return { result: { isError: true, content: [{ type: "text", text: "txn.begin: txn_already_open: a transaction is already open for that scope; commit or abort it first" }], structuredContent: { txn: hidden.txn, purpose: args.purpose } } };
+        }
+        const txn = `motion-work-txn-${session.slice("motion-work-".length)}`;
+        hidden.txn = txn;
+        work.txns.set(txn, session);
+        return answer({ txn, started_at_ms: NOW, goal_at_start: null });
+      }
+      return answer({ txn: "motion-txn-1", started_at_ms: NOW, goal_at_start: null });
+    }
+    case "txn.commit":
+    case "txn.abort": {
+      const txn = String(args?.txn ?? "");
+      work.txns.delete(txn);
+      for (const entry of work.sessions.values()) if (entry.txn === txn) entry.txn = null;
+      return answer({ txn, state: name === "txn.commit" ? "committed" : "aborted" });
+    }
+    case "terminal.close": {
+      const id = String(args?.id ?? "");
+      const hidden = work.sessions.get(id);
+      if (hidden) {
+        work.sessions.delete(id);
+        if (hidden.txn) work.txns.delete(hidden.txn);
+        return answer({ closed: true, txn_aborted: hidden.txn });
+      }
+      return answer({ closed: true });
+    }
     case "terminal.resize": return answer({ cols: 80, rows: 24 });
     case "terminal.read": return answer({ data: "", cursor: args.cursor ?? 0 });
     case "terminal.screen": return answer({ lines: ["Motion fixture / 动态效果夹具"] });

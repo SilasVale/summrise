@@ -256,8 +256,20 @@ export function createFixture() {
     sessions: 0,
     streamOpened: false,
     unhandled: [],
-    events: new Set()
+    events: new Set(),
+    /** The page's hidden work session and transaction (B2b); `sessions` stays the operator's count. */
+    work: { seq: 0, sessions: new Map(), txns: new Map() }
   };
+
+  const REQUIRED_NO_SESSION = new Set([
+    'browser.close', 'browser.eval', 'browser.navigate', 'browser.open', 'browser.screenshot',
+    'browser.shutdown', 'files.list', 'files.mkdir', 'files.read', 'files.write', 'host.restart',
+    'memory.list', 'memory.search', 'monitor.add', 'monitor.probe', 'monitor.remove', 'plugins.add',
+    'plugins.logs', 'plugins.remove', 'plugins.restart', 'runs.exec', 'screen.capture',
+    'system.net_test', 'system.process_kill'
+  ]);
+  const SESSION_REQUIRED = (name) =>
+    `${name}: session_required: this call must ride a session: create one with \`terminal.create\`, then \`txn.begin {session, purpose}\` and pass \`txn\` on calls that name no session`;
 
   const reset = () => {
     // `signedIn` is NOT reset: the page keeps its session and a journey never signs in again.
@@ -273,6 +285,7 @@ export function createFixture() {
     state.sessions = 0;
     state.streamOpened = false;
     state.unhandled = [];
+    state.work = { seq: 0, sessions: new Map(), txns: new Map() };
   };
   reset();
   state.signedIn = false;
@@ -389,14 +402,48 @@ export function createFixture() {
       const name = call?.name;
       const args = call?.arguments ?? {};
       const text = (value) => json({ result: { content: [{ type: 'text', text: JSON.stringify(value) }] } });
+      if (REQUIRED_NO_SESSION.has(name) && !state.work.txns.has(String(args.txn ?? ''))) {
+        return json({ result: { isError: true, content: [{ type: 'text', text: SESSION_REQUIRED(name) }] } });
+      }
       if (name === 'terminal.create') {
+        if (typeof args.goal === 'string' && args.goal.length > 0) {
+          state.work.seq += 1;
+          const id = `sim-work-${state.work.seq}`;
+          state.work.sessions.set(id, { txn: null, goal: args.goal });
+          return text({ id });
+        }
         state.sessions += 1;
         return text({ id: `sim-pty-${state.sessions}` });
       }
       if (name === 'txn.begin') {
+        const session = String(args.session ?? '');
+        const hidden = state.work.sessions.get(session);
+        if (hidden) {
+          if (hidden.txn) {
+            return json({
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: 'txn.begin: txn_already_open: a transaction is already open for that scope; commit or abort it first' }],
+                structuredContent: { txn: hidden.txn, purpose: args.purpose }
+              }
+            });
+          }
+          const txn = `sim-work-txn-${session.slice('sim-work-'.length)}`;
+          hidden.txn = txn;
+          state.work.txns.set(txn, session);
+          return text({ txn, started_at_ms: NOW, goal_at_start: null });
+        }
         return text({ txn: `sim-txn-${state.sessions}`, started_at_ms: NOW, goal_at_start: null });
       }
-      if (name === 'terminal.list') return text([]);
+      if (name === 'terminal.list') {
+        return text([...state.work.sessions].map(([id, entry]) => ({
+          id,
+          kind: 'pty',
+          started_at_ms: NOW,
+          holder: { kind: 'mesh', token_id: null },
+          goal: { text: entry.goal, by: { kind: 'mesh', token_id: null }, at_ms: NOW }
+        })));
+      }
       if (name === 'terminal.write') {
         state.echoWrites += String(args.data ?? '');
         if (state.echoWrites.includes('\n') || state.echoWrites.includes('\r')) state.echoed = true;
@@ -411,7 +458,22 @@ export function createFixture() {
         return text({ data: '', cursor: state.cursor });
       }
       if (name === 'terminal.resize') return text({ rows: 24, cols: 80 });
-      if (name === 'terminal.close') return text({});
+      if (name === 'terminal.close') {
+        const id = String(args.id ?? '');
+        const hidden = state.work.sessions.get(id);
+        if (hidden) {
+          state.work.sessions.delete(id);
+          if (hidden.txn) state.work.txns.delete(hidden.txn);
+          return text({ closed: true, txn_aborted: hidden.txn });
+        }
+        return text({});
+      }
+      if (name === 'txn.commit' || name === 'txn.abort') {
+        const txn = String(args.txn ?? '');
+        state.work.txns.delete(txn);
+        for (const entry of state.work.sessions.values()) if (entry.txn === txn) entry.txn = null;
+        return text({ txn, state: name === 'txn.commit' ? 'committed' : 'aborted' });
+      }
       if (name === 'plugins.list') return text([PLUGIN]);
       if (name === 'memory.list' || name === 'memory.search') return text({ ok: true, results: [] });
       if (name === 'monitor.list') return text({ ok: true, interval_secs: 15, targets: [] });

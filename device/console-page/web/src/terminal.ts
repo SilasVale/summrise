@@ -3,6 +3,7 @@
 // a line in the device's audit.
 import { MCP_PATH, principalFetch } from "./api";
 import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure, type TerminalDelivery } from "./logic";
+import { runPageTxnCall } from "./terminalTxn";
 
 /**
  * What a page needs to call a device.
@@ -56,11 +57,44 @@ export function toolFailure(cause: unknown): string {
  */
 export type CallOptions = { poll?: boolean };
 
+/**
+ * A caller's options plus the page manager's one additive flag.
+ *
+ * `keepalive` lets a cleanup close (`terminal.close` of the hidden work session) outlive a page
+ * that is navigating away; a person's action never sets it. Only `sendToolCall` sees the flag, so
+ * the `/mcp` body is unchanged.
+ */
+export type SendOptions = CallOptions & { keepalive?: boolean };
+
+/**
+ * One device tool call (`/mcp` `tools/call`).
+ *
+ * This is the page's one transport. Required tools that name no session ride the per-device work
+ * transaction managed in `terminalTxn.ts` (created lazily, injected as `txn`); every other call —
+ * `terminal.*`, `txn.*`, Bootstrap/ExemptRead tools, calls naming a session, calls already carrying
+ * `txn` — is sent exactly as given.
+ */
 export async function callTool(
   grant: Grant,
   name: string,
   args: Record<string, unknown>,
   options: CallOptions = {}
+): Promise<string> {
+  return runPageTxnCall(grant, name, args, options);
+}
+
+/**
+ * The raw `/mcp` exchange, without the page's work-transaction umbrella.
+ *
+ * `callTool` is its only external caller; `terminalTxn.ts` uses it for the umbrella's own
+ * `terminal.create`/`txn.begin`/`terminal.close` and for the action calls after injection, so the
+ * manager never recurses into itself or tags its own control calls.
+ */
+export async function sendToolCall(
+  grant: Grant,
+  name: string,
+  args: Record<string, unknown>,
+  options: SendOptions = {}
 ): Promise<string> {
   let response: Response;
   try {
@@ -72,6 +106,7 @@ export async function callTool(
     // it (and wipes a refused principal on 401); the session cookie still rides along by itself.
     response = await principalFetch(MCP_PATH, {
       method: "POST",
+      ...(options.keepalive ? { keepalive: true } : {}),
       body: JSON.stringify({
         device_id: grant.deviceId,
         // Omit the field entirely for a session grant: `/mcp` distinguishes absent (operator

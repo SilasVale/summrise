@@ -10,6 +10,7 @@ import { callTool, ToolError, type Grant } from "./terminal";
 import { fetchBootstrapPanelToken, resetDeviceLocalBootstrapForTest } from "./deviceLocal";
 import { DEFAULT_FONT_SIZE, FONT_SIZE_KEY, MAX_FONT_SIZE, MIN_FONT_SIZE } from "./terminalFont";
 import { restoreGlobal } from "./test/dom";
+import { PAGE_TXN_SESSION_GOAL } from "./terminalTxn";
 
 /// The xterms the component created, in creation order: a font change is asserted on the instance,
 /// because that is what the operator's screen shows, and the loaded addons are how a tab proves the
@@ -480,6 +481,34 @@ describe("TerminalWorkspace tab names", () => {
     expect(await screen.findByRole("tab", { name: /^pty/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Attach" })).not.toBeInTheDocument();
     expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.list", {}, { poll: true });
+  });
+
+  it("filters the page's hidden work session out of auto-attach, the tabs and the Sessions list", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        return JSON.stringify([
+          {
+            id: "page-work-hidden",
+            kind: "pty",
+            started_at_ms: Date.now(),
+            goal: { text: PAGE_TXN_SESSION_GOAL, by: { kind: "mesh", token_id: null }, at_ms: Date.now() }
+          }
+        ]);
+      }
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    // The page's own work session is not an operator shell: it must not take the screen, draw an
+    // Attach row, or show its id/goal in the empty-state Sessions list.
+    await screen.findByText(/No session is open on this machine/);
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Attach" })).not.toBeInTheDocument();
+    expect(screen.queryByText("page-work-hidden")).not.toBeInTheDocument();
+    expect(screen.queryByText(PAGE_TXN_SESSION_GOAL)).not.toBeInTheDocument();
+    expect(callToolMock.mock.calls.some(([, name]) => name === "terminal.read")).toBe(false);
   });
 
   it("marks its automatic list read as a poll, and a Refresh as the person's", async () => {
