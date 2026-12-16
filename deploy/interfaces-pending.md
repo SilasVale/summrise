@@ -4,7 +4,7 @@ Status at **main `f68cac1b`** (M4a custody/ceremony/P7 + O18 bridge + C5c-3/4 + 
 + deploy r4 + smoke-hub plain-HTTP hub entry smokes landed; console crate still present pending C5e;
 +R1 release-role map not yet landed).
 
-| ID | Interface / assumption | Status on `0a6c1ac9` | Parameterization / re-verify |
+| ID | Interface / assumption | Status on `f68cac1b` | Parameterization / re-verify |
 |---|---|---|---|
 | B-1 | `workspace.hub` binding on the hub | **Landed (M3b/M4a).** Migration copies the 5/7 present state files with `hub` unset; `summrise-device --designate-hub --data <data>` (hub stopped) binds `workspace.hub` and self-enrolls the hub row/pin; `--designate-hub` resolves the root anchor and epoch chain. `migrate-control-state.py import --designate-hub` runs it after the copy; `--hub-node-id` stays fixture/recovery only. | Re-verify on the candidate binary: `summrise-device --help` lists `--designate-hub`; `deploy/runbooks/control-store-migration.md`. |
 | B-2 | role.json custody paths | **Landed.** `device/device/src/config/role_file.rs` reads `role`/`entry`/`control` (store_dir, subkey_key_file, subkey_certificate_file, optional root_public_key_file, min_epoch). Deployment uses `secrets/epoch-<N>.seed`, `secrets/epoch-<N>.cert.json`, `secrets/root.pub`, `secrets/operator.token`, `store_dir: "control"`. `install-hub.sh` renders `root_public_key_file: "secrets/root.pub"` (default; `--no-root-anchor` omits it); `migrate-control-state.py --role-json` and `hub-acceptance.sh` B2 validate anchor/custody; `hub-ceremony.sh --check` validates the full shape. | Run `install-hub.sh --check-only` / the real binary against the rendered role.json; drift in field names is a STOP. |

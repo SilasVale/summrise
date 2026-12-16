@@ -169,8 +169,11 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
   cert/archive), mirror-pointer (8/22 + 6/18 + C5e 3/12 interim, origin, previous retention, failure
   modes), candidate check (22-asset default and 6-role/18-asset fallback fixtures, canonical sidecar
   names, per-role launcher/release key verification, skipped-signature marking).
-These run on the dev host with `--fixture`/temp dirs only; their output is never a host acceptance
-record. The PowerShell scripts are **not** executed on this host (no PowerShell); their `-DryRun`/
+Main's smoke-hub suite (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,
+`scripts/mirror-proof-entry.sh`, via `scripts/hub-entry-fixture.sh`) drives plain-HTTP hub entries
+with a public test root on a dev host; it proves the entry/enrollment doors, not the deployed host,
+and is never acceptance evidence. These run on the dev host with `--fixture`/temp dirs only; their
+output is never a host acceptance record. The PowerShell scripts are **not** executed on this host (no PowerShell); their `-DryRun`/
 `-VerifyOnly` runs are Phase 1/Phase K on 9VH and must be recorded from there.
 
 ## 8. Evidence hygiene

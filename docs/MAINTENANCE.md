@@ -216,6 +216,29 @@ repository. Its normative short form, the never-delete list:
 any log younger than 24 h; the newest backup set
 ```
 
+## 9. Summrise hub on vm2 (final console-free deployment)
+
+The hub runs as `summrise-hub.service` from `/opt/summrise-hub/summrise-device` with data
+`/var/lib/summrise-hub`; the static mirror `/var/lib/summrise` stays a separate tree and nginx
+serves the origin from loopback `127.0.0.1:7736`. Procedures: `docs/OPERATIONS.md` →
+"Deploying the 2.1.0 hub (final, console-free architecture)" and `deploy/runbooks/m6-cutover.md`.
+
+| Task | Tool | Notes |
+|---|---|---|
+| Preflight / custody check | `scripts/deploy/hub-ceremony.sh --check` | flags, role, root anchor, seed/cert modes, cert epoch and 7-day lifetime; never prints secrets |
+| Renew epoch certificate (7-day lifetime) | holder `--sign-subkey --from-cert <old cert>` → `hub-ceremony.sh --install-cert --epoch N` | do before expiry; a stale cert fails `--check`, `hub-acceptance` B2 and `hub-state` |
+| Rotate epoch | `hub-ceremony.sh --bump --expect-epoch N --apply` with hub stopped | pre-place N+1 seed + holder-signed cert; dry-run first; restores `role.json` on refusal; restart after; no downgrade after any node confirms N+1 |
+| Hub state backup / restore | `scripts/deploy/hub-state.py backup|verify|restore` | backup refuses a running hub (`control.lock`), root seed, unknown custody files, stale cert; restore is dry-run unless `--apply`, `--force` archives replaced state to a sibling dir; kit is secret 0700/0600 |
+| Deploy / roll back binary + unit | `scripts/deploy/deploy-hub.sh --deploy` / `--rollback --previous` | backs up binary + unit, updates release facts, polls `/health`, auto-rolls back on failure |
+| Origin switch / rollback | `scripts/deploy/hub-nginx-switch.sh --to hub|console` | one active `proxy_pass` line, exact backup, `nginx -t`, reload, probe; `--restore <backup>` |
+| Mirror/pointer check | `scripts/deploy/mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` | read-only; previous 2.0.50 retention; `--previous-version ""` after pruning |
+| Acceptance / exposure | `hub-acceptance.sh` / `exposure-audit.sh` (deployment mode) | `--fixture` is test-only, never evidence; 9VH kit tools remain for rollback |
+
+Do not restart DSH/cloudflared; do not hand-edit the pointer or a live control store; do not run the
+old console and the hub against the same origin/state. Known limits at 2.1.0: no STUN; certificate
+renewal needs the holder every 7 days; workspace `mesh` record admin path (B-7) must be confirmed
+before Phase D; `mirror-proof-entry.sh`/`smoke-*` are plain-HTTP hub smokes (no TLS entry).
+
 ## Safety rules
 
 1. **Never delete sessions.** `session.v4.jsonl.zstd` is the only record of a conversation.

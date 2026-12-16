@@ -6,7 +6,7 @@ switch, mirror pointer checks, exposure audit, acceptance checks). It is deliber
 the C5e console-deploy scripts, the release lane (`device/release/**`, `scripts/finalize-release.py`,
 `scripts/verify-release.py`, ...), and Electron (`device/installer`, `device/desktop-electron`).
 
-Status at **main `0a6c1ac9`**: M4a custody/ceremony/P7, M3b control store, priority-order and
+Status at **main `f68cac1b`**: M4a custody/ceremony/P7, M3b control store, priority-order and
 P1/P2/C5c-3/C5c-4/O18/S4/S5 have landed (the console crate still exists pending C5e; release R1's
 8-role/22-asset map is pending — current `device/release` is the 4-role P2 interim). The deploy tools
 already target the final shape and parameterize the C5e/R1 handoff (`candidate-check.py` stays
@@ -63,8 +63,10 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
   fake `systemctl`/`nginx`/broker shims only. `--fixture` mode is for tests; deployment mode runs
   real commands and fails closed on missing inputs.
 - **Re-verify before cutover**: `deploy/interfaces-pending.md` lists each interface with its
-  `0a6c1ac9` status. Remaining opens: B-7 workspace `mesh` record admin path, B-8 H4/C5e TLS-assumption
-  scripts, B-11 R1 release role map (C5e interim 3/12). Clear or record them before Phase C/D.
+  `f68cac1b` status. Remaining opens: B-7 workspace `mesh` record admin path, B-11 R1 release role map
+  (C5e interim 3/12). B-8 closed by smoke-hub (`smoke-entry-door.sh`/`smoke-enroll-hub.sh`/
+  `mirror-proof-entry.sh` now drive plain-HTTP hub entries with `scripts/hub-entry-fixture.sh`; those
+  are dev/CI smokes, not deployment acceptance). Clear or record the opens before Phase C/D.
 - **Hub release facts**: `install-hub.sh` renders the hub unit from the packaging template with
   `--release-version <v> --release-sha <hub sha> --release-channel <ch>`; `deploy-hub.sh` updates the
   installed unit in place and backs it up (`.bak-<prev>`) alongside the binary, restoring both on

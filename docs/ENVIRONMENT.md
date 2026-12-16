@@ -66,6 +66,21 @@ The flags are read once at startup (or by the one-shot ceremony mode) and have n
 | `--control-bump-epoch --data <data> --expect-epoch N` | `device/device/src/ceremony.rs:39` | stopped hub data dir | One-shot offline bump N -> N+1: holds `control.lock`, requires the store to be at N and the N+1 subkey certificate to chain under the floor, persists `grant_epoch = N+1` plus one audit row, prints the new epoch. Never hot-reloads a running hub. |
 | `--designate-hub --data <data>` | `device/device/src/hub.rs` | hub data dir | One-shot: binds `workspace.hub` to this device's node id, self-enrolls the hub row, publishes the current epoch fact, prints the inventory and exits; no listener. |
 
+**Deployment tooling around those flags** (all shell/Python under `scripts/deploy/`, no product
+runtime change): `install-hub.sh` renders `role.json` with `control.root_public_key_file:
+"secrets/root.pub"` (or `--no-root-anchor` for a build-pin-only deployment), copies a supplied
+`--root-public-key-file` to `<data>/secrets/root.pub` (0600) and refuses a silent replacement;
+`hub-ceremony.sh` wraps `--subkey-init`/`--sign-subkey`/`--install-cert`/`--control-bump-epoch`/
+`--check` (certificate JSON is `{"epoch","public_key","issued_at_ms","signature"}`, 7-day
+`MAX_SUBKEY_CERT_AGE_MS`, no `signed_epoch` field; renewal is same-epoch `--sign --from-cert` +
+`--install-cert`); `hub-state.py` backs up/verifies/restores the data dir (`control/`, `role.json`,
+`secrets/`, `identity.key`, `entry-sessions.json`, `events.jsonl`, `workspace/`, `mesh/broker.key`);
+`hub-acceptance.sh` B2 requires a named root anchor and a live 7-day certificate and allows
+`identity.key`; `mirror-pointer.py` verifies the static mirror pointer/leaf set against the final
+8-role/22-asset (or C5e 3/12 interim) shape. Procedures: `docs/OPERATIONS.md` "Deploying the 2.1.0
+hub" and `deploy/runbooks/m6-cutover.md`. `SUMMRISE_MESH_RELAY` remains the only deployment env
+fact in the hub unit; no secret is ever put in the unit or argv.
+
 ## Desktop host (P2)
 
 The Electron desktop host (`device/desktop-electron`, `SummriseDesktop.exe`) is the one desktop

@@ -247,6 +247,9 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 - [ ] No `sessions.json`/`sessions.db*` under hub data; old console cookie does not authenticate;
       browser fresh sign-in works (manual, redacted).
 - [ ] Run `exposure-audit.sh` in deployment mode (`exposure-audit.md`); fix failures before proceeding.
+- [ ] Dev/CI smoke-hub checks (B-8 closed on main `f68cac1b`): `bash scripts/smoke-entry-door.sh` and
+      the CI `smoke-hub` steps exercise the plain-HTTP entry/enrollment doors against fixtures; record
+      if run, but they never replace deployment-mode acceptance/exposure on the real host.
 - [ ] Optional baseline `hub-acceptance.sh` run (37 rows) before devices/drills; pass
       `--expected-release-sha <hub sha> --expected-release-channel canary` (or let it default to the
       installed hub binary sha); A2 checks `/health.version`, A11 unit-scan checks the hub ExecStart

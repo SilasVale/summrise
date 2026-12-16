@@ -15,7 +15,7 @@ Ownership is split:
   and internally consistent, contains no console/shell assets, verifies the sidecar/document
   signatures with the per-role keys, and that the public pointer is still at the previous release.
 
-**Current main `0a6c1ac9` status:** `device/release` still carries the 4-role P2 interim
+**Current main `f68cac1b` status:** `device/release` still carries the 4-role P2 interim
 (`launch,device,console,setup`; 14 assets) and `device/console` still exists pending C5e. C5e removes
 the console and its deploy scripts → 3 roles / 12 assets interim (`launch,device,setup`); R1 then lands
 the final 8 roles / 22 assets (`launch,device,helper,desktop,hub,broker,relay,setup`), with the D3 6/18
