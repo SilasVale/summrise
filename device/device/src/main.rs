@@ -20,10 +20,12 @@
 mod activity_contract;
 mod browse;
 mod capabilities;
+mod ceremony;
 mod check_record;
 mod config;
 mod console;
 mod console_entry;
+mod control_broadcast;
 mod enroll;
 mod entry;
 mod event_log;
@@ -82,6 +84,11 @@ use serve::{
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `--help` and the offline custody ceremony (subkey init, holder signing, stopped-hub bump)
+    // are one-shots before serving: they never bind a listener and never read `--install`.
+    if let Some(exit) = ceremony::one_shot(&args).await {
+        return exit;
+    }
     // The hub-move designation is a one-shot; `hub` owns the flag, inventory and exit code.
     if hub::is_designate(&args) {
         return hub::designate_main(&args).await;
@@ -111,16 +118,7 @@ async fn main() -> ExitCode {
         };
     }
     if args.first().and_then(|argument| argument.to_str()) == Some("--check-record") {
-        return match check_record::from_args(&args[1..]) {
-            Ok(facts) => {
-                println!("{facts}");
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("summrise-device: {error}");
-                ExitCode::from(2)
-            }
-        };
+        return check_record::run_from_args(&args[1..]);
     }
     if args.first().and_then(|argument| argument.to_str()) == Some("--browse-broker") {
         return match browse::from_args(&args[1..]).await {

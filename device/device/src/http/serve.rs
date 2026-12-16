@@ -45,7 +45,12 @@ pub async fn serve(
     let restart = restart::exit_soon();
     // The hub entry dials the mesh with the same link the loopback router's mesh service joins.
     let mesh_for_entry = mesh.clone();
-    let (app, browser, _txns, runs, server) = router::router_with(
+    // M5 P7: the hub's control broadcast reads the serving session's `DialHandle` from this
+    // one slot (`mesh::spawn` publishes it and follows re-joins), so no second session is
+    // joined under the hub identity.
+    let mesh_dial = crate::mesh::DialSlot::new();
+    let broadcast_over_mesh = hub.is_some() && mesh.is_some();
+    let (app, browser, _txns, runs, server) = router::router_with_browser(
         &config,
         store,
         terminal::Limits::default(),
@@ -57,7 +62,21 @@ pub async fn serve(
         update_check,
         bus.clone(),
         txn_boot.as_str(),
+        None,
+        None,
+        Some(mesh_dial.clone()),
     );
+    // The router armed the mesh link; a hub with a mesh link now attaches the control-fact
+    // broadcaster, which flushes the boot fact the role published into the pending sink and
+    // follows every later bump/removal fact. Attached before the entry binds.
+    let _control_broadcast = match (&hub, broadcast_over_mesh) {
+        (Some(hub), true) => Some(crate::control_broadcast::attach(
+            std::sync::Arc::clone(&hub.control),
+            &hub.fact_sink,
+            mesh_dial,
+        )),
+        _ => None,
+    };
     // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
     // open run as `interrupted`. The registry exists only after `router_with` returns; arming here
     // also covers the check-update handoff, which calls the same hook directly.

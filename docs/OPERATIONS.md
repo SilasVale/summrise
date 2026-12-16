@@ -486,6 +486,119 @@ browser. A self-signed certificate still works for `curl --cacert`.
 **Rollback.** Remove `entry.json` (or clear `public_bind`) and restart the device: the listener
 is gone and the loopback surface never changed. The certificate and key files may stay.
 
+## The hub role and key custody (M4a)
+
+A device whose `<data>/role.json` names `"role": "hub"` is its workspace's control authority. It
+opens the hosted control store under `<data>/control` (unless `control.store_dir` names another
+directory), serves the hub entry (default `127.0.0.1:7736`), and keeps the workspace's **epoch
+subkey** — never the root seed. The root key exists only on the holder's offline medium; the hub
+is given the public root anchor and certificates the holder signed.
+
+`role.json` (`0600`, owner `summrise`) carries the control facts:
+
+```json
+{
+  "role": "hub",
+  "entry": { "bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1" },
+  "control": {
+    "store_dir": "control",
+    "subkey_key_file": "secrets/epoch-1.seed",
+    "subkey_certificate_file": "secrets/epoch-1.cert.json",
+    "root_public_key_file": "secrets/root.pub",
+    "min_epoch": 1
+  }
+}
+```
+
+- **Root anchor precedence:** `--root-public-key-file <file>` (flag, hub role/designate/ceremony
+  only) > `control.root_public_key_file` (relative to `<data>` or absolute) > the compiled build
+  pin (`SUMMRISE_CONSOLE_GRANT_KEY`). If a configured anchor and a real build pin are both present
+  they must be equal (`root_anchor_mismatch`). A placeholder build (no build pin) with a configured
+  anchor is allowed. The anchor file is one 64-lowercase-hex Ed25519 public key with an optional
+  trailing newline; no ownership or mode requirement.
+- **Subkey custody:** the hub holds only the epoch subkey seed (`0600`, owner `summrise`) and the
+  root-signed certificate JSON (`secrets/epoch-N.cert.json`). A certificate lives at most 7 days
+  (`MAX_SUBKEY_CERT_AGE_MS`); renew or rotate before it expires. Missing, unreadable, malformed,
+  mismatched or expired custody files refuse startup with a closed code and no listener is bound.
+- **Boot order and floor.** A hub boot installs the persisted pin floor (`workspace-pin.json`)
+  before opening the control role and before any entry listener binds. The admission floor is
+  `max(control.min_epoch, SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH, persisted floor)`. No root seed is read,
+  written or required at boot; there is no root-signing fallback in the hub or control crate.
+- **Closed boot codes** (printed once on stderr; detail repeats no code): `root_anchor_missing`,
+  `root_anchor_unreadable`, `root_anchor_malformed`, `root_anchor_mismatch`, `subkey_key_unreadable`,
+  `subkey_cert_unreadable`, `subkey_bad_secret`, `subkey_permissions`, `subkey_chain_invalid`,
+  `subkey_key_mismatch`, `hub_store_locked`, `hub_store_invalid`, `hub_unbound`, `hub_mismatch`,
+  `legacy_epoch0`. The same names prefix the refusal lines of `--designate-hub` and the ceremony
+  modes (exit 2).
+
+### Ceremony commands
+
+Run `summrise-device --help` for the full list. Ceremony modes are one-shot: no listener, no
+network, no secret in argv output, exit 0 on success and 2 on a refusal or usage error.
+
+```bash
+# On the hub host (user `summrise`, hub stopped): generate the epoch-N subkey seed (0600).
+runuser -u summrise -- /opt/summrise-hub/summrise-device \
+  --subkey-init --epoch N \
+  --key-out /var/lib/summrise-hub/secrets/epoch-N.seed \
+  --pub-out /tmp/epoch-N.pub
+
+# On the holder's offline medium: sign the certificate with the root seed (never printed).
+summrise-device --sign-subkey \
+  --root-key-file <holder-root-seed> --epoch N \
+  --subkey-public-key "$(cat epoch-N.pub)" \
+  --out epoch-N.cert.json
+
+# Back on the hub: install epoch-N.cert.json (0600, owner summrise) at the path role.json names.
+# With the hub STOPPED, bump the store from epoch N to N+1 and print the new epoch:
+runuser -u summrise -- /opt/summrise-hub/summrise-device \
+  --control-bump-epoch --data /var/lib/summrise-hub --expect-epoch N
+```
+
+- `--control-bump-epoch` takes `control.lock` (`hub_store_locked` if the hub is still running),
+  refuses an unbound/mismatched hub (`hub_unbound`, `hub_mismatch`), a legacy epoch-0 store
+  (`legacy_epoch0`), an unexpected current epoch (`expect_epoch_mismatch`), and a missing or
+  invalid N+1 subkey certificate under the floor (`subkey_*`). On success it persists
+  `grant_epoch = N+1` with one `workspace.epoch` audit row and exits 0; the new epoch needs the
+  N+1 files at the paths `role.json` names before the next start.
+- **Rotation is restart, not hot reload.** Stop the hub, back up `control/` + `role.json` + the
+  old seed/cert (private backup), install the pre-signed N+1 seed/cert and point `role.json` at
+  them with `min_epoch >= N+1`, run `--control-bump-epoch --expect-epoch N`, then start the hub.
+  The boot publishes the epoch fact and nodes confirm N+1 (see below). A running hub never
+  reloads a swapped seed; `remove_device` is the live path that bumps and reloads the installed
+  N+1 files.
+- **Rollback boundary.** Before any node confirms N+1, restoring the backed-up `control/`,
+  `role.json` and epoch-N custody and restarting restores epoch N. After a node has confirmed
+  N+1 its pin floor and persisted `workspace-pin.json` refuse epoch-N facts and credentials:
+  there is no downgrade path; restore N+1 state or fix forward. Do not delete or hand-edit pin
+  files. `--control-bump-epoch` cannot be undone by code.
+- **Tokens and epochs.** Legacy tokens without a `grant_epoch` remain valid across an epoch bump;
+  a token minted at epoch N is what a stale-epoch `401 stale_epoch` proof needs (mint the old-N
+  token before the bump, then prove it refused after N+1).
+- **T0 and the M4b boundary.** T0 is `max(M4a deployment record, last root-signed acceptance
+  document issuance)` — grants, assertions, routes, revocations and enrollment credentials,
+  i.e. the root-acceptance arms M4b retires. A root-signed **subkey certificate**
+  (`--sign-subkey`) is anchor-chain maintenance, **not** an acceptance document and does not move
+  T0; because certificates live 7 days, the hub must carry a certificate signed within the
+  previous 7 days at the M4b cutover. Until M4b lands, the device-side root-acceptance arms stay
+  in place (isolated and named for deletion); M4a adds no new root-accept path.
+
+### Control-state facts and the hub entry
+
+- The hub entry verifies portable assertions under the **resolved root anchor** with the opened
+  epoch subkey: the certificate chain must verify at the assertion's epoch, at or above the floor,
+  within expiry, and the epoch must match the workspace pin. The browser call door pins the same
+  resolved anchor (never a second build-pin read).
+- Every signed epoch fact the control role publishes — at boot, after a bump/`remove_device`,
+  and on a re-join — is broadcast over the mesh to each registered node (M5 P7): a control-only
+  `{control, subkey}` frame signed by the current epoch subkey, dialed on the hub's own serving
+  session (no route, no grant). A node confirms the workspace pin, persists
+  `confirmed_at_ms`/floor in `workspace-pin.json`, and writes no answer, refusal audit row or
+  journal row (`Admitted::Control`). A forged or broken fact is still refused and audited.
+  Revocation snapshots are not sent on this path; they stay on the existing revocation channel.
+  A node offline at boot/bump receives the current epoch fact on its reconnect retry or the
+  heartbeat (5 s); retries after a failed round run every 500 ms.
+
 ## Cutting a release
 
 1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>

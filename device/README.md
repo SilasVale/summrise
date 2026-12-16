@@ -401,17 +401,35 @@ and audited as `operator_apply_rolled_back` in `<data>/events.jsonl`, and the tr
 
 ## Signing keys are compile-time
 
-Three public keys are embedded; each fails closed on the all-zero placeholder, and none has a runtime
-override.
+Three public keys are embedded; each fails closed on the all-zero placeholder. The launcher and
+release keys have no runtime override. The console grant key is the compile-time **build pin**
+for the workspace root: a hub role may name a configured root anchor (`--root-public-key-file`
+or `role.json` `control.root_public_key_file`) which wins over the build pin and is cross-checked
+with it (`root_anchor_mismatch`); a placeholder build plus a configured anchor is allowed.
 
 | build variable | embedded in | verifies |
 |---|---|---|
 | `SUMMRISE_LAUNCHER_PUBKEY` | `summrise-launch` | the seed sidecar and the baseline generation — the launcher is never replaced by an update, so changing this key is a full-reinstall boundary |
 | `SUMMRISE_RELEASE_PUBKEY` | `summrise-device` **and** `summrise-launch` | every `release.json` (policy and artifact signature) and the staged `<install>\summrise-device.new.json` the launcher checks before a swap |
-| `SUMMRISE_CONSOLE_GRANT_KEY` | `summrise-device` | operator grants signed by the console (the **public** key is compiled in; the seed stays with the console's `--grant-key-file`) |
+| `SUMMRISE_CONSOLE_GRANT_KEY` | `summrise-device` | the workspace root anchor for assertions, grants, routes, revocations, enrollment credentials and subkey certificates (the **public** key is compiled in; the root seed stays on the holder's offline medium) |
 
 A release document signed with the release key cannot seed the baseline, and a sidecar signed with
 the launcher key cannot be applied as an update. That split is the point of the first two keys.
+
+## Hub role and custody (M4a)
+
+A device with `<data>/role.json` `"role": "hub"` is its workspace's control authority: it opens
+the hosted control store under `<data>/control` (epoch subkey only), serves the hub entry, and
+keeps no root seed. `device/device/src/hub.rs` opens the role before anything binds; `ceremony.rs`
+is the one-shot CLI (`--subkey-init`, `--sign-subkey`, `--control-bump-epoch`); `control_broadcast.rs`
+delivers signed epoch facts over the mesh to registered nodes (M5 P7) where the node's admission
+confirms the pin as `Admitted::Control` without an answer or refusal audit row. The
+`entry/browser/door.rs` browser call door pins the resolved root anchor the hub boot opened with.
+
+The operator procedure — root-anchor precedence, custody files (`secrets/epoch-N.seed` +
+`epoch-N.cert.json`, 7-day certificates), rotation (`restart, not hot reload`), the rollback
+boundary and T0/M4b semantics (root-signed subkey certificates do not move T0) — is
+[docs/OPERATIONS.md](../docs/OPERATIONS.md#the-hub-role-and-key-custody-m4a).
 
 ## Not here yet
 

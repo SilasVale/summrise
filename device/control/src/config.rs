@@ -1,13 +1,18 @@
 //! The control role's configuration: the epoch subkey it mints with, in the console's
-//! own shape (`SubkeyConfig`: seed file, certificate file, revocation floor).
+//! own shape (`SubkeyConfig`: seed file, certificate file, revocation floor), plus the
+//! workspace root anchor the subkey certificate must chain to.
 //!
 //! The control role is born subkey-only (C5b M3/M4): there is no root seed path here
 //! at all — no flag names one, and no loader arm reads one. The chain anchor is the
-//! root's public half the caller pins (the build pin), exactly the value the device's
-//! verifiers already trust; the certificate is chain-checked against it once at load,
-//! at the hosted workspace's epoch, so a subkey that cannot sign this workspace's
-//! facts refuses startup instead of failing every mint later. Every refusal is a
-//! named startup error and never a fallback: there is nothing to fall back to.
+//! root's public half the caller pins, exactly the value the device's verifiers
+//! already trust. It comes from, in priority order, `--root-public-key-file`, the
+//! persisted `control.root_public_key_file`, or the compiled build pin; a configured
+//! anchor and a real build pin must agree (`root_anchor_mismatch`), so the build pin
+//! is a cross-check and never the only source. The certificate is chain-checked
+//! against the anchor once at load, at the hosted workspace's epoch, so a subkey that
+//! cannot sign this workspace's facts refuses startup instead of failing every mint
+//! later. Every refusal is a named startup error and never a fallback: there is
+//! nothing to fall back to.
 //!
 //! The seed file must be private (0600 on Unix), the console loader's rule: whoever
 //! can read it can mint as the control role.
@@ -21,6 +26,8 @@ use summrise_protocol::subkey::Subkey;
 pub const SUBKEY_KEY_FLAG: &str = "--subkey-key-file";
 /// The flag role naming the subkey certificate file in a refusal.
 pub const SUBKEY_CERTIFICATE_FLAG: &str = "--subkey-certificate-file";
+/// The flag role naming the configured root anchor file in a refusal.
+pub const ROOT_ANCHOR_FLAG: &str = "--root-public-key-file";
 
 /// The login-code lifetime the hub's device CLI mints: two minutes, the old `--login-link`
 /// window. The custody primitive (`identity::LoginCodeCustody`) defaults to it; a deployment
@@ -49,6 +56,11 @@ pub struct ControlConfig {
     pub control_dir: PathBuf,
     /// The epoch subkey the role mints with. Always present: subkey-only is the shape.
     pub subkey: SubkeyConfig,
+    /// The configured root anchor public key file (64 lowercase hex, optional trailing
+    /// newline), resolved relative to the data directory or absolute by the caller. `None`
+    /// falls back to the build pin; a configured file is cross-checked against a real build
+    /// pin.
+    pub root_public_key_file: Option<PathBuf>,
     /// The operator token file the identity seam verifies (64 hex, mode 0600).
     pub operator_token_file: PathBuf,
     /// The mesh broker the workspace record falls back to, when it has none.
@@ -69,6 +81,7 @@ impl Default for ControlConfig {
             data_dir: PathBuf::new(),
             control_dir: PathBuf::new(),
             subkey: SubkeyConfig::default(),
+            root_public_key_file: None,
             operator_token_file: PathBuf::new(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
@@ -91,6 +104,7 @@ impl ControlConfig {
             data_dir,
             control_dir,
             subkey,
+            root_public_key_file: None,
             operator_token_file,
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
@@ -131,6 +145,40 @@ pub enum ControlConfigError {
         /// The mode found, file-type bits masked off.
         mode: u32,
     },
+    /// No root anchor exists: no configured file and no usable build pin.
+    RootAnchorMissing,
+    /// The configured root anchor file could not be read.
+    RootAnchorUnreadable {
+        /// The path as configured.
+        path: PathBuf,
+        /// The OS error.
+        source: std::io::Error,
+    },
+    /// The configured root anchor file is not one 64-lowercase-hex Ed25519 public key.
+    RootAnchorMalformed {
+        /// The path as configured.
+        path: PathBuf,
+    },
+    /// The configured root anchor differs from the build pin; the two must agree.
+    RootAnchorMismatch {
+        /// The configured anchor path.
+        path: PathBuf,
+    },
+    /// The subkey certificate did not chain to the anchor at the signed epoch under the
+    /// floor and within its validity window.
+    SubkeyChainInvalid {
+        /// The certificate path.
+        path: PathBuf,
+        /// Why the chain was refused.
+        reason: summrise_protocol::SubkeyError,
+    },
+    /// The configured seed is not the key the certificate names.
+    SubkeyKeyMismatch {
+        /// The seed path.
+        key_path: PathBuf,
+        /// The certificate path.
+        cert_path: PathBuf,
+    },
 }
 
 impl std::fmt::Display for ControlConfigError {
@@ -149,13 +197,105 @@ impl std::fmt::Display for ControlConfigError {
                 "{flag} file {} has mode {mode:o}, not 0600",
                 path.display()
             ),
+            ControlConfigError::RootAnchorMissing => write!(
+                f,
+                "no workspace root anchor: pass {ROOT_ANCHOR_FLAG}, set \
+                 control.root_public_key_file, or build with SUMMRISE_CONSOLE_GRANT_KEY"
+            ),
+            ControlConfigError::RootAnchorUnreadable { path, source } => write!(
+                f,
+                "cannot read root anchor file {}: {source}",
+                path.display()
+            ),
+            ControlConfigError::RootAnchorMalformed { path } => write!(
+                f,
+                "root anchor file {} must contain one 64-lowercase-hex Ed25519 public key",
+                path.display()
+            ),
+            ControlConfigError::RootAnchorMismatch { path } => write!(
+                f,
+                "root anchor file {} does not match the build's pinned workspace root key",
+                path.display()
+            ),
+            ControlConfigError::SubkeyChainInvalid { path, reason } => write!(
+                f,
+                "subkey certificate {} did not chain at the workspace epoch: {reason}",
+                path.display()
+            ),
+            ControlConfigError::SubkeyKeyMismatch {
+                key_path,
+                cert_path,
+            } => write!(
+                f,
+                "subkey seed {} is not the key named by certificate {}",
+                key_path.display(),
+                cert_path.display()
+            ),
         }
     }
 }
 
 impl std::error::Error for ControlConfigError {}
 
+impl ControlConfigError {
+    /// The closed refusal code a hub boot prints once and tests assert.
+    ///
+    /// The set is closed: each variant names the custody fact that failed, never a path,
+    /// key or epoch. A malformed certificate file is reported as unreadable
+    /// (`subkey_cert_unreadable`): it is not a certificate this role can read.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ControlConfigError::Unreadable { flag, .. } => {
+                if *flag == SUBKEY_KEY_FLAG {
+                    "subkey_key_unreadable"
+                } else {
+                    "subkey_cert_unreadable"
+                }
+            }
+            ControlConfigError::BadSecret { flag, .. } => {
+                if *flag == SUBKEY_KEY_FLAG {
+                    "subkey_bad_secret"
+                } else {
+                    "subkey_cert_unreadable"
+                }
+            }
+            ControlConfigError::InsecurePermissions { .. } => "subkey_permissions",
+            ControlConfigError::RootAnchorMissing => "root_anchor_missing",
+            ControlConfigError::RootAnchorUnreadable { .. } => "root_anchor_unreadable",
+            ControlConfigError::RootAnchorMalformed { .. } => "root_anchor_malformed",
+            ControlConfigError::RootAnchorMismatch { .. } => "root_anchor_mismatch",
+            ControlConfigError::SubkeyChainInvalid { .. } => "subkey_chain_invalid",
+            ControlConfigError::SubkeyKeyMismatch { .. } => "subkey_key_mismatch",
+        }
+    }
+}
+
 impl ControlConfig {
+    /// Load the workspace root anchor the subkey certificate chains to.
+    ///
+    /// Priority: the configured `root_public_key_file`, else the build pin. A configured
+    /// file must hold one 64-lowercase-hex Ed25519 public key with an optional trailing
+    /// newline; missing, unreadable and malformed files are distinct named refusals. When
+    /// the build pins a real key too, the two must be equal (`root_anchor_mismatch`): the
+    /// build pin is a cross-check, never the only source. A placeholder build pin is
+    /// passed as `None`, so a configured anchor alone is a complete custody setup for
+    /// tests and local rehearsal. No anchor anywhere refuses `root_anchor_missing`.
+    pub fn load_root_anchor(
+        &self,
+        build_pin: Option<VerifyingKey>,
+    ) -> Result<VerifyingKey, ControlConfigError> {
+        let Some(path) = &self.root_public_key_file else {
+            return build_pin.ok_or(ControlConfigError::RootAnchorMissing);
+        };
+        let configured = read_root_anchor(path)?;
+        if let Some(build_pin) = build_pin {
+            if build_pin != configured {
+                return Err(ControlConfigError::RootAnchorMismatch { path: path.clone() });
+            }
+        }
+        Ok(configured)
+    }
+
     /// Read and verify the configured epoch subkey against the pinned root anchor.
     ///
     /// Mirrors the console's `load_subkey` success arm: the seed file private and
@@ -195,17 +335,14 @@ impl ControlConfig {
             })?;
         let chained = certificate
             .verify_chain(root, self.subkey.min_epoch, signed_epoch, now_ms)
-            .map_err(|_| ControlConfigError::BadSecret {
-                flag: SUBKEY_CERTIFICATE_FLAG,
+            .map_err(|reason| ControlConfigError::SubkeyChainInvalid {
                 path: self.subkey.certificate_file.clone(),
-                expected: "a certificate that chains to the pinned root, is at or above \
-                           the epoch floor, names the workspace epoch and is not expired",
+                reason,
             })?;
         if chained != key.verifying_key() {
-            return Err(ControlConfigError::BadSecret {
-                flag: SUBKEY_KEY_FLAG,
-                path: self.subkey.key_file.clone(),
-                expected: "the key the certificate names",
+            return Err(ControlConfigError::SubkeyKeyMismatch {
+                key_path: self.subkey.key_file.clone(),
+                cert_path: self.subkey.certificate_file.clone(),
             });
         }
         Ok(Subkey {
@@ -214,6 +351,27 @@ impl ControlConfig {
             min_epoch: self.subkey.min_epoch,
         })
     }
+}
+
+/// Read one root anchor file: exactly 64 lowercase hex Ed25519 public key characters, with
+/// an optional single trailing newline.
+fn read_root_anchor(path: &Path) -> Result<VerifyingKey, ControlConfigError> {
+    let bytes = std::fs::read(path).map_err(|source| ControlConfigError::RootAnchorUnreadable {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let malformed = || ControlConfigError::RootAnchorMalformed {
+        path: path.to_path_buf(),
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| malformed())?;
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let raw = decode_hex_32(text).ok_or_else(malformed)?;
+    // The all-zero key is the placeholder build pin, not a usable anchor: refuse it by name
+    // even though the compressed bytes decompress to a low-order point.
+    if raw == [0u8; 32] {
+        return Err(malformed());
+    }
+    VerifyingKey::from_bytes(&raw).map_err(|_| malformed())
 }
 
 /// Read a 32-byte secret held as 64 lowercase hex (a trailing newline is trimmed).
@@ -436,6 +594,296 @@ mod tests {
             loaded.load_subkey(&root().verifying_key(), 3, NOW),
             Err(ControlConfigError::InsecurePermissions { .. })
         ));
+    }
+
+    fn anchor_file(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("the fixture writes the anchor");
+        path
+    }
+
+    fn with_anchor(file: Option<PathBuf>) -> ControlConfig {
+        ControlConfig {
+            root_public_key_file: file,
+            ..ControlConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_configured_root_anchor_loads_without_a_build_pin_and_with_a_matching_pin() {
+        let dir = crate::test_support::TempDir::new("control-anchor-good");
+        let root_key = root().verifying_key();
+        let file = anchor_file(
+            dir.as_ref(),
+            "root.pub",
+            &format!("{}\n", hex(&root_key.to_bytes())),
+        );
+        let config = with_anchor(Some(file));
+        assert_eq!(
+            config
+                .load_root_anchor(None)
+                .expect("an anchor file alone is enough"),
+            root_key,
+            "a placeholder build pin leaves the configured anchor as the anchor"
+        );
+        assert_eq!(
+            config
+                .load_root_anchor(Some(root_key))
+                .expect("a matching build pin cross-checks cleanly"),
+            root_key
+        );
+        // No trailing newline is just as valid; the file is one 64-hex key either way.
+        let bare = anchor_file(dir.as_ref(), "root-bare.pub", &hex(&root_key.to_bytes()));
+        assert_eq!(
+            with_anchor(Some(bare))
+                .load_root_anchor(None)
+                .expect("no newline is accepted"),
+            root_key
+        );
+        // No configured anchor: the real build pin is the anchor.
+        assert_eq!(
+            with_anchor(None)
+                .load_root_anchor(Some(root_key))
+                .expect("the build pin is the fallback anchor"),
+            root_key
+        );
+    }
+
+    #[test]
+    fn a_root_anchor_refuses_missing_unreadable_malformed_and_mismatch_with_closed_codes() {
+        let dir = crate::test_support::TempDir::new("control-anchor-bad");
+        let root_key = root().verifying_key();
+        let other_key = SigningKey::from_bytes(&[0x55; 32]).verifying_key();
+
+        // No configured file and no usable build pin (placeholder build).
+        let missing = with_anchor(None)
+            .load_root_anchor(None)
+            .expect_err("no anchor anywhere refuses");
+        assert!(matches!(missing, ControlConfigError::RootAnchorMissing));
+        assert_eq!(missing.code(), "root_anchor_missing");
+
+        // A configured file that is not there is unreadable, not malformed.
+        let absent = with_anchor(Some(dir.join("absent.pub")))
+            .load_root_anchor(None)
+            .expect_err("a missing anchor file refuses");
+        assert!(matches!(
+            absent,
+            ControlConfigError::RootAnchorUnreadable { .. }
+        ));
+        assert_eq!(absent.code(), "root_anchor_unreadable");
+
+        // Every shape mistake is malformed: short, uppercase, non-hex, two lines, padding,
+        // and an all-zero (not-a-point) key.
+        for (name, text) in [
+            ("short", hex(&root_key.to_bytes())[..62].to_owned()),
+            ("upper", hex(&root_key.to_bytes()).to_uppercase()),
+            ("nonhex", "zz".repeat(32)),
+            (
+                "two-lines",
+                format!(
+                    "{}\n{}",
+                    hex(&root_key.to_bytes()),
+                    hex(&root_key.to_bytes())
+                ),
+            ),
+            (
+                "trailing-space",
+                format!("{} \n", hex(&root_key.to_bytes())),
+            ),
+            ("zero", "00".repeat(32)),
+            // y = 2 has no matching x on the curve: not a point.
+            ("not-a-point", format!("02{}", "00".repeat(31))),
+        ] {
+            let file = anchor_file(dir.as_ref(), &format!("bad-{name}.pub"), &text);
+            let error = with_anchor(Some(file))
+                .load_root_anchor(None)
+                .expect_err(name);
+            assert!(
+                matches!(error, ControlConfigError::RootAnchorMalformed { .. }),
+                "{name}: {error}"
+            );
+            assert_eq!(error.code(), "root_anchor_malformed", "{name}");
+        }
+
+        // A well-formed anchor that differs from the real build pin is a cross-check refusal.
+        let file = anchor_file(
+            dir.as_ref(),
+            "root.pub",
+            &format!("{}\n", hex(&root_key.to_bytes())),
+        );
+        let mismatch = with_anchor(Some(file.clone()))
+            .load_root_anchor(Some(other_key))
+            .expect_err("a configured anchor must agree with the real build pin");
+        assert!(matches!(
+            mismatch,
+            ControlConfigError::RootAnchorMismatch { .. }
+        ));
+        assert_eq!(mismatch.code(), "root_anchor_mismatch");
+        assert!(
+            mismatch.to_string().contains(&file.display().to_string()),
+            "the refusal names the configured path: {mismatch}"
+        );
+        assert!(
+            !mismatch.to_string().contains(&hex(&root_key.to_bytes())),
+            "a refusal never prints key material: {mismatch}"
+        );
+    }
+
+    #[test]
+    fn every_subkey_refusal_has_its_closed_code() {
+        let dir = crate::test_support::TempDir::new("control-codes");
+        let root_key = root().verifying_key();
+        let base = config(dir.as_ref(), 3, 3);
+        let code = |error: ControlConfigError| error.code();
+
+        // Missing seed file: key unreadable.
+        let mut missing_seed = base.clone();
+        missing_seed.subkey.key_file = dir.join("absent.seed");
+        let error = missing_seed
+            .load_subkey(&root_key, 3, NOW)
+            .err()
+            .expect("a missing seed refuses");
+        assert_eq!(code(error), "subkey_key_unreadable");
+
+        // Malformed seed: bad secret.
+        let malformed_seed = write_private(dir.as_ref(), "malformed.seed", "not-a-seed");
+        let mut bad_seed = base.clone();
+        bad_seed.subkey.key_file = malformed_seed;
+        assert_eq!(
+            code(
+                bad_seed
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("bad seed")
+            ),
+            "subkey_bad_secret"
+        );
+
+        // Missing certificate file: cert unreadable.
+        let mut missing_cert = base.clone();
+        missing_cert.subkey.certificate_file = dir.join("absent.cert.json");
+        assert_eq!(
+            code(
+                missing_cert
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("a missing certificate refuses")
+            ),
+            "subkey_cert_unreadable"
+        );
+
+        // Malformed certificate JSON: not a certificate this role can read.
+        let malformed_cert = write_private(dir.as_ref(), "malformed.cert.json", "{");
+        let mut bad_cert = base.clone();
+        bad_cert.subkey.certificate_file = malformed_cert;
+        assert_eq!(
+            code(
+                bad_cert
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("a malformed certificate refuses")
+            ),
+            "subkey_cert_unreadable"
+        );
+
+        // Chain failures: foreign root, revoked floor, epoch mismatch and expiry.
+        let foreign = sign_subkey(
+            &SigningKey::from_bytes(&[0x53; 32]),
+            3,
+            &subkey().verifying_key(),
+            NOW - 1_000,
+        );
+        let foreign_file = write_private(
+            dir.as_ref(),
+            "foreign.cert.json",
+            &serde_json::to_string(&foreign.to_value()).expect("serializes"),
+        );
+        let mut foreign_config = base.clone();
+        foreign_config.subkey.certificate_file = foreign_file;
+        assert_eq!(
+            code(
+                foreign_config
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("a foreign chain refuses")
+            ),
+            "subkey_chain_invalid"
+        );
+        let mut high_floor = base.clone();
+        high_floor.subkey.min_epoch = 4;
+        assert_eq!(
+            code(
+                high_floor
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("the floor revokes the epoch")
+            ),
+            "subkey_chain_invalid"
+        );
+        assert_eq!(
+            code(
+                base.load_subkey(&root_key, 4, NOW)
+                    .err()
+                    .expect("the certificate epoch must match the workspace epoch")
+            ),
+            "subkey_chain_invalid"
+        );
+        let expired = sign_subkey(
+            &root(),
+            3,
+            &subkey().verifying_key(),
+            NOW - summrise_protocol::MAX_SUBKEY_CERT_AGE_MS - 1,
+        );
+        let expired_file = write_private(
+            dir.as_ref(),
+            "expired.cert.json",
+            &serde_json::to_string(&expired.to_value()).expect("serializes"),
+        );
+        let mut expired_config = base.clone();
+        expired_config.subkey.certificate_file = expired_file;
+        assert_eq!(
+            code(
+                expired_config
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("an expired certificate refuses")
+            ),
+            "subkey_chain_invalid"
+        );
+
+        // Seed does not match the certificate's key.
+        let other_seed = write_private(dir.as_ref(), "other.seed", &hex(&[0x54; 32]));
+        let mut mismatch = base.clone();
+        mismatch.subkey.key_file = other_seed;
+        assert_eq!(
+            code(
+                mismatch
+                    .load_subkey(&root_key, 3, NOW)
+                    .err()
+                    .expect("the seed must be the certificate's key")
+            ),
+            "subkey_key_mismatch"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let loose = base.clone();
+            std::fs::set_permissions(
+                &loose.subkey.key_file,
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .expect("mode");
+            assert_eq!(
+                code(
+                    loose
+                        .load_subkey(&root_key, 3, NOW)
+                        .err()
+                        .expect("mode 0600")
+                ),
+                "subkey_permissions"
+            );
+        }
     }
 }
 

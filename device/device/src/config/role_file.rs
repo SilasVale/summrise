@@ -22,6 +22,7 @@
 //!     "store_dir": "control",
 //!     "subkey_key_file": "control/subkey.seed",
 //!     "subkey_certificate_file": "control/subkey.cert.json",
+//!     "root_public_key_file": "secrets/root.pub",
 //!     "min_epoch": 0
 //!   }
 //! }
@@ -30,8 +31,10 @@
 //! `entry.bind` is loopback-only (loopback HTTP behind the deployment's TLS reverse proxy; TLS is
 //! the proxy's, never the entry's). `entry.allowed_hosts` is the public origin's host allowlist
 //! (the Host gate and the origin policy). `control.store_dir` is relative to `<data>` with no
-//! `..`; the custody paths are relative to `<data>` or absolute. On a hub both `entry` and
-//! `control` are required; on a node both are absent.
+//! `..`; the custody paths are relative to `<data>` or absolute. `control.root_public_key_file`
+//! is optional: the configured root anchor is cross-checked against a real build pin (they must
+//! agree) and wins over the build pin when the build carries only the placeholder. On a hub both
+//! `entry` and `control` are required; on a node both are absent.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
@@ -40,7 +43,8 @@ use serde::Deserialize;
 
 use super::consts::{
     ENTRY_BIND_FLAG, ENTRY_HOST_FLAG, ENTRY_TRUSTED_PROXY_FLAG, ROLE_FILE, ROLE_FLAG,
-    SUBKEY_CERTIFICATE_FILE_FLAG, SUBKEY_KEY_FILE_FLAG, SUBKEY_MIN_EPOCH_FLAG,
+    ROOT_PUBLIC_KEY_FILE_FLAG, SUBKEY_CERTIFICATE_FILE_FLAG, SUBKEY_KEY_FILE_FLAG,
+    SUBKEY_MIN_EPOCH_FLAG,
 };
 use super::ConfigError;
 
@@ -117,6 +121,9 @@ pub struct ControlDeployment {
     pub subkey_key_file: PathBuf,
     /// The root-signed epoch subkey certificate, relative to `<data>` or absolute.
     pub subkey_certificate_file: PathBuf,
+    /// The configured workspace root anchor public key file (64 lowercase hex), relative to
+    /// `<data>` or absolute. `None` means the build pin is the only anchor.
+    pub root_public_key_file: Option<PathBuf>,
     /// The lowest epoch subkey this hub still accepts (revocation floor).
     pub min_epoch: u64,
 }
@@ -127,6 +134,7 @@ impl Default for ControlDeployment {
             store_dir: PathBuf::from("control"),
             subkey_key_file: PathBuf::from("control/subkey.seed"),
             subkey_certificate_file: PathBuf::from("control/subkey.cert.json"),
+            root_public_key_file: None,
             min_epoch: 0,
         }
     }
@@ -146,6 +154,14 @@ impl ControlDeployment {
     /// The epoch subkey certificate path: relative to `data` unless it is already absolute.
     pub fn subkey_certificate_path(&self, data: &Path) -> PathBuf {
         resolve_under(data, &self.subkey_certificate_file)
+    }
+
+    /// The configured root anchor path, resolved relative to `data` unless absolute. `None`
+    /// when the file did not name one: the build pin is then the only anchor.
+    pub fn root_anchor_path(&self, data: &Path) -> Option<PathBuf> {
+        self.root_public_key_file
+            .as_ref()
+            .map(|path| resolve_under(data, path))
     }
 }
 
@@ -178,6 +194,7 @@ pub(crate) struct RoleOverrides {
     pub(crate) entry_trusted_proxy: Option<IpAddr>,
     pub(crate) subkey_key_file: Option<PathBuf>,
     pub(crate) subkey_certificate_file: Option<PathBuf>,
+    pub(crate) root_public_key_file: Option<PathBuf>,
     pub(crate) subkey_min_epoch: Option<u64>,
 }
 
@@ -240,6 +257,7 @@ struct ControlFile {
     store_dir: PathBuf,
     subkey_key_file: PathBuf,
     subkey_certificate_file: PathBuf,
+    root_public_key_file: Option<PathBuf>,
     min_epoch: u64,
 }
 
@@ -274,6 +292,8 @@ struct RawControl {
     subkey_key_file: Option<String>,
     #[serde(default)]
     subkey_certificate_file: Option<String>,
+    #[serde(default)]
+    root_public_key_file: Option<String>,
     #[serde(default)]
     min_epoch: Option<u64>,
 }
@@ -418,11 +438,25 @@ fn parse_control(path: &Path, raw: RawControl) -> Result<ControlFile, ConfigErro
         raw.subkey_certificate_file,
         "control.subkey_certificate_file",
     )?;
+    let root_public_key_file = match raw.root_public_key_file {
+        None => None,
+        Some(text) => {
+            let value = PathBuf::from(text.trim());
+            if value.as_os_str().is_empty() {
+                return Err(role_error(
+                    path,
+                    "control.root_public_key_file names no file",
+                ));
+            }
+            Some(value)
+        }
+    };
     let min_epoch = raw.min_epoch.unwrap_or(0);
     Ok(ControlFile {
         store_dir,
         subkey_key_file,
         subkey_certificate_file,
+        root_public_key_file,
         min_epoch,
     })
 }
@@ -520,6 +554,7 @@ fn resolve_hub(
         control.store_dir = file_control.store_dir.clone();
         control.subkey_key_file = file_control.subkey_key_file.clone();
         control.subkey_certificate_file = file_control.subkey_certificate_file.clone();
+        control.root_public_key_file = file_control.root_public_key_file.clone();
         control.min_epoch = file_control.min_epoch;
     }
     if let Some(path_buf) = overrides.subkey_key_file {
@@ -541,6 +576,16 @@ fn resolve_hub(
             });
         }
         control.subkey_certificate_file = path_buf;
+    }
+    if let Some(path_buf) = overrides.root_public_key_file {
+        if path_buf.as_os_str().is_empty() {
+            return Err(ConfigError::Invalid {
+                option: ROOT_PUBLIC_KEY_FILE_FLAG,
+                value: String::new(),
+                expected: "the workspace root anchor public key file path",
+            });
+        }
+        control.root_public_key_file = Some(path_buf);
     }
     if let Some(min_epoch) = overrides.subkey_min_epoch {
         control.min_epoch = min_epoch;
@@ -582,6 +627,10 @@ fn resolve_node(
             .subkey_certificate_file
             .is_some()
             .then_some(SUBKEY_CERTIFICATE_FILE_FLAG),
+        overrides
+            .root_public_key_file
+            .is_some()
+            .then_some(ROOT_PUBLIC_KEY_FILE_FLAG),
         overrides
             .subkey_min_epoch
             .is_some()
@@ -783,6 +832,8 @@ mod tests {
                 "127.0.0.2",
                 "--subkey-min-epoch",
                 "5",
+                "--root-public-key-file",
+                "/etc/summrise/root.pub",
             ],
             &[],
         )
@@ -800,6 +851,11 @@ mod tests {
             Some("127.0.0.2".parse().unwrap())
         );
         assert_eq!(config.role.control.min_epoch, 5);
+        assert_eq!(
+            config.role.control.root_public_key_file,
+            Some(PathBuf::from("/etc/summrise/root.pub")),
+            "the root anchor flag overrides the file"
+        );
         // The facts not overridden still come from the file.
         assert_eq!(
             config.role.control.subkey_key_file,
@@ -853,6 +909,73 @@ mod tests {
         )
         .expect_err("subkey flag on a node");
         assert!(matches!(error, ConfigError::Invalid { .. }), "{error}");
+
+        let error = parse(
+            &[
+                "--install",
+                "/opt/s",
+                "--data",
+                dir.to_str().unwrap(),
+                "--root-public-key-file",
+                "/tmp/root.pub",
+            ],
+            &[],
+        )
+        .expect_err("root anchor flag on a node");
+        assert!(matches!(error, ConfigError::Invalid { .. }), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "--root-public-key-file expects only with the hub role (--role hub, or role.json naming \"hub\"), got '(given)'"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_root_anchor_file_is_read_from_the_role_file_and_resolved_under_data() {
+        let dir = role_dir("root-anchor");
+        write_role(
+            &dir,
+            r#"{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.example"]},"control":{"subkey_key_file":"secrets/epoch-1.seed","subkey_certificate_file":"secrets/epoch-1.cert.json","root_public_key_file":"secrets/root.pub","min_epoch":1}}"#,
+        );
+        let config = parse(
+            &["--install", "/opt/s", "--data", dir.to_str().unwrap()],
+            &[],
+        )
+        .expect("the role file names a root anchor");
+        assert_eq!(
+            config.role.control.root_anchor_path(&dir),
+            Some(dir.join("secrets/root.pub")),
+            "a relative anchor path resolves under <data>"
+        );
+        // An absolute path stays absolute.
+        write_role(
+            &dir,
+            r#"{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.example"]},"control":{"root_public_key_file":"/etc/summrise/root.pub"}}"#,
+        );
+        let config = parse(
+            &["--install", "/opt/s", "--data", dir.to_str().unwrap()],
+            &[],
+        )
+        .expect("an absolute anchor path");
+        assert_eq!(
+            config.role.control.root_anchor_path(&dir),
+            Some(PathBuf::from("/etc/summrise/root.pub"))
+        );
+        // An empty anchor path is a malformed role file, not "no anchor".
+        write_role(
+            &dir,
+            r#"{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.example"]},"control":{"root_public_key_file":"  "}}"#,
+        );
+        let error = parse(
+            &["--install", "/opt/s", "--data", dir.to_str().unwrap()],
+            &[],
+        )
+        .expect_err("an empty anchor path refuses");
+        assert!(matches!(error, ConfigError::RoleFile { .. }), "{error}");
+        assert!(
+            error.to_string().contains("root_public_key_file"),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]

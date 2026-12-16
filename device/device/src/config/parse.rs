@@ -67,6 +67,7 @@ impl Config {
         let mut entry_trusted_proxy = None;
         let mut subkey_key_file: Option<PathBuf> = None;
         let mut subkey_certificate_file: Option<PathBuf> = None;
+        let mut root_public_key_file: Option<PathBuf> = None;
         let mut subkey_min_epoch: Option<u64> = None;
 
         // The launcher's own mark, not an inference from the argv: a hand-started process given the
@@ -126,6 +127,7 @@ impl Config {
                 }
                 Flag::SubkeyKeyFile => subkey_key_file = Some(PathBuf::from(value)),
                 Flag::SubkeyCertificateFile => subkey_certificate_file = Some(PathBuf::from(value)),
+                Flag::RootPublicKeyFile => root_public_key_file = Some(PathBuf::from(value)),
                 Flag::SubkeyMinEpoch => {
                     let text = text_value(&value, flag.name())?;
                     subkey_min_epoch =
@@ -232,6 +234,7 @@ impl Config {
                 entry_trusted_proxy,
                 subkey_key_file,
                 subkey_certificate_file,
+                root_public_key_file,
                 subkey_min_epoch,
             },
         )?;
@@ -336,6 +339,8 @@ mod tests {
                 "/etc/summrise/subkey.seed",
                 "--subkey-certificate-file",
                 "/etc/summrise/subkey.cert.json",
+                "--root-public-key-file",
+                "/etc/summrise/root.pub",
                 SUBKEY_MIN_EPOCH_FLAG,
                 "3",
             ],
@@ -376,6 +381,7 @@ mod tests {
                         store_dir: PathBuf::from("control"),
                         subkey_key_file: PathBuf::from("/etc/summrise/subkey.seed"),
                         subkey_certificate_file: PathBuf::from("/etc/summrise/subkey.cert.json"),
+                        root_public_key_file: Some(PathBuf::from("/etc/summrise/root.pub")),
                         min_epoch: 3,
                     },
                 },

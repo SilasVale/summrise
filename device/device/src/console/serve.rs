@@ -514,6 +514,9 @@ async fn handle_frame(
             arrival: Arrival::Console,
             trace: frame.trace.as_deref(),
         },
+        // A control-only fact is handled before admission on this channel (`handle_control`),
+        // and carries no call: if it reaches here it gets no answer and no audit row (D3).
+        remote::Admitted::Control => return None,
     };
     let Some(mcp) = frame.mcp.as_ref() else {
         eprintln!("summrise-device: a frame carried neither a request nor a subscription");

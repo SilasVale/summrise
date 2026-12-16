@@ -34,6 +34,9 @@ pub(crate) enum Admitted<'a> {
     Token(&'a TokenScope),
     /// A verified portable principal, owned because the verifier builds a fresh admission.
     Principal(crate::principal::AdmittedPrincipal),
+    /// A verified control-only fact (M5 P7): it confirmed the workspace pin and carries no
+    /// call, so it is admitted without an answer, a refusal audit row or a journal row.
+    Control,
 }
 
 impl PartialEq for Admitted<'_> {
@@ -44,6 +47,7 @@ impl PartialEq for Admitted<'_> {
                 a.token_id == b.token_id && a.scopes == b.scopes
             }
             (Admitted::Principal(a), Admitted::Principal(b)) => a == b,
+            (Admitted::Control, Admitted::Control) => true,
             _ => false,
         }
     }

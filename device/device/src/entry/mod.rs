@@ -50,7 +50,8 @@ pub(crate) struct HubAuthFacts {
     /// The in-process exchange/refresh plane (`LocalControlPlane`; unavailable until the
     /// identity flow is wired).
     pub(crate) control: Arc<dyn upstream::ControlPlane>,
-    /// The workspace root the assertion verifies against (the build pin; M4a re-points it).
+    /// The resolved workspace root anchor the assertion verifies against (the anchor the hub
+    /// boot resolved through `ControlConfig::load_root_anchor`, never a second build-pin read).
     pub(crate) root_key: Option<VerifyingKey>,
     /// The epoch subkey the control role mints assertions with, already chain-checked at open.
     pub(crate) subkey: Option<VerifyingKey>,
@@ -179,11 +180,14 @@ pub(crate) async fn serve_entry_with_mcp(
     }
     let identity = crate::identity::load_or_mint(&config.data)?;
     let release = config.release();
+    // The resolved workspace root anchor the hub boot used (never a second build-pin
+    // derivation): the browser call door chains and verifies against the same anchor.
+    let root_anchor = facts.root_key;
     let sessions = sessions::EntrySessions::open(&config.data)
         .map_err(|error| EntryError::Auth(error.to_string()))?;
     let own_peer = identity.public_hex();
     let page_id: String = own_peer.chars().take(32).collect();
-    let browser = browser::from_config(config, control.clone());
+    let browser = browser::from_config(config, control.clone(), root_anchor);
     let mut mcp_state = mcp::build_state(
         config,
         &facts,

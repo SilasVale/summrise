@@ -46,7 +46,25 @@ page is the story.
 | `SUMMRISE_MESH_RELAY` | `device/device/src/config.rs:486` | unset | `host:port` | The relay floor; refused without a broker. | operator | unset |
 | `SUMMRISE_MESH_RELAYS` | `device/device/src/config.rs:489` | unset | comma-separated `host:port` | The relay set; must agree with the legacy spelling. | operator | unset |
 | `SUMMRISE_MESH_STUN` | `device/device/src/config.rs:492` | unset | `host:port` | The STUN reflector that names this device's published address; refused without a broker. | operator | unset |
+| `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH` | `device/device/src/entry/subkey.rs:19`; read through `device/device/src/node/epoch.rs:211` | unset: floor 0 (the persisted floor and `control.min_epoch` still apply) | decimal epoch `N` (a malformed value revokes nothing, floor 0) | The deployment floor for every epoch-subkey check (entry trust, principal/grant/control-fact admission, revocations); the effective floor is `max(this, persisted workspace-pin floor, control.min_epoch)`. Never lowers the persisted floor. | operator | unset + restart (raising only; the persisted floor is not lowered) |
 | `SUMMRISE_SUPERVISED` | `device/device/src/config.rs:373`; read by the installer at `device/installer/summrise.nsi:293,316` | unset = not supervised | `1` | Marks a child started by the launcher, so it may exit after a panel enrolment and trust it will be restarted; the installer relays its stop instead of killing itself. | system | n/a |
+
+## Hub role, root anchor and ceremony flags (M4a)
+
+The hub role and its custody ceremony are CLI flags and `role.json` facts, not environment
+variables; the procedure is in [OPERATIONS.md](OPERATIONS.md#the-hub-role-and-key-custody-m4a).
+The flags are read once at startup (or by the one-shot ceremony mode) and have no env spelling.
+
+| Flag / field | Read at | Values | What it does |
+|---|---|---|---|
+| `--root-public-key-file <file>` | `device/device/src/config/consts.rs:99`; `device/device/src/config/role_file.rs` (`ControlDeployment.root_public_key_file`) | path to one 64-lowercase-hex Ed25519 public key (optional trailing newline) | Configures the workspace root anchor for a hub (also the `--designate-hub` and `--control-bump-epoch` modes). Precedence: flag > `control.root_public_key_file` > compiled build pin; a configured anchor and a real build pin must be equal (`root_anchor_mismatch`). A node carrying the flag is refused as a misplaced hub fact. |
+| `control.root_public_key_file` | `device/device/src/config/role_file.rs` | path relative to `<data>` or absolute | The `role.json` form of the same configured anchor. |
+| `control.subkey_key_file`, `control.subkey_certificate_file`, `control.min_epoch`, `control.store_dir` | `device/device/src/config/role_file.rs` | paths / epoch | The hub's epoch subkey seed, root-signed certificate, accepted epoch floor and control store directory (defaults `control/subkey.seed`, `control/subkey.cert.json`, `0`, `control`). |
+| `--subkey-key-file`, `--subkey-certificate-file`, `--subkey-min-epoch` | `device/device/src/config/flags.rs` | hub role / ceremony only | Dev/test overrides of the custody paths and floor, fact by fact over `role.json`. |
+| `--subkey-init --epoch N --key-out <file> [--pub-out <file>]` | `device/device/src/ceremony.rs:35` | epoch >= 1; new file | One-shot: generates the epoch-N subkey seed (`0600`, refuses an existing file), prints or writes the public key, exit 0/2. |
+| `--sign-subkey --root-key-file <seed> --epoch N --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>` | `device/device/src/ceremony.rs:37` | holder root seed (owner-only), epoch, public key | Holder-side one-shot: signs the epoch certificate, writes `0600` JSON, never prints the seed. |
+| `--control-bump-epoch --data <data> --expect-epoch N` | `device/device/src/ceremony.rs:39` | stopped hub data dir | One-shot offline bump N -> N+1: holds `control.lock`, requires the store to be at N and the N+1 subkey certificate to chain under the floor, persists `grant_epoch = N+1` plus one audit row, prints the new epoch. Never hot-reloads a running hub. |
+| `--designate-hub --data <data>` | `device/device/src/hub.rs` | hub data dir | One-shot: binds `workspace.hub` to this device's node id, self-enrolls the hub row, publishes the current epoch fact, prints the inventory and exits; no listener. |
 
 ## Desktop host (P2)
 

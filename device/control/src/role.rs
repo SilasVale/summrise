@@ -83,6 +83,26 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
+impl OpenError {
+    /// The closed refusal code a hub boot prints once and tests assert.
+    ///
+    /// A configuration refusal keeps the control configuration's own code
+    /// (`root_anchor_missing`, `subkey_chain_invalid`, ...); the store refusals map to the
+    /// hub store's closed names (`hub_store_locked` / `hub_store_invalid` / `hub_unbound` /
+    /// `hub_mismatch` / `legacy_epoch0`).
+    pub fn code(&self) -> &'static str {
+        match self {
+            OpenError::Locked => "hub_store_locked",
+            OpenError::Store(_) => "hub_store_invalid",
+            OpenError::Config(error) => error.code(),
+            OpenError::HubUnbound => "hub_unbound",
+            OpenError::HubMismatch { .. } => "hub_mismatch",
+            OpenError::InvalidHubNodeId => "hub_store_invalid",
+            OpenError::LegacyEpoch => "legacy_epoch0",
+        }
+    }
+}
+
 impl From<ControlConfigError> for OpenError {
     fn from(error: ControlConfigError) -> Self {
         OpenError::Config(error)
@@ -615,6 +635,9 @@ impl ControlRole {
             self.grant_epoch(),
         )?;
         let certificate = match authority {
+            // M4b root-acceptance arm: a root-signed legacy grant verifies under the root
+            // anchor and travels with no certificate; M4b refuses it here instead of returning
+            // `None`. M4a keeps the arm and adds no other root-accept path.
             VerifyAuthority::Root => None,
             VerifyAuthority::Subkey => Some(subkey.certificate.clone()),
         };

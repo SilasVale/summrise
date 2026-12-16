@@ -124,6 +124,9 @@ impl SubkeyTrust {
         now_ms: u64,
     ) -> Result<VerifyingKey, SubkeyError> {
         match certificate {
+            // M4b root-acceptance arm: a document carrying no certificate is root-signed and
+            // verifies under the root anchor. M4b retires this arm (a certificate becomes
+            // required); M4a keeps it and adds no other root-accept path.
             None => Ok(self.root_key),
             Some(certificate) => self.verify(certificate, signed_epoch, now_ms),
         }
