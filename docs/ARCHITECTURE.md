@@ -145,6 +145,14 @@ does not authenticate clients, hide metadata from the broker host, or rate-limit
 
 ## Console roles (A2)
 
+**Status after T4b/S5 P2–P3/C5c-3.** The console now mounts only eight rows
+(`/health`, `/auth`, `/session`, `/logout`, `/devices/:id/channel`, `/join`,
+`/installer`, `/installer/download`); C5c-5 retires the session rows, S5 P4
+retires the channel, and C5e deletes the crate. The control plane (directory,
+token minting, route issuance, audit index) and the J reads live in the hub
+entry / control role; the paragraphs below record the A2 boundary history and
+are superseded wherever they name a console J route or transaction book.
+
 The console process plays three roles - directory, token minting and relay (the architecture
 design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
 §8 A2); the page host is the device entry's, not the console's (C5c-3). They share one process, one
@@ -177,16 +185,19 @@ grows, so this section cites symbols, not lines (r48 audit m2).
 - **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
   in-flight calls, streams and the directory; the device channel route is `device_channel` in
   `device/console/src/http/registration.rs`. S5 P2/P3 retired the Ops workspace, the console's
-  MCP doors, the terminal stream and the live tool catalogue: after P3 the channel serves only the
-  S4b audit/journal reads (and the `/auth` exchange boundary). The remaining bearer reader is
-  `device/console/src/mcp.rs` (`bearer_value` for the denial log); the console's transaction book
-  is `TxnBook`, used by the audit/journal read exchange.
+  MCP doors, the terminal stream and the live tool catalogue, and T4b retired the console's eight
+  J rows (`/audit*`, `/journal/*`, `/denials`): after T4b the channel remains only for the
+  device channel row (S5 P4 retires it). The remaining bearer reader is
+  `device/console/src/mcp.rs` (`bearer_value` for the denial log); the console side keeps no
+  transaction book or J exchange. The hub entry serves the J reads from the control role and its
+  audit index (`device/device/src/entry/reads/**`).
 
 **Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
-The audit/journal routes read a device's journal through the relay (`http/audit/exchange.rs`). The page host is
+The hub entry's J reads resolve devices through the control role and its audit index, not a
+console relay. The page host is
 not a console role: the static page crate (`summrise-console-page`) is mounted by the device entry,
 which owns `/events` and `/next`.
 
