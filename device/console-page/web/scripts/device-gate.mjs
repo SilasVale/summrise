@@ -16,15 +16,29 @@
 //          principal credential (no credential-less 401; the observed order is `/health` →
 //          `/principal/assertion` → first `/mcp` with credential). The gate types
 //          `gate-device-marker-<hex>` (no Enter) and waits for xterm to echo it, then joins the
-//          reads: exactly one `terminal.create` `entry_route` ingress (`mcp.proxy`, target = the
-//          hub, 200), exactly one target allow begin/end pair on the shared trace, the page's
-//          session transaction bracket (one `txn.begin` allow pair whose end names the started
-//          transaction, and the `txn` id on every write/resize begin), and the same one-to-one for
-//          every `terminal.write` the typed line produced. The page leaves its `terminal.stream`
-//          read open while attached: that one `terminal.read` begin has a `terminal.stream`
-//          ingress (200) and no end yet at audit-read time, recorded as `openStreamReads`; every
-//          other observed call has exactly one end. It also
-//          asserts the console is gone from the path: no console process, no console arguments or
+//          pty phase's reads: for the operator session, exactly one `terminal.create` `entry_route`
+//          ingress (`mcp.proxy`, target = the hub, 200), exactly one target allow begin/end pair on
+//          the shared trace, the pty's session transaction bracket (one `txn.begin` allow pair
+//          whose end names the started transaction, and the `txn` id on every write/resize begin),
+//          and the same one-to-one for every `terminal.write` the typed line produced. The page
+//          leaves its `terminal.stream` read open while attached: that one `terminal.read` begin
+//          has a `terminal.stream` ingress (200) and no end yet at audit-read time, recorded as
+//          `openStreamReads`; every other observed call has exactly one end.
+//
+//          Then it drives a real Required non-terminal page action: the Files tab uploads a marker
+//          text file through `files.write` (the page's B2b work umbrella, `src/terminalTxn.ts`).
+//          The Files tab's first `files.list` lazily creates a hidden pty (`terminal.create` with
+//          the page's fixed hidden-session goal) and begins one persistent work transaction on it
+//          (`txn.begin`, purpose `the operator's page work on this machine`); the upload's
+//          `files.write` and the listing refresh ride that transaction as the top-level `txn`
+//          argument. The gate joins those calls the same way (one `mcp.proxy` ingress → one allow
+//          begin → one end, shared trace, captured `/mcp` args carry the same txn id), proves the
+//          uploaded bytes on the device's files root, removes the file, and proves the hidden
+//          session the device lists is absent from the page's tabs, session card and Sessions
+//          dialog. It also self-checks the page's umbrella constants and Required tool table
+//          against `src/terminalTxn.ts` before driving it, so a rename in the page fails by name.
+//
+//          It also asserts the console is gone from the path: no console process, no console arguments or
 //          channel request, no `sessions.json` anywhere, one hash-only `entry-sessions.json` row
 //          with no raw cookie, the login code spent and absent, and the page's `<meta
 //          name="console-version">` equal to `/health.version`.
@@ -74,7 +88,11 @@
 // Artifacts (in CONSOLE_GATE_ROOT or the tmp dir): evidence.json always; on failure failure.json
 // (list), failure-<leg>.json and failure-<leg>.png; the clean run's screenshots
 // hub-device.png / local-home.png / local-access.png / local-390.png and the served artifacts'
-// logs. No cookie value, login code or token is ever written to an artifact.
+// logs. Evidence carries `legs.hub.workTxn` (the hidden work session, its work transaction, the
+// call order and the UI-filter proof) and `legs.hub.nonTerminal` (the real `files.write` upload
+// and the `files.list` calls that ride the same txn), plus `legs.hub.workAudit` (the full-log
+// one-to-one re-read). No cookie value, login code, token or file content is ever written to an
+// artifact (the upload marker and the path on disk are the only file facts).
 
 import { chromium } from 'playwright';
 import { createHash, randomBytes } from 'node:crypto';
@@ -113,13 +131,49 @@ const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SCRIPT = 'device-gate';
 
+// The page's B2b work umbrella (src/terminalTxn.ts). The gate pins the page's own constants and
+// Required no-session tool table here and self-checks them against the source before driving the
+// page, so a rename or a table change in the page fails the gate by name instead of silently
+// weakening the join. PAGE_TXN_PURPOSE / PAGE_TXN_SESSION_GOAL are the page's exported literals;
+// PAGE_REQUIRED_NO_SESSION_TOOLS is the page's exported table (verified there against the device
+// registry's TxnPolicy::Required set).
+const PAGE_TXN_PURPOSE = "the operator's page work on this machine";
+const PAGE_TXN_SESSION_GOAL = "the operator page's hidden work-transaction session — do not attach";
+const PAGE_REQUIRED_NO_SESSION_TOOLS = [
+  'browser.close',
+  'browser.eval',
+  'browser.navigate',
+  'browser.open',
+  'browser.screenshot',
+  'browser.shutdown',
+  'files.list',
+  'files.mkdir',
+  'files.read',
+  'files.write',
+  'host.restart',
+  'memory.list',
+  'memory.search',
+  'monitor.add',
+  'monitor.probe',
+  'monitor.remove',
+  'plugins.add',
+  'plugins.logs',
+  'plugins.remove',
+  'plugins.restart',
+  'runs.exec',
+  'screen.capture',
+  'system.net_test',
+  'system.process_kill'
+];
+
 // ---------- CLI, environment, artifact root ------------------------------------------------
 
 function usageText() {
   return `Usage: node scripts/device-gate.mjs [--local-only | --hub-only]
 
-The device-origin browser gate (C5c-6): real hub-entry login-code + page + pty marker, and the
-local-entry scope/absence leg. Environment: SUMMRISE_CONSOLE_GRANT_KEY (required; fixture pin
+The device-origin browser gate (C5c-6): real hub-entry login-code + page + pty marker + a Files
+upload over the page's work transaction, and the local-entry scope/absence leg. Environment:
+SUMMRISE_CONSOLE_GRANT_KEY (required; fixture pin
 ${FIXTURE_ROOT_PIN}), GATE_DEVICE_BIN, GATE_DEVICE_NO_BUILD, PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
 CONSOLE_GATE_ROOT, GATE_DEVICE_KEEP, GATE_DEVICE_WAIT_SCALE. Exit 0 pass, 1 fail, 2 usage/config.`;
 }
@@ -589,6 +643,85 @@ function ensureBinary() {
 // ---------- Playwright plumbing -------------------------------------------------------------
 
 /** One listener bundle shared by both legs. */
+/**
+ * Parse a `/mcp` tools/call response body (JSON-RPC `result.content[].text` JSON, or a bare
+ * structured payload) into the page's answer object. Returns null when it is not that shape.
+ */
+function parseToolAnswer(text) {
+  let message;
+  try {
+    message = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const result = message?.result ?? message;
+  const parts = Array.isArray(result?.content) ? result.content : [];
+  for (const part of parts) {
+    if (part?.type === 'text' && typeof part.text === 'string') {
+      try {
+        return JSON.parse(part.text);
+      } catch {
+        /* a text part that is not JSON is not this page's answer */
+      }
+    }
+  }
+  if (result?.structuredContent !== undefined) return result.structuredContent;
+  return result && typeof result === 'object' ? result : null;
+}
+
+/** Compact answer summary for the calls the work-txn join needs (never file content). */
+function summarizeToolAnswer(tool, answer) {
+  if (tool === 'terminal.create') {
+    return { id: typeof answer?.id === 'string' ? answer.id : null, kind: typeof answer?.kind === 'string' ? answer.kind : null };
+  }
+  if (tool === 'txn.begin') {
+    return {
+      txn: typeof answer?.txn === 'string' ? answer.txn : null,
+      session: typeof answer?.session === 'string' ? answer.session : null,
+      outcome: typeof answer?.outcome === 'string' ? answer.outcome : null
+    };
+  }
+  if (tool === 'terminal.list') {
+    const rows = Array.isArray(answer) ? answer : Array.isArray(answer?.items) ? answer.items : [];
+    return {
+      rows: rows.length,
+      ids: rows.map((row) => (typeof row?.id === 'string' ? row.id : null)).filter(Boolean),
+      goals: rows
+        .map((row) => (typeof row?.goal === 'string' ? row.goal : typeof row?.goal?.text === 'string' ? row.goal.text : null))
+        .filter(Boolean)
+    };
+  }
+  return null;
+}
+
+/**
+ * Gate self-check: the page source still exports the umbrella constants and Required no-session
+ * table this gate asserts. It parses the built page's own source (the repo's source of truth for
+ * what the bundle was built from) so drift fails loudly in the gate, not in a mysterious refusal.
+ */
+function checkPageUmbrellaSource() {
+  const sourceFile = path.join(WEB, 'src', 'terminalTxn.ts');
+  assert(existsSync(sourceFile), `page umbrella source is missing: ${sourceFile}`);
+  const source = readFileSync(sourceFile, 'utf8');
+  const literal = (name) => {
+    const match = new RegExp(`export const ${name} =\\s*"([^"]+)";`).exec(source);
+    return match ? match[1] : null;
+  };
+  const purpose = literal('PAGE_TXN_PURPOSE');
+  const goal = literal('PAGE_TXN_SESSION_GOAL');
+  const listMatch = /export const PAGE_REQUIRED_NO_SESSION_TOOLS = \[([\s\S]*?)\] as const;/.exec(source);
+  const tools = listMatch ? [...listMatch[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]) : [];
+  assertEqual(purpose, PAGE_TXN_PURPOSE, 'page umbrella purpose (src/terminalTxn.ts vs gate)');
+  assertEqual(goal, PAGE_TXN_SESSION_GOAL, 'page umbrella hidden-session goal (src/terminalTxn.ts vs gate)');
+  assertEqual(tools.length, PAGE_REQUIRED_NO_SESSION_TOOLS.length, 'page umbrella Required tool count (src/terminalTxn.ts vs gate)');
+  assertEqual(
+    [...tools].sort().join(','),
+    [...PAGE_REQUIRED_NO_SESSION_TOOLS].sort().join(','),
+    'page umbrella Required tool set (src/terminalTxn.ts vs gate)'
+  );
+  return { source: 'src/terminalTxn.ts', purpose, goal, requiredTools: tools.length };
+}
+
 function attachPageListeners(page, origin, state) {
   const requests = [];
   const badResponses = [];
@@ -617,18 +750,33 @@ function attachPageListeners(page, origin, state) {
     requests.push(entry);
     if (request.method() === 'POST' && url.pathname === '/mcp') {
       let tool = null;
+      let callArgs = {};
       try {
         const parsed = JSON.parse(request.postData() ?? '{}');
         tool = parsed?.request?.params?.name ?? null;
+        callArgs = parsed?.request?.params?.arguments ?? {};
       } catch {
         /* a malformed body is a finding of its own */
       }
+      // Only the framing fields the audit join needs — never a file body (files.write carries
+      // base64 content), a target, or anything token-shaped. `txn`/`goal`/`session`/`purpose` are
+      // the page's own request arguments, as sent.
+      const arg = (key) => (typeof callArgs?.[key] === 'string' ? callArgs[key] : null);
       const requestHeaders = request.headers();
       mcpCalls.push({
         request,
         tool,
         at: entry.at,
-        credential: Boolean(requestHeaders['x-summrise-principal-credential'])
+        credential: Boolean(requestHeaders['x-summrise-principal-credential']),
+        args: {
+          txn: arg('txn'),
+          session: arg('session'),
+          goal: arg('goal'),
+          kind: arg('kind'),
+          path: arg('path'),
+          encoding: arg('encoding'),
+          purpose: arg('purpose')
+        }
       });
     }
   });
@@ -686,7 +834,22 @@ function attachPageListeners(page, origin, state) {
       response
         .text()
         .then((text) => {
-          if (call) call.response = { status: record.status, bytes: Buffer.byteLength(text), at };
+          if (call) {
+            call.response = { status: record.status, bytes: Buffer.byteLength(text), at };
+            const answer = summarizeToolAnswer(call.tool, parseToolAnswer(text));
+            // The calls the work-txn join reads keep a compact answer: the created id / started
+            // txn / listed session ids+goals. A tool outside that set keeps none (no bodies); a
+            // failed parse keeps a short raw peek so the evidence shows the response's shape.
+            const meaningful =
+              answer !== null &&
+              Object.values(answer).some(
+                (value) => value !== null && value !== 0 && !(Array.isArray(value) && value.length === 0)
+              );
+            if (meaningful) call.answer = answer;
+            else if (['terminal.create', 'txn.begin', 'terminal.list', 'files.write', 'files.list'].includes(call.tool)) {
+              call.answer = { rawPeek: tail(text, 160) };
+            }
+          }
           responseBodies.push({ status: record.status, bytes: Buffer.byteLength(text), at, tool: call?.tool ?? null });
         })
         .catch(() => {});
@@ -1352,6 +1515,270 @@ async function runHubLeg() {
       400
     );
 
+    // --- work transaction: one real Required non-terminal page action (Files upload) ----------
+    // The page's B2b umbrella (src/terminalTxn.ts) creates a hidden pty on the first Required
+    // no-session call, begins one persistent session transaction on it, and injects that txn id
+    // into every Required no-session call. Opening the Files tab makes its `files.list` the first
+    // such call; uploading a marker text file through `files.write` is the non-terminal action
+    // that proves the umbrella beyond the pty. All of this is the real built page on the real hub
+    // target; the uploaded file is removed again before the leg ends.
+    state.phase = 'work:source';
+    const workSource = checkPageUmbrellaSource();
+    const workMarker = `gate-work-marker-${randomBytes(4).toString('hex')}`;
+    const workName = `gate-work-${randomBytes(4).toString('hex')}.txt`;
+    const workContent = `${workMarker}\n`;
+    const uploadSourceDir = path.join(root, 'upload-src');
+    mkdirSync(uploadSourceDir, { recursive: true });
+    const uploadSource = path.join(uploadSourceDir, workName);
+    writeFileSync(uploadSource, workContent);
+    const uploadBytes = Buffer.byteLength(workContent);
+
+    state.phase = 'work:files';
+    const filesTab = page.locator('.device-tabs [data-destination="device/files"]');
+    await filesTab.waitFor({ state: 'visible', timeout: wait(10_000) });
+    await filesTab.click();
+    await page.getByRole('heading', { name: 'Files', exact: true, level: 2 }).waitFor({ timeout: wait(15_000) });
+    // The Files tab's mount reads its root with `files.list` — a Required no-session tool, so this
+    // call is what lazily opens the hidden work session and begins the page's work transaction.
+    // Wait for its allow pair, ingress and the page's own listing UI before touching the upload.
+    await poll(
+      () => {
+        const rows = readEvents(dirs.data);
+        return rows.some(
+          (row) =>
+            row.event === 'begin' &&
+            row.tool === 'files.list' &&
+            rows.some((end) => end.event === 'end' && end.id === row.id) &&
+            rows.some((ingress) => ingress.kind === 'entry_route' && ingress.trace === row.call)
+        );
+      },
+      { timeoutMs: wait(20_000), label: 'Files tab files.list allow pair settle' }
+    );
+    await page.locator('.files-summary .hint').first().waitFor({ state: 'visible', timeout: wait(15_000) });
+
+    state.phase = 'work:upload';
+    await page.locator('#files-upload').setInputFiles(uploadSource);
+    await page
+      .getByText(new RegExp(`^Uploaded ${workName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(`))
+      .waitFor({ timeout: wait(20_000) });
+    const uploadedButton = page.locator('ul.files-list button.files-name', { hasText: workName }).first();
+    await uploadedButton.waitFor({ state: 'visible', timeout: wait(20_000) });
+    const uploadedButtonText = (await uploadedButton.innerText()).trim();
+    assert(
+      uploadedButtonText.includes(workName),
+      `the Files listing row does not name the upload: ${JSON.stringify(uploadedButtonText)}`
+    );
+    // The effect on the machine: the page's `files.write` put the exact marker bytes in the
+    // device's files root. Prove it on disk, then remove it so the fixture ends as it began.
+    const uploadedOnDisk = walkFiles(dirs.data).filter((file) => path.basename(file) === workName);
+    assertEqual(uploadedOnDisk.length, 1, `uploaded file ${workName} on the hub files root`);
+    const uploadedRel = uploadedOnDisk[0];
+    const uploadedPath = path.join(dirs.data, uploadedRel);
+    assertEqual(readFileSync(uploadedPath, 'utf8'), workContent, 'uploaded file content on the device files root');
+    rmSync(uploadedPath);
+    assert(!existsSync(uploadedPath), 'the uploaded file was not removed during cleanup');
+    assert(
+      walkFiles(dirs.data).filter((file) => path.basename(file) === workName).length === 0,
+      'the uploaded file is still under the hub data dir after cleanup'
+    );
+
+    state.phase = 'work:hidden-ui';
+    // The hidden session's id comes from the page's own calls: the hidden `terminal.create` answer
+    // and the work `txn.begin` request's `session` argument must agree.
+    await poll(
+      () => {
+        const txnCall = listeners.mcpCalls.find(
+          (call) => call.tool === 'txn.begin' && call.args.purpose === PAGE_TXN_PURPOSE
+        );
+        return txnCall !== undefined && txnCall.args.session !== null && txnCall.response !== undefined;
+      },
+      { timeoutMs: wait(10_000), label: 'captured hidden work txn.begin call' }
+    );
+    const workTxnCall = listeners.mcpCalls.find(
+      (call) => call.tool === 'txn.begin' && call.args.purpose === PAGE_TXN_PURPOSE
+    );
+    const hiddenCreateCall = listeners.mcpCalls.find(
+      (call) => call.tool === 'terminal.create' && call.args.goal === PAGE_TXN_SESSION_GOAL
+    );
+    assert(hiddenCreateCall, `no captured /mcp terminal.create request carried the hidden-session goal (${PAGE_TXN_SESSION_GOAL})`);
+    assert(hiddenCreateCall.answer?.id, `the captured hidden terminal.create answer did not name its session: ${JSON.stringify(hiddenCreateCall.answer ?? null)}`);
+    const hiddenSessionId = hiddenCreateCall.answer.id;
+    assertEqual(hiddenSessionId, workTxnCall.args.session, 'hidden terminal.create answer session id vs work txn.begin request session');
+    assert(
+      hiddenSessionId !== sessionId,
+      `the hidden work session id ${hiddenSessionId} equals the operator session id ${sessionId}`
+    );
+
+    // The device lists every session, the hidden one included; the page filters it out of its own
+    // surfaces. Prove the filter was exercised: a raw `terminal.list` answer after the hidden
+    // session exists names it, while the page's tabs, card and Sessions dialog do not.
+    const terminalTab2 = page.locator('.device-tabs [data-destination="device/terminal"]');
+    await terminalTab2.click();
+    await page.locator('.terminal-page:not([hidden])').first().waitFor({ state: 'visible', timeout: wait(15_000) });
+    const rawListedCalls = () =>
+      listeners.mcpCalls.filter(
+        (call) =>
+          call.tool === 'terminal.list' &&
+          call.answer &&
+          Array.isArray(call.answer.ids) &&
+          call.answer.ids.includes(hiddenSessionId)
+      );
+    let listedHidden;
+    try {
+      listedHidden = await poll(
+        async () => {
+          const calls = rawListedCalls();
+          return calls.length > 0 ? calls : null;
+        },
+        { timeoutMs: wait(6000), label: 'raw terminal.list naming the hidden work session' }
+      );
+    } catch {
+      // The list read on tab visibility can race the dialog; the card's Refresh asks it again.
+      const refresh = page
+        .locator('.terminal-page:not([hidden])')
+        .getByRole('button', { name: 'Refresh', exact: true })
+        .first();
+      if ((await refresh.count()) > 0) await refresh.click().catch(() => {});
+      listedHidden = await poll(
+        async () => {
+          const calls = rawListedCalls();
+          return calls.length > 0 ? calls : null;
+        },
+        { timeoutMs: wait(10_000), label: 'raw terminal.list naming the hidden work session (after Refresh)' }
+      );
+    }
+    assert(
+      listedHidden.length > 0,
+      'the device never listed the hidden work session in a captured terminal.list answer: the page filter was not exercised'
+    );
+    const listedGoals = listedHidden.flatMap((call) => call.answer.goals ?? []);
+    assert(
+      listedGoals.includes(PAGE_TXN_SESSION_GOAL),
+      `the raw terminal.list answer naming the hidden session did not carry its goal: ${JSON.stringify(listedGoals)}`
+    );
+    const tabSessions = await page
+      .locator('.tab-main .tab-session')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('title') ?? ''));
+    assert(
+      tabSessions.includes(sessionId),
+      `the operator session ${sessionId} is not drawn in the terminal tabs: ${JSON.stringify(tabSessions)}`
+    );
+    assert(
+      !tabSessions.includes(hiddenSessionId),
+      `the hidden work session ${hiddenSessionId} was attached as a terminal tab: ${JSON.stringify(tabSessions)}`
+    );
+    const cardGoals = await page.locator('.session-card-goal-text').allTextContents();
+    assert(
+      !cardGoals.some((goal) => goal.includes(PAGE_TXN_SESSION_GOAL)),
+      'the session card rendered the hidden work session goal'
+    );
+    // Sessions dialog: the page's own list, filtered from `terminal.list`; it must not draw the
+    // hidden session or its goal. (In the observed run the dialog drew the operator session's row
+    // and omitted the hidden one; `sessionsDialogText` records what it drew.)
+    await page.locator('.session-menu > summary').click();
+    await page.locator('.session-menu').getByRole('button', { name: /^Sessions(?: \(\d+\))?$/ }).click();
+    const sessionsDialog = page.getByRole('dialog', { name: 'Sessions on this machine', exact: true });
+    await sessionsDialog.waitFor({ state: 'visible', timeout: wait(10_000) });
+    // The page's Modal claims the modal stack in a follow-up render (`aria-modal="true"`); an Escape
+    // pressed on first paint is ignored while another owner is still top. Wait for the page's own
+    // signal that this dialog owns the stack, then close it (Escape; the Close control as fallback).
+    await page
+      .locator('.modal[role="dialog"][aria-modal="true"][aria-label="Sessions on this machine"]')
+      .waitFor({ state: 'visible', timeout: wait(10_000) });
+    const dialogText = (await sessionsDialog.innerText()).trim();
+    assert(
+      !dialogText.includes(hiddenSessionId),
+      `the Sessions dialog exposed the hidden work session ${hiddenSessionId}`
+    );
+    assert(!dialogText.includes(PAGE_TXN_SESSION_GOAL), 'the Sessions dialog exposed the hidden work session goal');
+    await page.keyboard.press('Escape');
+    try {
+      await sessionsDialog.waitFor({ state: 'detached', timeout: wait(4000) });
+    } catch {
+      await sessionsDialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+      await sessionsDialog.waitFor({ state: 'detached', timeout: wait(6000) });
+    }
+    await page.getByRole('dialog').waitFor({ state: 'detached', timeout: wait(6000) });
+    const workUi = {
+      hiddenSessionId,
+      rawTerminalListListedHidden: true,
+      rawTerminalListCallsNamingHidden: listedHidden.length,
+      rawTerminalListGoalsCarried: listedGoals.length,
+      tabSessions,
+      cardGoals: cardGoals.map((goal) => goal.slice(0, 120)),
+      sessionsDialogText: tail(dialogText, 160),
+      sessionsDialogExposedHidden: false
+    };
+
+    state.phase = 'work:settle';
+    await poll(
+      () => {
+        const rows = readEvents(dirs.data);
+        const calls = rows.filter((row) => row.event === 'begin' && row.call);
+        if (!calls.some((row) => row.tool === 'files.write')) return false;
+        if (!calls.some((row) => row.tool === 'txn.begin' && (row.args ?? '').includes(`purpose=${PAGE_TXN_PURPOSE}`))) return false;
+        if (listeners.mcpCalls.some((call) => call.response === undefined)) return false;
+        const ends = rows.filter((row) => row.event === 'end');
+        const ingress = rows.filter((row) => row.kind === 'entry_route');
+        return calls.every((call) => {
+          const ended = ends.filter((row) => row.id === call.id).length === 1;
+          const openRead =
+            call.tool === 'terminal.read' &&
+            call.decision === 'allow' &&
+            ingress.some((row) => row.route === 'terminal.stream' && row.trace === call.call);
+          return (ended || openRead) && ingress.some((row) => row.trace === call.call);
+        });
+      },
+      { timeoutMs: wait(20_000), label: 'work-txn call rows settle' }
+    );
+    await sleep(wait(250));
+    const rowsWork = readEvents(dirs.data);
+    state.phase = 'work:audit';
+    const workAudit = checkWorkAudit({
+      hubId,
+      listeners,
+      rows: rowsWork,
+      visible: audit,
+      visibleSessionId: sessionId,
+      work: {
+        goal: PAGE_TXN_SESSION_GOAL,
+        purpose: PAGE_TXN_PURPOSE,
+        requiredTools: PAGE_REQUIRED_NO_SESSION_TOOLS,
+        uploadName: workName,
+        marker: workMarker
+      }
+    });
+    evidence.workAudit = workAudit;
+    evidence.workTxn = {
+      source: workSource,
+      purpose: PAGE_TXN_PURPOSE,
+      goal: PAGE_TXN_SESSION_GOAL,
+      sessionId: workAudit.work.sessionId,
+      txnId: workAudit.work.txnId,
+      create: workAudit.creates.hidden,
+      txnBegin: workAudit.txnBegins.work,
+      order: workAudit.order,
+      rawTerminalList: workAudit.rawTerminalList,
+      ui: workUi,
+      cleanup: { uploadedFileRemoved: true }
+    };
+    evidence.nonTerminal = {
+      action: 'Files tab upload → files.write (base64 marker text file) on the real hub target',
+      tool: 'files.write',
+      file: {
+        name: workName,
+        marker: workMarker,
+        bytes: uploadBytes,
+        onDisk: uploadedRel,
+        listedRow: uploadedButtonText.slice(0, 120),
+        contentMatches: true,
+        cleanedUp: true
+      },
+      calls: workAudit.nonTerminal,
+      listingCalls: workAudit.nonTerminal.filter((call) => call.tool === 'files.list').length,
+      writeCalls: workAudit.nonTerminal.filter((call) => call.tool === 'files.write').length
+    };
+
     // `/audit` (the hub index the page reads): the `mcp` rows for these traces, caller console.
     state.phase = 'audit:index';
     const auditWindow = await inPageJson(page, '/audit?limit=200');
@@ -1380,6 +1807,34 @@ async function runHubLeg() {
     assertEqual(txnIndexRow.tool, 'txn.begin', 'txn.begin /audit mcp row tool');
     assertEqual(txnIndexRow.status, 200, 'txn.begin /audit mcp row status');
     assertEqual(txnIndexRow.caller, 'console', 'txn.begin /audit mcp row caller');
+    // The page's hidden work session and its page-work transaction are ordinary console calls in
+    // the hub index too: the hidden `terminal.create`, the work `txn.begin`, and every Required
+    // non-terminal call the umbrella tagged. They must be caller console, device hub, 200, and
+    // carry no token_id (the page principal, not a token).
+    const assertConsoleIndexRow = (trace, tool, what) => {
+      const indexRow = mcpRows.find((row) => row.trace === trace);
+      assert(indexRow, `no /audit mcp row for ${what} trace ${trace}`);
+      assertEqual(indexRow.device_id, hubId, `${what} /audit mcp row device_id`);
+      assertEqual(indexRow.tool, tool, `${what} /audit mcp row tool`);
+      assertEqual(indexRow.status, 200, `${what} /audit mcp row status`);
+      assertEqual(indexRow.caller, 'console', `${what} /audit mcp row caller`);
+      assert(!indexRow.token_id, `${what} /audit mcp row carries a token_id for a page call`);
+      return indexRow;
+    };
+    const hiddenCreateIndexRow = assertConsoleIndexRow(
+      workAudit.creates.hidden.trace,
+      'terminal.create',
+      'hidden work-session terminal.create'
+    );
+    const workTxnIndexRow = assertConsoleIndexRow(
+      workAudit.txnBegins.work.trace,
+      'txn.begin',
+      'page-work txn.begin'
+    );
+    const nonTerminalIndexRows = workAudit.nonTerminal.map((call) => {
+      const indexRow = assertConsoleIndexRow(call.trace, call.tool, `non-terminal ${call.tool}`);
+      return { tool: call.tool, trace: call.trace, status: indexRow.status, caller: indexRow.caller, device_id: indexRow.device_id };
+    });
     const forbiddenIndex = indexRows.filter(
       (row) => row.kind === 'entry_route' || row.kind === 'denied' || (row.kind === 'mcp' && row.caller !== 'console')
     );
@@ -1392,7 +1847,15 @@ async function runHubLeg() {
       mcpRows: mcpRows.length,
       create: { trace: createIndexRow.trace, tool: createIndexRow.tool, status: createIndexRow.status, caller: createIndexRow.caller },
       txnBegin: { trace: txnIndexRow.trace, tool: txnIndexRow.tool, status: txnIndexRow.status, caller: txnIndexRow.caller },
-      writeTraces: audit.writes.map((write) => write.trace)
+      writeTraces: audit.writes.map((write) => write.trace),
+      hiddenCreate: {
+        trace: hiddenCreateIndexRow.trace,
+        tool: hiddenCreateIndexRow.tool,
+        status: hiddenCreateIndexRow.status,
+        caller: hiddenCreateIndexRow.caller
+      },
+      workTxn: { trace: workTxnIndexRow.trace, tool: workTxnIndexRow.tool, status: workTxnIndexRow.status, caller: workTxnIndexRow.caller },
+      nonTerminal: nonTerminalIndexRows
     };
 
     // --- principal order: /health advertises assertions, the page mints, every /mcp has the credential
@@ -1783,6 +2246,469 @@ function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
     resize: resizes,
     writes,
     openStreamReads
+  };
+}
+
+/**
+ * The hub leg's work-transaction assertions, read after the Files upload: the page's B2b
+ * umbrella created one hidden pty (`terminal.create` with the fixed hidden goal), began one
+ * persistent work transaction on it (`txn.begin`, purpose `the operator's page work on this
+ * machine`), and every Required no-session call from that point — here the Files tab's
+ * `files.list` and the upload's `files.write` — rides it as the top-level `txn` argument.
+ *
+ * The full event log is re-read here, so this also re-asserts the one-to-one shape over the pty
+ * phase plus the work phase: every call begin has exactly one ingress row and one end (the one
+ * allowance is an open `terminal.read` with a `terminal.stream` ingress); no duplicate ingress,
+ * begin or end. The two session brackets are partitioned by `txn.begin` purpose; the only two
+ * `terminal.create` calls are the operator's and the hidden work session's; the hidden create
+ * must follow the operator session's own calls and precede the work txn.begin; and every
+ * non-terminal Required call must follow the work txn.begin and carry its txn id as a top-level
+ * `txn` argument, in the audit row and in the captured `/mcp` request alike.
+ */
+function checkWorkAudit({ hubId, listeners, rows, visible, visibleSessionId, work }) {
+  const ingress = rows.filter((row) => row.kind === 'entry_route');
+  const begins = rows.filter((row) => row.event === 'begin');
+  const ends = rows.filter((row) => row.event === 'end');
+  const ingressByTrace = new Map();
+  for (const row of ingress) {
+    assert(HEX32.test(row.trace ?? ''), `entry_route trace is not 32 hex: ${JSON.stringify(row.trace)}`);
+    assert(!ingressByTrace.has(row.trace), `duplicate entry_route row for trace ${row.trace}`);
+    ingressByTrace.set(row.trace, row);
+  }
+  // Target begin ids are per-namespace: the lifecycle `hub.designate` begin and the first call
+  // begin both carry id 1 (only the call gets an end). Uniqueness is per call trace, not global;
+  // every call trace must have exactly one begin and no duplicate end (pairFor/general loop).
+  const callBeginCounts = new Map();
+  for (const row of begins) {
+    if (row.call === undefined) continue;
+    assert(HEX32.test(row.call), `target begin call is not 32 hex: ${JSON.stringify(row.call)}`);
+    callBeginCounts.set(row.call, (callBeginCounts.get(row.call) ?? 0) + 1);
+  }
+  for (const [trace, count] of callBeginCounts) {
+    assertEqual(count, 1, `target begin row count for call trace ${trace}`);
+  }
+  const callTraceSet = new Set(begins.map((row) => row.call).filter(Boolean));
+  for (const row of ingress) {
+    if (row.route !== 'mcp.proxy') continue;
+    assert(callTraceSet.has(row.trace), `mcp.proxy ingress trace ${row.trace} has no target begin pair`);
+  }
+  const pairFor = (trace) => {
+    const matchingIngress = ingress.filter((row) => row.trace === trace);
+    assertEqual(matchingIngress.length, 1, `entry_route ingress row count for trace ${trace}`);
+    const matchingBegins = begins.filter((row) => row.call === trace);
+    assertEqual(matchingBegins.length, 1, `target begin row count for trace ${trace}`);
+    const begin = matchingBegins[0];
+    const matchingEnds = ends.filter((row) => row.id === begin.id);
+    assertEqual(matchingEnds.length, 1, `target end row count for id ${begin.id} (trace ${trace})`);
+    return { ingress: matchingIngress[0], begin, end: matchingEnds[0] };
+  };
+
+  // ---- two session brackets, partitioned by the txn.begin purpose ----------------------------
+  const txnBeginRows = begins.filter((row) => row.tool === 'txn.begin');
+  assertEqual(txnBeginRows.length, 2, 'txn.begin begin row count (operator session + page work)');
+  const operatorTxnRow = txnBeginRows.find((row) => /purpose=the operator's terminal session/.test(row.args ?? ''));
+  const workTxnRow = txnBeginRows.find((row) => (row.args ?? '').includes(`purpose=${work.purpose}`));
+  assert(operatorTxnRow, 'no txn.begin names the operator terminal session');
+  assert(workTxnRow, `no txn.begin names the page work transaction (${work.purpose})`);
+  assert(operatorTxnRow !== workTxnRow, 'the operator and page-work txn.begin are the same row');
+  assertEqual(operatorTxnRow.call, visible.txnBegin.trace, 'operator txn.begin trace vs the pty-phase audit');
+
+  const checkTxnPair = (pair, label) => {
+    assertEqual(pair.ingress.route, 'mcp.proxy', `${label} txn.begin ingress route`);
+    assertEqual(pair.ingress.target, hubId, `${label} txn.begin ingress target (hub self)`);
+    assertEqual(pair.ingress.status, 200, `${label} txn.begin ingress status`);
+    assert(Number.isInteger(pair.ingress.bytes) && pair.ingress.bytes > 0, `${label} txn.begin ingress bytes is not a positive integer`);
+    assertEqual(pair.begin.decision, 'allow', `${label} txn.begin begin decision`);
+    assertEqual(pair.begin.tool, 'txn.begin', `${label} txn.begin begin tool`);
+    assertEqual(pair.begin.transport, 'mesh', `${label} txn.begin begin transport (hub self target)`);
+    assertEqual(pair.end.ok, true, `${label} txn.begin end ok`);
+    assertEqual(pair.end.id, pair.begin.id, `${label} txn.begin end id vs begin id`);
+    assert(typeof pair.end.txn === 'string' && pair.end.txn.length > 0, `${label} txn.begin end does not name the started transaction`);
+    assertEqual(pair.end.outcome, 'started', `${label} txn.begin end outcome`);
+    return pair.end.txn;
+  };
+  const operatorTxnPair = pairFor(operatorTxnRow.call);
+  const workTxnPair = pairFor(workTxnRow.call);
+  const operatorTxnId = checkTxnPair(operatorTxnPair, 'operator');
+  const workTxnId = checkTxnPair(workTxnPair, 'page-work');
+  assertEqual(operatorTxnId, visible.txnBegin.txn, 'operator txn.begin end txn vs the pty-phase audit');
+  assert(workTxnId !== operatorTxnId, `the page work transaction reuses the operator session txn id ${workTxnId}`);
+
+  const txnCalls = listeners.mcpCalls.filter((call) => call.tool === 'txn.begin');
+  assertEqual(txnCalls.length, 2, 'captured /mcp txn.begin requests');
+  const operatorTxnCall = txnCalls.find((call) => call.args.purpose === "the operator's terminal session");
+  const workTxnCall = txnCalls.find((call) => call.args.purpose === work.purpose);
+  assert(operatorTxnCall, 'captured txn.begin request args omit the operator session purpose');
+  assert(workTxnCall, `captured txn.begin request args omit the page work purpose (${work.purpose})`);
+  assertEqual(operatorTxnCall.args.session, visibleSessionId, 'operator txn.begin request session');
+  assertEqual(operatorTxnCall.response?.bytes, operatorTxnPair.ingress.bytes, 'operator txn.begin captured response bytes vs ingress bytes');
+  assertEqual(operatorTxnCall.answer?.txn, operatorTxnId, 'operator txn.begin answer txn vs end txn');
+  assert(workTxnCall.args.session, 'captured page-work txn.begin request did not name the hidden session');
+  assertEqual(workTxnCall.response?.bytes, workTxnPair.ingress.bytes, 'page-work txn.begin captured response bytes vs ingress bytes');
+  assertEqual(workTxnCall.answer?.txn, workTxnId, 'page-work txn.begin answer txn vs end txn');
+
+  // ---- the only two terminal.create calls: operator session + hidden work session ------------
+  const createRows = begins.filter((row) => row.tool === 'terminal.create');
+  assertEqual(createRows.length, 2, 'terminal.create begin row count (operator session + hidden work session)');
+  const operatorCreateRow = createRows.find((row) => row.call === visible.create.trace);
+  assert(operatorCreateRow, 'the pty-phase terminal.create is missing from the full audit log');
+  const hiddenCreateRow = createRows.find((row) => row !== operatorCreateRow);
+  const operatorCreatePair = pairFor(operatorCreateRow.call);
+  const hiddenCreatePair = pairFor(hiddenCreateRow.call);
+  const checkCreatePair = (pair, label) => {
+    assertEqual(pair.ingress.route, 'mcp.proxy', `${label} terminal.create ingress route`);
+    assertEqual(pair.ingress.target, hubId, `${label} terminal.create ingress target (hub self)`);
+    assertEqual(pair.ingress.status, 200, `${label} terminal.create ingress status`);
+    assert(Number.isInteger(pair.ingress.bytes) && pair.ingress.bytes > 0, `${label} terminal.create ingress bytes is not a positive integer`);
+    assertEqual(pair.begin.decision, 'allow', `${label} terminal.create begin decision`);
+    assertEqual(pair.begin.tool, 'terminal.create', `${label} terminal.create begin tool`);
+    assertEqual(pair.begin.transport, 'mesh', `${label} terminal.create begin transport (hub self target)`);
+    assertEqual(pair.begin.bootstrap, true, `${label} terminal.create begin bootstrap`);
+    assertEqual(pair.end.ok, true, `${label} terminal.create end ok`);
+    assertEqual(pair.end.id, pair.begin.id, `${label} terminal.create end id vs begin id`);
+  };
+  checkCreatePair(operatorCreatePair, 'operator');
+  checkCreatePair(hiddenCreatePair, 'hidden');
+  const createCalls = listeners.mcpCalls.filter((call) => call.tool === 'terminal.create');
+  assertEqual(createCalls.length, 2, 'captured /mcp terminal.create requests');
+  const operatorCreateCall = createCalls.find((call) => call.args.goal === null);
+  const hiddenCreateCall = createCalls.find((call) => call.args.goal === work.goal);
+  assert(operatorCreateCall, 'the operator session terminal.create request unexpectedly carried a session goal');
+  assert(hiddenCreateCall, `no captured terminal.create request carried the hidden work-session goal (${work.goal})`);
+  assertEqual(operatorCreateCall.args.kind, 'pty', 'operator terminal.create request kind');
+  assertEqual(hiddenCreateCall.args.kind, 'pty', 'hidden terminal.create request kind');
+  assertEqual(hiddenCreateCall.args.session, null, 'hidden terminal.create request names a pre-existing session');
+  assertEqual(operatorCreateCall.response?.bytes, operatorCreatePair.ingress.bytes, 'operator terminal.create captured response bytes vs ingress bytes');
+  assertEqual(hiddenCreateCall.response?.bytes, hiddenCreatePair.ingress.bytes, 'hidden terminal.create captured response bytes vs ingress bytes');
+  assert(hiddenCreateCall.answer?.id, `the hidden terminal.create answer did not name its session: ${JSON.stringify(hiddenCreateCall.answer ?? null)}`);
+  assertEqual(hiddenCreateCall.answer?.kind, 'pty', 'hidden terminal.create answer kind');
+  const hiddenSessionId = hiddenCreateCall.answer.id;
+  assertEqual(workTxnCall.args.session, hiddenSessionId, 'hidden terminal.create answer id vs page-work txn.begin request session');
+  assert(hiddenSessionId !== visibleSessionId, `hidden work session id ${hiddenSessionId} equals the operator session id`);
+  // The device does not currently record terminal.create args in its target begin row (the
+  // operator create's args are absent too), so the goal is proven request-side (the captured
+  // `/mcp` request body) and device-side (the hidden row's goal in the raw `terminal.list` answer
+  // below). If a future device records create args, they must carry that goal, not something else.
+  if (hiddenCreateRow.args !== undefined && hiddenCreateRow.args !== null) {
+    assert(
+      String(hiddenCreateRow.args).includes(work.goal),
+      `hidden terminal.create audit args do not carry the hidden-session goal: ${JSON.stringify(hiddenCreateRow.args)}`
+    );
+  }
+
+  // The raw terminal.list answer(s) the device gave after the hidden session existed: the device
+  // lists it (and carries its goal); the page's filter, not the device, keeps it out of the UI.
+  const terminalListCalls = listeners.mcpCalls.filter((call) => call.tool === 'terminal.list');
+  const listingHidden = terminalListCalls.filter((call) => call.answer?.ids?.includes(hiddenSessionId));
+  assert(
+    listingHidden.length >= 1,
+    'the device never listed the hidden work session in a captured terminal.list answer (the page filter was not exercised)'
+  );
+  assert(
+    listingHidden.some((call) => (call.answer.goals ?? []).includes(work.goal)),
+    'the raw terminal.list answer naming the hidden work session did not carry its goal'
+  );
+
+  // ---- order: operator bracket -> hidden create -> work txn.begin -> Required calls -----------
+  const lastOperatorBegin = Math.max(
+    visible.create.begin.id,
+    visible.txnBegin.id,
+    ...visible.resize.map((row) => row.begin.id),
+    ...visible.writes.map((row) => row.begin.id)
+  );
+  assert(
+    hiddenCreatePair.begin.id > lastOperatorBegin,
+    `the hidden work session was created (id ${hiddenCreatePair.begin.id}) before the operator session's calls finished (last id ${lastOperatorBegin})`
+  );
+  assert(
+    hiddenCreatePair.begin.id < workTxnPair.begin.id,
+    `the page work txn.begin (id ${workTxnPair.begin.id}) preceded the hidden terminal.create (id ${hiddenCreatePair.begin.id})`
+  );
+
+  // ---- every call one-to-one: ingress + begin + one end (open stream read the one allowance) -
+  const openStreamReads = [];
+  const streamReads = [];
+  const beginsByTool = {};
+  for (const begin of begins) {
+    beginsByTool[begin.tool] = (beginsByTool[begin.tool] ?? 0) + 1;
+    if (!begin.call) continue;
+    assert(
+      ingressByTrace.has(begin.call),
+      `call begin id ${begin.id} (${begin.tool}, trace ${begin.call}) has no entry_route ingress row`
+    );
+    const matchingEnds = ends.filter((row) => row.id === begin.id);
+    assert(matchingEnds.length <= 1, `duplicate target end rows for call id ${begin.id} (${matchingEnds.length})`);
+    if (begin.tool === 'terminal.read') {
+      assert(
+        String(begin.args ?? '').includes(visibleSessionId),
+        `terminal.read args do not name the operator session ${visibleSessionId}: ${JSON.stringify(begin.args)}`
+      );
+      assert(
+        !String(begin.args ?? '').includes(hiddenSessionId),
+        `terminal.read args name the hidden work session ${hiddenSessionId}: ${JSON.stringify(begin.args)}`
+      );
+      const streamRows = ingress.filter((row) => row.route === 'terminal.stream' && row.trace === begin.call);
+      assertEqual(streamRows.length, 1, `terminal.read ingress row count (trace ${begin.call})`);
+      const streamRow = streamRows[0];
+      assertEqual(streamRow.target, hubId, `terminal.read ingress target (trace ${begin.call})`);
+      assertEqual(streamRow.status, 200, `terminal.read ingress status (trace ${begin.call})`);
+      assert(
+        Number.isInteger(streamRow.bytes) && streamRow.bytes >= 0,
+        `terminal.read ingress bytes is not a non-negative integer (trace ${begin.call})`
+      );
+      if (matchingEnds.length === 1) {
+        const end = matchingEnds[0];
+        // A read that the page detached (leaving the Terminal tab for Files) ends `ok:false` on its
+        // own stream close; that is a teardown, not a refused call. Record it as it is.
+        assertEqual(typeof end.ok, 'boolean', `terminal.read end ok is not a boolean (trace ${begin.call})`);
+        streamReads.push({
+          id: begin.id,
+          trace: begin.call,
+          ended: true,
+          ingress: { route: streamRow.route, target: streamRow.target, status: streamRow.status, bytes: streamRow.bytes },
+          end: { id: end.id, ok: end.ok, outcome: end.outcome ?? null }
+        });
+      } else {
+        openStreamReads.push({
+          id: begin.id,
+          trace: begin.call,
+          tool: begin.tool,
+          args: begin.args ?? null,
+          ingress: { route: streamRow.route, target: streamRow.target, status: streamRow.status, bytes: streamRow.bytes },
+          end: 'open while the page terminal.stream is attached; the end row arrives when the stream closes'
+        });
+        streamReads.push({
+          id: begin.id,
+          trace: begin.call,
+          ended: false,
+          ingress: { route: streamRow.route, target: streamRow.target, status: streamRow.status, bytes: streamRow.bytes },
+          end: 'open at audit read'
+        });
+      }
+      continue;
+    }
+    if (matchingEnds.length === 0) {
+      throw new Error(
+        `target begin id ${begin.id} (${begin.tool}, trace ${begin.call}) has no end row and is not a terminal.read`
+      );
+    }
+    const ingressRow = ingressByTrace.get(begin.call);
+    assertEqual(ingressRow.route, 'mcp.proxy', `${begin.tool} ingress route (trace ${begin.call})`);
+  }
+  if (openStreamReads.length > 1) {
+    throw new Error(`more than one open terminal.stream read at audit read: ${openStreamReads.map((row) => row.trace).join(', ')}`);
+  }
+  // The hidden work session is a pty, but nothing attaches to it: no terminal.read/write/resize/
+  // close/screen call may name it (the page only lists/creates it and begins its transaction).
+  const terminalOpRows = begins.filter((row) =>
+    ['terminal.read', 'terminal.write', 'terminal.resize', 'terminal.close', 'terminal.screen'].includes(row.tool)
+  );
+  for (const row of terminalOpRows) {
+    assert(
+      !String(row.args ?? '').includes(hiddenSessionId),
+      `${row.tool} names the hidden work session ${hiddenSessionId}: ${JSON.stringify(row.args)}`
+    );
+  }
+  assertEqual(
+    terminalOpRows.filter((row) => row.tool === 'terminal.close').length,
+    0,
+    'a terminal.close was observed before the audit read (the pagehide cleanup runs at browser close, after this read)'
+  );
+
+  // ---- Required non-terminal calls ride the work txn (top-level `txn`), in audit + request ----
+  const requiredSet = new Set(work.requiredTools);
+  const requiredRows = begins
+    .filter((row) => requiredSet.has(row.tool))
+    .sort((left, right) => left.id - right.id);
+  assert(
+    requiredRows.length >= 2,
+    `the page work transaction carried ${requiredRows.length} Required non-terminal call(s) (expected at least files.list + files.write)`
+  );
+  assert(
+    requiredRows.some((row) => row.tool === 'files.write'),
+    'no files.write call rode the page work transaction'
+  );
+  assert(
+    requiredRows.some((row) => row.tool === 'files.list'),
+    'no files.list call rode the page work transaction'
+  );
+  const nonTerminal = requiredRows.map((begin) => {
+    const trace = begin.call;
+    assert(HEX32.test(trace), 'Required non-terminal begin has no 32-hex trace');
+    const pair = pairFor(trace);
+    assertEqual(pair.ingress.route, 'mcp.proxy', `${begin.tool} ingress route`);
+    assertEqual(pair.ingress.target, hubId, `${begin.tool} ingress target (hub self)`);
+    assertEqual(pair.ingress.status, 200, `${begin.tool} ingress status`);
+    assert(Number.isInteger(pair.ingress.bytes) && pair.ingress.bytes > 0, `${begin.tool} ingress bytes is not a positive integer`);
+    assertEqual(pair.begin.decision, 'allow', `${begin.tool} begin decision`);
+    assertEqual(pair.begin.transport, 'mesh', `${begin.tool} begin transport (hub self target)`);
+    assertEqual(pair.begin.txn, workTxnId, `${begin.tool} begin must carry the page work txn id (trace ${trace})`);
+    assert(
+      workTxnPair.begin.id < pair.begin.id,
+      `${begin.tool} (id ${pair.begin.id}) must follow the page work txn.begin (id ${workTxnPair.begin.id})`
+    );
+    assertEqual(pair.end.ok, true, `${begin.tool} end ok (trace ${trace})`);
+    return {
+      tool: begin.tool,
+      trace,
+      txn: pair.begin.txn ?? null,
+      args: begin.args ?? null,
+      ingress: { route: pair.ingress.route, target: pair.ingress.target, status: pair.ingress.status, bytes: pair.ingress.bytes },
+      begin: {
+        id: pair.begin.id,
+        decision: pair.begin.decision,
+        tool: pair.begin.tool,
+        transport: pair.begin.transport,
+        txn: pair.begin.txn ?? null
+      },
+      end: { id: pair.end.id, ok: pair.end.ok, txn: pair.end.txn ?? null }
+    };
+  });
+  const capturedByTool = (tool) => listeners.mcpCalls.filter((call) => call.tool === tool);
+  for (const tool of ['files.list', 'files.write']) {
+    const calls = capturedByTool(tool);
+    const rowsForTool = nonTerminal.filter((row) => row.tool === tool);
+    assertEqual(calls.length, rowsForTool.length, `captured /mcp ${tool} count vs audit begin count`);
+    for (let index = 0; index < rowsForTool.length; index += 1) {
+      const call = calls[index];
+      const row = rowsForTool[index];
+      assertEqual(call.args.txn, workTxnId, `${tool} captured /mcp request txn argument (index ${index})`);
+      assertEqual(call.response?.bytes, row.ingress.bytes, `${tool} captured /mcp response bytes vs ingress bytes (index ${index})`);
+    }
+  }
+  const writeRowForArgs = nonTerminal.find((row) => row.tool === 'files.write');
+  assert(
+    (writeRowForArgs.args ?? '').includes(work.uploadName),
+    `the files.write audit begin args do not name the upload: ${JSON.stringify(writeRowForArgs.args)}`
+  );
+  const writeCalls = capturedByTool('files.write');
+  assertEqual(writeCalls.length, 1, 'captured files.write upload count');
+  assertEqual(writeCalls[0].args.path, work.uploadName, 'files.write request path');
+  assertEqual(writeCalls[0].args.encoding, 'base64', 'files.write request encoding');
+  const listCalls = capturedByTool('files.list');
+  assert(
+    listCalls.length >= 2,
+    `expected at least 2 files.list calls (Files tab mount + post-upload refresh), captured ${listCalls.length}`
+  );
+  const firstNonTerminal = Math.min(...nonTerminal.map((row) => row.begin.id));
+  assert(
+    workTxnPair.begin.id < firstNonTerminal,
+    `the first Required non-terminal call (id ${firstNonTerminal}) preceded the page work txn.begin (id ${workTxnPair.begin.id})`
+  );
+
+  const order = {
+    operatorCreate: visible.create.begin.id,
+    operatorTxnBegin: visible.txnBegin.id,
+    lastOperatorBegin,
+    hiddenCreate: hiddenCreatePair.begin.id,
+    workTxnBegin: workTxnPair.begin.id,
+    firstNonTerminal,
+    lastNonTerminal: Math.max(...nonTerminal.map((row) => row.begin.id)),
+    filesList: nonTerminal.filter((row) => row.tool === 'files.list').map((row) => row.begin.id),
+    filesWrite: nonTerminal.filter((row) => row.tool === 'files.write').map((row) => row.begin.id)
+  };
+
+  return {
+    ingressRows: ingress.length,
+    beginRows: begins.length,
+    endRows: ends.length,
+    beginsByTool,
+    traceShared: true,
+    duplicateRows: 0,
+    creates: {
+      operator: {
+        trace: operatorCreateRow.call,
+        id: operatorCreatePair.begin.id,
+        request: { kind: operatorCreateCall.args.kind, goal: operatorCreateCall.args.goal, session: operatorCreateCall.args.session },
+        sessionId: visibleSessionId
+      },
+      hidden: {
+        trace: hiddenCreateRow.call,
+        id: hiddenCreatePair.begin.id,
+        args: hiddenCreateRow.args ?? null,
+        requestRole: 'hidden work session',
+        request: { kind: hiddenCreateCall.args.kind, goal: hiddenCreateCall.args.goal, session: hiddenCreateCall.args.session },
+        answerId: hiddenSessionId,
+        ingress: {
+          route: hiddenCreatePair.ingress.route,
+          target: hiddenCreatePair.ingress.target,
+          status: hiddenCreatePair.ingress.status,
+          bytes: hiddenCreatePair.ingress.bytes
+        },
+        begin: {
+          id: hiddenCreatePair.begin.id,
+          decision: hiddenCreatePair.begin.decision,
+          tool: hiddenCreatePair.begin.tool,
+          transport: hiddenCreatePair.begin.transport,
+          bootstrap: hiddenCreatePair.begin.bootstrap ?? null
+        },
+        end: { id: hiddenCreatePair.end.id, ok: hiddenCreatePair.end.ok }
+      }
+    },
+    txnBegins: {
+      operator: {
+        trace: operatorTxnRow.call,
+        id: operatorTxnPair.begin.id,
+        args: operatorTxnRow.args ?? null,
+        outcome: operatorTxnPair.end.outcome,
+        txn: operatorTxnId,
+        session: operatorTxnCall.args.session,
+        ingress: {
+          route: operatorTxnPair.ingress.route,
+          target: operatorTxnPair.ingress.target,
+          status: operatorTxnPair.ingress.status,
+          bytes: operatorTxnPair.ingress.bytes
+        },
+        begin: {
+          id: operatorTxnPair.begin.id,
+          decision: operatorTxnPair.begin.decision,
+          tool: operatorTxnPair.begin.tool,
+          transport: operatorTxnPair.begin.transport
+        },
+        end: { id: operatorTxnPair.end.id, ok: operatorTxnPair.end.ok, outcome: operatorTxnPair.end.outcome, txn: operatorTxnPair.end.txn }
+      },
+      work: {
+        trace: workTxnRow.call,
+        id: workTxnPair.begin.id,
+        args: workTxnRow.args ?? null,
+        purpose: work.purpose,
+        session: workTxnCall.args.session,
+        outcome: workTxnPair.end.outcome,
+        txn: workTxnId,
+        ingress: {
+          route: workTxnPair.ingress.route,
+          target: workTxnPair.ingress.target,
+          status: workTxnPair.ingress.status,
+          bytes: workTxnPair.ingress.bytes
+        },
+        begin: {
+          id: workTxnPair.begin.id,
+          decision: workTxnPair.begin.decision,
+          tool: workTxnPair.begin.tool,
+          transport: workTxnPair.begin.transport
+        },
+        end: { id: workTxnPair.end.id, ok: workTxnPair.end.ok, outcome: workTxnPair.end.outcome, txn: workTxnPair.end.txn }
+      }
+    },
+    work: { sessionId: hiddenSessionId, txnId: workTxnId, sessionGoal: work.goal, purpose: work.purpose },
+    nonTerminal,
+    streamReads,
+    openStreamReads,
+    ptyPhaseOpenReads: visible.openStreamReads.map((row) => {
+      const final = streamReads.find((entry) => entry.trace === row.trace);
+      return {
+        id: row.id,
+        trace: row.trace,
+        state: final?.ended ? `ended after the page left the Terminal tab (ok=${String(final.end.ok)})` : 'still open at audit read'
+      };
+    }),
+    order,
+    rawTerminalList: {
+      calls: terminalListCalls.length,
+      callsNamingHidden: listingHidden.length,
+      goalsCarried: listingHidden.flatMap((call) => call.answer.goals ?? []).filter((goal) => goal === work.goal).length,
+      listedByDevice: true
+    }
   };
 }
 
@@ -2486,6 +3412,9 @@ async function main() {
         'ingress=1',
         'pair=1',
         'marker=1',
+        'work=1',
+        `work_txn=${hub.workTxn?.txnId ?? ''}`,
+        'files=1',
         'no_console=1',
         'no_sessions=1',
         'entry_sessions=hash_only'
