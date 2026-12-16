@@ -121,7 +121,7 @@ pub(super) async fn health(State(app): State<AppState>) -> Json<Health> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops_http_tests::real_console;
+    use super::super::test_support::real_console;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use serde_json::{json, Value};

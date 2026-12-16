@@ -31,21 +31,6 @@ pub struct Config {
     /// The readiness route dials the broker with exactly this trust, so the pin is validated once
     /// at startup and never re-interpreted per request.
     pub mesh_broker_trust: summrise_mesh::BrokerTrust,
-    /// What an authenticated operator may do in `/ops`. A request header never widens it.
-    pub ops_policy: OpsPolicy,
-    /// The one upstream the frame relay may dial, validated at startup.
-    ///
-    /// `None` means the console relays no frames. This is the only URL the feed can ever dial; a
-    /// request naming another (or even this one) is refused, never used.
-    pub ops_frame_upstream: Option<String>,
-    /// The private file holding the device capability token for that upstream.
-    ///
-    /// Set exactly when [`Config::ops_frame_upstream`] is; read once at startup and never echoed.
-    pub ops_device_token_file: Option<PathBuf>,
-    /// The device id a per-attempt frame grant names, when the console signs instead of presenting
-    /// the device token. Exactly one of this and [`Config::ops_device_token_file`] is set with an
-    /// upstream.
-    pub ops_frame_device: Option<String>,
     /// The build label this console reports on `/health`.
     ///
     /// A console is deployed by replacing a binary, so "which build is running?" used to be
@@ -69,27 +54,6 @@ pub struct SubkeyConfig {
     pub certificate_file: PathBuf,
     /// The lowest epoch this deployment still accepts (revocation floor).
     pub min_epoch: u64,
-}
-
-/// What an authenticated operator may do in the `/ops` namespace.
-///
-/// The policy is the server's, never the request's: a request header never widens it. The redacted
-/// read is always available; `view` adds the unredacted read and `takeover` the takeover action.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpsPolicy {
-    /// The unredacted view grant (`ops:view`). Off leaves only the redacted read.
-    pub view: bool,
-    /// The takeover grant (`ops:takeover`). Off by default, even when `view` is on.
-    pub takeover: bool,
-}
-
-impl Default for OpsPolicy {
-    fn default() -> Self {
-        Self {
-            view: true,
-            takeover: false,
-        }
-    }
 }
 
 /// Why a command line could not produce a [`Config`].

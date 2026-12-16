@@ -29,7 +29,13 @@ async fn viewer_caps_refuse_and_never_kill_the_stream() {
 
     // Eight more elsewhere: sixteen process-wide, so a first viewer on another instance is
     // refused by the shared cap even though its own feed is empty.
-    let other = door.state.feeds.get_or_create(FeedKey::OpsFrames, limits);
+    let other = door.state.feeds.get_or_create(
+        FeedKey::Terminal {
+            device: "dev3".to_owned(),
+            session: "sess3".to_owned(),
+        },
+        limits,
+    );
     for _ in 0..8 {
         held.push(
             other

@@ -94,31 +94,6 @@ pub(crate) struct StartedDoor {
     _door: EntryDoor,
 }
 
-/// A served door that also has a real [`EntryAuth`]: the fixture's cookies verify, so a test
-/// can drive the gate of a WS route over a real loopback connection (GU-N7-5).
-pub(crate) struct ServedAuthDoor {
-    pub(crate) address: SocketAddr,
-    pub(crate) auth_door: AuthDoor,
-    /// Kept alive for the test's duration; dropping it stops the listener.
-    _door: EntryDoor,
-}
-
-/// Start the real hub entry over [`auth_door`]'s state (auth present, host `localhost`).
-pub(crate) async fn served_auth_door() -> ServedAuthDoor {
-    let auth_door = auth_door();
-    let door = door::serve(
-        "127.0.0.1:0".parse().expect("an address"),
-        door::public_router(auth_door.state.clone()),
-    )
-    .await
-    .expect("the door binds");
-    ServedAuthDoor {
-        address: door.address,
-        auth_door,
-        _door: door,
-    }
-}
-
 /// Start the real hub entry over the no-auth fixture state (auth present is `auth_door`'s, and
 /// `serve_entry`'s is covered by `entry::mod`'s role/startup tests).
 pub(crate) async fn start() -> StartedDoor {
@@ -338,29 +313,6 @@ pub(crate) async fn http_raw(address: SocketAddr, request: &str) -> Vec<u8> {
     answer
 }
 
-/// One raw HTTP exchange whose answer is read until the server closes or goes quiet.
-///
-/// An upgrade attempt keeps the connection alive even when it is refused (the request asked to
-/// upgrade), so the answer's end is the server's silence, not a close.
-pub(crate) async fn http_answer(address: SocketAddr, request: &str) -> String {
-    let mut tcp = tcp_connect(address).await;
-    tcp.write_all(request.as_bytes())
-        .await
-        .expect("the request is written");
-    let mut answer = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        match tokio::time::timeout(std::time::Duration::from_millis(500), tcp.read(&mut buffer))
-            .await
-        {
-            Ok(Ok(0)) | Err(_) => break,
-            Ok(Ok(read)) => answer.extend_from_slice(&buffer[..read]),
-            Ok(Err(_)) => break,
-        }
-    }
-    String::from_utf8_lossy(&answer).into_owned()
-}
-
 /// One raw HTTP exchange, as text. The binary asset routes need [`http_raw`].
 pub(crate) async fn http(address: SocketAddr, request: &str) -> String {
     String::from_utf8(http_raw(address, request).await).expect("HTTP is ASCII")
@@ -387,6 +339,17 @@ pub(crate) fn header<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Every value of one header in a raw HTTP answer (the name matched case-insensitively).
+pub(crate) fn header_values<'a>(answer: &'a str, name: &str) -> Vec<&'a str> {
+    answer
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+        .collect()
+}
+
 /// The status line of a raw HTTP answer.
 pub(crate) fn status(answer: &str) -> &str {
     answer.lines().next().unwrap_or("")
@@ -409,6 +372,8 @@ const CONTROL_SUBKEY_SEED: [u8; 32] = [0x42; 32];
 /// drive through the public door (cookie assertion, CSRF/origin, ingress rows, pre-auth).
 pub(crate) struct ControlDoor {
     pub(crate) address: SocketAddr,
+    /// The resolved hub configuration this door was started from (premise assertions).
+    pub(crate) config: Config,
     pub(crate) workspace: String,
     pub(crate) epoch: u64,
     /// The hub's own node id (its registry row + `/fleet` row).
@@ -533,6 +498,7 @@ pub(crate) async fn control_door_with(
     .expect("the hub entry binds");
     ControlDoor {
         address: door.address,
+        config,
         workspace,
         epoch,
         hub_node_id,

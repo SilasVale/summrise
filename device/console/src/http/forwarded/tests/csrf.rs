@@ -129,9 +129,9 @@ enum CsrfCred {
 
 /// Every remaining cookie- or credential-bearing write endpoint of the console after C3b
 /// removed the control-plane routes (enrollment, registration, grants, tokens, fleet, workspace,
-/// members, peer, mesh, mint). Only the session sign-in, MCP doors and `/ops/*` writes remain;
-/// GET-only rows (`/audit*`, `/journal*`, `/denials`, `/installer*`, the terminal stream) are not
-/// in the CSRF set.
+/// members, peer, mesh, mint) and S5 P2 removed the `/ops/*` writes. Only the session sign-in and
+/// MCP doors remain; GET-only rows (`/audit*`, `/journal*`, `/denials`, `/installer*`, the
+/// terminal stream) are not in the CSRF set.
 fn csrf_endpoints() -> Vec<(&'static str, String, CsrfCred)> {
     let id = "ab".repeat(32);
     let cookie = CsrfCred::Cookie;
@@ -145,10 +145,6 @@ fn csrf_endpoints() -> Vec<(&'static str, String, CsrfCred)> {
         ("POST", "/join".to_owned(), cookie),
         ("POST", "/mcp/all".to_owned(), CsrfCred::Bearer),
         ("POST", format!("/mcp/{id}"), CsrfCred::Bearer),
-        // D: ops
-        ("POST", "/ops/takeover".to_owned(), cookie),
-        ("POST", "/ops/heartbeat".to_owned(), cookie),
-        ("POST", "/ops/capability".to_owned(), cookie),
     ];
     table
 }
@@ -195,7 +191,7 @@ async fn csrf_gate_refuses_foreign_origin_on_every_write_endpoint() {
     )
     .await;
     let endpoints = csrf_endpoints();
-    assert_eq!(endpoints.len(), 9, "the remaining write enumeration is 9");
+    assert_eq!(endpoints.len(), 6, "the remaining write enumeration is 6");
     for (method, path, cred) in &endpoints {
         let request = csrf_request(method, path, *cred, &cookie, Some(CSRF_EVIL_ORIGIN), "{}");
         let response = console
@@ -294,7 +290,7 @@ async fn csrf_gate_refuses_missing_origin_on_cookie_writes() {
         assert!(!cors, "the gate never writes a CORS grant");
     }
     assert_eq!(
-        checked, 7,
+        checked, 4,
         "every cookie-cred row of the remaining enumeration was exercised"
     );
 }

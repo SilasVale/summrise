@@ -68,7 +68,9 @@ committed `dist/index.html` and the brand mark (plus its 16/32 px faces) are com
 `include_str!`/`include_bytes!`, and `static_router` serves them at `/`, `/app`, `/favicon.ico` and
 `/assets/icon*.png`. The hub entry serves that page at its public origin and every local entry at
 its loopback address; the entry owns `/events` (gated on an entry assertion) and `/next` (the
-login-code route C5c-2 wires). There is no page directory, no signed page-subkey/manifest chain and
+login-code route: the hub control role spends the code and mints the entry assertion through the
+in-process identity, C5c-1; C5c-2 adds the device CLI that mints the code). There is no page
+directory, no signed page-subkey/manifest chain and
 no runtime page override: a page change ships in the next signed device release. The console
 mounts none of these paths and answers every page-shaped path with a plain 404 (C5c-3).
 
@@ -157,8 +159,9 @@ grows, so this section cites symbols, not lines (r48 audit m2).
   `(workspace, device)`, with `register`/`replace`/`remove`/`resolve`/`list`/`holders`. The
   relay's channel registry (`device/console/src/channels.rs`) feeds it from the device
   status frame, clears a device's row on close, and reads it through `services` and
-  `route_service`; the page's device views (`rename_device`, `device_views` in
-  `device/console/src/http.rs`) and the aggregate MCP door (`aggregate_mcp`) are the consumers. A
+  `route_service`; the console's `resolve_service` library seam (kept for the P4 router role; no
+  route mounts it) is the consumer, and the entry's MCP doors resolve through the control role's
+  directory. A
   registration exists only while the channel is online: presence is the evidence the name is still
   served. The device registry (`devices.rs`, persisted `devices.json`) is identity and outlives a
   restart; the directory is a claim that expires with the socket.
@@ -170,17 +173,17 @@ grows, so this section cites symbols, not lines (r48 audit m2).
   the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify_configured`).
 - **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
   in-flight calls, streams and the directory; the device channel route is `device_channel` in
-  `device/console/src/http.rs`, the MCP doors are `proxy_mcp`, `standard_mcp` and `aggregate_mcp`,
-  and the terminal stream is `terminal_stream`. The pure transport half is
-  `device/console/src/mcp.rs`; the console's own transaction book is `TxnBook`, and the frame relay
-  is `device/console/src/ops/frames.rs` behind `/ops/frames`.
+  `device/console/src/http/registration.rs`. S5 P2/P3 retired the Ops workspace, the console's
+  MCP doors, the terminal stream and the live tool catalogue: after P3 the channel serves only the
+  S4b audit/journal reads (and the `/auth` exchange boundary). The remaining bearer reader is
+  `device/console/src/mcp.rs` (`bearer_value` for the denial log); the console's transaction book
+  is `TxnBook`, used by the audit/journal read exchange.
 
 **Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
-Token minting shares the grant key with the relay's MCP door, and creating a token reads a
-device's live tool list through the relay (`read_live_tools`, `http/tools.rs`). The page host is
+The audit/journal routes read a device's journal through the relay (`http/audit/exchange.rs`). The page host is
 not a console role: the static page crate (`summrise-console-page`) is mounted by the device entry,
 which owns `/events` and `/next`.
 
@@ -194,11 +197,12 @@ stays whole by design: it is the only stateful hop.
 
 ## The MCP interface
 
-The console carries one MCP endpoint per device (`/mcp/<device-id>`) and one aggregate endpoint
-(`/mcp/all`) for a token spanning several; `docs/mcp-endpoint.md` covers the public door and
-`docs/CONNECT-MCP.md` is the client's long form. Both routes speak MCP `2025-06-18` over
-streamable HTTP, answer JSON, and forward each call to the device's own MCP server. Around that
-forwarding the console shapes the interface:
+The hub entry carries one MCP endpoint per device (`/mcp/<device-id>`), the page's `POST /mcp`
+door, and one aggregate endpoint (`/mcp/all`) for a token spanning several; S5 P3 retired the
+console's own `/mcp*` rows, so these are the entry's doors, not the console's.
+`docs/mcp-endpoint.md` covers the public door and `docs/CONNECT-MCP.md` is the client's long form.
+Both routes speak MCP `2025-06-18` over streamable HTTP, answer JSON, and forward each call to the
+device's own MCP server. Around that forwarding the entry shapes the interface:
 
 - The aggregate route injects the `device` argument into every tool schema and marks it optional
   only when the token reaches exactly one registered machine; an omitted value defaults to that
@@ -276,9 +280,10 @@ so the address bar settles on the real destination after one navigation.
 ## Console HTTP routes
 
 The console serves one HTTP surface from its control role in
-`device/console/src/http/console.rs`: **31 method+path pairs over 31 paths**. The complete table —
-each row's auth class, purpose and response shape, grouped by area, plus every public route and its
-justification (including the intentional unauthenticated diagnostic exemption `/ops/health`) — is
+`device/console/src/http/console.rs`: **16 method+path pairs over 16 paths** after S5 P2/P3
+retired the Ops rows, the console MCP doors, the terminal stream, `/activity/shot` and
+`/fleet/:id/tools`. The complete table — each row's auth class, purpose and response shape,
+grouped by area, plus every public route and its justification — is
 [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
 step with it. The page and its brand assets are not console routes: the device entry is their
 origin (see above).
@@ -339,8 +344,8 @@ console's documented rollback to one best-effort control write.
 **The C4 flags.** Two device flags bound what an epoch-bearing credential may claim, and both
 default off. `SUMMRISE_C4_MAX_AGE=1` holds every epoch-bearing grant and assertion this device
 admits to the console's one maximum age plus the clock skew (`MAX_EPOCH_CREDENTIAL_AGE_MS` +
-`CLOCK_SKEW_MS`, `summrise-core::grant`), checked at the grant doors and the assertion and
-ops/panel doors (`device/device/src/remote.rs`, `principal.rs`, `ops_console.rs`). A legacy
+`CLOCK_SKEW_MS`, `summrise-core::grant`), checked at the grant doors and the assertion and entry
+doors (`device/device/src/remote.rs`, `principal.rs`). A legacy
 epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
 `SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
 been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
@@ -433,7 +438,6 @@ token: a call with a route and no grant is refused as `NoGrant`, exactly as toda
 | relay | bounded duplex, TLS inside the splice, ciphertext only, pair cap and pair timeout: `Busy`, not a queue |
 | console channel | 64 queued frames, 32 in flight per device, 5 s send, 30 s reply, 2 s reconnect wait |
 | terminal stream | 64 live streams, 20 s parked read |
-| ops frames | 4 feeds x queue slots x message ceiling <= 64 MiB, asserted at compile time |
 
 A slow reader applies backpressure; a full queue is a typed `Busy`, never unbounded growth. The
 caller side is gated by `SUMMRISE_P5_DIAL=1`; the callee-side flag (`SUMMRISE_P5_MESH`) and the

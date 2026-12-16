@@ -4,16 +4,10 @@
 
 mod common;
 
-#[path = "console/aggregate_tokens.rs"]
-mod aggregate_tokens;
 #[path = "console/audit_denials.rs"]
 mod audit_denials;
 #[path = "console/auth_session.rs"]
 mod auth_session;
-#[path = "console/channel_mcp.rs"]
-mod channel_mcp;
-#[path = "console/client_tokens.rs"]
-mod client_tokens;
 #[path = "console/compression.rs"]
 mod compression;
 #[path = "console/health.rs"]
@@ -22,18 +16,10 @@ mod health;
 mod join_route;
 #[path = "console/journal.rs"]
 mod journal;
-#[path = "console/live_catalogue.rs"]
-mod live_catalogue;
-#[path = "console/revocation.rs"]
-mod revocation;
 #[path = "console/routes_doc.rs"]
 mod routes_doc;
 #[path = "console/run_audit.rs"]
 mod run_audit;
-#[path = "console/standard_mcp.rs"]
-mod standard_mcp;
-#[path = "console/terminal_stream.rs"]
-mod terminal_stream;
 #[path = "console/terminal_txns.rs"]
 mod terminal_txns;
 #[path = "console/web_access.rs"]

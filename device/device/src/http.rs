@@ -44,7 +44,6 @@ mod journal_read;
 mod local_entry;
 #[cfg(test)]
 mod loopback;
-mod ops_stream;
 mod panel_audit;
 mod panel_aux;
 mod panel_browser;
@@ -69,7 +68,6 @@ use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
-use ops_stream::ops_stream_enabled;
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
 use panel_call::{panel_call_begin, panel_not_audited, publish_panel_call};
@@ -453,7 +451,6 @@ async fn register_helper(State(app): State<AppState>, headers: HeaderMap, body: 
 mod tests {
     use super::*;
 
-    use crate::http::ops_stream::{ops_frames_enabled_for, OpsStreamMode};
     use crate::http::panel_call::panel_transaction;
     use crate::http::panel_reads::panel_ops_query;
     use crate::http::reads::read_audit_tail;
@@ -4739,38 +4736,6 @@ mod tests {
         // The removed enrollment route answers the closed local 404.
         let (status, answer) = send(app, post("/panel/enroll", None, json!({}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
-    }
-
-    // ---- M0-T2: device ops read seam ----
-
-    #[test]
-    fn the_frame_plane_opens_on_every_rollout_stage_but_not_when_off() {
-        for value in ["on", "local", "relay"] {
-            assert!(
-                ops_frames_enabled_for(Some(value)),
-                "{value} must open frames"
-            );
-            assert!(
-                OpsStreamMode::parse(Some(value)).opens_frames(),
-                "{value} must open frames through the mode"
-            );
-        }
-        for value in [
-            None,
-            Some(""),
-            Some("off"),
-            Some("OFF"),
-            Some("shadow"),
-            Some("1"),
-            Some(" LOCAL "),
-            Some("ON"),
-        ] {
-            assert!(!ops_frames_enabled_for(value), "{value:?} must stay off");
-            assert!(
-                !OpsStreamMode::parse(value).opens_frames(),
-                "{value:?} must stay off through the mode"
-            );
-        }
     }
 
     /// **THE LOCAL ENTRY'S `/events` FOLLOWS ONLY THIS DEVICE'S JOURNAL, NO SIGN-IN NEEDED.**

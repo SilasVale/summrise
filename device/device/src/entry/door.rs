@@ -96,12 +96,10 @@ pub struct DoorState {
 /// One feed's registry key: the matrix row plus its instance parameters.
 ///
 /// `/events` is not a registry key: S3b gives every viewer its own feed and cursor, so only the
-/// shared terminal feed and the (retiring) ops-frames feed remain in the registry.
+/// terminal stream feed remains in the registry (the Ops frames feed retired with the Ops
+/// workspace in S5 P2).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // door 面临时豁免 (N5): 键变体仅测试构造, 摘除随真 handler 落码
 pub(crate) enum FeedKey {
-    /// `GET /ops/frames` (ops.frames, Target).
-    OpsFrames,
     /// `GET /terminal/:device/:session/stream` (terminal.stream, Target).
     Terminal {
         /// The device the terminal session belongs to.
@@ -109,7 +107,6 @@ pub(crate) enum FeedKey {
         /// The terminal session's id.
         session: String,
     },
-    // activity.shot 不入注册表: 一元中继无 feed (N9 行契约).
 }
 
 /// route+实例参数 -> feed 的注册表; 同键同 Arc, 异键不串流.
@@ -292,7 +289,7 @@ fn local_router(state: DoorState) -> Router {
 /// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
 /// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
 /// 一片只翻一行且同片替换该行 true 分支 handler.
-const C36_MOUNTED: [bool; 3] = [true, true, true];
+const C36_MOUNTED: [bool; 2] = [true, true];
 
 /// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
 pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
@@ -327,23 +324,10 @@ fn stream_router(state: DoorState) -> Router {
             }),
         )
     };
-    // 索引 1 ops.frames (Target): GET /ops/frames.
-    let id = c36_route_id("ops.frames");
-    router = if C36_MOUNTED[1] {
-        // N7: the real WebSocket handler; the placeholder arm below stays as the rollback face.
-        router.route("/ops/frames", get(super::frames::ops_frames_ws))
-    } else {
-        router.route(
-            "/ops/frames",
-            get(move |_: axum::extract::State<DoorState>| async move {
-                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
-            }),
-        )
-    };
-    // 索引 2 terminal.stream (Target): GET /terminal/:device/:session/stream.
+    // 索引 1 terminal.stream (Target): GET /terminal/:device/:session/stream.
     // 路径参数行: 真 handler 以 Path 提取两个实例段.
     let id = c36_route_id("terminal.stream");
-    router = if C36_MOUNTED[2] {
+    router = if C36_MOUNTED[1] {
         // N8: the real handler; the placeholder arm below stays as the rollback face.
         router.route(
             "/terminal/:device/:session/stream",

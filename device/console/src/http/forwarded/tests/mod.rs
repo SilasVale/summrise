@@ -55,7 +55,7 @@ const CSRF_GOOD_ORIGIN: &str = "https://console.test";
 /// A console for the gate matrix: env-equivalent fields injected into
 /// `Inner` (never process env), both feature flags on, one live session.
 async fn csrf_console(allowed: Option<Vec<String>>, secure: SecureCookieMode) -> (Console, String) {
-    let mut console = super::super::ops_http_tests::real_console();
+    let mut console = super::super::test_support::real_console();
     {
         let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
         inner.allowed_origins = allowed;

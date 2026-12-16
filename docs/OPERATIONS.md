@@ -24,10 +24,14 @@ The console page is **React 19** (`device/console-page/web`). Vite builds it int
 file; `summrise-console-page` embeds that file with `include_str!` as a static role, and the **device
 entry** serves it (`/` and `/app`, plus the brand assets and the entry's `/events` stream). The
 console serves no page: every page-shaped path on the console is a closed 404 (C5c-3). `GET /next`
-is the entry's login-code route (the entry forwards a `?code=` query on `/` to it; C5c-2 wires the
-exchange). The console's `--login-link <public-url> --data <dir>` command still mints the code
-until C5c-2: pass the entry origin as `<public-url>` so the link lands there. The maud pages behind
-the old console shim were deleted on 2026-11-04. There is no Node at runtime.
+is the entry's login-code route (the entry forwards a `?code=` query on `/` to it); the hub control
+role spends the code and mints the entry assertion through its `auth.exchange` seam
+(C5c-1), and C5c-2 moves `--login-link` to `summrise-device` minting `<control>/login.code`. Until
+that CLI lands, the legacy console `--login-link <public-url> --data <dir>` still writes the old
+`<data>/login.code`, which the hub control role does not read: a code link is usable at the entry
+only once minted through `summrise_control::identity::mint_login_code` / the device CLI; otherwise
+sign in with the typed operator token. The maud pages behind the old console shim were deleted on
+2026-11-04. There is no Node at runtime.
 
 ```bash
 cd device/console-page/web
@@ -587,8 +591,8 @@ is given the public root anchor and certificates the holder signed.
   `root_anchor_unreadable`, `root_anchor_malformed`, `root_anchor_mismatch`, `subkey_key_unreadable`,
   `subkey_cert_unreadable`, `subkey_bad_secret`, `subkey_permissions`, `subkey_chain_invalid`,
   `subkey_key_mismatch`, `hub_store_locked`, `hub_store_invalid`, `hub_unbound`, `hub_mismatch`,
-  `legacy_epoch0`. The same names prefix the refusal lines of `--designate-hub` and the ceremony
-  modes (exit 2).
+  `legacy_epoch0`, `refresh_store_unusable`. The same names prefix the refusal lines of
+  `--designate-hub` and the ceremony modes (exit 2).
 
 ### Ceremony commands
 
@@ -711,6 +715,59 @@ cargo test --offline --manifest-path device/Cargo.toml -p summrise-device --test
 cargo test --offline --manifest-path device/Cargo.toml -p summrise-device revocations
 bash scripts/deploy/test-shell-tools.sh
 ```
+
+### Browser sign-in, refresh and login-code custody (C5c-1)
+
+A hub's browser signs in at the **hub entry**, never through a console link: there is no console
+process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
+`/session` or `/logout` dependency. The entry keeps `entry-sessions.json` as its only browser
+session file; `sessions.json` is never created.
+
+- **Credentials.** `POST /auth` takes exactly one of `{"token": "<64 hex>"}` or
+  `{"code": "<64 hex>"}`; `GET /next?code=` redeems the same one-time code and lands on `/`.
+  The typed token is the operator token at `control.operator_token_file` (default
+  `<data>/operator.token`, `0600`, 64 hex, compared in constant time; a missing, malformed or
+  world-readable file refuses `bad_credential` without naming the fault on the wire).
+- **Login-code custody.** `<control>/login.code` (hash-only, `0600`, atomic, no `.bak`) holds one
+  one-time code: 64 random hex, two-minute TTL (`120_000` ms), the issuing workspace, and its
+  SHA-256. A wrong code or a code from another workspace is refused without burning it; an
+  expired code is removed; a successful spend removes the file before a replay could read it.
+  `summrise-control::identity::mint_login_code` / `Identity::mint_login_code` are the mint API;
+  C5c-2 wires the `summrise-device --login-link` CLI to them. The legacy console `--login-link`
+  still writes the old `<data>/login.code` at the data root, which the hub role does not read; it
+  is removed in C5c-2, and old console codes expire in two minutes.
+- **Exchange.** The control role's `Identity` verifies the credential, then mints one
+  workspace-audience assertion under the current epoch subkey only (`mint_subkey_only`; root
+  anchor, certificate chain and floor are the M4a ones, and no root acceptance is added or
+  removed — M4b owns that). Operator-token and login-code exchanges mint the **owner** facts
+  (`Principal::admin(workspace.id)`, role `admin`, owner principal `00…00`); a join code is not
+  an exchange credential (Q1 — member redemption is retired with the console session path).
+  The answer is the existing wire: `{assertion, refresh, expires_at_ms, principal_id, workspace,
+  role, epoch, subkey}`; the assertion default lifetime is five minutes and never outlives its
+  refresh row.
+- **Refresh custody.** `<control>/refresh.json` is the control role's authority for live refresh
+  credentials (`0600`, atomic write, no `.bak`, hash-only). Each row is
+  `{refresh_hash, principal_id, workspace, role, expires_at_ms, created_at_ms}` with
+  `refresh_hash = sha256(64-hex refresh)` and a thirty-day window. Rotation replaces the hash in
+  one atomic write and **preserves the window**, so refreshing cannot extend a session forever;
+  the old hash dies immediately in the control store (no grace copy there — the entry's own
+  `entry-sessions.json` grace and single-flight lock make one browser rotation one upstream
+  call). Expired rows are pruned and live rows are capped at 256. `revoke: true` removes the row
+  and answers `{revoked: true}`; an unknown, expired, rotated or revoked refresh answers
+  `bad_refresh` for rotate and revoke alike.
+- **Member safety.** A refresh re-mints the row's own `workspace`, `role` and `principal_id`;
+  a member row stays `member` with its own principal and never becomes `admin` or the owner, and
+  a row naming another workspace is refused `bad_refresh` without being rotated or revoked.
+- **Token store untouched.** C5c-1 adds no field to `tokens.json` and changes no `srm_` token
+  door: existing `srm_` tokens keep working at the hub origin, and the token store's bytes are
+  identical before and after exchanges/refreshes.
+- **Closed codes.** `bad_credential` (wrong/malformed token, code or holder), `bad_refresh`
+  (every non-live refresh), `invalid_holder` (malformed held key), `control_identity_unavailable`
+  (identity/refresh store fault), `control_op_unsupported` (an entry call that is not
+  `auth.exchange`/`auth.refresh`), `bad_request` (malformed call body). A corrupt
+  `refresh.json` refuses hub startup with `refresh_store_unusable`; it is never silently reset.
+  Nothing in this path audits or logs an assertion, refresh credential, login code or operator
+  token.
 
 ## Deploying the 2.1.0 hub (final, console-free architecture)
 

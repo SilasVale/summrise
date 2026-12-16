@@ -1,19 +1,21 @@
 //! The identity seam between the hub entry's browser flow and the control role (C5c), plus the
-//! custody primitives the control role owns today: the one-time login code and the typed
-//! operator token.
+//! custody primitives the control role owns: the one-time login code, the typed operator token
+//! and the hashed refresh credentials.
 //!
-//! M3b lands the contract and the custody only. The exchange/refresh implementation over the
-//! opened role (C5c-1) implements [`ControlIdentity`]; [`UnavailableIdentity`] is the default
-//! that refuses every call closed (`control_identity_unavailable`), so a hub that wires no
-//! identity answers a typed refusal and never falls back to a console session or an unverified
-//! credential. No HTTP flow lives here and nothing in this module signs an assertion; minting
-//! stays in [`crate::role::ControlRole::mint_assertion`] / [`crate::mint::assertion`].
+//! [`Identity`] implements [`ControlIdentity`] over the opened [`crate::role::ControlRole`]:
+//! exchange (typed operator token or one-time login code) and refresh/revoke mint through the
+//! role's epoch subkey only (`mint_subkey_only`, under the role's resolved root anchor, chain and
+//! floor) and answer the entry's existing wire shapes. [`UnavailableIdentity`] remains the
+//! closed default for a caller that wires no identity; it never falls back to a console session.
 //!
 //! Wire shapes (matching the console's `entry/upstream.rs` answers):
 //! - exchange request: `{ holder, credential: { token } | { code } }`
 //! - refresh request: `{ holder, refresh, revoke[, assertion] }`
 //! - answers: `{ assertion, refresh, expires_at_ms, principal_id, workspace, role, epoch[, subkey] }`
 //!   or `{ revoked: true }`; refusal codes are closed (`bad_credential`, `bad_refresh`, …).
+
+mod live;
+mod refresh;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,12 @@ use crate::config::LOGIN_CODE_TTL_MS;
 use crate::store::atomic;
 use crate::workspace::{Role, WorkspaceId};
 use crate::{hash, hex};
+
+pub use live::{Identity, IdentityError};
+pub use refresh::{
+    RefreshCustody, RefreshError, RefreshRow, MAX_REFRESH_ROWS, REFRESH_FILE, REFRESH_LIFETIME_MS,
+    REFRESH_SCHEMA,
+};
 
 /// The one-time login code's file under the control directory.
 pub const LOGIN_CODE_FILE: &str = "login.code";
@@ -160,15 +168,15 @@ impl ControlRefusal {
 ///
 /// The hub entry's `LocalControlPlane` passes the console's existing exchange/refresh payloads
 /// through this seam and puts the answer back on the existing `EntryReply` wire. C5c-1
-/// implements it over the opened [`crate::role::ControlRole`]; this crate ships the trait and
-/// [`UnavailableIdentity`] only.
+/// implements it over the opened [`crate::role::ControlRole`] as [`Identity`]; this crate also
+/// ships [`UnavailableIdentity`] as the closed default for a hub that wires no identity.
 pub trait ControlIdentity: Send + Sync {
     /// Exchange an operator token or a one-time login code for an entry credential, bound to
     /// `holder` (the entry process holder key).
     fn exchange<'a>(
         &'a self,
         holder: &'a str,
-        credential: ExchangeCredential<'_>,
+        credential: ExchangeCredential<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<EntryCredential, ControlRefusal>> + Send + 'a>>;
 
     /// Refresh an entry credential. `revoke` removes the refresh row (logout) and answers
@@ -192,7 +200,7 @@ impl ControlIdentity for UnavailableIdentity {
     fn exchange<'a>(
         &'a self,
         _holder: &'a str,
-        _credential: ExchangeCredential<'_>,
+        _credential: ExchangeCredential<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<EntryCredential, ControlRefusal>> + Send + 'a>> {
         Box::pin(async { Err(ControlRefusal::Refused("control_identity_unavailable")) })
     }
@@ -358,6 +366,21 @@ impl LoginCodeCustody {
         let _ = std::fs::remove_file(atomic::backup_path(&path));
         Ok(())
     }
+}
+
+/// Mint one one-time login code for `workspace` under `control_dir` with an explicit lifetime.
+///
+/// The C5c-2 device CLI (`--login-link`) mints through [`Identity::mint_login_code`] (or this
+/// helper with the role's `login_code_ttl_ms`); both write `<control>/login.code`, the one file
+/// the control role's exchange spend reads. The plaintext is returned once and stored only as
+/// its SHA-256.
+pub fn mint_login_code(
+    control_dir: impl AsRef<Path>,
+    workspace: &WorkspaceId,
+    now_ms: u64,
+    ttl_ms: u64,
+) -> Result<MintedLoginCode, LoginCodeError> {
+    LoginCodeCustody::with_ttl(control_dir.as_ref(), ttl_ms).mint(workspace, now_ms)
 }
 
 /// Why the typed operator token could not verify. Closed; every variant answers

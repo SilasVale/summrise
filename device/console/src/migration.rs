@@ -436,7 +436,7 @@ pub fn rollback(data: &Path) -> Result<(), MigrationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, Console, OpsPolicy};
+    use crate::{Config, Console};
     use ed25519_dalek::SigningKey;
     use serde_json::json;
     use std::net::Ipv4Addr;
@@ -867,12 +867,8 @@ mod tests {
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             entry_listener: false,
-            ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
-            ops_frame_upstream: None,
-            ops_device_token_file: None,
-            ops_frame_device: None,
         };
         let console = Console::load(&config).expect("the legacy fixture starts the console");
         // Loading adopts the ownerless rows and rewrites those files in place; what they were is still
@@ -1126,12 +1122,8 @@ mod tests {
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             entry_listener: false,
-            ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
-            ops_frame_upstream: None,
-            ops_device_token_file: None,
-            ops_frame_device: None,
         };
         let console = Console::load(&config).expect("the legacy fixture starts the console");
         let recorded: Value = serde_json::from_slice(

@@ -1,9 +1,6 @@
 //! response compression.
 
-use crate::common::{
-    aggregate_request, aggregate_token_for, answer, bearer, connected_device, get, next_json,
-    raw_get, seed_audit_file, signing_key, tool_result, Fixture, TestServer, BODY_LIMIT, START_MS,
-};
+use crate::common::{get, seed_audit_file, Fixture, BODY_LIMIT, START_MS};
 use axum::body::Body;
 use axum::http::header;
 use axum::http::HeaderMap;
@@ -12,7 +9,6 @@ use axum::http::StatusCode;
 use axum::Router;
 use serde_json::json;
 use serde_json::Value;
-use std::time::Duration;
 use tower::ServiceExt;
 
 // ---- response compression: JSON on the wire, never a stream ------------------------------------
@@ -207,73 +203,4 @@ async fn compression_a_small_json_answer_is_left_identity() {
         String::from_utf8_lossy(&bytes)
     );
     serde_json::from_slice::<Value>(&bytes).expect("the answer is plain JSON");
-}
-
-/// The terminal stream is the one long-lived body: it must stay uncompressed and unbuffered. The
-/// test proves both: no `Content-Encoding`, and the event arrives on the open connection (which
-/// never ends on its own) while the device side is still parked.
-#[tokio::test]
-async fn compression_an_sse_stream_is_never_compressed() {
-    let fixture = Fixture::new("compression-sse");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0x51)).await;
-    let session = fixture.authenticate().await;
-
-    let path = format!("/terminal/{device_id}/session-1/stream?from=0");
-    let headers = format!("{}Accept-Encoding: gzip, br\r\n", bearer(&session));
-    let stream = raw_get(&server, &path, &headers, "uncompressed-output");
-    let device_side = async {
-        let frame = next_json(&mut device).await;
-        answer(
-            &mut device,
-            &frame,
-            tool_result(json!({ "data": "uncompressed-output", "cursor": 20, "alive": true })),
-        )
-        .await;
-        // The stream reads again at once; leaving it parked is what a quiet session looks like.
-        let _ = tokio::time::timeout(Duration::from_secs(2), next_json(&mut device)).await;
-    };
-    let (body, ()) = tokio::join!(stream, device_side);
-
-    let head = body.to_ascii_lowercase();
-    assert!(
-        head.contains("content-type: text/event-stream"),
-        "the stream is still a stream: {body}"
-    );
-    assert!(
-        !head.contains("content-encoding"),
-        "an SSE answer is never compressed: {body}"
-    );
-    assert!(body.contains("uncompressed-output"), "{body}");
-}
-
-/// The aggregate MCP door is a JSON endpoint (it refuses a stream-only client): its answer is
-/// compressed like any other JSON, and decodes to the same MCP result.
-#[tokio::test]
-async fn compression_the_aggregate_mcp_door_compresses_its_json() {
-    let fixture = Fixture::new("compression-mcp");
-    let (device_id, _device_token) = fixture.register(&signing_key(0x52)).await;
-    let session = fixture.authenticate().await;
-    let (_id, token) = aggregate_token_for(&fixture, &session, &[device_id], &["files.read"]).await;
-
-    let mut request = aggregate_request(
-        &token,
-        json!({"jsonrpc": "2.0", "id": 7, "method": "initialize"}),
-    );
-    request.headers_mut().insert(
-        header::ACCEPT_ENCODING,
-        "gzip".parse().expect("a header value"),
-    );
-    let (status, headers, bytes) = send_raw(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(content_encoding(&headers), Some("gzip"));
-    assert!(vary_names_accept_encoding(&headers), "{headers:?}");
-
-    let value: Value = serde_json::from_slice(&gunzip(&bytes)).expect("the decoded answer is JSON");
-    assert_eq!(value["id"], json!(7));
-    assert_eq!(
-        value["result"]["serverInfo"]["name"],
-        json!("summrise-console")
-    );
 }

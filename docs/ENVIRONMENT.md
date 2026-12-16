@@ -99,13 +99,11 @@ device/deployment variables above (`SUMMRISE_DATA`, `SUMMRISE_PORT`, and for its
 These are the flags a rollout turns on one at a time. Off is the legacy path, byte for byte. The
 round that added the last group of them also added `SUMMRISE_NODE`,
 `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_C4_MAX_AGE`,
-`SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P5_DIAL`,
-`SUMMRISE_P3_PRINCIPALS` and `SUMMRISE_OPS_STREAM`.
+`SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P5_DIAL` and `SUMMRISE_P3_PRINCIPALS`.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_NODE` | `device/device/src/console.rs:55,62` | off | `1` | The console-channel identity check: the channel's device id must name this node's identity. | operator-gate | unset |
-| `SUMMRISE_OPS_STREAM` | `device/device/src/http.rs:1052,1059`; `device/console/src/ops/mod.rs:48,148` | off | device: `on`, `local`, `relay`; console: `local`, `relay` (an `on` is off for the console) | The Ops stream rollout: `on` opens the legacy wire keys, `local`/`relay` open the frames and the Ops route table (`/ops/health` always answers). The console page no longer mounts an Ops workspace (retired 2026-12-14); the takeover card on Device > Screen still needs the console's `local` to reach `/ops/takeover`. | operator-gate | unset |
 | `SUMMRISE_P3_CLAIMS` | `device/console/src/control_plane.rs:20,24` | off | `1` | The console emits the signed enrolment credential in the registration answer and the token file. | operator-gate | unset |
 | `SUMMRISE_P3_PRINCIPALS` | `device/console/src/http.rs:332` | off | `1` | The principal control plane: members, join codes, role revocation. | operator-gate | unset |
 | `SUMMRISE_C1_ASSERTIONS` | `device/console/src/http.rs:334` | off | `1` | Mounts the principal-assertion mint (`POST /principal/assertion`). | operator-gate | unset |
@@ -257,12 +255,12 @@ the value is read:
 | Change | What to do |
 |---|---|
 | Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `CONSOLE_*`, `MESH_*`, `P5_ENTRY`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
-| Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_OPS_STREAM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_NODE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
+| Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_NODE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
 | The mesh relay set (`SUMMRISE_C2_RELAY_SET`) | Takes effect on the next relay connection: it is read each time a relay channel is opened. No restart. |
-| Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_OPS_STREAM`) | Restart the console: they shape its state before the first request. |
+| Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`) | Restart the console: they shape its state before the first request. |
 | Console gates read at the route (`SUMMRISE_P3_CLAIMS`, `SUMMRISE_P4_ROUTER`) | Takes effect on the next request; no restart. |
 | Console delivery and cutover (`SUMMRISE_C4_CONTROL_ACK`, `SUMMRISE_P6_CUTOVER`) | Restart the console: `C4_CONTROL_ACK` is read once (a `OnceLock`) and `P6_CUTOVER` is parsed at startup, where a typo is refused. `/health` re-reads the stage, but that is a report, not the plane a call takes. |
-| `SUMMRISE_OPS_STREAM` on the device, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
+| `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
 | `SUMMRISE_HUB_ORIGIN`, `SUMMRISE_START_VISIBLE`, `SUMMRISE_WINDOW_STATE` for the Electron host | Restart `SummriseDesktop.exe` (quit from the tray and start it again, or sign out/in): all three are read once at process start. `--hub-origin` on a launch overrides the env for that process only; the Run value and shortcuts carry no arguments. |
 | The hub-origin file (`<install>\etc\hub-origin.txt`) | Read at boot; restart `SummriseDesktop.exe` to change it. The local `/session` `hub_origin` is authoritative when the local device answers. |
 | `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |
@@ -280,11 +278,6 @@ the value is read:
   operator window, watch it, and keep the rollback (unset) one restart away. `SUMMRISE_P5_ENTRY`
   is the exception that is now default-on once its facts exist: `=0` is the rollback lever for the
   browser call door.
-- **`SUMMRISE_OPS_STREAM` is not one value set.** The device accepts `on`, `local` and `relay`; the
-  console accepts `local` and `relay` (an `on` does not stamp the console page). The React page no
-  longer mounts an Ops workspace (retired 2026-12-14): the value still shapes the device and console
-  Ops routes, and the takeover card on Device > Screen needs the console's `local` to reach
-  `/ops/takeover`. Set the value the process you are configuring understands.
 - **`SUMMRISE_CHROME` is a recovery override, not a production setting.** Leave it unset in
   production and treat a missing managed pack as a pack problem, not a reason to point the device at
   some other browser.

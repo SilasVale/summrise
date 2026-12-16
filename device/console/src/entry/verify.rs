@@ -8,12 +8,12 @@
 
 use ed25519_dalek::Signature;
 use serde_json::Value;
-use summrise_protocol::principal::{AssertionEnvelope, Role};
+use summrise_protocol::principal::AssertionEnvelope;
 
 use super::EntryPrincipal;
 use crate::hex;
 use crate::http::AppState;
-use crate::workspace::{PrincipalId, Role as ConsoleRole};
+use crate::workspace::PrincipalId;
 
 /// Verify one assertion envelope against this console's own keys.
 ///
@@ -101,15 +101,9 @@ fn check_assertion(
     if require_current_epoch && envelope.assertion.grant_epoch != workspace.grant_epoch {
         return Err("bad_assertion");
     }
-    let role = match envelope.assertion.role {
-        Role::Member => ConsoleRole::Member,
-        Role::Operator => ConsoleRole::Operator,
-        Role::Admin => ConsoleRole::Admin,
-    };
     let principal = PrincipalId::from_hex(&envelope.assertion.principal).ok_or("malformed")?;
     Ok(EntryPrincipal {
         email: None,
-        role,
         principal,
     })
 }

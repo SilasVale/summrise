@@ -15,7 +15,7 @@ use axum::Router;
 use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame, EntryStreamUp};
 
 use crate::http::AppState;
-use crate::workspace::{PrincipalId, Role as ConsoleRole};
+use crate::workspace::PrincipalId;
 
 use super::stream::stream_request;
 
@@ -57,6 +57,8 @@ impl FeedKey {
         Self(target.to_owned())
     }
 
+    /// The hub target the registration named (tests read it back).
+    #[cfg(test)]
     pub(crate) fn target(&self) -> &str {
         &self.0
     }
@@ -70,8 +72,6 @@ impl FeedKey {
 pub(crate) struct EntryPrincipal {
     /// The email the assertion named, when it named one.
     pub(crate) email: Option<String>,
-    /// The workspace role the assertion claimed.
-    pub(crate) role: ConsoleRole,
     /// The member it claimed to be.
     pub(crate) principal: PrincipalId,
 }
@@ -102,7 +102,12 @@ pub(crate) fn build_handlers(router: Router, app: AppState, enabled: bool) -> En
             )) as EntryStreamFuture
         })
     };
-    let stream_up = app.entry_stream_up_handler();
+    // The Ops frame hub retired with the Ops workspace (S5 P2): no registered feed remains for
+    // the entry stream to ask for a keyframe, so the upstream arm forwards nothing.
+    let stream_up: EntryStreamUpHandler = Arc::new(|key, up| {
+        let forward = |_feed: &FeedKey| false;
+        crate::entry::stream_up_receive(key, up, &forward);
+    });
     EntryHandlers { stream, stream_up }
 }
 

@@ -276,7 +276,7 @@ async fn the_identity_document_refuses_a_missing_or_unbounded_nonce() {
 
 /// **NO DEVICE API IS PUBLIC.** The loopback API's names are not routes on the public door:
 /// unknown ones are the closed 404, and the two that are matrix rows now (`/mcp`,
-/// `/ops/frames`) answer their row's 501 - never a device API answer. The panel token's only
+/// `/mcp`) answer their row's 501 - never a device API answer. The panel token's only
 /// carrier (its meta tag) is never rendered.
 #[tokio::test]
 async fn the_public_router_serves_no_device_api_route() {
@@ -611,8 +611,6 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                 && route.id.as_str() != "events.stream"
                 // N8 mounted `GET /terminal/:device/:session/stream` for the same reason.
                 && route.id.as_str() != "terminal.stream"
-                // N7 mounted `GET /ops/frames` for the same reason.
-                && route.id.as_str() != "ops.frames"
                 // S4 mounted the three MCP rows (`mcp.aggregate` is Control-class but served by
                 // the hub MCP door; `mcp.proxy`/`mcp.device` are Target-class and no longer the
                 // S1 browser relay). Their closed gate is asserted by `the_mcp_rows_*` below.
@@ -817,7 +815,6 @@ async fn c36_placeholders_still_answer_501() {
     let door = test_support::start().await;
     for (path, route) in [
         ("/events", "events.stream"),
-        ("/ops/frames", "ops.frames"),
         ("/terminal/dev1/sess1/stream", "terminal.stream"),
     ] {
         let answer = ask(&door, "GET", path, "").await;
@@ -840,12 +837,7 @@ async fn c36_placeholders_still_answer_501() {
 #[tokio::test]
 async fn c36_wrong_method_stays_closed_404() {
     let door = test_support::start().await;
-    for path in [
-        "/events",
-        "/ops/frames",
-        "/terminal/dev1/sess1/stream",
-        "/activity/shot/dev1/id1",
-    ] {
+    for path in ["/events", "/terminal/dev1/sess1/stream"] {
         let answer = ask(&door, "POST", path, "").await;
         assert_eq!(status_code(&answer), 404, "{path}");
         let body = json_body(&answer);
@@ -860,11 +852,32 @@ async fn c36_wrong_method_stays_closed_404() {
 fn registry_same_key_shares_one_feed() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
-    let second = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let first = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
+    let second = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(Arc::ptr_eq(&first, &second));
-    assert!(registry.evict(&FeedKey::OpsFrames));
-    let third = registry.get_or_create(FeedKey::OpsFrames, limits);
+    assert!(registry.evict(&FeedKey::Terminal {
+        device: "dev-ops".to_owned(),
+        session: "sess-ops".to_owned()
+    }));
+    let third = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(!Arc::ptr_eq(&first, &third));
 }
 
@@ -891,10 +904,9 @@ fn registry_keys_do_not_cross_sessions() {
             device: "dev2".to_owned(),
             session: "sess2".to_owned(),
         },
-        FeedKey::OpsFrames,
     ];
     let unique: HashSet<&FeedKey> = keys.iter().collect();
-    assert_eq!(unique.len(), keys.len(), "the five keys are distinct");
+    assert_eq!(unique.len(), keys.len(), "the four keys are distinct");
 
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
@@ -923,14 +935,29 @@ fn registry_resubscribe_distinguishes_ended_vs_full() {
     let limits = RelayLimits::default();
 
     // (a) terminal: replaced exactly once by the open path.
-    let (ended, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (ended, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener);
-    registry.finish_open(&FeedKey::OpsFrames);
+    registry.finish_open(&FeedKey::Terminal {
+        device: "dev-ops".to_owned(),
+        session: "sess-ops".to_owned(),
+    });
     assert!(ended.subscribe(&caps).is_some());
     ended.end(StreamEnd::UpstreamEnd);
     assert!(ended.is_ended());
     assert!(ended.subscribe(&caps).is_none());
-    let (replacement, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (replacement, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener);
     assert!(!Arc::ptr_eq(&ended, &replacement));
     assert!(replacement.subscribe(&caps).is_some());
@@ -970,8 +997,20 @@ fn viewer_caps_bound_across_feeds() {
         viewers_per_feed: 64,
         ..RelayLimits::default()
     };
-    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
-    let second = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let first = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
+    let second = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     let caps = Arc::new(ViewerCaps::new(16));
     let mut viewers = Vec::new();
     for index in 0..16 {
@@ -1004,26 +1043,77 @@ fn door_state_clone_shares_registry() {
 fn registry_open_once_is_atomic() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let (feed, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (feed, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener);
-    let (again, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    let (again, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(!opener, "the key is already opening");
     assert!(Arc::ptr_eq(&feed, &again));
-    registry.finish_open(&FeedKey::OpsFrames);
-    let (after, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    registry.finish_open(&FeedKey::Terminal {
+        device: "dev-ops".to_owned(),
+        session: "sess-ops".to_owned(),
+    });
+    let (after, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(!opener, "a live feed is not reopened");
     assert!(Arc::ptr_eq(&feed, &after));
 
-    let foreign = StreamRegistry::default().get_or_create(FeedKey::OpsFrames, limits);
-    assert!(!registry.evict_if_same(&FeedKey::OpsFrames, &foreign));
-    let still = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let foreign = StreamRegistry::default().get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
+    assert!(!registry.evict_if_same(
+        &FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned()
+        },
+        &foreign
+    ));
+    let still = registry.get_or_create(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(
         Arc::ptr_eq(&feed, &still),
         "a foreign cleanup deleted nothing"
     );
 
-    assert!(registry.evict_if_same(&FeedKey::OpsFrames, &feed));
-    let (fresh, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
+    assert!(registry.evict_if_same(
+        &FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned()
+        },
+        &feed
+    ));
+    let (fresh, opener) = registry.get_or_create_or_open(
+        FeedKey::Terminal {
+            device: "dev-ops".to_owned(),
+            session: "sess-ops".to_owned(),
+        },
+        limits,
+    );
     assert!(opener, "an evicted key opens again");
     assert!(!Arc::ptr_eq(&feed, &fresh));
 }
@@ -1183,4 +1273,520 @@ async fn mcp_rows_dispatch_by_id_before_matrix_class() {
             "{path} reached the MCP door, not the class fallback"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// C5c-1: the hub entry signs in through the real control identity, with no console link.
+// ---------------------------------------------------------------------------------------------
+
+/// Every file named `name` under `dir`, recursively: does this data dir hold one?
+fn files_named(dir: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().and_then(|file| file.to_str()) == Some(name) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The `name=value` pairs of every `Set-Cookie` header in a raw HTTP answer.
+fn set_cookie_pairs(answer: &str) -> Vec<String> {
+    test_support::header_values(answer, "set-cookie")
+        .into_iter()
+        .map(|cookie| cookie.split(';').next().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// One raw GET carrying an explicit `Cookie` header.
+fn get_with_cookies(path: &str, cookie: &str) -> String {
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+/// One raw POST carrying an explicit `Cookie` header and the same-origin `Origin`.
+fn post_with_cookies(path: &str, cookie: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nOrigin: https://localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn write_operator_token(door: &test_support::ControlDoor, token: &str) {
+    let path = door.data.join("operator.token");
+    std::fs::write(&path, format!("{token}\n")).expect("operator.token");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod operator.token 0600");
+    }
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(crate::http::now_ms()).unwrap_or(0)
+}
+
+/// Decode one `summrise_entry` assertion cookie value back to its envelope.
+fn decode_entry_assertion(encoded: &str) -> summrise_protocol::AssertionEnvelope {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .expect("the cookie is base64url");
+    let value: Value = serde_json::from_slice(&bytes).expect("the cookie is assertion JSON");
+    summrise_protocol::AssertionEnvelope::from_value(&value).expect("an assertion envelope")
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// Prove one entry assertion was signed by the hub's epoch subkey.
+fn verify_entry_assertion(
+    door: &test_support::ControlDoor,
+    envelope: &summrise_protocol::AssertionEnvelope,
+) {
+    use ed25519_dalek::Verifier as _;
+    let raw: [u8; 64] = hex_bytes(&envelope.signature)
+        .try_into()
+        .expect("a 64-byte signature");
+    let signature = ed25519_dalek::Signature::from_bytes(&raw);
+    door.subkey
+        .verifying_key()
+        .verify(
+            envelope.assertion.canonical_message().as_bytes(),
+            &signature,
+        )
+        .expect("the epoch subkey signed the entry assertion");
+}
+
+/// **C5c-0 ACCEPTANCE FIXTURE (green on C5c-1).**
+///
+/// A hub entry with the hub role and **no console link** signs a browser in at `POST /auth` with
+/// the typed operator token, through the real opened control identity (operator token custody +
+/// root/subkey chain + refresh custody) — no scripted fake reply, no console process. It then
+/// answers `GET /session` from its own offline verification and serves the embedded page, while
+/// no data dir holds the console's `sessions.json`: only `entry-sessions.json` (hash-only) does.
+#[tokio::test]
+async fn a_console_less_entry_signs_in_serves_the_page_and_writes_no_sessions_json() {
+    let door = test_support::control_door().await;
+    // Premise: this is the hub role, with no console link / console token configured anywhere.
+    assert_eq!(door.config.role.role, Role::Hub);
+    assert!(
+        door.config.console_url.is_none() && door.config.console_token_file.is_none(),
+        "the fixture must premise no console link"
+    );
+
+    // The operator's typed token at the hub's custody path (`<data>/operator.token`).
+    let token = "6b".repeat(32);
+    write_operator_token(&door, &token);
+
+    // Explicit sign-in: the real control identity mints the assertion and the refresh row.
+    let body = json!({ "token": token }).to_string();
+    let answer = door.call("POST", "/auth", None, &body).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let cookies = set_cookie_pairs(&answer);
+    assert_eq!(
+        cookies.len(),
+        2,
+        "one assertion cookie, one refresh cookie: {cookies:?}"
+    );
+    let raw_cookies = test_support::header_values(&answer, "set-cookie");
+    for cookie in &raw_cookies {
+        assert!(cookie.contains("HttpOnly"), "HttpOnly: {cookie}");
+        assert!(cookie.contains("Secure"), "Secure: {cookie}");
+        assert!(cookie.contains("SameSite=Lax"), "SameSite=Lax: {cookie}");
+        assert!(cookie.contains("Path=/"), "Path=/: {cookie}");
+    }
+    assert!(cookies.iter().any(|c| c.starts_with("summrise_entry=")));
+    assert!(cookies
+        .iter()
+        .any(|c| c.starts_with("summrise_entry_refresh=")));
+    assert!(
+        !test_support::body(&answer).contains("assertion"),
+        "the assertion never comes back to the page: {answer}"
+    );
+
+    // Cookie `/session`: answered offline by the entry's own verification, no console.
+    let answer = test_support::http(
+        door.address,
+        &get_with_cookies("/session", &cookies.join("; ")),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let session = json_body(&answer);
+    assert_eq!(session["authenticated"], true, "{session}");
+    assert_eq!(session["via"], "entry", "{session}");
+    assert_eq!(session["scope"], "hub", "{session}");
+    assert_eq!(session["role"], "admin", "{session}");
+    assert_eq!(session["principal_id"], "00".repeat(16), "{session}");
+    assert_eq!(session["workspace"], door.workspace, "{session}");
+
+    // The page is the entry's embedded static role.
+    let answer = test_support::http(door.address, &test_support::get("localhost", "/")).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    assert!(
+        test_support::header(&answer, "content-type")
+            .is_some_and(|value| value.contains("text/html")),
+        "the entry serves the HTML page: {answer}"
+    );
+    assert!(
+        test_support::body(&answer).contains("id=\"root\""),
+        "the page skeleton carries its root mount point"
+    );
+
+    // No console session store anywhere; the entry's own hash-only store is the only record.
+    let console_sessions = files_named(&door.data, "sessions.json");
+    assert!(
+        console_sessions.is_empty(),
+        "the entry must not create the console's sessions.json: {console_sessions:?}"
+    );
+    let entry_sessions = files_named(&door.data, "entry-sessions.json");
+    assert_eq!(
+        entry_sessions.len(),
+        1,
+        "the entry keeps entry-sessions.json: {entry_sessions:?}"
+    );
+    let sessions_text = std::fs::read_to_string(&entry_sessions[0]).expect("entry-sessions.json");
+    assert!(
+        sessions_text.contains("entry.sessions.v1"),
+        "{sessions_text}"
+    );
+    assert!(sessions_text.contains("refresh_hash"), "{sessions_text}");
+    let refresh = cookies
+        .iter()
+        .find_map(|cookie| cookie.strip_prefix("summrise_entry_refresh="))
+        .expect("a refresh cookie");
+    assert!(
+        !sessions_text.contains(refresh),
+        "entry-sessions.json keeps hashes only: {sessions_text}"
+    );
+    assert!(
+        files_named(&door.data, "login.code").is_empty(),
+        "no login code is involved in a typed-token sign-in"
+    );
+}
+
+/// A one-time login code signs in through the entry exchange and through `/next` (the C5c-2
+/// route is already wired), spends once, and mints the owner facts under the epoch subkey.
+#[tokio::test]
+async fn a_login_code_signs_in_through_the_entry_exchange_and_the_next_route() {
+    let door = test_support::control_door().await;
+    let workspace = summrise_control::workspace::WorkspaceId::from_hex(&door.workspace)
+        .expect("the fixture workspace id");
+    let custody = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"));
+    let code_path = door.data.join("control/login.code");
+
+    // A wrong code is refused with no cookie and does not burn the waiting code.
+    let first = custody.mint(&workspace, now_ms()).expect("a login code");
+    let answer = door
+        .call(
+            "POST",
+            "/auth",
+            None,
+            &json!({ "code": "00".repeat(32) }).to_string(),
+        )
+        .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie on a refusal"
+    );
+    assert!(
+        code_path.exists(),
+        "a wrong code leaves the waiting code in place"
+    );
+
+    // The real code signs in once at POST /auth with owner facts minted by the control role.
+    let answer = door
+        .call(
+            "POST",
+            "/auth",
+            None,
+            &json!({ "code": first.code }).to_string(),
+        )
+        .await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let cookies = set_cookie_pairs(&answer);
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    let encoded = cookies
+        .iter()
+        .find_map(|cookie| cookie.strip_prefix("summrise_entry="))
+        .expect("an assertion cookie");
+    let envelope = decode_entry_assertion(encoded);
+    assert_eq!(
+        envelope.assertion.role,
+        summrise_protocol::principal::Role::Admin
+    );
+    assert_eq!(envelope.assertion.principal, "00".repeat(16));
+    assert_eq!(envelope.assertion.workspace, door.workspace);
+    assert_eq!(envelope.assertion.holder, door.holder);
+    verify_entry_assertion(&door, &envelope);
+    assert!(!code_path.exists(), "a spent code is removed");
+
+    // Replay is refused and sets no cookie.
+    let answer = door
+        .call(
+            "POST",
+            "/auth",
+            None,
+            &json!({ "code": first.code }).to_string(),
+        )
+        .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(set_cookie_pairs(&answer).is_empty());
+
+    // `/next?code=` redeems once with 303 `/` and the two cookies; a replay is refused.
+    let second = custody
+        .mint(&workspace, now_ms())
+        .expect("a second login code");
+    let raw = test_support::get("localhost", &format!("/next?code={}", second.code));
+    let answer = test_support::http(door.address, &raw).await;
+    assert_eq!(status_code(&answer), 303, "{answer}");
+    assert_eq!(
+        test_support::header(&answer, "location"),
+        Some("/"),
+        "{answer}"
+    );
+    let redeemed = set_cookie_pairs(&answer);
+    assert_eq!(redeemed.len(), 2, "{redeemed:?}");
+    let raw = test_support::get("localhost", &format!("/next?code={}", second.code));
+    let answer = test_support::http(door.address, &raw).await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "no cookie on a replay"
+    );
+    assert!(!code_path.exists());
+}
+
+/// The entry's refresh cookie rotates through the control identity once; the old credential is
+/// shared inside the entry's grace window and never sent upstream again; logout clears both
+/// cookies, drops the entry row and revokes the control refresh row.
+#[tokio::test]
+async fn a_refresh_cookie_rotates_once_at_the_entry_and_logout_revokes_at_control() {
+    use summrise_control::identity::{RefreshCustody, REFRESH_FILE};
+    let door = test_support::control_door().await;
+    let token = "6c".repeat(32);
+    write_operator_token(&door, &token);
+    let answer = door
+        .call(
+            "POST",
+            "/auth",
+            None,
+            &json!({ "token": token }).to_string(),
+        )
+        .await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let cookies = set_cookie_pairs(&answer);
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    let refresh = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("summrise_entry_refresh="))
+        .expect("a refresh cookie")
+        .clone();
+    let refresh_value = refresh
+        .strip_prefix("summrise_entry_refresh=")
+        .expect("the refresh value")
+        .to_owned();
+    let rows = |door: &test_support::ControlDoor| -> Vec<summrise_control::identity::RefreshRow> {
+        RefreshCustody::open(door.data.join("control"))
+            .expect("the custody opens")
+            .rows()
+            .expect("the rows read")
+    };
+    let before = rows(&door);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].refresh_hash,
+        RefreshCustody::hash_refresh(&refresh_value),
+        "control holds the hash of the entry's refresh cookie"
+    );
+    assert!(
+        !std::fs::read_to_string(door.data.join("control").join(REFRESH_FILE))
+            .expect("refresh.json")
+            .contains(&refresh_value),
+        "plaintext refresh never persisted"
+    );
+    let expires_before = before[0].expires_at_ms;
+
+    // No assertion cookie: the entry refreshes through control and rotates its own row once.
+    let answer = test_support::http(door.address, &get_with_cookies("/session", &refresh)).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let rotated = json_body(&answer);
+    assert_eq!(rotated["authenticated"], true, "{rotated}");
+    assert_eq!(rotated["role"], "admin", "{rotated}");
+    assert_eq!(rotated["via"], "entry", "{rotated}");
+    let fresh = set_cookie_pairs(&answer);
+    assert_eq!(
+        fresh.len(),
+        2,
+        "a rotation sets the fresh assertion and refresh: {fresh:?}"
+    );
+    let fresh_assertion = fresh
+        .iter()
+        .find(|cookie| cookie.starts_with("summrise_entry="))
+        .expect("the fresh assertion")
+        .clone();
+    let fresh_refresh = fresh
+        .iter()
+        .find(|cookie| cookie.starts_with("summrise_entry_refresh="))
+        .expect("the fresh refresh")
+        .clone();
+    let fresh_value = fresh_refresh
+        .strip_prefix("summrise_entry_refresh=")
+        .expect("the fresh value")
+        .to_owned();
+    assert_ne!(fresh_value, refresh_value);
+    let envelope = decode_entry_assertion(
+        fresh_assertion
+            .strip_prefix("summrise_entry=")
+            .expect("the fresh assertion value"),
+    );
+    assert_eq!(envelope.assertion.holder, door.holder);
+    assert_eq!(
+        envelope.assertion.role,
+        summrise_protocol::principal::Role::Admin
+    );
+    verify_entry_assertion(&door, &envelope);
+    let after = rows(&door);
+    assert_eq!(after.len(), 1, "control keeps one row through the rotation");
+    assert_eq!(
+        after[0].refresh_hash,
+        RefreshCustody::hash_refresh(&fresh_value),
+        "control holds only the rotated hash"
+    );
+    assert_eq!(
+        after[0].expires_at_ms, expires_before,
+        "rotation preserves the session window"
+    );
+
+    // The old refresh cookie is inside the entry's grace window: authenticated, no new rotation.
+    let answer = test_support::http(door.address, &get_with_cookies("/session", &refresh)).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let shared = json_body(&answer);
+    assert_eq!(shared["authenticated"], true, "{shared}");
+    assert!(
+        set_cookie_pairs(&answer).is_empty(),
+        "a shared refresh sets no cookie"
+    );
+    assert_eq!(rows(&door)[0].refresh_hash, after[0].refresh_hash);
+
+    // Logout: clears both cookies, drops the entry row and revokes the control refresh row.
+    let raw = post_with_cookies(
+        "/logout",
+        &format!("{fresh_assertion}; {fresh_refresh}"),
+        "",
+    );
+    let answer = test_support::http(door.address, &raw).await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    assert_eq!(
+        json_body(&answer),
+        json!({}),
+        "logout answers the empty object (no edge logout URL)"
+    );
+    let cleared = set_cookie_pairs(&answer);
+    assert_eq!(cleared.len(), 2, "both cookies are cleared: {cleared:?}");
+    assert!(
+        cleared.iter().all(|pair| pair.ends_with('=')),
+        "{cleared:?}"
+    );
+    assert!(
+        rows(&door).is_empty(),
+        "logout revokes the control refresh row"
+    );
+    let sessions_text = std::fs::read_to_string(door.data.join("entry-sessions.json"))
+        .expect("entry-sessions.json");
+    assert!(
+        !sessions_text.contains("refresh_hash"),
+        "logout drops the entry row: {sessions_text}"
+    );
+    // The old refresh cookie no longer signs in: the entry row is gone.
+    let answer =
+        test_support::http(door.address, &get_with_cookies("/session", &fresh_refresh)).await;
+    let state = json_body(&answer);
+    assert_eq!(state["authenticated"], false, "{state}");
+}
+
+/// A member assertion stays a member (never rewritten to admin or the owner principal), admin
+/// control rows refuse it by role, a foreign-workspace assertion is refused by the entry pin, and
+/// a login code minted for another workspace is refused at the exchange without being burned.
+#[tokio::test]
+async fn a_member_stays_a_member_and_foreign_workspace_credentials_are_refused_at_the_entry() {
+    let door = test_support::control_door().await;
+
+    let member = door.cookie(summrise_protocol::principal::Role::Member);
+    let answer = test_support::http(
+        door.address,
+        &get_with_cookies("/session", &format!("summrise_entry={member}")),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let session = json_body(&answer);
+    assert_eq!(session["authenticated"], true, "{session}");
+    assert_eq!(session["role"], "member", "{session}");
+    assert_eq!(session["principal_id"], "11".repeat(16), "{session}");
+    let token_body = json!({
+        "name": "ops",
+        "device_id": "00".repeat(32),
+        "tools": ["state.get"],
+        "allow_destructive": false,
+    })
+    .to_string();
+    let answer = door
+        .call("POST", "/tokens", Some(&member), &token_body)
+        .await;
+    assert_eq!(status_code(&answer), 403, "{answer}");
+    assert_eq!(
+        json_body(&answer)["error"],
+        "workspace_policy_denied",
+        "{answer}"
+    );
+
+    // An assertion for another workspace is refused by the entry's workspace pin.
+    let foreign = door.foreign_cookie(summrise_protocol::principal::Role::Admin);
+    let answer = test_support::http(
+        door.address,
+        &get_with_cookies("/session", &format!("summrise_entry={foreign}")),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let session = json_body(&answer);
+    assert_eq!(session["authenticated"], false, "{session}");
+
+    // A login code minted for another workspace is refused at the exchange and left unburned.
+    let foreign_workspace = summrise_control::workspace::WorkspaceId::from_seed(9);
+    let foreign_code = summrise_control::identity::LoginCodeCustody::new(door.data.join("control"))
+        .mint(&foreign_workspace, now_ms())
+        .expect("a foreign login code");
+    let answer = door
+        .call(
+            "POST",
+            "/auth",
+            None,
+            &json!({ "code": foreign_code.code }).to_string(),
+        )
+        .await;
+    assert_eq!(status_code(&answer), 401, "{answer}");
+    assert!(set_cookie_pairs(&answer).is_empty());
+    assert!(
+        door.data.join("control/login.code").exists(),
+        "a foreign-workspace code is not burned"
+    );
+    assert!(
+        files_named(&door.data, "sessions.json").is_empty(),
+        "no console session file is created on any refusal"
+    );
 }
