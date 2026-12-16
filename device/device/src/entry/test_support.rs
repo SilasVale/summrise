@@ -391,8 +391,9 @@ pub(crate) struct ControlDoor {
 }
 
 /// A real hub runtime opened over a fresh data directory and the fixture control root/subkey,
-/// before any door binds: the production control role, the hub audit index and the entry auth
-/// facts, ready for `entry::serve_entry_with_mcp` or a direct `ReadState::production` call.
+/// before any door binds: the production control role (with its real in-process identity
+/// exchange plane), the hub audit index and the entry auth facts, ready for
+/// `entry::serve_entry_with_mcp` or a direct `ReadState::production` call.
 pub(crate) struct HubFixture {
     /// Keeps the temp tree alive for the fixture's duration.
     pub(crate) _dir: crate::test_support::TempDir,
@@ -400,8 +401,6 @@ pub(crate) struct HubFixture {
     pub(crate) config: Config,
     /// The opened hub runtime (`auth`, `control`, `control_state`, `audit_index`, identity).
     pub(crate) runtime: crate::hub::HubRuntime,
-    /// The control root key the fixture is pinned to, for minting assertion cookies.
-    pub(crate) root: ed25519_dalek::SigningKey,
 }
 
 /// Open a real hub runtime with the fixture control root/subkey and the same seed files
@@ -449,7 +448,6 @@ pub(crate) fn open_hub_fixture(label: &str, configure: impl FnOnce(&mut Config))
         _dir: dir,
         config,
         runtime,
-        root,
     }
 }
 

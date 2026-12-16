@@ -40,6 +40,7 @@ use crate::entry::audit_log::{AuditLog, Caller as HubCaller, Entry as HubEntry, 
 use crate::entry::door::EntryDoor;
 use crate::entry::mcp::audit::{Caller as McpCaller, McpAuditRow, McpAuditSink};
 use crate::entry::mcp::control::{DeviceRef, IssuedRoute};
+use crate::entry::mcp::McpWiring;
 use crate::entry::test_support::{self, open_hub_fixture, ControlDoor, HubFixture};
 use crate::entry::HubAuthFacts;
 use crate::mcp::DeviceServer;
@@ -1801,9 +1802,9 @@ async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_au
 // ---------------------------------------------------------------------------------------------
 // 8. S4b follow-up: the production read adapters against a real control role and real loopback
 //    mesh (finding #2). No cookie bypass, no test-only env/file switch: the door is the real
-//    entry router over the real opened control role and entry auth, the cookie is a real
-//    root-signed assertion verified by that auth, and the target is a real serving device
-//    reached through a real broker/relay.
+//    hub entry booted by `serve_entry_with_mcp` over the real opened control role and its
+//    in-process identity, the cookie comes from the real `/auth` login-code exchange, and the
+//    target is a real serving device reached through a real broker/relay.
 // ---------------------------------------------------------------------------------------------
 
 /// A real broker on an ephemeral loopback port, serving for the test's lifetime.
@@ -1974,18 +1975,12 @@ impl MeshTarget {
     }
 }
 
-/// The production read fixture: the real hub door router over an opened control role, the real
-/// entry auth, audit index, hub bus and a real loopback mesh, with the production read state
-/// built by `ReadState::production`; plus two serving target nodes (one pinned to the hub's root,
-/// one to another workspace's root) and a real root-signed assertion cookie for the entry's own
-/// holder.
-///
-/// The door is assembled here rather than through `serve_entry_with_mcp`: on this base the
-/// in-process `/auth` exchange is not wired (`hub::LocalControlPlane` answers unavailable), so a
-/// booted entry's random auth holder key cannot be named to mint its cookie. Everything else —
-/// router, auth verifier, control role, read state and mesh adapters — is production code.
+/// The production read fixture: the real hub entry booted by `serve_entry_with_mcp` over the
+/// opened control role (with its real in-process identity exchange plane), the real audit index,
+/// the hub bus and a real loopback mesh, with the production read state built by
+/// `ReadState::production`; plus two serving target nodes (one pinned to the hub's root, one to
+/// another workspace's root) and the assertion cookie from a real `/auth` login-code exchange.
 struct ProductionReads {
-    _dir: crate::test_support::TempDir,
     config: Config,
     facts: HubAuthFacts,
     control_state: ControlState,
@@ -2003,6 +1998,7 @@ struct ProductionReads {
     deny_serving: JoinHandle<Result<(), MeshError>>,
     foreign_id: String,
     _door: EntryDoor,
+    _dir: crate::test_support::TempDir,
 }
 
 impl Drop for ProductionReads {
@@ -2026,8 +2022,6 @@ impl ProductionReads {
             _dir,
             config,
             runtime,
-            root,
-            ..
         } = open_hub_fixture(label, move |config| {
             config.mesh_broker = Some(broker_for_open);
             config.mesh_relay = Some(relay_for_open);
@@ -2066,9 +2060,10 @@ impl ProductionReads {
         good.publish_rows("call-target-1");
 
         // Register both real targets in the hub workspace plus one device row owned by another
-        // workspace (the foreign case). The workspace is then set to Strict with no explicit
-        // device grants: call-policy refuses even the registered targets, while J reads stay
-        // ownership-only (R2).
+        // workspace (the foreign case). The workspace policy is set to Strict after the login
+        // exchange below (a Strict workspace refuses a workspace-wide login assertion), with no
+        // explicit device grants: call-policy then refuses even the registered targets, while J
+        // reads stay ownership-only (R2).
         let foreign_sk = SigningKey::from_bytes(&[0x77; 32]);
         let foreign_id = hex(foreign_sk.verifying_key().as_bytes());
         {
@@ -2098,13 +2093,6 @@ impl ProductionReads {
                 )
                 .expect("the foreign-workspace row registers");
         }
-        control_state
-            .role()
-            .workspace
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .policy = Some(WorkspacePolicy::Strict);
-
         // The hub's own dialing link and the two targets' serving sessions.
         let mut hub_link = MeshLink::from_config(&config)
             .expect("the hub mesh config is usable")
@@ -2116,13 +2104,10 @@ impl ProductionReads {
             .serve(SigningKey::from_bytes(&[0x99; 32]).verifying_key())
             .await;
 
-        // The real hub entry state, wired as production wires it for the J path: the real opened
-        // control role, the resolved root anchor, the production `ReadState` (with the real mesh
-        // link) and the real entry auth. The assertion cookie below is root-signed by the
-        // fixture's control root for the entry's own holder — the assertion a completed `/auth`
-        // exchange mints; the in-process exchange plane is not wired on this base (`/auth`
-        // answers the closed 503), so the fixture authenticates the way `control_door` tests do:
-        // a real signed assertion verified by the real entry auth, never a bypassed gate.
+        // The real hub entry, wired as production wires it: `serve_entry_with_mcp` builds the
+        // entry auth, the production `ReadState` (with the real mesh link) and the hub fleet from
+        // the opened control role's facts. The cookie below is minted by the real `/auth`
+        // login-code exchange through the control role's in-process identity plane.
         let boot_facts = HubAuthFacts {
             control: Arc::clone(&runtime.auth.control),
             root_key: runtime.auth.root_key,
@@ -2131,65 +2116,50 @@ impl ProductionReads {
             subkey_min_epoch: runtime.auth.subkey_min_epoch,
             workspace_pin: runtime.auth.workspace_pin.clone(),
         };
-        let identity = Arc::clone(&runtime.identity);
-        let page_id: String = hub_node_id.chars().take(32).collect();
-        let sessions = crate::entry::sessions::EntrySessions::open(&config.data)
-            .expect("the entry sessions open");
-        let entry_auth = Arc::new(crate::entry::auth::EntryAuth::new(
-            sessions,
-            Arc::clone(&runtime.auth.control),
-            runtime.auth.root_key,
-            runtime.auth.subkey,
-            runtime.auth.subkey_certificate.clone(),
-            runtime.auth.subkey_min_epoch,
-            runtime.auth.workspace_pin.clone(),
-            format!("page:{page_id}"),
-            Arc::new(vec!["localhost".to_owned()]),
-            Arc::new(|| u64::try_from(crate::http::now_ms()).unwrap_or(0)),
-        ));
-        let cookie = test_support::assertion_cookie(
-            &root,
-            &workspace,
-            PrincipalRole::Operator,
-            epoch,
-            &entry_auth.holder_hex(),
-            now,
-            now + 300_000,
-        );
-        let state = crate::entry::door::DoorState {
-            page: Arc::new(summrise_console_page::StaticPage::new("test")),
-            identity,
-            role: crate::config::Role::Hub,
-            allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
-            trusted_proxy: None,
-            version: Arc::from("test"),
-            started: std::time::Instant::now(),
-            browser: None,
-            mcp: None,
-            auth: Some(Arc::clone(&entry_auth)),
-            audit: Arc::new(crate::mcp::Audit::new(&config.data)),
-            audit_index: Some(Arc::clone(&audit_index)),
-            reads: Some(Arc::new(ReadState::production(
-                control_state.clone(),
-                &boot_facts,
-                Some(hub_link),
-                &config.data,
-                Some(Arc::clone(&hub_bus)),
-            ))),
-            control: Some(control_state.clone()),
-            feeds: Arc::new(crate::entry::door::StreamRegistry::default()),
-            viewer_caps: Arc::new(crate::entry::stream::ViewerCaps::new(
-                crate::entry::stream::MAX_VIEWERS_TOTAL,
-            )),
-            terminal_streams: None,
-            events: None,
-        };
-        let door = crate::entry::door::serve(
-            "127.0.0.1:0".parse().expect("an address"),
-            crate::entry::door::public_router(state),
+        let door = crate::entry::serve_entry_with_mcp(
+            &config,
+            boot_facts,
+            Some(control_state.clone()),
+            Some(Arc::clone(&hub_bus)),
+            Some(Arc::clone(&audit_index)),
+            McpWiring {
+                mesh: Some(hub_link),
+                ..McpWiring::default()
+            },
         )
         .await
-        .expect("the hub entry binds");
+        .expect("the hub entry binds")
+        .expect("the hub role binds the entry");
+
+        // The production sign-in: a control-minted one-time login code, redeemed at `/auth`; the
+        // entry's real exchange plane mints the assertion for its own holder and sets the cookie.
+        let code = summrise_control::identity::LoginCodeCustody::new(config.data.join("control"))
+            .mint(&workspace_id, now)
+            .expect("the control role mints a login code");
+        let answer = entry_http(
+            door.address,
+            "POST",
+            "/auth",
+            None,
+            &json!({ "code": code.code }).to_string(),
+        )
+        .await;
+        assert_eq!(status_of(&answer), 200, "the login code signs in: {answer}");
+        let cookie = test_support::header_values(&answer, "set-cookie")
+            .into_iter()
+            .find_map(|value| value.strip_prefix("summrise_entry="))
+            .and_then(|rest| rest.split(';').next())
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("an assertion cookie was set: {answer}"));
+
+        // Now make the workspace Strict with no explicit device grants: call-policy refuses even
+        // the registered targets, while J reads stay ownership-only (R2).
+        control_state
+            .role()
+            .workspace
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .policy = Some(WorkspacePolicy::Strict);
 
         ProductionReads {
             _dir,
@@ -2521,10 +2491,10 @@ async fn production_read_state_and_control_read_run_against_the_real_control_rol
 /// **THE PRODUCTION `/journal/read` PATH ANSWERS ALLOW, DENY AND `read_too_large` FROM REAL
 /// TARGETS, WITH ONE INGRESS ROW PER STARTED ATTEMPT AND NO ROW FOR MISSES OR PREPARE REFUSALS.**
 ///
-/// The real hub entry is driven over HTTP with a root-signed assertion cookie verified by the
-/// real entry auth; the targets are real serving nodes on a loopback broker/relay. The reads
-/// are ownership-only: the Strict workspace's call-policy refuses the target yet the read
-/// proceeds.
+/// The real hub entry (booted by `serve_entry_with_mcp`) is driven over HTTP with the assertion
+/// cookie from the real `/auth` login-code exchange; the targets are real serving nodes on a
+/// loopback broker/relay. The reads are ownership-only: the Strict workspace's call-policy
+/// refuses the target yet the read proceeds.
 #[allow(clippy::await_holding_lock)] // the pin guard serialises with the other process-pin tests
 #[tokio::test]
 async fn production_read_path_dials_the_real_target_and_maps_allow_deny_and_too_large() {
