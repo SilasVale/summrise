@@ -1,5 +1,8 @@
 #![cfg(unix)]
 //! O23 joint hub-origin proof: the real hub entry, the real control store and a real target node.
+//! Includes the O18 page-door credential bridge proof: a real page-shape credential (`page:<32
+//! hex>` target, `PageApi` binding over the wrapper, subkey-signed assertion) reaches remote and
+//! self targets through `/mcp`, with closed zero-row refusals and authority preserved.
 //!
 //! Two `summrise-device` processes (a hub and node B) joined through the in-process mesh broker,
 //! driven over plain loopback HTTP against the hub entry. No console process or console channel
@@ -21,6 +24,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
+use summrise_protocol::Role as ProtocolRole;
 
 use common::*;
 
@@ -705,6 +709,331 @@ async fn principal_workspace_mismatch_is_403_unknown_and_tamper_is_403_unauthori
     assert_eq!(response.status(), 403, "{}", response.text());
     assert_eq!(response.json()["error"], "unauthorized");
     assert_no_new_rows("tampered principal", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 11b. O18 page-door credential on `/mcp`: real page target + PageApi binding, then bridge.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn page_credential_call_tool_reaches_remote_and_self_through_the_bridge() {
+    let fx = Fixture::start().await;
+
+    // Remote target: the page's real random `page:<32 hex>` target with a `PageApi` binding over
+    // the exact wrapper. The entry verifies it at the page door and bridges to a target-bound
+    // portable child; the target admits that child and runs the tool.
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.node_id, tools_call(1, "state.get", json!({})));
+    let header = fx.page_header(&wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let (begin, end) = wait_node_pair(&fx, &trace, None).await;
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+    assert!(
+        begin.get("token_id").is_none(),
+        "a bridged page credential carries no token id: {begin}"
+    );
+    let hub_events = fx.hub_events();
+    let row = single_ingress(&hub_events, &trace, "mcp.proxy", &fx.node_id, 200);
+    assert_eq!(row["bytes"].as_u64(), Some(response.body.len() as u64));
+    assert_eq!(begins(&fx.node_events()).len(), before.node_begins + 1);
+    assert_eq!(begins(&hub_events).len(), before.hub_begins);
+
+    // Self target: the same page credential with the entry's own `page:<hub peer prefix>` target.
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.hub_id, tools_call(2, "state.get", json!({})));
+    let header = fx.page_header_entry_page(&wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let (begin, end) = wait_hub_pair(&fx, &trace, None).await;
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+    single_ingress(&fx.hub_events(), &trace, "mcp.proxy", &fx.hub_id, 200);
+    assert_eq!(begins(&fx.node_events()).len(), before.node_begins);
+
+    // An owner/admin page assertion also passes, on the remote door.
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.node_id, tools_call(3, "state.get", json!({})));
+    let header = fx.page_header_for_role(&wrapper, ProtocolRole::Admin);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    wait_node_pair(&fx, &trace, None).await;
+    single_ingress(&fx.hub_events(), &trace, "mcp.proxy", &fx.node_id, 200);
+}
+
+#[tokio::test]
+async fn page_credential_refusals_are_closed_403_with_zero_rows() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.node_id, tools_call(1, "state.get", json!({})));
+
+    // The wrapper changed after the proof was made: the PageApi binding no longer matches.
+    let header = fx.page_header(&wrapper);
+    let mut changed = wrapper.clone();
+    changed["request"]["params"]["arguments"]["tampered"] = json!(true);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            changed.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("page tampered wrapper", &fx, &before).await;
+
+    // A different valid page target cannot be substituted without the holder's signature; a
+    // malformed page target is refused at the wire shape. Both are closed with no rows.
+    let header = fx.page_header(&wrapper);
+    let mut redirected: Value = serde_json::from_str(&header).expect("the page header is JSON");
+    redirected["proof"]["proof"]["target"] = json!(format!("page:{:032x}", 0xdead_beef_u64));
+    let redirected = redirected.to_string();
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", redirected.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("page wrong page id", &fx, &before).await;
+
+    let mut malformed: Value = serde_json::from_str(&header).expect("the page header is JSON");
+    malformed["proof"]["proof"]["target"] = json!("page:not-hex");
+    let malformed = malformed.to_string();
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", malformed.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 400, "{}", response.text());
+    assert_eq!(response.json()["error"], "malformed");
+    assert_no_new_rows("page malformed target", &fx, &before).await;
+
+    // Tampered holder proof and tampered assertion signatures.
+    for (label, header) in [
+        ("page tampered proof", fx.tampered_page_header(&wrapper)),
+        (
+            "page tampered assertion",
+            fx.tampered_assertion_page_header(&wrapper),
+        ),
+    ] {
+        let response = fx
+            .mcp(
+                "/mcp",
+                None,
+                &[("x-summrise-principal-credential", header.as_str())],
+                wrapper.to_string(),
+            )
+            .await;
+        assert_eq!(response.status(), 403, "{label}: {}", response.text());
+        assert_eq!(response.json()["error"], "unauthorized", "{label}");
+        assert_no_new_rows(label, &fx, &before).await;
+    }
+
+    // The assertion audience names another door than the page target its proof names.
+    let header = fx.wrong_target_page_header(&wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("page wrong target", &fx, &before).await;
+
+    // Expired page assertion.
+    let header = fx.expired_page_header(&wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("page expired assertion", &fx, &before).await;
+
+    // The page door admits members; the MCP services door does not. Refused at the entry before
+    // minting a child the target would refuse after a row.
+    let header = fx.page_header_for_role(&wrapper, ProtocolRole::Member);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("page member role", &fx, &before).await;
+
+    // Unknown target named by the wrapper: the target is resolved before the page proof, so the
+    // closed answer is `unknown`, still with zero rows.
+    let unknown_wrapper = proxy_wrapper(&"ff".repeat(32), tools_call(2, "state.get", json!({})));
+    let header = fx.page_header(&unknown_wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            unknown_wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unknown");
+    assert_no_new_rows("page unknown target", &fx, &before).await;
+}
+
+#[tokio::test]
+async fn page_credential_replay_is_refused_before_a_second_row() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.node_id, tools_call(1, "state.get", json!({})));
+    let header = fx.page_header(&wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    wait_node_pair(&fx, &trace, None).await;
+
+    let after_first = row_counts(&fx);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("page credential replay", &fx, &after_first).await;
+}
+
+#[tokio::test]
+async fn page_credential_preserves_destructive_consent_without_escalation() {
+    let fx = Fixture::start().await;
+    let workspace = fx.node_data().join("workspace");
+
+    // The signed page assertion did not consent to destructive tools: the bridged child must not
+    // invent consent. The target refuses the write with the principal approval refusal, and no
+    // file appears.
+    let wrapper = proxy_wrapper(
+        &fx.node_id,
+        tools_call(
+            1,
+            "files.write",
+            json!({"path": "bridge-no-consent.txt", "content": "must not land"}),
+        ),
+    );
+    let header = fx.page_header_with_authority(&wrapper, None, false);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let body = response.json();
+    let error = body
+        .get("error")
+        .unwrap_or_else(|| panic!("a destructive call without consent is refused: {body}"));
+    assert_eq!(error["code"], -32002, "{body}");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("did not consent to destructive tools")),
+        "the principal approval refusal names the missing consent: {body}"
+    );
+    assert!(
+        !workspace.join("bridge-no-consent.txt").exists(),
+        "no file may be written without destructive consent"
+    );
+
+    // A page assertion that did consent carries that consent through the child unchanged.
+    let wrapper = proxy_wrapper(
+        &fx.node_id,
+        tools_call(
+            2,
+            "files.write",
+            json!({"path": "bridge-consent.txt", "content": "consented"}),
+        ),
+    );
+    let header = fx.page_header_with_authority(&wrapper, None, true);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let body = response.json();
+    assert_eq!(body.get("error"), None, "{}", response.text());
+    // The call reaches the tool's own transaction gate (`session_required`) rather than the
+    // principal approval refusal: the signed consent was carried into the child.
+    assert!(
+        result_text(&body).is_some_and(|text| text.contains("session_required")),
+        "a consented destructive call passes the approval gate: {body}"
+    );
+    assert!(
+        !workspace.join("bridge-consent.txt").exists(),
+        "without a transaction session the tool still writes nothing"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

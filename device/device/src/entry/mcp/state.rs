@@ -45,6 +45,10 @@ pub(crate) struct McpState {
     pub(crate) dialer: Option<Arc<dyn GrantDialer>>,
     /// The hub's own `DeviceServer` for self-targeted calls; `None` when this hub has no server.
     pub(crate) self_device: Option<Arc<dyn SelfExecutor>>,
+    /// The page-door verifier the O18 bridge uses for a presented page credential. The hub entry
+    /// fills this after building [`EntryAuth`](crate::entry::auth::EntryAuth); unit fixtures that
+    /// do not exercise the page bridge leave it `None` (the bridge answers closed).
+    pub(crate) page_auth: Option<Arc<crate::entry::auth::EntryAuth>>,
     /// The clock, injectable for tests.
     pub(crate) now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
@@ -82,6 +86,7 @@ impl McpState {
             directory,
             dialer,
             self_device,
+            page_auth: None,
             now,
         }
     }
@@ -219,6 +224,17 @@ mod tests {
             _: &super::super::control::DeviceRef,
             _: u64,
         ) -> Result<super::super::control::IssuedRoute, super::super::control::PrepareRefusal>
+        {
+            panic!("gate must refuse before control is called")
+        }
+        fn mint_page_bridge(
+            &self,
+            _: &super::super::control::PageAuthority,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: u64,
+        ) -> Result<super::super::control::MintedAssertion, super::super::control::BridgeMintRefusal>
         {
             panic!("gate must refuse before control is called")
         }
