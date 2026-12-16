@@ -772,7 +772,7 @@ case "$1" in
       mkdir -p target/release; cp "$REAL_RELEASE_TOOL" target/release/summrise-release
     else
       mkdir -p target/fixture/release
-      for name in launch device console helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done
+      for name in launch device helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done
     fi
     ;;
   *) exit 92 ;;

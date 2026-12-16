@@ -29,14 +29,15 @@ pub fn pin(path: &Path) -> Result<Value, FinalizeValidateError> {
     }))
 }
 
-/// `names(c)`: the 14 expected asset names for the config's version/channel (P2: launch, device,
-/// console and setup; `shell` is retired and `console` remains until C5e).
+/// `names(c)`: the 12 expected asset names for the config's version/channel (the C5e interim
+/// set: launch, device and setup; `shell` and `console` are retired. R1 later moves this to the
+/// 8-role / 22-asset set).
 pub fn names(config: &Value) -> Result<BTreeSet<String>, FinalizeValidateError> {
     require_object(config)?;
     let version = require_key(config, "version").map(py_str)?;
     let channel = require_key(config, "channel").map(py_str)?;
     let mut stems = Vec::new();
-    for role in ["launch", "device", "console"] {
+    for role in ["launch", "device"] {
         stems.push(format!("summrise-{role}-{version}-{channel}"));
     }
     stems.push(format!("SummriseSetup-{version}-{channel}"));

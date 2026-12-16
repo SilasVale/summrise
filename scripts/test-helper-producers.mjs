@@ -23,7 +23,7 @@ for (const producer of ["publisher", "workflow"]) for (const signed of [false, t
   try {
     for (const dir of ["scripts", "device/installer", "device/target/release", "bin", "out", "temp"]) await mkdir(join(root, dir), { recursive: true });
     await writeFile(join(root, "scripts/publish-canary.bash"), publisher);
-    // The committed-console-page check is orthogonal to the five-PE proof. Shim it to pass so the
+    // The committed-console-page check is orthogonal to the four-PE proof. Shim it to pass so the
     // publisher reaches the build/sign/package section under test instead of aborting on a file
     // this disposable root intentionally omits.
     await writeFile(join(root, "scripts/build-web.sh"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
@@ -32,7 +32,7 @@ for (const producer of ["publisher", "workflow"]) for (const signed of [false, t
     const tool = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const root = process.env.PRODUCER_ROOT, args = process.argv.slice(2), tool = path.basename(process.argv[1]);
-const files = ['summrise-launch','summrise-device','summrise-console','summrise-helper'];
+const files = ['summrise-launch','summrise-device','summrise-helper'];
 if (tool === 'cargo') {
  if (args.includes('summrise-release')) {
   const signer = '#!/usr/bin/env node\\nconst fs=require("fs"); const a=process.argv.slice(2); fs.writeFileSync(a[a.indexOf("--out")+1], "fixture sidecar");';
@@ -62,7 +62,7 @@ else if (tool === 'makensis') {
     let result;
     if (producer === "publisher") result = spawnSync("bash", ["scripts/publish-canary.bash", "--version", "2.0.18", "--mirror", "http://127.0.0.1:18100", "--launcher-key", "fixture", "--release-key", "fixture", "--out", `${root}/out`], { cwd: root, env, encoding: "utf8" });
     else {
-      const signingName = /      - name: (sign the (?:four|five) exes, when a certificate is configured)/.exec(workflow)?.[1];
+      const signingName = /      - name: (sign the payload exes, when a certificate is configured)/.exec(workflow)?.[1];
       assert.ok(signingName);
       const build = section("build the runtime");
       const sign = section(signingName);
@@ -72,7 +72,7 @@ else if (tool === 'makensis') {
       await writeFile(join(root, "device/target/release/summrise-device.sidecar.json"), "fixture");
       result = spawnSync("bash", ["-c", `${build}\n(\n${sign}\n)\n${pack}`], { cwd: root, env, encoding: "utf8" });
     }
-    if (missing) assert.notEqual(result.status, 0, `${producer} packaged a missing fifth executable\n${result.stdout}\n${result.stderr}`);
+    if (missing) assert.notEqual(result.status, 0, `${producer} packaged a missing required executable\n${result.stdout}\n${result.stderr}`);
     else {
       assert.equal(result.status, 0, `${producer}: ${result.stdout}\n${result.stderr}`);
       const packed = await readFile(join(root, producer === "publisher" ? "out" : "device/installer", "SummriseSetup-2.0.18-canary.exe"), "utf8");

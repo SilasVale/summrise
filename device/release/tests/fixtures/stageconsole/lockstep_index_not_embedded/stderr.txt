@@ -1,1 +1,0 @@
-stage-console-linux: page index.html is not embedded in exe.bin; the page and the binary are different builds

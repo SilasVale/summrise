@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ROLES = ('launch', 'device', 'console', 'setup')
+ROLES = ('launch', 'device', 'setup')
 INVENTORY, INVENTORY_SIG, SUMS, READY = 'inventory.json', 'inventory.sidecar.json', 'SHA256SUMS', 'READY'
 # The release sources that decide what the verifier accepts. The bundle records their bytes so a
 # reader can say which source built the command that signed it. `src/document.rs` is the module

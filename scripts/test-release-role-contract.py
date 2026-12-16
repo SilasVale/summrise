@@ -2,11 +2,11 @@
 """Cross-check the release role list and asset count across every source.
 
 The role list is copied in several layers (Python staging helper, Rust release crate, finalizer,
-verifier, CI, tests, fixtures, docs). P2 retires `shell` while `console` is still a shipped role
-(C5e removes it), so the current set is 4 roles / 14 assets: launch, device, console, setup.
-The R1 cutover flips EXPECTED_ROLES to the 8 final roles and EXPECTED_COUNT to 22 (with
-`launch, device, setup` as the Windows roles and `helper`/`desktop`/`hub`/`broker`/`relay` new),
-and this script then fails until every source agrees and `console`/`shell` are gone.
+verifier, CI, tests, fixtures, docs). P2 retired `shell` and C5e retired `console`, so the current
+interim set is 3 roles / 12 assets: launch, device, setup. The R1 cutover flips EXPECTED_ROLES to the
+8 final roles and EXPECTED_COUNT to 22 (with `launch, device, setup` as the Windows roles and
+`helper`/`desktop`/`hub`/`broker`/`relay` new), and this script then fails until every source
+agrees and `console`/`shell` stay absent everywhere.
 
 Run: python3 scripts/test-release-role-contract.py
 """
@@ -18,11 +18,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# P2: 4-role / 14-asset contract (shell retired; console remains until C5e). R1: replace with the
-# 8-role / 22-asset set and RETIRED = {"console", "shell"} must be absent from every source list.
-EXPECTED_ROLES = ["launch", "device", "console", "setup"]
-EXPECTED_COUNT = 14
-RETIRED = {"shell"}
+# C5e: 3-role / 12-asset interim contract (shell and console retired). R1: replace with the
+# 8-role / 22-asset set; RETIRED = {"console", "shell"} must stay absent from every source list.
+EXPECTED_ROLES = ["launch", "device", "setup"]
+EXPECTED_COUNT = 12
+RETIRED = {"console", "shell"}
 
 errors: list[str] = []
 ok: list[str] = []

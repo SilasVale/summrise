@@ -97,36 +97,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -245,36 +233,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -388,36 +364,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -506,36 +470,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -656,36 +608,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -774,36 +714,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -919,36 +847,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -1061,36 +977,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -1205,36 +1109,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -1348,36 +1240,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -1466,36 +1346,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -1616,36 +1484,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -1734,36 +1590,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -1880,36 +1724,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -1998,36 +1830,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -2143,36 +1963,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -2284,36 +2092,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -2422,36 +2218,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -2566,36 +2350,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -2705,36 +2477,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -2848,36 +2608,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -3001,36 +2749,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -3155,36 +2891,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -3306,36 +3030,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -3424,36 +3136,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -3569,36 +3269,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -3687,36 +3375,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -3832,36 +3508,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -3950,36 +3614,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -4095,36 +3747,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -4213,36 +3853,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -4358,36 +3986,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -4476,36 +4092,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -4621,36 +4225,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -4739,36 +4331,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -4884,36 +4464,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -5002,36 +4570,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -5147,36 +4703,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -5265,36 +4809,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -5410,36 +4942,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -5528,36 +5048,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -5673,36 +5181,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -5791,36 +5287,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -5936,36 +5420,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -6054,36 +5526,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -6199,36 +5659,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -6317,36 +5765,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -6462,36 +5898,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -6580,36 +6004,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -6725,36 +6137,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -6843,36 +6243,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -6988,36 +6376,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -7106,36 +6482,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -7256,36 +6620,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -7374,36 +6726,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -7519,36 +6859,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -7637,36 +6965,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -7782,36 +7098,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -7900,36 +7204,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -8045,36 +7337,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -8163,36 +7443,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -8308,36 +7576,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -8426,36 +7682,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -8571,36 +7815,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -8689,36 +7921,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -8839,36 +8059,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -8957,36 +8165,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -9102,36 +8298,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-stable.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-stable.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-stable.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-stable.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-stable.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-stable.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -9220,36 +8404,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-stable.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-stable.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-stable.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-stable.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-stable.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-stable.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -9365,36 +8537,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-stable.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-stable.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-stable.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-stable.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-stable.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-stable.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -9483,36 +8643,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-stable.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-stable.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-stable.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-stable.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-stable.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-stable.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -9633,36 +8781,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -9751,36 +8887,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -9901,36 +9025,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -10019,36 +9131,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -10164,36 +9264,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -10282,36 +9370,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -10427,36 +9503,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -10545,36 +9609,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -10690,36 +9742,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -10834,36 +9874,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -10978,36 +10006,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11122,36 +10138,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11266,36 +10270,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11410,36 +10402,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11554,36 +10534,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11698,36 +10666,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11842,36 +10798,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -11986,36 +10930,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12130,36 +11062,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12274,36 +11194,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12418,36 +11326,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12562,36 +11458,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12706,36 +11590,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12850,36 +11722,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -12994,36 +11854,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -13138,36 +11986,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -13282,36 +12118,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -13426,36 +12250,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -13570,30 +12382,18 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
@@ -13708,36 +12508,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -13975,36 +12763,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14120,36 +12896,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14264,36 +13028,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14407,36 +13159,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14551,36 +13291,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14695,36 +13423,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14833,36 +13549,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -14977,36 +13681,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15121,36 +13813,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15265,36 +13945,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15408,36 +14076,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15552,36 +14208,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15696,36 +14340,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15840,36 +14472,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -15984,36 +14604,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16128,36 +14736,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16272,36 +14868,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16416,36 +15000,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16556,36 +15128,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16700,36 +15260,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16844,36 +15392,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -16988,36 +15524,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17132,36 +15656,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17276,36 +15788,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17420,36 +15920,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17564,36 +16052,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17708,36 +16184,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17852,36 +16316,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -17996,36 +16448,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -18139,36 +16579,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -18289,36 +16717,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.988-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.988-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.988-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.988-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.988-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.988-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -18432,36 +16848,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -18578,36 +16982,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -18730,36 +17122,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -18878,36 +17258,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -19026,36 +17394,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -19144,36 +17500,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -19294,36 +17638,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
@@ -19412,36 +17744,24 @@
        },
        {
         "id": 9,
-        "name": "summrise-console-2.0.987-canary.exe",
-        "size": 36,
-        "state": "uploaded"
-       },
-       {
-        "id": 10,
-        "name": "summrise-console-2.0.987-canary.sidecar.json",
-        "size": 45,
-        "state": "uploaded"
-       },
-       {
-        "id": 11,
         "name": "summrise-device-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 12,
+        "id": 10,
         "name": "summrise-device-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
        },
        {
-        "id": 13,
+        "id": 11,
         "name": "summrise-launch-2.0.987-canary.exe",
         "size": 35,
         "state": "uploaded"
        },
        {
-        "id": 14,
+        "id": 12,
         "name": "summrise-launch-2.0.987-canary.sidecar.json",
         "size": 44,
         "state": "uploaded"
@@ -19563,36 +17883,24 @@
       },
       {
        "id": 9,
-       "name": "summrise-console-2.0.987-canary.exe",
-       "size": 36,
-       "state": "uploaded"
-      },
-      {
-       "id": 10,
-       "name": "summrise-console-2.0.987-canary.sidecar.json",
-       "size": 45,
-       "state": "uploaded"
-      },
-      {
-       "id": 11,
        "name": "summrise-device-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 12,
+       "id": 10,
        "name": "summrise-device-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"
       },
       {
-       "id": 13,
+       "id": 11,
        "name": "summrise-launch-2.0.987-canary.exe",
        "size": 35,
        "state": "uploaded"
       },
       {
-       "id": 14,
+       "id": 12,
        "name": "summrise-launch-2.0.987-canary.sidecar.json",
        "size": 44,
        "state": "uploaded"

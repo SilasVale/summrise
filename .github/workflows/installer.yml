@@ -57,8 +57,8 @@ jobs:
         with:
           toolchain: 1.98.1
 
-      # One validated version owns the compiled Console, seed sidecar and NSIS filename.
-      # Set it before compiling, rather than labelling an already-built 0.1.0 Console afterwards.
+      # One validated version owns the compiled runtime, seed sidecar and NSIS filename.
+      # Set it before compiling, rather than labelling an already-built 0.1.0 binary afterwards.
       - name: select the release version before compiling
         shell: bash
         env:
@@ -124,18 +124,18 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -euo pipefail
-          # **EVERY BINARY THE NSIS SCRIPT COPIES, OR MAKENSIS FAILS BY NAME.** P2: launch, device,
-          # console (until C5e removes it) and the Electron-owned helper. The Rust shell
-          # (`summrise-shell.exe`) is retired and neither built nor packaged; the helper is its own
-          # package now, so `-p summrise-helper` is what produces `summrise-helper.exe`. This list
-          # and the NSIS `File` lines must stay in step.
+          # **EVERY BINARY THE NSIS SCRIPT COPIES, OR MAKENSIS FAILS BY NAME.** C5e retired the
+          # console; launch, device and the Electron-owned helper are what ships. The Rust shell
+          # (`summrise-shell.exe`) is retired too and neither built nor packaged; the helper is its
+          # own package now, so `-p summrise-helper` is what produces `summrise-helper.exe`. This
+          # list and the NSIS `File` lines must stay in step.
           cargo build --release --manifest-path device/Cargo.toml \
-            -p summrise-launch -p summrise-device -p summrise-console -p summrise-helper
+            -p summrise-launch -p summrise-device -p summrise-helper
           # A NAMED FAILURE BEATS MAKENSIS'S "File: ... not found" LATER. A stale
           # `target/release/summrise-helper.exe` from an earlier build would otherwise be packaged
           # silently on a developer's machine while a clean runner fails; this checks freshly built
           # files, so both see the same verdict.
-          for exe in summrise-launch summrise-device summrise-console summrise-helper; do
+          for exe in summrise-launch summrise-device summrise-helper; do
             test -f "device/target/release/$exe.exe" || {
               echo "::error::$exe.exe was not built but summrise.nsi ships it"
               exit 1
@@ -219,7 +219,7 @@ jobs:
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
           exes=()
-          for exe in summrise-launch summrise-device summrise-console summrise-helper; do
+          for exe in summrise-launch summrise-device summrise-helper; do
             exes+=("device/target/release/$exe.exe")
           done
           # P1: the Electron image is signed AFTER pe-face (never before it).
@@ -329,7 +329,7 @@ jobs:
           # NEGATIVE 1: a missing helper must fail packaging. BROWSER_SOURCE/DESKTOP_SOURCE are
           # complete; the failure comes from the missing summrise-helper.exe.
           missing_source="$(mktemp -d)"
-          for exe in summrise-launch summrise-device summrise-console; do
+          for exe in summrise-launch summrise-device; do
             cp "../target/release/$exe.exe" "$missing_source/"
           done
           cp ../target/release/summrise-device.sidecar.json "$missing_source/"
@@ -666,7 +666,7 @@ jobs:
           # deliberately keeps the device data under ProgramData.
           if (Test-Path -LiteralPath 'C:\SummriseCI\desktop') { throw 'the desktop payload directory survived uninstall' }
           Write-Host "desktop payload directory is gone"
-          foreach ($binary in @('summrise-launch.exe', 'summrise-device.exe', 'summrise-console.exe', 'summrise-shell.exe', 'summrise-helper.exe', 'start-shell.cmd', 'repair.cmd', 'uninstall.exe')) {
+          foreach ($binary in @('summrise-launch.exe', 'summrise-device.exe', 'summrise-shell.exe', 'summrise-helper.exe', 'start-shell.cmd', 'repair.cmd', 'uninstall.exe')) {
             $path = Join-Path 'C:\SummriseCI' $binary
             if (Test-Path -LiteralPath $path) { throw "binary survived uninstall: $path" }
             Write-Host "removed: $binary"
@@ -714,7 +714,6 @@ jobs:
           python scripts/stage-release-bundle.py stage \
             --launch device/target/release/summrise-launch.exe \
             --device device/target/release/summrise-device.exe \
-            --console device/target/release/summrise-console.exe \
             --setup "device/installer/SummriseSetup-$VERSION-$CHANNEL.exe" \
             --signer device/target/release/summrise-release.exe \
             --launcher-seed "$RUNNER_TEMP/launcher.seed" --release-seed "$RUNNER_TEMP/release.seed" \
@@ -802,9 +801,9 @@ jobs:
           python -c 'import pathlib,sys; sys.stdout.buffer.write(("\n".join(sorted(p.name for p in pathlib.Path(sys.argv[1]).iterdir())) + "\n").encode("utf-8"))' \
             "$fresh" > "$guard/draft-names.txt"
           names="$(tr -d '\r' < "$guard/draft-names.txt" | grep -c .)"
-          # P2 asset set: 4 roles / 14 assets (launch, device, console, setup + 6 fixed); the
-          # shell role is retired and the console asset remains until C5e.
-          test "$names" = 14 || { echo "::error::the draft holds $names files, not the 14 of a complete P2 bundle"; exit 1; }
+          # C5e asset set: 3 roles / 12 assets (launch, device, setup + 6 fixed); shell and
+          # console are retired. R1 later moves this to the 8-role / 22-asset set.
+          test "$names" = 12 || { echo "::error::the draft holds $names files, not the 12 of a complete C5e bundle"; exit 1; }
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             cmp "$bundle/$name" "$fresh/$name" || { echo "::error::$name differs between the built bundle and the draft"; exit 1; }

@@ -152,7 +152,6 @@ fn asset_names(version: &str, channel: &str) -> Vec<String> {
     let mut stems = vec![
         format!("summrise-launch-{version}-{channel}"),
         format!("summrise-device-{version}-{channel}"),
-        format!("summrise-console-{version}-{channel}"),
         format!("SummriseSetup-{version}-{channel}"),
     ];
     let mut names: Vec<String> = stems

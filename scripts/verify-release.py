@@ -11,17 +11,19 @@ WHAT IT CHECKS
                      and that the pointer advanced past --pointer-previous.
   B  all leaves       HEAD 200 + Content-Length, then GET (IPv4, bounded retries) and
                      verify byte count and sha256; cross-check SHA256SUMS and READY.
-                     Current default = 14 leaves for the P2 4-role set (launch, device,
-                     console, setup; console remains until C5e); --expected-count, or a
-                     manifest `expected_count` / `roles` count, overrides it. Legacy 2.0.x =
-                     16, the 8-role 2.1.0 set = 22. --forbid-retired-roles rejects
-                     summrise-shell* (console joins when C5e retires it).
+                     Current default = 12 leaves for the C5e 3-role set (launch, device,
+                     setup); --expected-count, or a manifest `expected_count` / `roles`
+                     count, overrides it. Legacy P2 4-role = 14, legacy 2.0.x = 16, the
+                     8-role 2.1.0 set = 22. --forbid-retired-roles rejects
+                     summrise-console* and summrise-shell*.
   C  git              ls-remote tag object + peeled v<version>^{} sha, annotated-tag
                      discrimination, peeled sha == expected source_sha, local
                      `git cat-file -t` for both objects.
   D  console          https://console.saisi.online/health (200, version) and the
                      console page `<meta name="console-version" ...>` (200, version);
-                     legacy 2.0.x mode. With --hub-url/--origin-url (2.1.0 hub origin):
+                     legacy 2.0.x mode (the "--console" URL is a legacy deployment
+                     origin; C5e retired the console service itself). With
+                     --hub-url/--origin-url (2.1.0 hub origin):
                      /health must be status ok, version == release, role hub, scope hub,
                      and the page meta must equal the release version.
   F  rollback         optional --previous-version + --previous-sha256sums FILE: the
@@ -33,10 +35,10 @@ INPUTS
                           2.0.42 expected values are used for self-testing the logic.
   --tag TAG               default v<version>.
   --manifest PATH         JSON for any other version (see MANIFEST below).
-  --expected-count N      expected asset count; default 14 for the P2 4-role set
-                          (16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set).
-  --forbid-retired-roles  fail if summrise-shell* appears in assets (console* joins when
-                          C5e retires the console role).
+  --expected-count N      expected asset count; default 12 for the C5e 3-role set
+                          (14 for the legacy P2 4-role set, 16 for legacy 2.0.x,
+                          22 for the 8-role 2.1.0 set).
+  --forbid-retired-roles  fail if summrise-console* or summrise-shell* appears in assets.
   --source-sha SHA        override expected peeled commit sha.
   --pointer-sha SHA       override expected raw pointer sha256.
   --pointer-bytes N       override expected pointer size (default 605).
@@ -48,12 +50,12 @@ INPUTS
   --retries N             bounded retries per HTTP request / ls-remote (default 3).
   --timeout N             per-request curl --max-time seconds (default 120).
 
-MANIFEST (all expected values for one release; 14 for the post-P2 4-role set, 16 for the
-legacy 2.0.x set, 22 for the 8-role 2.1.0 set)
+MANIFEST (all expected values for one release; 12 for the C5e 3-role set, 14 for the
+legacy P2 4-role set, 16 for the legacy 2.0.x set, 22 for the 8-role 2.1.0 set)
   {"version":"2.0.43","tag":"v2.0.43","channel":"canary",
    "source_sha":"<40-hex>","pointer_sha256":"<64-hex>","pointer_bytes":605,
    "device_asset":"summrise-device-2.0.43-canary.exe",
-   "assets":[{"name":"...","bytes":123,"sha256":"..."}, ... 14 rows]}
+   "assets":[{"name":"...","bytes":123,"sha256":"..."}, ... 12 rows]}
   Optional: "expected_count":22 or "roles":[...] (count = 2*len(roles)+6).
 
 READ-ONLY: only GET/HEAD and git ls-remote/cat-file are issued. No fetch, tag, push,
@@ -80,10 +82,10 @@ from urllib.parse import quote
 DEFAULT_POINTER_URL = "https://console.saisi.online/installers/release-canary.json"
 DEFAULT_CONSOLE_URL = "https://console.saisi.online"
 DEFAULT_ORIGIN_BASE = "https://console.saisi.online/installers/releases"
-# P2 retires the shell role while the console role remains (C5e removes it): the current
-# 4-role/14-asset set (launch, device, console, setup). Release-tooling's 2.1.0 8-role/22-asset
-# set flips this to 22; C5e alone would make it the 3-role/12-asset fallback.
-DEFAULT_EXPECTED_COUNT = 14
+# C5e retires the console role (P2 already retired shell): the current interim
+# 3-role/12-asset set (launch, device, setup). Release-tooling's R1 2.1.0 8-role/22-asset set
+# flips this to 22.
+DEFAULT_EXPECTED_COUNT = 12
 
 # Built-in expected values for the live 2.0.42 release, used only by the self-test
 # (--version 2.0.42 with no --manifest). Sources: draft-2.0.42-inventory.json,
@@ -406,12 +408,11 @@ def main(argv: list[str]) -> int:
             return rec
 
         if args.forbid_retired_roles:
-            # Shell is retired in P2. Console is still a shipped role on this base (C5e retires
-            # it); it joins this list only when the console asset leaves the release.
+            # Shell retired in P2; console retired in C5e. Both stay rejected.
             retired = [a["name"] for a in m["assets"]
-                       if a["name"].startswith("summrise-shell")]
+                       if a["name"].startswith(("summrise-shell", "summrise-console"))]
             report.check("assets.retired_roles_absent", "B-roles", not retired,
-                         "no summrise-shell*", retired)
+                         "no summrise-console* or summrise-shell*", retired)
 
         # ---- A) public pointer -------------------------------------------------
         p = fetch(args.pointer_url, "GET", "public-pointer")

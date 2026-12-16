@@ -36,7 +36,7 @@ SIGNER = SIGNER.resolve()
 
 VERSION, CHANNEL, SOURCE = '2.0.987', 'canary', 'a' * 40
 MIRROR = 'https://example.invalid/releases'
-ROLES = ('launch', 'device', 'console', 'setup')
+ROLES = ('launch', 'device', 'setup')
 NAMES = {role: (f'SummriseSetup-{VERSION}-{CHANNEL}.exe' if role == 'setup' else
                 f'summrise-{role}-{VERSION}-{CHANNEL}.exe') for role in ROLES}
 DOC = f'release-{VERSION}-{CHANNEL}.json'

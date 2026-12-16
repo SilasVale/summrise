@@ -1,1 +1,0 @@
-plain __lower__ text

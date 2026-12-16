@@ -67,7 +67,7 @@ def setUpModule():
     print('release tests runtime: ' + str(RUNTIME_ROOT), flush=True)
 VERSION, CHANNEL, SOURCE = '2.0.987', 'canary', 'a' * 40
 MIRROR = 'https://example.invalid/releases'
-ROLES = ('launch', 'device', 'console', 'setup')
+ROLES = ('launch', 'device', 'setup')
 NAMES = {role: (f'SummriseSetup-{VERSION}-{CHANNEL}.exe' if role == 'setup' else
                 f'summrise-{role}-{VERSION}-{CHANNEL}.exe') for role in ROLES}
 DOC = f'release-{VERSION}-{CHANNEL}.json'
@@ -194,8 +194,8 @@ class Bundle(unittest.TestCase):
                                 '--channel', CHANNEL, '--public-key', self.public['release']], capture_output=True)
         self.assertNotEqual(wrong.returncode, 0, 'release key must not authenticate launcher bootstrap')
 
-    def test_missing_console_refuses_before_ready(self):
-        self.call('stage', expected='failure', console=self.root / 'missing-console.exe')
+    def test_missing_device_refuses_before_ready(self):
+        self.call('stage', expected='failure', device=self.root / 'missing-device.exe')
 
     def test_missing_setup_refuses_before_ready(self):
         self.call('stage', expected='failure', setup=self.root / 'missing-setup.exe')
@@ -213,11 +213,11 @@ class Bundle(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [sentinel])
 
     def test_same_input_for_two_roles_is_refused(self):
-        self.call('stage', expected='failure', console=self.inputs['device'])
+        self.call('stage', expected='failure', setup=self.inputs['device'])
 
-    def test_tampered_console_invalidates_ready_and_preserves_failed_bytes(self):
+    def test_tampered_setup_invalidates_ready_and_preserves_failed_bytes(self):
         self.call('stage')
-        path = self.out / NAMES['console']
+        path = self.out / NAMES['setup']
         path.write_bytes(b'MZchanged bytes')
         self.call('verify', expected='failure')
         self.assertEqual(path.read_bytes(), b'MZchanged bytes')
@@ -234,7 +234,7 @@ class Bundle(unittest.TestCase):
 
     def test_bad_artifact_signature_fails_even_with_resigned_inventory_and_checksums(self):
         self.call('stage')
-        path = self.out / sidecar(NAMES['console'])
+        path = self.out / sidecar(NAMES['setup'])
         data = json.loads(path.read_text())
         data['signature'] = '00' * 64
         path.write_text(json.dumps(data))
@@ -334,11 +334,11 @@ class Bundle(unittest.TestCase):
         (self.out / 'SHA256SUMS').write_text('forged checksum list\n')
         self.call('verify', expected='failure')
 
-    def test_omitted_console_is_rejected_even_with_signed_inventory(self):
+    def test_omitted_setup_is_rejected_even_with_signed_inventory(self):
         self.call('stage')
         path = self.out / 'inventory.json'
         data = json.loads(path.read_text())
-        data['artifacts'].pop('console')
+        data['artifacts'].pop('setup')
         path.write_text(json.dumps(data))
         self.resign_inventory()
         self.call('verify', expected='failure')
@@ -349,9 +349,9 @@ class Bundle(unittest.TestCase):
         extra.write_bytes(b'not an inventory member')
         self.call('verify', expected='failure')
         extra.unlink()
-        target = self.out / NAMES['console']
+        target = self.out / NAMES['setup']
         target.unlink()
-        target.symlink_to(self.inputs['console'])
+        target.symlink_to(self.inputs['setup'])
         self.call('verify', expected='failure')
 
     def test_invalid_metadata_refuses_before_signing(self):

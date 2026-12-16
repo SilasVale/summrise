@@ -2,10 +2,10 @@
 """Fixture tests for scripts/verify-release.py and verify-release.sh.
 
 Runs entirely against a loopback HTTP server and a throwaway git repository: no public
-network, no host mutation, no secrets. Covers the 22-asset role set, the P2 14-asset set
-(launch/device/console/setup with the default count), the legacy 16-asset set, hub
-health/page checks, retired-role rejection, rollback (previous version) checking, and the
-shell wrapper's --hub mode.
+network, no host mutation, no secrets. Covers the 22-asset role set, the C5e 12-asset set
+(launch/device/setup with the default count), the explicit legacy P2 14-asset set, the
+legacy 16-asset set, hub health/page checks, retired-role rejection, rollback (previous
+version) checking, and the shell wrapper's --hub mode.
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 VERIFY_PY = ROOT / "scripts" / "verify-release.py"
 VERIFY_SH = ROOT / "scripts" / "verify-release.sh"
 ROLES_8 = ["launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup"]
-# P2 current set: the shell role is retired; console remains until C5e retires it.
+# C5e current interim set: shell and console retired.
+ROLES_12 = ["launch", "device", "setup"]
+# Legacy P2 set: shell retired, console still shipped (explicit --expected-count 14).
 ROLES_14 = ["launch", "device", "console", "setup"]
 # Historical 2.0.x set: console + shell shipped.
 ROLES_16 = ["launch", "device", "console", "shell", "setup"]
@@ -268,16 +270,35 @@ class VerifyTest(unittest.TestCase):
         self.assertTrue(any(cid.startswith("asset.16.") for cid in checks))
         self.assertNotIn("D-hub", {c["group"] for c in evidence["checks"]})
 
-    def test_p2_14_asset_set_verifies_with_the_default_count(self):
-        # A P2 manifest without an explicit roles/expected_count is judged by the 14-asset
-        # default: launch + device + console + setup (no shell; console until C5e).
+    def test_c5e_12_asset_set_verifies_with_the_default_count(self):
+        # A C5e manifest without an explicit roles/expected_count is judged by the 12-asset
+        # default: launch + device + setup (no shell; console retired).
+        f = self.fixture(version="2.0.51", roles=ROLES_12)
+        self.assertEqual(len(f.manifest["assets"]), 12)
+        manifest = dict(f.manifest)
+        manifest.pop("roles")
+        no_roles = f.tmp / "manifest-no-roles.json"
+        no_roles.write_text(json.dumps(manifest))
+        proc, evidence = f.run_verifier(["--console-url", f"{f.base}/console"], manifest=no_roles)
+        self.assert_pass(proc, evidence)
+        checks = f.checks(evidence)
+        self.assertEqual(evidence["inputs"]["expected_count"], 12)
+        self.assertEqual(len([cid for cid in checks if cid.startswith("asset.")]), 12)
+        self.assertTrue(any(cid.startswith("asset.12.") for cid in checks))
+        self.assertNotIn("assets.retired_roles_absent", checks)
+
+    def test_legacy_p2_14_asset_set_verifies_explicitly(self):
+        # The P2 4-role set stays verifiable with an explicit expected count; it is no
+        # longer the default after C5e.
         f = self.fixture(version="2.0.51", roles=ROLES_14)
         self.assertEqual(len(f.manifest["assets"]), 14)
         manifest = dict(f.manifest)
         manifest.pop("roles")
         no_roles = f.tmp / "manifest-no-roles.json"
         no_roles.write_text(json.dumps(manifest))
-        proc, evidence = f.run_verifier(["--console-url", f"{f.base}/console"], manifest=no_roles)
+        proc, evidence = f.run_verifier(
+            ["--console-url", f"{f.base}/console", "--expected-count", "14"],
+            manifest=no_roles)
         self.assert_pass(proc, evidence)
         checks = f.checks(evidence)
         self.assertEqual(evidence["inputs"]["expected_count"], 14)
@@ -307,6 +328,13 @@ class VerifyTest(unittest.TestCase):
         f = self.fixture(version="2.0.50", roles=ROLES_16)
         proc, evidence = f.run_verifier(
             ["--console-url", f"{f.base}/console", "--forbid-retired-roles"])
+        self.assert_fail(proc, evidence, "assets.retired_roles_absent")
+        self.assertEqual(evidence["summary"]["fail"], 1)
+        # A console-only legacy set is rejected too: C5e retired console*.
+        g = self.fixture(version="2.0.51", roles=ROLES_14)
+        proc, evidence = g.run_verifier(
+            ["--console-url", f"{g.base}/console", "--expected-count", "14",
+             "--forbid-retired-roles"])
         self.assert_fail(proc, evidence, "assets.retired_roles_absent")
         self.assertEqual(evidence["summary"]["fail"], 1)
 

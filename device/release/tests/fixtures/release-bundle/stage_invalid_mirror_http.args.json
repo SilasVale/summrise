@@ -22,8 +22,6 @@
   "<INPUT_launch>",
   "--device",
   "<INPUT_device>",
-  "--console",
-  "<INPUT_console>",
   "--setup",
   "<INPUT_setup>",
   "--launcher-seed",

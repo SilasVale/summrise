@@ -21,7 +21,7 @@ fn usage_line(mode: &str) -> &'static str {
             "usage: summrise-stage stage --signer PATH --out PATH --version X.Y.Z \
 --channel stable|canary --source-sha SHA --mirror URL --launcher-pubkey HEX \
 --release-pubkey HEX --release-source-root PATH --launch PATH --device PATH \
---console PATH --setup PATH --launcher-seed PATH --release-seed PATH \
+--setup PATH --launcher-seed PATH --release-seed PATH \
 [--min-version X.Y.Z] [--expected-cli-sha256 HEX --expected-cli-bytes N]"
         }
         "verify" => {
@@ -80,7 +80,6 @@ fn help_text(mode: &str) -> String {
         "\
 --launch PATH        built launcher artifact
 --device PATH        built device artifact
---console PATH       built console artifact
 --setup PATH         built setup artifact
 --launcher-seed PATH launcher signing seed file
 --release-seed PATH  release signing seed file
@@ -243,23 +242,9 @@ fn build_bundle(parsed: &Parsed) -> BundleArgs {
 
 fn run_stage(args: &[String]) -> ExitCode {
     let mut allowed: Vec<&str> = BUNDLE_OPTIONS.to_vec();
-    allowed.extend([
-        "launch",
-        "device",
-        "console",
-        "setup",
-        "launcher-seed",
-        "release-seed",
-    ]);
+    allowed.extend(["launch", "device", "setup", "launcher-seed", "release-seed"]);
     let mut required: Vec<&str> = BUNDLE_REQUIRED.to_vec();
-    required.extend([
-        "launch",
-        "device",
-        "console",
-        "setup",
-        "launcher-seed",
-        "release-seed",
-    ]);
+    required.extend(["launch", "device", "setup", "launcher-seed", "release-seed"]);
     let parsed = match parse("stage", args, &allowed, &required) {
         Ok(parsed) => parsed,
         Err(code) => return code,
@@ -271,7 +256,6 @@ fn run_stage(args: &[String]) -> ExitCode {
         inputs: [
             parsed.path("launch"),
             parsed.path("device"),
-            parsed.path("console"),
             parsed.path("setup"),
         ],
         launcher_seed: parsed.path("launcher-seed"),

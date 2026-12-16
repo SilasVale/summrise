@@ -1,6 +1,5 @@
 {
   "artifacts": {
-    "console": "summrise-console-2.0.987-canary.exe",
     "device": "summrise-device-2.0.987-canary.exe",
     "launch": "summrise-launch-2.0.987-canary.exe",
     "setup": "SummriseSetup-2.0.987-canary.exe"
@@ -14,14 +13,6 @@
     "SummriseSetup-2.0.987-canary.sidecar.json": {
       "bytes": 277,
       "sha256": "57aad9f4eb218462f76a4f62360c0ac55463438cf73242f900a2b8b89304a376"
-    },
-    "summrise-console-2.0.987-canary.exe": {
-      "bytes": 37,
-      "sha256": "3c36f246742a7d6f7f27d14553bbfeafdd6ca666b294b5f443b3b21f61abe986"
-    },
-    "summrise-console-2.0.987-canary.sidecar.json": {
-      "bytes": 277,
-      "sha256": "fdd8bed266c82ec276e3aff3ba95072f101f3201238de386c48916f006aff12f"
     },
     "summrise-device-2.0.987-canary.exe": {
       "bytes": 36,

@@ -26,8 +26,6 @@ Unicode true
 !include "LogicLib.nsh"
 ; `HWND_BROADCAST` and `WM_SETTINGCHANGE` name the environment-change broadcast below.
 !include "WinMessages.nsh"
-; `/CONSOLE=` and `/CODE=` are read out of the command line: the optional auto-enrolment below.
-!include "FileFunc.nsh"
 ; `StrStr` is how the upgrade proves the restarted app's `/api/health` reports its version, and how
 ; the install proves the delimited PATH entry absent; `UnStrRep` is how the uninstaller takes that
 ; entry back out.
@@ -104,10 +102,6 @@ RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 BrandingText "${COMPANY}"
 
-; The two optional auto-enrolment values, read from `/CONSOLE=` and `/CODE=` in the install section.
-Var ConsoleUrl
-Var EnrollCode
-
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Set up Summrise"
 !define MUI_WELCOMEPAGE_TEXT "Install or update ${PRODUCT} ${VERSION} on this machine.$\r$\n$\r$\nThe device runs as a Windows service. An upgrade uses the existing install folder.$\r$\n$\r$\nChoose Next to review the destination."
@@ -127,7 +121,7 @@ Var EnrollCode
 !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "Review the details below. Setup log: $TEMP\summrise-setup.log"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Summrise is installed"
-!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: open https://console.saisi.online -> Machines -> Add a machine.$\r$\nOn this PC: tray Summrise -> Open local page (this machine) -> Enroll this machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
+!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: open your hub entry -> Machines -> Add a machine.$\r$\nOn this PC: tray Summrise -> Open local page (this machine) -> Enroll this machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Remove Summrise from this machine.$\r$\nThe device service and program files will be removed. A separate prompt lets you choose whether to delete device data."
 !define MUI_UNCONFIRMPAGE_TEXT_LOCATION "Program folder"
@@ -270,7 +264,7 @@ FunctionEnd
 ; protected by flags in the launcher the upgrade is installing. Two things follow, and the
 ; measurement is unambiguous (DESKTOP-9VH92BJ, 2026-11-07, `SummriseSetup-0.3.288.exe /S` through
 ; `runs.exec`): the setup's log stopped at `stop: sc stop: exit 0` and the next line ("launcher
-; waited out") was never written, because the job killed it there; the console's `runs.exec` call
+; waited out") was never written, because the job killed it there; the hub entry's `runs.exec` call
 ; answered `{"error":"device disconnected"}` because the same stop kills the app that hosts it; and
 ; the service stayed stopped until an operator started it. A setup that does not stop the service
 ; cannot be killed by that stop, so a supervised silent upgrade hands the same silent install to a
@@ -287,7 +281,7 @@ FunctionEnd
 Function RelaySupervisedSetup
   StrCpy $R3 "0"
   ; Silent is the case this exists for: `runs.exec` has no window to notice a stopped service, and
-  ; the caller sees only the exit code. An interactive wizard started from the machine's own console
+  ; the caller sees only the exit code. An interactive wizard started from the machine's own desktop
   ; is not under the supervisor at all; one started inside a device session keeps its old behaviour
   ; rather than vanishing after the welcome page.
   ${IfNot} ${Silent}
@@ -320,14 +314,10 @@ Function RelaySupervisedSetup
     Return
   ${EndIf}
   FileWrite $6 "relay: this setup is inside the supervisor's job (SUMMRISE_SUPERVISED=1); handing the stop-based install to ${RELAY_TASK}$\r$\n"
-  ; The same command line the operator gave: silent, the marker, and the enrolment pair when both
-  ; are present (the section makes the same check). There is no `/D=`: the install root comes from
-  ; the uninstall entry's `InstallLocation`, which CheckInstallRoot has already proven equal.
+  ; The same command line the operator gave: silent and the marker. There is no `/D=`: the install
+  ; root comes from the uninstall entry's `InstallLocation`, which CheckInstallRoot has already
+  ; proven equal. C5e retired installer auto-enrolment (the hub entry's onboarding is the path).
   StrCpy $R1 " /S /RELAYED"
-  ${If} $ConsoleUrl != ""
-  ${AndIf} $EnrollCode != ""
-    StrCpy $R1 "$R1 /CONSOLE=$ConsoleUrl /CODE=$EnrollCode"
-  ${EndIf}
   ; **THE `/tr` VALUE NEEDS A LITERAL `\"` AROUND THE EXECUTABLE, AND NSIS NEEDS `\$\"` TO EMIT
   ; IT.** schtasks splits the task's command at the first space unless the executable part is
   ; quoted *inside* the `/tr` value; `/tr "$EXEDIR\$EXEFILE"` with a path that has a space is
@@ -412,20 +402,6 @@ Function RemoveOneDormantSetupTask
 FunctionEnd
 
 Section "Summrise runtime" SecRuntime
-  ; Optional auto-enrolment: `/CONSOLE=<console-url> /CODE=<one-time-code>` makes the installer register
-  ; this machine with the console, so "install" is the whole onboarding. Both are absent by default and
-  ; a failure to enrol never fails the install — a device that is installed but not yet enrolled is a
-  ; useful device; an install that aborts because a code expired is not.
-  ${GetOptions} $CMDLINE "/CONSOLE=" $ConsoleUrl
-  ${GetOptions} $CMDLINE "/CODE=" $EnrollCode
-  ${If} $ConsoleUrl != ""
-  ${AndIf} $EnrollCode != ""
-    StrCpy $9 ""
-    StrCpy $8 $ConsoleUrl 7
-    ${If} $8 == "http://"
-      StrCpy $9 "--allow-plaintext"
-    ${EndIf}
-  ${EndIf}
   SectionIn RO
   SetShellVarContext all
   ; NSIS is a 32-bit process: without this, HKLM writes land under WOW6432Node and the
@@ -454,7 +430,7 @@ Section "Summrise runtime" SecRuntime
   ; **A PERIODIC REPAIR, because losing the service is a state nothing inside the machine can leave:
   ; the process that would rebuild it IS the service.** Two incidents made this: a failed install
   ; removed it once and left the device unreachable until someone walked to it (DESKTOP-CPH4KB2,
-  ; 2026-10-28), and on 2026-10-29 the service sat stopped for four hours while the console answered
+  ; 2026-10-28), and on 2026-10-29 the service sat stopped for four hours while the hub entry answered
   ; `device reconnecting` — Windows restarts a service that FAILS three times and then stops trying,
   ; and a service that stopped without failing is not restarted at all. The task runs every five
   ; minutes: it starts the service when it is registered but not running, and re-registers it when
@@ -690,7 +666,6 @@ Section "Summrise runtime" SecRuntime
   SetOutPath "$INSTDIR"
   File /oname=summrise-launch.exe "${SOURCE}\summrise-launch.exe"
   File /oname=summrise-device.exe "${SOURCE}\summrise-device.exe"
-  File /oname=summrise-console.exe "${SOURCE}\summrise-console.exe"
   File /oname=summrise-helper.exe "${SOURCE}\summrise-helper.exe"
   ${IfNot} ${FileExists} "$INSTDIR\summrise-helper.exe"
     FileWrite $6 "helper: missing after copy; refusing incomplete install$\r$\n"
@@ -839,16 +814,6 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
 
-  ${If} $ConsoleUrl != ""
-  ${AndIf} $EnrollCode != ""
-    ; The service is installed but not started yet, which is exactly when enrolling is safe: no
-    ; channel is open and no token exists to rotate.
-    nsExec::ExecToStack '"$INSTDIR\summrise-device.exe" --enroll "$ConsoleUrl" "$EnrollCode" $9 --data "${DATA_DIR}" --install "$INSTDIR"'
-    Pop $0
-    Pop $1
-    FileWrite $6 "enroll: exit $0$\r$\n$1$\r$\n"
-  ${EndIf}
-
   ; `--install-service` starts the service when it is not running; a second start then answers 1056
   ; ("already running"), which is success, not a warning. **THE START IS PROVEN, NOT ASSUMED.** The
   ; exit code is logged, then the SCM is asked for the state; a service the installer cannot get to
@@ -938,7 +903,7 @@ Section "Summrise runtime" SecRuntime
   ${EndIf}
   FileWrite $6 "health: ok on port ${PORT}$\r$\n"
   ; **THE PRODUCT'S OWN COMMAND IS A BARE NAME, SO THE MACHINE PATH MUST CARRY THE ROOT.** The
-  ; console's enrollment sentence names the install folder, but a prompt opened anywhere else finds
+  ; page's enrollment sentence names the install folder, but a prompt opened anywhere else finds
   ; `summrise-device.exe` only when its directory is on the machine Path. This runs after the health
   ; check: a setup that could not prove a working device has no business putting its directory on
   ; the machine's Path. An entry already present is left untouched; otherwise it is appended once,
@@ -979,7 +944,7 @@ Section "Summrise runtime" SecRuntime
       ; 2000 is the ceiling this entry may cost the machine Path. 1023 is the real ceiling of the
       ; setup's own string buffer: `WriteRegExpandStr` writes that buffer, and a longer value would
       ; be silently cut mid-entry. Either way the Path is left alone and the install still succeeds;
-      ; the console sentence still tells the operator the folder.
+      ; the page's enrollment sentence still tells the operator the folder.
       ${If} $R0 > 2000
         FileWrite $6 "path: not written; the machine Path would be $R0 characters (over 2000)$\r$\n"
       ${ElseIf} $R0 > 1023
@@ -1186,7 +1151,6 @@ Section "Uninstall"
   Delete "$INSTDIR\summrise-shell.exe"
   Delete "$INSTDIR\summrise-helper.exe"
   Delete "$INSTDIR\summrise-device.exe"
-  Delete "$INSTDIR\summrise-console.exe"
   Delete "$INSTDIR\summrise-device.sidecar.json"
   Delete "$INSTDIR\start-shell.cmd"
   Delete "$INSTDIR\uninstall.exe"

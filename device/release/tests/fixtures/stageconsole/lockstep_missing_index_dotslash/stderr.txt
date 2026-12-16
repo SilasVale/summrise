@@ -1,1 +1,0 @@
-stage-console-linux: the page directory has no index.html: pages

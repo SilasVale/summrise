@@ -494,8 +494,8 @@ fn a_supervised_silent_setup_hands_the_stop_to_a_task_before_the_upgrade_or_stop
     ));
     assert!(relay.contains(r#"StrCpy $R1 " /S /RELAYED""#));
     assert!(
-        relay.contains(r#"StrCpy $R1 "$R1 /CONSOLE=$ConsoleUrl /CODE=$EnrollCode""#),
-        "the operator's enrolment pair travels with the relay"
+        !relay.contains("/CONSOLE=") && !relay.contains("/CODE="),
+        "C5e retired installer auto-enrolment: the relay carries no console pair"
     );
     assert!(relay.contains("schtasks /run /tn ${RELAY_TASK}"));
     assert!(
@@ -1249,22 +1249,24 @@ fn the_cleanup_never_recreates_a_dormant_task_and_cannot_abort_the_install() {
 }
 
 /// The finish page of a fresh interactive install must name the supported next step, so a user
-/// who just installed Summrise can reach enrollment without hunting through the tray.
+/// who just installed Summrise can reach enrollment without hunting through the tray. C5e retired
+/// the console service: the route is the hub entry page (not a hardcoded console URL), then
+/// Machines -> Add a machine, with the local page as the on-this-PC route.
 #[test]
-fn the_finish_page_names_both_console_and_local_enrollment_next_steps() {
+fn the_finish_page_names_hub_and_local_enrollment_next_steps() {
     let finish = NSI
         .lines()
         .find(|line| line.contains("!define MUI_FINISHPAGE_TEXT"))
         .expect("the installer defines a finish page text");
 
-    // Console route: open the Console, then Machines, then Add a machine.
+    // Hub route: open the hub entry, then Machines, then Add a machine. No hardcoded console URL.
     assert!(
-        finish.contains("console.saisi.online"),
-        "the finish page must name the Console URL: {finish}"
+        finish.contains("hub entry") && !finish.contains("console.saisi.online"),
+        "the finish page must name the hub entry without hardcoding the retired console URL: {finish}"
     );
     assert!(
         finish.contains("Machines") && finish.contains("Add a machine"),
-        "the finish page must name the Console enrollment route: {finish}"
+        "the finish page must name the hub enrollment route: {finish}"
     );
 
     // Local route: tray -> Open local page (this machine) -> Enroll this machine (ASCII only; no

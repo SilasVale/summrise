@@ -174,7 +174,7 @@ echo "== building the runtime for $target"
 # is `sc start`'s 1060 (measured 2026-11-06 on a real install, and the CI-built installer links the
 # same way). `+crt-static` makes the launcher and the app depend on system DLLs only.
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
-cargo xwin build --release --target "$target" -p summrise-launch -p summrise-device -p summrise-console -p summrise-helper
+cargo xwin build --release --target "$target" -p summrise-launch -p summrise-device -p summrise-helper
 bin="target/$target/release"
 mkdir -p "$out"
 
@@ -223,7 +223,7 @@ echo "== desktop payload: $desktop_source"
 sha256sum "$desktop_source/SummriseDesktop.exe" "$desktop_source/resources/app.asar" 2>/dev/null || true
 
 if [[ -n "$authenticode_signer" ]]; then
-    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-helper.exe; do
+    for file in summrise-launch.exe summrise-device.exe summrise-helper.exe; do
         sign_file "$bin/$file"
     done
     # P1: the Electron image is signed AFTER pe-face; the icon/VERSIONINFO resources stay intact.

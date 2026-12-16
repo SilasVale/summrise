@@ -1,1 +1,0 @@
-stage-console-linux: the rendered out.txt still has placeholder(s): __A1_B__, __ALPHA__, __ZULU__

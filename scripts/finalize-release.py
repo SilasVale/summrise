@@ -55,7 +55,7 @@ def sha(raw):return hashlib.sha256(raw).hexdigest()
 def pin(path):
  need(path.is_file() and not path.is_symlink(),'non-regular input');b=path.read_bytes();return {'sha256':sha(b),'bytes':len(b)}
 def names(c):
- stems=[f'summrise-{r}-{c["version"]}-{c["channel"]}' for r in ('launch','device','console')]+[f'SummriseSetup-{c["version"]}-{c["channel"]}']
+ stems=[f'summrise-{r}-{c["version"]}-{c["channel"]}' for r in ('launch','device')]+[f'SummriseSetup-{c["version"]}-{c["channel"]}']
  return set([s+'.exe' for s in stems]+[s+'.sidecar.json' for s in stems]+[f'release-{c["version"]}-{c["channel"]}.json',f'release-{c["version"]}-{c["channel"]}.sidecar.json','inventory.json','inventory.sidecar.json','SHA256SUMS','READY'])
 def asset_map(rows):
  need(isinstance(rows,list),'invalid assets');out={};ids=set()

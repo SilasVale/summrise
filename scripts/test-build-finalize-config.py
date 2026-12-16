@@ -199,7 +199,7 @@ class BuilderConfigTests(unittest.TestCase):
         self.assertEqual(config['pointer_previous'], pin(f.pointer_path))
         self.assertEqual(config['helper']['pin']['sha256'], finalizer.TRUSTED_HELPER_SHA)
         self.assertEqual(config['signer']['pin']['bytes'], finalizer.TRUSTED_CLI_BYTES)
-        self.assertEqual(len(config['expected_assets']), 16)
+        self.assertEqual(len(config['expected_assets']), 12)
         self.assertEqual(config['mapping']['receipt_pin'], pin(f.receipt))
         self.assertFalse(any(k.lower() in ('token', 'password', 'secret', 'authorization')
                              for k in config))

@@ -20,7 +20,7 @@ const VERSION: &str = "2.0.987";
 const CHANNEL: &str = "canary";
 const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MIRROR: &str = "https://example.invalid/releases";
-const ROLES: [&str; 4] = ["launch", "device", "console", "setup"];
+const ROLES: [&str; 3] = ["launch", "device", "setup"];
 const SOURCE_FILES: [&str; 5] = [
     "src/verify.rs",
     "src/lib.rs",
@@ -627,8 +627,8 @@ fn python_stage_then_rust_verify() {
 #[test]
 fn stage_refusals_before_ready() {
     let fx = Fixture::new("stage-refusals");
-    // Missing console / setup inputs.
-    for role in ["console", "setup"] {
+    // Missing setup / device inputs.
+    for role in ["setup", "device"] {
         let missing = fx.root.join(format!("missing-{role}.exe"));
         let out = fx.rust_stage(&fx.out, &[(role, missing.to_string_lossy().as_ref())]);
         let stderr = assert_failure(&out, "missing input");
@@ -665,7 +665,7 @@ fn stage_refusals_before_ready() {
     std::fs::remove_dir_all(&fx.out).unwrap();
     // Same input for two roles.
     let device = fx.inputs["device"].to_string_lossy().into_owned();
-    let out = fx.rust_stage(&fx.out, &[("console", &device)]);
+    let out = fx.rust_stage(&fx.out, &[("setup", &device)]);
     let stderr = assert_failure(&out, "input collision");
     assert!(stderr.contains("artifact input collision"), "{stderr}");
     assert!(!fx.out.join(READY).exists());
@@ -677,7 +677,7 @@ fn stage_refusals_before_ready() {
     let inside = fx.out.join("inside.exe");
     std::fs::write(&inside, b"inside bytes").unwrap();
     let inside_text = inside.to_string_lossy().into_owned();
-    let out = fx.rust_stage(&fx.out, &[("console", &inside_text)]);
+    let out = fx.rust_stage(&fx.out, &[("setup", &inside_text)]);
     let stderr = assert_failure(&out, "input inside destination");
     assert!(
         stderr.contains("output collision; refusing overwrite"),
@@ -690,13 +690,13 @@ fn stage_refusals_before_ready() {
 fn tampered_and_wrong_expectations_refuse() {
     let fx = Fixture::new("tamper");
     fx.stage_ok();
-    let console = fx.out.join(artifact_name("console"));
-    std::fs::write(&console, b"MZchanged bytes").unwrap();
+    let setup = fx.out.join(artifact_name("setup"));
+    std::fs::write(&setup, b"MZchanged bytes").unwrap();
     let out = fx.rust_verify(&fx.out, &[]);
-    assert_failure(&out, "tampered console");
+    assert_failure(&out, "tampered setup");
     assert!(!fx.out.join(READY).exists(), "READY invalidated");
     assert_eq!(
-        std::fs::read(&console).unwrap(),
+        std::fs::read(&setup).unwrap(),
         b"MZchanged bytes",
         "failed bytes preserved"
     );
@@ -724,7 +724,7 @@ fn tampered_and_wrong_expectations_refuse() {
 fn bad_signatures_fail_even_when_resigned() {
     let fx = Fixture::new("bad-artifact-sig");
     fx.stage_ok();
-    let sidecar_path = fx.out.join(sidecar_name(&artifact_name("console")));
+    let sidecar_path = fx.out.join(sidecar_name(&artifact_name("setup")));
     let mut data: Value =
         serde_json::from_str(&std::fs::read_to_string(&sidecar_path).unwrap()).unwrap();
     data["signature"] = Value::String("00".repeat(64));
@@ -896,16 +896,16 @@ fn inventory_and_checksum_tampering_refused() {
     let stderr = assert_failure(&out, "checksum tamper");
     assert!(stderr.contains("checksum closure differs"), "{stderr}");
 
-    // Omitted console even with signed inventory.
-    let fx = Fixture::new("omitted-console");
+    // Omitted setup even with signed inventory.
+    let fx = Fixture::new("omitted-setup");
     fx.stage_ok();
     fx.rewrite_inventory(|inv| {
-        inv["artifacts"].as_object_mut().unwrap().remove("console");
+        inv["artifacts"].as_object_mut().unwrap().remove("setup");
     });
-    // rewrite_inventory re-signs the inventory but files[] still lists console;
+    // rewrite_inventory re-signs the inventory but files[] still lists setup;
     // that is exactly the Python sub-case shape (artifacts pop, resign_inventory).
     let out = fx.rust_verify(&fx.out, &[]);
-    let stderr = assert_failure(&out, "omitted console");
+    let stderr = assert_failure(&out, "omitted setup");
     assert!(stderr.contains("inventory is incomplete"), "{stderr}");
 
     // Extra output file.
@@ -920,13 +920,13 @@ fn inventory_and_checksum_tampering_refused() {
     std::fs::remove_file(&extra).unwrap();
     #[cfg(unix)]
     {
-        let target = fx.out.join(artifact_name("console"));
+        let target = fx.out.join(artifact_name("setup"));
         std::fs::remove_file(&target).unwrap();
-        std::os::unix::fs::symlink(&fx.inputs["console"], &target).unwrap();
+        std::os::unix::fs::symlink(&fx.inputs["setup"], &target).unwrap();
         let out = fx.rust_verify(&fx.out, &[]);
         let stderr = assert_failure(&out, "symlink member");
         assert!(
-            stderr.contains(&format!("not a regular file: {}", artifact_name("console"))),
+            stderr.contains(&format!("not a regular file: {}", artifact_name("setup"))),
             "{stderr}"
         );
     }
