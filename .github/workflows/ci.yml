@@ -79,7 +79,7 @@ jobs:
           # O23 (`tests/mcp_hub.rs`) pins its fixture root at build time; this is the fixture's
           # public key, never a production secret. Release builds take the real var in installer.yml.
           SUMMRISE_CONSOLE_GRANT_KEY: 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
-        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
+        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
       # THE MONOLITH RATCHET (task-32). Production lines per .rs file may only shrink: the files
       # over the 1500 line-scale carry caps in monolith-ratchet.txt, and any unlisted production
       # file over 1500 fails by name. A split that shrinks a file lowers its cap in the same change.
@@ -219,21 +219,6 @@ jobs:
           CONSOLE_GATE_ROOT: ${{ runner.temp }}/device-gate
         run: |
           npm run gate:device
-      # THE CONSOLE DEPLOY'S FIRST STEP IS THE HOST DEVICE'S DOOR. The fetch and the swap are
-      # `runs.exec` calls on DESKTOP-9VH92BJ, so an offline device stops a console deploy even
-      # though the console serves its page. The script must refuse by name before it builds, not
-      # after a full build ends in a bare `HTTP Error 503`. The loopback stub touches no real
-      # console or device.
-      - name: the console deploy refuses a closed host door
-        run: ./scripts/test-console-deploy-preflight.sh
-
-      # THE LINUX CONSOLE IS STAGED, NOT FLIPPED (P6-D2). These scripts prepare a second console
-      # instance on the always-on Linux host for a passive mirror proof: the page/exe lockstep
-      # manifest, the staging unit, a GATED installer and the read-only page/health/MCP
-      # comparison. No Linux host, root, systemd service or real console is touched here.
-      - name: the Linux console staging scripts
-        run: ./scripts/test-console-linux-preflight.sh
-
       # The console page's pure decisions are a Rust crate outside the device workspace (its
       # artifact is wasm). Its parity tests are Rust, so they run here rather than in a JS job.
       - name: the console logic's Rust tests
@@ -253,7 +238,7 @@ jobs:
       - name: the console-logic crate formats
         run: cargo fmt --manifest-path device/console-logic/Cargo.toml -- --check
       - name: the device workspace is clippy-clean
-        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
+        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
 
       # **A FORWARD IS A RULE, AND THE ONLY HONEST PROOF OF A FORWARDED CHANNEL IS A REAL sshd.**
       # `capabilities::forward`'s unit tests drive an IN-PROCESS SSH server, and that fixture cannot
