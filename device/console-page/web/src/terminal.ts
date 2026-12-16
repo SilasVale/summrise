@@ -1,7 +1,7 @@
 // A terminal through the same channel as everything else: the page calls /mcp, the console proxies to
 // the device, the device runs the shell. Nothing here has a second credential, and every keystroke is
 // a line in the device's audit.
-import { principalFetch } from "./api";
+import { MCP_PATH, principalFetch } from "./api";
 import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure, type TerminalDelivery } from "./logic";
 
 /**
@@ -70,7 +70,7 @@ export async function callTool(
     // O18: the console's `/mcp` door takes the page principal only in the
     // `x-summrise-principal-credential` header. `principalFetch` is the one place the page attaches
     // it (and wipes a refused principal on 401); the session cookie still rides along by itself.
-    response = await principalFetch("/mcp", {
+    response = await principalFetch(MCP_PATH, {
       method: "POST",
       body: JSON.stringify({
         device_id: grant.deviceId,

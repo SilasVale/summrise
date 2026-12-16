@@ -704,17 +704,98 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await callResponse<T>(path, init)).value;
 }
 
+/// The page's own MCP door: `callTool` posts every tool call here.
+export const MCP_PATH = "/mcp";
+
+/// What the console's `/health` last said about principal assertions: `null` before the page has
+/// asked (or when the probe failed), otherwise whether it advertised `features.assertion === 1`.
+let assertionCapability: boolean | null = null;
+/// The `/health` probe in flight, so a `/mcp` that beats `/health` can wait for its answer.
+let healthProbe: Promise<void> | null = null;
+/// How long the first `/mcp` waits for an in-flight `/health` probe to decide the capability.
+const ASSERTION_PROBE_WAIT_MS = 3_000;
+
+/// Record the assertion capability one `/health` answer advertised (`features.assertion === 1`).
+function noteAssertionCapability(assertion: number | undefined): void {
+  assertionCapability = assertion === 1;
+}
+
+/// Test seam: forget the `/health` capability and probe, so each case starts with it unknown.
+export function resetPrincipalCapabilityForTest(): void {
+  assertionCapability = null;
+  healthProbe = null;
+}
+
+/// `/health` as the page calls it: record the assertion capability, and keep the probe visible to
+/// `/mcp` until it settles so the first tool call can wait for the decision instead of racing it.
+async function healthProbeCall(): Promise<ConsoleHealth> {
+  const request = call<ConsoleHealth>("/health");
+  const tracked = request.then((health) => {
+    noteAssertionCapability(health?.features?.assertion);
+    return health;
+  });
+  const settled = tracked.then(
+    () => undefined,
+    () => undefined
+  );
+  healthProbe = settled;
+  try {
+    return await tracked;
+  } finally {
+    if (healthProbe === settled) healthProbe = null;
+  }
+}
+
+/// Whether the page can prove a credential right now: a ready holder and a live assertion.
+function principalReady(): boolean {
+  return holderState().kind === "ready" && principalState().assertion.present && !assertionStale();
+}
+
+/// Whether the console advertised principal assertions, waiting (bounded) for a `/health` probe
+/// already in flight. Unknown with no probe underway is `false`: an old caller or a fixture that
+/// never asked health keeps today's headerless cookie path.
+async function assertionCapabilityReady(): Promise<boolean> {
+  if (assertionCapability !== null) return assertionCapability;
+  if (healthProbe !== null) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        healthProbe,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, ASSERTION_PROBE_WAIT_MS);
+        })
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  return assertionCapability === true;
+}
+
 /// One request with the page's optional principal credential attached, and its 401 handling.
 ///
 /// This is the single transport every page call goes through, including `callTool`'s `/mcp`
 /// proxy (O18): the console's `/mcp` door takes the principal only in the
 /// `x-summrise-principal-credential` header, so a tool call without it is a bearer-less 401.
-/// No holder started is today's cookie path; a stale assertion is re-minted first; a ready one is
+/// No usable principal is today's cookie path; a stale assertion is re-minted first; a ready one is
 /// proven for exactly this method, path and body. The mint itself carries no credential: it is
 /// asked with the session being upgraded, never with the old assertion.
 ///
-/// A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
-/// for a retry the server already refused.
+/// A `/mcp` with no live principal is the hub entry's first request: the Session list read can
+/// beat App's background `api.principal.prepare`. When `/health` advertised principal assertions
+/// (or its probe is still in flight and confirms it), the request prepares the principal first —
+/// sharing the App's mint — so the real hub sees the credential on the very first `/mcp`. A
+/// console that advertises no assertions, or a caller that never asked health, keeps the
+/// headerless cookie path untouched.
+///
+/// A 401 on a request that presented a credential ends the page's principal with the session: the
+/// key and assertion are wiped, not kept for a retry the server already refused. A credential-less
+/// `/mcp` 401 is the hub entry's first-load race — the Session list read left before the page's
+/// holder or App's background `api.principal.prepare` was ready — so it prepares the principal
+/// (sharing the App's in-flight mint), rebuilds the credential for the same request and retries
+/// once. A console that cannot mint (an older console without the route, or no WebCrypto) leaves
+/// the original 401 as the answer without wiping a ready holder. Every other path keeps the
+/// session-expiry wipe.
 export async function principalFetch(
   path: string,
   init: RequestInit = {},
@@ -725,20 +806,57 @@ export async function principalFetch(
   // the operator the 64-character token again.
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
+  const method = init.method ?? "GET";
+  const body = requestBody(init.body);
+  let presentedCredential = false;
   if (path !== MINT_PATH) {
+    if (path === MCP_PATH && !principalReady()) {
+      // Real hub: prepare before `/mcp` so the first Session list read carries the credential and
+      // the console's door never answers the hub-entry race with a 401. Age/unsupported consoles
+      // and callers that never read `/health` stay on today's headerless cookie path.
+      if (await assertionCapabilityReady()) {
+        await prepareAssertion().catch(() => undefined);
+      }
+    }
     await refreshIfStale();
-    const credential = await credentialFor({
-      method: init.method ?? "GET",
-      path,
-      body: requestBody(init.body)
-    });
+    const credential = await credentialFor({ method, path, body });
     if (credential.kind === "credential") {
       headers[PRINCIPAL_CREDENTIAL_HEADER] = JSON.stringify(credential.credential);
+      presentedCredential = true;
     }
   }
   const response = await fetchWithTimeout(path, { ...init, headers }, kind);
-  if (response.status === 401) forgetPrincipal();
-  return response;
+  if (response.status !== 401) return response;
+  if (presentedCredential) {
+    // The door refused the credential it was given: drop the key and assertion with the session.
+    forgetPrincipal();
+    return response;
+  }
+  if (path !== MCP_PATH) {
+    // A credential-less 401 elsewhere is the session itself being refused; the holder goes with it.
+    forgetPrincipal();
+    return response;
+  }
+  // The first-load `/mcp` race: the holder, assertion or App's mint was not ready yet. Prepare the
+  // principal (deduped with the App's in-flight mint) and retry this exact request once with the
+  // freshly built credential. A refusal (e.g. an older console with no mint route) returns the
+  // original 401 untouched, keeping a ready holder for the console that can still mint later.
+  await prepareAssertion().catch(() => undefined);
+  const retry = await credentialFor({ method, path, body });
+  if (retry.kind !== "credential") return response;
+  const retried = await fetchWithTimeout(
+    path,
+    {
+      ...init,
+      headers: {
+        ...headers,
+        [PRINCIPAL_CREDENTIAL_HEADER]: JSON.stringify(retry.credential)
+      }
+    },
+    kind
+  );
+  if (retried.status === 401) forgetPrincipal();
+  return retried;
 }
 
 /// [`call`], with the response headers: the mint's epoch subkey certificate rides one.
@@ -1039,7 +1157,8 @@ export const api = {
   // page takes its older path. `service_uri: 1` = the aggregate `device` argument accepts
   // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). `assertion: 1` = the console mints
   // principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so the page may start its holder key.
-  health: () => call<ConsoleHealth>("/health"),
+  // `healthProbeCall` also records that capability for `principalFetch`'s `/mcp` preparation.
+  health: healthProbeCall,
   // The static registry, with each tool's destructive flag and description. It is the page's one
   // catalogue: the Tools tab, the Connect sheet and the token scope count from this read.
   tools: () => call<ToolInfo[]>("/tools"),
