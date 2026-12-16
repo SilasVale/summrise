@@ -1,7 +1,7 @@
 # Console HTTP routes
 
-The console's remaining HTTP surface, one row per method and path: **16 pairs over 16 paths** —
-the 16 registered by the console's control role in `device/console/src/http/console.rs`
+The console's remaining HTTP surface, one row per method and path: **8 pairs over 8 paths** —
+the 8 registered by the console's control role in `device/console/src/http/console.rs`
 (`Console::control_route_table()`). The server-rendered Rust shell rows were removed; the React
 page is the only operator surface.
 
@@ -20,10 +20,12 @@ C3b of C5b M3b removed 34 control pairs over 30 paths from this surface: enrollm
 grants, tokens, fleet, connections, static tools, workspace, members, peer resolution, mesh and the
 principal-assertion mint now live in the control role (`summrise-control`,
 `device/control/src/serve/`). S5 P2/P3 then retired the nine `/ops/*` rows, the console's three
-`/mcp*` doors, the terminal stream, `/activity/shot` and `/fleet/:id/tools`. This document covers
-only what the console still mounts; the control role's routes are its own contract. The hub entry
-mounts the control role's rows in-process behind its assertion/CSRF gate (see "Hub entry control
-mount" below).
+`/mcp*` doors, the terminal stream, `/activity/shot` and `/fleet/:id/tools`. T4b retired the eight
+console J rows (`/audit`, `/audit/export`, `/audit/source`, `/audit/day`, `/audit/join`,
+`/journal/read`, `/journal/day`, `/denials`): the hub entry serves the seven J routes
+(`device/device/src/entry/reads/`), `/denials` is retired, and the console mounts neither. This
+document covers only what the console still mounts; the control role's routes and the hub entry's J
+reads are their own contracts (see "Hub entry control mount" below).
 
 Scope: the **console** HTTP surface only. The device's own local server (MCP and the local page),
 the enrollment and browse brokers and the mesh broker build their own axum routers and are covered
@@ -59,29 +61,11 @@ extractor is authenticated *before its body is read*.
 | GET | `/devices/:id/channel` | `device token` | The machine's WebSocket channel; query carries `v` (version), `a`/`e` (last attempt), `n` (name). Device registration (`POST /devices`) is the control role's pre-auth route. | WebSocket upgrade (101); 401 JSON on a bad token |
 | POST | `/join` | credential in body | Spend a join code and mint a new principal's session; needs no prior session. Join codes are minted by the control role's `/members/join-codes`. | JSON `{token, expires_at_ms}` + `Set-Cookie` |
 
-The device channel is kept through S5 because the S4b audit/journal reads still ask the machine over
-it. Its on-the-wire consumers are only the S4b `/audit*`, `/journal*` and `/denials` reads; the old
-Ops workspace, MCP doors, terminal stream and live tool catalogue that once shared the channel are
-retired. The channel itself leaves with C5d.
-
-### Audit, journal and denials (8)
-
-> S4b note: the hub entry now serves seven of these eight at the hub origin (the four `/audit*`
-> over its own `<hub data>/audit.db`, and `/audit/join`, `/journal/read`, `/journal/day` over the
-> internal journal read); `/denials` is retired at the hub entry. The console rows below are its
-> current 16/16 surface (S5 P2/P3) until the deferred T4b removal lands; see "The hub entry" at the
-> end of this file.
-
-| Method | Path | Auth | Purpose | Response |
-|---|---|---|---|---|
-| GET | `/audit` | `OperatorSession` | The audit window, bounded. | JSON lines / `AuditRangeView` |
-| GET | `/audit/export` | `OperatorSession` | The same range as a file, oldest first. | JSON-Lines attachment + `x-audit-range` header |
-| GET | `/audit/source` | `OperatorSession` | Facts about the file the window came from: size, ends, retention. | JSON `SourceFacts` |
-| GET | `/audit/day` | `OperatorSession` | The local calendar day's counters, not a moving window. | JSON `DaySummary` |
-| GET | `/audit/join` | `OperatorSession` | Join console lines with the machine's journal pairs by trace; read-only, writes no audit line. | JSON join rows |
-| GET | `/journal/read` | `OperatorSession` | Relay a window from the machine's own journal, for calls that never passed the console. | JSON journal rows |
-| GET | `/journal/day` | `OperatorSession` | The machine's day summary, relayed. | JSON |
-| GET | `/denials` | `OperatorSession` | The unauthenticated-refusal log, read-only (100-row window). | JSON `Vec<Value>` |
+The device channel is kept until S5 P4/C5d deletes it with the channel stack. After T4b it has no
+remaining console wire consumer: the hub entry's `/audit/join`, `/journal/read` and `/journal/day`
+reads go over the internal unary mesh read (`journal.get`, `journal.read`, `journal.day`), not the
+console channel. The old Ops workspace, MCP doors, terminal stream, live tool catalogue and J reads
+that once shared the channel are retired.
 
 ### Diagnostics and installer (3)
 
@@ -111,8 +95,8 @@ the operator's `audit.db`, so an unauthenticated caller cannot prune the audit h
 The assembled router is built with these layers. A request meets them in this order, outermost
 first:
 
-1. `CompressionLayer` — every answer, from the installer's to the audit reads', meets the client's
-   offered codings; only a JSON body is compressed.
+1. `CompressionLayer` — every JSON answer (the installer facts, `/health`, `/session` and the
+   refusals) meets the client's offered codings; only a JSON body over the size floor is compressed.
 2. `origin_gate` — the CSRF-1 origin gate: a cross-origin write answers `csrf_origin_refused`
    before any session minting.
 3. `no_store` — every answer is one request's answer.
@@ -124,10 +108,13 @@ Access or trusted-proxy auto-sign-in layer: the only ways to an operator identit
 ## Keeping this table true
 
 - The router is the list. `routes_doc::every_registered_route_path_is_documented` compares the
-  doc's paths against `Console::registered_route_paths()` (16 paths, 16 method+path pairs), and
+  doc's paths against `Console::registered_route_paths()` (8 paths, 8 method+path pairs), and
   `routes_doc::the_moved_control_routes_are_not_mounted_here` proves the 30 control paths removed
-  in C3b are absent from both the registered paths and the doc. The same file's runtime matrix
-  drives every documented row against its documented auth class and pins each path's method set.
+  in C3b are absent from both the registered paths and the doc. T4b's eight retired J paths are
+  proved absent the same way and at runtime by
+  `routes_doc::the_retired_j_routes_are_not_mounted_here` (each answers the closed 404 with no
+  `Allow` header, on the console). The same file's runtime matrix drives every documented row
+  against its documented auth class and pins each path's method set.
 - A new route needs a row here and, if it is public, a justification in
   [Public and unauthenticated routes](#public-and-unauthenticated-routes).
 - The router's fallback (`.fallback(not_found)`) is not a route: every unknown path — page-shaped,
@@ -161,9 +148,12 @@ the hub entry. **S4b's seven J rows are served there in-process** (`device/devic
 the internal unary mesh route (`journal.get`, `journal.read`, `journal.day`). They sit behind the
 same operator-assertion gate as the control reads, write no ingress row for the four `/audit*`
 rows, and write one `entry_route` row per remote dial for the three target rows. `/denials` is
-**retired** at the hub entry: the matrix's `denials.list` row is removed (entry matrix **70 → 69
-rows**, 55 Control) and the route answers the door's unknown-route 404; no console store is read.
-S5 P2/P3 then removed the nine `/ops/*` rows, `/fleet/:id/tools` and `/activity/shot` from the entry
-matrix too (their console rows retired), leaving **58 rows**: 44 console pairs, 13 control rows and
-the one entry-local identity row. The console's eight J rows in the table above remain part of its
-16/16 surface until the deferred T4b deletion lands; S5's retired rows are not mounted here.
+**retired** at the hub entry: the matrix's `denials.list` row is removed (at S4b's base the entry
+matrix went **70 → 69 rows**, 55 Control) and the route answers the door's unknown-route 404; no
+console store is read. S5 P2/P3 then removed the nine `/ops/*` rows, `/fleet/:id/tools` and
+`/activity/shot` from the entry matrix too (their console rows retired), leaving **58 rows**: 44
+console pairs, 13 control rows and the one entry-local identity row (57 inventory rows plus the
+entry-local identity row). S4b's seven J rows are among the 44 console pairs and classified
+`Control`; `/denials` has no row. T4b retired those eight console rows: the console mounts no J
+route, the hub entry is the only origin that serves the seven, and the entry matrix stays **58**.
+S5's retired rows and the console's retired J rows are not mounted here.
