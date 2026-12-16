@@ -468,3 +468,38 @@ async fn the_assertion_mint_returns_the_subkey_header_and_audits_one_auth_row() 
     .await;
     assert_eq!(body_json(&answer).as_array().map(Vec::len), Some(1));
 }
+
+/// The page assertion mint follows the verified browser session role at the entry boundary:
+/// operator/admin sessions get destructive consent; a member session keeps it false.
+#[tokio::test]
+async fn the_assertion_mint_carries_destructive_consent_for_operator_and_admin_only() {
+    let door = test_support::control_door().await;
+    let holder = SigningKey::from_bytes(&[0x68; 32]);
+    let holder_hex = auth::hex(&holder.verifying_key().to_bytes());
+    let body = json!({ "holder": holder_hex, "audience": "workspace" }).to_string();
+
+    for (label, role, allow_destructive) in [
+        ("admin", Role::Admin, true),
+        ("operator", Role::Operator, true),
+        ("member", Role::Member, false),
+    ] {
+        let cookie = door.cookie(role);
+        let (answer, _) = call_expecting_ingress(
+            &door,
+            "POST",
+            "/principal/assertion",
+            Some(&cookie),
+            &body,
+            "assertion.mint",
+            200,
+        )
+        .await;
+        let envelope = summrise_protocol::AssertionEnvelope::from_value(&body_json(&answer))
+            .expect("the mint returns an assertion envelope");
+        assert_eq!(envelope.assertion.role, role, "{label}");
+        assert_eq!(
+            envelope.assertion.allow_destructive, allow_destructive,
+            "{label}: the mint derives destructive consent from the verified session role"
+        );
+    }
+}

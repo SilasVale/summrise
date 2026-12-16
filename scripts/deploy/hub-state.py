@@ -15,6 +15,14 @@ Usage:
   hub-state.py verify  --kit DIR [--allow-stale-cert] [--out FILE]
   hub-state.py restore --kit DIR --hub-data DIR [--apply] [--force] [--owner USER] [--out FILE]
 
+The control store allowlist is the seven console-shape files plus the hub-only `refresh.json`
+(C5c-1: `{"schema":"control.refresh.v1","rows":[{refresh_hash,principal_id,workspace,role,
+expires_at_ms,created_at_ms}]}`, hash-only, 0600 — backup/verify/restore validate that shape and
+never print row values). `control.lock` (advisory lock, mode is not part of the store) and the
+transient `control/login.code` (hash-only one-time code, <=2 min TTL, spent on use) are skipped
+rather than copied; a kit never carries them. `login.code` is re-minted with
+`summrise-device --login-link` after a restore/move.
+
 Backup is offline-safe: it refuses while the control lock (`control/control.lock`) is held by a
 running hub, refuses any root-seed material under the hub data dir, refuses unknown files under
 `control/` or `secrets/`, and writes a 0700 kit of 0600 files with a `manifest.json` (sha256,
@@ -48,7 +56,16 @@ from pathlib import Path
 SCHEMA = "hub-state.v1"
 MANIFEST = "manifest.json"
 CONTROL_FILES = ("workspace.json", "tokens.json", "devices.json", "codes.json",
-                 "join-codes.json", "connections.json", "peer-revocations.json")
+                 "join-codes.json", "connections.json", "peer-revocations.json",
+                 "refresh.json")
+# Transient control-store entries that are never backed up / never allowed in a kit.
+TRANSIENT_CONTROL_FILES = {
+    "login.code": "one-time login code (hash-only, expires in <=2 min; spent on use)",
+}
+REFRESH_SCHEMA = "control.refresh.v1"
+REFRESH_ROLES = {"member", "operator", "admin"}
+MAX_REFRESH_ROWS = 256
+HEX32 = re.compile(r"[0-9a-f]{32}")
 ROOT_FILES = ("role.json", "identity.key", "entry-sessions.json", "state.json",
               "events.jsonl", "workspace-pin.json")
 ROOT_SEED_NAMES = {"grant.seed", "grant.key", "root.seed", "root.key", "root_seed", "root-seed"}
@@ -201,6 +218,52 @@ def scan_root_seed(data: Path) -> list[str]:
     return bad
 
 
+def validate_refresh_store(path: Path) -> dict:
+    """Validate the C5c-1 control refresh store: hash-only rows, schema exact, mode 0600.
+
+    `refresh.json` is the hub's own signed-in browser-session authority (not the console store):
+    it appears after the first sign-in and stays forever (all-revoked is `rows: []`). Row values
+    are never printed or returned; only the row count is reported. A plaintext refresh/token field
+    or any unrecognized key is a refusal, as is a loose mode (the product writes 0600).
+    """
+    if path.is_symlink() or not path.is_file():
+        raise StateError("control/refresh.json is not a regular file")
+    mode = mode_of(path)
+    if mode != 0o600:
+        raise StateError(f"control/refresh.json is mode {mode:04o}; expected 0600 (hash-only browser refresh store)")
+    doc = load_json(path, "control/refresh.json")
+    if not isinstance(doc, dict):
+        raise StateError("control/refresh.json is not a JSON object")
+    if set(doc) != {"schema", "rows"}:
+        raise StateError(f"control/refresh.json keys must be exactly schema+rows (got {', '.join(sorted(map(str, doc))) or 'none'})")
+    if doc["schema"] != REFRESH_SCHEMA:
+        raise StateError(f"control/refresh.json schema {doc['schema']!r} != {REFRESH_SCHEMA!r}")
+    rows = doc["rows"]
+    if not isinstance(rows, list):
+        raise StateError("control/refresh.json rows must be a list")
+    if len(rows) > MAX_REFRESH_ROWS:
+        raise StateError(f"control/refresh.json has {len(rows)} rows; the control store caps live rows at {MAX_REFRESH_ROWS}")
+    want_keys = {"refresh_hash", "principal_id", "workspace", "role", "expires_at_ms", "created_at_ms"}
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise StateError(f"control/refresh.json row {i} is not an object")
+        if set(row) != want_keys:
+            raise StateError(f"control/refresh.json row {i} keys must be exactly {', '.join(sorted(want_keys))} (got {', '.join(sorted(map(str, row))) or 'none'})")
+        if not isinstance(row["refresh_hash"], str) or not HEX64.fullmatch(row["refresh_hash"]):
+            raise StateError(f"control/refresh.json row {i} refresh_hash is not sha256 hex (hash-only rows; plaintext is never stored)")
+        for key in ("principal_id", "workspace"):
+            if not isinstance(row[key], str) or not HEX32.fullmatch(row[key]):
+                raise StateError(f"control/refresh.json row {i} {key} is not 32 lowercase hex")
+        if row["role"] not in REFRESH_ROLES:
+            raise StateError(f"control/refresh.json row {i} role {row['role']!r} is not one of {', '.join(sorted(REFRESH_ROLES))}")
+        for key in ("expires_at_ms", "created_at_ms"):
+            if isinstance(row[key], bool) or not isinstance(row[key], int) or row[key] < 0:
+                raise StateError(f"control/refresh.json row {i} {key} must be a non-negative integer")
+        if row["expires_at_ms"] <= row["created_at_ms"]:
+            raise StateError(f"control/refresh.json row {i} expires_at_ms must be after created_at_ms")
+    return {"schema": REFRESH_SCHEMA, "rows": len(rows)}
+
+
 def lock_held(data: Path) -> bool:
     """True when a hub process holds the advisory control lock (control.lock is flocked)."""
     lock = data / "control" / "control.lock"
@@ -239,7 +302,14 @@ def collect_paths(data: Path):
         raise StateError(f"control store dir not found: {control_dir}")
     for p in sorted(control_dir.iterdir()):
         if p.name == "control.lock":
+            if p.is_symlink() or not p.is_file():
+                raise StateError(f"{store_rel}/control.lock is not a regular file")
             excluded.append(f"{store_rel}/control.lock")
+            continue
+        if p.name in TRANSIENT_CONTROL_FILES:
+            if p.is_symlink() or not p.is_file():
+                raise StateError(f"{store_rel}/{p.name} is not a regular file (transient control-store entry)")
+            excluded.append(f"{store_rel}/{p.name} (transient: {TRANSIENT_CONTROL_FILES[p.name]}; not backed up — re-mint after restore)")
             continue
         if p.is_dir():
             raise StateError(f"unexpected directory under control store: {store_rel}/{p.name}")
@@ -345,6 +415,12 @@ def validate_state_files(data: Path, role: dict, allow_stale: bool, scope_label:
         raise StateError("identity.key missing (the hub's node identity; workspace.hub names this node id)")
     if data.joinpath("identity.key").stat().st_size == 0:
         raise StateError("identity.key is empty")
+    refresh_path = control_dir / "refresh.json"
+    control_refresh = None
+    if refresh_path.exists() or refresh_path.is_symlink():
+        control_refresh = validate_refresh_store(refresh_path)
+    transient = sorted(p.name for p in control_dir.iterdir()
+                       if p.name in TRANSIENT_CONTROL_FILES and p.is_file() and not p.is_symlink())
     tokens_present = (control_dir / "tokens.json").is_file()
     devices_present = (control_dir / "devices.json").is_file()
     tokens_count = None
@@ -366,6 +442,8 @@ def validate_state_files(data: Path, role: dict, allow_stale: bool, scope_label:
         "control": {
             "store_dir": store_rel,
             "present": sorted(p.name for p in control_dir.iterdir() if p.name in CONTROL_FILES),
+            "refresh": control_refresh,
+            "transient": transient,
             "tokens_count": tokens_count,
             "devices_count": devices_count,
         },
@@ -439,6 +517,7 @@ def cmd_backup(args) -> int:
         "excluded_unknown": unknown,
         "notes": [
             "The kit is secret (custody seeds, operator token, refresh hashes, node identity): keep 0700/0600, never in the repo or chat.",
+            "control/refresh.json (C5c-1 hub-only, hash-only browser refresh rows) is preserved; control/login.code is transient (<=2 min) and is not copied — re-mint with --login-link after a restore.",
             "import/ and evidence/ are excluded; the console rollback kit is a separate object (backup-console-host.ps1).",
             "No root seed is present (root seed stays with the offline holder and is never on the hub).",
         ],
@@ -453,10 +532,13 @@ def cmd_backup(args) -> int:
         Path(args.out).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.chmod(args.out, 0o600)
     print(f"hub-state: BACKUP_OK kit={kit} files={manifest['total_files']} bytes={manifest['total_bytes']}")
+    ctl = state["control"]
+    refresh_note = f"control_refresh_rows={ctl['refresh']['rows']}" if ctl["refresh"] else "control_refresh=absent"
+    transient_note = ("; transient skipped: " + ", ".join(ctl["transient"])) if ctl["transient"] else ""
     print(f"hub-state: workspace grant_epoch={state['workspace']['grant_epoch']} hub_present={state['workspace']['hub_present']} "
-          f"tokens={state['control']['tokens_count']} devices={state['control']['devices_count']} "
+          f"tokens={ctl['tokens_count']} devices={ctl['devices_count']} {refresh_note} "
           f"refresh_store={state['refresh_store_present']} cert_epoch={state['custody']['certificate']['epoch']} "
-          f"cert_left_h={state['custody']['certificate']['left_h']}")
+          f"cert_left_h={state['custody']['certificate']['left_h']}{transient_note}")
     if state["custody"]["certificate"]["stale_warning"]:
         print("hub-state: WARNING certificate is older than 7 days; renew before the restored hub starts", file=sys.stderr)
     if unknown:
@@ -494,6 +576,13 @@ def read_manifest(kit: Path) -> dict:
 def verify_kit(kit: Path, allow_stale: bool, scope_label: str) -> dict:
     manifest = read_manifest(kit)
     listed = {e["path"] for e in manifest["files"]}
+    # Transient control entries are never kit state: fail on a manifest claim before the generic
+    # structural allowlist turns it into a less specific message.
+    listed_names = {Path(r).name for r in listed}
+    if "control.lock" in listed_names:
+        raise StateError("kit must not carry control.lock")
+    if "login.code" in listed_names:
+        raise StateError("kit must not carry login.code (transient one-time login code; re-mint with --login-link after restore)")
     # no unlisted files in the kit (except the manifest itself)
     actual = set()
     for root, dirs, files in os.walk(kit):
@@ -531,6 +620,12 @@ def verify_kit(kit: Path, allow_stale: bool, scope_label: str) -> dict:
     root_files = set(ROOT_FILES) | {"mesh/broker.key"}
     if role["root_public_key_file"]:
         root_files.add(role["root_public_key_file"])
+    # A transient entry under the store is never kit state even if it was left unlisted/unwritten
+    # to the manifest (a directory named login.code would otherwise slip past the file checks).
+    for transient in ("control.lock", "login.code"):
+        candidate = kit / store / transient
+        if candidate.exists() or candidate.is_symlink():
+            raise StateError(f"kit must not carry {store}/{transient} (transient control-store entry)")
     # structural allowlist: only managed paths may appear
     for rel in listed:
         if rel in root_files or rel.startswith("workspace/"):
@@ -547,8 +642,6 @@ def verify_kit(kit: Path, allow_stale: bool, scope_label: str) -> dict:
                 raise StateError(f"kit holds an unrecognized secret path: {rel}")
             continue
         raise StateError(f"kit holds an unrecognized path: {rel}")
-    if "control.lock" in {Path(r).name for r in listed}:
-        raise StateError("kit must not carry control.lock")
     if "identity.key" not in listed:
         raise StateError("kit is missing identity.key (hub node identity)")
     bad = scan_root_seed(kit)
@@ -577,10 +670,12 @@ def cmd_verify(args) -> int:
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.chmod(args.out, 0o600)
+    ctl = state["control"]
+    refresh_note = f"control_refresh_rows={ctl['refresh']['rows']}" if ctl["refresh"] else "control_refresh=absent"
     print(f"hub-state: VERIFY_OK kit={kit} files={report['files']} bytes={report['bytes']} "
           f"grant_epoch={state['workspace']['grant_epoch']} hub_present={state['workspace']['hub_present']} "
           f"cert_epoch={state['custody']['certificate']['epoch']} cert_left_h={state['custody']['certificate']['left_h']} "
-          f"refresh_store={state['refresh_store_present']}")
+          f"{refresh_note} refresh_store={state['refresh_store_present']}")
     if state["custody"]["certificate"]["stale_warning"]:
         print("hub-state: WARNING certificate is older than 7 days; renew before the restored hub starts", file=sys.stderr)
     if args.out:
@@ -724,7 +819,7 @@ def cmd_restore(args) -> int:
     print(f"hub-state: RESTORE_OK kit={kit} -> {data}: {manifest['total_files']} files, {manifest['total_bytes']} bytes; "
           f"grant_epoch={restored_state['workspace']['grant_epoch']} cert_epoch={restored_state['custody']['certificate']['epoch']}"
           + (f"; previous state archived at {archive}" if archive else ""))
-    print("hub-state: next: verify custody/role (`scripts/deploy/hub-ceremony.sh --check`), start summrise-hub, then re-run hub-acceptance/exposure; nginx and the mirror/pointer were not touched")
+    print("hub-state: next: verify custody/role (`scripts/deploy/hub-ceremony.sh --check`), start summrise-hub, then re-run hub-acceptance/exposure; nginx and the mirror/pointer were not touched; control/login.code is transient and was not restored (re-mint a link with --login-link if needed)")
     if restored_state["custody"]["certificate"]["stale_warning"]:
         print("hub-state: WARNING restored certificate is older than 7 days; renew before starting the hub", file=sys.stderr)
     return 0

@@ -19,7 +19,12 @@ are ignored and reported, never copied.
 
 `workspace.json`, `tokens.json`, `devices.json`, `codes.json`, `join-codes.json`,
 `connections.json`, `peer-revocations.json` (the 7-name allowlist; `control.lock` is tolerated as a
-runtime lock and never copied). Only **present** files are copied: on the real 9VH store **5 of 7**
+runtime lock and never copied). Two hub-only names are never migrated: `control/refresh.json` (the
+C5c-1 signed-in browser refresh store: hash-only rows, 0600, never copied into or over a hub store)
+and `control/login.code` (C5c-2 transient one-time code, ≤2 min TTL); both are recorded under
+`excluded.skipped` and are accepted at the destination as hub-only non-migrated state by
+`hub-acceptance.sh` B2 (which validates `refresh.json`'s hash-only shape and skips `login.code`).
+Only **present** files are copied: on the real 9VH store **5 of 7**
 exist — `workspace.json`, `tokens.json`, `devices.json`, `codes.json` (`[]`), `connections.json`
 (`[]`); `join-codes.json` and `peer-revocations.json` are **absent** (lazy-created) and mean empty/0,
 not drift. Everything else is reported and skipped, never copied:
@@ -234,7 +239,9 @@ sudo python3 scripts/deploy/hub-state.py verify --kit "$HUBKIT"   # VERIFY_OK
 
 The kit holds `control/`, `role.json`, `secrets/` (epoch seed/cert, root anchor, operator token),
 `identity.key`, `entry-sessions.json`, `events.jsonl`, `state.json`, `mesh/broker.key` and
-`workspace/`; `import/` and `evidence/` are excluded. It refuses a held `control.lock`, a root seed
+`workspace/`; `control/refresh.json` is included when a browser has signed in (hash-only rows,
+0600), while `control/control.lock` and the transient `control/login.code` are excluded; `import/`
+and `evidence/` are excluded. It refuses a held `control.lock`, a root seed
 under hub data, unknown files under `control/` or `secrets/`, and a stale (>7-day) certificate unless
 `--allow-stale-cert`. Treat the kit as secret custody material (0700/0600, outside the repo/mirror);
 `restore` is dry-run unless `--apply`, archives existing state to a sibling

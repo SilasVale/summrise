@@ -41,7 +41,10 @@
 #   B2 control dir: matches the import report's after manifest (sha256/bytes; all present allowlist
 #      files — 5 on the real 9VH store, absent join-codes.json/peer-revocations.json = empty/0, not
 #      fabricated; workspace.json may differ only by the verified post-import mesh record added
-#      with --set-workspace-mesh, whose pre-mesh bytes still match the manifest), 0600/0640 files,
+#      with --set-workspace-mesh, whose pre-mesh bytes still match the manifest), 0600/0640 files
+#      (control/refresh.json must be 0600 hash-only C5c-1 rows; a signed-in hub writes it after the
+#      first exchange and it is not in the import manifest; transient control.lock / login.code are
+#      skipped, never migrated state),
 #      0700 dir, owner --expected-owner; role.json valid (M4a:
 #      control.root_public_key_file anchor file when named, 64-lowercase-hex), store_dir ==
 #      control dir, min_epoch <= workspace grant_epoch, subkey seed/cert exist under hub data
@@ -512,6 +515,61 @@ def workspace_mesh_delta(path, want):
     return hashlib.sha256(pre).hexdigest() == want[0] and len(pre) == want[1]
 
 
+# Transient control-store entries: never part of the migrated allowlist. `control.lock` is the
+# advisory lock (its mode/owner are not store facts, and its file persists after a clean stop);
+# `login.code` is C5c-2's hash-only one-time code (<=2 min TTL, spent on use, absent when spent).
+TRANSIENT_CONTROL = {"control.lock", "login.code"}
+REFRESH_SCHEMA = "control.refresh.v1"
+REFRESH_ROLES = {"member", "operator", "admin"}
+REFRESH_KEYS = {"refresh_hash", "principal_id", "workspace", "role", "expires_at_ms", "created_at_ms"}
+
+
+def refresh_store_check(path):
+    """Validate the hub-only C5c-1 control/refresh.json (hash-only rows, schema, 0600).
+
+    A signed-in hub persists this file after the first exchange; it is not a console file and it
+    is not in the import manifest. Accept it only with the exact hash-only shape and mode; any
+    plaintext/extra field or loose mode fails B2.
+    """
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        return False, f"unreadable: {exc}"
+    if not stat.S_ISREG(st.st_mode):
+        return False, "not a regular file"
+    mode = stat.S_IMODE(st.st_mode)
+    if mode != 0o600:
+        return False, f"mode {mode:04o} != 0600"
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception as exc:
+        return False, f"not valid JSON: {exc}"
+    if not isinstance(doc, dict) or set(doc) != {"schema", "rows"}:
+        return False, "keys must be exactly schema+rows"
+    if doc.get("schema") != REFRESH_SCHEMA:
+        return False, f"schema {doc.get('schema')!r} != {REFRESH_SCHEMA!r}"
+    rows = doc.get("rows")
+    if not isinstance(rows, list) or len(rows) > 256:
+        return False, "rows must be a list of at most 256 rows"
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or set(row) != REFRESH_KEYS:
+            return False, f"row {i} keys must be exactly {', '.join(sorted(REFRESH_KEYS))}"
+        if not isinstance(row.get("refresh_hash"), str) or not re.fullmatch(r"[0-9a-f]{64}", row["refresh_hash"]):
+            return False, f"row {i} refresh_hash is not sha256 hex (hash-only rows)"
+        for key in ("principal_id", "workspace"):
+            if not isinstance(row.get(key), str) or not re.fullmatch(r"[0-9a-f]{32}", row[key]):
+                return False, f"row {i} {key} is not 32 lowercase hex"
+        if row.get("role") not in REFRESH_ROLES:
+            return False, f"row {i} role {row.get('role')!r} is not one of {', '.join(sorted(REFRESH_ROLES))}"
+        for key in ("expires_at_ms", "created_at_ms"):
+            val = row.get(key)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                return False, f"row {i} {key} must be a non-negative integer"
+        if row["expires_at_ms"] <= row["created_at_ms"]:
+            return False, f"row {i} expires_at_ms must be after created_at_ms"
+    return True, f"{len(rows)} hash-only rows, schema {REFRESH_SCHEMA}, mode 0600"
+
+
 def control_manifest(control_dir, report):
     try:
         want = report_manifest(report)
@@ -523,12 +581,38 @@ def control_manifest(control_dir, report):
     mesh_at_import = report_mesh_present_at_import(report)
     root = Path(control_dir)
     got = {}
+    transient = []
+    # Transient control entries are skipped only in their documented regular-file shape; a
+    # directory or symlink with one of those names is a STOP, not silently ignored.
+    for name in sorted(TRANSIENT_CONTROL):
+        cand = root / name
+        if cand.exists() or cand.is_symlink():
+            if cand.is_symlink() or not cand.is_file():
+                finish(False, f"control/{name} must be a regular file when present (transient control entry; not migrated state)")
     for p in sorted(root.rglob("*")):
         if p.is_file():
+            rel = str(p.relative_to(root))
+            if rel in TRANSIENT_CONTROL:
+                transient.append(rel)
+                continue
             data = p.read_bytes()
-            got[str(p.relative_to(root))] = (hashlib.sha256(data).hexdigest(), len(data))
+            got[rel] = (hashlib.sha256(data).hexdigest(), len(data))
     probs = []
     mesh_delta = False
+    refresh_note = ""
+    # The C5c-1 signed-in store: never in the import manifest; allowed only in its hash-only
+    # 0600 shape, and reported by row count (never values).
+    refresh_path = root / "refresh.json"
+    if "refresh.json" in want_map:
+        finish(False, "import manifest lists refresh.json; control/refresh.json is hub-only and is never migrated (migrate-control-state skips it)")
+    if refresh_path.exists() or refresh_path.is_symlink():
+        ok, detail = refresh_store_check(refresh_path)
+        if not ok:
+            finish(False, f"control/refresh.json invalid: {detail}")
+        got.pop("refresh.json", None)
+        refresh_note = f"; control/refresh.json present after sign-in ({detail})"
+    else:
+        got.pop("refresh.json", None)
     for name in sorted(set(want_map) - set(got)):
         probs.append(f"missing {name}")
     for name in sorted(set(got) - set(want_map)):
@@ -550,25 +634,39 @@ def control_manifest(control_dir, report):
             probs.append(f"size mismatch {name}")
     if probs:
         finish(False, "; ".join(probs[:8]))
+    transient_note = f"; transient skipped: {', '.join(sorted(transient))} (not migrated state)" if transient else ""
     if mesh_delta:
-        finish(True, f"{len(got)} control files match the import report after-manifest; workspace.json's only delta is the verified post-import mesh record (pre-mesh bytes match)")
-    finish(True, f"{len(got)} control files match the import report after-manifest (sha256 + bytes)")
+        finish(True, f"{len(got)} control files match the import report after-manifest; workspace.json's only delta is the verified post-import mesh record (pre-mesh bytes match){refresh_note}{transient_note}")
+    finish(True, f"{len(got)} control files match the import report after-manifest (sha256 + bytes){refresh_note}{transient_note}")
 
 
 def control_perms(control_dir, owner):
     root = Path(control_dir)
     probs = []
     modes = []
+    transient = []
     for p in sorted(root.rglob("*")):
         st = p.lstat()
         rel = str(p.relative_to(root))
-        if p.is_dir():
+        if rel in TRANSIENT_CONTROL:
+            if stat.S_ISREG(st.st_mode):
+                transient.append(rel)
+            else:
+                probs.append(f"{rel} must be a regular file when present (transient control entry)")
+            continue
+        if rel == "refresh.json" and not stat.S_ISREG(st.st_mode):
+            probs.append(f"{rel} must be a regular file (hash-only refresh store)")
+            continue
+        if stat.S_ISDIR(st.st_mode):
             if stat.S_IMODE(st.st_mode) != 0o700:
                 probs.append(f"{rel}/ mode {oct(stat.S_IMODE(st.st_mode))}")
             continue
         m = stat.S_IMODE(st.st_mode)
         modes.append(f"{rel}:{m:04o}")
-        if m not in (0o600, 0o640):
+        if rel == "refresh.json":
+            if m != 0o600:
+                probs.append(f"{rel} mode {m:04o} != 0600 (hash-only refresh store)")
+        elif m not in (0o600, 0o640):
             probs.append(f"{rel} mode {m:04o}")
         try:
             uname = pwd.getpwuid(st.st_uid).pw_name
@@ -587,7 +685,8 @@ def control_perms(control_dir, owner):
         probs.append(f"dir owner {dname} != {owner}")
     if probs:
         finish(False, "; ".join(probs[:8]))
-    finish(True, f"dir 0700 owner {owner}; files {', '.join(modes)}")
+    transient_note = f"; transient skipped: {', '.join(sorted(transient))}" if transient else ""
+    finish(True, f"dir 0700 owner {owner}; files {', '.join(modes)}{transient_note}")
 
 
 def role_custody(hub_data, control_dir, role_json):

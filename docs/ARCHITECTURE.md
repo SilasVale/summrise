@@ -310,6 +310,13 @@ unchanged, and the token and grant paths are untouched. The console keeps no bro
 (C5c-5): `/auth`, `/session`, `/logout` and `/join` are closed 404s here, the entry owns browser
 sign-in, and the console reads no cookie or operator token.
 
+The page's own assertion mint (`POST /principal/assertion`, in the control role) derives
+destructive consent from the verified browser session role: an operator or admin session's
+assertion carries `allow_destructive: true` so the page's own terminal and workspace tools reach
+the target's tool gate, while a member session's assertion keeps `false`. The entry's `/auth`
+cookie assertion and every issued token and grant keep their own `allow_destructive` values; the
+mint reads no destructive flag from the request.
+
 | Hop | What moves | Proving tests |
 |---|---|---|
 | **forward** | The console carries the credential in one bounded header on both outbound frame senders, and never as a second local authority. | `a_principal_credential_is_forwarded_on_the_standard_mcp_frame`, `a_principal_request_carries_the_credential_and_no_grant_or_token`, `a_principal_follow_carries_the_credential_too`, `a_principal_header_is_read_whole_and_bound_to_its_holder`, `two_credential_values_are_refused_not_ranked`, `a_malformed_or_doubled_authority_is_refused_before_any_frame` |
