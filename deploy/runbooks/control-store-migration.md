@@ -55,6 +55,12 @@ fields and their effective values (`grant_epoch_present`, `policy_present`, `pol
 `principals_present`, `principals_effective`, `defaults_applied`) and preserves absent fields rather
 than inventing data; migration keeps `hub` unset until designate.
 
+**Mesh is never synthesized.** The real 9VH source has no `workspace.mesh` record (the old console
+used `--mesh-broker` flags); migration preserves that absence, so `hub-acceptance.sh` C1 fails
+until the record is set with the offline one-shot in §2b. If a source does carry a `mesh` record it
+is copied byte-for-byte and C1 still requires `mesh.broker` and a `mesh.pins` entry to match the
+broker's `--print-pin`.
+
 ## 0. Preconditions
 
 - `summrise-console` on 9VH is stopped and quiesced (no process, no `:7736` listener); the snapshot
@@ -166,6 +172,45 @@ Refusals to expect (all exit 1, destination untouched or left for inspection):
 Production never uses `--hub-node-id` (that sets `hub` in JSON without the device's self-enrollment;
 fixture/recovery only). `--designate-hub` and `--hub-node-id` are mutually exclusive.
 
+## 2b. Workspace mesh record (B-7; `summrise-hub.service` still stopped)
+
+Migration is import-only: it does not synthesize `workspace.mesh`. After §2 (the store is hub-bound
+and the hub is still stopped) and Phase D (`install-mesh-infra.sh` minted `mesh/broker.key` and
+printed the pin), write the record through the offline wrapper:
+
+```bash
+PIN="$(/opt/summrise-hub/summrise-broker --print-pin \
+  --tls-identity /var/lib/summrise-hub/mesh/broker.key | grep -Eo '[0-9a-f]{64}' | head -n 1)"
+sudo -u summrise "$REPO/scripts/deploy/hub-ceremony.sh" \
+  --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+  --device-binary /opt/summrise-hub/summrise-device --user summrise \
+  --set-mesh --broker https://100.85.163.159:8443 --pin "$PIN"
+```
+
+Expected: `workspace mesh set: workspace=<id> hub=<hub> broker=https://100.85.163.159:8443
+pins=<pin>` followed by `hub-ceremony: MESH_OK workspace=<id> broker=... pins=...`. The wrapper
+validates the URL and 1-2 64-lowercase-hex pins, runs
+`summrise-device --set-workspace-mesh --data /var/lib/summrise-hub --broker ... --pin ...`, then
+reads `control/workspace.json` back and prints the public broker/pins. The device takes
+`control.lock` (a running hub refuses `hub_store_locked`), requires the store hub-bound
+(`hub_unbound` if unbound, `hub_mismatch` if bound to another node), validates the record through
+`Workspace::set_mesh` (the mesh crate's broker/pin policy: at most two pins; https needs a pin;
+plaintext only for loopback/private with no pin), persists `workspace.json` atomically and writes
+one `workspace.mesh` audit row in `events.jsonl`. Refusals are closed codes:
+`hub_store_locked`, `hub_store_invalid`, `hub_unbound`, `hub_mismatch`, `invalid_mesh_broker`,
+`invalid_mesh_pin`, `too_many_mesh_pins`, `workspace_persist_failed`. **No root anchor, subkey chain
+or epoch check is required** for this admin write; the hub still needs valid custody to boot.
+
+Never hand-edit `workspace.json`. The entry admin API (`GET`/`POST`/`DELETE /workspace/mesh`,
+entry-asserted admin) still exists for page/assertion clients, but the offline one-shot is the
+supported stopped-hub operator path. For a pin rotation run with two pins while both are trusted
+(`--pin "$OLD" --pin "$NEW"`), then repeat with the new pin alone after nodes carry the rotation;
+`--clear-mesh` removes the record (idempotent when already absent). Because the record write
+changes `workspace.json` after the import report, `hub-acceptance.sh` B2 accepts exactly the
+verified post-import mesh delta (the pre-mesh bytes still hash to the import manifest) and C1
+stays strict. The subsequent `hub-state.py` kit in §3 captures the record; to undo, clear/re-set
+with the hub stopped or restore the pre-write kit.
+
 ## 3. Verify the copy and the report pair
 
 ```bash
@@ -199,10 +244,11 @@ On `vm2` check the destination (B2): every file in the import report's after-man
 matching sha256/bytes — on 9VH **5 state files** (`workspace.json`, `tokens.json`, `devices.json`,
 `codes.json`, `connections.json`; absent `join-codes.json`/`peer-revocations.json` are not created),
 no extra files; dir `0700`, files `0600`, owner `summrise`; `workspace.json` has `hub` set by
-designate and its `mesh`
-unchanged from the source; no `sessions.json`, no seeds, no `operator.token` in `control/`; custody
-files in `secrets/` are 0600 and the epoch seed is not a root seed. `hub-acceptance.sh` re-checks
-all of this (B1/B2/B6/B8) with the two reports:
+designate and either its source `mesh` unchanged or the verified post-import mesh record written
+in §2b (B2 re-derives the pre-mesh bytes by removing `mesh` and requires them to hash/count to the
+import manifest; any other `workspace.json` change fails); no `sessions.json`, no seeds, no
+`operator.token` in `control/`; custody files in `secrets/` are 0600 and the epoch seed is not a
+root seed. `hub-acceptance.sh` re-checks all of this (B1/B2/B6/B8/C1) with the two reports:
 
 ```bash
 sudo scripts/deploy/hub-acceptance.sh \

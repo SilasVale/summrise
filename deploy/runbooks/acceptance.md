@@ -76,7 +76,10 @@ placeholders; ExecStart recorded), data dir separate from `/var/lib/summrise`; B
 inventory==import; B2
 control hashes vs import after-manifest (every present allowlist file: 5 on the real 9VH store —
 `workspace.json`, `tokens.json`, `devices.json`, `codes.json`, `connections.json`; absent
-`join-codes.json`/`peer-revocations.json` are empty/0 and not created), 0600/0700/owner, role/custody
+`join-codes.json`/`peer-revocations.json` are empty/0 and not created; when the source had no mesh
+record (the real 9VH case), `workspace.json` may differ only by the verified post-import `mesh`
+record added with `--set-mesh`, whose pre-mesh bytes still hash/count to the import manifest; a
+source mesh must match the manifest exactly and any other change fails), 0600/0700/owner, role/custody
 store_dir/min_epoch/
 subkey owner-only; B3 token call; B6 no root seed under hub data; B8 no sessions store; C1 broker
 print-pin ∈ workspace.mesh.pins + `mesh.broker`; C2 mesh units active+enabled, tailnet-only binds,
@@ -108,7 +111,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | # | Automated by | Manual / other evidence |
 |---|---|---|
 | B1 | `migrate-control-state.py compare` (also inside `hub-acceptance` B1 row) | `inventory-*.json`, `migrate-dryrun-*.json`, `migrate-import-*.json`; compare OK; save `compare.txt` |
-| B2 | `hub-acceptance` (`B2-control-hashes`, `B2-control-perms`, `B2-role-custody`; the last also requires the M4a root anchor file when `control.root_public_key_file` is named and checks the epoch certificate fills its 7-day `MAX_SUBKEY_CERT_AGE_MS` lifetime, prints `cert_epoch`/`age_h`/`left_h`, and counts `identity.key` as an allowed hub key by B6) | `control-files-<TS>.txt` (mode owner bytes sha256 name); `hub-ceremony.sh --check` output (`CHECK_OK`, `workspace grant_epoch`, cert age); source snapshot unchanged (hash manifest on vm2 after transfer); record `migration-files.txt`; `hub-state.py verify --kit <pre-cutover kit>` → `VERIFY_OK` |
+| B2 | `hub-acceptance` (`B2-control-hashes`, `B2-control-perms`, `B2-role-custody`; `B2-control-hashes` also accepts only the verified post-import mesh-record delta from `hub-ceremony.sh --set-mesh` — removing `mesh` must reproduce bytes hashing/counting to the import manifest — and fails any other `workspace.json` change; the last also requires the M4a root anchor file when `control.root_public_key_file` is named and checks the epoch certificate fills its 7-day `MAX_SUBKEY_CERT_AGE_MS` lifetime, prints `cert_epoch`/`age_h`/`left_h`, and counts `identity.key` as an allowed hub key by B6) | `control-files-<TS>.txt` (mode owner bytes sha256 name); `hub-ceremony.sh --check` output (`CHECK_OK`, `workspace grant_epoch`, cert age); source snapshot unchanged (hash manifest on vm2 after transfer); record `migration-files.txt`; `hub-state.py verify --kit <pre-cutover kit>` → `VERIFY_OK` |
 | B3 | `hub-acceptance` (`B3-token-call`) + `hub-token-proof.py` | `token-call.txt`: HTTP 200 JSON-RPC result, token minted before cutover, target + device id, `last_used`/audit evidence; token never printed |
 | B4 | — | `audit-pair.txt`: same call to a **node** target; exactly one authorization+audit begin/end at target, one ingress row at hub entry, **no** authorization row at hub; target admission; real device facts |
 | B5 | — | `enroll-grant-revoke.txt`: unspent pre-cutover code or fresh code (**9VH survey: 0 unspent codes → mint a fresh enrollment code before B5**); enroll spare node; mint at epoch `N`; call; revoke → refused; re-mint; exact API/page path |
@@ -122,7 +125,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 
 | # | Automated by | Manual / other evidence |
 |---|---|---|
-| C1 | `install-mesh-infra.sh --print-pin`, `hub-acceptance` (`C1-print-pin`, `C1-workspace-mesh`) | `broker.txt`: pin equals workspace `mesh.pins`; broker origin; record public pins |
+| C1 | `install-mesh-infra.sh --print-pin`, `hub-ceremony.sh --set-mesh --broker <url> --pin <pin>` (offline, hub stopped), `hub-acceptance` (`C1-print-pin`, `C1-workspace-mesh`) | `broker.txt`: pin equals workspace `mesh.pins`; broker origin; record public pins; `--set-mesh` output `MESH_OK`; one `workspace.mesh` audit row; an absent record fails C1 with the supported command (never hand-edit `workspace.json`) |
 | C2 | `hub-acceptance` (`C2-mesh-units`, `C2-mesh-binds`, `C2-broker-health`), `exposure-audit` | `mesh-binds.txt`: `ss -ltnp`; no `0.0.0.0`; no `--allow-public-bind`; broker `/health` answer |
 | C3 | — | `mesh-path.txt`: node registration visible at broker (`/lookup`,`/health` per mesh API), call over mesh, direct or relay path recorded; relay sees opaque only |
 | C4 | — | `node-mesh.txt`: `console.json` on 9VH/84T has broker/pins/relay config (redact token); service env/flag; node online at hub `/fleet` |

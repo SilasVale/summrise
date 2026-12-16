@@ -24,7 +24,8 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
    `root_public_key_file: "secrets/root.pub"`, `min_epoch: <N>`; `operator.token` stays in
    `secrets/operator.token` (B-2). The root anchor is public; the root seed never leaves the holder.
    `scripts/deploy/hub-ceremony.sh` wraps the M4a one-shot CLI (`--subkey-init`, `--sign-subkey`,
-   `--control-bump-epoch`, `--designate-hub`):
+   `--control-bump-epoch`, `--designate-hub`) and the B-7 offline mesh write (`--set-mesh`/
+   `--clear-mesh`):
    ```bash
    C="scripts/deploy/hub-ceremony.sh --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json"
    # C3 root anchor (public key; --root-public-key-file on install-hub copies it to secrets/root.pub):
@@ -102,6 +103,32 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
     `summrise-hub.service.bak-<prev>`), so `/health.version` is `2.1.0`, not the crate version.
     `hub-acceptance.sh --expected-release-sha` defaults to the installed
     `/opt/summrise-hub/summrise-device` sha and unit-scan asserts the ExecStart flags.
+12. **Workspace mesh record (B-7)** — migration stays import-only: `migrate-control-state.py`
+    preserves the source `mesh` absence and synthesizes nothing. After import/designate and once
+    Phase D has minted the broker pin, write the record with the **hub stopped** through the
+    offline one-shot wrapper (broker URL from `install-mesh-infra.sh`, pin from
+    `summrise-broker --print-pin --tls-identity /var/lib/summrise-hub/mesh/broker.key` or
+    `evidence/mesh-broker-pin.txt`):
+    ```bash
+    PIN="$(/opt/summrise-hub/summrise-broker --print-pin \
+      --tls-identity /var/lib/summrise-hub/mesh/broker.key | grep -Eo '[0-9a-f]{64}' | head -n 1)"
+    sudo -u summrise scripts/deploy/hub-ceremony.sh \
+      --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+      --device-binary /opt/summrise-hub/summrise-device --user summrise \
+      --set-mesh --broker https://100.85.163.159:8443 --pin "$PIN"
+    ```
+    Expected: `workspace mesh set: workspace=<id> hub=<hub> broker=https://100.85.163.159:8443
+    pins=<pin>` and `hub-ceremony: MESH_OK ...`. The device takes `control.lock` (a running hub
+    refuses `hub_store_locked`), requires the store hub-bound (`hub_unbound`/`hub_mismatch`),
+    validates through `Workspace::set_mesh` (mesh crate policy, 1-2 pins; repeat `--pin` for a
+    rotation), persists `workspace.json` atomically and appends one `workspace.mesh` audit row.
+    **No root anchor/subkey chain is required** for this admin write. The entry admin API
+    (`GET`/`POST`/`DELETE /workspace/mesh`, entry-asserted admin) still exists for page/assertion
+    clients; the offline path is the practical stopped-hub operator path. Never hand-edit
+    `workspace.json`. Because the write changes `workspace.json` after the import report,
+    `hub-acceptance.sh` B2 accepts exactly this verified mesh delta (the pre-mesh bytes still
+    hash to the import manifest) and C1 stays strict. Undo: `--clear-mesh` (or a previous
+    `--pin`/`--pin` set) with the hub stopped, or restore the pre-write `hub-state.py` kit.
 
 ## Phase A — Preconditions (no host change)
 
@@ -179,10 +206,13 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       and starts broker/relay; never emits `--allow-public-bind`/STUN.
 - [ ] Verify `ss -ltnp` tailnet-only for 8443/8444; `summrise-broker --print-pin --tls-identity …`
       equals the recorded pin; `curl -k https://100.85.163.159:8443/health` answers; units active+enabled.
-- [ ] After the control store is up (Phase E), set the workspace `mesh` record to
-      `{"broker":"https://100.85.163.159:8443","pins":["<pin>"]}` through the landed control admin path
-      (no console `POST /workspace/mesh`; never hand-edit a live store) if the migrated record is absent/stale;
-      verify via the control/directory read. Node `console.json` delivery + `SUMMRISE_MESH_RELAY` in Phase H/D.
+- [ ] Record the broker origin and pin for the workspace `mesh` record: the record itself is written
+      in Phase E step 5b, with the hub still stopped after import/designate, through
+      `hub-ceremony.sh --set-mesh --broker https://100.85.163.159:8443 --pin <pin>` (the offline
+      `--set-workspace-mesh` one-shot; never hand-edit `workspace.json`, and migration stays
+      import-only — it does not synthesize a `mesh` record). The entry admin API `GET`/`POST`/
+      `DELETE /workspace/mesh` still exists for page/assertion clients. Node `console.json`
+      delivery + `SUMMRISE_MESH_RELAY` in Phase H/D.
 - [ ] Record known limit: no STUN/reflector in 2.1.0; relayed-vs-direct call path in C3.
 
 ## Phase E — Cutover window (stop console, migrate, start hub, switch origin)
@@ -218,6 +248,26 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
        `--operator-token-dest /var/lib/summrise-hub/secrets/operator.token`, `--role-json
        /var/lib/summrise-hub/role.json` → `compare` OK. (Details: `control-store-migration.md`.)
        On any diff/refusal: STOP, do not start the hub.
+5b. [ ] **Workspace mesh record (B-7), hub still stopped**: with the broker URL from Phase D and the
+       pin from `summrise-broker --print-pin --tls-identity /var/lib/summrise-hub/mesh/broker.key`
+       (or `evidence/mesh-broker-pin.txt`), run:
+       ```bash
+       sudo -u summrise scripts/deploy/hub-ceremony.sh \
+         --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+         --device-binary /opt/summrise-hub/summrise-device --user summrise \
+         --set-mesh --broker https://100.85.163.159:8443 --pin "$PIN"
+       ```
+       Expect `workspace mesh set: workspace=<id> hub=<hub> broker=https://100.85.163.159:8443
+       pins=<pin>` and `hub-ceremony: MESH_OK ...`; `control/workspace.json` now carries `mesh`,
+       and `events.jsonl` has one `workspace.mesh` audit row. A running hub refuses
+       `hub_store_locked` (`control.lock`); an unbound/foreign store refuses
+       `hub_unbound`/`hub_mismatch`. Migration remains import-only (it does not synthesize a mesh
+       record); the entry admin API `GET`/`POST`/`DELETE /workspace/mesh` still exists for
+       page/assertion clients. Never hand-edit `workspace.json`. Phase F acceptance C1 verifies
+       `mesh.broker` and that `--print-pin` is in `mesh.pins`; B2 accepts only this verified
+       post-import mesh delta (pre-mesh bytes still match the import manifest). Any refusal
+       (`hub_store_locked`, `hub_unbound`, `hub_mismatch`, `invalid_mesh_*`,
+       `too_many_mesh_pins`, `workspace_persist_failed`) is a STOP; do not hand-edit the record.
 6. [ ] **Hub-state kit before start** (rollback/hub-move source; service still stopped):
        `sudo python3 scripts/deploy/hub-state.py backup --hub-data /var/lib/summrise-hub --kit
        /var/backups/summrise-hub-$TS --out $EV/hub-state-backup-$TS.json` → `BACKUP_OK`;
@@ -345,7 +395,8 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 
 ## STOP conditions (any → stop, do not advance pointer)
 
-Migration count/field/hash mismatch or designate failure; existing token fails at the hub origin;
+Migration count/field/hash mismatch or designate failure; mesh-record set failure or C1 failure;
+existing token fails at the hub origin;
 exposure/acceptance FAIL; audit continuity not proven; two authorization rows or missing target audit
 pair; stale-epoch refusal not demonstrated (B7); Electron/device drill red; origin/TLS/ingress not
 proven; old console still running or second control truth; missing/unsafe custody; root seed on a hub;

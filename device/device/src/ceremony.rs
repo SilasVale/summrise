@@ -16,6 +16,12 @@
 //!   `control.lock`, verify the store is bound to this hub at epoch N, chain-check the configured
 //!   N+1 subkey certificate under the floor, persist `grant_epoch = N + 1` and its audit row.
 //!   It starts no listener; the next hub start opens at N + 1 and publishes the new control fact.
+//! - `--set-workspace-mesh --data <data> (--broker <URL> --pin <hex> [--pin <hex>] | --clear)`:
+//!   with the hub **stopped**, take `control.lock`, verify the store is bound to this hub, run
+//!   `Workspace::set_mesh` (the mesh crate's broker/pin policy, at most two pins) or
+//!   `Workspace::clear_mesh`, persist `workspace.json` and its `workspace.mesh` audit row. The
+//!   actor is the workspace's own admin principal; no root anchor, subkey chain or epoch check
+//!   is needed. It starts no listener and prints the public broker/pins only.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -37,9 +43,16 @@ pub(crate) const SUBKEY_INIT_FLAG: &str = "--subkey-init";
 pub(crate) const SIGN_SUBKEY_FLAG: &str = "--sign-subkey";
 /// The stopped-hub offline epoch bump mode.
 pub(crate) const CONTROL_BUMP_EPOCH_FLAG: &str = "--control-bump-epoch";
+/// The stopped-hub offline workspace mesh record mode.
+pub(crate) const SET_WORKSPACE_MESH_FLAG: &str = "--set-workspace-mesh";
 
-/// The three ceremony modes, in the order `--help` lists them.
-const MODES: [&str; 3] = [SUBKEY_INIT_FLAG, SIGN_SUBKEY_FLAG, CONTROL_BUMP_EPOCH_FLAG];
+/// The four ceremony modes, in the order `--help` lists them.
+const MODES: [&str; 4] = [
+    SUBKEY_INIT_FLAG,
+    SIGN_SUBKEY_FLAG,
+    CONTROL_BUMP_EPOCH_FLAG,
+    SET_WORKSPACE_MESH_FLAG,
+];
 
 /// Whether the invocation names one of the one-shot ceremony modes. Checked before the serving
 /// configuration is parsed: a ceremony never serves and never needs `--install`.
@@ -94,8 +107,10 @@ pub(crate) async fn ceremony_main(args: &[OsString]) -> ExitCode {
         SUBKEY_INIT_FLAG => subkey_init(&args[1..]),
         SIGN_SUBKEY_FLAG => sign_subkey(&args[1..]),
         CONTROL_BUMP_EPOCH_FLAG => control_bump_epoch(&args[1..]).await,
+        SET_WORKSPACE_MESH_FLAG => set_workspace_mesh(&args[1..]).await,
         _ => Err(CeremonyError::usage(
-            "unknown ceremony mode (expected --subkey-init, --sign-subkey or --control-bump-epoch)",
+            "unknown ceremony mode (expected --subkey-init, --sign-subkey, --control-bump-epoch \
+             or --set-workspace-mesh)",
         )),
     };
     match result {
@@ -122,6 +137,8 @@ pub(crate) fn help_text() -> String {
         "  summrise-device --subkey-init --epoch <N> --key-out <file> [--pub-out <file>]",
         "  summrise-device --sign-subkey --root-key-file <seed> --epoch <N> --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>",
         "  summrise-device --control-bump-epoch --data <data> --expect-epoch <N>",
+        "  summrise-device --set-workspace-mesh --data <data> --broker <URL> --pin <hex> [--pin <hex>]",
+        "  summrise-device --set-workspace-mesh --data <data> --clear",
         "  summrise-device --designate-hub --data <data>",
         "  summrise-device --enroll <hub-url> <code>",
         "",
@@ -129,6 +146,10 @@ pub(crate) fn help_text() -> String {
         "  --subkey-init                 generate a fresh epoch subkey seed (0600) and print or write its public key; refuses an existing key file",
         "  --sign-subkey                 holder-side offline step: sign the epoch subkey certificate with the root seed; never prints the seed",
         "  --control-bump-epoch          stopped-hub offline bump N -> N+1 under control.lock; prints the new epoch",
+        "  --set-workspace-mesh          stopped-hub offline workspace mesh record write under control.lock; prints broker and pins",
+        "  --broker <URL>                mesh broker origin for --set-workspace-mesh (https needs a pin; plaintext only loopback/private)",
+        "  --pin <hex>                   broker public key for --set-workspace-mesh (64 lowercase hex; repeat for a rotation, max 2)",
+        "  --clear                       clear the workspace mesh record with --set-workspace-mesh (no --broker/--pin)",
         "  --epoch <N>                   epoch for --subkey-init and --sign-subkey (>= 1)",
         "  --key-out <file>              the new subkey seed file (0600, must not exist)",
         "  --pub-out <file>              write the subkey public key to a file instead of only stdout",
@@ -611,6 +632,146 @@ async fn control_bump_epoch(args: &[OsString]) -> Result<String, CeremonyError> 
     ))
 }
 
+/// `--set-workspace-mesh --data <data> --broker <URL> --pin <hex> [--pin <hex>]`, or
+/// `--set-workspace-mesh --data <data> --clear`. The hub must be stopped; the lock is
+/// authoritative. No root anchor or epoch check applies: this is the workspace's mesh record,
+/// not custody.
+async fn set_workspace_mesh(args: &[OsString]) -> Result<String, CeremonyError> {
+    let mut data: Option<PathBuf> = None;
+    let mut broker: Option<String> = None;
+    let mut pins: Vec<String> = Vec::new();
+    let mut clear = false;
+    let mut iter = args.iter();
+    while let Some(argument) = iter.next() {
+        let text = argument
+            .to_str()
+            .ok_or_else(|| CeremonyError::usage("arguments must be UTF-8"))?;
+        match text {
+            "--data" => data = Some(PathBuf::from(take_value(&mut iter, text)?)),
+            "--broker" => {
+                let value = take_value(&mut iter, text)?;
+                broker = Some(
+                    value
+                        .to_str()
+                        .ok_or_else(|| CeremonyError::usage("--broker must be UTF-8"))?
+                        .trim()
+                        .to_owned(),
+                );
+            }
+            "--pin" => {
+                let value = take_value(&mut iter, text)?;
+                pins.push(
+                    value
+                        .to_str()
+                        .ok_or_else(|| CeremonyError::usage("--pin must be UTF-8"))?
+                        .trim()
+                        .to_owned(),
+                );
+            }
+            "--clear" => clear = true,
+            other => {
+                return Err(CeremonyError::usage(format!(
+                    "unexpected argument '{other}' (usage: summrise-device --set-workspace-mesh \
+                     --data <data> --broker <URL> --pin <hex> [--pin <hex>] | --clear)"
+                )))
+            }
+        }
+    }
+    let data =
+        data.ok_or_else(|| CeremonyError::usage("--set-workspace-mesh needs --data <data>"))?;
+    if clear {
+        if broker.is_some() || !pins.is_empty() {
+            return Err(CeremonyError::usage(
+                "--clear cannot be combined with --broker or --pin",
+            ));
+        }
+    } else {
+        if broker.as_deref().is_none_or(str::is_empty) {
+            return Err(CeremonyError::usage(
+                "--set-workspace-mesh needs --broker <URL>",
+            ));
+        }
+        if pins.is_empty() {
+            return Err(CeremonyError::usage(
+                "--set-workspace-mesh needs at least one --pin <hex>",
+            ));
+        }
+    }
+    let role_config = RoleConfig::resolve(&data, RoleOverrides::default())
+        .map_err(|error| CeremonyError::usage(format!("the role facts are unusable: {error}")))?;
+    if role_config.role != Role::Hub {
+        return Err(CeremonyError::usage(
+            "requires the hub role: write <data>/role.json with \"role\": \"hub\"",
+        ));
+    }
+    if !data.join(crate::identity::IDENTITY_FILE).is_file() {
+        return Err(CeremonyError::refused(
+            "hub_identity_unusable",
+            format!(
+                "{} has no {}; the store cannot be bound to this hub",
+                data.display(),
+                crate::identity::IDENTITY_FILE
+            ),
+        ));
+    }
+    let identity = crate::identity::load_or_mint(&data).map_err(|error| {
+        CeremonyError::refused(
+            "hub_identity_unusable",
+            format!("the device identity cannot be used: {error}"),
+        )
+    })?;
+    let hub_node_id = identity.public_hex();
+    let now = crate::http::now_ms().max(0) as u64;
+    // Only the control directory is needed: the mesh record is admin state, not custody, so no
+    // root anchor load, subkey chain check or pin-floor resolution runs here (and a hub with a
+    // missing/stale certificate can still receive its mesh record while stopped).
+    let control = crate::hub::control_config_from_role(&data, &role_config);
+    let audit = crate::hub::DeviceControlAudit::new(&data);
+    if clear {
+        let cleared = summrise_control::offline::clear_mesh_offline(
+            &control.control_dir,
+            &hub_node_id,
+            &audit,
+            now,
+        )
+        .await
+        .map_err(|error| CeremonyError::refused(error.code(), error.to_string()))?;
+        if cleared.cleared {
+            Ok(format!(
+                "workspace mesh clear: workspace={} hub={} cleared=true broker={} pins={}",
+                cleared.workspace,
+                cleared.hub,
+                cleared.broker.as_deref().unwrap_or(""),
+                cleared.pins.join(",")
+            ))
+        } else {
+            Ok(format!(
+                "workspace mesh clear: workspace={} hub={} cleared=false",
+                cleared.workspace, cleared.hub
+            ))
+        }
+    } else {
+        let broker = broker.expect("checked above");
+        let outcome = summrise_control::offline::set_mesh_offline(
+            &control.control_dir,
+            &hub_node_id,
+            &broker,
+            &pins,
+            &audit,
+            now,
+        )
+        .await
+        .map_err(|error| CeremonyError::refused(error.code(), error.to_string()))?;
+        Ok(format!(
+            "workspace mesh set: workspace={} hub={} broker={} pins={}",
+            outcome.workspace,
+            outcome.hub,
+            outcome.broker,
+            outcome.pins.join(",")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_ceremony_modes_are_recognized_before_serving() {
+    fn only_the_four_ceremony_modes_are_recognized_before_serving() {
         for mode in MODES {
             assert!(is_ceremony(&args(&[mode])));
         }
@@ -641,6 +802,10 @@ mod tests {
             "--subkey-init",
             "--sign-subkey",
             "--control-bump-epoch",
+            "--set-workspace-mesh",
+            "--broker",
+            "--pin",
+            "--clear",
             "--epoch",
             "--root-public-key-file",
             "--subkey-certificate-file",
@@ -657,6 +822,58 @@ mod tests {
                 "help contains {needle}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn set_workspace_mesh_refuses_missing_or_contradictory_arguments_before_touching_data() {
+        // No data path: the usage error names the missing required flag, never a secret.
+        let error = set_workspace_mesh(&args(&[]))
+            .await
+            .expect_err("--data is required");
+        assert!(error.to_string().contains("--data"));
+        let error = set_workspace_mesh(&args(&["--data", "/nonexistent"]))
+            .await
+            .expect_err("--broker is required for a set");
+        assert!(error.to_string().contains("--broker"));
+        let error = set_workspace_mesh(&args(&["--data", "/nonexistent", "--broker", "https://x"]))
+            .await
+            .expect_err("at least one --pin is required for a set");
+        assert!(error.to_string().contains("--pin"));
+        let error = set_workspace_mesh(&args(&[
+            "--data",
+            "/nonexistent",
+            "--broker",
+            "https://x",
+            "--pin",
+            "aa",
+            "--pin",
+            "bb",
+        ]))
+        .await
+        .expect_err("a node role is refused before a record write");
+        assert!(
+            error.to_string().contains("requires the hub role"),
+            "{error}"
+        );
+        let error = set_workspace_mesh(&args(&[
+            "--data",
+            "/nonexistent",
+            "--clear",
+            "--broker",
+            "https://x",
+        ]))
+        .await
+        .expect_err("--clear cannot carry a broker");
+        assert!(error.to_string().contains("--clear cannot be combined"));
+        let error =
+            set_workspace_mesh(&args(&["--data", "/nonexistent", "--clear", "--pin", "aa"]))
+                .await
+                .expect_err("--clear cannot carry pins");
+        assert!(error.to_string().contains("--clear cannot be combined"));
+        let error = set_workspace_mesh(&args(&["--data", "/nonexistent", "--bogus"]))
+            .await
+            .expect_err("unknown flags are usage");
+        assert!(error.to_string().contains("unexpected argument '--bogus'"));
     }
 
     #[test]
