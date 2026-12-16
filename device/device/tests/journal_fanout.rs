@@ -1633,10 +1633,23 @@ async fn no_console_process_or_channel_serves_the_two_device_fixture() {
     let fx = Fixture::start().await;
 
     // 1. Process table: descendants of this test process only, so other lanes' processes are
-    //    not mistaken for this fixture's. The fixture runs the hub and node real binaries.
+    //    not mistaken for this fixture's. Cargo runs this target's tests in parallel by default,
+    //    so other `Fixture`s in this same test binary are also descendants; scope the table to
+    //    this fixture by its own temp root, which every launched device names in `--install`/
+    //    `--data`. The fixture runs exactly the hub and node real binaries.
     let descendants = descendants_of(std::process::id());
-    let console_like: Vec<&ProcessRow> = descendants
+    let fixture_root = fx.root().to_string_lossy().into_owned();
+    let fixture_processes: Vec<&ProcessRow> = descendants
         .iter()
+        .filter(|process| process.args.join(" ").contains(&fixture_root))
+        .collect();
+    assert!(
+        !fixture_processes.is_empty(),
+        "the fixture's own processes are in the descendant table: {descendants:?}"
+    );
+    let console_like: Vec<&ProcessRow> = fixture_processes
+        .iter()
+        .copied()
         .filter(|process| {
             process.argv0.contains("summrise-console")
                 || process
@@ -1649,8 +1662,9 @@ async fn no_console_process_or_channel_serves_the_two_device_fixture() {
         console_like.is_empty(),
         "no console process in the fixture tree: {console_like:?}"
     );
-    let devices: Vec<&ProcessRow> = descendants
+    let devices: Vec<&ProcessRow> = fixture_processes
         .iter()
+        .copied()
         .filter(|process| {
             process.argv0.ends_with("summrise-device")
                 || process
@@ -1664,7 +1678,7 @@ async fn no_console_process_or_channel_serves_the_two_device_fixture() {
         2,
         "the fixture runs exactly the hub and node device binaries: {descendants:?}"
     );
-    for process in &descendants {
+    for process in &fixture_processes {
         let command_line = process.args.join(" ");
         assert!(
             !command_line.contains("--console-url")
