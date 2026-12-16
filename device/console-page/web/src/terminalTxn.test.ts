@@ -8,8 +8,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { useReleasePageTxnOnUnmount } from "./terminalWorkspaceHelpers";
 import {
   PAGE_REQUIRED_NO_SESSION_TOOLS,
   PAGE_TXN_IDLE_MS,
@@ -348,6 +350,15 @@ describe("one hidden session-bound umbrella per device", () => {
     await vi.advanceTimersByTimeAsync(PAGE_TXN_IDLE_MS);
     expect(calls.filter((call) => call.name === "terminal.close").map((call) => call.args)).toEqual([{ id: "work-1" }]);
   });
+
+  it("closes the hidden session when the device-keyed workspace unmounts", async () => {
+    await callTool(grant, "files.list", {});
+    const ref = { current: grant };
+    const { unmount } = renderHook(() => useReleasePageTxnOnUnmount(ref));
+    unmount();
+    await vi.waitFor(() => expect(calls.some((call) => call.name === "terminal.close")).toBe(true));
+    expect(calls.filter((call) => call.name === "terminal.close").map((call) => call.args)).toEqual([{ id: "work-1" }]);
+  });
 });
 
 describe("adoption, re-begin and honest failures", () => {
@@ -382,8 +393,18 @@ describe("adoption, re-begin and honest failures", () => {
       message: expect.stringContaining("txn_already_open"),
       fromDevice: true
     });
-    expect(names()).toEqual(["terminal.create", "txn.begin", "terminal.close"]);
+    expect(names()).toEqual(["terminal.create", "txn.begin"]);
     expect(calls.some((call) => call.name === "files.list")).toBe(false);
+    // The refused session is kept: the next call re-begins on the same hidden session instead of
+    // creating another one and leaking a shell.
+    await expect(callTool(grant, "files.list", {})).rejects.toMatchObject({
+      message: expect.stringContaining("txn_already_open")
+    });
+    expect(names()).toEqual(["terminal.create", "txn.begin", "txn.begin"]);
+    expect(calls.filter((call) => call.name === "txn.begin").map((call) => call.args.session)).toEqual([
+      "work-1",
+      "work-1"
+    ]);
   });
 
   it.each([
@@ -442,6 +463,46 @@ describe("adoption, re-begin and honest failures", () => {
     ]);
   });
 
+  it("shares one recovery re-begin between concurrent callers with the same stale transaction", async () => {
+    let begins = 0;
+    handler = (call) => {
+      if (call.name === "terminal.create") return textResult({ id: "work-1" });
+      if (call.name === "txn.begin") {
+        begins += 1;
+        return textResult({ txn: `txn-${begins}` });
+      }
+      if (call.name === "files.list") {
+        return call.args.txn === "txn-1"
+          ? deviceRefusal("files.list: txn_ended: that transaction has ended; begin a new one")
+          : textResult([{ name: "ok", kind: "file", len: 0 }]);
+      }
+      if (call.name === "files.read") {
+        return call.args.txn === "txn-1"
+          ? deviceRefusal("files.read: txn_ended: that transaction has ended; begin a new one")
+          : textResult("recovered");
+      }
+      return defaultHandler(call);
+    };
+    const [listed, read] = await Promise.all([
+      callTool(grant, "files.list", {}),
+      callTool(grant, "files.read", { path: "a" })
+    ]);
+    expect(JSON.parse(listed)).toEqual([{ name: "ok", kind: "file", len: 0 }]);
+    expect(read).toBe("recovered");
+    // One create, one initial begin, one shared re-begin, and one retry per action.
+    expect(calls.filter((call) => call.name === "terminal.create")).toHaveLength(1);
+    expect(calls.filter((call) => call.name === "txn.begin").map((call) => call.args.session)).toEqual([
+      "work-1",
+      "work-1"
+    ]);
+    for (const name of ["files.list", "files.read"]) {
+      expect(calls.filter((call) => call.name === name).map((call) => call.args.txn)).toEqual([
+        "txn-1",
+        "txn-2"
+      ]);
+    }
+  });
+
   it("does not loop when the retry also fails on its transaction", async () => {
     let lists = 0;
     handler = (call) => {
@@ -493,15 +554,48 @@ describe("adoption, re-begin and honest failures", () => {
       if (call.name === "txn.begin") {
         return deviceRefusal("txn.begin: too_many_txns: too many transactions are open on this device; end one first");
       }
-      if (call.name === "terminal.close") return deviceRefusal("terminal.close: session_required: this call must ride a session");
       return defaultHandler(call);
     };
     await expect(callTool(grant, "files.list", {})).rejects.toMatchObject({
       message: "txn.begin: too_many_txns: too many transactions are open on this device; end one first",
       fromDevice: true
     });
-    expect(names()).toEqual(["terminal.create", "txn.begin", "terminal.close"]);
+    // No gated close is attempted: the session is kept for the next begin.
+    expect(names()).toEqual(["terminal.create", "txn.begin"]);
     expect(calls.some((call) => call.name === "files.list")).toBe(false);
+  });
+
+  it("keeps a freshly created hidden session when its begin fails, and reuses it on the next call", async () => {
+    let creates = 0;
+    let begins = 0;
+    handler = (call) => {
+      if (call.name === "terminal.create") {
+        creates += 1;
+        return textResult({ id: `work-${creates}` });
+      }
+      if (call.name === "txn.begin") {
+        begins += 1;
+        if (begins === 1) {
+          return deviceRefusal("txn.begin: too_many_txns: too many transactions are open on this device; end one first");
+        }
+        return textResult({ txn: "txn-recovered" });
+      }
+      return defaultHandler(call);
+    };
+    await expect(callTool(grant, "files.list", {})).rejects.toMatchObject({
+      message: "txn.begin: too_many_txns: too many transactions are open on this device; end one first"
+    });
+    expect(names()).toEqual(["terminal.create", "txn.begin"]);
+
+    await callTool(grant, "files.list", {});
+    expect(creates).toBe(1);
+    expect(calls.filter((call) => call.name === "terminal.create")).toHaveLength(1);
+    expect(calls.filter((call) => call.name === "txn.begin").map((call) => call.args.session)).toEqual([
+      "work-1",
+      "work-1"
+    ]);
+    expect(calls.at(-1)?.args).toEqual({ txn: "txn-recovered" });
+    expect(calls.some((call) => call.name === "terminal.close")).toBe(false);
   });
 
   it("surfaces the device's sentence when a fresh hidden session dies before its begin", async () => {
@@ -516,7 +610,7 @@ describe("adoption, re-begin and honest failures", () => {
       message: "txn.begin: unknown_session: that session is unknown or has been closed",
       fromDevice: true
     });
-    expect(names()).toEqual(["terminal.create", "txn.begin", "terminal.close"]);
+    expect(names()).toEqual(["terminal.create", "txn.begin"]);
     expect(calls.some((call) => call.name === "files.list")).toBe(false);
   });
 
@@ -600,6 +694,66 @@ describe("the hidden session never reaches the page's terminal list", () => {
     expect(await callTool(grant, "terminal.list", {})).toBe(JSON.stringify(rows));
   });
 
+  it("keys the hidden id by device: A's in-flight hidden session-1 cannot hide B's real session-1", async () => {
+    const deviceA: Grant = { deviceId: "device-a", envelope: null };
+    const deviceB: Grant = { deviceId: "device-b", envelope: null };
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let writeStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    handler = async (call) => {
+      if (call.name === "terminal.create") return textResult({ id: "session-1" });
+      if (call.name === "txn.begin") return textResult({ txn: `txn-${call.deviceId}` });
+      if (call.name === "terminal.close") return textResult({ closed: true });
+      if (call.name === "files.list") return textResult([]);
+      if (call.name === "files.write") {
+        writeStarted();
+        await writeGate;
+        return textResult({ path: "x", bytes: 1 });
+      }
+      if (call.name === "terminal.list") {
+        return textResult(
+          call.deviceId === "device-b"
+            ? [{ id: "session-1", kind: "pty", started_at_ms: 1, goal: { text: "the operator's terminal session" } }]
+            : [{ id: "session-1", kind: "pty", started_at_ms: 1, goal: { text: PAGE_TXN_SESSION_GOAL } }]
+        );
+      }
+      return defaultHandler(call);
+    };
+
+    await callTool(deviceA, "files.list", {});
+    const write = callTool(deviceA, "files.write", { path: "x", content: "y" });
+    await started;
+    // The device switch unmounts A's workspace and asks for cleanup, but A's write is still in
+    // flight, so the close is deferred and A's hidden `session-1` is still remembered for A.
+    void releasePageTxn("device-a", { reason: "device-switch" });
+    expect(calls.some((call) => call.name === "terminal.close")).toBe(false);
+
+    // B's own real `session-1` (a different device, same per-device id) must stay visible.
+    const bRows = JSON.parse(await callTool(deviceB, "terminal.list", {}));
+    expect(bRows).toEqual([
+      { id: "session-1", kind: "pty", started_at_ms: 1, goal: { text: "the operator's terminal session" } }
+    ]);
+    // A row without its goal is still filtered by the id — but only on the device that owns it.
+    const idOnly = [{ id: "session-1", kind: "pty" }];
+    expect(filterPageSessions(idOnly, "device-b")).toEqual(idOnly);
+    expect(filterPageSessions(idOnly, "device-a")).toEqual([]);
+    // A's own list still hides A's hidden session while its release waits.
+    expect(JSON.parse(await callTool(deviceA, "terminal.list", {}))).toEqual([]);
+
+    // Once A's in-flight work settles, cleanup closes A's session and B's remains untouched.
+    releaseWrite();
+    await write;
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.name === "terminal.close" && call.deviceId === "device-a")).toBe(true)
+    );
+    expect(JSON.parse(await callTool(deviceB, "terminal.list", {}))).toEqual(bRows);
+  });
+
   it("exposes the row predicate for the workspace's own filter", () => {
     const rows = [
       { id: "work-1", kind: "pty", goal: { text: PAGE_TXN_SESSION_GOAL } },
@@ -607,6 +761,9 @@ describe("the hidden session never reaches the page's terminal list", () => {
     ];
     expect(filterPageSessions(rows)).toEqual([rows[1]]);
     expect(filterPageSessions([{ id: "x", kind: "pty" }])).toEqual([{ id: "x", kind: "pty" }]);
+    // Without a device, an id-only row is never hidden by a module-global id set: only the goal
+    // marks a hidden session, and callers that know their device pass it.
+    expect(filterPageSessions([{ id: "x", kind: "pty" }], "device-x")).toEqual([{ id: "x", kind: "pty" }]);
   });
 });
 
