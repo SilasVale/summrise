@@ -35,10 +35,13 @@ export const PRINCIPAL_CREDENTIAL_HEADER = "x-summrise-principal-credential";
 
 /// How close to expiry an assertion is treated as stale: re-mint before using it.
 ///
-/// The device allows `CLOCK_SKEW_MS` (5 min) around both ends of the window, so a
-/// proof made in the last five minutes could be judged after the assertion's own
-/// expiry by a peer whose clock is ahead. The page asks again instead.
-export const ASSERTION_REFRESH_SKEW_MS = 5 * 60 * 1000;
+/// A mint's default TTL is five minutes (`DEFAULT_TTL_MS`), and the device verifier tolerates
+/// `CLOCK_SKEW_MS` (five minutes) around both ends of the assertion window. Refreshing only in
+/// the last minute keeps a freshly minted assertion reusable across the first four minutes
+/// (a refresh skew equal to the TTL makes every fresh assertion stale at once, so every request
+/// re-mints), while the verifier's five-minute skew still accepts a credential presented by a
+/// page whose clock runs behind. Do not raise this back to the TTL.
+export const ASSERTION_REFRESH_SKEW_MS = 60 * 1000;
 
 /// The claims a `PrincipalAssertion v1` carries, as the console mint answers them.
 ///
