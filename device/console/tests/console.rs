@@ -4,8 +4,6 @@
 
 mod common;
 
-#[path = "console/auth_session.rs"]
-mod auth_session;
 #[path = "console/compression.rs"]
 mod compression;
 #[path = "console/health.rs"]

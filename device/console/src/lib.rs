@@ -1,15 +1,19 @@
-//! The operator-side console: one service that authenticates the operator, keeps the console
-//! session, forwards an operator's MCP exchange over the device's own outbound channel, and reads
-//! the operation's records. It serves no page: the device entry is the page origin since C5c-3.
+//! The operator-side console: a service that answers health, the device channel and the staged
+//! installer. It serves no page: the device entry is the page origin since C5c-3. It keeps no
+//! browser session: a browser signs in at the hub entry, and the only operator identity the console
+//! believes is the entry principal the entry dispatch verified in-process. The typed operator
+//! token is the hub control role's custody, not the console's. The J reads (`/audit*`, `/journal*`,
+//! `/denials`) retired here in T4b and are served by the hub entry (S4b).
 //!
 //! The control plane (hosted workspace stores, enrollment, the device registry, grants, tokens,
-//! workspace/member routes, mesh status and the principal-assertion mint) lives in
-//! `summrise-control` since C5b M3b; this crate keeps only the console rows the later slices still
-//! own (C5c sessions, the device channel, C5e installer, `/health`) until C5d retires the console.
-//! The J reads (`/audit*`, `/journal*`, `/denials`) retired here in T4b and are served by the hub
-//! entry (S4b). Storage is the atomic JSON file (`sessions.json`) plus the append-only records
-//! (`audit.db` for authenticated actions and `denials.db` for failed authentication); a legacy
-//! `audit.jsonl`/`denials.jsonl` is imported once on first open.
+//! workspace/member routes, mesh status, the principal-assertion mint and the operator-token /
+//! login-code / refresh exchange) lives in `summrise-control` since C5b M3b and C5c-1/2; this crate
+//! keeps only the console rows the later slices still own (C5d channel, C5e installer, `/health`)
+//! until C5d/C5e retires the console. Storage is the append-only records (`audit.db` for
+//! authenticated actions and `denials.db` for failed authentication) plus the domain stores the
+//! surviving rows read; a legacy `audit.jsonl`/`denials.jsonl` is imported once on first open.
+//! The legacy console session store is never read or written at runtime: only the legacy reader in
+//! `migration.rs` names it, for snapshot/rollback (C5d/C5e).
 //!
 //! The embedded page itself lives in `summrise-console-page` as a static role (the built page and
 //! its brand assets) and is served by the device entry at `/`, `/app`, the icon paths and `/events`;
@@ -21,7 +25,6 @@
 
 mod activity;
 mod audit;
-mod auth;
 mod channels;
 mod config;
 pub mod cutover;
@@ -47,13 +50,14 @@ pub mod testing;
 // the list is domain-only (`summrise_control::{serve, preauth, token, identity}` are not named
 // here or anywhere else in the console).
 pub use summrise_control::{
-    assertion, codes, devices, directory, grants, joins, revocations, router, tokens, workspace,
+    assertion, codes, devices, directory, grants, revocations, router, tokens, workspace,
 };
 
 pub use config::{
     Config, ConfigError, StartupError, SubkeyConfig, BIND_FLAG, DEFAULT_BIND, DEFAULT_PORT,
 };
 pub use devices::Device;
+pub use entry::EntryPrincipal;
 pub use grants::{
     canonical_message, Grant, GrantEnvelope, MAX_GRANT_LIFETIME_S, MIN_GRANT_LIFETIME_S,
 };

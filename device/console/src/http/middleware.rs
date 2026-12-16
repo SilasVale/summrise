@@ -6,8 +6,8 @@
 use super::*;
 
 /// Every answer this console gives is for one request, and a cache that disagrees is how a browser
-/// keeps running yesterday's page — or yesterday's `{"authenticated":false}` — after a deploy or a
-/// login. One layer says so instead of a list of routes that has to stay complete as routes are added.
+/// keeps running yesterday's answer after a deploy. One layer says so instead of a list of routes
+/// that has to stay complete as routes are added.
 ///
 pub(super) async fn no_store(
     request: axum::extract::Request,
@@ -18,8 +18,8 @@ pub(super) async fn no_store(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
     );
-    // The credential-entry surface must not be frameable: a clickjacked token box is the one way a
-    // page this small can leak the operator secret.
+    // No console answer may be framed: the installer facts and download and the health counts must
+    // not be clickjacked into a page that draws them as its own.
     response.headers_mut().insert(
         header::X_FRAME_OPTIONS,
         axum::http::HeaderValue::from_static("DENY"),
@@ -27,9 +27,9 @@ pub(super) async fn no_store(
     // **THE BROWSER MITIGATES NOTHING IT WAS NOT TOLD.** `X-Frame-Options` was the only one of these
     // the console sent (measured 2026-10-29: `x-frame-options`, `cache-control`, `content-type`).
     // A browser that sniffs is a browser that can run what the console meant as a download; a
-    // console page can carry a device id in its path, and a referrer leaks it to whatever the page
-    // links to. The CSP line constrains nothing the console does — no frames, no plugins, no base
-    // rewrite — so the inline terminal bootstrap keeps working.
+    // console route can carry a device id in its path, and a referrer leaks it to whatever the
+    // page links to. The CSP line constrains nothing the console does — no frames, no plugins, no
+    // base rewrite.
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         axum::http::HeaderValue::from_static("nosniff"),

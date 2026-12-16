@@ -16,10 +16,10 @@ The hub is the device runtime:
   the same endpoint as `<namespace>.<tool>`, under the same token and in the same record.
 - **`summrise-launch`** starts, restarts, updates and repairs the app. It is the only process that
   writes `<install>/summrise-device.exe`, so an update cannot race the process it replaces.
-- **`summrise-console`** is the window and the door: it signs the operator in and keeps the console
-  session, proxies MCP to each device, reads each device's live tool list for the page, and reads
-  the operation's audit and journal rows. It does not serve the page, execute tools or own plugin
-  state.
+- **`summrise-console`** is the remaining console service: the device channel, the staged
+  installer and (until C5e retires it) the legacy stores. It keeps no browser session: a browser
+  signs in at the hub entry, and the console believes only the entry principal the entry
+  dispatched in-process. It does not serve the page, execute tools or own plugin state.
 - **`summrise-helper`** is the Electron-owned Windows native child: it launches Chrome in the
   user's session and captures that session's screen, under a lease from the desktop host. The one
   visible desktop shell is Electron, **`device/desktop-electron`** (`SummriseDesktop.exe`, pinned
@@ -43,8 +43,8 @@ The console has four global destinations and a workspace for the selected machin
 from Overview, Device and the account menu. The account menu holds the console version, the console
 URL, the docs link, Tokens and sign out.
 
-Behind the page, the console owns one local workspace - the tenancy unit that owns its devices,
-tokens and sessions. `workspace.json` persists its id and name, a principal count, explicit device
+Behind the page, the console owns one local workspace - the tenancy unit that owns its devices and
+tokens. `workspace.json` persists its id and name, a principal count, explicit device
 grants and an optional policy. The policy is `Open` (the single-owner default: a same-workspace
 member may call every service) or `Strict` (the multi-principal default: a call needs an explicit
 grant); the profile in force is an admin's explicit choice when set, else one principal is Open and
@@ -124,9 +124,8 @@ one `entry_route` ingress row per remote attempt; its own device is read in-proc
 rows or pair. Device resolution is ownership-only console parity and malformed/unknown/foreign ids
 answer one identical 404; read presence is tri-state (`Online`/`Offline`/`Unknown`, production
 `Unknown` until a presence source is wired, so the dial decides). `/denials` is retired at the hub
-entry (unknown-route 404, no store read). The console's own J routes are retired from the
-console (T4b): the console mounts no `/audit*`/`/journal*`/`/denials` row, the hub entry is the only
-origin that serves the seven J routes, and `/denials` stays retired. No page source or bundle
+entry (unknown-route 404, no store read). The console's own eight J rows were retired in T4b: the
+hub entry is the only J origin, and the console mounts no J route. No page source or bundle
 changes.
 
 **The console process location is staged too (P6-D2).** The live console this release is the
@@ -144,14 +143,6 @@ relay-splice pin are unchanged, and the relay and the STUN reflector stay untrus
 does not authenticate clients, hide metadata from the broker host, or rate-limit `/lookup`.
 
 ## Console roles (A2)
-
-**Status after T4b/S5 P2–P3/C5c-3.** The console now mounts only eight rows
-(`/health`, `/auth`, `/session`, `/logout`, `/devices/:id/channel`, `/join`,
-`/installer`, `/installer/download`); C5c-5 retires the session rows, S5 P4
-retires the channel, and C5e deletes the crate. The control plane (directory,
-token minting, route issuance, audit index) and the J reads live in the hub
-entry / control role; the paragraphs below record the A2 boundary history and
-are superseded wherever they name a console J route or transaction book.
 
 The console process plays three roles - directory, token minting and relay (the architecture
 design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
@@ -185,21 +176,22 @@ grows, so this section cites symbols, not lines (r48 audit m2).
 - **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
   in-flight calls, streams and the directory; the device channel route is `device_channel` in
   `device/console/src/http/registration.rs`. S5 P2/P3 retired the Ops workspace, the console's
-  MCP doors, the terminal stream and the live tool catalogue, and T4b retired the console's eight
-  J rows (`/audit*`, `/journal/*`, `/denials`): after T4b the channel remains only for the
-  device channel row (S5 P4 retires it). The remaining bearer reader is
-  `device/console/src/mcp.rs` (`bearer_value` for the denial log); the console side keeps no
-  transaction book or J exchange. The hub entry serves the J reads from the control role and its
-  audit index (`device/device/src/entry/reads/**`).
+  MCP doors, the terminal stream and the live tool catalogue; T4b retired the audit/journal read
+  exchange that rode the channel; C5c-5 retired the console `/auth` exchange boundary and its
+  browser session. After T4b/C5c-5 the channel has no remaining console wire consumer: it leaves
+  with C5d's channel stack. The remaining bearer readers are `device/console/src/mcp.rs`
+  (`bearer_value` for the denial log's credential fingerprint) and the channel's device-token
+  check in `http/identity.rs`; the console keeps no transaction book (`TxnBook` left with T4b).
 
 **Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
-The hub entry's J reads resolve devices through the control role and its audit index, not a
-console relay. The page host is
-not a console role: the static page crate (`summrise-console-page`) is mounted by the device entry,
-which owns `/events` and `/next`.
+The page host is not a console role: the static page crate (`summrise-console-page`) is mounted by
+the device entry, which owns `/events` and `/next`. The console keeps no browser session either: a
+browser signs in at the hub entry, whose own `entry-sessions.json` is the only browser-session
+file; a legacy `<data>/sessions.json` is never read or written at runtime (the legacy reader in
+`migration.rs` only names it for snapshot/rollback).
 
 **Page host moved out (C5c-3).** The console's page glue — the mount of the page router, its reads
 and the `/events` gate — is deleted with the console page; the entry serves the page and the static
@@ -245,7 +237,7 @@ device/
   bus/               the record's change feed: envelopes, sequence, replay-then-live subscription
   launch/            the supervisor and the only writer of the app binary
   device/            the app: capabilities, local HTTP/MCP, the console channel, the plugin host
-  console/           the window: operator sessions, enrollment, tokens, the device channel, audit, React page
+  console/           the remaining console service: the device channel, the installer, legacy stores; no page, no browser session
   console-page/      the embedded static page role: the built page and its brand assets (the entry serves it)
   console-logic/     the console page's decisions, in Rust
   mesh/              the device-to-device mesh: pinned QUIC identities, frames, a signed rendezvous
@@ -294,10 +286,12 @@ so the address bar settles on the real destination after one navigation.
 ## Console HTTP routes
 
 The console serves one HTTP surface from its control role in
-`device/console/src/http/console.rs`: **8 method+path pairs over 8 paths** after S5 P2/P3
-retired the Ops rows, the console MCP doors, the terminal stream, `/activity/shot` and
-`/fleet/:id/tools`, and T4b retired the eight console J rows (`/audit*`, `/journal*`, `/denials`).
-The complete table — each row's auth class, purpose and response shape,
+`device/console/src/http/console.rs`: **4 method+path pairs over 4 paths** — `/health`,
+`/devices/:id/channel`, `/installer` and `/installer/download` — after S5 P2/P3 retired the Ops
+rows, the console MCP doors, the terminal stream, `/activity/shot` and `/fleet/:id/tools`, T4b
+retired the eight J rows (`/audit*`, `/journal*`, `/denials`) and C5c-5 retired the four browser
+session rows (`/auth`, `/session`, `/logout`, `/join`). The complete table — each row's auth class,
+purpose and response shape,
 grouped by area, plus every public route and its justification — is
 [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
 step with it. The page and its brand assets are not console routes: the device entry is their
@@ -312,7 +306,9 @@ in-process by the hub entry; the console no longer serves `POST /principal/asser
 [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries no mint row. The console keeps only the forwarding
 side of the credential on its MCP frame path (`SUMMRISE_C1_ASSERTIONS=1`), and a device reads the
 credential frame member with `SUMMRISE_C1_VERIFY=1`; with either flag off the legacy path is
-unchanged, and the session, token and grant paths are untouched.
+unchanged, and the token and grant paths are untouched. The console keeps no browser session
+(C5c-5): `/auth`, `/session`, `/logout` and `/join` are closed 404s here, the entry owns browser
+sign-in, and the console reads no cookie or operator token.
 
 | Hop | What moves | Proving tests |
 |---|---|---|

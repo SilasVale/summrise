@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use summrise_console::{Config, Console};
 
-const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
 const GRANT_SEED: [u8; 32] = [0x32; 32];
 
 fn hex(bytes: &[u8]) -> String {
@@ -64,8 +63,6 @@ async fn an_adopted_token_is_persisted_with_its_owner_and_no_workspace() {
     use sha2::Sha256;
 
     let dir = TempDir::new("owner-load");
-    let operator = dir.join("operator.token");
-    write_private(&operator, format!("{}\n", hex(&OPERATOR_TOKEN)));
     let grant = dir.join("grant.key");
     write_private(&grant, format!("{}\n", hex(&GRANT_SEED)));
     let data = dir.join("data");
@@ -91,7 +88,6 @@ async fn an_adopted_token_is_persisted_with_its_owner_and_no_workspace() {
     );
 
     let config = Config {
-        operator_token_file: operator,
         grant_key_file: grant,
         subkey: None,
         data: data.clone(),

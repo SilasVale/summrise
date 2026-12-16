@@ -21,9 +21,10 @@
 use axum::http::StatusCode;
 use serde_json::Value;
 
+use crate::entry::EntryPrincipal;
 use crate::grants::{self, GrantEnvelope};
 use crate::tokens::{Draft, TokenScope};
-use crate::workspace::Role;
+use crate::workspace::{PrincipalId, Role};
 use crate::Console;
 
 /// The local workspace as the console currently holds it.
@@ -229,31 +230,12 @@ pub async fn seed_token(
     Ok(body)
 }
 
-/// Mint one join code for the local workspace at `role`, as `POST /members/join-codes` did, so a
-/// kept `/join` test can redeem it: the store row plus the one `workspace.join_code` audit row.
-pub async fn seed_join_code(
-    console: &Console,
-    role: Role,
-    now_ms: u64,
-) -> Result<(String, u64), String> {
-    let workspace = console.inner.workspace_id();
-    let issued = {
-        let mut joins = console
-            .inner
-            .joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        joins.issue(now_ms, &workspace, role)
-    }
-    .map_err(refusal)?;
-    console
-        .inner
-        .record(
-            "workspace.join_code",
-            None,
-            StatusCode::OK,
-            Some("join-code-issued"),
-        )
-        .await;
-    Ok(issued)
+/// The in-process entry principal seam: a request carrying this extension is the one operator
+/// identity the console's surviving operator rows (`/installer*`) believe.
+///
+/// It is the existing entry seam, not a session replacement: no HTTP header, cookie or route can
+/// produce the extension, the console keeps no browser session, and anonymous requests still get
+/// 401 plus a denial row. Tests insert it with `Request::extensions_mut().insert(...)`.
+pub fn entry_principal(principal: PrincipalId) -> EntryPrincipal {
+    EntryPrincipal { principal }
 }

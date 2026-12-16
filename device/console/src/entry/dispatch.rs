@@ -66,12 +66,11 @@ impl FeedKey {
 
 /// The identity an entry handler verified, inserted into the request it runs.
 ///
-/// It is insertable only by this module - a header can never produce it - and it ranks before an
-/// ordinary session in [`crate::http`]'s identity read.
+/// It is insertable only by this module - a header, cookie or route can never produce it - and it
+/// is the one operator identity [`crate::http`] believes: the console keeps no browser session to
+/// rank before it. The fields stay crate-private; `testing::entry_principal` is the test seam.
 #[derive(Clone, Debug)]
-pub(crate) struct EntryPrincipal {
-    /// The email the assertion named, when it named one.
-    pub(crate) email: Option<String>,
+pub struct EntryPrincipal {
     /// The member it claimed to be.
     pub(crate) principal: PrincipalId,
 }

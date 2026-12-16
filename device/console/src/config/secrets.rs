@@ -9,15 +9,13 @@ use ed25519_dalek::SigningKey;
 
 use crate::hex;
 
-use super::{
-    DATA_FLAG, GRANT_KEY_FLAG, OPERATOR_TOKEN_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
-};
+use super::{DATA_FLAG, GRANT_KEY_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG};
 
 /// Why the service could not start.
 ///
-/// The operator token and grant key are fatal: there is no development mode in which the console
-/// invents one, because a service that starts with an unusable credential is the failure this
-/// service exists to prevent.
+/// The grant key is fatal: there is no development mode in which the console invents one, because
+/// a service that starts with an unusable credential is the failure this service exists to
+/// prevent. The console reads no operator token: that custody is the hub control role's.
 #[derive(Debug)]
 pub enum StartupError {
     /// A secret file could not be read.
@@ -68,19 +66,6 @@ pub enum StartupError {
         /// What is wrong with it.
         reason: String,
     },
-    /// An environment variable held a value outside its closed domain.
-    ///
-    /// The startup reads of `SUMMRISE_CONSOLE_ALLOWED_ORIGINS` and
-    /// `SUMMRISE_CONSOLE_SECURE_COOKIE` fail through this variant rather than
-    /// silently falling back: an operator who typed a value meant it, and a
-    /// mis-typed origin list or Secure mode must not quietly become a
-    /// different security posture.
-    EnvValue {
-        /// The environment variable's name.
-        name: &'static str,
-        /// The value as given.
-        value: String,
-    },
 }
 
 impl fmt::Display for StartupError {
@@ -108,7 +93,6 @@ impl fmt::Display for StartupError {
             StartupError::EnrollmentCodes { path, reason } => {
                 write!(f, "enrollment codes {}: {reason}", path.display())
             }
-            StartupError::EnvValue { name, value } => write!(f, "{name}: {value}"),
         }
     }
 }
@@ -121,13 +105,6 @@ impl std::error::Error for StartupError {
             _ => None,
         }
     }
-}
-
-/// Read the operator token: 32 bytes of hex, with the trailing newline an editor or installer
-/// leaves behind. The file must be private: whoever can read it can mint sessions and grants.
-pub(crate) fn load_operator_token(path: &Path) -> Result<[u8; 32], StartupError> {
-    check_private_file(OPERATOR_TOKEN_FLAG, path)?;
-    parse_secret(OPERATOR_TOKEN_FLAG, path)
 }
 
 /// Read the grant key's seed. The file must be private: a grant key another account can read is a

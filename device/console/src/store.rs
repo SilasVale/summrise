@@ -34,7 +34,7 @@ where
 {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     // A non-credential store may ask for the previous complete contents beside the new file; the
-    // credential-grade files (the session store) pass `backup = false` and keep no `.bak`.
+    // credential-grade stores pass `backup = false` and keep no `.bak`.
     if backup && path.exists() {
         let _ = fs::copy(path, backup_path(path));
     }
