@@ -993,6 +993,11 @@ function replyFor(request, url) {
     if (name === 'terminal.create') {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ id: 'shot-pty-1' }) }] } });
     }
+    // The page's terminal work rides the session's transaction: it begins one after
+    // `terminal.create`, and `terminal.close` ends that transaction with the session.
+    if (name === 'txn.begin') {
+      return json({ result: { content: [{ type: 'text', text: JSON.stringify({ txn: 'shot-txn-1', started_at_ms: NOW, goal_at_start: null }) }] } });
+    }
     if (name === 'terminal.resize') {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ rows: 24, cols: 80 }) }] } });
     }

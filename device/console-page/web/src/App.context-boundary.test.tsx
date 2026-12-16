@@ -63,6 +63,7 @@ function answer(call: Call): Response {
     return tool({ data: args.cursor === 0 ? (call.device_id === A.id ? "A-output\n" : "B-output\n") : "", cursor: 9, alive: true });
   }
   if (name === "terminal.create") return tool({ id: "session-1" });
+  if (name === "txn.begin") return tool({ txn: "txn-session-1" });
   if (name === "terminal.resize") return tool({ rows: 24, cols: 80 });
   if (name === "terminal.write") return tool({ written: 1 });
   if (name === "terminal.close") return tool({ closed: true });
