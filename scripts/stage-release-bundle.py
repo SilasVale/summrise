@@ -10,14 +10,21 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ROLES = ('launch', 'device', 'setup')
+# The final 2.1.0 role contract, in the canonical order the contract test and deploy tooling use.
+ROLES = ('launch', 'device', 'helper', 'desktop', 'hub', 'broker', 'relay', 'setup')
+# Windows-role artifact sidecars are signed with the launcher key; Linux artifacts with the
+# release key. The release document and inventory always use the release key.
+LINUX_ROLES = ('hub', 'broker', 'relay')
 INVENTORY, INVENTORY_SIG, SUMS, READY = 'inventory.json', 'inventory.sidecar.json', 'SHA256SUMS', 'READY'
 # The release sources that decide what the verifier accepts. The bundle records their bytes so a
 # reader can say which source built the command that signed it. `src/document.rs` is the module
 # that implements document::verify_at, the policy freshness check and the two inner signatures,
 # so a drift there must be visible to the comparison rather than only through the CLI bytes.
+# Six files: the release binary split into main/commands on 2026-12-15; both halves are pinned so
+# the recorded source root is the live tree a real release stages against.
 RELEASE_SOURCE_FILES = ('src/verify.rs', 'src/lib.rs', 'src/document.rs',
-                        'src/bin/summrise-release.rs', 'tests/cli.rs')
+                        'src/bin/summrise-release/main.rs',
+                        'src/bin/summrise-release/commands.rs', 'tests/cli.rs')
 
 
 def require(condition, message):
@@ -116,12 +123,30 @@ def require_cli_pin_pair(a, role):
 
 
 def sidecar(name):
-    return str(Path(name).with_suffix('.sidecar.json'))
+    # `.exe`/`.zip`/`.json` replace their extension; extensionless Linux names append. Never
+    # `with_suffix` for the Linux names: the version contains dots, so it would eat the tail.
+    for extension in ('.exe', '.zip', '.json'):
+        if name.endswith(extension):
+            return name[:-len(extension)] + '.sidecar.json'
+    return name + '.sidecar.json'
+
+
+def artifact_name(role, a):
+    if role == 'desktop':
+        return f'SummriseDesktop-{a.version}-{a.channel}.zip'
+    if role == 'setup':
+        return f'SummriseSetup-{a.version}-{a.channel}.exe'
+    if role in LINUX_ROLES:
+        return f'summrise-{role}-{a.version}-{a.channel}-linux-x86_64'
+    return f'summrise-{role}-{a.version}-{a.channel}.exe'
+
+
+def role_key(role):
+    return 'release' if role in LINUX_ROLES else 'launcher'
 
 
 def layout(a):
-    artifacts = {role: (f'SummriseSetup-{a.version}-{a.channel}.exe' if role == 'setup' else
-                       f'summrise-{role}-{a.version}-{a.channel}.exe') for role in ROLES}
+    artifacts = {role: artifact_name(role, a) for role in ROLES}
     doc = f'release-{a.version}-{a.channel}.json'
     files = set(artifacts.values()) | {sidecar(n) for n in artifacts.values()} | {doc, sidecar(doc)}
     return artifacts, doc, files
@@ -135,7 +160,11 @@ def metadata(a):
     for key in (a.launcher_pubkey, a.release_pubkey):
         require(re.fullmatch(r'[0-9a-f]{64}', key), 'invalid public key')
     mirror = urlsplit(a.mirror)
-    require(mirror.scheme == 'https' and mirror.hostname and not mirror.username and not mirror.password
+    # A loopback rehearsal publishes over plain HTTP (the signed document must name the URL the
+    # local server actually answers); every other base must be HTTPS.
+    loopback = mirror.hostname in ('localhost', '::1') or (mirror.hostname or '').startswith('127.')
+    require((mirror.scheme == 'https' or (mirror.scheme == 'http' and loopback))
+            and mirror.hostname and not mirror.username and not mirror.password
             and not mirror.query and not mirror.fragment and not any(c.isspace() for c in a.mirror)
             and not a.mirror.endswith('/'), 'mirror must be an HTTPS base without credentials/query/fragment/trailing slash')
     require(not a.out.is_symlink(), 'output directory must not be a symlink')
@@ -189,8 +218,8 @@ def verify(a):
     require(inventory['artifacts'] == artifacts and set(inventory['files']) == files, 'inventory is incomplete')
     for name in files:
         require(inventory['files'][name] == record(a.out / name), f'changed bytes or length: {name}')
-    for name in artifacts.values():
-        verify_artifact(a, name, a.launcher_pubkey)
+    for role, name in artifacts.items():
+        verify_artifact(a, name, getattr(a, role_key(role) + '_pubkey'))
     verify_artifact(a, doc, a.release_pubkey)
     run(a, 'verify-document', '--document', a.out / doc, '--public-key', a.release_pubkey,
         '--version', a.version, '--channel', a.channel)
@@ -228,7 +257,7 @@ def stage(a):
     for role, name in artifacts.items():
         with getattr(a, role).open('rb') as src, (a.out / name).open('xb') as dst:
             shutil.copyfileobj(src, dst)
-        sign_sidecar(a, name, a.launcher_seed)
+        sign_sidecar(a, name, getattr(a, role_key(role) + '_seed'))
     run(a, 'sign', '--key-file', a.release_seed, '--artifact', a.out / artifacts['device'],
         '--version', a.version, '--channel', a.channel, '--url', a.mirror + '/' + artifacts['device'],
         '--min-version', a.min_version, '--out', a.out / doc)

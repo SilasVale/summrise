@@ -29,7 +29,11 @@ fn valid_mirror(mirror: &str) -> bool {
     }
     match ::url::Url::parse(mirror) {
         Ok(url) => {
-            url.scheme() == "https"
+            // Loopback HTTP is allowed for local rehearsal; every other base must be HTTPS.
+            let loopback = url
+                .host_str()
+                .is_some_and(|h| h == "localhost" || h == "::1" || h.starts_with("127."));
+            (url.scheme() == "https" || (url.scheme() == "http" && loopback))
                 && url.host_str().is_some_and(|h| !h.is_empty())
                 && url.username().is_empty()
                 && url.password().is_none_or(|p| p.is_empty())
@@ -85,9 +89,13 @@ pub(super) fn metadata_value(bundle: &BundleArgs) -> Result<Value> {
 }
 
 pub(super) fn sidecar_name(name: &str) -> String {
-    // Python Path(name).with_suffix('.sidecar.json') for the flat names used here.
-    match name.rfind('.') {
-        Some(i) if i > 0 => format!("{}.sidecar.json", &name[..i]),
-        _ => format!("{name}.sidecar.json"),
+    // Canonical release convention: `.exe`/`.zip`/`.json` replace their extension; extensionless
+    // Linux names append `.sidecar.json` (their version contains dots, so `with_suffix` would
+    // eat the `-linux-x86_64` tail).
+    for extension in [".exe", ".zip", ".json"] {
+        if let Some(stem) = name.strip_suffix(extension) {
+            return format!("{stem}.sidecar.json");
+        }
     }
+    format!("{name}.sidecar.json")
 }

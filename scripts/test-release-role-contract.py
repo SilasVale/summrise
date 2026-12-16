@@ -2,26 +2,24 @@
 """Cross-check the release role list and asset count across every source.
 
 The role list is copied in several layers (Python staging helper, Rust release crate, finalizer,
-verifier, CI, tests, fixtures, docs). P2 retired `shell` and C5e retired `console`, so the current
-interim set is 3 roles / 12 assets: launch, device, setup. The R1 cutover flips EXPECTED_ROLES to the
-8 final roles and EXPECTED_COUNT to 22 (with `launch, device, setup` as the Windows roles and
-`helper`/`desktop`/`hub`/`broker`/`relay` new), and this script then fails until every source
-agrees and `console`/`shell` stay absent everywhere.
+verifier, CI, tests, fixtures, docs). P2 retired `shell` and C5e retired `console`; R1 sets the
+final 2.1.0 contract at 8 roles / 22 assets: launch, device, helper, desktop, hub, broker, relay,
+setup. This script fails until every source agrees and `console`/`shell` stay absent everywhere.
 
 Run: python3 scripts/test-release-role-contract.py
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# C5e: 3-role / 12-asset interim contract (shell and console retired). R1: replace with the
-# 8-role / 22-asset set; RETIRED = {"console", "shell"} must stay absent from every source list.
-EXPECTED_ROLES = ["launch", "device", "setup"]
-EXPECTED_COUNT = 12
+# R1 final 2.1.0 command (shell and console retired): 8 roles / 22 assets.
+EXPECTED_ROLES = ["launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup"]
+EXPECTED_COUNT = 22
 RETIRED = {"console", "shell"}
 
 errors: list[str] = []
@@ -89,11 +87,11 @@ else:
     compare_roles("device/release/src/finalize_validate/assets.rs", "names()",
                   re.findall(r"\"([a-z][a-z0-9_-]*)\"", match.group(1)), ["setup"])
 
-# 5. Python finalizer names(): roles in the stems comprehension + setup special case.
-fin_roles = extract_python_roles(
-    "scripts/finalize-release.py",
-    r"def names\(c\):\n.*?for r in \(([^)]*)\)", "names() roles")
-compare_roles("scripts/finalize-release.py", "names()", fin_roles, ["setup"])
+# 5. Python finalizer ROLES tuple (names() iterates it; setup is the last member).
+compare_roles(
+    "scripts/finalize-release.py", "ROLES",
+    extract_python_roles("scripts/finalize-release.py",
+                         r"^ROLES\s*=\s*\((.*?)\)", "ROLES tuple"))
 
 # 6. summrise-stage CLI: allowed/required role flags, usage line, and input order.
 stage_bin = read("device/release/src/bin/summrise-stage/release_bundle.rs")
@@ -187,6 +185,49 @@ if RETIRED.isdisjoint(EXPECTED_ROLES):
           else ".github/workflows/installer.yml: retired shell role still passed or named as an asset")
 else:
     ok.append("legacy set still includes retired roles (R1 removes them)")
+
+# 13. Helper revision-9 pin parity: the trusted helper pin must be the exact bytes of the checked-in
+# staging helper (rev-9 is byte-identical), and the local revision-9 copy must match when present.
+helper_bytes = (ROOT / "scripts" / "stage-release-bundle.py").read_bytes()
+helper_sha = hashlib.sha256(helper_bytes).hexdigest()
+core = read("device/release/src/finalize_validate/core.rs")
+core_path = re.search(r'pub const TRUSTED_HELPER: &str = "([^"]+)"', core)
+core_sha = re.search(r'pub const TRUSTED_HELPER_SHA: &str =\s*\n?\s*"([0-9a-f]{64})"', core)
+fin = read("scripts/finalize-release.py")
+fin_path = re.search(r"TRUSTED_HELPER=E/'([^']+)'", fin)
+fin_sha = re.search(r"TRUSTED_HELPER_SHA='([0-9a-f]{64})'", fin)
+if not (core_path and core_sha and fin_path and fin_sha):
+    errors.append("helper revision-9 pins: cannot locate TRUSTED_HELPER path/sha in core.rs or finalize-release.py")
+else:
+    check("revision-9" in core_path.group(1) and "revision-9" in fin_path.group(1),
+          "helper pins: both sources name revision-9")
+    check(core_path.group(1).endswith(fin_path.group(1)),
+          "helper pins: core.rs and finalize-release.py name the same revision-9 path")
+    check(core_sha.group(1) == helper_sha and fin_sha.group(1) == helper_sha,
+          f"helper pins: TRUSTED_HELPER_SHA == sha256(scripts/stage-release-bundle.py) ({helper_sha[:12]}…)")
+    local_helper = Path("/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696") / fin_path.group(1)
+    if local_helper.is_file():
+        local_bytes = local_helper.read_bytes()
+        check(local_bytes == helper_bytes,
+              "helper rev-9 local copy is byte-identical to scripts/stage-release-bundle.py"
+              if local_bytes == helper_bytes else
+              "helper rev-9 local copy differs from scripts/stage-release-bundle.py")
+    else:
+        ok.append("helper rev-9 local copy not present on this host (pins still checked)")
+
+# 14. CI handoff: the Linux artifact job and the approved role-contract step exist once.
+installer = read(".github/workflows/installer.yml")
+check(re.search(r"^  linux-artifacts:", installer, re.M) is not None,
+      ".github/workflows/installer.yml: linux-artifacts job" if re.search(r"^  linux-artifacts:", installer, re.M)
+      else ".github/workflows/installer.yml: no linux-artifacts job")
+check(installer.count("scripts/test-release-role-contract.py") >= 1,
+      ".github/workflows/installer.yml: role-contract CI step present"
+      if installer.count("scripts/test-release-role-contract.py") >= 1
+      else ".github/workflows/installer.yml: role-contract CI step missing")
+check("needs: linux-artifacts" in installer,
+      ".github/workflows/installer.yml: windows-installer depends on linux-artifacts"
+      if "needs: linux-artifacts" in installer
+      else ".github/workflows/installer.yml: windows-installer does not need linux-artifacts")
 
 for line in ok:
     print("ok: " + line)

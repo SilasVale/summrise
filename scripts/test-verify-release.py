@@ -2,10 +2,10 @@
 """Fixture tests for scripts/verify-release.py and verify-release.sh.
 
 Runs entirely against a loopback HTTP server and a throwaway git repository: no public
-network, no host mutation, no secrets. Covers the 22-asset role set, the C5e 12-asset set
-(launch/device/setup with the default count), the explicit legacy P2 14-asset set, the
-legacy 16-asset set, hub health/page checks, retired-role rejection, rollback (previous
-version) checking, and the shell wrapper's --hub mode.
+network, no host mutation, no secrets. Covers the 22-asset default role set (R1), the retired
+C5e 12-asset interim only with an explicit count, the explicit legacy P2 14-asset set, the
+legacy 16-asset set, hub health/page checks, retired-role rejection, missing Linux assets,
+rollback (previous version) checking, and the shell wrapper's --hub mode.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VERIFY_PY = ROOT / "scripts" / "verify-release.py"
 VERIFY_SH = ROOT / "scripts" / "verify-release.sh"
 ROLES_8 = ["launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup"]
-# C5e current interim set: shell and console retired.
+# Retired C5e 3-role interim: no longer the default; accepted only with an explicit count.
 ROLES_12 = ["launch", "device", "setup"]
 # Legacy P2 set: shell retired, console still shipped (explicit --expected-count 14).
 ROLES_14 = ["launch", "device", "console", "setup"]
@@ -270,9 +270,9 @@ class VerifyTest(unittest.TestCase):
         self.assertTrue(any(cid.startswith("asset.16.") for cid in checks))
         self.assertNotIn("D-hub", {c["group"] for c in evidence["checks"]})
 
-    def test_c5e_12_asset_set_verifies_with_the_default_count(self):
-        # A C5e manifest without an explicit roles/expected_count is judged by the 12-asset
-        # default: launch + device + setup (no shell; console retired).
+    def test_default_count_is_22_and_the_retired_12_asset_interim_needs_an_explicit_count(self):
+        # The 22-asset 2.1.0 set is the default; a C5e 12-asset manifest without an explicit
+        # roles/expected_count is refused, and accepted only with an explicit count.
         f = self.fixture(version="2.0.51", roles=ROLES_12)
         self.assertEqual(len(f.manifest["assets"]), 12)
         manifest = dict(f.manifest)
@@ -280,11 +280,16 @@ class VerifyTest(unittest.TestCase):
         no_roles = f.tmp / "manifest-no-roles.json"
         no_roles.write_text(json.dumps(manifest))
         proc, evidence = f.run_verifier(["--console-url", f"{f.base}/console"], manifest=no_roles)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("must carry exactly 22 assets, got 12", proc.stderr)
+        self.assertIsNone(evidence)
+        proc, evidence = f.run_verifier(
+            ["--console-url", f"{f.base}/console", "--expected-count", "12"],
+            manifest=no_roles)
         self.assert_pass(proc, evidence)
         checks = f.checks(evidence)
         self.assertEqual(evidence["inputs"]["expected_count"], 12)
         self.assertEqual(len([cid for cid in checks if cid.startswith("asset.")]), 12)
-        self.assertTrue(any(cid.startswith("asset.12.") for cid in checks))
         self.assertNotIn("assets.retired_roles_absent", checks)
 
     def test_legacy_p2_14_asset_set_verifies_explicitly(self):
@@ -305,6 +310,19 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(len([cid for cid in checks if cid.startswith("asset.")]), 14)
         self.assertTrue(any(cid.startswith("asset.14.") for cid in checks))
         self.assertNotIn("assets.retired_roles_absent", checks)
+
+    def test_missing_linux_asset_fails_the_leaf_check(self):
+        f = self.fixture(version="2.1.0", roles=ROLES_8)
+        hub = role_base("hub", "2.1.0", "canary")
+        del f.routes[f"/releases/v2.1.0/canary/{hub}"]
+        proc, evidence = f.run_verifier(["--hub-url", f"{f.base}/hub",
+                                         "--forbid-retired-roles"])
+        checks = f.checks(evidence)
+        failed = [cid for cid, row in checks.items()
+                  if cid.startswith("asset.") and row["result"] == "FAIL"]
+        self.assertEqual(len(failed), 1, failed)
+        self.assertIn(hub, failed[0])
+        self.assertEqual(evidence["verdict"], "FAIL")
 
     def test_expected_count_is_configurable_and_checked(self):
         f = self.fixture(version="2.1.0", roles=ROLES_8)

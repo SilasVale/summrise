@@ -263,6 +263,20 @@ examples/
 landing/             the public page, English and Chinese, checked by landing/check.mjs
 ```
 
+## Release shape (2.1.0)
+
+The final release is **8 roles / 22 assets**: `launch`, `device`, `helper`, `desktop`, `hub`,
+`broker`, `relay` and `setup` each ship as an artifact plus a `.sidecar.json` (16 role leaves), and
+the six fixed documents are `release-<v>-<ch>.json` + sidecar, `inventory.json` + sidecar,
+`SHA256SUMS` and `READY`. Windows roles are `summrise-launch|device|helper-<v>-<ch>.exe`,
+`SummriseSetup-<v>-<ch>.exe` and `SummriseDesktop-<v>-<ch>.zip`; the Linux roles are extensionless
+`summrise-hub|broker|relay-<v>-<ch>-linux-x86_64`, built natively by the `linux-artifacts` CI job.
+`SummriseSetup` still bundles the desktop payload and helper. There is no console or shell role
+asset. The `release` crate owns the role model, the signed document and the one update decision;
+helper revision-9 and copy-2 CLI stage/sign the bundle, and the deploy gate accepts 8/22 plus the
+D3 6/18 fallback and D16 7/20 shapes. See [RELEASE.md](RELEASE.md) and
+[RELEASE-FINALIZE.md](RELEASE-FINALIZE.md).
+
 ## The page's URLs
 
 The destination is the fragment. A reload keeps it, and the selected machine is stored separately:

@@ -35,15 +35,94 @@ permissions:
   actions: read
 
 jobs:
+  # THE LINUX HUB, BROKER AND RELAY ARE BUILT NATIVELY, NEVER CROSS-COMPILED. Their sidecars are
+  # signed later in the Windows stage job with the release key; this job carries no signing secrets.
+  linux-artifacts:
+    name: the Linux hub, broker and relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
+        with:
+          toolchain: 1.98.1
+      - name: check the release role contract
+        run: python3 scripts/test-release-role-contract.py
+      - name: select the release version before compiling
+        shell: bash
+        env:
+          RAW_VERSION: ${{ github.event.inputs.version || github.ref_name }}
+          CHANNEL: ${{ github.event.inputs.channel || 'canary' }}
+        run: |
+          set -euo pipefail
+          version="${RAW_VERSION#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::release version must be X.Y.Z (optionally prefixed with v)"
+            exit 1
+          fi
+          case "$CHANNEL" in
+            stable|canary) ;;
+            *) echo "::error::channel must be stable or canary"; exit 1 ;;
+          esac
+          printf 'VERSION=%s\nSUMMRISE_BUILD_VERSION=%s\nCHANNEL=%s\n' \
+            "$version" "$version" "$CHANNEL" >> "$GITHUB_ENV"
+      - name: build the Linux runtime roles
+        shell: bash
+        env:
+          # The hub is the hub-role build of the device binary and must carry the same grant
+          # anchor pin as the Windows build (a placeholder pin refuses hub boot). This is a public
+          # repository variable, not a signing secret.
+          SUMMRISE_CONSOLE_GRANT_KEY: ${{ vars.SUMMRISE_CONSOLE_GRANT_KEY }}
+        run: |
+          set -euo pipefail
+          # `hub` is the hub-role build of the device binary; broker/relay come from the mesh crate.
+          cargo build --release --manifest-path device/Cargo.toml -p summrise-device
+          cargo build --release --manifest-path device/Cargo.toml -p summrise-mesh \
+            --bin summrise-broker --bin summrise-relay
+          out="$RUNNER_TEMP/linux-artifacts"
+          mkdir -p "$out"
+          cp device/target/release/summrise-device "$out/summrise-hub-$VERSION-$CHANNEL-linux-x86_64"
+          cp device/target/release/summrise-broker "$out/summrise-broker-$VERSION-$CHANNEL-linux-x86_64"
+          cp device/target/release/summrise-relay "$out/summrise-relay-$VERSION-$CHANNEL-linux-x86_64"
+          chmod 0755 "$out"/summrise-*-linux-x86_64
+          ls -l "$out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: summrise-linux-${{ env.VERSION }}-${{ env.CHANNEL }}
+          path: ${{ runner.temp }}/linux-artifacts
+          if-no-files-found: error
+          retention-days: 1
+
   windows-installer:
     name: the Windows installer
     runs-on: windows-latest
+    needs: linux-artifacts
     # P1 adds the Electron build (npm ci/typecheck/test/dist/pe-face/probe) to this job; the
     # previous 45-minute budget was measured without it. 60 minutes is the conservative allowance
     # until the first P1 run measures the real duration (recorded in the P1 report).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # THE LINUX ARTIFACTS COME FROM `linux-artifacts`. `gh run download` fetches this same run's
+      # completed artifact without adding another third-party action; the files stay executable in
+      # Git Bash and are passed to the stage step as the hub/broker/relay inputs.
+      - name: download the Linux artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/linux-artifacts"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          gh run download "$GITHUB_RUN_ID" --name "summrise-linux-$VERSION-$CHANNEL" --dir "$dir"
+          for role in hub broker relay; do
+            file="$dir/summrise-$role-$VERSION-$CHANNEL-linux-x86_64"
+            test -f "$file" || { echo "::error::the Linux artifact is missing $file"; exit 1; }
+            chmod +x "$file"
+          done
+          ls -l "$dir"
+          printf 'LINUX_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       # Node builds the committed console page AND the Electron desktop payload. P2: the Electron
       # desktop app is the only shell; the Rust shell is retired and cargo builds the helper.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -124,11 +203,11 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -euo pipefail
-          # **EVERY BINARY THE NSIS SCRIPT COPIES, OR MAKENSIS FAILS BY NAME.** C5e retired the
-          # console; launch, device and the Electron-owned helper are what ships. The Rust shell
-          # (`summrise-shell.exe`) is retired too and neither built nor packaged; the helper is its
-          # own package now, so `-p summrise-helper` is what produces `summrise-helper.exe`. This
-          # list and the NSIS `File` lines must stay in step.
+          # **EVERY BINARY THE NSIS SCRIPT COPIES, OR MAKENSIS FAILS BY NAME.** R1's final set:
+          # launch, device and helper ship as Windows executables; the Electron desktop payload is
+          # `SummriseDesktop-<v>-<ch>.zip`; hub/broker/relay are Linux builds from `linux-artifacts`.
+          # `summrise-shell.exe` and `summrise-console.exe` are retired and neither built nor
+          # packaged. This list and the NSIS `File` lines must stay in step.
           cargo build --release --manifest-path device/Cargo.toml \
             -p summrise-launch -p summrise-device -p summrise-helper
           # A NAMED FAILURE BEATS MAKENSIS'S "File: ... not found" LATER. A stale
@@ -229,6 +308,21 @@ jobs:
               "$path"
           done
           rm -f "$pfx"
+
+      # THE DESKTOP ZIP IS THE SAME SIGNED PAYLOAD, ARCHIVED AFTER pe-face AND AUTHENTICODE. The
+      # `win-unpacked` directory is zipped from its root so `SummriseDesktop.exe` and `resources/`
+      # sit at the archive root; the release sidecar is signed over this exact zip later.
+      - name: archive the signed Electron payload
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "device/desktop-electron/dist/SummriseDesktop-$env:VERSION-$env:CHANNEL.zip"
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Compress-Archive -Path "$env:DESKTOP_DIR\*" -DestinationPath $zip -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "desktop zip was not written: $zip" }
+          $bytes = (Get-Item -LiteralPath $zip).Length
+          Write-Host "desktop zip: $zip bytes=$bytes"
+          Add-Content -Path $env:GITHUB_ENV -Value "DESKTOP_ZIP=$zip"
 
       # The sidecar is the launcher key's statement that this exact binary is the first generation.
       - name: sign the first-generation sidecar
@@ -714,6 +808,11 @@ jobs:
           python scripts/stage-release-bundle.py stage \
             --launch device/target/release/summrise-launch.exe \
             --device device/target/release/summrise-device.exe \
+            --helper device/target/release/summrise-helper.exe \
+            --desktop "device/desktop-electron/dist/SummriseDesktop-$VERSION-$CHANNEL.zip" \
+            --hub "$LINUX_DIR/summrise-hub-$VERSION-$CHANNEL-linux-x86_64" \
+            --broker "$LINUX_DIR/summrise-broker-$VERSION-$CHANNEL-linux-x86_64" \
+            --relay "$LINUX_DIR/summrise-relay-$VERSION-$CHANNEL-linux-x86_64" \
             --setup "device/installer/SummriseSetup-$VERSION-$CHANNEL.exe" \
             --signer device/target/release/summrise-release.exe \
             --launcher-seed "$RUNNER_TEMP/launcher.seed" --release-seed "$RUNNER_TEMP/release.seed" \
@@ -801,9 +900,9 @@ jobs:
           python -c 'import pathlib,sys; sys.stdout.buffer.write(("\n".join(sorted(p.name for p in pathlib.Path(sys.argv[1]).iterdir())) + "\n").encode("utf-8"))' \
             "$fresh" > "$guard/draft-names.txt"
           names="$(tr -d '\r' < "$guard/draft-names.txt" | grep -c .)"
-          # C5e asset set: 3 roles / 12 assets (launch, device, setup + 6 fixed); shell and
-          # console are retired. R1 later moves this to the 8-role / 22-asset set.
-          test "$names" = 12 || { echo "::error::the draft holds $names files, not the 12 of a complete C5e bundle"; exit 1; }
+          # R1 final asset set: 8 roles / 22 assets (launch, device, helper, desktop, hub, broker,
+          # relay, setup + 6 fixed); shell and console are retired.
+          test "$names" = 22 || { echo "::error::the draft holds $names files, not the 22 of a complete R1 bundle"; exit 1; }
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             cmp "$bundle/$name" "$fresh/$name" || { echo "::error::$name differs between the built bundle and the draft"; exit 1; }

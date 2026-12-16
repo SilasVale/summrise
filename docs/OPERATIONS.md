@@ -914,11 +914,19 @@ throwaway hub-role `summrise-device` fixture whose entry is signed in with a rea
 Chromium: the first-visit identity notice and pin, `/entry/identity`, `/session`, the stamped page
 bytes, the fleet row and its `Open hub` door, a real pty `New session` with a typed marker read back,
 the audit join (one ingress + one allow begin/end row per `terminal.create`/`terminal.write`, on the
-hub, no console binary or console store), and the `/audit` view. Its local leg (`--local-only`, or
+hub, no console binary or console store), and the `/audit` view. It then drives the page's B2b work
+umbrella: the Files tab uploads a marker through `files.write` on the hidden work pty's persistent
+work transaction (the first `files.list` lazily creates that session and `txn.begin`; the upload and
+the refresh ride the same top-level `txn`), the gate verifies the uploaded bytes on disk and removes
+them, proves the hidden work session is absent from the page's tabs/cards/dialog, and joins the work
+audit one-to-one. It also proves the console is gone from the path: no console process, no console
+arguments or channel request, no `sessions.json`, one hash-only `entry-sessions.json`, a spent login
+code, no console/entry-token stores under the hub data dir, no console field in `role.json`, and
+`/installer` answering closed 404. Its local leg (`--local-only`, or
 part of the whole run) boots a plain local-role device and proves the local page: rail and phone bar
-without Access, the hub-only `#access` copy, no hub/control/forward reads, closed hub routes 404
-`not_found`, `/mcp` 401 or 404, device-only journal and events, and no session/token/control/audit
-store in the data directory. Pass the `GATE_DEVICE_BIN` you built with the public test root pin:
+without Access, the hub-only `#access` copy, zero hub/control/forward reads, the closed hub-route
+table (35 routes) answering 404 `not_found`, `/mcp` 401 or 404, device-only journal and events, and
+no session/token/control/audit store in the data directory. Pass the `GATE_DEVICE_BIN` you built with the public test root pin:
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.23.1/bin:$HOME/.cargo/bin:$PATH" TZ=UTC
@@ -1028,29 +1036,44 @@ merge; the M6 deployment is operator-run with evidence.
 Full procedures and evidence: [deploy/runbooks/rollback.md](../deploy/runbooks/rollback.md) and
 [deploy/runbooks/hub-move.md](../deploy/runbooks/hub-move.md). C5e retired the console docs
 (the old console deploy guide and route map); the legacy deploy tree (`scripts/deploy/**`,
-`deploy/**`) remains the M6 operator record, untouched by C5e.
+`deploy/**`) remains the M6 operator record, untouched by C5e. R1's 2.1.0 release shape is
+8 roles / 22 assets with the hub/broker/relay Linux assets built by `linux-artifacts`; the deploy
+gate (`scripts/deploy/candidate-check.py` and `mirror-pointer.py`) accepts 8/22 and, per D3, the
+6-role / 18-asset fallback (`launch,device,setup,hub,broker,relay`), and D16 accepts 7/20.
 
 ## Cutting a release
 
-1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>
-   --launcher-key <seed> --release-key <seed> --out <dir>` builds the Rust runtime and the Electron
-   desktop payload, injects the version (`extraMetadata`; packaged asar `$VERSION`, PE face
-   `$VERSION.0`), faces and proves `SummriseDesktop.exe`, signs the payload exes and the setup,
-   signs both sidecars and the release document, and builds the installer with
-   `-DDESKTOP_SOURCE`. It requires Node, npm and Python, and fails closed when a public key is
-   missing — an installer built without its keys cannot verify its own seed. Signing runs after
-   pe-face; never sign an unfaced `SummriseDesktop.exe`.
+1. **Rehearse, then build and sign**: before cutting 2.1.0, run `scripts/rehearse-release.sh` — it
+   proves the 8-role / 22-asset path on loopback with the revision-9 helper, real Linux binaries, a
+   labelled fake desktop/helper payload, a loopback mirror/hub origin, `verify-release.sh --hub`,
+   `verify-release.py --manifest --forbid-retired-roles --hub-url`, `candidate-check` (8/22 and the
+   D3 6/18 fallback), `mirror-pointer` and an offline finalize-config build; it never publishes or
+   writes a pointer. Then `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>
+   --launcher-key <seed> --release-key <seed> --out <dir>` builds the Windows launch/device/helper
+   (cargo-xwin), the Electron desktop payload, the native Linux hub/broker/relay and the installer;
+   it injects the version (`extraMetadata`; packaged asar `$VERSION`, PE face `$VERSION.0`), faces
+   and proves `SummriseDesktop.exe`, signs the payload exes, the setup, every role sidecar and the
+   release document, and builds the installer with `-DDESKTOP_SOURCE`. Windows/desktop/setup
+   sidecars use the launcher key; hub/broker/relay sidecars use the release key. It requires Node,
+   npm and Python, and fails closed when a public key is missing — an installer built without its
+   keys cannot verify its own seed. Signing runs after pe-face; never sign an unfaced
+   `SummriseDesktop.exe`.
 2. **Prove the installer, not just the build**: run it on a canary machine (`/S /D=<dir>`), then
    `summrise-launch --self-check <dir> --data <data>`, `<dir>\desktop\SummriseDesktop.exe
    --self-check` and `curl http://127.0.0.1:<port>/api/health`. All must pass (with the
    `electron-windows-acceptance.md` §B/§C real-machine checklist for P2) before the version is
    called released. The staged draft is checked by `scripts/verify-release.py` against the current
-   asset set (3 roles / 12 assets after C5e; the 4/14 P2 interim is historical; see
-   `docs/RELEASE.md`).
-3. **Tag and publish**: `git tag -a v<v> -m "..." && git push origin v<v>`. `installer.yml` builds the
-   assets, installs its own installer on the runner, and attaches them to the release when Actions can
-   start a job; when it cannot, assemble the release from the local build and say so in the notes.
-4. **Publish the checksums** and point the mirror's README at the new version.
+   asset set — **8 roles / 22 assets** in 2.1.0 (`launch`, `device`, `helper`, `desktop`, `hub`,
+   `broker`, `relay`, `setup`; C5e's 3/12 and P2's 4/14 are historical; see `docs/RELEASE.md`).
+3. **Tag and publish**: `git tag -a v<v> -m "..." && git push origin v<v>`. `installer.yml` runs
+   `linux-artifacts` (role contract + native hub/broker/relay) and then `windows-installer`
+   (`needs: linux-artifacts`): it downloads the Linux artifact, builds launch/device/helper, the
+   Electron payload and NSIS, stages all eight roles, and creates/uploads the 22-asset draft on the
+   tag. When Actions cannot start a job, assemble the release from the local build and say so in the
+   notes.
+4. **Publish the checksums** and point the mirror's README at the new version. `--login-link` and
+   `--set-workspace-mesh` are device/hub one-shot commands carried by the Linux hub asset (and
+   `hub-ceremony.sh --set-mesh`), not helper flags.
 
 The full procedure, the evidence it must produce and the rollback are in [RELEASE.md](RELEASE.md).
 

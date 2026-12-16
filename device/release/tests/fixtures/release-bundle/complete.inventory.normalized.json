@@ -1,11 +1,24 @@
 {
   "artifacts": {
+    "broker": "summrise-broker-2.0.987-canary-linux-x86_64",
+    "desktop": "SummriseDesktop-2.0.987-canary.zip",
     "device": "summrise-device-2.0.987-canary.exe",
+    "helper": "summrise-helper-2.0.987-canary.exe",
+    "hub": "summrise-hub-2.0.987-canary-linux-x86_64",
     "launch": "summrise-launch-2.0.987-canary.exe",
+    "relay": "summrise-relay-2.0.987-canary-linux-x86_64",
     "setup": "SummriseSetup-2.0.987-canary.exe"
   },
   "channel": "canary",
   "files": {
+    "SummriseDesktop-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "d293f733811660d412562134012a0fb5d907beb611612a9eb03527665e5caec4"
+    },
+    "SummriseDesktop-2.0.987-canary.zip": {
+      "bytes": 37,
+      "sha256": "c0e18587f01c010215549840e7401069cc4f280adef63279cfa7c30374426327"
+    },
     "SummriseSetup-2.0.987-canary.exe": {
       "bytes": 35,
       "sha256": "6132d151c0f9c0ae18c4db10635c3508c7a38edf3e10c7f96f2ded4348a70201"
@@ -13,6 +26,14 @@
     "SummriseSetup-2.0.987-canary.sidecar.json": {
       "bytes": 277,
       "sha256": "57aad9f4eb218462f76a4f62360c0ac55463438cf73242f900a2b8b89304a376"
+    },
+    "summrise-broker-2.0.987-canary-linux-x86_64": {
+      "bytes": 36,
+      "sha256": "2726293cb638750c466feee0840952cfa36d4210c6ca0fc8e9880343749e899b"
+    },
+    "summrise-broker-2.0.987-canary-linux-x86_64.sidecar.json": {
+      "bytes": 277,
+      "sha256": "129b8a423d854ed667729b842322608b3399575b231adaae37ae64ad1d06290d"
     },
     "summrise-device-2.0.987-canary.exe": {
       "bytes": 36,
@@ -22,6 +43,22 @@
       "bytes": 277,
       "sha256": "6c8b442fb514ec5a71e557afc689f09751c3bfcb4597f23b8a9fb30c63b29ea4"
     },
+    "summrise-helper-2.0.987-canary.exe": {
+      "bytes": 36,
+      "sha256": "7982cb5064f1e0bcaebfb5d4b88093b5f4fe6cefe6634c0e87549faf690fd879"
+    },
+    "summrise-helper-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "75791cc8a77444dcc99e5fb58f19af5b5031f293d73537d50ca6eecf401c37cc"
+    },
+    "summrise-hub-2.0.987-canary-linux-x86_64": {
+      "bytes": 33,
+      "sha256": "8e0305bab1a38566a6712ca9efbc8a382d7335b9c73b8962f1f23c4b106e7ae9"
+    },
+    "summrise-hub-2.0.987-canary-linux-x86_64.sidecar.json": {
+      "bytes": 277,
+      "sha256": "e411656b2e819c8abcd9661ad748a5961cfbab216dedf6ed6ddd096a35dff954"
+    },
     "summrise-launch-2.0.987-canary.exe": {
       "bytes": 36,
       "sha256": "d7f1106f1d39f0a3eceaac3164efa187d4eb070259b230370f5da7667af01a57"
@@ -29,6 +66,14 @@
     "summrise-launch-2.0.987-canary.sidecar.json": {
       "bytes": 277,
       "sha256": "ed5ea0363692b681844ca541b96ad6bbf77a74b73714d4b94efcd8c4daf22fd5"
+    },
+    "summrise-relay-2.0.987-canary-linux-x86_64": {
+      "bytes": 35,
+      "sha256": "15e3e86a24485f7542a3a2ba08a09163b421647fbfe20944ec5bfccab02468f2"
+    },
+    "summrise-relay-2.0.987-canary-linux-x86_64.sidecar.json": {
+      "bytes": 277,
+      "sha256": "a3c13cffb985ea1cb22e3b26d809c95313a80441b199ec5b23e9c0bb9ad606cd"
     }
   },
   "minVersion": "0.1.0",
@@ -38,7 +83,8 @@
   "tooling": {
     "source": {
       "Cargo.lock": "e068d9fee6671ae9b38e87712d925786ea92ddf2d6e4003f3fe3c527662ed97a",
-      "src/bin/summrise-release.rs": "09c3c19d21c85eaef944de2d6980b904fd096c0480fd9520cab81f15e521b946",
+      "src/bin/summrise-release/commands.rs": "0667becd67f6f4091811cad5c3d36369df3a4484f9f67608d2d9634345ccb834",
+      "src/bin/summrise-release/main.rs": "767c7f5b269b94d3164e1498d23ed99209c3907cba5cb83d7ba777ef457ec87e",
       "src/document.rs": "1b25ee0db503d214c026134bba7f474e701db2a94432c2c1a47da9d3ea0e9830",
       "src/lib.rs": "dc636802cb2dbae1ddcbbed40f77982e4e9823494eac057116e25504e1c31a2f",
       "src/verify.rs": "87bac753ac7d1e8528621ba11a07d3537eee75d94dd203ef463e6c89c467a448",

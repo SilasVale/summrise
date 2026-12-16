@@ -198,8 +198,11 @@ class BuilderConfigTests(unittest.TestCase):
         self.assertEqual(config['release_cli'], pin(f.signing_cli))
         self.assertEqual(config['pointer_previous'], pin(f.pointer_path))
         self.assertEqual(config['helper']['pin']['sha256'], finalizer.TRUSTED_HELPER_SHA)
+        self.assertIn('revision-9', str(config['helper']['path']))
         self.assertEqual(config['signer']['pin']['bytes'], finalizer.TRUSTED_CLI_BYTES)
-        self.assertEqual(len(config['expected_assets']), 12)
+        self.assertEqual(len(config['expected_assets']), 22)
+        self.assertEqual({a['name'] for a in config['expected_assets']}, finalizer.names(
+            {'version': VERSION, 'channel': CHANNEL}))
         self.assertEqual(config['mapping']['receipt_pin'], pin(f.receipt))
         self.assertFalse(any(k.lower() in ('token', 'password', 'secret', 'authorization')
                              for k in config))

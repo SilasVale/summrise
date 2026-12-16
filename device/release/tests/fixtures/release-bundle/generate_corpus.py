@@ -36,16 +36,32 @@ SIGNER = SIGNER.resolve()
 
 VERSION, CHANNEL, SOURCE = '2.0.987', 'canary', 'a' * 40
 MIRROR = 'https://example.invalid/releases'
-ROLES = ('launch', 'device', 'setup')
-NAMES = {role: (f'SummriseSetup-{VERSION}-{CHANNEL}.exe' if role == 'setup' else
-                f'summrise-{role}-{VERSION}-{CHANNEL}.exe') for role in ROLES}
+ROLES = ('launch', 'device', 'helper', 'desktop', 'hub', 'broker', 'relay', 'setup')
+LINUX_ROLES = ('hub', 'broker', 'relay')
+
+
+def artifact_name(role):
+    if role == 'desktop':
+        return f'SummriseDesktop-{VERSION}-{CHANNEL}.zip'
+    if role == 'setup':
+        return f'SummriseSetup-{VERSION}-{CHANNEL}.exe'
+    if role in LINUX_ROLES:
+        return f'summrise-{role}-{VERSION}-{CHANNEL}-linux-x86_64'
+    return f'summrise-{role}-{VERSION}-{CHANNEL}.exe'
+
+
+NAMES = {role: artifact_name(role) for role in ROLES}
 DOC = f'release-{VERSION}-{CHANNEL}.json'
 SOURCE_FILES = ('src/verify.rs', 'src/lib.rs', 'src/document.rs',
-                'src/bin/summrise-release.rs', 'tests/cli.rs')
+                'src/bin/summrise-release/main.rs', 'src/bin/summrise-release/commands.rs',
+                'tests/cli.rs')
 
 
 def sidecar(name):
-    return str(Path(name).with_suffix('.sidecar.json'))
+    for extension in ('.exe', '.zip', '.json'):
+        if name.endswith(extension):
+            return name[:-len(extension)] + '.sidecar.json'
+    return name + '.sidecar.json'
 
 
 def build_setup(tmp):
@@ -68,7 +84,9 @@ def build_setup(tmp):
     (source_root / 'src' / 'bin').mkdir(parents=True)
     (source_root / 'tests').mkdir()
     for name in SOURCE_FILES:
-        (source_root / name).write_text('// ' + name + ' public test source bytes\n')
+        path = source_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('// ' + name + ' public test source bytes\n')
     (tmp / 'Cargo.lock').write_text('# public test lockfile bytes\n')
     (tmp / 'empty-src').mkdir()
     bundle_link_target = tmp / 'bundle-link-target'

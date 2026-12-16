@@ -80,8 +80,9 @@ runtime change): `install-hub.sh` renders `role.json` with `control.root_public_
 stays strict (`mesh.broker` == broker URL; `--print-pin` in `mesh.pins`); `migrate-control-state.py`
 is import-only and never synthesizes a `mesh` record; `mirror-pointer.py` verifies the static mirror
 pointer/leaf set against the final
-8-role/22-asset (or C5e 3/12 interim) shape. Procedures: `docs/OPERATIONS.md` "Deploying the 2.1.0
-hub" and `deploy/runbooks/m6-cutover.md`. `SUMMRISE_MESH_RELAY` remains the only deployment env
+8-role/22-asset 2.1.0 shape (C5e 3/12 interim still accepted; D3 also allows the 6-role/18-asset
+fallback and D16 the 7-role/20-asset shape without hub/broker/relay). Procedures: `docs/OPERATIONS.md`
+"Deploying the 2.1.0 hub" and `deploy/runbooks/m6-cutover.md`. `SUMMRISE_MESH_RELAY` remains the only deployment env
 fact in the hub unit; no secret is ever put in the unit or argv.
 
 ## Desktop host (P2)
@@ -153,14 +154,14 @@ binary's identity.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:312` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
-| `SUMMRISE_SIGN_PFX` | `scripts/publish-canary.bash:105` | empty: unsigned | path | The signing certificate for the publish. | operator | unset |
-| `SUMMRISE_SIGN_PASSWORD` | `scripts/publish-canary.bash:106` | empty | password | The signing certificate's password. Secret. | operator | unset |
-| `SUMMRISE_SIGN_TIMESTAMP` | `scripts/publish-canary.bash:107` | `http://timestamp.digicert.com` | URL | The timestamp authority for signing. | operator | unset |
+| `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:393` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
+| `SUMMRISE_SIGN_PFX` | `scripts/publish-canary.bash:125` | empty: unsigned | path | The signing certificate for the publish. | operator | unset |
+| `SUMMRISE_SIGN_PASSWORD` | `scripts/publish-canary.bash:126` | empty | password | The signing certificate's password. Secret. | operator | unset |
+| `SUMMRISE_SIGN_TIMESTAMP` | `scripts/publish-canary.bash:127` | `http://timestamp.digicert.com` | URL | The timestamp authority for signing. | operator | unset |
 | `SUMMRISE_KEYS_DIR` | `scripts/rehearse-release.sh:17`; `scripts/release-canary.sh:23` | `$HOME/canary-kit-archive-2026-10-22/keys` | directory | The release key archive the canary reads. | operator | unset |
-| `SUMMRISE_MIRROR` | `scripts/release-canary.sh:21` | required for a canary | URL | The public mirror the canary publishes to. | operator | unset |
-| `SUMMRISE_MIRROR_DIR` | `scripts/release-canary.sh:22` | required for a canary | directory | The directory that mirror serves. | operator | unset |
-| `SUMMRISE_CONSOLE` | `scripts/release-canary.sh:35,50` | unset: legacy console verification skipped | URL | The legacy 2.0.x console to verify against (kept for old hosts). | operator | unset |
+| `SUMMRISE_MIRROR` | `scripts/release-canary.sh:22` | required for a canary | URL | The public mirror the canary publishes to. | operator | unset |
+| `SUMMRISE_MIRROR_DIR` | `scripts/release-canary.sh:23` | required for a canary | directory | The directory that mirror serves. | operator | unset |
+| `SUMMRISE_CONSOLE` | `scripts/release-canary.sh:49,51` | unset: legacy console verification skipped | URL | The legacy 2.0.x console to verify against (kept for old hosts). | operator | unset |
 | `SUMMRISE_CONSOLE_VERSION` | `scripts/release-canary.sh:15,39` | unset: any version | version | The legacy console version the verification expects. | operator | unset |
 | `SUMMRISE_RELAY_HOST` | `scripts/push-via-relay.sh:11` | `100.79.21.110` | host | The SSH relay used to push. | operator | unset |
 | `SUMMRISE_RELAY_USER` | `scripts/push-via-relay.sh:12` | `ubuntu` | user | The relay's SSH user. | operator | unset |
@@ -169,8 +170,14 @@ binary's identity.
 | `SUMMRISE_ORPHAN_PROFILE_PREFIXES` | `scripts/kill-orphan-browsers.sh:121` | empty | colon-separated profile prefixes | Extra browser profile directories the orphan sweep may kill. | operator | unset |
 | `SUMMRISE_LIVE_ENTRY` | `scripts/mirror-proof-entry.sh:79` | none: `--live-origin` or this variable is required | `http://` or `https://` entry origin without a trailing slash | The live hub-entry origin the entry mirror proof compares against (plain `http://` for a local/CI hub entry; the proxy's `https://` name for a deployment). | operator | unset |
 | `SUMMRISE_MIRROR_ENTRY` | `scripts/mirror-proof-entry.sh:80` | none: `--mirror-origin` or this variable is required | `http://` or `https://` entry origin without a trailing slash | The staged mirror hub-entry origin it compares; must differ from the live origin. | operator | unset |
-| `SUMMRISE_LAUNCHER_SEED` | `.github/workflows/installer.yml:89` | unset: the CI build fails | hex seed | The launcher signing seed the release CI derives the public key from. Secret. | operator | unset |
-| `SUMMRISE_RELEASE_SEED` | `.github/workflows/installer.yml:90` | unset: the CI build fails | hex seed | The release signing seed. Secret. | operator | unset |
+| `SUMMRISE_DESKTOP_SOURCE` | `scripts/publish-canary.bash:201`; `scripts/rehearse-release.sh:133` | unset: build the Electron payload (`publish-canary.bash`), or fail by name on Linux | win-unpacked directory | A prebuilt Electron payload (a rehearsed fixture is clearly labelled fake); lets the Linux rehearsal exercise the 22-asset stage without Electron | operator/test | unset |
+| `SUMMRISE_HELPER_SOURCE` | `scripts/publish-canary.bash:258`; `scripts/rehearse-release.sh:133` | unset: cross-build `summrise-helper` | executable path | A prebuilt helper (a labelled fake in the rehearsal) | operator/test | unset |
+| `SUMMRISE_LAUNCH_SOURCE` / `SUMMRISE_DEVICE_SOURCE` | `scripts/publish-canary.bash:256-257` | unset: cargo-xwin build | executable path | Prebuilt Windows launcher/device override (rehearsal keeps the real xwin build) | operator/test | unset |
+| `SUMMRISE_HUB_SOURCE` / `SUMMRISE_BROKER_SOURCE` / `SUMMRISE_RELAY_SOURCE` | `scripts/publish-canary.bash:286-288` | unset: native build on Linux; fail by name elsewhere | executable path | Prebuilt Linux hub/broker/relay artifacts; non-Linux hosts must supply them | operator/test | unset |
+| `SUMMRISE_SETUP_SOURCE` | `scripts/publish-canary.bash:351` | unset: local NSIS build | executable path | Prebuilt setup override (the rehearsal builds NSIS from fake payloads) | operator/test | unset |
+| `SUMMRISE_SOURCE_SHA` | `scripts/publish-canary.bash:95`; `scripts/rehearse-release.sh:134` | unset: `git rev-parse HEAD` | 40-hex commit | The source SHA recorded in the staged inventory; the rehearsal uses its fixture tag's peeled commit | operator/test | unset |
+| `SUMMRISE_LAUNCHER_SEED` | `.github/workflows/installer.yml:168` | unset: the CI build fails | hex seed | The launcher signing seed the release CI derives the public key from. Secret. | operator | unset |
+| `SUMMRISE_RELEASE_SEED` | `.github/workflows/installer.yml:169` | unset: the CI build fails | hex seed | The release signing seed. Secret. | operator | unset |
 
 ## Test and dev harness
 

@@ -149,14 +149,27 @@ fn run_envelope(envelope: &Value, args: &[&str]) -> Outcome {
 }
 
 fn asset_names(version: &str, channel: &str) -> Vec<String> {
-    let mut stems = vec![
-        format!("summrise-launch-{version}-{channel}"),
-        format!("summrise-device-{version}-{channel}"),
-        format!("SummriseSetup-{version}-{channel}"),
+    let artifacts = [
+        format!("summrise-launch-{version}-{channel}.exe"),
+        format!("summrise-device-{version}-{channel}.exe"),
+        format!("summrise-helper-{version}-{channel}.exe"),
+        format!("SummriseDesktop-{version}-{channel}.zip"),
+        format!("summrise-hub-{version}-{channel}-linux-x86_64"),
+        format!("summrise-broker-{version}-{channel}-linux-x86_64"),
+        format!("summrise-relay-{version}-{channel}-linux-x86_64"),
+        format!("SummriseSetup-{version}-{channel}.exe"),
     ];
-    let mut names: Vec<String> = stems
-        .drain(..)
-        .flat_map(|stem| [format!("{stem}.exe"), format!("{stem}.sidecar.json")])
+    let sidecar = |name: &str| -> String {
+        for extension in [".exe", ".zip", ".json"] {
+            if let Some(stem) = name.strip_suffix(extension) {
+                return format!("{stem}.sidecar.json");
+            }
+        }
+        format!("{name}.sidecar.json")
+    };
+    let mut names: Vec<String> = artifacts
+        .iter()
+        .flat_map(|name| [name.clone(), sidecar(name)])
         .collect();
     names.push(format!("release-{version}-{channel}.json"));
     names.push(format!("release-{version}-{channel}.sidecar.json"));

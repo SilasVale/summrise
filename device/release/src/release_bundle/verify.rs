@@ -90,8 +90,13 @@ pub fn verify(bundle: &BundleArgs) -> Result<String> {
         .expect("layout has device")
         .1
         .clone();
-    for (_, name) in &layout.artifacts {
-        verify_artifact(bundle, name, &bundle.launcher_pubkey)?;
+    for (role, name) in &layout.artifacts {
+        let public = if role_is_linux(role) {
+            &bundle.release_pubkey
+        } else {
+            &bundle.launcher_pubkey
+        };
+        verify_artifact(bundle, name, public)?;
     }
     verify_artifact(bundle, &layout.doc, &bundle.release_pubkey)?;
     run_signer(

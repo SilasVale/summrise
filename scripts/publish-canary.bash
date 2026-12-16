@@ -1,37 +1,38 @@
 #!/usr/bin/env bash
-# Publish one canary build: the artifact the update path downloads, the document that names it, the
-# first-generation sidecar, and the Windows installer — all in one directory a mirror can serve.
+# Publish one 2.1.0 canary candidate: the complete 8-role / 22-asset signed bundle, staged by the
+# revision-9 helper and self-verified before this script reports success. It never writes a channel
+# pointer, never tags, and never publishes a GitHub release: Root's finalize step owns the pointer.
 #
-# The three files an update needs are the artifact, its document and (only for a seed) the sidecar.
-# They are produced together here because a version signed into one and not the other is a release
-# that half-exists: the runbook's 0.2.1 attempt shipped a 0.2.1 installer carrying a 0.1.9 sidecar,
-# and the machine reported the old version while every log said the install succeeded.
-#
-#   scripts/publish-canary.bash --version 0.2.7 \
-#       --channel canary --port 18090 --mirror http://<dev-box>:18100 \
-#       --console http://127.0.0.1:19000        # optional: verify what the world sees
+#   scripts/publish-canary.bash --version 2.1.0 \
+#       --channel canary --port 18090 --mirror http://127.0.0.1:18100 \
 #       --launcher-key ~/.keys/launcher.seed --release-key ~/.keys/release.seed \
-#       --out /srv/canary
+#       --out /srv/canary-2.1.0 [--mirror-dir /srv/mirror] \
+#       [--hub http://127.0.0.1:7736 | --console http://127.0.0.1:19000]  # optional origin check
 #
-# `--mirror` is the base the DOCUMENT advertises: the device fetches the artifact from it, so it
-# must be an address that device can reach, not necessarily the one this host uses. `--allow-plaintext`
-# is added automatically when that address is http, because the signer and the device both refuse
-# plaintext to a non-loopback host without the operator's explicit opt-in.
+# `--mirror` is the base the signed document advertises (the versioned base, e.g.
+# `https://console.saisi.online/installers/releases/v2.1.0/canary`; a loopback http base is allowed
+# for rehearsal). `--console` is the legacy 2.0.x origin check only; 2.1.0 uses `--hub`/`--origin`.
+# `--mirror-dir` copies the 22 staged assets into a directory a static mirror serves.
 #
 # The build keys are NOT passed here: the binaries must already have been built with the matching
 # public keys, and a script that also chose them would be a second place for the key policy to live.
+#
+# INPUT OVERRIDES (a local rehearsal, never a release): `SUMMRISE_DESKTOP_SOURCE` names a prebuilt
+# `win-unpacked` directory (required on Linux; it is the clearly-labelled fake Electron payload in
+# `rehearse-release.sh`), `SUMMRISE_HELPER_SOURCE` a prebuilt helper executable, `SUMMRISE_*_SOURCE`
+# the launch/device/hub/broker/relay artifacts, and `SUMMRISE_SETUP_SOURCE` a prebuilt setup.
 set -euo pipefail
 
 # A non-login shell does not read ~/.profile; rustup's default location is the one place cargo is
 # guaranteed to be, and a publish that fails because PATH was small is a publish that lied.
 command -v cargo >/dev/null 2>&1 || export PATH="$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null 2>&1 || { echo "publish-canary: cargo is not on PATH" >&2; exit 1; }
-# P1: the Electron desktop payload is the Run surface, so a P1 canary cannot be published without
-# Node/npm and the Python VERSIONINFO reader that prove the PE face. Fail before any build.
-command -v node >/dev/null 2>&1 || { echo "publish-canary: node is not on PATH (needed to build and face the Electron payload)" >&2; exit 1; }
-command -v npm >/dev/null 2>&1 || { echo "publish-canary: npm is not on PATH (needed to build the Electron payload)" >&2; exit 1; }
+# The committed page is checked before any build; that needs Node/npm. Python archives the desktop
+# payload and reads the PE VERSIONINFO when Electron is built here.
+command -v node >/dev/null 2>&1 || { echo "publish-canary: node is not on PATH (needed to check the committed page and build the Electron payload)" >&2; exit 1; }
+command -v npm >/dev/null 2>&1 || { echo "publish-canary: npm is not on PATH (needed to check the committed page and build the Electron payload)" >&2; exit 1; }
 python_exe="$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)"
-[ -n "$python_exe" ] || { echo "publish-canary: python is not on PATH (needed for the PE VERSIONINFO check)" >&2; exit 1; }
+[ -n "$python_exe" ] || { echo "publish-canary: python is not on PATH (needed to archive the desktop payload and run the staging helper)" >&2; exit 1; }
 
 version=""
 channel="canary"
@@ -41,11 +42,13 @@ launcher_key=""
 release_key=""
 out=""
 console_url=""
+hub_url=""
 mirror_dir=""
 target="x86_64-pc-windows-msvc"
+source_sha=""
 
 usage() {
-    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -59,8 +62,10 @@ while [ $# -gt 0 ]; do
         --release-key) release_key="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --console) console_url="$2"; shift 2 ;;
+        --hub|--origin) hub_url="$2"; shift 2 ;;
         --mirror-dir) mirror_dir="$2"; shift 2 ;;
         --target) target="$2"; shift 2 ;;
+        --source-sha) source_sha="$2"; shift 2 ;;
         --help|-h) usage 0 ;;
         *) echo "publish-canary: unknown argument '$1'" >&2; usage 2 ;;
     esac
@@ -73,18 +78,38 @@ case "$version" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) echo "publish-canary: --version must be X.Y.Z, not '$version'" >&2; exit 2 ;;
 esac
+case "$channel" in
+    stable|canary) ;;
+    *) echo "publish-canary: --channel must be stable or canary" >&2; exit 2 ;;
+esac
+if [ -n "$hub_url" ] && [ -n "$console_url" ]; then
+    echo "publish-canary: --hub/--origin and --console are mutually exclusive" >&2
+    exit 2
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# On Linux the Windows resource compiler is LLVM's windres; the Windows runner finds rc.exe via the
+# SDK. Fill the gap only when the caller did not name one.
+if [ -z "${WINDRES:-}" ] && command -v llvm-windres >/dev/null 2>&1; then
+    export WINDRES="$(command -v llvm-windres)"
+fi
 # The cargo workspace is `device/`; the repository root is not a crate.
 cd "$root/device"
+cargo_target="${CARGO_TARGET_DIR:-$PWD/target}"
+if [ -z "$source_sha" ]; then
+    source_sha="${SUMMRISE_SOURCE_SHA:-}"
+fi
+if [ -z "$source_sha" ]; then
+    source_sha="$(git -C "$root" rev-parse HEAD)"
+fi
+case "$source_sha" in
+    *[!0-9a-f]*|'') echo "publish-canary: --source-sha must be a 40-hex commit, not '$source_sha'" >&2; exit 2 ;;
+esac
+[ "${#source_sha}" -eq 40 ] || { echo "publish-canary: --source-sha must be a 40-hex commit, not '$source_sha'" >&2; exit 2; }
 
-# The release signer is the same binary for both keys; the scheme of the advertised address decides
-# whether the opt-in is needed, and it is passed in exactly the form the device will see.
-plaintext=""
 case "$mirror" in
-    http://localhost*|http://127.*|http://\[::1\]*) ;;
-    http://*) plaintext="--allow-plaintext" ;;
-    https://*) ;;
+    http://localhost*|http://127.*|http://\[::1\]*|https://*) ;;
+    http://*) echo "publish-canary: --mirror may be http only on loopback; use https:// for a real mirror" >&2; exit 2 ;;
     *) echo "publish-canary: --mirror must be http(s)://, not '$mirror'" >&2; exit 2 ;;
 esac
 
@@ -142,60 +167,68 @@ sign_file() {
             mv "$signed" "$file"
             ;;
         *)
-            # Signing was requested, so a tool that matches neither invocation is a broken publish,
-            # not a silent no-op: the setup would ship unsigned while every log said "signing".
             echo "publish-canary: SUMMRISE_SIGN_PFX is set but $(basename "$authenticode_signer") matches neither signtool nor osslsigncode" >&2
             exit 2
             ;;
     esac
 }
 
-# The Console embeds this page at compile time. Refuse stale output before any build or signature.
+win_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/publish-canary.XXXXXX")"
+cleanup() { rm -rf "$work"; }
+trap cleanup EXIT
+
+# The page is embedded in the device binary at compile time. Refuse stale output before any build.
 echo "== checking the committed console page against its source"
 "$root/scripts/build-web.sh" --check
 
-echo "== building the release signer for this host (it signs the document and sidecar; it never ships)"
+echo "== building the release signer for this host (it signs every sidecar and the release document; it never ships)"
 cargo build --release -p summrise-release
-# **TWO SIGNERS, TWO JOBS.** This binary signs the release document and the sidecar; Authenticode is
-# signtool/osslsigncode over a certificate. Writing this path into the Authenticode signer used to make
-# `sign_file` dispatch on it, match neither case and ship an unsigned installer in silence.
-release_signer="$PWD/target/release/summrise-release"
+release_signer="$cargo_target/release/summrise-release"
+if [ ! -x "$release_signer" ] && [ -x "$release_signer.exe" ]; then release_signer="$release_signer.exe"; fi
+[ -x "$release_signer" ] || { echo "publish-canary: the release signer was not built at $release_signer" >&2; exit 1; }
 
 # **BEFORE THE BUILD, NOT AFTER IT.** `SUMMRISE_BUILD_VERSION` is read by build.rs, so exporting it
 # after the cargo line only labels the document: the binary keeps whatever version it was last built
-# as, and the update installs an app whose /health disagrees with the release that named it. The
-# 0.3.46 publish set this in its caller, which is the workaround this line removes.
+# as, and the update installs an app whose /health disagrees with the release that named it.
 export SUMMRISE_BUILD_VERSION="$version"
 
-echo "== building the runtime for $target"
-# **THE BINARIES CARRY THEIR OWN C RUNTIME.** A dynamically linked MSVC build imports
-# `VCRUNTIME140.dll`, which a clean Windows does not reliably have; the launcher then fails to start
-# under the installer's nsExec and the service is never registered — the install's only visible symptom
-# is `sc start`'s 1060 (measured 2026-11-06 on a real install, and the CI-built installer links the
-# same way). `+crt-static` makes the launcher and the app depend on system DLLs only.
-export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
-cargo xwin build --release --target "$target" -p summrise-launch -p summrise-device -p summrise-helper
-bin="target/$target/release"
-mkdir -p "$out"
-
-echo "== building the Electron desktop payload for $version"
-# **VERSION INJECTION, PE FACE, AND PROOF.** The packaged asar's package.json must make
-# `app.getVersion()` == $version; electron-builder's extraMetadata injects it without touching the
-# committed 0.2.0 placeholder, and the asar check below proves it reached the package. pe-face must
-# run BEFORE Authenticode signing: a signature over an un-faced exe would pin a stale icon/version.
+# --- the Electron desktop payload (or the rehearsal's labelled fake source) ---------------------
 desktop_dir="$root/device/desktop-electron"
-desktop_source="$desktop_dir/dist/win-unpacked"
-(
-    cd "$desktop_dir"
-    npm ci
-    npm run typecheck
-    npm test
-    npm run build:js
-    npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$version"
-    node scripts/pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$version"
-    node scripts/probe-pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$version.0"
-    "$python_exe" ../../scripts/check-windows-versioninfo.py --expect "$version.0" dist/win-unpacked/SummriseDesktop.exe
-    node - "dist/win-unpacked/resources/app.asar" "$version" <<'NODE'
+desktop_payload="$desktop_dir/dist/win-unpacked"
+desktop_source_env="${SUMMRISE_DESKTOP_SOURCE:-}"
+if [[ -n "$desktop_source_env" ]]; then
+    [[ -d "$desktop_source_env" ]] || { echo "publish-canary: SUMMRISE_DESKTOP_SOURCE must be a win-unpacked directory: $desktop_source_env" >&2; exit 2; }
+    desktop_payload="$desktop_source_env"
+    echo "== desktop payload: prebuilt $desktop_payload"
+else
+    if [[ "$(uname -s)" == Linux ]]; then
+        echo "publish-canary: on Linux the Electron Windows payload cannot be built; set SUMMRISE_DESKTOP_SOURCE to a prebuilt win-unpacked directory" >&2
+        exit 2
+    fi
+    echo "== building the Electron desktop payload for $version"
+    # **VERSION INJECTION, PE FACE, AND PROOF.** The packaged asar's package.json must make
+    # `app.getVersion()` == $version; electron-builder's extraMetadata injects it without touching the
+    # committed 0.2.0 placeholder, and the asar check below proves it reached the package. pe-face must
+    # run BEFORE Authenticode signing: a signature over an un-faced exe would pin a stale icon/version.
+    (
+        cd "$desktop_dir"
+        npm ci
+        npm run typecheck
+        npm test
+        npm run build:js
+        npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$version"
+        node scripts/pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$version"
+        node scripts/probe-pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$version.0"
+        "$python_exe" ../../scripts/check-windows-versioninfo.py --expect "$version.0" dist/win-unpacked/SummriseDesktop.exe
+        node - "dist/win-unpacked/resources/app.asar" "$version" <<'NODE'
 const asar = require("@electron/asar");
 const [archive, version] = process.argv.slice(2);
 const files = asar.listPackage(archive).map((p) => p.replace(/\\/g, "/"));
@@ -216,67 +249,127 @@ if (pkg.version !== version) {
 }
 console.log(`app.asar: ${files.length} entries; package.json version ${pkg.version}; required src files present`);
 NODE
-)
-test -f "$desktop_source/SummriseDesktop.exe" || { echo "publish-canary: the Electron payload has no SummriseDesktop.exe" >&2; exit 1; }
-test -f "$desktop_source/resources/app.asar" || { echo "publish-canary: the Electron payload has no resources/app.asar" >&2; exit 1; }
-echo "== desktop payload: $desktop_source"
-sha256sum "$desktop_source/SummriseDesktop.exe" "$desktop_source/resources/app.asar" 2>/dev/null || true
+    )
+fi
+test -f "$desktop_payload/SummriseDesktop.exe" || { echo "publish-canary: the desktop payload has no SummriseDesktop.exe: $desktop_payload" >&2; exit 1; }
+test -f "$desktop_payload/resources/app.asar" || { echo "publish-canary: the desktop payload has no resources/app.asar: $desktop_payload" >&2; exit 1; }
+echo "== desktop payload: $desktop_payload"
+sha256sum "$desktop_payload/SummriseDesktop.exe" "$desktop_payload/resources/app.asar" 2>/dev/null || true
+
+# --- Windows runtime artifacts ---------------------------------------------------------------
+echo "== building the Windows runtime for $target"
+launch_source="${SUMMRISE_LAUNCH_SOURCE:-}"
+device_source="${SUMMRISE_DEVICE_SOURCE:-}"
+helper_source="${SUMMRISE_HELPER_SOURCE:-}"
+cargo_packages=()
+[ -n "$launch_source" ] || cargo_packages+=(-p summrise-launch)
+[ -n "$device_source" ] || cargo_packages+=(-p summrise-device)
+[ -n "$helper_source" ] || cargo_packages+=(-p summrise-helper)
+if [ "${#cargo_packages[@]}" -gt 0 ]; then
+    # **THE BINARIES CARRY THEIR OWN C RUNTIME.** A dynamically linked MSVC build imports
+    # `VCRUNTIME140.dll`, which a clean Windows does not reliably have; the launcher then fails to
+    # start under the installer's nsExec and the service is never registered. `+crt-static` applies
+    # to this Windows cross-build only, never to the native Linux artifacts below.
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" \
+        cargo xwin build --release --target "$target" "${cargo_packages[@]}"
+fi
+bin="$cargo_target/$target/release"
+pick_bin() {
+    local role="$1" override="$2" candidate
+    if [ -n "$override" ]; then printf '%s' "$override"; return 0; fi
+    for candidate in "$bin/summrise-$role.exe" "$bin/summrise-$role"; do
+        if [ -f "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
+    done
+    echo "publish-canary: the $role artifact was not built under $bin" >&2
+    return 1
+}
+launch_artifact="$(pick_bin launch "$launch_source")"
+device_artifact="$(pick_bin device "$device_source")"
+helper_artifact="$(pick_bin helper "$helper_source")"
+
+# --- Linux runtime artifacts (hub = hub-role device build; broker/relay = mesh bins) ------------
+hub_source="${SUMMRISE_HUB_SOURCE:-}"
+broker_source="${SUMMRISE_BROKER_SOURCE:-}"
+relay_source="${SUMMRISE_RELAY_SOURCE:-}"
+if [[ -z "$hub_source" || -z "$broker_source" || -z "$relay_source" ]]; then
+    if [[ "$(uname -s)" != Linux ]]; then
+        echo "publish-canary: on $(uname -s) set SUMMRISE_HUB_SOURCE, SUMMRISE_BROKER_SOURCE and SUMMRISE_RELAY_SOURCE to prebuilt Linux artifacts" >&2
+        exit 2
+    fi
+    echo "== building the Linux hub, broker and relay natively"
+    if [[ -z "$hub_source" ]]; then
+        cargo build --release -p summrise-device
+        hub_source="$cargo_target/release/summrise-device"
+    fi
+    if [[ -z "$broker_source" || -z "$relay_source" ]]; then
+        cargo build --release -p summrise-mesh --bin summrise-broker --bin summrise-relay
+        [ -n "$broker_source" ] || broker_source="$cargo_target/release/summrise-broker"
+        [ -n "$relay_source" ] || relay_source="$cargo_target/release/summrise-relay"
+    fi
+fi
+for pair in "launch:$launch_artifact" "device:$device_artifact" "helper:$helper_artifact" \
+            "hub:$hub_source" "broker:$broker_source" "relay:$relay_source"; do
+    role="${pair%%:*}"; path="${pair#*:}"
+    [ -f "$path" ] || { echo "publish-canary: the $role artifact is missing: $path" >&2; exit 1; }
+done
 
 if [[ -n "$authenticode_signer" ]]; then
-    for file in summrise-launch.exe summrise-device.exe summrise-helper.exe; do
-        sign_file "$bin/$file"
+    for file in "$launch_artifact" "$device_artifact" "$helper_artifact"; do
+        sign_file "$file"
     done
     # P1: the Electron image is signed AFTER pe-face; the icon/VERSIONINFO resources stay intact.
-    sign_file "$desktop_source/SummriseDesktop.exe"
+    sign_file "$desktop_payload/SummriseDesktop.exe"
 fi
 
-echo "== signing the release document for $version ($channel)"
-artifact="$bin/summrise-device.exe"
-cp "$artifact" "$out/summrise-device-$version.exe"
-"$release_signer" sign --key-file "$release_key" \
-    --artifact "$out/summrise-device-$version.exe" \
-    --version "$version" --channel "$channel" \
-    --url "$mirror/summrise-device-$version.exe" \
-    --min-version 0.1.0 $plaintext \
-    --out "$out/release-$version.json"
+# **THE DESKTOP ZIP IS THE SAME SIGNED PAYLOAD, ARCHIVED AFTER AUTHENTICODE.** The release sidecar
+# is signed over this exact zip later.
+desktop_zip="$work/SummriseDesktop-$version-$channel.zip"
+echo "== archiving the desktop payload"
+"$python_exe" - "$desktop_payload" "$desktop_zip" <<'PY'
+import os
+import sys
+import zipfile
 
-# The channel pointer is what a device's `update.json` names: one file per channel that always holds
-# the newest document. Written here so publishing cannot forget it — the alternative was a manual copy
-# that worked exactly until the first publish someone did from another shell.
-cp "$out/release-$version.json" "$out/release-$channel.json"
-echo "== channel pointer: release-$channel.json -> $version"
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as archive:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        files.sort()
+        for name in files:
+            full = os.path.join(root, name)
+            archive.write(full, os.path.relpath(full, src))
+PY
+[ -s "$desktop_zip" ] || { echo "publish-canary: the desktop zip was not written: $desktop_zip" >&2; exit 1; }
 
-echo "== signing the first-generation sidecar with the launcher key"
+# --- the NSIS setup ---------------------------------------------------------------------------
+# The installer packages launch/device/helper + the signed device sidecar + the Electron desktop
+# tree; the source directory is assembled in the work directory so the tree stays clean.
+nsis_source="$work/nsis-source"
+mkdir -p "$nsis_source"
+cp "$launch_artifact" "$nsis_source/summrise-launch.exe"
+cp "$device_artifact" "$nsis_source/summrise-device.exe"
+cp "$helper_artifact" "$nsis_source/summrise-helper.exe"
 "$release_signer" sidecar --key-file "$launcher_key" \
-    --artifact "$artifact" --version "$version" --channel "$channel" \
-    --out "$bin/summrise-device.sidecar.json"
-# The mirror carries the sidecar beside the artifact, named the way the operator's 0.3.271 publish
-# had it: a mirror that serves an exe without its sidecar is a release that half-exists.
-cp "$bin/summrise-device.sidecar.json" "$out/summrise-device-$version.sidecar.json"
-# The sidecar names its channel, so one shared file cannot serve both channels of one version: the
-# generic name is the last publish's, and the channel-qualified copy is what a verifier reads.
-cp "$bin/summrise-device.sidecar.json" "$out/summrise-device-$version-$channel.sidecar.json"
+    --artifact "$nsis_source/summrise-device.exe" --version "$version" --channel "$channel" \
+    --out "$nsis_source/summrise-device.sidecar.json"
 
-echo "== building the installer on this host (NSIS)"
-# NSIS is not a build dependency of the runtime, so it is looked for where it actually lands: PATH,
-# the Chocolatey install on a Windows host, and the extracted release tree this repository uses when
-# the host has none.
-makensis=""
-for candidate in "$(command -v makensis 2>/dev/null || true)" \
-                 "/c/Program Files (x86)/NSIS/makensis.exe" \
-                 "$HOME/tools/nsis/usr/bin/makensis" \
-                 "/tmp/nsis/usr/bin/makensis"; do
-    if [ -n "$candidate" ] && [ -x "$candidate" ]; then makensis="$candidate"; break; fi
-done
-# Empty until a setup actually reached $out; the mirror copy must not assume one exists.
-installer_path=""
-installer_sidecar=""
-if [ -n "$makensis" ]; then
-    # **MAKENSIS'S COMPILED-IN PREFIX IS NOT WHERE NSIS LIVES.** The distro package keeps its data
-    # under /usr/share/nsis, but an extracted release tree (the one this repository uses on hosts
-    # without the package) keeps it under <prefix>/usr/share/nsis beside the binary. makensis
-    # honours NSISDIR, so probe the trees that actually occur instead of trusting the default and
-    # failing later with a compile error that names none of this.
+setup_artifact="${SUMMRISE_SETUP_SOURCE:-}"
+if [[ -n "$setup_artifact" ]]; then
+    [ -f "$setup_artifact" ] || { echo "publish-canary: SUMMRISE_SETUP_SOURCE is not a file: $setup_artifact" >&2; exit 2; }
+    echo "== setup: prebuilt $setup_artifact"
+else
+    echo "== building the installer on this host (NSIS)"
+    makensis=""
+    for candidate in "$(command -v makensis 2>/dev/null || true)" \
+                     "/c/Program Files (x86)/NSIS/makensis.exe" \
+                     "$HOME/tools/nsis/usr/bin/makensis" \
+                     "/tmp/nsis/usr/bin/makensis"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then makensis="$candidate"; break; fi
+    done
+    if [ -z "$makensis" ]; then
+        echo "publish-canary: makensis was not found; the 22-asset 2.1.0 bundle needs SummriseSetup (install NSIS or set SUMMRISE_SETUP_SOURCE)" >&2
+        exit 1
+    fi
     if [ -n "${NSISDIR:-}" ] && [ ! -d "$NSISDIR/Stubs" ]; then
         echo "publish-canary: NSISDIR=$NSISDIR has no Stubs directory; probing the known NSIS trees" >&2
         unset NSISDIR
@@ -299,75 +392,69 @@ if [ -n "$makensis" ]; then
         export NSISDIR="$nsisdir"
     fi
     echo "== NSISDIR: $NSISDIR"
-    source_dir="$PWD/$bin"
-    if [[ ! -f "$desktop_source/SummriseDesktop.exe" || ! -f "$desktop_source/resources/app.asar" ]]; then
-        echo "publish-canary: refusing to build a Rust-only setup: $desktop_source lacks SummriseDesktop.exe or resources/app.asar" >&2
-        exit 1
-    fi
-    desktop_source_arg="$desktop_source"
-    if command -v cygpath >/dev/null 2>&1; then
-        desktop_source_arg="$(cygpath -w "$desktop_source")"
-    fi
+    desktop_source_arg="$(win_path "$desktop_payload")"
+    source_arg="$(win_path "$nsis_source")"
     browser_args=()
     if [ -n "${SUMMRISE_BROWSER_SOURCE:-}" ]; then
         browser_args=(-DBROWSER_SOURCE="$SUMMRISE_BROWSER_SOURCE")
     fi
-    # P2: no WebView2 bootstrapper is fetched or bundled and there is no WebView2 requirement;
-    # Electron ships its own Chromium and the setup only logs the machine's runtime state.
     (cd installer && "$makensis" -DVERSION="$version" -DPORT="$port" \
-        -DCHANNEL="$channel" -DSOURCE="$source_dir" \
+        -DCHANNEL="$channel" -DSOURCE="$source_arg" \
         -DDESKTOP_SOURCE="$desktop_source_arg" "${browser_args[@]}" summrise.nsi)
-    # The copy is what makes the installer exist; under `set -e` a failed copy exits, so the path is
-    # set only after NSIS wrote the file and it reached $out.
-    cp "installer/SummriseSetup-$version-$channel.exe" "$out/"
-    installer_path="$out/SummriseSetup-$version-$channel.exe"
-    sign_file "$installer_path"
-    # Attest the final setup bytes, including the Authenticode signature when configured. The
-    # existing sidecar binds publisher-signed bytes/version/channel; it does not attest NSIS/payload.
-    installer_sidecar="$out/SummriseSetup-$version-$channel.sidecar.json"
-    "$release_signer" sidecar --key-file "$launcher_key" \
-        --artifact "$installer_path" --version "$version" --channel "$channel" \
-        --out "$installer_sidecar"
-else
-    echo "publish-canary: makensis was not found; the installer is not in this publish" >&2
+    setup_artifact="$work/SummriseSetup-$version-$channel.exe"
+    cp "installer/SummriseSetup-$version-$channel.exe" "$setup_artifact"
+    sign_file "$setup_artifact"
 fi
 
-# The mirror directory is what the public URL serves. Copying here instead of by hand is the difference
-# between a publish that is complete and one that is complete once someone remembers the cp. The
-# installer may not exist (no makensis), and a `cp` of a missing file under `set -e` would turn a
-# publish without an installer into no publish at all.
+# --- stage the complete 22-asset bundle -------------------------------------------------------
+if [ -e "$out" ] && [ -n "$(ls -A "$out" 2>/dev/null)" ]; then
+    echo "publish-canary: --out must be empty: $out" >&2
+    exit 2
+fi
+echo "== staging the complete 8-role / 22-asset bundle into $out"
+"$python_exe" "$root/scripts/stage-release-bundle.py" stage \
+    --signer "$release_signer" --out "$out" \
+    --version "$version" --channel "$channel" --source-sha "$source_sha" --mirror "$mirror" \
+    --launcher-pubkey "$SUMMRISE_LAUNCHER_PUBKEY" --release-pubkey "$SUMMRISE_RELEASE_PUBKEY" \
+    --release-source-root "$root/device/release" \
+    --launch "$launch_artifact" --device "$device_artifact" --helper "$helper_artifact" \
+    --desktop "$desktop_zip" --hub "$hub_source" --broker "$broker_source" --relay "$relay_source" \
+    --setup "$setup_artifact" \
+    --launcher-seed "$launcher_key" --release-seed "$release_key"
+count="$(find "$out" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')"
+[ "$count" = "22" ] || { echo "publish-canary: the staged bundle holds $count files, expected 22" >&2; exit 1; }
+echo "== staged 22 assets: 8 roles (launch, device, helper, desktop, hub, broker, relay, setup) + 6 fixed"
+
 if [[ -n "$mirror_dir" ]]; then
-    cp "$out/summrise-device-$version.exe" \
-       "$out/release-$version.json" "$out/release-$channel.json" "$mirror_dir/"
-    if [[ -n "$installer_path" ]]; then
-        cp "$installer_path" "$installer_sidecar" "$mirror_dir/"
-    fi
-    echo "== mirrored to $mirror_dir"
+    mkdir -p "$mirror_dir"
+    cp "$out"/* "$mirror_dir/"
+    echo "== mirrored 22 assets to $mirror_dir"
 fi
 
-# The publish is only half the job: what matters is what the world sees. With `--console` the script
-# checks the mirror and the running console against this version before it claims success.
-if [[ -n "$console_url" ]]; then
-    installer_verify_args=()
-    if [[ -n "$installer_path" ]]; then
-        installer_verify_args=(--require-installer --release-tool "$release_signer")
+# The publish is only half the job: what matters is what the world sees. With `--hub` (2.1.0) or
+# the legacy `--console` the script checks the mirror and the running origin before it claims success.
+if [[ -n "$console_url" || -n "$hub_url" ]]; then
+    verify_args=(--mirror "$mirror" --channel "$channel" --require-installer \
+        --release-tool "$release_signer" --installer-pubkey "$SUMMRISE_LAUNCHER_PUBKEY")
+    if [[ -n "$hub_url" ]]; then
+        verify_args+=(--hub "$hub_url")
+    else
+        verify_args+=(--console "$console_url")
     fi
-    "$root/scripts/verify-release.sh" "$version" --mirror "$mirror" --console "$console_url" --channel "$channel" \
-        "${installer_verify_args[@]}"
+    "$root/scripts/verify-release.sh" "$version" "${verify_args[@]}"
 fi
 
 echo "== what a mirror must serve"
 ls -l "$out"
 cat <<EOF
 
-The device updates with:
+The 22 assets are a complete signed candidate; no channel pointer and no tag were written here.
+Root's finalize step owns the pointer and publication.
 
-  summrise-device --check-update $mirror/release-$version.json \\
+The device updates with the versioned document:
+
+  summrise-device --check-update $mirror/release-$version-$channel.json \\
       --channel $channel --allow-plaintext   # only when the mirror is plain http
 
-The first generation is seeded by the installer, which carries the sidecar signed above.
-
-Then check that what you published is what is running:
-
-  scripts/verify-release.sh $version --mirror $mirror --console <console-url>
+The first generation is seeded by the installer, which carries the signed device sidecar.
 EOF

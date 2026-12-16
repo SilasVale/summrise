@@ -18,18 +18,25 @@ still the previous release — without staging, publishing or moving anything. A
 rollback drills run on that candidate; S4 then runs once after acceptance. The legacy 2.0.x sequence
 (S3 → S4) remains below; 2.1.0 inserts S3c between them and adds the hub verifier mode in S6.
 
-**Current asset set (C5e).** C5e retired the console role and its crate; the current set is the
-**3-role / 12-asset** set — `summrise-launch`, `summrise-device`, `SummriseSetup` (each `.exe` +
-`.sidecar.json`) plus the 6 fixed leaves (`release-<v>-<ch>.json` + sidecar, `inventory.json` +
-sidecar, `SHA256SUMS`, `READY`). The Electron desktop payload (`SummriseDesktop.exe` +
-`resources\app.asar`) and the native helper (`summrise-helper.exe`) travel inside `SummriseSetup`;
-there is **no `summrise-shell-*` and no `summrise-console-*` asset or role**. The pre-C5e P2 interim
-was the 4-role / 14-asset set (console retained); the final 2.1.0 8-role / 22-asset set
-(`helper`/`desktop`/`hub`/`broker`/`relay` added) and the pinned helper/CLI re-pin are
-release-tooling (final-deploy §3.2/§3.4) work. The legacy 2.0.x records below keep their historical
-16 assets (console + shell). Rollback pointer: the previous signed 2.0.x release (its installer and
-assets stay on the mirror); the executor procedure is `final-deploy` §6 phase 7/§8.2 and the
-rollback evidence is pinned by `--rollback-manifest` below.
+**Current asset set (R1, 2.1.0).** R1 completes the console-free 2.1.0 release shape: the
+**8-role / 22-asset** set. The eight roles are `launch`, `device`, `helper`, `desktop`, `hub`,
+`broker`, `relay` and `setup`; each role's artifact plus its `.sidecar.json` makes 16 role leaves,
+and the 6 fixed leaves are `release-<v>-<ch>.json` + sidecar, `inventory.json` + sidecar,
+`SHA256SUMS` and `READY`. Windows roles are `summrise-launch|device|helper-<v>-<ch>.exe`,
+`SummriseSetup-<v>-<ch>.exe` and `SummriseDesktop-<v>-<ch>.zip`; the Linux roles are extensionless
+`summrise-hub|broker|relay-<v>-<ch>-linux-x86_64`, built natively in the `linux-artifacts` job.
+The Electron desktop payload and the native helper are standalone assets **and** travel inside
+`SummriseSetup`, so one install still brings them; there is **no `summrise-shell-*` and no
+`summrise-console-*` asset or role** (`--forbid-retired-roles` refuses both). R1 pins helper
+revision-9 (`49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486`, 19,615 bytes,
+2026-12-17) and the copy-2 trusted CLI (`699b0763…`, 1,229,752 bytes), and pins six release-source
+files (the release entry's `main.rs`/`commands.rs` split is covered). The pre-C5e P2 interim was the
+4-role / 14-asset set (console retained), C5e was the interim 3-role / 12-asset set, and the legacy
+2.0.x records below keep their historical 16 assets (console + shell). Deploy D3 accepts 8/22 and
+the 6-role / 18-asset fallback (`launch,device,setup,hub,broker,relay`); D16 accepts 7/20 without
+hub/broker/relay. Rollback pointer: the previous signed 2.0.x release (its installer and assets stay
+on the mirror); the executor procedure is `final-deploy` §6 phase 7/§8.2 and the rollback evidence is
+pinned by `--rollback-manifest` below.
 
 ## Notation
 
@@ -158,7 +165,7 @@ for `end`.
 
 | step | gate | ends when |
 |---|---|---|
-| S0 | RC ready | tag, installer run, 12-asset C5e draft (14 for the pre-C5e P2 interim, 16 for a legacy 2.0.x cut), CI attempt-1 green, pointer anchor recorded |
+| S0 | RC ready | tag, installer run, 22-asset 2.1.0 draft (12 for the C5e interim, 14 for the pre-C5e P2 interim, 16 for a legacy 2.0.x cut), CI attempt-1 green, pointer anchor recorded |
 | S1 | authority receipts | `AUTHORITY: … agree for $MAIN` |
 | S2 | config + HOLD | config pinned, HOLD prints `executed:false` |
 | S3 | draft phase | `DRAFT_VERIFIED`, `published:false` |
@@ -173,8 +180,8 @@ for `end`.
 
 ## S0 · RC ready (read-only)
 
-The RC is ready when an annotated tag has triggered the installer workflow and a 12-asset C5e draft exists (14
-for the pre-C5e P2 interim, 16 for a legacy 2.0.x cut). This
+The RC is ready when an annotated tag has triggered the installer workflow and a 22-asset 2.1.0 draft exists (12
+for the C5e interim, 14 for the pre-C5e P2 interim, 16 for a legacy 2.0.x cut). This
 step re-reads all of it live; any new push to `main` voids the CI run.
 
 ```bash
@@ -261,11 +268,11 @@ RSR=$WT-finalize
 git -C "$WT" worktree add --detach "$RSR" "$MAIN"
 test -d "$RSR" && echo "RSR ready"
 
-# normalize the draft assets to 14 rows (P2 set; 16 for legacy 2.0.x) carrying sha256 (the API calls it digest):
+# normalize the draft assets to 22 rows (2.1.0 set; 12 C5e interim, 14 pre-C5e P2, 16 legacy 2.0.x) carrying sha256 (the API calls it digest):
 mkdir -p "$EV/draft"
 jq '[.assets[] | {id, name, size, state, sha256:(.digest | sub("^sha256:"; ""))}]' \
   "$EV/authority/draft-release.json" > "$EV/draft/draft-assets.json"
-test "$(jq length "$EV/draft/draft-assets.json")" = 14 && echo "14 asset rows"
+test "$(jq length "$EV/draft/draft-assets.json")" = 22 && echo "22 asset rows"
 
 INVENTORY_SHA256=$(sha256sum "$EV/draft/leaves/inventory.json" | cut -d' ' -f1)
 LAUNCHER_PUBKEY=<verified launcher public key>; RELEASE_PUBKEY=<verified release public key>
@@ -356,7 +363,7 @@ Always pass `--phase` explicitly: the argparse default is `draft`, but the inten
 implicit.
 
 **Expected** a JSON line with `"state": "DRAFT_VERIFIED"`, `"published": false` and the evidence
-directory. The finalizer downloaded all 14 draft assets (16 for legacy 2.0.x), verified the trusted helper and native
+directory. The finalizer downloaded all 22 draft assets (12 for the C5e interim, 14 for pre-C5e P2, 16 for legacy 2.0.x), verified the trusted helper and native
 signatures, and re-checked the authority tuple after the download.
 
 **Verify**
@@ -395,11 +402,11 @@ python3 -B "$FIN" --config "$CFG" --config-sha256 "$CONFIG_SHA256" --evidence "$
 **Expected** one JSON line:
 
 ```json
-{"assets": 14, "candidate_dir": ".../candidate-2.1.0", "evidence": ".../release-final-...",
+{"assets": 22, "candidate_dir": ".../candidate-2.1.0", "evidence": ".../release-final-...",
  "pointer_unchanged": true, "published": false, "state": "CANDIDATE_VERIFIED"}
 ```
 
-(`assets` is the release's role/asset count: 12 for the current 3-role C5e set, 14 for the pre-C5e P2 4-role interim, 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set.)
+(`assets` is the release's role/asset count: 22 for the current 8-role 2.1.0 set, 12 for the C5e interim 3-role set, 14 for the pre-C5e P2 4-role interim, 16 for legacy 2.0.x.)
 
 The evidence directory holds `candidate-verified.json` (`state`, `published:false`, `assets`,
 `candidate_dir`, `inventory`, `pointer_previous`, `pointer_unchanged:true`, `pointer` proof,
@@ -476,7 +483,7 @@ RECEIPT_DIR=$(ls -dt "$EV"/release-final-* | head -1)
 jq . "$RECEIPT_DIR/publish.json"           # {"draft":false,"id":<DRAFT_ID>}
 jq . "$RECEIPT_DIR/pointer-promote.json"   # promoted:true, previous_sha256==$POINTER_PREV, the new sha256
 jq . "$RECEIPT_DIR/pointer-public.json"    # status 200, redirects 0, bytes and sha256 of the live pointer
-jq -r '.state, .pointer_last, (.files|length)' "$RECEIPT_DIR/result.json"   # … true 14 (P2; 16 legacy)
+jq -r '.state, .pointer_last, (.files|length)' "$RECEIPT_DIR/result.json"   # … true 22 (2.1.0; 12 C5e, 14 P2, 16 legacy)
 curl -fsS "$POINTER" | sha256sum           # == pointer-promote.json .sha256
 ```
 
@@ -509,8 +516,8 @@ pointer sha unchanged from S4. **Never a third invocation.**
 ## S6 · Public verifier
 
 The manifest is per release (`version`, `tag`, `channel`, `source_sha`, `pointer_sha256`,
-`pointer_bytes`, asset rows — 12 for the current 3-role C5e set, 14 for the pre-C5e P2 4-role
-interim, 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set, optionally `roles`); the release lane derives it from the draft. With the manifest ready:
+`pointer_bytes`, asset rows — 22 for the current 8-role 2.1.0 set, 12 for the C5e interim,
+14 for the pre-C5e P2 interim, 16 for legacy 2.0.x, optionally `roles`); the release lane derives it from the draft. With the manifest ready:
 
 ```bash
 mkdir -p "$EV/verify"
@@ -525,9 +532,9 @@ bash "$WT/scripts/verify-release.sh" "$VERSION" \
   --mirror "$ARTIFACT_BASE" --console https://console.saisi.online --console-version "$VERSION"
 ```
 
-For the **2.1.0 hub origin** (the default count is 12 for the current 3-role set; the pre-C5e P2
-interim was 14 for the 4-role set; a legacy 2.0.x manifest carries `roles`/`--expected-count 16`;
-the 2.1.0 manifest carries `roles` or `--expected-count 22`; R1 flips the default and the docs to 22):
+For the **2.1.0 hub origin** (the default count is 22; the C5e interim was 12 and the pre-C5e P2
+interim was 14; a legacy 2.0.x manifest carries `roles`/`--expected-count 16`; the 2.1.0 manifest
+carries `roles` or `--expected-count 22`):
 
 ```bash
 python3 "$WT/scripts/verify-release.py" --version "$VERSION" \
@@ -680,7 +687,7 @@ Now that the pointer is finalized, `main` may advance again.
 ```bash
 cd "$WT"   # or a fresh worktree from origin/main
 git switch -c docs/release-$VERSION
-# edit docs/RELEASE.md (release record with the live pins: 14 in the P2 set, 16 in legacy 2.0.x),
+# edit docs/RELEASE.md (release record with the live pins: 22 in the 2.1.0 set, 12 C5e, 14 P2, 16 legacy 2.0.x),
 # docs/release-notes-<date>-$VERSION-canary.md
 git push origin docs/release-$VERSION
 printf '{"title":"docs: release %s","head":"docs/release-%s","base":"main"}\n' \
@@ -729,8 +736,8 @@ git ls-remote origin "refs/tags/$TAG*"                   # tag object and peeled
 ```
 
 The tag push triggers `installer.yml`, which builds and signs the bundle (it runs
-`stage-release-bundle.py stage`), creates the draft on the tag only, uploads the assets (14 in the P2
-set, 16 in legacy 2.0.x), re-downloads
+`stage-release-bundle.py stage`), creates the draft on the tag only, uploads the assets (22 in the 2.1.0 set, 12 C5e,
+14 P2, 16 legacy 2.0.x), re-downloads
 and byte-compares them, and asserts the release is still a draft. It never touches the pointer. Watch it
 with `ghapi "/repos/$REPO/actions/runs/$INSTALLER_RUN_ID/jobs"`; the log must contain
 `AUTHORITY: … agree for $MAIN` and `READY: complete signed bundle verified`.

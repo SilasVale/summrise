@@ -58,14 +58,19 @@ pub fn stage(args: &StageArgs) -> Result<()> {
         }
     }
     let layout = layout(&bundle.version, &bundle.channel);
-    for (index, (_, name)) in layout.artifacts.iter().enumerate() {
+    for (index, (role, name)) in layout.artifacts.iter().enumerate() {
         let mut src = std::fs::File::open(&args.inputs[index])?;
         let mut dst = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(out.join(name))?;
         std::io::copy(&mut src, &mut dst)?;
-        sign_sidecar(bundle, name, &args.launcher_seed)?;
+        let seed = if role_is_linux(role) {
+            &args.release_seed
+        } else {
+            &args.launcher_seed
+        };
+        sign_sidecar(bundle, name, seed)?;
     }
     let device_artifact = layout
         .artifacts

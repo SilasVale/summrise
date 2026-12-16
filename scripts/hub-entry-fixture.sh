@@ -25,7 +25,7 @@
 # SUMMRISE_CONSOLE_GRANT_KEY the CI test step already pins). It is never a production key: the
 # device binary under test is built with that public key as its compile-time root anchor, and the
 # epoch-1 subkey certificate this helper signs is valid for seven days. Signing uses openssl 3.x
-# (Ed25519), the dependency `scripts/console-live-check.sh` already takes.
+# (Ed25519), which the fixture host already requires.
 #
 # M4a root-anchor contract: role.json names `control.root_public_key_file` (`root.pub`, the public
 # test key above) and the binary is built with `SUMMRISE_CONSOLE_GRANT_KEY` set to the same key, so

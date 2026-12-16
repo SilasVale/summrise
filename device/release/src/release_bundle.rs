@@ -56,7 +56,7 @@ use metadata::{metadata_value, sidecar_name};
 /// The bundle layout: `release_bundle/layout.rs`.
 mod layout;
 
-use layout::{layout, path_text};
+use layout::{layout, path_text, role_is_linux};
 
 /// Signing and artifact verification primitives: `release_bundle/sign.rs`.
 mod sign;

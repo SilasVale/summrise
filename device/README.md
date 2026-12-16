@@ -28,6 +28,11 @@ consumed by `device/desktop-electron`; their Rust tests are the decisions' recor
 `console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
 holds the operator page's pure decisions, built to wasm for `device/console-page/web`.
 
+The 2.1.0 release shape is **8 roles / 22 assets** (`launch`, `device`, `helper`, `desktop`, `hub`,
+`broker`, `relay`, `setup` plus the six fixed documents); the `release` crate owns the role model
+and signed document, and `docs/RELEASE.md` / `docs/RELEASE-FINALIZE.md` own the build and finalize
+procedures.
+
 **The two one-writer rules are the design.** Only the serving `device` app writes the state document
 (the stager writes files, never the document); only `launch` writes the app binary. If a change needs
 a second writer, the design is wrong, not the rule.

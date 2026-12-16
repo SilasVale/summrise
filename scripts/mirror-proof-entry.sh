@@ -8,9 +8,9 @@
 #       --out /tmp/mirror-proof-entry.jsonl
 #
 # WHY THIS SCRIPT EXISTS (the C5e gate). The console-retirement inventory
-# (/mnt/build/c5de-inventory.md §6.4 item 4, §3.2 item 111) requires this successor to exist and be
-# green BEFORE C5e deletes mirror-proof-console.sh: "Add the entry-origin mirror-proof successor as
-# a NEW script (no deletion), so C5e can delete mirror-proof-console.sh against an already-green
+# (/mnt/build/c5de-inventory.md §6.4 item 4, §3.2 item 111) required this successor to exist and be
+# green before C5e deleted mirror-proof-console.sh: "Add the entry-origin mirror-proof successor as
+# a NEW script (no deletion), so C5e could delete mirror-proof-console.sh against an already-green
 # replacement." The retirement design (docs/superpowers/specs/2026-12-13-console-binary-
 # retirement-design.md, C5e gate) says the same: the mirror-proof successor (entry-origin proof)
 # must pass before the deployment surface is removed. This script is that successor. It proves the

@@ -20,11 +20,83 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `resources\app.asar`, owned by `device/desktop-electron`), which is the Run/shortcut target and the only
 desktop shell; no Rust tray binary ships (P2 retired the old role; the installer and uninstaller still delete
 a stale `summrise-shell.exe` from an older release). `verify-release.sh` and `scripts/verify-release.py` keep
-those facts straight (see "Proving it landed"). The current release asset set is **3 roles / 12 assets**
-(`launch`, `device`, `setup` plus the six fixed documents; C5e retired the console role — the 4/14 P2
-interim set is the pre-C5e history).
+those facts straight (see "Proving it landed"). The current 2.1.0 release asset set is **8 roles /
+22 assets** (`launch`, `device`, `helper`, `desktop`, `hub`, `broker`, `relay`, `setup` plus the six
+fixed documents; see "R1 — final release shape" below). C5e was the interim 3-role / 12-asset set and
+the 4-role / 14-asset P2 set is pre-C5e history.
 
 > **2026-12-12 前瞻注记（L3047）**：下一版 release 记录的 known limits 若沿用 2.0.46 节句式，须写明：`runs_exit` 的 `:863` refusal-marker flake 已在 main 修复（`05442aba`），不再适用 rerun-once 条款；`finalize_check_cli` 的 stdin EPIPE flake 已修复（`4f155a4b`）。以当版 release notes 的 known limits 为准。（2.0.46 节原文为发布时记录，不回写。）
+
+## R1 — final release shape (2.1.0): 8 roles / 22 assets (branch `feat/r1-console-free-release`)
+
+> **Status: release tooling implemented and locally verified; the 2.1.0 tag, installer workflow,
+> real Windows acceptance, finalize lane and pointer are pending.** This section records the release
+> shape; the published-release record is written at S10. Evidence: `/mnt/build/lanes24/r1-impl.md`;
+> rehearsal log `/mnt/build/lanes24/r1-rehearse.log`; draft notes:
+> [2.1.0 canary release notes](release-notes-2026-12-17-2.1.0-canary.md).
+
+**The 2.1.0 asset set is 8 roles / 22 assets.** Every role has an artifact and a `.sidecar.json`
+(16 role leaves); the six fixed leaves are `release-<v>-<ch>.json` + sidecar, `inventory.json` +
+sidecar, `SHA256SUMS` and `READY`.
+
+| role | 2.1.0 asset | built by |
+|---|---|---|
+| `launch` | `summrise-launch-<v>-<ch>.exe` | `windows-installer` (cargo-xwin) |
+| `device` | `summrise-device-<v>-<ch>.exe` | `windows-installer` (cargo-xwin) |
+| `helper` | `summrise-helper-<v>-<ch>.exe` | `windows-installer` (cargo-xwin) |
+| `desktop` | `SummriseDesktop-<v>-<ch>.zip` (`SummriseDesktop.exe` + `resources/app.asar`) | `windows-installer` (Electron) |
+| `hub` | `summrise-hub-<v>-<ch>-linux-x86_64` | `linux-artifacts` (native) |
+| `broker` | `summrise-broker-<v>-<ch>-linux-x86_64` | `linux-artifacts` (native) |
+| `relay` | `summrise-relay-<v>-<ch>-linux-x86_64` | `linux-artifacts` (native) |
+| `setup` | `SummriseSetup-<v>-<ch>.exe` | `windows-installer` (NSIS) |
+
+The Linux assets are extensionless and none is a Windows executable; `SummriseSetup` still bundles
+the desktop payload and the helper, so one install brings both even though each also ships as its
+own asset. There is no `summrise-shell-*` and no `summrise-console-*` asset or role.
+
+**What R1 changes in the release lane.**
+
+- **Helper revision-9** (`49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486`,
+  19,615 bytes, 2026-12-17): eight roles, desktop zip and Linux names, sidecars for every role,
+  two signing seeds (Windows/desktop/setup with the launcher seed; hub/broker/relay with the release
+  seed), 22 assets / 18 staged files / 20 `SHA256SUMS` rows. The only mirror scheme loosened is
+  loopback HTTP for the rehearsal fixture (`localhost`, `127.*`, `::1`); any other non-HTTPS mirror
+  is still refused with the same message. The trusted CLI stays copy-2
+  (`699b0763…`, 1,229,752 bytes); it accepts the 8-role names for sidecar/verify-artifact.
+- **Release-source pins are six files**: `src/verify.rs`, `src/lib.rs`, `src/document.rs`,
+  `src/bin/summrise-release/main.rs`, `src/bin/summrise-release/commands.rs`, `tests/cli.rs` (plus
+  `Cargo.lock`). The entry split into `main.rs`/`commands.rs` on 2026-12-15; R1's end-to-end
+  rehearsal caught that the old five-file pin still named the deleted `summrise-release.rs`, so both
+  halves are now pinned and the corpora were regenerated.
+- **CI** (`.github/workflows/installer.yml`): a new `linux-artifacts` job runs
+  `scripts/test-release-role-contract.py` and builds the three native Linux assets on
+  `ubuntu-latest` (Rust 1.98.1), uploading `summrise-linux-<v>-<ch>`; `windows-installer` needs it,
+  downloads that artifact with `gh run download`, builds launch/device/helper (xwin), Electron and
+  NSIS, archives the desktop payload as a zip, and stages all eight roles in ROLES order. The draft
+  count assertion is 22. No signing secrets are used in `linux-artifacts`.
+- **Publishing** (`scripts/publish-canary.bash`) builds/signs everything, verifies the page, serves
+  the hub origin for the origin check, stages 22 assets and mirrors them on request; it never writes
+  a pointer or a tag. `scripts/rehearse-release.sh` proves the same path on loopback with real
+  Linux binaries and a clearly-labelled fake desktop/helper payload, then runs `verify-release.sh
+  --hub`, `verify-release.py --manifest --forbid-retired-roles --hub-url`, `candidate-check` at
+  8/22 and the D3 6/18 fallback, `mirror-pointer` at 8/22 and 6/18 (with a 2.0.50 rollback
+  directory), and an offline `build-finalize-config` + `validate_config` proof from a
+  production-origin copy of the staged 22 (only the inventory mirror is rewritten and re-signed).
+- **Deploy handoff**: D3 accepts 8 roles / 22 assets and the 6-role / 18-asset fallback
+  (`launch,device,setup,hub,broker,relay`); D16 accepts 7 roles / 20 assets without
+  hub/broker/relay. `candidate-check.py` and `mirror-pointer.py` already take `--roles` /
+  `--expect-assets`; the rehearsal records pointer checks as SKIP rather than pretending to run
+  them. `--login-link` and `--set-workspace-mesh` are device/hub one-shot commands carried by the
+  Linux hub asset (and hub ceremony tooling), not helper flags; their help text is unchanged.
+- **Finalizer**: pins the revision-9 helper and copy-2 CLI, recognizes 22 assets, and validates the
+  regenerated finalize-check corpus (108 cases). `verify-release.py` defaults to 22 assets and
+  `verify-release.sh --device` resolves the 2.1.0 `release-<v>-<ch>.json` document (legacy
+  `release-<v>.json` remains the fallback).
+
+**Not run / limits.** No 2.1.0 tag, GitHub workflow, draft, finalize phase, pointer CAS, real
+Windows install, or M6 hub deploy was run by R1. The full local matrix and its SKIPs are in
+`/mnt/build/lanes24/r1-impl.md`. Rollback remains the previous signed 2.0.x release; the rehearsal
+keeps a 16-leaf 2.0.50 directory next to the 22-asset candidate for the mirror-pointer check.
 
 ## P2 — the Electron-only desktop surface (branch `feat/electron-p2`; canary pending)
 
@@ -70,7 +142,8 @@ interim set is the pre-C5e history).
   `SummriseDesktop.exe --self-check` on stdout plus the tray's **Copy shell diagnostics** and
   **About Summrise** rows (no credentials). `--check-window` remains local-entry only.
 
-**Release roles and assets (interim P2 set; historical — C5e superseded it with 3 roles / 12 assets).**
+**Release roles and assets (interim P2 set; historical — C5e superseded it with 3 roles / 12 assets,
+and R1 superseded both with the final 8 roles / 22 assets; see the R1 section above).**
 
 - The shell role retired: `scripts/stage-release-bundle.py`, `scripts/finalize-release.py`,
   `scripts/verify-release.py` (`DEFAULT_EXPECTED_COUNT=14`), the Rust release-bundle
@@ -78,8 +151,8 @@ interim set is the pre-C5e history).
   contract cover **`launch`, `device`, `console`, `setup`** (14 assets; the six fixed documents are
   unchanged). `builtin-2042` still expects its historical 16-asset set.
 - The **console role/assets remained** in the P2 interim set (Lead ruling: keep the pre-M4/M4 state;
-  console removal was not part of P2). C5e has since removed the console role and assets: the current
-  set is 3 roles / 12 assets; the handoff notes below are kept as the P2 record. `scripts/deploy/*` and nginx retain their shell forbidden/legacy rollback allowlists
+  console removal was not part of P2). C5e removed the console role and assets and R1 completed the
+  final 8-role / 22-asset set; the handoff notes below are kept as the P2 record. `scripts/deploy/*` and nginx retain their shell forbidden/legacy rollback allowlists
   (final-deploy lane).
 - Policy crates `device/summrise-shell-policy` and `device/summrise-url-policy` remain workspace
   members. The Electron tree ships the committed wasm/glue built from these crates and its Node
@@ -193,8 +266,9 @@ equals the shipped asar header. Signing runs **after** pe-face only; never sign 
 final-deploy/canary pass `--port`; Electron resolves the actual device port from `device.port`).
 
 **Canary and rollback.** P1 is an internal canary only: no public release, no public dual-shell
-release, no release-asset role change (the 8-role/22-asset candidate shape remains release-lane
-R0/M6; the pre-M4 console asset stays in the current list). The P1 canary is not accepted until
+release, no release-asset role change (the 8-role/22-asset candidate shape remained release-lane
+R0/M6 at that cut; R1 has since implemented it; the pre-M4 console asset stayed in the P1/P2
+interim list). The P1 canary is not accepted until
 `electron-windows-acceptance.md` §B passes on a real Windows machine with evidence paths, HEAD,
 version, SHA-256, machine, session and operator. Before pointer promotion: stop the hub, restore
 nginx to the 2.0.50 console/state and reinstall the signed 2.0.50 Setup; after pointer promotion:

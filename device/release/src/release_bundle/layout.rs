@@ -11,17 +11,26 @@ pub(super) struct Layout {
     pub(super) files: BTreeSet<String>,
 }
 
+/// Windows artifact sidecars use the launcher key; Linux artifacts use the release key.
+pub(super) fn role_is_linux(role: &str) -> bool {
+    matches!(role, "hub" | "broker" | "relay")
+}
+
+fn artifact_name(role: &str, version: &str, channel: &str) -> String {
+    match role {
+        "desktop" => format!("SummriseDesktop-{version}-{channel}.zip"),
+        "setup" => format!("SummriseSetup-{version}-{channel}.exe"),
+        "hub" | "broker" | "relay" => {
+            format!("summrise-{role}-{version}-{channel}-linux-x86_64")
+        }
+        _ => format!("summrise-{role}-{version}-{channel}.exe"),
+    }
+}
+
 pub(super) fn layout(version: &str, channel: &str) -> Layout {
     let artifacts: Vec<(&'static str, String)> = ROLES
         .iter()
-        .map(|role| {
-            let name = if *role == "setup" {
-                format!("SummriseSetup-{version}-{channel}.exe")
-            } else {
-                format!("summrise-{role}-{version}-{channel}.exe")
-            };
-            (*role, name)
-        })
+        .map(|role| (*role, artifact_name(role, version, channel)))
         .collect();
     let doc = format!("release-{version}-{channel}.json");
     let mut files = BTreeSet::new();

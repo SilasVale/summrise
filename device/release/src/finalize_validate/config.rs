@@ -226,7 +226,7 @@ pub fn validate_config(
     need(
         helper_resolved == lexical_normalize(Path::new(&trusted.helper_path))
             && py_eq(&helper_sha, &Value::from(trusted.helper_sha256.clone())),
-        "only the reviewed revision-8 helper may be used",
+        "only the reviewed revision-9 helper may be used",
     )?;
 
     let signer = or_empty_object(get(config, "signer"))?;

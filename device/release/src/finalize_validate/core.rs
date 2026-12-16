@@ -13,9 +13,9 @@ use serde_json::Value;
 // the single authority for their values, and this side must never drift from it.
 // `trusted_pins_match_python_finalizer` in `tests/finalize_check_cli.rs` parses the
 // Python source and fails on any disagreement.
-pub const TRUSTED_HELPER: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/release-bundle-prep/revision-8/helper/stage-release-bundle.py";
+pub const TRUSTED_HELPER: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/release-bundle-prep/revision-9/helper/stage-release-bundle.py";
 pub const TRUSTED_HELPER_SHA: &str =
-    "6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab30590282";
+    "49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486";
 pub const TRUSTED_CLI: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/trusted-cli-copy-2/summrise-release";
 pub const TRUSTED_CLI_SHA: &str =
     "699b07634285d39cb17d9d27b5bfe44b2182a125622bdedcc5f70fbf45f89764";

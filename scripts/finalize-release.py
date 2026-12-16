@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Revision-8 Root finalizer: prove same-host delivery, then publish the same bytes on GitHub.
 
-Revision-8 merges the two halves that review task-114 found unjoined. The bundle that is staged
-and the bundle that the delivery chain reads are now the same bytes: one helper (the revision-8
-helper) both writes the manifest and verifies it, and the frozen task-98 adapter is used through
-a revision-8 subclass that supplies the one argument the helper needs - the release source root.
+Revision-9 merges the two halves that review task-114 found unjoined and carries the final 2.1.0
+eight-role / 22-asset contract. The bundle that is staged and the bundle that the delivery chain
+reads are now the same bytes: one helper (the revision-9 helper) both writes the manifest and
+verifies it, and the frozen task-98 adapter is used through a revision-8 subclass that supplies the
+one argument the helper needs - the release source root.
 The adapter's staging, no-overwrite rename, re-verification, `flock` pointer compare-and-swap and
 both `go=False` defaults stay the frozen ones. Default HOLD.
 
@@ -21,12 +22,13 @@ from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
 from urllib.error import HTTPError
 
 ORIGIN='https://console.saisi.online/installers/releases'
+ROLES=('launch','device','helper','desktop','hub','broker','relay','setup')
 DEVICE='4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687'
 # Match the release verifier's 512 MiB artifact ceiling: pack-carrying setups exceed 128 MiB.
 MAX_BYTES=512*1024*1024
 E=Path('/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696')
-TRUSTED_HELPER=E/'release-bundle-prep/revision-8/helper/stage-release-bundle.py'
-TRUSTED_HELPER_SHA='6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab30590282'
+TRUSTED_HELPER=E/'release-bundle-prep/revision-9/helper/stage-release-bundle.py'
+TRUSTED_HELPER_SHA='49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486'
 # Trusted signer revision bump for 2.0.39: the old pin was E/'trusted-cli-copy-1/summrise-release',
 # sha256 c9d5a844a258ff19bf1d27ddfef0e9f7429368ebdc71429e11b0c0b70dafb951, 3019024 bytes.
 # That CLI enforces the obsolete 128 MiB artifact cap and refused the 186837260-byte
@@ -54,9 +56,19 @@ def need(value,message):
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def pin(path):
  need(path.is_file() and not path.is_symlink(),'non-regular input');b=path.read_bytes();return {'sha256':sha(b),'bytes':len(b)}
+def sidecar(name):
+ for extension in ('.exe','.zip','.json'):
+  if name.endswith(extension):return name[:-len(extension)]+'.sidecar.json'
+ return name+'.sidecar.json'
 def names(c):
- stems=[f'summrise-{r}-{c["version"]}-{c["channel"]}' for r in ('launch','device')]+[f'SummriseSetup-{c["version"]}-{c["channel"]}']
- return set([s+'.exe' for s in stems]+[s+'.sidecar.json' for s in stems]+[f'release-{c["version"]}-{c["channel"]}.json',f'release-{c["version"]}-{c["channel"]}.sidecar.json','inventory.json','inventory.sidecar.json','SHA256SUMS','READY'])
+ v,ch=c['version'],c['channel'];out=set()
+ for r in ROLES:
+  if r=='desktop':base=f'SummriseDesktop-{v}-{ch}.zip'
+  elif r=='setup':base=f'SummriseSetup-{v}-{ch}.exe'
+  elif r in ('hub','broker','relay'):base=f'summrise-{r}-{v}-{ch}-linux-x86_64'
+  else:base=f'summrise-{r}-{v}-{ch}.exe'
+  out.add(base);out.add(sidecar(base))
+ return out|{f'release-{v}-{ch}.json',f'release-{v}-{ch}.sidecar.json','inventory.json','inventory.sidecar.json','SHA256SUMS','READY'}
 def asset_map(rows):
  need(isinstance(rows,list),'invalid assets');out={};ids=set()
  for row in rows:
@@ -81,7 +93,7 @@ def validate_config(c,skip_authority_precheck=False):
  need(not any(k.lower() in ('token','password','secret','authorization') for k in c),'credentials must stay in memory')
  need(bool(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)',c.get('min_version') or '')),'minimum version')
  helper=c.get('helper') or {};signer=c.get('signer') or {}
- need(Path(str(helper.get('path'))).resolve()==TRUSTED_HELPER and helper.get('pin',{}).get('sha256')==TRUSTED_HELPER_SHA,'only the reviewed revision-8 helper may be used')
+ need(Path(str(helper.get('path'))).resolve()==TRUSTED_HELPER and helper.get('pin',{}).get('sha256')==TRUSTED_HELPER_SHA,'only the reviewed revision-9 helper may be used')
  need(Path(str(signer.get('path'))).resolve()==TRUSTED_CLI and signer.get('pin',{}).get('sha256')==TRUSTED_CLI_SHA and signer.get('pin',{}).get('bytes')==TRUSTED_CLI_BYTES,'only the read-only trusted native CLI copy may be used')
  source_root=Path(str(c.get('release_source_root') or ''))
  need(source_root.is_absolute() and source_root.is_dir() and not source_root.is_symlink(),'release source root missing')

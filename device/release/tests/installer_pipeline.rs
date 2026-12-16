@@ -635,11 +635,15 @@ impl PublishFixture {
             "device/installer",
             "device/console-page/web/src",
             "device/console-page/web/dist",
+            "device/release/src/bin",
+            "device/release/tests",
             "device/desktop-electron",
             "tools",
             "out",
             "mirror",
             "home",
+            "desktop-source/resources",
+            "fake-helper",
             // A valid NSIS data directory: makensis in this fixture is a stub, but the publisher
             // refuses to run one whose data directory it cannot find.
             "nsis-data/Stubs",
@@ -651,6 +655,7 @@ impl PublishFixture {
             "verify-release.sh",
             "build-web.sh",
             "check-console-logic.mjs",
+            "stage-release-bundle.py",
         ] {
             fs::copy(
                 repo().join("scripts").join(name),
@@ -658,6 +663,44 @@ impl PublishFixture {
             )
             .unwrap();
         }
+        // The stage helper pins the release sources and their sibling Cargo.lock; copy the real
+        // files so the mounted bundle records the same kind of pins a release does.
+        for rel in [
+            "src/verify.rs",
+            "src/lib.rs",
+            "src/document.rs",
+            "src/bin/summrise-release/main.rs",
+            "src/bin/summrise-release/commands.rs",
+            "tests/cli.rs",
+        ] {
+            let from = repo().join("device/release").join(rel);
+            let to = dir.join("device/release").join(rel);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(from, to).unwrap();
+        }
+        fs::create_dir_all(dir.join("device")).unwrap();
+        fs::copy(
+            repo().join("device/Cargo.lock"),
+            dir.join("device/Cargo.lock"),
+        )
+        .unwrap();
+        // The desktop payload is a CLEARLY-LABELLED fake for the rehearsal boundary; it is never a
+        // release and publish-canary zips this directory with the same code a real payload uses.
+        fs::write(
+            dir.join("desktop-source/SummriseDesktop.exe"),
+            b"MZ rehearsal fake Electron desktop payload",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("desktop-source/resources/app.asar"),
+            b"rehearsal fake app.asar",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("fake-helper/summrise-helper.exe"),
+            b"MZ rehearsal fake helper payload",
+        )
+        .unwrap();
         let (seed, public) = key(&dir);
         fs::write(dir.join("calls"), b"").unwrap();
         for path in [
@@ -677,19 +720,10 @@ if [[ "$#" == 1 && "$1" == ../../../scripts/check-console-logic.mjs && -f "$1" ]
   printf 'web:logic\n' >> "$FIXTURE_CALLS"
   exit 0
 fi
-# P1/P2 publish-canary faces the Electron payload: pe-face, probe, and the asar check. These
-# are disposable fakes at the same boundary as cargo/npm/makensis; the release signing,
-# mirroring and verification below stay real.
 case "${1:-}" in
-  scripts/pe-face.mjs)
-    printf 'electron:pe-face\n' >> "$FIXTURE_CALLS"; exit 0 ;;
-  scripts/probe-pe-face.mjs)
-    printf 'electron:probe-pe-face\n' >> "$FIXTURE_CALLS"; exit 0 ;;
-  -)
-    # `node - "<asar>" <version>` reads the asar check script from stdin; the npm fake already
-    # produced the archive the caller then hashes and stages.
-    cat >/dev/null
-    printf 'electron:asar-check\n' >> "$FIXTURE_CALLS"; exit 0 ;;
+  scripts/pe-face.mjs) printf 'electron:pe-face\n' >> "$FIXTURE_CALLS"; exit 0 ;;
+  scripts/probe-pe-face.mjs) printf 'electron:probe-pe-face\n' >> "$FIXTURE_CALLS"; exit 0 ;;
+  -) cat >/dev/null; printf 'electron:asar-check\n' >> "$FIXTURE_CALLS"; exit 0 ;;
   *) exit 93 ;;
 esac
 "#,
@@ -714,36 +748,22 @@ case "$PWD" in
 esac
 "#,
         );
-        // The VERSIONINFO reader is a Python script over the faced PE; like the PE-facing tools it
-        // is a disposable boundary in this fixture (the real check runs in the installer job).
-        write_executable(
-            &dir.join("tools/python"),
-            r#"#!/usr/bin/env bash
-set -euo pipefail
-[[ "$1" == ../../scripts/check-windows-versioninfo.py ]] || exit 97
-printf 'electron:versioninfo\n' >> "$FIXTURE_CALLS"
-"#,
-        );
         write_executable(
             &dir.join("tools/git"),
             r#"#!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" == 6 && "$1" == -C && "$2" == "$FIXTURE_ROOT" && "$3" == diff && "$4" == --exit-code && "$5" == -- && "$6" == device/console-page/web/dist/index.html ]] || exit 95
+[[ "$#" == 6 && "$1" == -C && "$2" == "$FIXTURE_ROOT" && "$3" == diff && "$4" == --exit-code && "$5" == -- && "$6" == device/console-page/web/dist/index.html ]] || { echo "git $*" >&2; exit 95; }
 printf 'web:diff\n' >> "$FIXTURE_CALLS"
 cmp -- "$FIXTURE_ROOT/device/console-page/web/dist/index.html" "$FIXTURE_ROOT/committed-console.html"
 "#,
         );
-        // Build tools are disposable fixtures; release signing and verification stay real.
+        // Build tools are disposable fixtures; release signing, staging and verification stay real.
         write_executable(
             &dir.join("tools/cargo"),
             r#"#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
   run)
-    # build-web.sh runs the page's xtask gates via cargo whenever cargo is on PATH: the
-    # console-logic wasm freshness check always, and payload-contract --check when it is invoked
-    # with --check. Emulate their success and record which gate ran; the manifest must be this
-    # tree's Cargo.toml. Anything else is a contract change: fail loud.
     manifest=""; seen_xtask=0; seen_logic=0; seen_payload=0; seen_check=0
     while [[ "$#" -gt 0 ]]; do
       case "$1" in
@@ -758,7 +778,7 @@ case "$1" in
     if [[ "$manifest" != "$FIXTURE_ROOT/device/Cargo.toml" || $seen_xtask != 1 ]]; then exit 96; fi
     if [[ $seen_logic == 1 && $seen_payload == 1 ]]; then exit 96; fi
     if [[ $seen_payload == 1 ]]; then
-      if [[ $seen_check != 1 ]]; then exit 96; fi
+      [[ $seen_check == 1 ]] || exit 96
       printf 'web:payload\n' >> "$FIXTURE_CALLS"
     elif [[ $seen_logic == 1 ]]; then
       printf 'web:logic\n' >> "$FIXTURE_CALLS"
@@ -766,14 +786,27 @@ case "$1" in
       exit 96
     fi
     ;;
-  build|xwin)
-    printf 'cargo:%s\n' "$1" >> "$FIXTURE_CALLS"
-    if [[ "$1" == build ]]; then
+  build)
+    printf 'cargo:build\n' >> "$FIXTURE_CALLS"
+    args="$*"
+    if [[ "$args" == *summrise-release* ]]; then
       mkdir -p target/release; cp "$REAL_RELEASE_TOOL" target/release/summrise-release
-    else
-      mkdir -p target/fixture/release
-      for name in launch device helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done
     fi
+    if [[ "$args" == *summrise-device* ]]; then
+      mkdir -p target/release; printf 'MZ fixture native Linux hub' > target/release/summrise-device
+    fi
+    if [[ "$args" == *summrise-broker* ]]; then
+      mkdir -p target/release
+      printf 'fixture native Linux broker' > target/release/summrise-broker
+      printf 'fixture native Linux relay' > target/release/summrise-relay
+    fi
+    ;;
+  xwin)
+    printf 'cargo:xwin\n' >> "$FIXTURE_CALLS"
+    mkdir -p target/fixture/release
+    for name in launch device helper; do
+      printf 'MZ fixture %s exe' "$name" > "target/fixture/release/summrise-$name.exe"
+    done
     ;;
   *) exit 92 ;;
 esac
@@ -784,6 +817,7 @@ esac
                 &dir.join("tools/makensis"),
                 r#"#!/usr/bin/env bash
 set -euo pipefail
+printf 'nsis:build\n' >> "$FIXTURE_CALLS"
 for arg; do
   case "$arg" in -DVERSION=*) version="${arg#*=}" ;; -DCHANNEL=*) channel="${arg#*=}" ;; esac
 done
@@ -815,7 +849,16 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
         let mirror = Mirror::new(Some(dir.join("mirror")));
         mirror.set(
             "/health",
-            Reply::ok(br#"{"version":"2.0.987","devices":0}"#.to_vec()),
+            Reply::ok(
+                br#"{"status":"ok","version":"2.0.987","role":"hub","scope":"hub"}"#.to_vec(),
+            ),
+        );
+        mirror.set(
+            "/",
+            Reply::ok(
+                br#"<html><head><meta name="console-version" content="2.0.987" /></head></html>"#
+                    .to_vec(),
+            ),
         );
         Self {
             dir,
@@ -824,7 +867,7 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
             seed,
         }
     }
-    fn run(&self, authenticode: bool) -> Output {
+    fn run(&self, authenticode: bool, origin: &str) -> Output {
         let mut cmd = Command::new("/bin/bash");
         clean(&mut cmd)
             .env(
@@ -840,6 +883,12 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
             .env("SUMMRISE_LAUNCHER_PUBKEY", &self.public)
             .env("SUMMRISE_RELEASE_PUBKEY", &self.public)
             .env("SUMMRISE_CONSOLE_GRANT_KEY", "ephemeral-test-only-grant")
+            .env("SUMMRISE_SOURCE_SHA", "a".repeat(40))
+            .env("SUMMRISE_DESKTOP_SOURCE", self.dir.join("desktop-source"))
+            .env(
+                "SUMMRISE_HELPER_SOURCE",
+                self.dir.join("fake-helper/summrise-helper.exe"),
+            )
             .arg(self.dir.join("scripts/publish-canary.bash"))
             .args([
                 "--version",
@@ -851,8 +900,6 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
             ])
             .arg("--mirror")
             .arg(&self.mirror.url)
-            .arg("--console")
-            .arg(&self.mirror.url)
             .arg("--launcher-key")
             .arg(&self.seed)
             .arg("--release-key")
@@ -861,6 +908,11 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
             .arg(self.dir.join("out"))
             .arg("--mirror-dir")
             .arg(self.dir.join("mirror"));
+        if origin == "hub" {
+            cmd.arg("--hub").arg(&self.mirror.url);
+        } else {
+            cmd.arg("--console").arg(&self.mirror.url);
+        }
         if authenticode {
             cmd.env(
                 "SUMMRISE_SIGN_PFX",
@@ -869,17 +921,47 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
         }
         cmd.output().unwrap()
     }
+    fn expected_names() -> Vec<String> {
+        let mut names = Vec::new();
+        for role in [
+            "launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup",
+        ] {
+            let base = match role {
+                "desktop" => format!("SummriseDesktop-{VERSION}-canary.zip"),
+                "setup" => format!("SummriseSetup-{VERSION}-canary.exe"),
+                "hub" | "broker" | "relay" => {
+                    format!("summrise-{role}-{VERSION}-canary-linux-x86_64")
+                }
+                _ => format!("summrise-{role}-{VERSION}-canary.exe"),
+            };
+            names.push(base.clone());
+            let sidecar = if base.ends_with("-linux-x86_64") {
+                format!("{base}.sidecar.json")
+            } else {
+                format!("{}.sidecar.json", base.rsplit_once('.').unwrap().0)
+            };
+            names.push(sidecar);
+        }
+        names.push(format!("release-{VERSION}-canary.json"));
+        names.push(format!("release-{VERSION}-canary.sidecar.json"));
+        names.push("inventory.json".to_string());
+        names.push("inventory.sidecar.json".to_string());
+        names.push("SHA256SUMS".to_string());
+        names.push("READY".to_string());
+        names.sort();
+        names
+    }
 }
 
 #[test]
-fn publisher_rejects_stale_console_before_compiling_or_publishing() {
+fn publisher_rejects_stale_page_before_compiling_or_publishing() {
     let fixture = PublishFixture::new(true, false);
     let source = fixture
         .dir
         .join("device/console-page/web/src/fixture-page.html");
     fs::create_dir_all(source.parent().unwrap()).unwrap();
     fs::write(&source, b"changed console source\n").unwrap();
-    let out = fixture.run(false);
+    let out = fixture.run(false, "console");
     expect_code(&out, 1);
     assert!(
         text(&out).contains("the committed page is stale"),
@@ -902,41 +984,51 @@ fn publisher_rejects_stale_console_before_compiling_or_publishing() {
 }
 
 #[test]
-fn publisher_attests_final_setup_bytes_and_mirrors_the_pair() {
+fn publisher_stages_the_complete_22_asset_bundle_and_signs_every_sidecar() {
     let fixture = PublishFixture::new(true, true);
-    let out = fixture.run(true);
+    let out = fixture.run(true, "console");
     expect_code(&out, 0);
-    assert_eq!(
-        fs::read_to_string(fixture.dir.join("calls")).unwrap(),
-        "web:logic\nweb:payload\nweb:build\nweb:diff\n\
-         cargo:build\ncargo:xwin\n\
-         electron:npm ci\nelectron:npm run typecheck\nelectron:npm test\n\
-         electron:npm run build:js\nelectron:npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version=2.0.987\n\
-         electron:pe-face\nelectron:probe-pe-face\nelectron:versioninfo\nelectron:asar-check\n"
+    let stdout = text(&out);
+    assert!(stdout.contains("staged 22 assets"), "{stdout}");
+    assert!(stdout.contains("trusted publisher-signed"), "{stdout}");
+    // Build boundaries: the Electron build is replaced by the labelled fixture source; launch and
+    // device are xwin-built, hub/broker/relay are native Linux builds, and NSIS builds the setup.
+    let calls = fs::read_to_string(fixture.dir.join("calls")).unwrap();
+    for expected in ["cargo:build", "cargo:xwin", "nsis:build"] {
+        assert!(
+            calls.contains(expected),
+            "missing {expected} in calls:\n{calls}"
+        );
+    }
+    assert!(
+        !calls.contains("electron:npm"),
+        "the prebuilt desktop source must not run the Electron build:\n{calls}"
     );
-    let name = QUALIFIED.trim_start_matches('/');
-    let sidecar_name = sidecar_path(QUALIFIED).trim_start_matches('/').to_owned();
-    let artifact = fixture.dir.join("out").join(name);
+    let names = PublishFixture::expected_names();
+    assert_eq!(names.len(), 22);
+    for dir in ["out", "mirror"] {
+        let actual: Vec<String> = fs::read_dir(fixture.dir.join(dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let mut sorted = actual.clone();
+        sorted.sort();
+        assert_eq!(sorted, names, "{dir} must hold the exact 22-asset set");
+    }
+    let out_dir = fixture.dir.join("out");
+    let setup = out_dir.join(format!("SummriseSetup-{VERSION}-canary.exe"));
+    let setup_sidecar = out_dir.join(format!("SummriseSetup-{VERSION}-canary.sidecar.json"));
     assert_eq!(
-        fs::read(&artifact).unwrap(),
+        fs::read(&setup).unwrap(),
         b"fixture unsigned setup+authenticode-fixture"
-    );
-    assert_eq!(
-        fs::read(fixture.dir.join("mirror").join(name)).unwrap(),
-        fs::read(&artifact).unwrap()
-    );
-    let attestation = fixture.dir.join("out").join(&sidecar_name);
-    assert_eq!(
-        fs::read(fixture.dir.join("mirror").join(sidecar_name)).unwrap(),
-        fs::read(&attestation).unwrap()
     );
     expect_code(
         &run_tool(&[
             "verify-artifact",
             "--artifact",
-            artifact.to_str().unwrap(),
+            setup.to_str().unwrap(),
             "--sidecar",
-            attestation.to_str().unwrap(),
+            setup_sidecar.to_str().unwrap(),
             "--public-key",
             &fixture.public,
             "--version",
@@ -946,26 +1038,60 @@ fn publisher_attests_final_setup_bytes_and_mirrors_the_pair() {
         ]),
         0,
     );
-    assert!(text(&out).contains("trusted publisher-signed"));
+    let device = out_dir.join(format!("summrise-device-{VERSION}-canary.exe"));
+    let device_sidecar = out_dir.join(format!("summrise-device-{VERSION}-canary.sidecar.json"));
+    expect_code(
+        &run_tool(&[
+            "verify-artifact",
+            "--artifact",
+            device.to_str().unwrap(),
+            "--sidecar",
+            device_sidecar.to_str().unwrap(),
+            "--public-key",
+            &fixture.public,
+            "--version",
+            VERSION,
+            "--channel",
+            "canary",
+        ]),
+        0,
+    );
+    // The helper asset is the labelled fixture payload; the Linux hub is the native fixture build.
+    assert!(
+        fs::read(out_dir.join(format!("summrise-helper-{VERSION}-canary.exe")))
+            .unwrap()
+            .starts_with(b"MZ rehearsal fake helper payload"),
+        "helper is the labelled fixture payload (plus the Authenticode fixture suffix)"
+    );
+    assert_eq!(
+        fs::read(out_dir.join(format!("summrise-hub-{VERSION}-canary-linux-x86_64"))).unwrap(),
+        b"MZ fixture native Linux hub"
+    );
+    assert!(
+        fs::metadata(out_dir.join(format!("SummriseDesktop-{VERSION}-canary.zip")))
+            .unwrap()
+            .len()
+            > 0
+    );
 }
 
 #[test]
-fn publisher_without_certificate_attests_bytes_but_reports_unsigned() {
+fn publisher_without_certificate_reports_unsigned_and_still_stages_22() {
     let fixture = PublishFixture::new(true, false);
-    let out = fixture.run(false);
+    let out = fixture.run(false, "console");
     expect_code(&out, 0);
-    assert!(text(&out).contains("Authenticode: unsigned"));
-    assert!(fixture
-        .dir
-        .join("out")
-        .join(sidecar_path(QUALIFIED).trim_start_matches('/'))
-        .is_file());
+    assert!(
+        text(&out).contains("Authenticode: unsigned"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(fs::read_dir(fixture.dir.join("out")).unwrap().count(), 22);
     assert_eq!(
         fs::read(
             fixture
                 .dir
                 .join("out")
-                .join(QUALIFIED.trim_start_matches('/'))
+                .join(format!("SummriseSetup-{VERSION}-canary.exe"))
         )
         .unwrap(),
         b"fixture unsigned setup"
@@ -973,30 +1099,74 @@ fn publisher_without_certificate_attests_bytes_but_reports_unsigned() {
 }
 
 #[test]
-fn publisher_without_nsis_emits_neither_setup_nor_attestation() {
+fn publisher_without_nsis_fails_by_name_and_never_stages_a_partial_bundle() {
     let fixture = PublishFixture::new(false, false);
-    let out = fixture.run(false);
-    expect_code(&out, 0);
-    assert!(text(&out).contains("makensis was not found"));
-    assert!(!fixture
-        .dir
-        .join("out")
-        .join(QUALIFIED.trim_start_matches('/'))
-        .exists());
-    assert!(!fixture
-        .dir
-        .join("out")
-        .join(sidecar_path(QUALIFIED).trim_start_matches('/'))
-        .exists());
-    assert!(!text(&out).contains("trusted publisher-signed"));
+    let out = fixture.run(false, "console");
+    expect_code(&out, 1);
+    assert!(
+        text(&out).contains("makensis was not found"),
+        "{}",
+        text(&out)
+    );
+    assert!(!text(&out).contains("staged 22 assets"));
+    assert_eq!(fs::read_dir(fixture.dir.join("out")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(fixture.dir.join("mirror")).unwrap().count(), 0);
 }
 
 #[test]
-fn publisher_requires_served_installer_only_when_it_built_one() {
+fn publisher_requires_the_served_installer_for_origin_verification() {
     let fixture = PublishFixture::new(true, false);
     fixture.mirror.set(QUALIFIED, Reply::status(404));
     fixture.mirror.set(LEGACY, Reply::status(404));
-    let out = fixture.run(false);
+    let out = fixture.run(false, "console");
     expect_code(&out, 1);
-    assert!(text(&out).contains("not served"));
+    assert!(text(&out).contains("not served"), "{}", text(&out));
+    // The 22-asset bundle was staged before the origin check failed; nothing was published.
+    assert_eq!(fs::read_dir(fixture.dir.join("out")).unwrap().count(), 22);
+}
+
+#[test]
+fn publisher_hub_origin_check_passes_on_the_loopback_fixture() {
+    let fixture = PublishFixture::new(true, false);
+    let out = fixture.run(false, "hub");
+    expect_code(&out, 0);
+    let stdout = text(&out);
+    assert!(stdout.contains("hub health version"), "{stdout}");
+    assert!(stdout.contains("the hub page meta is 2.0.987"), "{stdout}");
+    assert!(stdout.contains("verify-release: ok"), "{stdout}");
+}
+
+#[test]
+fn publisher_refuses_hub_and_console_together() {
+    let fixture = PublishFixture::new(false, false);
+    let mut cmd = Command::new("/bin/bash");
+    clean(&mut cmd)
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", fixture.dir.join("tools").display()),
+        )
+        .env("HOME", fixture.dir.join("home"))
+        .env("FIXTURE_ROOT", &fixture.dir.0)
+        .env("FIXTURE_CALLS", fixture.dir.join("calls"))
+        .env("SUMMRISE_LAUNCHER_PUBKEY", &fixture.public)
+        .env("SUMMRISE_RELEASE_PUBKEY", &fixture.public)
+        .env("SUMMRISE_CONSOLE_GRANT_KEY", "ephemeral-test-only-grant")
+        .arg(fixture.dir.join("scripts/publish-canary.bash"))
+        .args(["--version", VERSION, "--channel", "canary"])
+        .arg("--mirror")
+        .arg(&fixture.mirror.url)
+        .arg("--launcher-key")
+        .arg(&fixture.seed)
+        .arg("--release-key")
+        .arg(&fixture.seed)
+        .arg("--out")
+        .arg(fixture.dir.join("out"))
+        .arg("--console")
+        .arg(&fixture.mirror.url)
+        .arg("--hub")
+        .arg(&fixture.mirror.url);
+    let out = cmd.output().unwrap();
+    expect_code(&out, 2);
+    assert!(text(&out).contains("mutually exclusive"), "{}", text(&out));
+    assert!(fixture.mirror.requests.lock().unwrap().is_empty());
 }

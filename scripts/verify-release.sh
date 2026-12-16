@@ -14,7 +14,9 @@
 # `--hub https://console.saisi.online` (or `--origin URL`) instead of `--console`: `/health` must be
 # 200 JSON with `status=ok`, `version=<release>`, `role=hub`, `scope=hub`, and the page's
 # `<meta name="console-version" ...>` must equal the release version. `--console` remains for
-# verifying older 2.0.x releases.
+# verifying older 2.0.x releases. This wrapper checks the pointer, device document/sidecar,
+# installer and origin; the 22-asset manifest closure is verified by `scripts/verify-release.py`
+# (`--manifest ... --forbid-retired-roles --hub-url ...`).
 #
 # With `--device PATH` the same mirror is also checked the way a device checks it: the binary is run
 # as `--check-update <mirror>/release-<version>.json --channel <channel> --data DIR --install DIR`,
@@ -373,7 +375,13 @@ if [[ -n "$device" ]]; then
     # The checks above prove the mirror serves what its document says. This one proves a device
     # believes the document: the verifier is run in the same hidden mode a device uses, against the
     # same state document, so a signature the mirror cannot detect a problem with is still caught.
-    if "$device" --check-update "$mirror/release-$version.json" --channel "$channel" \
+    # 2.1.0 bundles carry `release-<v>-<ch>.json`; 2.0.x flat publishes carry
+    # `release-<v>.json`. Try the current document first, then the legacy name.
+    device_document="$mirror/release-$version-$channel.json"
+    if [ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$device_document" 2>/dev/null || true)" != "200" ]; then
+        device_document="$mirror/release-$version.json"
+    fi
+    if "$device" --check-update "$device_document" --channel "$channel" \
         --data "$device_data" --install "$device_install" \
         >"$tmpdir/device.out" 2>"$tmpdir/device.err"; then
         pass "the device accepts the signed document (version $version)"

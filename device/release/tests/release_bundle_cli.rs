@@ -20,12 +20,15 @@ const VERSION: &str = "2.0.987";
 const CHANNEL: &str = "canary";
 const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MIRROR: &str = "https://example.invalid/releases";
-const ROLES: [&str; 3] = ["launch", "device", "setup"];
-const SOURCE_FILES: [&str; 5] = [
+const ROLES: [&str; 8] = [
+    "launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup",
+];
+const SOURCE_FILES: [&str; 6] = [
     "src/verify.rs",
     "src/lib.rs",
     "src/document.rs",
-    "src/bin/summrise-release.rs",
+    "src/bin/summrise-release/main.rs",
+    "src/bin/summrise-release/commands.rs",
     "tests/cli.rs",
 ];
 const DOC: &str = "release-2.0.987-canary.json";
@@ -35,18 +38,32 @@ const SUMS: &str = "SHA256SUMS";
 const READY: &str = "READY";
 
 fn artifact_name(role: &str) -> String {
-    if role == "setup" {
-        format!("SummriseSetup-{VERSION}-{CHANNEL}.exe")
-    } else {
-        format!("summrise-{role}-{VERSION}-{CHANNEL}.exe")
+    match role {
+        "desktop" => format!("SummriseDesktop-{VERSION}-{CHANNEL}.zip"),
+        "setup" => format!("SummriseSetup-{VERSION}-{CHANNEL}.exe"),
+        "hub" | "broker" | "relay" => {
+            format!("summrise-{role}-{VERSION}-{CHANNEL}-linux-x86_64")
+        }
+        _ => format!("summrise-{role}-{VERSION}-{CHANNEL}.exe"),
     }
 }
 
 fn sidecar_name(name: &str) -> String {
-    // Python Path(name).with_suffix('.sidecar.json'): replace the final suffix.
-    match name.rfind('.') {
-        Some(i) if i > 0 => format!("{}.sidecar.json", &name[..i]),
-        _ => format!("{name}.sidecar.json"),
+    // Canonical release convention: `.exe`/`.zip`/`.json` replace; extensionless Linux names
+    // append (their dotted version must stay inside the name).
+    for extension in [".exe", ".zip", ".json"] {
+        if let Some(stem) = name.strip_suffix(extension) {
+            return format!("{stem}.sidecar.json");
+        }
+    }
+    format!("{name}.sidecar.json")
+}
+
+fn role_key(role: &str) -> &'static str {
+    if matches!(role, "hub" | "broker" | "relay") {
+        "release"
+    } else {
+        "launcher"
     }
 }
 
@@ -174,14 +191,11 @@ impl Fixture {
             public.insert(role.to_string(), pubkey.trim().to_string());
         }
         let source_root = root.join("release-source");
-        std::fs::create_dir_all(source_root.join("src/bin")).unwrap();
         std::fs::create_dir_all(source_root.join("tests")).unwrap();
         for name in SOURCE_FILES {
-            std::fs::write(
-                source_root.join(name),
-                format!("// {name} public test source bytes\n"),
-            )
-            .unwrap();
+            let path = source_root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("// {name} public test source bytes\n")).unwrap();
         }
         std::fs::write(root.join("Cargo.lock"), "# public test lockfile bytes\n").unwrap();
         std::fs::create_dir_all(root.join("empty-src")).unwrap();
@@ -496,6 +510,16 @@ fn complete_bundle_rust_stage_then_python_verify_and_golden() {
         inventory["artifacts"],
         serde_json::to_value(&expected_artifacts).unwrap()
     );
+    assert_eq!(
+        inventory["artifacts"].as_object().unwrap().len(),
+        8,
+        "eight roles"
+    );
+    assert_eq!(
+        inventory["files"].as_object().unwrap().len(),
+        18,
+        "18 bundle files (8 artifacts + 8 sidecars + document + sidecar)"
+    );
     let signer_record = record_of(&signer_bin());
     assert_eq!(inventory["tooling"]["cli"], signer_record);
     let source_keys: BTreeSet<String> = inventory["tooling"]["source"]
@@ -535,6 +559,7 @@ fn complete_bundle_rust_stage_then_python_verify_and_golden() {
     let mut expected_disk = immutable_files();
     expected_disk.insert(SUMS.to_string());
     expected_disk.insert(READY.to_string());
+    assert_eq!(on_disk.len(), 22, "22 assets in the complete bundle");
     assert_eq!(on_disk, expected_disk);
     on_disk.clear();
     let expected_sums: String = immutable_files()
@@ -546,6 +571,7 @@ fn complete_bundle_rust_stage_then_python_verify_and_golden() {
             )
         })
         .collect();
+    assert_eq!(expected_sums.lines().count(), 20, "20 SHA256SUMS entries");
     assert_eq!(
         std::fs::read_to_string(fx.out.join(SUMS)).unwrap(),
         expected_sums
@@ -579,17 +605,47 @@ fn complete_bundle_rust_stage_then_python_verify_and_golden() {
             std::fs::read(&fx.inputs[role]).unwrap()
         );
     }
-    // Release key must not authenticate a launcher artifact.
-    let wrong = Command::new(signer_bin())
-        .args(["verify-artifact", "--artifact"])
-        .arg(fx.out.join(artifact_name("device")))
-        .args(["--sidecar"])
-        .arg(fx.out.join(sidecar_name(&artifact_name("device"))))
-        .args(["--version", VERSION, "--channel", CHANNEL, "--public-key"])
-        .arg(&fx.public["release"])
-        .output()
-        .unwrap();
-    assert_ne!(wrong.status.code(), Some(0));
+    // Two-key map both ways: Windows/desktop artifacts verify with the launcher key only;
+    // hub/broker/relay (Linux) verify with the release key only.
+    for role in ROLES {
+        let artifact = fx.out.join(artifact_name(role));
+        let sidecar = fx.out.join(sidecar_name(&artifact_name(role)));
+        let other = if role_key(role) == "launcher" {
+            "release"
+        } else {
+            "launcher"
+        };
+        let wrong = Command::new(signer_bin())
+            .args(["verify-artifact", "--artifact"])
+            .arg(&artifact)
+            .args(["--sidecar"])
+            .arg(&sidecar)
+            .args(["--version", VERSION, "--channel", CHANNEL, "--public-key"])
+            .arg(&fx.public[other])
+            .output()
+            .unwrap();
+        assert_ne!(
+            wrong.status.code(),
+            Some(0),
+            "{other} key must not authenticate {role}"
+        );
+        let right = Command::new(signer_bin())
+            .args(["verify-artifact", "--artifact"])
+            .arg(&artifact)
+            .args(["--sidecar"])
+            .arg(&sidecar)
+            .args(["--version", VERSION, "--channel", CHANNEL, "--public-key"])
+            .arg(&fx.public[role_key(role)])
+            .output()
+            .unwrap();
+        assert_eq!(
+            right.status.code(),
+            Some(0),
+            "{} key must authenticate {role}: {}",
+            role_key(role),
+            String::from_utf8_lossy(&right.stderr)
+        );
+    }
 
     // Normalized inventory equals the Python-captured golden (§7-3/§4.1-4).
     let mut normalized = inventory.clone();
@@ -627,13 +683,13 @@ fn python_stage_then_rust_verify() {
 #[test]
 fn stage_refusals_before_ready() {
     let fx = Fixture::new("stage-refusals");
-    // Missing setup / device inputs.
-    for role in ["setup", "device"] {
-        let missing = fx.root.join(format!("missing-{role}.exe"));
+    // Missing inputs for every role (including the new helper/desktop/Linux roles).
+    for role in ROLES {
+        let missing = fx.root.join(format!("missing-{role}.bin"));
         let out = fx.rust_stage(&fx.out, &[(role, missing.to_string_lossy().as_ref())]);
         let stderr = assert_failure(&out, "missing input");
         assert!(
-            stderr.contains(&format!("not a regular file: missing-{role}.exe")),
+            stderr.contains(&format!("not a regular file: missing-{role}.bin")),
             "{stderr}"
         );
         assert!(!fx.out.join(READY).exists());
@@ -722,18 +778,20 @@ fn tampered_and_wrong_expectations_refuse() {
 // §5-8/9: signature corruptions fail even when outer signatures are honestly re-made.
 #[test]
 fn bad_signatures_fail_even_when_resigned() {
-    let fx = Fixture::new("bad-artifact-sig");
-    fx.stage_ok();
-    let sidecar_path = fx.out.join(sidecar_name(&artifact_name("setup")));
-    let mut data: Value =
-        serde_json::from_str(&std::fs::read_to_string(&sidecar_path).unwrap()).unwrap();
-    data["signature"] = Value::String("00".repeat(64));
-    std::fs::write(&sidecar_path, serde_json::to_string(&data).unwrap()).unwrap();
-    fx.resign_inventory();
-    let out = fx.rust_verify(&fx.out, &[]);
-    let stderr = assert_failure(&out, "bad artifact signature");
-    assert!(stderr.contains("verify-artifact"), "{stderr}");
-    assert!(!fx.out.join(READY).exists());
+    for role in ["setup", "helper", "desktop", "hub", "broker", "relay"] {
+        let fx = Fixture::new(&format!("bad-artifact-sig-{role}"));
+        fx.stage_ok();
+        let sidecar_path = fx.out.join(sidecar_name(&artifact_name(role)));
+        let mut data: Value =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar_path).unwrap()).unwrap();
+        data["signature"] = Value::String("00".repeat(64));
+        std::fs::write(&sidecar_path, serde_json::to_string(&data).unwrap()).unwrap();
+        fx.resign_inventory();
+        let out = fx.rust_verify(&fx.out, &[]);
+        let stderr = assert_failure(&out, &format!("bad {role} artifact signature"));
+        assert!(stderr.contains("verify-artifact"), "{role}: {stderr}");
+        assert!(!fx.out.join(READY).exists(), "{role}");
+    }
 
     for field in ["signature", "artifactSignature"] {
         let fx = Fixture::new(&format!("bad-inner-{field}"));
@@ -896,17 +954,22 @@ fn inventory_and_checksum_tampering_refused() {
     let stderr = assert_failure(&out, "checksum tamper");
     assert!(stderr.contains("checksum closure differs"), "{stderr}");
 
-    // Omitted setup even with signed inventory.
-    let fx = Fixture::new("omitted-setup");
-    fx.stage_ok();
-    fx.rewrite_inventory(|inv| {
-        inv["artifacts"].as_object_mut().unwrap().remove("setup");
-    });
-    // rewrite_inventory re-signs the inventory but files[] still lists setup;
-    // that is exactly the Python sub-case shape (artifacts pop, resign_inventory).
-    let out = fx.rust_verify(&fx.out, &[]);
-    let stderr = assert_failure(&out, "omitted setup");
-    assert!(stderr.contains("inventory is incomplete"), "{stderr}");
+    // Omitted role even with signed inventory (setup, helper, desktop and the Linux roles).
+    for role in ["setup", "helper", "desktop", "hub", "broker", "relay"] {
+        let fx = Fixture::new(&format!("omitted-{role}"));
+        fx.stage_ok();
+        fx.rewrite_inventory(|inv| {
+            inv["artifacts"].as_object_mut().unwrap().remove(role);
+        });
+        // rewrite_inventory re-signs the inventory but files[] still lists the omitted artifact;
+        // that is exactly the Python sub-case shape (artifacts pop, resign_inventory).
+        let out = fx.rust_verify(&fx.out, &[]);
+        let stderr = assert_failure(&out, &format!("omitted {role}"));
+        assert!(
+            stderr.contains("inventory is incomplete"),
+            "{role}: {stderr}"
+        );
+    }
 
     // Extra output file.
     let fx = Fixture::new("extra-output");
@@ -919,15 +982,17 @@ fn inventory_and_checksum_tampering_refused() {
     assert!(!fx.out.join(READY).exists());
     std::fs::remove_file(&extra).unwrap();
     #[cfg(unix)]
-    {
-        let target = fx.out.join(artifact_name("setup"));
+    for role in ["setup", "desktop", "hub", "helper", "broker", "relay"] {
+        let fx = Fixture::new(&format!("symlink-{role}"));
+        fx.stage_ok();
+        let target = fx.out.join(artifact_name(role));
         std::fs::remove_file(&target).unwrap();
-        std::os::unix::fs::symlink(&fx.inputs["setup"], &target).unwrap();
+        std::os::unix::fs::symlink(&fx.inputs[role], &target).unwrap();
         let out = fx.rust_verify(&fx.out, &[]);
-        let stderr = assert_failure(&out, "symlink member");
+        let stderr = assert_failure(&out, &format!("symlink member {role}"));
         assert!(
-            stderr.contains(&format!("not a regular file: {}", artifact_name("setup"))),
-            "{stderr}"
+            stderr.contains(&format!("not a regular file: {}", artifact_name(role))),
+            "{role}: {stderr}"
         );
     }
 }

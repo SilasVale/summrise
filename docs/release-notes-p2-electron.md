@@ -1,5 +1,10 @@
-# P2 canary release notes — the Electron-only desktop surface (draft)
+# P2 canary release notes — the Electron-only desktop surface (draft, historical)
 
+> **Superseded.** The final 2.1.0 shape and notes are
+> [release-notes-2026-12-17-2.1.0-canary.md](release-notes-2026-12-17-2.1.0-canary.md); this P2
+> draft is kept as the P2 interim (4-role / 14-asset) record. Its "interim release asset set",
+> "C5e handoff" and "Known limits" paragraphs describe the P2 state, not 2.1.0.
+>
 > **Status: DRAFT / not published.** This note is for the next internal canary that carries P2
 > (`feat/electron-p2`, rebased on `73defa9f`). Fill the version, tag, source commit, CI/installer
 > run IDs, asset SHA-256 values and real-Windows acceptance evidence at cut time; do not publish it

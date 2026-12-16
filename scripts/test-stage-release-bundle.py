@@ -19,11 +19,12 @@ LEGACY_SIGNER = None
 # The release sources that built the trusted CLI are recorded in the bundle. The tests use a
 # synthetic tree with the same files so the pins are hers to break on purpose; a real bundle is
 # staged against the actual device/release tree. The set is the helper's own RELEASE_SOURCE_FILES:
-# the five release files whose bytes decide what the verifier accepts, including
+# the six release files whose bytes decide what the verifier accepts, including
 # `src/document.rs`, the module that implements document::verify_at, the policy freshness check
 # and the two inner signatures. The sibling `Cargo.lock` is pinned beside them.
 SOURCE_FILES = ('src/verify.rs', 'src/lib.rs', 'src/document.rs',
-                'src/bin/summrise-release.rs', 'tests/cli.rs')
+                'src/bin/summrise-release/main.rs', 'src/bin/summrise-release/commands.rs',
+                'tests/cli.rs')
 EXPECTED_SOURCE_FILES = SOURCE_FILES
 EXPECTED_SOURCE_PIN_NAMES = set(SOURCE_FILES) | {'Cargo.lock'}
 
@@ -67,13 +68,29 @@ def setUpModule():
     print('release tests runtime: ' + str(RUNTIME_ROOT), flush=True)
 VERSION, CHANNEL, SOURCE = '2.0.987', 'canary', 'a' * 40
 MIRROR = 'https://example.invalid/releases'
-ROLES = ('launch', 'device', 'setup')
-NAMES = {role: (f'SummriseSetup-{VERSION}-{CHANNEL}.exe' if role == 'setup' else
-                f'summrise-{role}-{VERSION}-{CHANNEL}.exe') for role in ROLES}
+ROLES = ('launch', 'device', 'helper', 'desktop', 'hub', 'broker', 'relay', 'setup')
+LINUX_ROLES = ('hub', 'broker', 'relay')
+
+def artifact_name(role):
+    if role == 'desktop':
+        return f'SummriseDesktop-{VERSION}-{CHANNEL}.zip'
+    if role == 'setup':
+        return f'SummriseSetup-{VERSION}-{CHANNEL}.exe'
+    if role in LINUX_ROLES:
+        return f'summrise-{role}-{VERSION}-{CHANNEL}-linux-x86_64'
+    return f'summrise-{role}-{VERSION}-{CHANNEL}.exe'
+
+NAMES = {role: artifact_name(role) for role in ROLES}
 DOC = f'release-{VERSION}-{CHANNEL}.json'
 
 def sidecar(name):
-    return str(Path(name).with_suffix('.sidecar.json'))
+    for extension in ('.exe', '.zip', '.json'):
+        if name.endswith(extension):
+            return name[:-len(extension)] + '.sidecar.json'
+    return name + '.sidecar.json'
+
+def role_key(role):
+    return 'release' if role in LINUX_ROLES else 'launcher'
 
 def record(path):
     data = path.read_bytes()
@@ -99,12 +116,13 @@ class Bundle(unittest.TestCase):
                                     capture_output=True, text=True, check=True)
             self.public[role] = result.stdout.strip()
         self.sequence = 0
-        # A synthetic release source tree with the same five recorded files.
+        # A synthetic release source tree with the same six recorded files.
         self.source_root = self.root / 'release'
         (self.source_root / 'src' / 'bin').mkdir(parents=True)
         (self.source_root / 'tests').mkdir()
         for name in SOURCE_FILES:
             path = self.source_root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('// ' + name + ' public test source bytes\n')
         (self.root / 'Cargo.lock').write_text('# public test lockfile bytes\n')
 
@@ -172,6 +190,8 @@ class Bundle(unittest.TestCase):
         self.assertEqual(inventory['version'], VERSION)
         self.assertEqual(inventory['channel'], CHANNEL)
         self.assertEqual(inventory['artifacts'], NAMES)
+        self.assertEqual(len(inventory['artifacts']), 8)
+        self.assertEqual(len(inventory['files']), 18)
         import hashlib as _hashlib
         self.assertEqual(inventory['tooling']['cli']['sha256'], _hashlib.sha256(SIGNER.read_bytes()).hexdigest())
         self.assertEqual(inventory['tooling']['cli']['bytes'], SIGNER.stat().st_size)
@@ -182,8 +202,10 @@ class Bundle(unittest.TestCase):
         immutable = files | {'inventory.json', 'inventory.sidecar.json'}
         self.assertEqual(set(p.name for p in self.out.iterdir()), immutable | {'SHA256SUMS', 'READY'})
         expected_sums = ''.join(f"{record(self.out / n)['sha256']}  {n}\n" for n in sorted(immutable))
+        self.assertEqual(len(expected_sums.splitlines()), 20)
         self.assertEqual((self.out / 'SHA256SUMS').read_text(), expected_sums)
         self.assertEqual((self.out / 'READY').read_text(), record(self.out / 'SHA256SUMS')['sha256'] + '\n')
+        self.assertEqual(len(list(self.out.iterdir())), 22)
         doc = json.loads((self.out / DOC).read_text())
         self.assertEqual(doc['sha256'], record(self.inputs['device'])['sha256'])
         self.assertEqual(doc['artifactUrl'], MIRROR + '/' + NAMES['device'])
@@ -193,12 +215,31 @@ class Bundle(unittest.TestCase):
                                 '--sidecar', str(self.out / sidecar(NAMES['device'])), '--version', VERSION,
                                 '--channel', CHANNEL, '--public-key', self.public['release']], capture_output=True)
         self.assertNotEqual(wrong.returncode, 0, 'release key must not authenticate launcher bootstrap')
+        # Two-key map both ways: Windows/desktop artifacts verify with the launcher key only;
+        # Linux hub/broker/relay artifacts verify with the release key only.
+        for role in ROLES:
+            other = 'release' if role_key(role) == 'launcher' else 'launcher'
+            refusal = subprocess.run([str(SIGNER), 'verify-artifact', '--artifact', str(self.out / NAMES[role]),
+                                      '--sidecar', str(self.out / sidecar(NAMES[role])), '--version', VERSION,
+                                      '--channel', CHANNEL, '--public-key', self.public[other]], capture_output=True)
+            self.assertNotEqual(refusal.returncode, 0, f'{other} key must not authenticate {role}')
+            accepted = subprocess.run([str(SIGNER), 'verify-artifact', '--artifact', str(self.out / NAMES[role]),
+                                       '--sidecar', str(self.out / sidecar(NAMES[role])), '--version', VERSION,
+                                       '--channel', CHANNEL, '--public-key', self.public[role_key(role)]], capture_output=True)
+            self.assertEqual(accepted.returncode, 0, f'{role_key(role)} key must authenticate {role}: {accepted.stderr}')
 
     def test_missing_device_refuses_before_ready(self):
         self.call('stage', expected='failure', device=self.root / 'missing-device.exe')
 
     def test_missing_setup_refuses_before_ready(self):
         self.call('stage', expected='failure', setup=self.root / 'missing-setup.exe')
+
+    def test_missing_helper_desktop_hub_broker_relay_refuse_before_ready(self):
+        for role in ('helper', 'desktop', 'hub', 'broker', 'relay'):
+            with self.subTest(role=role):
+                self.call('stage', expected='failure',
+                          **{role: self.root / f'missing-{role}'})
+                self.assertFalse((self.out / 'READY').exists())
 
     def test_wrong_seed_public_key_pair_refuses_before_any_output(self):
         self.call('stage', expected='failure', **{'release-pubkey': self.public['launcher']})
@@ -343,6 +384,21 @@ class Bundle(unittest.TestCase):
         self.resign_inventory()
         self.call('verify', expected='failure')
 
+    def test_omitted_linux_or_desktop_asset_is_rejected_even_with_signed_inventory(self):
+        for role in ('hub', 'broker', 'relay', 'helper', 'desktop'):
+            with self.subTest(role=role):
+                target = self.root / ('bundle-omit-' + role)
+                self.call('stage', out=target)
+                old_out, self.out = self.out, target
+                path = self.out / 'inventory.json'
+                data = json.loads(path.read_text())
+                data['artifacts'].pop(role)
+                path.write_text(json.dumps(data))
+                self.resign_inventory()
+                result = self.call('verify', expected='failure')
+                self.assertIn('inventory is incomplete', result.stderr)
+                self.out = old_out
+
     def test_extra_or_symlink_output_is_rejected(self):
         self.call('stage')
         extra = self.out / 'unexpected.exe'
@@ -367,7 +423,7 @@ class Bundle(unittest.TestCase):
         self.call('stage')
         inventory = json.loads((self.out / 'inventory.json').read_text())
         self.assertEqual(set(inventory['tooling']['source']), EXPECTED_SOURCE_PIN_NAMES)
-        helper = load_module(HELPER, 'revision8_release_helper')
+        helper = load_module(HELPER, 'revision9_release_helper')
         self.assertEqual(set(helper.RELEASE_SOURCE_FILES), set(EXPECTED_SOURCE_FILES))
         self.assertIn('src/document.rs', helper.RELEASE_SOURCE_FILES)
         for name in sorted(inventory['tooling']['source']):
@@ -386,7 +442,7 @@ class Bundle(unittest.TestCase):
         expected_keys = {'schema', 'sourceSha', 'version', 'channel', 'mirror', 'minVersion',
                          'tooling', 'artifacts', 'files'}
         self.assertEqual(set(inventory), expected_keys)
-        helper = load_module(HELPER, 'revision8_release_helper')
+        helper = load_module(HELPER, 'revision9_release_helper')
         arguments = types.SimpleNamespace(
             signer=SIGNER, out=self.out, version=VERSION, channel=CHANNEL, source_sha=SOURCE,
             mirror=MIRROR, launcher_pubkey=self.public['launcher'], release_pubkey=self.public['release'],

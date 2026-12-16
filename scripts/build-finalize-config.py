@@ -189,7 +189,7 @@ def build_config(args, finalizer):
     helper_path = Path(args.helper) if args.helper else Path(finalizer.TRUSTED_HELPER)
     signer_path = Path(args.signer) if args.signer else Path(finalizer.TRUSTED_CLI)
     need(helper_path.resolve() == Path(finalizer.TRUSTED_HELPER).resolve(),
-         'helper path differs from the finalizer pin (only the reviewed revision-8 '
+         'helper path differs from the finalizer pin (only the reviewed revision-9 '
          f'helper may be used): {helper_path}')
     need(signer_path.resolve() == Path(finalizer.TRUSTED_CLI).resolve(),
          'signer path differs from the finalizer pin (only the read-only trusted '

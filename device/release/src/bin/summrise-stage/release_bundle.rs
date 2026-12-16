@@ -21,7 +21,8 @@ fn usage_line(mode: &str) -> &'static str {
             "usage: summrise-stage stage --signer PATH --out PATH --version X.Y.Z \
 --channel stable|canary --source-sha SHA --mirror URL --launcher-pubkey HEX \
 --release-pubkey HEX --release-source-root PATH --launch PATH --device PATH \
---setup PATH --launcher-seed PATH --release-seed PATH \
+--helper PATH --desktop PATH --hub PATH --broker PATH --relay PATH --setup PATH \
+--launcher-seed PATH --release-seed PATH \
 [--min-version X.Y.Z] [--expected-cli-sha256 HEX --expected-cli-bytes N]"
         }
         "verify" => {
@@ -78,9 +79,14 @@ fn help_text(mode: &str) -> String {
     };
     let stage_extra = if mode == "stage" {
         "\
---launch PATH        built launcher artifact
---device PATH        built device artifact
---setup PATH         built setup artifact
+--launch PATH        built launcher artifact (summrise-launch-<v>-<ch>.exe)
+--device PATH        built device artifact (summrise-device-<v>-<ch>.exe)
+--helper PATH        built helper artifact (summrise-helper-<v>-<ch>.exe)
+--desktop PATH       built Electron payload archive (SummriseDesktop-<v>-<ch>.zip)
+--hub PATH           built Linux hub artifact (summrise-hub-<v>-<ch>-linux-x86_64)
+--broker PATH        built Linux broker artifact (summrise-broker-<v>-<ch>-linux-x86_64)
+--relay PATH         built Linux relay artifact (summrise-relay-<v>-<ch>-linux-x86_64)
+--setup PATH         built setup artifact (SummriseSetup-<v>-<ch>.exe)
 --launcher-seed PATH launcher signing seed file
 --release-seed PATH  release signing seed file
 "
@@ -242,9 +248,31 @@ fn build_bundle(parsed: &Parsed) -> BundleArgs {
 
 fn run_stage(args: &[String]) -> ExitCode {
     let mut allowed: Vec<&str> = BUNDLE_OPTIONS.to_vec();
-    allowed.extend(["launch", "device", "setup", "launcher-seed", "release-seed"]);
+    allowed.extend([
+        "launch",
+        "device",
+        "helper",
+        "desktop",
+        "hub",
+        "broker",
+        "relay",
+        "setup",
+        "launcher-seed",
+        "release-seed",
+    ]);
     let mut required: Vec<&str> = BUNDLE_REQUIRED.to_vec();
-    required.extend(["launch", "device", "setup", "launcher-seed", "release-seed"]);
+    required.extend([
+        "launch",
+        "device",
+        "helper",
+        "desktop",
+        "hub",
+        "broker",
+        "relay",
+        "setup",
+        "launcher-seed",
+        "release-seed",
+    ]);
     let parsed = match parse("stage", args, &allowed, &required) {
         Ok(parsed) => parsed,
         Err(code) => return code,
@@ -256,6 +284,11 @@ fn run_stage(args: &[String]) -> ExitCode {
         inputs: [
             parsed.path("launch"),
             parsed.path("device"),
+            parsed.path("helper"),
+            parsed.path("desktop"),
+            parsed.path("hub"),
+            parsed.path("broker"),
+            parsed.path("relay"),
             parsed.path("setup"),
         ],
         launcher_seed: parsed.path("launcher-seed"),
