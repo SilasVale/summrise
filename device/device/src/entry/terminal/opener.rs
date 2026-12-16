@@ -322,7 +322,17 @@ impl ProductionTerminalStreams {
         }
         let now_ms = (self.clock)();
 
-        // 4. Prepare the one-tool child grant (and the one-shot route for a remote target).
+        // 4. A missing executor is a pre-dial refusal: never mint a grant or route for an answer
+        // that is already known to be 503 (taskbook §2.2 no-mint on pre-dial refusals).
+        let is_self = target.peer_id == self.control.own_peer();
+        if is_self && self.self_stream.is_none() {
+            return Err(UpstreamError::Unavailable);
+        }
+        if !is_self && self.dialer.is_none() {
+            return Err(UpstreamError::Unavailable);
+        }
+
+        // 5. Prepare the one-tool child grant (and the one-shot route for a remote target).
         let prepared = match self.control.prepare_stream(&target, now_ms).await {
             Ok(prepared) => prepared,
             Err(PrepareStreamRefusal::Unavailable | PrepareStreamRefusal::BadFacts) => {
@@ -331,8 +341,8 @@ impl ProductionTerminalStreams {
         };
         let call = canonical_call(call, &wire, &session);
 
-        // 5. The hub's own device: in-process target admission + producer, no route, no dial.
-        if target.peer_id == self.control.own_peer() {
+        // 6. The hub's own device: in-process target admission + producer, no route, no dial.
+        if is_self {
             let Some(self_stream) = self.self_stream.as_ref() else {
                 return Err(UpstreamError::Unavailable);
             };
@@ -348,7 +358,7 @@ impl ProductionTerminalStreams {
             };
         }
 
-        // 6. Remote target: one grant-framed stream dial under the one-shot route.
+        // 7. Remote target: one grant-framed stream dial under the one-shot route.
         let Some(dialer) = self.dialer.as_ref() else {
             return Err(UpstreamError::Unavailable);
         };

@@ -670,8 +670,8 @@ async fn a_missing_dialer_or_self_executor_refuses_closed_with_no_row() {
     let wire = "bb".repeat(32);
     let peer = "cc".repeat(32);
     // Remote target but no dialer.
-    let control: Arc<dyn StreamControl> =
-        Arc::new(FakeControl::new(&own, vec![device(&wire, &peer)]));
+    let fake = Arc::new(FakeControl::new(&own, vec![device(&wire, &peer)]));
+    let control: Arc<dyn StreamControl> = fake.clone();
     let opener = op(control, None, Arc::clone(&audit), 1_700_000_000_000);
     assert_eq!(
         opener
@@ -680,11 +680,12 @@ async fn a_missing_dialer_or_self_executor_refuses_closed_with_no_row() {
             .err(),
         Some(UpstreamError::Unavailable)
     );
+    assert!(fake.prepare_calls().is_empty(), "no mint before the missing-dialer refusal");
     assert!(ingress_rows(&read_rows(dir.as_ref())).is_empty());
 
     // Self target but no self executor.
-    let control: Arc<dyn StreamControl> =
-        Arc::new(FakeControl::new(&own, vec![device(&own, &own)]));
+    let fake = Arc::new(FakeControl::new(&own, vec![device(&own, &own)]));
+    let control: Arc<dyn StreamControl> = fake.clone();
     let opener = op(control, None, Arc::clone(&audit), 1_700_000_000_000);
     assert_eq!(
         opener
@@ -693,6 +694,7 @@ async fn a_missing_dialer_or_self_executor_refuses_closed_with_no_row() {
             .err(),
         Some(UpstreamError::Unavailable)
     );
+    assert!(fake.prepare_calls().is_empty(), "no mint before the missing-executor refusal");
     assert!(ingress_rows(&read_rows(dir.as_ref())).is_empty());
 }
 

@@ -54,7 +54,13 @@ pub(crate) async fn terminal_stream_handler(
     // One feed per instance key (U-C36-3 A): a viewer subscribes before any upstream opens, so a
     // just-spawned `fanout` can never see the feed closed with zero viewers.
     let expected_device = device.clone();
-    let key = FeedKey::Terminal { device, session };
+    // The opener canonicalizes the target wire id; key the feed by the same canonical id so
+    // mixed-case spellings of one device share one upstream feed instead of multiplying pairs.
+    let feed_device = summrise_control::serve::wire::audit_device_id(&device).unwrap_or(device);
+    let key = FeedKey::Terminal {
+        device: feed_device,
+        session,
+    };
     let limits = RelayLimits::default();
     let (mut feed, mut is_opener) = state.feeds.get_or_create_or_open(key.clone(), limits);
     let viewer = match feed.subscribe(&state.viewer_caps) {
