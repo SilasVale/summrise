@@ -108,12 +108,12 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | # | Automated by | Manual / other evidence |
 |---|---|---|
 | B1 | `migrate-control-state.py compare` (also inside `hub-acceptance` B1 row) | `inventory-*.json`, `migrate-dryrun-*.json`, `migrate-import-*.json`; compare OK; save `compare.txt` |
-| B2 | `hub-acceptance` (`B2-control-hashes`, `B2-control-perms`, `B2-role-custody`) | `control-files-<TS>.txt` (mode owner bytes sha256 name); source snapshot unchanged (hash manifest on vm2 after transfer); record `migration-files.txt` |
+| B2 | `hub-acceptance` (`B2-control-hashes`, `B2-control-perms`, `B2-role-custody`; the last also requires the M4a root anchor file when `control.root_public_key_file` is named and checks the epoch certificate fills its 7-day `MAX_SUBKEY_CERT_AGE_MS` lifetime, prints `cert_epoch`/`age_h`/`left_h`, and counts `identity.key` as an allowed hub key by B6) | `control-files-<TS>.txt` (mode owner bytes sha256 name); `hub-ceremony.sh --check` output (`CHECK_OK`, `workspace grant_epoch`, cert age); source snapshot unchanged (hash manifest on vm2 after transfer); record `migration-files.txt`; `hub-state.py verify --kit <pre-cutover kit>` → `VERIFY_OK` |
 | B3 | `hub-acceptance` (`B3-token-call`) + `hub-token-proof.py` | `token-call.txt`: HTTP 200 JSON-RPC result, token minted before cutover, target + device id, `last_used`/audit evidence; token never printed |
 | B4 | — | `audit-pair.txt`: same call to a **node** target; exactly one authorization+audit begin/end at target, one ingress row at hub entry, **no** authorization row at hub; target admission; real device facts |
 | B5 | — | `enroll-grant-revoke.txt`: unspent pre-cutover code or fresh code (**9VH survey: 0 unspent codes → mint a fresh enrollment code before B5**); enroll spare node; mint at epoch `N`; call; revoke → refused; re-mint; exact API/page path |
-| B6 | `hub-acceptance` (`B6-no-root-seed`, `A11-unit-scan`, `A11-journal`) | `custody.txt`: scans on hub/9VH for seed names/content (no printing), holder custody, subkey-only start, missing/bad cert refuses start on a throwaway data dir (C5b-M4/M5 runbook) |
-| B7 | — (C5b-M4/M5 runbook) | `epoch-rotation.txt`: install N+1, bump, restart/reload, mint N+1, call; old N refused at entry/target/panel/local; N+1 works; floor persists; T0 + age-out plan. Do not invent a flag here (B-9) |
+| B6 | `hub-acceptance` (`B6-no-root-seed`, `A11-unit-scan`, `A11-journal`), `hub-ceremony.sh --check`, `hub-state.py verify` | `custody.txt`: scans on hub/9VH for seed names/content (no printing; hub allows `identity.key`, `mesh/broker.key`, `secrets/epoch-N.seed`, `secrets/*.cert.json`, `secrets/root.pub`, `secrets/operator.token` only), holder custody statement, root anchor pubkey matches holder/build pin, subkey-only start, missing/bad/stale cert refuses start on a throwaway data dir or `hub-ceremony.sh --check` refuses, root seed never on hub |
+| B7 | `hub-ceremony.sh --bump --expect-epoch N --apply` (stopped-hub M4a `--control-bump-epoch`; `hub-ceremony.sh --check` post-check); `hub-acceptance` B2 confirms the new cert epoch | `epoch-rotation.txt`: pre-install N+1 seed + holder-signed cert, archive the pre-bump `hub-state.py` kit, stop hub, run the bump (refuses a running hub `hub_store_locked`; restores `role.json` on refusal), restart, mint N+1, call; old N refused at entry/target/panel/local (`401 stale_epoch`); N+1 works; floor persists; record the rollback boundary (before any node confirms N+1 the pre-bump kit restores epoch N; after confirmation there is no downgrade). T0 + age-out plan; certificate 7-day renewal schedule recorded |
 | B8 | `hub-acceptance` (`B8-no-sessions`) | browser fresh sign-in; old console cookie does not authenticate (`sessions.txt`) |
 | B9 | — (M6/M2 fixture + audit export) | `audit-continuity.md`: hub fan-out joined view row-for-row vs central store; export manifest + DB copy hashes; central store not yet deleted; archived `audit-export.jsonl` bytes non-empty. 9VH audit export: bounded `GET /audit/export?from=0&to=4102444800000` (bare route = 400 `invalid_range`; 413 `range_too_large` → split ranges and concatenate); receipt/meta record route, `[from,to)`, bytes, sha256, lines, `x-audit-range`/`x-audit-since`; rehearsal was 9,370,928 B / 27,518 lines (sha256 `295C255C…`), re-export at window |
 | B10 | `controls` (`revocations` count/epoch in inventory/compare) | `revocations.txt`: read control store revocations + a revoked peer/credential refusal; no revocation lost |
@@ -143,7 +143,7 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
 |---|---|
 | E1 | Release lane pointer CAS; verify `curl $ORIGIN/installers/release-canary.json` version 2.1.0, raw sha/bytes = S4, `artifactUrl` v2.1.0/canary device exe; previous 2.0.50 sha; `pointer.txt` |
 | E2 | Release lane `verify-release.py` (all PASS, 22 assets or the approved 18-asset D3 fallback, hub checks, git tag/source); deploy `candidate-check.py` is the pre-pointer gate (`candidate-release.md`; per-role launcher/release keys) |
-| E3 | Release lane mirror `SHA256SUMS` 22/22 (or 18/18 fallback), console URL 404, v2.0.50 mirror 16/16 intact (`mirror-2.1.0.txt`) |
+| E3 | Release lane mirror `SHA256SUMS` 22/22 (or 18/18 fallback), console URL 404, v2.0.50 mirror 16/16 intact (`mirror-2.1.0.txt`); deploy read-only cross-check `mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` → `MIRROR_POINTER_OK` (pointer, leaves, READY/SHA256SUMS, inventory roles, previous 16/16, origin no-store/immutable/404; use `--roles`/`--expect-assets` for the approved interim shape) |
 | E4 | Phase J soak ≥60 min (`SOAK-GREEN`: pointer stable, 2 devices 2.1.0 online, one update each, no restart loop, page meta 2.1.0, hub uptime increasing, `.bak` exists, no console) |
 | E5 | Release lane `RELEASE.md` record: 22 pins (or 18 for the approved fallback), tag/source, topology, migration, rollback, known limits (no STUN), evidence paths |
 | E6 | Docs/CI lanes: `git grep` live docs/scripts, doc gates, CI green, deleted console routes/scripts, `build-web.sh --check`, verifier self-tests |
@@ -153,20 +153,27 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
 
 | # | Evidence | Tool / runbook |
 |---|---|---|
-| F1 | `rollback-drill-A.md` | `rollback.md` §4: nginx `--to console`, `restore-console-host.ps1 -Force -Start`, verify 2.0.50, re-cutover `--to hub`, verify 2.1.0; timings/commands/outputs |
+| F1 | `rollback-drill-A.md` | `rollback.md` §4: nginx `--to console`, `restore-console-host.ps1 -Force -Start`, verify 2.0.50, re-cutover `--to hub`, verify 2.1.0; timings/commands/outputs. If the pre-drill `hub-state.py` kit is used for re-cutover, include its dry-run + `restore --apply --force` output and archive path |
 | F2 | `rollback-drill-B.md` | `rollback.md` §5: 9VH 2.1.0 → 2.0.50 Setup → coherent 2.0.50 → 2.1.0 Setup → re-verified |
-| F3 | `backup-restore.md`, `verify-kit.json` | D0 restore; round-4 `backup-console-host.ps1` (export bounded audit → stop/quiesce → full backup; kit ACL hardened/verified/recorded) and `restore-console-host.ps1` (expands real `set DIR`/`%DIR%` cmd; refuses state-only kits); `verify-rollback-kit.py --require-audit` on vm2 (or native `-VerifyOnly` on 9VH, which also checks live ACL); snapshot transfer via `snapshot-receiver.py`; kit location/owner/retention and seed-holder procedure |
+| F3 | `backup-restore.md`, `verify-kit.json` | D0 restore; round-4 `backup-console-host.ps1` (export bounded audit → stop/quiesce → full backup; kit ACL hardened/verified/recorded) and `restore-console-host.ps1` (expands real `set DIR`/`%DIR%` cmd; refuses state-only kits); `verify-rollback-kit.py --require-audit` on vm2 (or native `-VerifyOnly` on 9VH, which also checks live ACL); snapshot transfer via `snapshot-receiver.py`; kit location/owner/retention and seed-holder procedure. Hub side: `hub-state.py backup`/`verify` pre-start and post-acceptance kits (`hub-state-backup-*.json`), and a restore dry-run (`restore --kit ... --force` without `--apply`) recorded |
 | F4 | taskbook §8 / `RELEASE.md` corrections | fold any drill findings (paths, tasks, residue, timings) back into the runbook/record |
 
 ## 7. Fixture/self-tests (not acceptance evidence)
 
-- `bash scripts/deploy/test-shell-tools.sh` — units/templates, install/deploy/mesh/nginx switch,
-  exposure + acceptance positive/negative runs against loopback fixtures, PS static guards.
-- `python3 scripts/deploy/test-python-tools.py -v` — migration, token proof, rollback-kit verifier,
-  candidate check (22-asset default and 6-role/18-asset fallback fixtures, canonical sidecar names,
-  per-role launcher/release key verification, skipped-signature marking).
-These run on the dev host with `--fixture`/temp dirs only; their output is never a host acceptance
-record. The PowerShell scripts are **not** executed on this host (no PowerShell); their `-DryRun`/
+- `bash scripts/deploy/test-shell-tools.sh` — units/templates, install/deploy (root anchor
+  render/install/refusal), mesh/nginx switch, M4a `hub-ceremony.sh` (check/init/sign/install-cert/
+  bump/dry-run/refusal/rollback of role.json), exposure + acceptance positive/negative runs against
+  loopback fixtures, PS static guards.
+- `python3 scripts/deploy/test-python-tools.py -v` — migration (incl. root anchor checks), token
+  proof, rollback-kit verifier, hub-state backup/verify/restore (live lock/root seed/tamper/stale
+  cert/archive), mirror-pointer (8/22 + 6/18 + C5e 3/12 interim, origin, previous retention, failure
+  modes), candidate check (22-asset default and 6-role/18-asset fallback fixtures, canonical sidecar
+  names, per-role launcher/release key verification, skipped-signature marking).
+Main's smoke-hub suite (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,
+`scripts/mirror-proof-entry.sh`, via `scripts/hub-entry-fixture.sh`) drives plain-HTTP hub entries
+with a public test root on a dev host; it proves the entry/enrollment doors, not the deployed host,
+and is never acceptance evidence. These run on the dev host with `--fixture`/temp dirs only; their
+output is never a host acceptance record. The PowerShell scripts are **not** executed on this host (no PowerShell); their `-DryRun`/
 `-VerifyOnly` runs are Phase 1/Phase K on 9VH and must be recorded from there.
 
 ## 8. Evidence hygiene

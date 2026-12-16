@@ -24,6 +24,7 @@ async fn a_node_never_binds_the_hub_entry() {
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
         None,
         None,
+        None,
     )
     .await
     .expect("a node is not an error");
@@ -46,6 +47,7 @@ async fn the_entry_does_not_start_without_allowed_hosts() {
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
         None,
         None,
+        None,
     )
     .await
     .expect_err("a hub entry with no Host allowlist is refused");
@@ -63,6 +65,7 @@ async fn the_entry_does_not_start_on_a_non_loopback_bind() {
     let error = serve_entry(
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
         None,
         None,
     )
@@ -347,33 +350,42 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         "only the page and the two scope probes share a name; each listener answers its own scope"
     );
     // No local runtime route is served at the hub entry: every local `/api/*`, `/helper` path
-    // and the local `/mcp` door is unknown here and answers the closed 404. `/journal/read` is a
-    // matrix Control row whose S4b handler is not mounted yet: the entry answers the closed 501
-    // `entry_not_routed`, never the local device journal. (`/events` is the one runtime route
-    // both listeners mount: hub aggregate behind the cookie gate, local self-only behind the
-    // local gate; neither reaches the other's handler.)
-    for path in ["/api/panel", "/helper"] {
+    // and the local `/mcp` door is unknown here and answers the closed 404. The seven S4b J rows
+    // are hub-entry matrix rows; a state-less fixture (no read state) answers the closed 503
+    // gate, never the local device journal or a relay. `/denials` is retired: no matrix row, so
+    // it answers the unknown-route 404 on every door. (`/events` is the one runtime route both
+    // listeners mount: hub aggregate behind the cookie gate, local self-only behind the local
+    // gate; neither reaches the other's handler.)
+    for path in ["/api/panel", "/helper", "/denials"] {
         let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 404 Not Found",
             "{path}"
         );
+        assert_eq!(json_body(&answer)["error"], "entry_route_unknown", "{path}");
     }
-    let answer = test_support::http(
-        door.address,
-        &test_support::get("localhost", "/journal/read"),
-    )
-    .await;
-    assert_eq!(
-        test_support::status(&answer),
-        "HTTP/1.1 501 Not Implemented"
-    );
-    assert_eq!(
-        json_body(&answer)["error"],
-        "entry_not_routed",
-        "the S4b journal row is closed at the hub entry: {answer}"
-    );
+    for path in [
+        "/audit",
+        "/audit/export",
+        "/audit/source",
+        "/audit/day",
+        "/audit/join",
+        "/journal/read",
+        "/journal/day",
+    ] {
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
+        assert_eq!(
+            test_support::status(&answer),
+            "HTTP/1.1 503 Service Unavailable",
+            "{path}"
+        );
+        assert_eq!(
+            json_body(&answer)["error"],
+            "unavailable",
+            "a state-less hub fixture answers the closed read gate, never a relay: {path}: {answer}"
+        );
+    }
 }
 
 /// The probe answers one line per header, so a test can see exactly what the inner service saw.
@@ -608,6 +620,10 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                     route.id.as_str(),
                     "mcp.aggregate" | "mcp.proxy" | "mcp.device"
                 )
+                // S4b mounted the seven J rows: with no read state they answer the closed read
+                // gate (503 `unavailable`, no matrix id in the body), asserted by
+                // `the_public_door_never_reaches_a_loopback_handler` above.
+                && !crate::entry::reads::is_read_route(route.id.as_str())
     }) {
         let path = concrete(route.path);
         let answer = ask(&door, route.method.as_str(), &path, "").await;

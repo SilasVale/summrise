@@ -984,6 +984,8 @@ impl TwoDeviceEvents {
             mcp: None,
             auth: Some(Arc::clone(&auth)),
             audit: Arc::new(crate::mcp::Audit::new(&a.config.data)),
+            audit_index: None,
+            reads: None,
             control: None,
             feeds: Arc::new(door::StreamRegistry::default()),
             viewer_caps: Arc::new(ViewerCaps::new(MAX_VIEWERS_TOTAL)),

@@ -172,6 +172,7 @@ subs = {
     "__STORE_DIR__": "control",
     "__SUBKEY_KEY_FILE__": "secrets/epoch-1.seed",
     "__SUBKEY_CERTIFICATE_FILE__": "secrets/epoch-1.cert.json",
+    "__ROOT_PUBLIC_KEY_FILE__": "secrets/root.pub",
     "__MIN_EPOCH__": "1",
 }
 for key, value in subs.items():
@@ -185,10 +186,11 @@ assert doc["entry"]["allowed_hosts"] == ["console.saisi.online"]
 assert doc["entry"]["trusted_proxy"] == "127.0.0.1"
 assert doc["control"]["store_dir"] == "control"
 assert doc["control"]["min_epoch"] == 1
+assert doc["control"]["root_public_key_file"] == "secrets/root.pub"
 assert "tls" not in text.lower() and "cert" not in doc["entry"]
 open(dst, "w", encoding="utf-8").write(text + "\n")
 PY
-  ok "role.json template renders to the hub-role shape"
+  ok "role.json template renders to the hub-role shape (entry/control/root anchor)"
 
   # Vhost template: review mirror with the one cutover line and no old console upstream in a directive.
   contains "$vhost" 'proxy_pass http://127.0.0.1:7736;'
@@ -286,9 +288,23 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["role"] == "hub", d
 assert d["entry"] == {"bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1"}, d["entry"]
 assert d["control"] == {"store_dir": "control", "subkey_key_file": "secrets/epoch-1.seed",
-                        "subkey_certificate_file": "secrets/epoch-1.cert.json", "min_epoch": 1}, d["control"]
+                        "subkey_certificate_file": "secrets/epoch-1.cert.json",
+                        "root_public_key_file": "secrets/root.pub", "min_epoch": 1}, d["control"]
 PY
-  ok "install-hub renders the approved role.json (secrets outside control/)"
+  ok "install-hub renders the approved role.json (secrets outside control/, M4a root anchor field)"
+
+  # --no-root-anchor omits the field (compiled build pin is the only anchor).
+  need_ok "install-hub --render-role-json --no-root-anchor" "$DEPLOY/install-hub.sh" --render-role-json \
+    --role-json-out "$t/role-noroot.json" "${common[@]}" --no-root-anchor
+  python3 - "$t/role-noroot.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "root_public_key_file" not in d["control"], d["control"]
+PY
+  expect_rc 2 "install-hub --root-public-key-file conflicts with --no-root-anchor" "$DEPLOY/install-hub.sh" \
+    --render-role-json --min-epoch 1 --root-public-key-file "$t/nope" --no-root-anchor
+  contains "$WORK/err" 'mutually exclusive'
+  ok "install-hub --no-root-anchor renders a build-pin role.json and refuses contradictory flags"
 
   # refusals: non-loopback bind, mirror collision, wrong sha, sidecar without key, root required.
   expect_rc 1 "non-loopback entry bind" "$DEPLOY/install-hub.sh" --render-role-json --min-epoch 1 --entry-bind 0.0.0.0:7736
@@ -348,6 +364,43 @@ PY
   contains "$ev_install" "\"release_sha256\": \"$sha\""
   contains "$ev_install" '"release_channel": "canary"'
   ok "install-hub installs binary/unit/role.json, enables but does not start the service"
+
+
+  # root anchor: --root-public-key-file validates and installs the public anchor as secrets/root.pub
+  # (0600); the root seed is never on the hub and a differing existing anchor is refused.
+  local ad="$t/anchor"
+  local aopt="$ad/opt" adata="$ad/data" aunit="$ad/systemd"
+  local rootpub="$t/root.pub" badroot="$t/bad-root.pub"
+  printf 'c%.0s' {1..64} >"$rootpub"; printf '\n' >>"$rootpub"
+  printf 'not-a-hex-key\n' >"$badroot"
+  local acommon=(--binary "$bin" --sha256 "$sha" --version 2.1.0 --min-epoch 1
+    --install-dir "$aopt" --data-dir "$adata" --mirror-root "$ad/mirror" --systemd-dir "$aunit"
+    --user "$user" --group "$group")
+  expect_rc 1 "install-hub invalid root anchor" "$DEPLOY/install-hub.sh" --check-only "${acommon[@]}" --root-public-key-file "$badroot"
+  contains "$WORK/err" 'root anchor'
+  expect_rc 1 "install-hub missing root anchor source" "$DEPLOY/install-hub.sh" --check-only "${acommon[@]}" --root-public-key-file "$t/missing.pub"
+  contains "$WORK/err" 'does not exist'
+  need_ok "install-hub --check-only with root anchor" "$DEPLOY/install-hub.sh" --check-only "${acommon[@]}" --root-public-key-file "$rootpub"
+  contains "$WORK/out" 'will install 0600'
+  [[ ! -e "$aopt" && ! -e "$adata" ]] || fail "root anchor check-only wrote state"
+  need_ok "install-hub apply with root anchor" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" "${acommon[@]}" \
+    --root-public-key-file "$rootpub" --allow-unprivileged
+  [[ -f "$adata/secrets/root.pub" ]] || fail "root anchor not installed at secrets/root.pub"
+  [[ "$(stat -c '%a' "$adata/secrets/root.pub")" == "600" ]] || fail "root anchor mode is not 0600"
+  cmp -s "$rootpub" "$adata/secrets/root.pub" || fail "root anchor content differs"
+  contains "$adata/role.json" '"root_public_key_file": "secrets/root.pub"'
+  contains "$(ls "$adata/evidence"/install-*.json | head -n 1)" '"root_anchor_file": "secrets/root.pub"'
+  contains "$(ls "$adata/evidence"/install-*.json | head -n 1)" '"root_anchor_present": true'
+  # a different anchor is custody-sensitive: refused unless --force-root-anchor
+  printf 'd%.0s' {1..64} >"$t/other-root.pub"; printf '\n' >>"$t/other-root.pub"
+  expect_rc 1 "install-hub differing existing root anchor" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" "${acommon[@]}" \
+    --root-public-key-file "$t/other-root.pub" --allow-unprivileged
+  contains "$WORK/err" 'differs from --root-public-key-file'
+  cmp -s "$rootpub" "$adata/secrets/root.pub" || fail "refused anchor overwrite changed secrets/root.pub"
+  need_ok "install-hub --force-root-anchor replaces anchor" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" "${acommon[@]}" \
+    --root-public-key-file "$t/other-root.pub" --force-root-anchor --allow-unprivileged
+  cmp -s "$t/other-root.pub" "$adata/secrets/root.pub" || fail "--force-root-anchor did not replace the anchor"
+  ok "install-hub validates/installs the M4a root anchor (secrets/root.pub, 0600), refuses a silent replacement, evidence records it"
 
   # a differing existing binary is refused (upgrade goes through deploy-hub.sh).
   local bin2="$t/hub-device-211" sha2
@@ -791,12 +844,33 @@ PY
   python3 "$DEPLOY/migrate-control-state.py" import --source "$d/source" --hub-data "$d/hub" --report "$d/migration.json" --now-ms 1700000000000 >/dev/null 2>&1
   mkdir -p "$d/hub/secrets" "$d/hub/mesh" "$d/systemd" "$d/mirror"
   chmod 700 "$d/hub/secrets" "$d/hub/mesh"
-  printf 'epoch-seed-material\n' >"$d/hub/secrets/epoch-1.seed"; chmod 600 "$d/hub/secrets/epoch-1.seed"
-  printf '{"epoch":1}\n' >"$d/hub/secrets/epoch-1.cert.json"; chmod 600 "$d/hub/secrets/epoch-1.cert.json"
-  printf '%s\n' "$HUB_TOKEN_VALUE" >"$d/hub/secrets/operator.token"; chmod 600 "$d/hub/secrets/operator.token"
-  printf 'broker-key-material\n' >"$d/hub/mesh/broker.key"; chmod 600 "$d/hub/mesh/broker.key"
-  printf '{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.saisi.online"],"trusted_proxy":"127.0.0.1"},"control":{"store_dir":"control","subkey_key_file":"secrets/epoch-1.seed","subkey_certificate_file":"secrets/epoch-1.cert.json","min_epoch":1}}\n' >"$d/hub/role.json"
-  chmod 600 "$d/hub/role.json"
+  python3 - "$d/hub" "$HUB_TOKEN_VALUE" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+hub = Path(sys.argv[1])
+(hub / "secrets" / "epoch-1.seed").write_text("epoch-seed-material\n")
+os.chmod(hub / "secrets" / "epoch-1.seed", 0o600)
+cert = {"epoch": 1, "public_key": "e" * 64, "issued_at_ms": int(time.time() * 1000) - 3600_000,
+        "signature": "f" * 128}
+(hub / "secrets" / "epoch-1.cert.json").write_text(json.dumps(cert) + "\n")
+os.chmod(hub / "secrets" / "epoch-1.cert.json", 0o600)
+(hub / "secrets" / "root.pub").write_text("c" * 64 + "\n")
+os.chmod(hub / "secrets" / "root.pub", 0o600)
+(hub / "secrets" / "operator.token").write_text(sys.argv[2] + "\n")
+os.chmod(hub / "secrets" / "operator.token", 0o600)
+(hub / "mesh" / "broker.key").write_text("broker-key-material\n")
+os.chmod(hub / "mesh" / "broker.key", 0o600)
+(hub / "identity.key").write_text("d" * 64 + "\n")
+os.chmod(hub / "identity.key", 0o600)
+role = {"role": "hub",
+        "entry": {"bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1"},
+        "control": {"store_dir": "control", "subkey_key_file": "secrets/epoch-1.seed",
+                    "subkey_certificate_file": "secrets/epoch-1.cert.json",
+                    "root_public_key_file": "secrets/root.pub", "min_epoch": 1}}
+(hub / "role.json").write_text(json.dumps(role, indent=2) + "\n")
+os.chmod(hub / "role.json", 0o600)
+PY
+  [[ "$(stat -c '%a' "$d/hub/role.json")" == "600" ]] || fail "fixture role.json mode"
   cp "$ROOT/packaging/linux/summrise-broker.service" "$ROOT/packaging/linux/summrise-relay.service" "$d/systemd/"
   render_hub_unit "$ROOT/packaging/linux/summrise-hub.service" "$d/systemd/summrise-hub.service" \
     "$d/opt" "$d/hub" "$HUB_RELEASE_VERSION" "$HUB_RELEASE_SHA" "$HUB_RELEASE_CHANNEL"
@@ -965,6 +1039,47 @@ test_hub_acceptance() {
   rm -f "$t/hub/sessions.json"
   ok "hub-acceptance fails a root seed or console sessions store under hub data without printing contents"
 
+  # M4a custody checks: a missing/malformed root anchor, a stale/expired certificate or a wrong
+  # certificate epoch fail B2-role-custody; identity.key is an allowed hub key (not a foreign seed).
+  cp -p "$t/hub/secrets/root.pub" "$t/root.pub.bak"
+  printf 'not-hex\n' >"$t/hub/secrets/root.pub"
+  expect_rc 1 "acceptance malformed root anchor" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-role-custody:'
+  contains "$WORK/out" 'root_public_key_file'
+  rm -f "$t/hub/secrets/root.pub"
+  expect_rc 1 "acceptance missing root anchor" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-role-custody:'
+  cp -p "$t/root.pub.bak" "$t/hub/secrets/root.pub"
+  chmod 600 "$t/hub/secrets/root.pub"
+  cp -p "$t/hub/secrets/epoch-1.cert.json" "$t/cert.bak"
+  python3 - "$t/hub/secrets/epoch-1.cert.json" <<'PY'
+import json, sys, time
+p = sys.argv[1]
+c = json.load(open(p))
+c["issued_at_ms"] = int(time.time() * 1000) - 8 * 24 * 3600 * 1000
+open(p, "w").write(json.dumps(c) + "\n")
+PY
+  chmod 600 "$t/hub/secrets/epoch-1.cert.json"
+  expect_rc 1 "acceptance stale subkey cert" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-role-custody:'
+  contains "$WORK/out" 'MAX_SUBKEY_CERT_AGE_MS'
+  python3 - "$t/hub/secrets/epoch-1.cert.json" <<'PY'
+import json, sys, time
+p = sys.argv[1]
+c = json.load(open(p))
+c["issued_at_ms"] = int(time.time() * 1000) - 3600_000
+c["epoch"] = 2
+open(p, "w").write(json.dumps(c) + "\n")
+PY
+  chmod 600 "$t/hub/secrets/epoch-1.cert.json"
+  expect_rc 1 "acceptance wrong cert epoch" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-role-custody:'
+  contains "$WORK/out" 'certificate epoch 2 != workspace grant_epoch 1'
+  cp -p "$t/cert.bak" "$t/hub/secrets/epoch-1.cert.json"; chmod 600 "$t/hub/secrets/epoch-1.cert.json"
+  need_ok "acceptance identity.key allowed" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'B6-no-root-seed'
+  ok "hub-acceptance enforces the M4a root anchor and 7-day epoch certificate lifetime, and allows identity.key"
+
   # wrong owner, wrong token, wrong expected pin, journal red flags
   expect_rc 1 "acceptance wrong owner" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --expected-owner nobody
   contains "$WORK/out" 'FAIL B2-control-perms:'
@@ -1019,6 +1134,195 @@ test_hub_acceptance() {
   expect_rc 1 "acceptance ignored local host" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --local-entry "http://127.0.0.1:$badlocal"
   contains "$WORK/out" 'FAIL A3-local-host-gate:'
   ok "hub-acceptance fails wrong hub scope, wrong local device id, a 200 /next and a local entry that ignores the Host gate"
+}
+
+# --- hub-ceremony.sh ---------------------------------------------------------
+test_hub_ceremony() {
+  local t="$WORK/ceremony" user
+  user="$(id -un)"
+  mkdir -p "$t/hub/secrets" "$t/hub/control" "$t/bin"
+  chmod 700 "$t/hub" "$t/hub/secrets" "$t/hub/control"
+  local dev="$t/bin/summrise-device"
+  cat >"$dev" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  --help)
+    cat <<'H'
+usage:
+  summrise-device --subkey-init --epoch <N> --key-out <file> [--pub-out <file>]
+  summrise-device --sign-subkey --root-key-file <seed> --epoch <N> --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>
+  summrise-device --control-bump-epoch --data <data> --expect-epoch <N>
+  summrise-device --designate-hub --data <data>
+  --root-public-key-file <file>
+H
+    exit 0 ;;
+  --subkey-init)
+    epoch=""; keyout=""; pubout=""
+    while [ $# -gt 0 ]; do case "$1" in --epoch) epoch="$2"; shift;; --key-out) keyout="$2"; shift;; --pub-out) pubout="$2"; shift;; esac; shift; done
+    if [ -e "$keyout" ]; then echo "subkey-init: key_exists: refusing to overwrite $keyout" >&2; exit 2; fi
+    pubkey="$(printf '1%.0s' {1..64})"
+    printf 'seed-material-%s\n' "$epoch" >"$keyout"; chmod 600 "$keyout"
+    if [ -n "$pubout" ]; then printf '%s\n' "$pubkey" >"$pubout"; fi
+    printf 'subkey-init: epoch=%s public_key=%s key_out=%s pub_out=%s\n' "$epoch" "$pubkey" "$keyout" "$pubout"
+    ;;
+  --sign-subkey)
+    epoch=""; root=""; pub=""; out=""; issued=""
+    while [ $# -gt 0 ]; do case "$1" in --root-key-file) root="$2"; shift;; --epoch) epoch="$2"; shift;; --subkey-public-key) pub="$2"; shift;; --out) out="$2"; shift;; --issued-at-ms) issued="$2"; shift;; esac; shift; done
+    if [ ! -f "$root" ]; then echo "sign-subkey: root_key_unreadable: $root" >&2; exit 2; fi
+    if [ -z "$issued" ]; then issued="$(python3 -c 'import time; print(int(time.time()*1000))')"; fi
+    python3 - "$out" "$epoch" "$pub" "$issued" <<'PY2'
+import json, sys
+out, epoch, pub, issued = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump({"epoch": epoch, "public_key": pub, "issued_at_ms": issued, "signature": "2" * 128}, fh)
+    fh.write("\n")
+PY2
+    chmod 600 "$out"
+    printf 'sign-subkey: epoch=%s public_key=%s issued_at_ms=%s out=%s\n' "$epoch" "$pub" "$issued" "$out"
+    ;;
+  --control-bump-epoch)
+    data=""; expect=""
+    while [ $# -gt 0 ]; do case "$1" in --data) data="$2"; shift;; --expect-epoch) expect="$2"; shift;; esac; shift; done
+    if [ -n "${FAKE_BUMP_FAIL:-}" ]; then echo "control-bump-epoch: hub_store_locked: fake refusal" >&2; exit 2; fi
+    python3 - "$data" "$expect" <<'PY2'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]) / "control" / "workspace.json"
+expect = int(sys.argv[2])
+ws = json.loads(p.read_text())
+if ws.get("grant_epoch") != expect:
+    sys.exit(f"control-bump-epoch: expect_epoch_mismatch: store is {ws.get('grant_epoch')} expected {expect}")
+ws["grant_epoch"] = expect + 1
+p.write_text(json.dumps(ws, indent=2) + "\n")
+print(f"control bump-epoch: workspace={ws.get('id', '')} hub={ws.get('hub', '')} epoch {expect} -> {expect + 1}")
+PY2
+    ;;
+  *) echo "unexpected fake device args: $*" >&2; exit 2 ;;
+esac
+SH
+  chmod +x "$dev"
+  python3 - "$t/hub" <<'PY2'
+import json, os, sys, time
+from pathlib import Path
+hub = Path(sys.argv[1])
+(hub / "secrets" / "epoch-1.seed").write_text("seed-material-1\n"); os.chmod(hub / "secrets" / "epoch-1.seed", 0o600)
+(hub / "secrets" / "epoch-1.cert.json").write_text(json.dumps({
+    "epoch": 1, "public_key": "1" * 64, "issued_at_ms": int(time.time() * 1000) - 3600_000,
+    "signature": "2" * 128}) + "\n"); os.chmod(hub / "secrets" / "epoch-1.cert.json", 0o600)
+(hub / "secrets" / "root.pub").write_text("3" * 64 + "\n"); os.chmod(hub / "secrets" / "root.pub", 0o600)
+(hub / "identity.key").write_text("4" * 64 + "\n"); os.chmod(hub / "identity.key", 0o600)
+(hub / "control" / "workspace.json").write_text(json.dumps({
+    "id": "ws-1", "name": "ceremony", "grant_epoch": 1, "hub": "4" * 64}) + "\n")
+os.chmod(hub / "control" / "workspace.json", 0o600)
+role = {"role": "hub",
+        "entry": {"bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1"},
+        "control": {"store_dir": "control", "subkey_key_file": "secrets/epoch-1.seed",
+                    "subkey_certificate_file": "secrets/epoch-1.cert.json",
+                    "root_public_key_file": "secrets/root.pub", "min_epoch": 1}}
+(hub / "role.json").write_text(json.dumps(role, indent=2) + "\n"); os.chmod(hub / "role.json", 0o600)
+PY2
+  printf '%s\n' "$(printf '9%.0s' {1..64})" >"$t/holder-root.seed"; chmod 600 "$t/holder-root.seed"
+  local C=("$DEPLOY/hub-ceremony.sh" --hub-data "$t/hub" --role-json "$t/hub/role.json" --device-binary "$dev" --user "$user")
+
+  # check: M4a flags present, role/anchor/custody/cert lifetime valid
+  need_ok "hub-ceremony --check" "${C[@]}" --check
+  contains "$WORK/out" 'CHECK_OK'
+  contains "$WORK/out" 'workspace grant_epoch=1'
+  contains "$WORK/out" 'custody role='
+
+  # a binary predating M4a is refused before any ceremony step
+  expect_rc 1 "hub-ceremony --check old binary" "$DEPLOY/hub-ceremony.sh" --hub-data "$t/hub" \
+    --role-json "$t/hub/role.json" --device-binary /bin/true --user "$user" --check
+  contains "$WORK/err" 'predates the M4a custody CLI'
+
+  # init epoch 2: new seed (0600), public key only in the pub file; refuses overwrite
+  need_ok "hub-ceremony --init epoch 2" "${C[@]}" --init --epoch 2 --pub-out "$t/epoch-2.pub"
+  contains "$WORK/out" 'INIT_OK'
+  contains "$WORK/out" 'subkey-init: epoch=2 public_key='
+  [[ -f "$t/hub/secrets/epoch-2.seed" && "$(stat -c '%a' "$t/hub/secrets/epoch-2.seed")" == "600" ]] || fail "hub-ceremony init seed mode"
+  [[ "$(cat "$t/epoch-2.pub")" == "$(printf '1%.0s' {1..64})" ]] || fail "hub-ceremony init pub-out content"
+  local seed_before; seed_before="$(sha256sum "$t/hub/secrets/epoch-2.seed" | awk '{print $1}')"
+  expect_rc 1 "hub-ceremony --init refuses existing seed" "${C[@]}" --init --epoch 2 --pub-out "$t/epoch-2-again.pub"
+  contains "$WORK/err" 'already exists'
+  [[ "$(sha256sum "$t/hub/secrets/epoch-2.seed" | awk '{print $1}')" == "$seed_before" ]] || fail "refused init changed the seed"
+  ok "hub-ceremony --init generates an owner-only epoch seed, writes the public key and refuses to overwrite a seed"
+
+  # holder signing: epoch 2 cert + same-epoch renewal from an existing cert
+  need_ok "hub-ceremony --sign epoch 2 (public key)" "${C[@]}" --sign --epoch 2 \
+    --subkey-public-key "$(cat "$t/epoch-2.pub")" --root-key-file "$t/holder-root.seed" --out "$t/epoch-2.cert.json"
+  contains "$WORK/out" 'SIGN_OK'
+  [[ "$(stat -c '%a' "$t/epoch-2.cert.json")" == "600" ]] || fail "signed cert mode"
+  python3 - "$t/epoch-2.cert.json" "$(cat "$t/epoch-2.pub")" <<'PY2'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["epoch"] == 2 and c["public_key"] == sys.argv[2] and c["issued_at_ms"] > 0 and len(c["signature"]) == 128, c
+PY2
+  [[ "$(cat "$t/epoch-2.cert.json")" != *"$(cat "$t/holder-root.seed")"* ]] || fail "cert contains root seed material"
+  if grep -Rq "$(cat "$t/holder-root.seed")" "$t/hub/secrets" "$t/epoch-2.cert.json" 2>/dev/null; then fail "root seed leaked into hub secrets"; fi
+  need_ok "hub-ceremony --sign same-epoch renewal (--from-cert)" "${C[@]}" --sign --epoch 1 \
+    --from-cert "$t/hub/secrets/epoch-1.cert.json" --root-key-file "$t/holder-root.seed" --out "$t/renew-1.cert.json"
+  contains "$WORK/out" 'sign-subkey: epoch=1 public_key='
+  expect_rc 1 "hub-ceremony --sign refuses --out == root key" "${C[@]}" --sign --epoch 2 \
+    --subkey-public-key "$(cat "$t/epoch-2.pub")" --root-key-file "$t/holder-root.seed" --out "$t/holder-root.seed"
+  contains "$WORK/err" 'root key file'
+  ok "hub-ceremony --sign signs the certificate offline (never prints the root seed) and supports --from-cert renewal"
+
+  # install-cert: same-epoch renewal replaces the role path with a backup; epoch 2 installs the convention path
+  need_ok "hub-ceremony --install-cert renewal epoch 1" "${C[@]}" --install-cert --epoch 1 --cert "$t/renew-1.cert.json"
+  contains "$WORK/out" 'INSTALL_CERT_OK'
+  compgen -G "$t/hub/secrets/epoch-1.cert.json.bak-*" >/dev/null || fail "renewal did not back up the previous certificate"
+  cmp -s "$t/renew-1.cert.json" "$t/hub/secrets/epoch-1.cert.json" || fail "renewal did not install the new certificate"
+  need_ok "hub-ceremony --install-cert epoch 2" "${C[@]}" --install-cert --epoch 2 --cert "$t/epoch-2.cert.json"
+  [[ -f "$t/hub/secrets/epoch-2.cert.json" && "$(stat -c '%a' "$t/hub/secrets/epoch-2.cert.json")" == "600" ]] || fail "epoch-2 cert not installed"
+  ok "hub-ceremony --install-cert installs a validated certificate (0600), backs up a renewal and keeps role.json untouched"
+
+  # bump: dry-run changes nothing; a failed bump restores role.json; --apply bumps store + role in order
+  need_ok "hub-ceremony --bump dry-run" "${C[@]}" --bump --expect-epoch 1
+  contains "$WORK/out" 'BUMP_DRY_RUN'
+  contains "$t/hub/role.json" '"min_epoch": 1'
+  contains "$t/hub/control/workspace.json" '"grant_epoch": 1'
+  expect_rc 1 "hub-ceremony --bump failed device restores role" env FAKE_BUMP_FAIL=1 "${C[@]}" --bump --expect-epoch 1 --apply
+  contains "$t/hub/role.json" '"min_epoch": 1'
+  contains "$t/hub/role.json" '"subkey_key_file": "secrets/epoch-1.seed"'
+  contains "$t/hub/control/workspace.json" '"grant_epoch": 1'
+  compgen -G "$t/hub/role.json.bak-epoch-1-*" >/dev/null || fail "failed bump did not keep the role backup"
+  expect_rc 1 "hub-ceremony --bump wrong expect-epoch" "${C[@]}" --bump --expect-epoch 5
+  contains "$WORK/err" '!= --expect-epoch 5'
+  need_ok "hub-ceremony --bump --apply" "${C[@]}" --bump --expect-epoch 1 --apply
+  contains "$WORK/out" 'BUMP_OK epoch 1 -> 2'
+  contains "$t/hub/role.json" '"min_epoch": 2'
+  contains "$t/hub/role.json" '"subkey_key_file": "secrets/epoch-2.seed"'
+  contains "$t/hub/role.json" '"subkey_certificate_file": "secrets/epoch-2.cert.json"'
+  contains "$t/hub/control/workspace.json" '"grant_epoch": 2'
+  need_ok "hub-ceremony --check after bump" "${C[@]}" --check
+  contains "$WORK/out" 'workspace grant_epoch=2'
+  ok "hub-ceremony --bump dry-runs, restores role.json on a refused offline bump, and applies N->N+1 under control.lock"
+
+  # negative checks: stale cert, missing anchor
+  python3 - "$t/hub/secrets/epoch-2.cert.json" <<'PY2'
+import json, sys, time
+p = sys.argv[1]
+c = json.load(open(p))
+c["issued_at_ms"] = int(time.time() * 1000) - 8 * 24 * 3600 * 1000
+open(p, "w").write(json.dumps(c) + "\n")
+PY2
+  chmod 600 "$t/hub/secrets/epoch-2.cert.json"
+  expect_rc 1 "hub-ceremony --check stale cert" "${C[@]}" --check
+  contains "$WORK/err" 'MAX_SUBKEY_CERT_AGE_MS'
+  python3 - "$t/hub/secrets/epoch-2.cert.json" <<'PY2'
+import json, sys, time
+p = sys.argv[1]
+c = json.load(open(p))
+c["issued_at_ms"] = int(time.time() * 1000) - 3600_000
+open(p, "w").write(json.dumps(c) + "\n")
+PY2
+  chmod 600 "$t/hub/secrets/epoch-2.cert.json"
+  mv "$t/hub/secrets/root.pub" "$t/root.pub.hold"
+  expect_rc 1 "hub-ceremony --check missing root anchor" "${C[@]}" --check
+  contains "$WORK/err" 'root anchor file does not exist'
+  mv "$t/root.pub.hold" "$t/hub/secrets/root.pub"; chmod 600 "$t/hub/secrets/root.pub"
+  ok "hub-ceremony --check fails a certificate past its 7-day lifetime and a missing root anchor"
 }
 
 test_windows_scripts() {
@@ -1187,6 +1491,7 @@ test_m5_drill() {
 }
 
 test_hub_acceptance
+test_hub_ceremony
 test_windows_scripts
 test_m5_drill
 

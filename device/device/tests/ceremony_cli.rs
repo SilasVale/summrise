@@ -350,8 +350,10 @@ fn control_bump_epoch_bumps_a_stopped_hub_and_refuses_locked_stale_and_mismatche
     assert_eq!(workspace_json(&hub)["grant_epoch"], 1);
 
     // A foreign root anchor refuses the next epoch's chain check: the configured certificate
-    // chains to the real root, not the override (a build with a real pin would instead refuse
-    // `root_anchor_mismatch`; the placeholder build trusts the configured file).
+    // chains to the real root, not the override. A placeholder build (no compile-time pin) trusts
+    // the configured file and refuses the chain as `subkey_chain_invalid`; a build with the O23
+    // fixture root pin (`SUMMRISE_CONSOLE_GRANT_KEY`, as CI sets it) refuses the override earlier
+    // as `root_anchor_mismatch`. Both are closed refusals (exit 2) and leave the epoch untouched.
     let other_pub = hub.data.join("secrets/other-root.pub");
     fs::write(&other_pub, format!("{}\n", public_hex(&OTHER_SEED))).expect("other pub");
     let output = run(&[
@@ -365,10 +367,12 @@ fn control_bump_epoch_bumps_a_stopped_hub_and_refuses_locked_stale_and_mismatche
     ]);
     assert_eq!(output.status.code(), Some(2));
     let err = stderr(&output);
-    assert!(
-        err.starts_with("summrise-device: subkey_chain_invalid: "),
-        "{err}"
-    );
+    let expected = if option_env!("SUMMRISE_CONSOLE_GRANT_KEY").is_some() {
+        "summrise-device: root_anchor_mismatch: "
+    } else {
+        "summrise-device: subkey_chain_invalid: "
+    };
+    assert!(err.starts_with(expected), "{err}");
     assert_eq!(workspace_json(&hub)["grant_epoch"], 1);
 
     // The stopped hub bumps 1 -> 2, printing one line with the new epoch and writing one

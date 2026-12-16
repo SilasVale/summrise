@@ -67,6 +67,12 @@ pub struct DoorState {
     pub auth: Option<Arc<EntryAuth>>,
     /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
     pub audit: Arc<crate::mcp::Audit>,
+    /// The hub audit index the `/audit*` reads answer from (S4b). `None` only in direct fixtures
+    /// that mount no index; the J routes then answer the closed 503 `unavailable`.
+    pub audit_index: Option<Arc<super::audit_log::AuditLog>>,
+    /// The J-row read state (S4b): the control/presence/dial seam behind `/audit*`, `/journal/*`
+    /// and `/audit/join`. `None` only in direct fixtures; the J routes then answer the closed gate.
+    pub reads: Option<Arc<super::reads::ReadState>>,
     /// The opened control state when this entry is the hub: the control router and the page's
     /// `/health` facts (`devices`, `features`) read it. `None` only in a direct test fixture.
     pub control: Option<summrise_control::serve::ControlState>,
@@ -405,6 +411,9 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
         }
         Err(RouteError::Unknown) => entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None),
         Ok(classified) => {
+            if super::reads::is_read_route(classified.id.as_str()) {
+                return super::reads::handle(&state, &classified, request).await;
+            }
             if matches!(
                 classified.id.as_str(),
                 "mcp.aggregate" | "mcp.proxy" | "mcp.device"

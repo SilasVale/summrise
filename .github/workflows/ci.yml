@@ -97,25 +97,26 @@ jobs:
       # boots", which no test that only calls functions can prove.
       - name: the device core serves on Linux
         run: ./scripts/device-unix-smoke.sh
-      # **THE PRODUCT LOOP, NOT A UNIT TEST.** The smoke above proves the device boots; this one adds
-      # the console binary, the panel's meta token, an MCP initialize/tools/list/tools/call over
-      # streamable HTTP, the audit lines for that call and the journal's device.started. It catches
-      # wiring that the in-process tests cannot, and it is the same script a developer runs locally.
-      - name: the product loop, the real binaries
-        run: ./scripts/smoke-local.sh
-      # **THE SAME LOOP THROUGH THE ENTRY DOOR, NO CONSOLE BINARY.** One device process serves the
-      # panel/MCP/audit legs on loopback and the React page, signed identity and host gate on its
-      # TLS entry listener — so removing the console legs loses no product-loop proof.
-      - name: the product loop through the entry door
+      # **THE PRODUCT LOOP, THROUGH THE HUB ENTRY, NO CONSOLE BINARY.** One hub-role device process
+      # serves the loopback local surface (its page, `/api/panel` without a panel token, local
+      # session, MCP initialize/tools/list/tools/call, the audit lines and the journal's
+      # `device.started`) and the hub entry (plain HTTP on loopback behind the deployment's proxy:
+      # page + assets, `/health`, signed `/entry/identity`, `/session`, `/auth` refusal shapes,
+      # `/events`, the control mount, `/entry/mcp` refusal and the bearer MCP doors). It is the
+      # successor of `smoke-local.sh` and the same script a developer runs locally.
+      - name: the product loop through the hub entry
         run: ./scripts/smoke-entry-door.sh
-      # **THE MIRROR PROOF, THROUGH TWO ENTRY DOORS.** One binary serves as live and staged
-      # mirror on separate entry ports with the committed fixture leaf; the proof compares the
-      # page bytes, /health (entry:true) and the unauthenticated MCP door answer of both, and
-      # fails closed on any unhealthy instance or a non-OK proof. --insecure is explicit because
-      # the fixture leaf has no verifiable chain; it authenticates nothing else.
+      # **THE MIRROR PROOF, THROUGH TWO PLAIN-HTTP HUB ENTRIES.** The fixture helper writes two
+      # throwaway hub stores (distinct loopback entry ports, the public test root anchor); the
+      # binary, built with that root pin, serves as live and staged mirror. The proof compares the
+      # page bytes, `/health` (status ok, version equal, entry:true, role/scope hub) and the
+      # unauthenticated `/mcp` answer of both, and fails closed on any unhealthy instance or a
+      # non-OK proof.
       - name: mirror proof through the entry door
         run: |
           set -euo pipefail
+          ROOT_PUB=48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
+          export SUMMRISE_CONSOLE_GRANT_KEY="$ROOT_PUB"
           cargo build -p summrise-device --manifest-path device/Cargo.toml
           if [ -n "${CARGO_TARGET_DIR:-}" ]; then
             case "$CARGO_TARGET_DIR" in
@@ -126,10 +127,8 @@ jobs:
             TARGET_DIR="$PWD/device/target"
           fi
           BIN="$TARGET_DIR/debug/summrise-device"
-          FIX="$PWD/device/device/tests/fixtures/entry-tls"
           [ -x "$BIN" ] || { echo "::error::mirror proof: no summrise-device binary at $BIN" >&2; exit 1; }
-          [ -f "$FIX/leaf.pem" ] || { echo "::error::mirror proof: missing fixture $FIX/leaf.pem" >&2; exit 1; }
-          [ -f "$FIX/leaf-key.pem" ] || { echo "::error::mirror proof: missing fixture $FIX/leaf-key.pem" >&2; exit 1; }
+          grep -aqF "$ROOT_PUB" "$BIN" || { echo "::error::mirror proof: the binary does not carry the fixture root pin $ROOT_PUB" >&2; exit 1; }
           WORK="$(mktemp -d)"
           PIDS=()
           cleanup() {
@@ -140,20 +139,21 @@ jobs:
           trap cleanup EXIT
           free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
           start_entry() {
-            local name=$1 dir="$WORK/$1" token
+            local name=$1 dir="$WORK/$1" loop_port
             mkdir -p "$dir/data" "$dir/install"
-            token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-            printf '%s\n' "$token" >"$dir/data/token"; chmod 600 "$dir/data/token"
-            cp "$FIX/leaf.pem" "$dir/leaf.pem"; cp "$FIX/leaf-key.pem" "$dir/leaf-key.pem"; chmod 600 "$dir/leaf-key.pem"
-            LOOP_PORT="$(free_port)"; ENTRY_PORT="$(free_port)"
-            "$BIN" --install "$dir/install" --data "$dir/data" --port "$LOOP_PORT" \
-              --entry-bind "127.0.0.1:$ENTRY_PORT" \
-              --entry-cert "$dir/leaf.pem" --entry-key "$dir/leaf-key.pem" \
-              --entry-host localhost >"$dir/device.log" 2>&1 &
+            ENTRY_PORT="$(free_port)"; loop_port="$(free_port)"
+            bash scripts/hub-entry-fixture.sh init \
+              --data "$dir/data" --install "$dir/install" \
+              --entry-bind "127.0.0.1:$ENTRY_PORT" --allowed-host localhost >"$dir/fixture.out"
+            "$BIN" --designate-hub --data "$dir/data" >"$dir/designate.out" 2>"$dir/designate.err" \
+              || { echo "::error::mirror proof: designate failed for $name:" >&2; cat "$dir/designate.err" >&2; return 1; }
+            "$BIN" --install "$dir/install" --data "$dir/data" --port "$loop_port" \
+              >"$dir/device.log" 2>&1 &
             PIDS+=($!)
             for _ in $(seq 1 100); do
-              if curl -k -fsS -m 2 "https://localhost:$ENTRY_PORT/health" -o "$dir/health.json" 2>/dev/null \
-                && grep -Eq '"entry"[[:space:]]*:[[:space:]]*true' "$dir/health.json"; then
+              if curl -fsS -m 2 "http://localhost:$ENTRY_PORT/health" -o "$dir/health.json" 2>/dev/null \
+                && grep -Eq '"entry"[[:space:]]*:[[:space:]]*true' "$dir/health.json" \
+                && grep -Eq '"role"[[:space:]]*:[[:space:]]*"hub"' "$dir/health.json"; then
                 return 0
               fi
               kill -0 "${PIDS[-1]}" 2>/dev/null || { echo "::error::mirror proof: device $name died; log:" >&2; cat "$dir/device.log" >&2; return 1; }
@@ -162,13 +162,13 @@ jobs:
             echo "::error::mirror proof: entry $name never answered /health with entry:true; log:" >&2; cat "$dir/device.log" >&2; return 1
           }
           start_entry live; LIVE_PORT=$ENTRY_PORT
-          echo "live entry https://localhost:$LIVE_PORT"; cat "$WORK/live/health.json"; echo
+          echo "live entry http://localhost:$LIVE_PORT"; cat "$WORK/live/health.json"; echo
           start_entry mirror; MIRROR_PORT=$ENTRY_PORT
-          echo "mirror entry https://localhost:$MIRROR_PORT"; cat "$WORK/mirror/health.json"; echo
+          echo "mirror entry http://localhost:$MIRROR_PORT"; cat "$WORK/mirror/health.json"; echo
           OUT="$WORK/mirror-proof-entry.jsonl"; PROOF_LOG="$WORK/mirror-proof-entry.log"
-          if ! ./scripts/mirror-proof-entry.sh --insecure \
-            --live-origin "https://localhost:$LIVE_PORT" \
-            --mirror-origin "https://localhost:$MIRROR_PORT" \
+          if ! ./scripts/mirror-proof-entry.sh \
+            --live-origin "http://localhost:$LIVE_PORT" \
+            --mirror-origin "http://localhost:$MIRROR_PORT" \
             --out "$OUT" 2>&1 | tee "$PROOF_LOG"; then
             echo "::error::mirror proof: scripts/mirror-proof-entry.sh failed" >&2
             cat "$OUT" >&2 2>/dev/null || true
@@ -177,11 +177,12 @@ jobs:
           grep -q '^MIRROR_PROOF_OK$' "$PROOF_LOG" || { echo "::error::mirror proof: proof did not print MIRROR_PROOF_OK" >&2; cat "$OUT" >&2 2>/dev/null || true; exit 1; }
           [ -s "$OUT" ] || { echo "::error::mirror proof: no proof record written to $OUT" >&2; exit 1; }
           cat "$OUT"
-      # **THE OPERATOR'S LOOP, WHICH NO UNIT TEST OWNS.** This enrolls a real device into a real
-      # console through the one-time code, mints a token, calls host.facts through the console's
-      # /mcp/<device>, and reads the call out of both audits — the journey §11 describes, executed.
-      - name: the operator loop, enrol and call through the console
-        run: ./scripts/smoke-enroll.sh
+      # **THE OPERATOR'S LOOP, WHICH NO UNIT TEST OWNS.** A real hub and node join a loopback mesh;
+      # the node enrolls through the hub entry's one-time code, a real bearer call through the
+      # hub's `/mcp/<node>` forwards over the mesh to the node, a self call runs on the hub without
+      # dialing, and both sides' audits and journals are read — the journey §11 describes, executed.
+      - name: the operator loop, enrol and call through the hub entry
+        run: ./scripts/smoke-enroll-hub.sh
       # The systemd unit is what makes that binary a service; verify its syntax and ExecStart with
       # the binary this job just built, without root or a running systemd.
       - name: the Linux service unit is valid

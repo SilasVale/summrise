@@ -107,6 +107,23 @@ source, service directory and route broker are attached to the hub runtime (S4b/
 production hub entry's fleet is self-only — never a fabricated online device and never a console
 fallback.
 
+**Fleet reads are hub-entry reads (S4b).** The hub entry owns the hub's audit index
+(`<hub data>/audit.db`, one `summrise-record` of 8 MiB, retention pruned in the same transaction,
+no import from the console's old store). One `AuditLog` handle is the single writer: M3b's
+`ControlAudit` rows, entry-auth rows and S4's `mcp`/`denied` rows through `McpAuditSink`; the
+four `/audit*` routes and `/fleet`'s `today` (`FleetDay`) read it in-process, and none of them
+writes a row. `/journal/read`, `/journal/day` and `/audit/join` are single-target reads over the
+one internal unary mesh route (`journal.read`/`journal.day`/`journal.get`): the frame carries a
+one-tool child grant, one-shot route and the additive `read` sibling, is admitted by
+`remote::admit_mesh`, and runs `capabilities::journal::call` directly at the target under one
+allow/deny audit pair — no MCP dispatch, no journal rows, no payload body in a row. The hub writes
+one `entry_route` ingress row per remote attempt; its own device is read in-process with zero
+rows or pair. Device resolution is ownership-only console parity and malformed/unknown/foreign ids
+answer one identical 404; read presence is tri-state (`Online`/`Offline`/`Unknown`, production
+`Unknown` until a presence source is wired, so the dial decides). `/denials` is retired at the hub
+entry (unknown-route 404, no store read). The console's own eight J rows remain its live surface
+until the deferred T4b deletion; no page source or bundle changes.
+
 **The console process location is staged too (P6-D2).** The live console this release is the
 Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
 (`summrise-console-staging.service`) can run beside it on the always-on host, on a spare loopback

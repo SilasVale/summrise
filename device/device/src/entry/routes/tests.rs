@@ -7,8 +7,8 @@ use axum::http::Method;
 
 use super::*;
 
-/// The 56 method+path pairs of `r48-route-inventory.md:26-87`, plus the 13 control rows C5b M3b
-/// added to the hub entry matrix, copied by hand.
+/// The 55 method+path pairs of `r48-route-inventory.md:26-87` (minus `/denials`, retired by S4b),
+/// plus the 13 control rows C5b M3b added to the hub entry matrix, copied by hand.
 ///
 /// The second copy is the point: the matrix and the inventory are written independently, so a
 /// row lost or invented in either shows up as a mismatch.
@@ -67,7 +67,6 @@ const INVENTORY: &[(&str, &str)] = &[
     ("GET", "/journal/read"),
     ("GET", "/journal/day"),
     ("GET", "/activity/shot/:device/:id"),
-    ("GET", "/denials"),
     ("GET", "/ops/query"),
     ("GET", "/ops/events"),
     ("POST", "/ops/capability"),

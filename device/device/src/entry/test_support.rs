@@ -153,6 +153,8 @@ pub(crate) fn state() -> DoorState {
         mcp: None,
         auth: None,
         audit: Arc::new(crate::mcp::Audit::new(&dir)),
+        audit_index: None,
+        reads: None,
         control: None,
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
@@ -218,6 +220,8 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         mcp: None,
         auth: Some(Arc::clone(&auth)),
         audit: Arc::new(crate::mcp::Audit::new(&dir)),
+        audit_index: None,
+        reads: None,
         control: None,
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
@@ -415,6 +419,8 @@ pub(crate) struct ControlDoor {
     pub(crate) subkey: ed25519_dalek::SigningKey,
     /// The temp data directory (`events.jsonl` is written here).
     pub(crate) data: PathBuf,
+    /// The hub audit index the opened control role writes its action rows to.
+    pub(crate) audit_index: Arc<super::audit_log::AuditLog>,
     _door: EntryDoor,
     _dir: crate::test_support::TempDir,
 }
@@ -423,6 +429,14 @@ pub(crate) struct ControlDoor {
 /// (workspace + epoch-1 subkey certificate + hub self-enrollment) and mounts the control and
 /// pre-auth routers exactly as production `serve_entry` does.
 pub(crate) async fn control_door() -> ControlDoor {
+    control_door_with(|_| {}).await
+}
+
+/// [`control_door`] with one hook over the door state before it is served (the read-handler
+/// tests attach their read state here).
+pub(crate) async fn control_door_with(
+    configure: impl FnOnce(&mut super::door::DoorState),
+) -> ControlDoor {
     use std::fs;
 
     let dir = crate::test_support::TempDir::new("control-door");
@@ -463,6 +477,7 @@ pub(crate) async fn control_door() -> ControlDoor {
     let hub_node_id = runtime.identity.public_hex();
     let target = format!("page:{}", &hub_node_id[..32]);
     let control_state = runtime.control_state.clone();
+    let audit_index = Arc::clone(&runtime.audit_index);
     let crate::entry::HubAuthFacts {
         control,
         root_key,
@@ -487,7 +502,7 @@ pub(crate) async fn control_door() -> ControlDoor {
     ));
     // The entry process's holder key: an assertion must name it for the proof to verify.
     let holder = auth.holder_hex();
-    let state = super::door::DoorState {
+    let mut state = super::door::DoorState {
         page: Arc::new(summrise_console_page::StaticPage::new("test")),
         identity: Arc::new(identity),
         role: Role::Hub,
@@ -499,6 +514,8 @@ pub(crate) async fn control_door() -> ControlDoor {
         mcp: None,
         auth: Some(auth),
         audit: Arc::new(crate::mcp::Audit::new(&data)),
+        audit_index: Some(Arc::clone(&audit_index)),
+        reads: None,
         control: Some(control_state),
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
@@ -507,6 +524,7 @@ pub(crate) async fn control_door() -> ControlDoor {
         terminal_streams: None,
         events: None,
     };
+    configure(&mut state);
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
         door::public_router(state),
@@ -522,6 +540,7 @@ pub(crate) async fn control_door() -> ControlDoor {
         root,
         subkey,
         data,
+        audit_index,
         _door: door,
         _dir: dir,
     }
@@ -651,6 +670,11 @@ impl ControlDoor {
             matches!(method, "POST" | "PUT" | "DELETE" | "PATCH").then_some("https://localhost");
         let raw = self.request(method, path, cookie, origin, body);
         http(self.address, &raw).await
+    }
+
+    /// The hub audit index's rows, newest first (as `/audit` reads them).
+    pub(crate) fn index_rows(&self) -> Vec<serde_json::Value> {
+        self.audit_index.newest(100_000)
     }
 
     /// The parsed `events.jsonl` rows written so far.

@@ -426,65 +426,124 @@ the console ([console-deploy.md](console-deploy.md) has the start and rollback c
 delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
 part of it.
 
-## The entry door (device-hosted page over TLS)
+## The hub entry (page, identity and doors)
 
-A device can serve the embedded operator page (and its brand assets), the `/events` stream and a
-signed identity document over TLS on an explicitly configured address. There is no page directory
-and no page-manifest override: the page is compiled into the device and served from the entry. It
-is **off by default**: with no `public_bind` the device binds only `127.0.0.1:<port>` exactly as
-before, and no certificate or identity is read.
-
-`entry.json` lives under the device data directory and must be private to its owner (0600 on
-Unix, a protected DACL on Windows):
+Only a **hub-role** device serves the entry: `<data>/role.json` names `"role": "hub"` and its
+`entry` block. The custody facts in the same file are described under
+[The hub role and key custody](#the-hub-role-and-key-custody-m4a). TLS is the reverse proxy's,
+never the entry's: `entry.bind` is loopback-only and the entry speaks plain HTTP behind the proxy.
+There is no `entry.json`, no `--entry-cert`/`--entry-key` flag and no page directory — the page is
+compiled into the binary and served by the entry.
 
 ```json
 {
-  "public_bind": "0.0.0.0:7738",
-  "tls_cert_file": "C:\\ProgramData\\SummriseBridge\\entry\\leaf.pem",
-  "tls_key_file": "C:\\ProgramData\\SummriseBridge\\entry\\leaf-key.pem",
-  "allowed_hosts": ["9vh.summrise.internal"],
-  "trusted_proxy": "100.85.163.159"
+  "role": "hub",
+  "entry": {
+    "bind": "127.0.0.1:7736",
+    "allowed_hosts": ["console.example"],
+    "trusted_proxy": "127.0.0.1"
+  }
 }
 ```
 
-- `public_bind` absent = the door is off. Present requires `tls_cert_file`, `tls_key_file` and a
-  non-empty `allowed_hosts`; a half-configured door is a startup error and no listener is bound.
-- `allowed_hosts` are the `Host` values answered (lowercase; the port is not part of the name).
-  Everything else is refused with 421, which is the DNS-rebinding guard.
-- `trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` survive the
-  hygiene layer; every other forwarded or identity header is stripped before a handler runs. Those
-  headers are never an operator identity (the entry signs in only through an explicit `/auth`
-  exchange). When the proxy terminates TLS, `/entry/identity` reports `"mode":"proxy"` and a null
-  `spki_sha256` - a weaker pin (device id only).
+- `entry.allowed_hosts` are the `Host` names answered (lowercase; the port is not part of the
+  name). Every other `Host` is refused with `421 {"error":"host_not_allowed"}` before a handler
+  runs — the DNS-rebinding guard.
+- `entry.trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` survive
+  the hygiene layer; those headers are never an operator identity (the entry signs in only through
+  its own `/auth` exchange).
+- Development overrides: `--entry-bind`, `--entry-host` (repeatable), `--entry-trusted-proxy`,
+  `--role hub`. There are no TLS flags and no page-directory override.
+- The page is the hub page at `/` and `/app` (a `?code=` query on `/` forwards to `/next`), with
+  `/favicon.ico` and `/assets/icon{,-16,-32}.png`; every answer carries `cache-control: no-store`
+  and the page hardening (`x-frame-options: DENY`, `x-content-type-options: nosniff`,
+  `referrer-policy: no-referrer`, and a CSP that forbids framing, a foreign base, foreign form
+  posts and plugins).
+- `GET /health` is the entry's probe:
+  `{"status":"ok","entry":true,"role":"hub","scope":"hub","version":"…","uptime_s":N,"devices":N,
+  "online":N,"control_pending":N,"control_stuck":N,"features":{"assertion":N,"service_uri":N,
+  "resolve":N,"data_plane":N,"presence_view":N,"control_ack":N}}`. `devices` counts the workspace
+  registry (the hub row plus enrolled nodes); `online` stays 0 until presence is wired.
+- `GET /session` without a session answers `{"authenticated":false,"email":null,"via":"entry",
+  "scope":"hub"}` and clears both cookies; an authenticated session adds `principal_id`,
+  `workspace`, `role` and `expires_at_ms`. `POST /logout` clears both cookies and answers `{}`.
+- `GET /entry/identity?nonce=<32..128 lowercase hex>` is the signed proxy-mode identity document:
+  `{"schema":"entry.identity.v1","device_id":"<64 hex>","tls":{"mode":"proxy","spki_sha256":null},
+  "host":"<allowed host>","nonce":"<echo>","issued_at_ms":<ms>,"signature":"<128 hex>"}`. The
+  device signs the newline-joined lines `entry.identity.v1`, device id, `proxy`, empty spki, host,
+  nonce, `issued_at_ms` with its mesh identity key (`<data>/identity.key`); a page pins
+  `device_id`. `tls.mode` is `proxy` because TLS is the proxy's; the entry never reads a
+  certificate. A missing nonce is `400 nonce_required`.
+- `POST /auth` (`{"token":…}` or `{"code":…}`) and `GET /next?code=…` are the entry's sign-in
+  routes, origin-checked; `/auth` requires `Content-Type: application/json`. The exchange is not
+  wired on this tree yet (C5c-1/2: `LocalControlPlane` answers unavailable), so a well-formed
+  sign-in answers `503 entry_upstream_unavailable`; a malformed body or a missing JSON content
+  type answers 400/415 `bad_request`, and a foreign origin `403 entry_cross_origin`. The operator
+  routes that mint codes and tokens are the
+  in-process control mount, behind the assertion cookie.
+- `GET /events` is the entry-local event feed; without the assertion cookie it answers
+  `401 {"error":"entry_auth_required","route":"events.stream","status":401}`.
+- Control rows (`/workspace`, `/workspace/policy`, …) and the MCP doors are mounted in-process on
+  the hub entry. A control request from a foreign origin is `403 entry_cross_origin` before
+  verification; a missing or bad assertion is `401 entry_auth_required`. The principal door
+  `POST /mcp` without a credential is `401 {"error":"unauthorized"}`; the bearer doors
+  (`/mcp/all`, `/mcp/<device>`) answer `401` with `WWW-Authenticate: Bearer
+  realm="summrise-console"`. `POST /devices` is the one pre-auth route (enrollment).
+  `POST /entry/mcp` is the browser call door: it mounts only when a resolved root anchor and a
+  mesh broker exist (on by default; `SUMMRISE_P5_ENTRY=0` disables), and without the mesh facts
+  the route is the closed `404 entry_route_unknown`. Loopback APIs (`/api/panel`, `/api/health`)
+  are never merged into the entry; they answer `404 entry_route_unknown` there.
+- `GET /devices/:id/channel` is refused on the hub entry (`403 entry_route_refused`): channel
+  sockets stay on the topology that owns them.
 
-The development flags override the file fact by fact: `--entry-bind`, `--entry-cert`,
-`--entry-key`, `--entry-host` (repeatable), `--entry-trusted-proxy`. There is no page-directory
-override (flag or environment variable): the entry always serves the embedded page.
+**The hub's audit index (S4b).** At the hub origin the audit is the **hub entry's** index:
+`<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
+(`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`), with the same retention rule
+as above (one record, oldest rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is
+written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows (C5c-1/2)
+and the hub entry's MCP call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
+and `/audit/day` at the hub origin read it in-process; `/fleet`'s `today` counts the same day through
+the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot disagree.
 
-`GET /entry/identity?nonce=<32..128 lowercase hex>` answers:
+**History starts at cutover.** The hub index is not seeded from the console's `audit.db` or
+`denials.db`; those old stores are archived, never imported. A fresh hub index therefore reports an
+empty window and `since_ms` at its first retained row. The console's own `<data>/audit.db` remains
+its record until the console's remaining audit producers retire (S5/C5d).
 
-```json
-{"schema":"entry.identity.v1","device_id":"<64 hex>",
- "tls":{"mode":"direct","spki_sha256":"<64 hex>"},
- "host":"9vh.summrise.internal","nonce":"<echo>","issued_at_ms":1765000000000,
- "signature":"<128 hex>"}
+**Export at the hub origin.** `GET /audit/export?from=<ms>&to=<ms>` keeps the file contract:
+chronological JSON Lines, `Content-Disposition`, `x-audit-range`, `x-audit-since`, and
+`413 range_too_large` when the 50,000-line scan bound cannot prove the range (with
+`x-audit-bounded: 50000`). A full-range export of an index holding more than 50,000 retained rows
+therefore needs range splitting; that is the documented bound, not a partial file.
+
+**Journal reads and `/denials`.** `/journal/read`, `/journal/day` and `/audit/join` at the hub origin
+are single-target reads over the internal unary mesh route (`journal.read`/`journal.day`/`journal.get`,
+admitted with a one-tool child grant and a one-shot route). Each remote attempt writes one
+`entry_route` ingress row to the hub's `events.jsonl` (`journal.read`, `journal.day`, `audit.join`);
+the target writes one allow/deny audit pair and **no** journal rows; the hub's own device is read
+in-process with zero rows or pair. Reads write no hub audit row. `/denials` is retired at the hub
+entry (404); the old console `denials.db` is archived with the console stores and no request reads
+it.
+
+**Verify** (dev host, plain HTTP; through the proxy use `https://<allowed host>`):
+
+```bash
+curl -s http://localhost:7736/health
+curl -s http://localhost:7736/ | head -c 200
+curl -s 'http://localhost:7736/entry/identity?nonce=<64 hex>'
+curl -s -X POST -H 'content-type: application/json' -d '{}' http://localhost:7736/auth
 ```
 
-The device signs the newline-joined lines `entry.identity.v1`, device id, mode, `spki_sha256`,
-host, nonce, `issued_at_ms` with the mesh identity key (`<data>/identity.key`). A page pins
-`device_id` and, on a direct connection, `spki_sha256` (SHA-256 of the leaf certificate's
-SubjectPublicKeyInfo).
+The smokes (`scripts/smoke-entry-door.sh`, `scripts/smoke-enroll-hub.sh`,
+`scripts/mirror-proof-entry.sh`) start their own hub fixtures through
+`scripts/hub-entry-fixture.sh` (the public test root `[0x31;32]`, never a production key) and drive
+these doors over loopback HTTP. The same loopback entry on a node still serves the device's own
+`/api/panel`, `/mcp` and local page (see `scripts/device-unix-smoke.sh`); the function-level
+assertions live in `device/device/src/entry/**/tests` and `device/device/tests/mcp_hub.rs`.
 
-**Certificate provisioning.** Use a certificate the browser trusts for the `allowed_hosts` name:
-a CA-issued certificate for the device host, or a fleet CA whose root is installed in the operator
-browser. A self-signed certificate still works for `curl --cacert`.
-
-**Verify.** `curl --cacert leaf.pem https://<host>:7738/` is the page;
-`curl --cacert leaf.pem 'https://<host>:7738/entry/identity?nonce=<32 hex>'` is the signed JSON;
-`curl http://<host>:7738/` fails before any HTTP answer.
-
-**Rollback.** Remove `entry.json` (or clear `public_bind`) and restart the device: the listener
-is gone and the loopback surface never changed. The certificate and key files may stay.
+**Rollback.** Stop the hub and remove `<data>/role.json` (or change `role` to `node`): the next
+start binds only the loopback listener and serves no entry. No entry-owned certificate or key
+exists to clean up.
 
 ## The hub role and key custody (M4a)
 
@@ -599,6 +658,85 @@ runuser -u summrise -- /opt/summrise-hub/summrise-device \
   A node offline at boot/bump receives the current epoch fact on its reconnect retry or the
   heartbeat (5 s); retries after a failed round run every 500 ms.
 
+## Deploying the 2.1.0 hub (final, console-free architecture)
+
+The final architecture puts the hub on the always-on Linux host `vm2`; the old Windows console host
+`DESKTOP-9VH92BJ` is retired. This is an operator window with a rollback window; the executable
+checklist is [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md), the tooling map is
+[deploy/README.md](../deploy/README.md), and site facts are in
+[deploy/site-values.md](../deploy/site-values.md). Nothing in the deploy scripts runs from CI or a
+merge; the M6 deployment is operator-run with evidence.
+
+### Target topology
+
+| Piece | Where | Notes |
+|---|---|---|
+| Hub (`summrise-device`) | `vm2`, systemd `summrise-hub.service` | `/opt/summrise-hub/summrise-device`, data `/var/lib/summrise-hub`, role from `role.json`; one process serves the hub entry, control role and local runtime |
+| Public entry | `127.0.0.1:7736` (loopback only) | `Host: console.saisi.online`, `trusted_proxy: 127.0.0.1`; TLS terminates at nginx; local entry/API on `127.0.0.1:7737` |
+| Origin | nginx on `vm2` (`console.saisi.online`, LE cert) | one active `proxy_pass` line → `http://127.0.0.1:7736`; tailnet-only bind; `hub-nginx-switch.sh` changes only that line and backs up the vhost |
+| Static mirror | `/var/lib/summrise` on `vm2` | separate from the hub data dir; nginx snippet serves `/installers/...` immutable; `channels/release-canary.json` pointer |
+| Mesh | broker `100.85.163.159:8443`, relay `:8444` (tailnet only) | `SUMMRISE_MESH_RELAY` in the hub unit; no STUN in 2.1.0 |
+| Devices | 84T and fleet on 2.1.0 | Electron/helper/Setup (P2/R1); the old console's `:7736` on 9VH is closed before the hub starts |
+| Retired | `DESKTOP-9VH92BJ` console | stop/quiesce before hub start, restore only for rollback (2.0.50 kit), retire after acceptance + soak (`console-retire.ps1`) |
+
+### Install, custody and cutover (short form)
+
+1. **Install** (root; console still running): `scripts/deploy/install-hub.sh --check-only` → `--dry-run`
+   → apply with the signed Linux hub artifact (final release 8 roles/22 assets includes `hub`,
+   `broker`, `relay` Linux binaries; C5e interim 3/12; current main is the 4/14 P2 interim),
+   `--sha256`, `--version 2.1.0`, `--min-epoch <N>` and `--root-public-key-file <holder-pub-key>` (copied
+   to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor, `min_epoch`), renders
+   `summrise-hub.service` with `--release-version 2.1.0 --release-sha <sha> --release-channel canary`,
+   enables but never starts the unit. See [deploy/hub/README.md](../deploy/hub/README.md).
+2. **Custody (M4a)** — no root seed on the hub, no secret in argv/logs:
+   `scripts/deploy/hub-ceremony.sh --init --epoch N --pub-out /tmp/epoch-N.pub` on the hub;
+   holder offline signs the epoch-`N` certificate (`summrise-device --sign-subkey --root-key-file
+   <holder-seed> --epoch N --subkey-public-key "$(cat epoch-N.pub)" --out epoch-N.cert.json`);
+   `hub-ceremony.sh --install-cert --epoch N --cert epoch-N.cert.json` installs it 0600. Pre-generate
+   `N+1` the same way. `hub-ceremony.sh --check` verifies flags, role, root anchor, custody modes,
+   certificate epoch and the **7-day** certificate lifetime (`MAX_SUBKEY_CERT_AGE_MS`; the certificate
+   JSON is `{"epoch","public_key","issued_at_ms","signature"}` — there is no `signed_epoch` field).
+   Renew before expiry with the holder (`--sign --epoch N --from-cert <old cert>` + `--install-cert`).
+3. **Migrate** — stop/quiesce the console, take the 9VH kit (bounded audit export first), transfer the
+   state snapshots with `snapshot-receiver.py`, then `migrate-control-state.py inventory` → `import`
+   (`--designate-hub`, `--operator-token-dest secrets/operator.token`, `--role-json role.json`) →
+   `compare`; details in [deploy/runbooks/control-store-migration.md](../deploy/runbooks/control-store-migration.md).
+4. **Back up hub state before first start**: `scripts/deploy/hub-state.py backup --hub-data
+   /var/lib/summrise-hub --kit /var/backups/summrise-hub-<TS>` and `verify` (refuses a running hub,
+   a root seed, unknown files under `control/`/`secrets/`, and a stale certificate); keep the 0700/0600
+   kit as custody material. Restore is dry-run unless `--apply`; `--force` archives replaced state to a
+   sibling `<hub-data>.pre-restore-<TS>/`. The kit covers control store, workspace dir, `role.json`,
+   refresh store (`entry-sessions.json`), custody seeds/certs/anchor/token, `identity.key`, journal and
+   broker key; `import/` and `evidence/` are excluded.
+5. **Start and verify**: `systemctl enable --now summrise-hub`; loopback
+   `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200 `status=ok`,
+   `version=2.1.0`, `role=hub`, `scope=hub`; `ss -ltnp` shows 7736/7737 on `127.0.0.1` only; wrong Host
+   → 421; no root-seed load in the journal. Then `hub-nginx-switch.sh --to hub --probe-origin
+   https://console.saisi.online --expect-version 2.1.0 --expect-role hub --expect-scope hub`.
+6. **Accept and publish**: `exposure-audit.sh` and `hub-acceptance.sh` in deployment mode
+   ([deploy/runbooks/acceptance.md](../deploy/runbooks/acceptance.md)), then release-lane pointer CAS
+   and `mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` (`MIRROR_POINTER_OK`;
+   pointer, 8/22 leaves, `READY`/`SHA256SUMS`, retained 2.0.50 16/16, console 404; parameterize
+   `--roles`/`--expect-assets` for an approved 3/12 C5e interim or 6/18 D3 fallback).
+7. **Retire 9VH** only after acceptance and soak: `console-retire.ps1 -DryRun`/`-VerifyOnly` then
+   `-ConfirmRetire`; prune the mirror's 2.0.50 directory and console/shell snippet leaves only after
+   the rollback window closes, then re-run `mirror-pointer.py --previous-version ""`.
+
+### Rollback
+
+| Trigger | Action |
+|---|---|
+| Origin/console rollback before pointer CAS (Drill A) | stop/disable `summrise-hub`; `hub-nginx-switch.sh --to console`; restore 9VH console from kit + holder seed (`restore-console-host.ps1 -Force -Start`); verify 2.0.50; re-cutover per `m6-cutover.md` (fresh import/designate, or `hub-state.py restore --apply --force` when the pre-drill kit applies and no newer epoch was confirmed) |
+| Bad 2.1.x binary/unit | `deploy-hub.sh --rollback --previous` (restores binary + unit release facts, verifies health); restore the matching `hub-state.py` kit if the store schema changed |
+| Store/epoch mistake | before any node confirms N+1: stop hub, restore pre-bump `hub-state.py` kit, restart; after confirmation there is **no downgrade** (pin floor + `workspace-pin.json`) — restore N+1 state or fix forward; `--control-bump-epoch` cannot be undone by code |
+| Mirror/pointer problem | pointer is forward-only; never hand-edit it; roll back origin to console if required and fix forward per [deploy/runbooks/rollback.md](../deploy/runbooks/rollback.md) |
+| Ceremony/secret incident | holder ceremony + `hub-ceremony.sh --bump` to a fresh epoch; broker/operator token rotation; treat the old host as untrusted (hub-move §1.3) |
+
+Full procedures and evidence: [deploy/runbooks/rollback.md](../deploy/runbooks/rollback.md) and
+[deploy/runbooks/hub-move.md](../deploy/runbooks/hub-move.md). Docs for the retired console surface
+remain in [console-deploy.md](console-deploy.md) and [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) until C5e
+removes them.
+
 ## Cutting a release
 
 1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>
@@ -627,7 +765,9 @@ The full procedure, the evidence it must produce and the rollback are in [RELEAS
 | Operation | Document |
 |---|---|
 | publishing, deploying and proving a release | [RELEASE.md](RELEASE.md) |
-| deploying the console and rolling it back | [console-deploy.md](console-deploy.md) |
+| deploying the 2.1.0 hub on `vm2`, switching origin, retiring 9VH, rolling back | this section; [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md), [rollback.md](../deploy/runbooks/rollback.md), [deploy/hub/README.md](../deploy/hub/README.md) |
+| migrating the 9VH console state and backing up/restoring hub state | [control-store-migration.md](../deploy/runbooks/control-store-migration.md); `scripts/deploy/hub-state.py` |
+| deploying the legacy console and rolling it back (retiring with C5e) | [console-deploy.md](console-deploy.md) |
 | the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |
 | gate memory and process hygiene on the build host | [operations/gate-memory.md](operations/gate-memory.md) |
 | the public MCP door (`mcp.saisi.online`) | [mcp-endpoint.md](mcp-endpoint.md) |

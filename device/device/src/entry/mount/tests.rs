@@ -255,8 +255,9 @@ async fn the_enrollment_bootstrap_and_the_operator_control_flow_cross_the_mount(
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
     assert_eq!(rows[0]["id"], door.hub_node_id, "{rows}");
 
-    // The control role's action rows land in the same events.jsonl as the ingress rows.
-    let all = door.audit_rows();
+    // The control role's action rows land in the hub audit index (`<data>/audit.db`), not the
+    // ingress log: `events.jsonl` carries ingress rows alone.
+    let all = door.index_rows();
     for kind in ["enroll", "register", "token", "grant"] {
         assert!(
             all.iter().any(|row| row["kind"] == kind),
@@ -363,9 +364,9 @@ async fn pre_dispatch_refusals_write_no_ingress_row_and_member_writes_are_role_d
     assert_eq!(rows[0]["route"], "tokens.create");
     assert_eq!(rows[0]["status"], 403);
     assert!(
-        door.audit_rows().iter().any(|row| row["kind"] == "denied"),
+        door.index_rows().iter().any(|row| row["kind"] == "denied"),
         "the handler audited its refusal: {:?}",
-        door.audit_rows()
+        door.index_rows()
     );
 
     // A same-origin fetch marker lets a state-changing call through without an Origin header.
@@ -433,22 +434,25 @@ async fn the_assertion_mint_returns_the_subkey_header_and_audits_one_auth_row() 
         "the certificate rides a header, never the body: {answer}"
     );
 
-    // One `auth` action row (detail `assertion`) beside the ingress row, and no persisted
-    // holder key/assertion in the audit.
-    let rows = door.audit_rows();
+    // One `auth` action row (detail `assertion`) in the hub audit index beside the ingress row,
+    // and no persisted holder key/assertion in either log.
+    let rows = door.index_rows();
     let auth_rows: Vec<&Value> = rows.iter().filter(|row| row["kind"] == "auth").collect();
     assert_eq!(auth_rows.len(), 1, "{rows:?}");
     assert_eq!(auth_rows[0]["detail"], "assertion", "{}", auth_rows[0]);
     assert_eq!(auth_rows[0]["status"], 200, "{}", auth_rows[0]);
     let audit_text = std::fs::read_to_string(door.data.join("events.jsonl")).expect("the log");
-    assert!(
-        !audit_text.contains(&holder_hex),
-        "the holder key is never audited"
-    );
-    assert!(
-        !audit_text.contains(&envelope.signature),
-        "the assertion is never audited"
-    );
+    let index_text = serde_json::to_string(&rows).expect("the index rows serialize");
+    for text in [&audit_text, &index_text] {
+        assert!(
+            !text.contains(&holder_hex),
+            "the holder key is never audited"
+        );
+        assert!(
+            !text.contains(&envelope.signature),
+            "the assertion is never audited"
+        );
+    }
 
     // A subkey-signed assertion is admitted through the gate's chained-subkey arm.
     let subkey_cookie = door.subkey_cookie(Role::Admin, door.epoch);

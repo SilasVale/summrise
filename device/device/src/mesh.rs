@@ -59,6 +59,7 @@ use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
 use crate::remote::{self, RemoteFrame, RouteDoor};
 
+pub(crate) mod read;
 mod stream;
 
 /// How long one authenticated QUIC handshake may take before the connection is closed.
@@ -600,7 +601,7 @@ impl Dialer {
     }
 
     /// Send one already-built entry payload on a freshly checked route and wait for its answer.
-    async fn dial_entry_payload(
+    pub(crate) async fn dial_entry_payload(
         &mut self,
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
@@ -1250,6 +1251,32 @@ async fn answer(
     if matches!(admitted, remote::Admitted::Control) {
         return None;
     }
+    // S4b: the one internal unary read route (`journal.read`/`journal.day`/`journal.get`) runs
+    // after the same admission pass as every mesh call, before any MCP dispatch. A read is a
+    // grant-authority internal route: a token- or principal-admitted frame is refused (one deny
+    // pair) rather than allowed to reach the capability without a grant.
+    if payload.get(read::READ_MEMBER).is_some() {
+        if !matches!(admitted, remote::Admitted::Grant(_)) {
+            server
+                .audit_refused(
+                    tool.as_deref().unwrap_or("(unknown)"),
+                    "read_requires_grant",
+                    Arrival::Mesh,
+                    Some(peer),
+                )
+                .await;
+            return Some(json!({
+                "id": frame.id,
+                "error": remote::jsonrpc_error(
+                    request_id,
+                    remote::GRANT_REFUSAL_CODE,
+                    "a read frame needs a grant and route",
+                ),
+            }));
+        }
+        return Some(read::answer(server, peer, &frame, payload).await);
+    }
+
     let caller = match &admitted {
         remote::Admitted::Grant(envelope) => Caller::Granted {
             grant: &envelope.grant,

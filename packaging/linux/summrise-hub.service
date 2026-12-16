@@ -8,10 +8,11 @@ Wants=network-online.target
 Type=simple
 User=summrise
 Group=summrise
-# role.json (0600, under /var/lib/summrise-hub) names the hub entry, control store and custody files.
-# No secret is ever passed in argv or Environment: the subkey seed, operator token and root anchor
-# are files read by the process. The hub is started only after the control store is migrated and
-# designated; scripts/deploy/install-hub.sh enables this unit but does not start it.
+# role.json (0600, under /var/lib/summrise-hub) names the hub entry, control store, root anchor
+# (control.root_public_key_file, public) and custody files. No secret is ever passed in argv or
+# Environment: the subkey seed and operator token are files read by the process. The hub is started
+# only after the control store is migrated and designated; scripts/deploy/install-hub.sh enables
+# this unit but does not start it.
 #
 # TEMPLATE: scripts/deploy/install-hub.sh renders the three release placeholders below (and the
 # paths/user/group/port/relay); scripts/deploy/deploy-hub.sh updates the installed unit's

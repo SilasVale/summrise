@@ -112,6 +112,11 @@ const RULES = {
       "summrise-mesh",
       "summrise-plugin-host",
       "summrise-protocol",
+      // S4b: the hub entry owns the hub's audit index (`<hub data>/audit.db`) through the same
+      // bounded record the bus wraps (`entry/audit_log/store.rs`). `summrise-record` is a leaf
+      // below the device, so this edge points one way and hands the device one file, no console
+      // state or secret.
+      "summrise-record",
       "summrise-release",
       "summrise-ui",
       "summrise-winsec",
