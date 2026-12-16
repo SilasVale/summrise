@@ -14,6 +14,24 @@ console reads that live list for the page and the token form, and the endpoint f
 to the device so the client sees the same catalogue. A plugin tool is called exactly like a built-in,
 with the same token scope and the same audit row.
 
+## The page's own `/mcp` call
+
+The operator page's `callTool` posts the `{device_id, request}` wrapper to the exact `/mcp` path
+(never `/mcp/<device-id>` or `/mcp/all`) with its per-load principal credential in
+`x-summrise-principal-credential` instead of a grant or token bearer. The page credential is a
+page-door credential: its assertion is control-signed, and its holder proof names the page's own
+per-load `page:<32 hex>` target and binds `PageApi` over the exact wrapper. The entry verifies it
+offline (workspace pin, root/subkey chain, holder proof, audience, time, epoch, policy, role ceiling
+and replay) and then bridges it to a short-lived child assertion under the hub's epoch subkey for an
+ephemeral holder key. The child copies the verified principal, role, services, destructive consent,
+workspace and expiry (never beyond the parent's) and narrows the audience to the one resolved target
+device; it is then a normal portable principal bound to `mcp:<target peer>` over the inner JSON-RPC
+request, so target and hub self-execution admission are unchanged. A member page credential is
+refused at the entry (the MCP services door is operator/admin only), and tampered wrappers or
+proofs, wrong targets, expired assertions and replayed proofs are closed `403` refusals that write
+no ingress row or target pair. The bridge never signs with the root; the hub control role mints
+with its epoch subkey only.
+
 ## The endpoint
 
 ```

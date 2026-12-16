@@ -27,7 +27,7 @@ pub(crate) use admission::{
     admit_max_age, admit_max_age_with, c1_verify_enabled, c4_epoch_confirm_enabled,
     c4_max_age_enabled, grant_key_from_process, p5_mesh_enabled, GRANT_REFUSAL_CODE,
 };
-pub(crate) use doors::{admit_principal, Admitted, PeerDoor, PrincipalDoor};
+pub(crate) use doors::{admit_principal, role_permitted, Admitted, PeerDoor, PrincipalDoor};
 pub(crate) use helpers::{jsonrpc_error, requested_tool};
 pub(crate) use nonce::NonceLog;
 pub(crate) use pass::{admit_grant_with_tool, admit_with_principal, Transport};
