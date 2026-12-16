@@ -11,10 +11,19 @@
 //          from its entry origin, `--login-link` → the one-time code → `/` → `/next` → two
 //          HttpOnly/Secure cookies, the page's first-visit identity pin, then the real page's
 //          Device → Terminal → New session: a real pty on the hub self target through `/mcp`.
-//          The gate types `gate-device-marker-<hex>` (no Enter) and waits for xterm to echo it,
-//          then joins the reads: exactly one `terminal.create` `entry_route` ingress (`mcp.proxy`,
-//          target = the hub, 200), exactly one target allow begin/end pair on the shared trace,
-//          and the same one-to-one for every `terminal.write` the typed line produced. It also
+//          The page is assertion-capable (`/health.features.assertion=1`): it mints at
+//          `/principal/assertion` before the first `/mcp`, and every `/mcp` call carries the
+//          principal credential (no credential-less 401; the observed order is `/health` →
+//          `/principal/assertion` → first `/mcp` with credential). The gate types
+//          `gate-device-marker-<hex>` (no Enter) and waits for xterm to echo it, then joins the
+//          reads: exactly one `terminal.create` `entry_route` ingress (`mcp.proxy`, target = the
+//          hub, 200), exactly one target allow begin/end pair on the shared trace, the page's
+//          session transaction bracket (one `txn.begin` allow pair whose end names the started
+//          transaction, and the `txn` id on every write/resize begin), and the same one-to-one for
+//          every `terminal.write` the typed line produced. The page leaves its `terminal.stream`
+//          read open while attached: that one `terminal.read` begin has a `terminal.stream`
+//          ingress (200) and no end yet at audit-read time, recorded as `openStreamReads`; every
+//          other observed call has exactly one end. It also
 //          asserts the console is gone from the path: no console process, no console arguments or
 //          channel request, no `sessions.json` anywhere, one hash-only `entry-sessions.json` row
 //          with no raw cookie, the login code spent and absent, and the page's `<meta
@@ -614,7 +623,13 @@ function attachPageListeners(page, origin, state) {
       } catch {
         /* a malformed body is a finding of its own */
       }
-      mcpCalls.push({ request, tool, at: entry.at });
+      const requestHeaders = request.headers();
+      mcpCalls.push({
+        request,
+        tool,
+        at: entry.at,
+        credential: Boolean(requestHeaders['x-summrise-principal-credential'])
+      });
     }
   });
   page.on('response', (response) => {
@@ -950,6 +965,7 @@ async function runHubLeg() {
     assertEqual(health.role, 'hub', 'hub /health role');
     assertEqual(health.scope, 'hub', 'hub /health scope');
     assertEqual(health.devices, 1, 'hub /health devices');
+    assertEqual(health.online, 1, 'hub /health online (self presence counts the hub)');
     assertEqual(health.features?.assertion, 1, 'hub /health features.assertion');
     evidence.health = health;
 
@@ -1193,6 +1209,8 @@ async function runHubLeg() {
     const hubRow = fleet.body.find((device) => device.id === hubId);
     assert(hubRow, 'the hub is not in its own /fleet');
     assertEqual(hubRow.public_key, hubId, 'hub fleet row public_key');
+    assertEqual(hubRow.online, true, 'hub fleet self row online (self presence)');
+    assertEqual(healthInPage.body.online, health.online, 'in-page /health online vs boot /health online');
     evidence.fleet = {
       rows: fleet.body.map((device) => ({
         id: device.id,
@@ -1200,7 +1218,9 @@ async function runHubLeg() {
         online: device.online,
         last_seen_ms: device.last_seen_ms
       })),
-      hubRow: { id: hubRow.id, name: hubRow.name ?? null, online: hubRow.online }
+      hubRow: { id: hubRow.id, name: hubRow.name ?? null, online: hubRow.online },
+      onlineCount: healthInPage.body.online,
+      presenceView: healthInPage.body.features?.presence_view ?? null
     };
 
     // --- Device → Terminal → New session → pty marker ----------------------------------------
@@ -1239,8 +1259,8 @@ async function runHubLeg() {
       throw new Error(
         `the real hub page disables New session (title: ${JSON.stringify(title)}): /fleet reports the hub row online=${hubRow.online}` +
           `${offlineText ? ' and the page draws the machine offline' : ''}. ` +
-          `The control presence seam is not wired on this tree (health.features.presence_view=${health.features?.presence_view}); ` +
-          `a real page pty cannot open on an offline machine and the gate does not bypass the page's offline check`
+          `The page opens a session only on an online machine (health.online=${health.online}, ` +
+          `presence_view=${health.features?.presence_view}); the gate does not bypass the page's offline check`
       );
     }
     await newSession.click();
@@ -1283,20 +1303,29 @@ async function runHubLeg() {
     }
     await page.screenshot({ path: path.join(OUT, 'hub-device.png') }).catch(() => {});
 
-    // The typed line's writes must have settled: each write ends and has its ingress row.
+    // Every call row the typed line produced must have settled before the audit read: each
+    // observed call has its ingress (and the two creates/read pair rows) once its end and ingress
+    // have landed. The one exception is the page's open `terminal.read`: its ingress is
+    // `terminal.stream` (200) and it is still working while the SSE stream is attached, so its
+    // end row arrives when the stream closes. Reading the log before a call's end lands would
+    // turn a gate timing race into a false "missing end".
     state.phase = 'audit:settle';
     await poll(
       () => {
         const rows = readEvents(dirs.data);
         const writes = rows.filter((row) => row.event === 'begin' && row.tool === 'terminal.write');
         if (writes.length === 0) return false;
-        return writes.every(
-          (write) =>
-            rows.some((row) => row.event === 'end' && row.id === write.id) &&
-            rows.some((row) => row.kind === 'entry_route' && row.trace === write.call)
-        );
+        const ends = rows.filter((row) => row.event === 'end');
+        const ingress = rows.filter((row) => row.kind === 'entry_route');
+        const calls = rows.filter((row) => row.event === 'begin' && row.call);
+        return calls.every((call) => {
+          const ended = ends.filter((row) => row.id === call.id).length === 1;
+          const streamIngress = ingress.some((row) => row.route === 'terminal.stream' && row.trace === call.call);
+          const openStreamRead = call.tool === 'terminal.read' && call.decision === 'allow' && streamIngress;
+          return (ended || openStreamRead) && ingress.some((row) => row.trace === call.call);
+        });
       },
-      { timeoutMs: wait(10_000), label: 'terminal.write ingress/pair settle' }
+      { timeoutMs: wait(10_000), label: 'terminal call ingress/pair settle' }
     );
     const rowsAfter = readEvents(dirs.data);
     const writeBegins = rowsAfter.filter((row) => row.event === 'begin' && row.tool === 'terminal.write');
@@ -1314,7 +1343,10 @@ async function runHubLeg() {
     evidence.audit = audit;
     evidence.pty.trace = audit.create.trace;
     evidence.pty.create = audit.create;
+    evidence.pty.txnBegin = audit.txnBegin;
+    evidence.pty.resize = audit.resize;
     evidence.pty.writes = audit.writes;
+    evidence.pty.openStreamReads = audit.openStreamReads;
     evidence.pty.xtermRowsTail = tail(
       (await page.locator('.term-host .xterm-rows').first().textContent().catch(() => '')) ?? '',
       400
@@ -1342,6 +1374,12 @@ async function runHubLeg() {
       assertEqual(indexRow.status, 200, 'terminal.write /audit mcp row status');
       assertEqual(indexRow.caller, 'console', 'terminal.write /audit mcp row caller');
     }
+    const txnIndexRow = mcpRows.find((row) => row.trace === audit.txnBegin.trace);
+    assert(txnIndexRow, `no /audit mcp row for the txn.begin trace ${audit.txnBegin.trace}`);
+    assertEqual(txnIndexRow.device_id, hubId, 'txn.begin /audit mcp row device_id');
+    assertEqual(txnIndexRow.tool, 'txn.begin', 'txn.begin /audit mcp row tool');
+    assertEqual(txnIndexRow.status, 200, 'txn.begin /audit mcp row status');
+    assertEqual(txnIndexRow.caller, 'console', 'txn.begin /audit mcp row caller');
     const forbiddenIndex = indexRows.filter(
       (row) => row.kind === 'entry_route' || row.kind === 'denied' || (row.kind === 'mcp' && row.caller !== 'console')
     );
@@ -1353,8 +1391,79 @@ async function runHubLeg() {
       rows: indexRows.length,
       mcpRows: mcpRows.length,
       create: { trace: createIndexRow.trace, tool: createIndexRow.tool, status: createIndexRow.status, caller: createIndexRow.caller },
+      txnBegin: { trace: txnIndexRow.trace, tool: txnIndexRow.tool, status: txnIndexRow.status, caller: txnIndexRow.caller },
       writeTraces: audit.writes.map((write) => write.trace)
     };
+
+    // --- principal order: /health advertises assertions, the page mints, every /mcp has the credential
+    // The real hub order this gate expects: the page reads `/health` (`features.assertion === 1`),
+    // mints at `/principal/assertion`, and the first `/mcp` (and every one after) carries the
+    // principal credential. A credential-less `/mcp` 401 is a page race, not a gate detail: it is
+    // recorded here and fails the leg (assertPageErrors rejects the unexpected 401 as well).
+    state.phase = 'principal:order';
+    const assertionPosts = listeners.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/principal/assertion'
+    );
+    const healthRequests = listeners.requests.filter(
+      (request) => request.method === 'GET' && request.path === '/health'
+    );
+    const mcpPosts = listeners.mcpCalls;
+    assert(healthRequests.length >= 1, 'the page never read /health on the hub (it cannot learn features.assertion)');
+    assert(assertionPosts.length >= 1, 'the page never asked /principal/assertion on an assertion-capable hub');
+    assert(mcpPosts.length >= 1, 'the page made no /mcp call');
+    const credentialLessMcp = mcpPosts.filter((call) => !call.credential);
+    const mcp401s = listeners.badResponses.filter((row) => row.method === 'POST' && row.path === '/mcp' && row.status === 401);
+    const firstHealth = healthRequests[0].at;
+    const firstAssertion = assertionPosts[0].at;
+    const firstMcp = mcpPosts[0].at;
+    evidence.principal = {
+      assertionCapability: health.features?.assertion ?? null,
+      healthReads: healthRequests.length,
+      assertionPosts: assertionPosts.length,
+      mcpPosts: mcpPosts.length,
+      credentialLessMcpPosts: credentialLessMcp.length,
+      credentialLessMcp: credentialLessMcp.map((call) => ({
+        at: new Date(call.at).toISOString(),
+        tool: call.tool ?? null
+      })),
+      mcp401s: mcp401s.map((row) => new Date(row.at).toISOString()),
+      firstHealthAt: new Date(firstHealth).toISOString(),
+      firstAssertionAt: new Date(firstAssertion).toISOString(),
+      firstMcpAt: new Date(firstMcp).toISOString(),
+      firstMcpCredentialAttached: mcpPosts[0].credential,
+      order: '/health -> /principal/assertion -> first /mcp with credential',
+      mintsPerMcpPost: Number((assertionPosts.length / mcpPosts.length).toFixed(2)),
+      // The full boot order, so a residual first-load race is reported as the page's own request
+      // sequence (not inferred from counts).
+      bootRequests: listeners.requests.slice(0, 24).map((row) => ({
+        at: new Date(row.at).toISOString(),
+        method: row.method,
+        path: row.path + (row.search ?? '')
+      })),
+      mcpTimeline: mcpPosts.map((call) => ({
+        at: new Date(call.at).toISOString(),
+        tool: call.tool ?? null,
+        credential: call.credential
+      }))
+    };
+    if (credentialLessMcp.length > 0) {
+      const diagnosis = await pageDiagnosis(page);
+      const firstBare = credentialLessMcp[0];
+      throw new Error(
+        `the page sent ${credentialLessMcp.length} of ${mcpPosts.length} /mcp request(s) without the principal credential ` +
+          `(${credentialLessMcp.map((call) => call.tool ?? '?').join(', ')}; first at ${new Date(firstBare.at).toISOString()}); ` +
+          `401 /mcp answer(s): ${mcp401s.length}; page alerts: ${diagnosis.alerts.join(' | ') || 'none'} — ` +
+          `an assertion-capable hub expects /health then /principal/assertion before the first /mcp and the credential on every call`
+      );
+    }
+    assert(
+      firstHealth <= firstAssertion,
+      `the page's first /principal/assertion (${new Date(firstAssertion).toISOString()}) preceded its first /health (${new Date(firstHealth).toISOString()})`
+    );
+    assert(
+      firstAssertion <= firstMcp,
+      `the page's first /mcp (${new Date(firstMcp).toISOString()}) preceded its first /principal/assertion (${new Date(firstAssertion).toISOString()})`
+    );
 
     // --- no console: processes, args, channel requests ---------------------------------------
     state.phase = 'no-console';
@@ -1427,6 +1536,19 @@ async function runHubLeg() {
 /**
  * The hub leg's audit assertions: exactly one ingress + one allow begin/end pair per observed
  * terminal call, trace shared, no duplicate row, create's ingress is `mcp.proxy` to the hub.
+ *
+ * The page's session transaction (B2 page-txn lane, d81cdfaa) is part of the observed shape:
+ * after `terminal.create`, one `txn.begin` (purpose `the operator's terminal session`) opens the
+ * session's working transaction; its end names it (`outcome:"started"`, `txn`) and every
+ * `terminal.write`/`terminal.resize` begin carries that same `txn` id. `txn.begin` itself is one
+ * more `/mcp` call, so it gets the same one mcp.proxy ingress + one allow pair on its shared trace.
+ *
+ * The page keeps its SSE stream attached through the pty leg, so one `terminal.read` begin is
+ * still working when this reads the log: its ingress row is `terminal.stream` (200, hub, same
+ * trace) and its end row arrives when the stream closes (session close). It is recorded as
+ * `openStreamReads`; every other observed call begin must have exactly one end, and no begin or
+ * end may be duplicated. That is the only begin-without-end allowance, and it still requires the
+ * one ingress row on the shared trace.
  */
 function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
   const ingress = rows.filter((row) => row.kind === 'entry_route');
@@ -1445,6 +1567,15 @@ function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
   for (const row of ingress) {
     if (row.route !== 'mcp.proxy') continue;
     assert(callTraceSet.has(row.trace), `mcp.proxy ingress trace ${row.trace} has no target begin pair`);
+  }
+  // The marker echo arrives through the hub's terminal stream route (S2), not a poll: at least
+  // one `terminal.stream` ingress row, on the hub self target, 200, and paired with a begin.
+  const streamIngress = ingress.filter((row) => row.route === 'terminal.stream');
+  assert(streamIngress.length >= 1, 'no terminal.stream ingress row: the xterm echo did not arrive through the hub terminal stream route');
+  for (const row of streamIngress) {
+    assertEqual(row.status, 200, `terminal.stream ingress status (trace ${row.trace})`);
+    assertEqual(row.target, hubId, `terminal.stream ingress target (trace ${row.trace})`);
+    assert(callTraceSet.has(row.trace), `terminal.stream ingress trace ${row.trace} has no target begin pair`);
   }
   const pairFor = (trace) => {
     const matchingIngress = ingress.filter((row) => row.trace === trace);
@@ -1485,6 +1616,31 @@ function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
     );
   }
 
+  // The session transaction bracket. A refused or absent txn.begin is a product failure (the
+  // writes would be `session_required`), never an acceptable shape for a working pty.
+  const txnBegins = begins.filter((row) => row.tool === 'txn.begin');
+  assertEqual(txnBegins.length, 1, 'txn.begin begin row count');
+  const txnRow = txnBegins[0];
+  const txnTrace = txnRow.call;
+  assert(HEX32.test(txnTrace), 'txn.begin begin has no 32-hex trace');
+  const txn = pairFor(txnTrace);
+  assertEqual(txn.ingress.route, 'mcp.proxy', 'txn.begin ingress route');
+  assertEqual(txn.ingress.target, hubId, 'txn.begin ingress target (hub self)');
+  assertEqual(txn.ingress.status, 200, 'txn.begin ingress status');
+  assert(Number.isInteger(txn.ingress.bytes) && txn.ingress.bytes > 0, 'txn.begin ingress bytes is not a positive integer');
+  assertEqual(txn.begin.decision, 'allow', 'txn.begin begin decision');
+  assertEqual(txn.begin.tool, 'txn.begin', 'txn.begin begin tool');
+  assertEqual(txn.begin.transport, 'mesh', 'txn.begin begin transport (hub self target)');
+  assertEqual(txn.end.ok, true, 'txn.begin end ok');
+  assertEqual(txn.end.id, txn.begin.id, 'txn.begin end id vs begin id');
+  assert(typeof txn.end.txn === 'string' && txn.end.txn.length > 0, 'txn.begin end does not name the started transaction');
+  assertEqual(txn.end.outcome, 'started', 'txn.begin end outcome');
+  assert(
+    /purpose=the operator's terminal session/.test(txn.begin.args ?? ''),
+    `txn.begin args do not name the operator's terminal session: ${JSON.stringify(txn.begin.args)}`
+  );
+  assert(create.begin.id < txn.begin.id, `txn.begin (id ${txn.begin.id}) must follow terminal.create (id ${create.begin.id})`);
+
   const writeBegins = begins.filter((row) => row.tool === 'terminal.write');
   assert(writeBegins.length >= 1, 'no terminal.write calls observed after typing the marker');
   const writes = writeBegins.map((begin) => {
@@ -1498,23 +1654,90 @@ function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
     assertEqual(pair.begin.decision, 'allow', `terminal.write begin decision (trace ${trace})`);
     assertEqual(pair.begin.transport, 'mesh', `terminal.write begin transport (trace ${trace})`);
     assertEqual(pair.end.ok, true, `terminal.write end ok (trace ${trace})`);
+    assertEqual(pair.begin.txn, txn.end.txn, `terminal.write begin rode the session transaction (trace ${trace})`);
+    assert(txn.begin.id < pair.begin.id, `terminal.write (id ${pair.begin.id}) must follow txn.begin (id ${txn.begin.id})`);
     return {
       trace,
+      txn: pair.begin.txn ?? null,
       ingress: { route: pair.ingress.route, target: pair.ingress.target, status: pair.ingress.status, bytes: pair.ingress.bytes },
-      begin: { id: pair.begin.id, decision: pair.begin.decision, tool: pair.begin.tool, transport: pair.begin.transport },
-      end: { id: pair.end.id, ok: pair.end.ok }
+      begin: {
+        id: pair.begin.id,
+        decision: pair.begin.decision,
+        tool: pair.begin.tool,
+        transport: pair.begin.transport,
+        txn: pair.begin.txn ?? null
+      },
+      end: { id: pair.end.id, ok: pair.end.ok, txn: pair.end.txn ?? null }
     };
   });
 
-  // No duplicate begin/end row anywhere for the traces we observed; every terminal.* call pair is
-  // one begin + one end (a refused call still has one pair, never a duplicate).
+  // The fit's resize is a working call in the same transaction (the pty opened, resized, typed).
+  const resizeBegins = begins.filter((row) => row.tool === 'terminal.resize');
+  assert(resizeBegins.length >= 1, 'no terminal.resize calls observed after the session opened');
+  const resizes = resizeBegins.map((begin) => {
+    const trace = begin.call;
+    assert(HEX32.test(trace), 'terminal.resize begin has no 32-hex trace');
+    const pair = pairFor(trace);
+    assertEqual(pair.ingress.route, 'mcp.proxy', 'terminal.resize ingress route');
+    assertEqual(pair.ingress.target, hubId, 'terminal.resize ingress target (hub self)');
+    assertEqual(pair.ingress.status, 200, 'terminal.resize ingress status');
+    assert(Number.isInteger(pair.ingress.bytes) && pair.ingress.bytes > 0, 'terminal.resize ingress bytes is not a positive integer');
+    assertEqual(pair.begin.decision, 'allow', `terminal.resize begin decision (trace ${trace})`);
+    assertEqual(pair.begin.transport, 'mesh', `terminal.resize begin transport (trace ${trace})`);
+    assertEqual(pair.end.ok, true, `terminal.resize end ok (trace ${trace})`);
+    assertEqual(pair.begin.txn, txn.end.txn, `terminal.resize begin rode the session transaction (trace ${trace})`);
+    assert(txn.begin.id < pair.begin.id, `terminal.resize (id ${pair.begin.id}) must follow txn.begin (id ${txn.begin.id})`);
+    return {
+      trace,
+      txn: pair.begin.txn ?? null,
+      ingress: { route: pair.ingress.route, target: pair.ingress.target, status: pair.ingress.status, bytes: pair.ingress.bytes },
+      begin: { id: pair.begin.id, decision: pair.begin.decision, tool: pair.begin.tool, transport: pair.begin.transport, txn: pair.begin.txn ?? null },
+      end: { id: pair.end.id, ok: pair.end.ok, txn: pair.end.txn ?? null }
+    };
+  });
+
+  // One-to-one for every observed call, with the single honest allowance: the page's open
+  // `terminal.read` whose ingress is `terminal.stream` is still working while the stream is
+  // attached (its end arrives on close). Lifecycle begins without a `call` (hub.designate) are
+  // not calls and are skipped; every call begin must have its ingress and exactly one end unless
+  // it is that open stream read.
+  const openStreamReads = [];
+  const beginsByTool = {};
   for (const begin of begins) {
-    if (!begin.call || !ingressByTrace.has(begin.call)) continue;
-    assertEqual(
-      ends.filter((row) => row.id === begin.id).length,
-      1,
-      `target end row count for observed call id ${begin.id}`
+    beginsByTool[begin.tool] = (beginsByTool[begin.tool] ?? 0) + 1;
+    if (!begin.call) continue;
+    assert(
+      ingressByTrace.has(begin.call),
+      `call begin id ${begin.id} (${begin.tool}, trace ${begin.call}) has no entry_route ingress row`
     );
+    const matchingEnds = ends.filter((row) => row.id === begin.id);
+    assert(matchingEnds.length <= 1, `duplicate target end rows for call id ${begin.id} (${matchingEnds.length})`);
+    if (matchingEnds.length === 1) continue;
+    const streamRows = ingress.filter((row) => row.route === 'terminal.stream' && row.trace === begin.call);
+    if (begin.tool === 'terminal.read' && begin.decision === 'allow' && streamRows.length === 1) {
+      const streamRow = streamRows[0];
+      assertEqual(streamRow.target, hubId, `open stream read ingress target (trace ${begin.call})`);
+      assertEqual(streamRow.status, 200, `open stream read ingress status (trace ${begin.call})`);
+      assert(
+        Number.isInteger(streamRow.bytes) && streamRow.bytes >= 0,
+        `open stream read ingress bytes is not a non-negative integer (trace ${begin.call})`
+      );
+      openStreamReads.push({
+        id: begin.id,
+        trace: begin.call,
+        tool: begin.tool,
+        args: begin.args ?? null,
+        ingress: { route: streamRow.route, target: streamRow.target, status: streamRow.status, bytes: streamRow.bytes },
+        end: 'open while the page terminal.stream is attached; the end row arrives when the stream closes'
+      });
+      continue;
+    }
+    throw new Error(
+      `target begin id ${begin.id} (${begin.tool}, trace ${begin.call}) has no end row and is not an open terminal.stream read`
+    );
+  }
+  if (openStreamReads.length > 1) {
+    throw new Error(`more than one open terminal.stream read at audit read: ${openStreamReads.map((row) => row.trace).join(', ')}`);
   }
 
   return {
@@ -1522,6 +1745,7 @@ function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
     ingressRows: ingress.length,
     beginRows: begins.length,
     endRows: ends.length,
+    beginsByTool,
     traceShared: true,
     duplicateRows: 0,
     create: {
@@ -1541,7 +1765,24 @@ function checkHubAudit({ dataDir, hubId, marker, listeners, rows }) {
       },
       end: { id: create.end.id, ok: create.end.ok }
     },
-    writes
+    txnBegin: {
+      trace: txnTrace,
+      id: txn.begin.id,
+      args: txn.begin.args ?? null,
+      outcome: txn.end.outcome,
+      txn: txn.end.txn,
+      ingress: {
+        route: txn.ingress.route,
+        target: txn.ingress.target,
+        status: txn.ingress.status,
+        bytes: txn.ingress.bytes
+      },
+      begin: { id: txn.begin.id, decision: txn.begin.decision, tool: txn.begin.tool, transport: txn.begin.transport },
+      end: { id: txn.end.id, ok: txn.end.ok, outcome: txn.end.outcome, txn: txn.end.txn }
+    },
+    resize: resizes,
+    writes,
+    openStreamReads
   };
 }
 
