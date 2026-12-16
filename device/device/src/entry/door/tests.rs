@@ -696,6 +696,44 @@ async fn the_retired_device_channel_is_a_plain_404_at_entry() {
     }
 }
 
+/// **C5e: THE INSTALLER ROWS RETIRED WITH THE CONSOLE.** `/installer` and
+/// `/installer/download` were the console's last two owned rows; with the crate gone the entry
+/// answers its ordinary closed unknown-route 404, never a facts document, a download, a
+/// redirect or a 501.
+#[tokio::test]
+async fn the_retired_installer_routes_are_a_plain_404_at_entry() {
+    let door = test_support::start().await;
+    for path in ["/installer", "/installer/download"] {
+        for (label, request) in [
+            (
+                "anonymous",
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            ),
+            (
+                "bearer",
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\n\
+                     Authorization: Bearer summrise-secret\r\nConnection: close\r\n\r\n"
+                ),
+            ),
+        ] {
+            let answer = test_support::http(door.address, &request).await;
+            assert_eq!(status_code(&answer), 404, "{path} {label}: {answer}");
+            let body = json_body(&answer);
+            assert_eq!(
+                body["error"], "entry_route_unknown",
+                "{path} {label}: {body}"
+            );
+            assert!(body.get("route").is_none(), "{path} {label}: {body}");
+            assert!(!answer.contains("SummriseSetup"), "{path} {label}");
+            assert!(
+                !answer.to_ascii_lowercase().contains("content-disposition"),
+                "{path} {label}"
+            );
+        }
+    }
+}
+
 /// **THE LOCAL SET IS EXACTLY THE MATRIX'S LOCAL ROWS.** Every local row is served, no
 /// non-local row is (whatever its class), and the two entry-local probes answer their
 /// documented shapes.

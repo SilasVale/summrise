@@ -88,3 +88,19 @@ fn the_retired_device_channel_is_unknown() {
         "no row names the retired device channel"
     );
 }
+
+/// **C5e: THE INSTALLER ROWS RETIRED WITH THE CONSOLE.** The console crate owned `/installer`
+/// and `/installer/download`; the two matrix rows are gone, so both paths are ordinary unknown
+/// paths (the door answers its closed 404 `entry_route_unknown`, proved by
+/// `the_retired_installer_routes_are_a_plain_404_at_entry`). No replacement hub read path exists;
+/// the page keeps its failed-read state until M5/R1.
+#[test]
+fn the_retired_installer_routes_are_unknown() {
+    for path in ["/installer", "/installer/download"] {
+        assert_eq!(
+            classify(&Method::GET, path),
+            Err(RouteError::Unknown),
+            "no row names the retired installer path {path}"
+        );
+    }
+}

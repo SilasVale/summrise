@@ -1,6 +1,6 @@
 //! What machine is this: the facts an operator needs before a device's report means anything.
 //!
-//! The console shows a device as "online, version N", which answers "is the app running" and not
+//! The page shows a device as "online, version N", which answers "is the app running" and not
 //! "what am I looking at". The facts here are the other half: the operating system and uptime, the
 //! memory and disk the device is sharing, and the sessions — including the one the helper runs in,
 //! because "the desktop cannot be captured" is a property of a session, not of a device.

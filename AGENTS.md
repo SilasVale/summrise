@@ -43,7 +43,7 @@ by the `.github/workflows/ci.yml` header.
 **THE CONSOLE PAGE IS REACT 19, BUILT INTO ONE HTML FILE.** `device/console-page/web` is the operator's page
 (`device/console-page/web/package.json`); Vite builds `dist/index.html`, the `console-page` crate embeds it
 with `include_str!` (`device/console-page/src/stamp.rs`, `REACT_PAGE`) as its embedded static page role,
-the device entry serves it (the console mounts it nowhere), and there
+the device entry serves it, and there
 is no Node at runtime. A page change is a change in that tree followed by `scripts/build-web.sh --check`
 — CI's `console-web` job runs the same freshness check and fails on a stale committed bundle. The
 entry is the page origin at `/` and `/app`; `/next` is the entry's login-code route (a `?code=` query
@@ -86,8 +86,6 @@ the entry page.
   (`device/console-page/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type
   sizes, spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG
   AA in both themes. The test is the source of truth for the counts — do not restate them here.
-  `cargo test -p summrise-console` is the console suite proper (the one token test that needs console
-  internals lives in `device/console/tests/api_tokens.rs`).
 - `cargo test --manifest-path device/console-logic/Cargo.toml` and
   `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` — the page's pure
   decisions are Rust/wasm, the artifact is committed, and the check fails when a source edit was not

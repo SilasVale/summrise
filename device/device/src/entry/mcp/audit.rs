@@ -6,9 +6,8 @@
 //! index is attached (a direct entry fixture without an audit log). Handlers never name the sink's
 //! concrete type.
 //!
-//! Field names and JSON spelling mirror the console's `AuditFacts` row (`device/console/src/http/
-//! writers.rs`): `kind`, `device_id`, `status`, `detail`, `tool`, `token_id`, `caller`, `trace`,
-//! `txn`, `machine_seq`. `device_id` is the **wire id**; the join key is the 32-hex `trace` shared
+//! Field names and JSON spelling keep the retired console's `AuditFacts` row shape: `kind`,
+//! `device_id`, `status`, `detail`, `tool`, `token_id`, `caller`, `trace`, `txn`, `machine_seq`. `device_id` is the **wire id**; the join key is the 32-hex `trace` shared
 //! with the `entry_route` row and the target's audit pair.
 
 use serde::Serialize;

@@ -41,7 +41,8 @@ const MANIFEST = "device/Cargo.toml";
 // The one exception the brief states — `launch` may depend on `device` — is encoded even though no
 // manifest declares it today: `launch`'s workspace dependencies are `core` and `winsec`, and the only
 // edge between the two runs the other way (`device` -> `launch`, dev-only). It is left visible here
-// rather than silently inferred. No entry allows `summrise-console`: nothing may depend on the console.
+// rather than silently inferred. Nothing may depend on the retired console crate: C5e removed it
+// and its rule.
 const RULES = {
   // The kernel: decisions as values, no I/O, and no crate above it.
   "summrise-core": { mayUse: [] },
@@ -131,26 +132,6 @@ const RULES = {
   // neither the device app nor the console.
   "summrise-control": {
     mayUse: ["summrise-core", "summrise-mesh", "summrise-protocol"]
-  },
-
-  // The console: core and bus (the control plane's target), the OS boundary, the page's shared
-  // shell and the mesh readiness probe. The console serves no page since C5c-3, so it no longer
-  // names the page crate (the device does, for the entry's static page). The manifest names core,
-  // mesh and ui today; bus, winsec and winsys are the brief's permissions and have no edge yet.
-  // `summrise-control` is temporary (C5d removes it): the console still holds domain state types
-  // for its remaining live routes, never a control handler or router.
-  "summrise-console": {
-    mayUse: [
-      "summrise-bus",
-      "summrise-control",
-      "summrise-core",
-      "summrise-mesh",
-      "summrise-protocol",
-      "summrise-record",
-      "summrise-ui",
-      "summrise-winsec",
-      "summrise-winsys"
-    ]
   },
 
   // The static page role: the embedded page and its brand assets, mounted by the device entry at
@@ -464,10 +445,6 @@ function runSelfTest(rules) {
     ["summrise-device", "summrise-winsys"],
     ["summrise-device", "portable-pty"],
     ["summrise-device", "summrise-launch", "dev"],
-    ["summrise-console", "summrise-control"],
-    ["summrise-console", "summrise-core"],
-    ["summrise-console", "summrise-mesh"],
-    ["summrise-console", "summrise-ui"],
     ["summrise-console-page", "summrise-ui", "dev"],
     ["summrise-helper", "summrise-winsys"]
   ].map(([from, to, kind = "normal"]) => ({ from, to, kind, target: null, manifestPath: null }));

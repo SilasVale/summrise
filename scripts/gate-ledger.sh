@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Print the gate ledger: every suite this product's two surfaces are held by, with its count.
 #
-#   bash scripts/gate-ledger.sh [--console|--panel]
+#   bash scripts/gate-ledger.sh [--page|--panel]   (--console accepted as a legacy alias)
 #
 # The backlog's ledger (`docs/superpowers/specs/2026-11-05-console-polish-backlog.md`, "THE GATE LEDGER") is a SNAPSHOT of a
 # day. This script is how a reader re-takes it: it runs the commands the ledger names and prints their counts in the same
 # order, so a number that moved is visible rather than remembered.
 #
-# IT RUNS WHAT CI RUNS. The Rust suites are the console's own (`-p summrise-console`, which is what the console job runs), the
-# web suite is `npm test`, the browser gate drives the BUILT `dist/index.html` (so `npm run build` runs first), and the panel's
-# suites run in the agent checkout — which this repository's tree does not carry, so that half prints `n/a` with the path it
-# looked for rather than failing.
+# IT RUNS WHAT CI RUNS. The Rust suites are the page's own (`-p summrise-console-page` for the token contract and
+# `-p summrise-ui`), the web suite is `npm test`, the browser gate drives the BUILT `dist/index.html` (so `npm run build`
+# runs first), and the panel's suites run in the agent checkout — which this repository's tree does not carry, so that
+# half prints `n/a` with the path it looked for rather than failing.
 #
 # Exit code is 0 only when every suite that ran passed. A skipped half is not a failure; a red one is.
 
@@ -63,9 +63,9 @@ run_node() {
   row "$label" "${count:-ok}"
 }
 
-if [ "$WANT" = "all" ] || [ "$WANT" = "--console" ]; then
-  say "console ($REPO)"
-  run_rust device/Cargo.toml summrise-console "cargo test -p summrise-console"
+if [ "$WANT" = "all" ] || [ "$WANT" = "--page" ] || [ "$WANT" = "--console" ]; then
+  say "page ($REPO)"
+  run_rust device/Cargo.toml summrise-console-page "cargo test -p summrise-console-page"
   run_rust device/Cargo.toml summrise-ui "cargo test -p summrise-ui"
   run_node device/console-page/web "npm test (vitest)" "npm test"
   run_node device/console-page/web "npm run gate:browser (BUILT page)" "npm run build >/dev/null && npm run gate:browser"

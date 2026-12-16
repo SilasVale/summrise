@@ -5,7 +5,8 @@ use serde::Serialize;
 use summrise_protocol::enrollment::{EnrollmentEnvelope, EnrollmentError};
 use summrise_protocol::SubkeyCertificate;
 
-/// The shape `<data>/console-token.json` holds: exactly the two values the channel needs.
+/// The shape `<data>/console-token.json` holds: exactly the two values enrollment writes (the
+/// legacy filename is kept).
 #[derive(Serialize)]
 pub(super) struct TokenFile<'a> {
     pub(super) id: &'a str,

@@ -2,15 +2,15 @@
 
 use super::*;
 
-/// **EVERY CONSOLE ROUTE APPEARS EXACTLY ONCE.** The matrix and the inventory are two
+/// **EVERY ENTRY ROUTE APPEARS EXACTLY ONCE.** The matrix and the inventory are two
 /// independent copies; each pair must name exactly one row, and each row must be one of the
 /// inventory or the one entry-local addition - no row is invented.
 #[test]
 fn every_console_route_appears_once_in_the_matrix() {
     assert_eq!(
         INVENTORY.len(),
-        56,
-        "the inventory is 43 console pairs plus 13 control rows"
+        54,
+        "the inventory is 41 entry pairs plus 13 control rows"
     );
     for (method, path) in INVENTORY {
         let rows: Vec<&Route> = MATRIX

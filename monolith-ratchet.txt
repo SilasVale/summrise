@@ -131,7 +131,6 @@ device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56
 device/device/src/capabilities/runs.rs 471
 device/device/src/main.rs 188
-device/console/src/audit.rs 154
 device/device/src/browse/broker.rs 90
 device/device/src/update.rs 60
 # Grandfathered existing file over the limit, missed by the plan's candidate

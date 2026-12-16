@@ -1,10 +1,9 @@
 //! The MCP doors' closed wire vocabulary: refusals, JSON-RPC envelopes, content negotiation and
 //! the one mesh-answer unwrap.
 //!
-//! Every status/body/challenge here is ported byte-for-byte from the console's MCP doors
-//! (`device/console/src/http/mcp_wire.rs`, `mcp.rs`) except `serverInfo.name`, which is
-//! `summrise-entry` on the hub entry (O16). Nothing in this module reads state, so its goldens are
-//! pure.
+//! Every status/body/challenge here is ported byte-for-byte from the retired console's MCP doors
+//! (`http/mcp_wire.rs`, `mcp.rs`) except `serverInfo.name`, which is `summrise-entry` on the hub
+//! entry (O16). Nothing in this module reads state, so its goldens are pure.
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -36,9 +35,9 @@ pub(crate) const BEARER_CHALLENGE: &str = "Bearer realm=\"summrise-console\"";
 pub(crate) const INVALID_BEARER_CHALLENGE: &str =
     "Bearer realm=\"summrise-console\", error=\"invalid_token\"";
 
-/// The console refusal shape: `{"error": "<code>"}` plus optional message/retry/challenge.
+/// The MCP refusal shape: `{"error": "<code>"}` plus optional message/retry/challenge.
 ///
-/// The field set mirrors `device/console/src/http/api_error.rs`; a door uses only the constructors
+/// The field set keeps the retired console's `api_error` shape; a door uses only the constructors
 /// it needs, and only the bearer 401s attach a challenge.
 pub(crate) struct WireError {
     status: StatusCode,

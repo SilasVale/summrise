@@ -29,11 +29,12 @@ LOG_DIR="${PRE_PUSH_LOG_DIR:-/tmp/pre-push-gates-$(date +%Y%m%d-%H%M%S)-$$}"
 JS_TESTS=(
   scripts/device-ui-a11y.test.mjs
 )
-# Exactly the 19 crates named by ci.yml's clippy step.
+# Exactly the 16 crates this gate clippy-tests: ci.yml's 18-crate clippy line minus
+# summrise-shell-policy and summrise-url-policy.
 CRATES=(
   summrise-core summrise-protocol summrise-record summrise-bus summrise-plugin-host
   summrise-console-page summrise-device summrise-control summrise-launch summrise-mesh summrise-release
-  summrise-console summrise-ui summrise-winsec summrise-winsys summrise-helper summrise-xtask
+  summrise-ui summrise-winsec summrise-winsys summrise-helper summrise-xtask
 )
 GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)
 
@@ -196,7 +197,7 @@ if [ "$CHANGED" -eq 1 ]; then
 
     # Changed path -> gates. Every gated area below selects at least one gate.
     # scripts/ and device panel/page sources run node --check + CI step 8.
-    printf '%s\n' "$changed" | grep -qE '^scripts/|^device/device/src/|^device/console/' && { add js-syntax; add js-behavior; }
+    printf '%s\n' "$changed" | grep -qE '^scripts/|^device/device/src/' && { add js-syntax; add js-behavior; }
     # landing/** runs the CI landing job (check + phone layout) and the local
     # fingerprint idempotence guard; this was the false-green gap (review finding 1).
     printf '%s\n' "$changed" | grep -qE '^landing/' && { add landing-check; add landing-layout; add landing-fingerprint; }
@@ -226,7 +227,7 @@ if [ "$CHANGED" -eq 1 ]; then
       case "$f" in
         landing/*)
           is_selected landing-check || is_selected landing-layout || is_selected landing-fingerprint || ungated+=("$f") ;;
-        scripts/*|device/device/src/*|device/console/*)
+        scripts/*|device/device/src/*)
           is_selected js-syntax || is_selected js-behavior || is_selected console-npm || ungated+=("$f") ;;
         device/bus/*|device/record/*|device/launch/*|device/helper/*|device/installer/*)
           is_selected fmt || is_selected clippy || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || ungated+=("$f") ;;

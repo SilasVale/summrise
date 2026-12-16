@@ -1,5 +1,4 @@
-//! The device's fact documents: the host facts, the capability it advertises and the channel
-//! frame that carries them.
+//! The device's fact documents: the host facts and the capability it advertises.
 //!
 //! Split from `host.rs` (first cut). `super::*` brings the parent imports and the update story.
 
@@ -33,7 +32,7 @@ pub fn facts(data: &std::path::Path) -> serde_json::Value {
         document["helper"] = serde_json::json!({ "registered": false });
     }
     // The five-minute repair task's health, from the machine's own Task Scheduler: registered, its
-    // last run and result, and its next run. Absent when the machine could not answer; the console
+    // last run and result, and its next run. Absent when the machine could not answer; the page
     // draws no row rather than reading an unread answer as a healthy task.
     if let Some(task) = crate::repair_task::facts() {
         document["repair_task"] = task;
@@ -44,13 +43,13 @@ pub fn facts(data: &std::path::Path) -> serde_json::Value {
     (`summrise-shell.exe`, `baseline/`, `swap.result.json`) all came back absent on a machine where
     every one of them exists. Measured on DESKTOP-9VH92BJ: `C:\Program Files\Summrise\summrise-shell.exe`
     is there (1,514,496 bytes) while `/api/host` said `shell.present: false`, and that false fact is
-    what makes "is the tray installed?" unanswerable from the console. `updater::install_root_of`
+    what makes "is the tray installed?" unanswerable from the page. `updater::install_root_of`
     already makes that decision (the launcher's `--stage` mode uses it); the facts were the one caller
     still reading the raw directory. */
     let install = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(install_root_of_dir));
-    // What this build can do beyond request/answer. The console offers a terminal stream only to
+    // What this build can do beyond request/answer. The page offers a terminal stream only to
     // a device that names this capability: an older build would fail to parse the subscribe frame
     // and answer nothing at all, which is a hung stream rather than a fallback.
     document["caps"] = serde_json::json!([CAP_TERMINAL_STREAM]);

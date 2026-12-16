@@ -1,6 +1,7 @@
 //! Bearer classification and the 401 family: doors, challenges, and the exact refusal sentences.
 //!
-//! Ported from `device/console/src/mcp.rs:126-250` and `http/mcp_wire.rs:189-304`. A bearer is
+//! Ported from the retired console's MCP doors (`mcp.rs:126-250`, `http/mcp_wire.rs:189-304`);
+//! the wire shapes are unchanged. A bearer is
 //! classified only by shape here; token lookup and grant verification are control calls made by
 //! the handlers. The build helpers below turn a refusal into the closed wire `WireError` so both
 //! the handlers and their goldens use the same bytes.

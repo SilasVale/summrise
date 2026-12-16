@@ -76,6 +76,7 @@ test("check.sh command lines count, its comments do not", () => {
 test("wiring matches text signatures and package regexes, and rejects a real miss", () => {
   const commands = "cargo test --no-fail-fast -p summrise-console-page -p summrise-device";
   assert.equal(isWired([{ kind: "text", value: "summrise-console-page" }], commands), true);
+  assert.equal(isWired([{ kind: "regex", value: "(^|\\s)-p\\s+summrise-console-page(\\s|$)" }], commands), true);
   assert.equal(isWired([{ kind: "regex", value: "(^|\\s)-p\\s+summrise-console(\\s|$)" }], commands), false);
   assert.equal(isWired([{ kind: "text", value: "screenshot.mjs" }], commands), false);
 });

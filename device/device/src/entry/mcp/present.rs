@@ -1,9 +1,9 @@
 //! Pure presentation decisions for the MCP doors: `initialize`, the injected device argument, tool
 //! filtering/aliases/groups, bounded device lists, and the bounded `next` step.
 //!
-//! Ported from `device/console/src/mcp.rs` and `device/console/src/mcp/tools.rs` with two changes:
+//! Ported from the retired console's MCP presentation (`mcp.rs`, `mcp/tools.rs`) with two changes:
 //! `serverInfo.name` is [`SERVER_NAME`] (`summrise-entry`, O16), and a device is S4's [`DeviceRef`]
-//! (wire id + name + peer id) rather than the console's `(id, name)` pair.
+//! (wire id + name + peer id) rather than the legacy `(id, name)` pair.
 
 use serde_json::{json, Value};
 

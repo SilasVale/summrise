@@ -4,16 +4,17 @@
 //! ships in a build. It is the one trust anchor every signed fact — grants, routes, revocations,
 //! enrollment credentials, subkey certificates, control facts — chains to.
 //!
-//! S5 P4 moved this seam out of the retired `console.rs`: the console channel is gone, but the pin
-//! still anchors the mesh, the control role, the enrollment flow and the target admission. The
-//! environment variable keeps its name (and the build pin its value): renaming it is C5e's.
+//! S5 P4 moved this seam out of the retired `console.rs`, and C5e retired the console crate, but the
+//! pin still anchors the mesh, the control role, the enrollment flow and the target admission. The
+//! environment variable keeps its name (and the build pin its value): the env/on-disk naming
+//! contract is kept through C5e.
 
 use ed25519_dalek::VerifyingKey;
 
 /// The placeholder that ships when no console grant key was configured at build time.
 ///
 /// All-zero is not a point anybody signs with: [`parse_console_key`] refuses it by name, so a build
-/// that pins no console key accepts no console frame. This is the same compile-time seam as the
+/// that pins no key accepts no control frame. This is the same compile-time seam as the
 /// release key: a key the running service could replace at runtime would be no pin at all.
 pub(crate) const PLACEHOLDER_CONSOLE_GRANT_KEY_HEX: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";

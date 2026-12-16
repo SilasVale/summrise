@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build the console's React page and, with --check, fail when the committed page is stale.
 #
-# The page is embedded in the console binary with include_str!, so a source change that does not
-# update device/console-page/web/dist/index.html still compiles and still ships yesterday's UI. This is
+# The page is embedded in the device binary (the `summrise-console-page` crate, mounted by the
+# device entry) with include_str!, so a source change that does not update
+# device/console-page/web/dist/index.html still compiles and still ships yesterday's UI. This is
 # the gate CI runs after npm ci/typecheck/test; run it from the repository root.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

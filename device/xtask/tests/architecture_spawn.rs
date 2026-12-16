@@ -13,9 +13,9 @@ const USAGE_LINE: &str =
 const SELF_TEST_LINE: &str =
     "self-test: ok \u{2014} clean graph accepted (exit 0); core -> bus rejected (exit 1)\n";
 const OK_LINE: &str =
-    "architecture: ok \u{2014} 22 workspace packages, 4 workspace dependency edges, 0 upward\n";
+    "architecture: ok \u{2014} 21 workspace packages, 4 workspace dependency edges, 0 upward\n";
 
-const ALL_PACKAGES: [&str; 22] = [
+const ALL_PACKAGES: [&str; 21] = [
     "summrise-core",
     "summrise-protocol",
     "summrise-record",
@@ -33,7 +33,6 @@ const ALL_PACKAGES: [&str; 22] = [
     "summrise-launch",
     "summrise-device",
     "summrise-control",
-    "summrise-console",
     "summrise-console-page",
     "summrise-helper",
     "summrise-shell-policy",

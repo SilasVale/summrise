@@ -70,6 +70,7 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
             perm("summrise-mesh"),
             perm("summrise-plugin-host"),
             perm("summrise-protocol"),
+            perm("summrise-record"),
             perm("summrise-release"),
             perm("summrise-ui"),
             perm("summrise-winsec"),
@@ -80,27 +81,13 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
     ),
     // The control role: the hosted control stores, subkey-only minting and the in-process
     // router the hub entry mounts. A library over the core, protocol and mesh crates; it names
-    // neither the device app nor the console.
+    // neither the device app nor the page role.
     (
         "summrise-control",
         &[
             perm("summrise-core"),
             perm("summrise-mesh"),
             perm("summrise-protocol"),
-        ],
-    ),
-    (
-        "summrise-console",
-        &[
-            perm("summrise-bus"),
-            perm("summrise-control"),
-            perm("summrise-core"),
-            perm("summrise-mesh"),
-            perm("summrise-protocol"),
-            perm("summrise-record"),
-            perm("summrise-ui"),
-            perm("summrise-winsec"),
-            perm("summrise-winsys"),
         ],
     ),
     (

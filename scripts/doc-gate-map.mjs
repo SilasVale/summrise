@@ -106,10 +106,6 @@ const GATE_META = new Map([
   [
     "device/console-page/tests/tokens.rs",
     { gate: true, wire: [{ kind: "regex", value: "(^|\\s)-p\\s+summrise-console-page(\\s|$)" }] }
-  ],
-  [
-    "device/console/tests/api_tokens.rs",
-    { gate: true, wire: [{ kind: "regex", value: "(^|\\s)-p\\s+summrise-console(\\s|$)" }] }
   ]
 ]);
 

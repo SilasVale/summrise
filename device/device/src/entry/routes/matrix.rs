@@ -205,7 +205,9 @@ pub(crate) const MATRIX: &[Route] = &[
     route!("mcp.proxy", POST, "/mcp", Target, C3_5),
     route!("mcp.aggregate", POST, "/mcp/all", Control, C3_4),
     route!("mcp.device", POST, "/mcp/:id", Target, C3_5),
-    // Reads, streams and the installer rows.
+    // Reads and streams. C5e retired the two installer rows (`installer.facts`,
+    // `installer.download`) with the console crate: `/installer` and `/installer/download` are
+    // no longer rows, so the door answers its closed unknown-route 404.
     route!(
         "terminal.stream",
         GET,
@@ -214,14 +216,6 @@ pub(crate) const MATRIX: &[Route] = &[
         C3_6
     ),
     route!("audit.list", GET, "/audit", Control, C3_4),
-    route!("installer.facts", GET, "/installer", Control, C3_4),
-    route!(
-        "installer.download",
-        GET,
-        "/installer/download",
-        Control,
-        C3_4
-    ),
     route!("audit.export", GET, "/audit/export", Control, C3_4),
     route!("audit.source", GET, "/audit/source", Control, C3_4),
     route!("audit.day", GET, "/audit/day", Control, C3_4),

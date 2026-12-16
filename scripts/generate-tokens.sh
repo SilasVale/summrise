@@ -3,7 +3,7 @@
 #
 # The React page used to carry a hand-kept copy of the palette; sixteen of the shared names had
 # already drifted. The Rust sheet is the palette; this script writes the consumer, and
-# `generated_tokens_match_the_canonical_sheet` in device/console/tests/tokens.rs fails if the
+# `generated_tokens_match_the_canonical_sheet` in device/console-page/tests/tokens.rs fails if the
 # committed file is not the one this script would write.
 set -euo pipefail
 cd "$(dirname "$0")/.."

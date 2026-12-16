@@ -176,6 +176,17 @@ impl std::error::Error for BootCredentialError {
 /// is no flag or environment variable naming it any more. `data` must already exist (the caller's
 /// data directory); a missing file means a legacy, unpinned node.
 pub(crate) fn load(data: &Path) -> Result<Option<BootCredential>, BootCredentialError> {
+    load_at(data, pinned_key(), BOOT_CREDENTIAL_FLOOR)
+}
+
+/// The loader with an explicit root key and floor; [`load`] passes the build pin and the boot
+/// floor. Tests drive the chain and floor decisions through this seam without depending on the
+/// compile-time pin.
+fn load_at(
+    data: &Path,
+    root: Result<VerifyingKey, crate::build_pin::KeyError>,
+    floor: u64,
+) -> Result<Option<BootCredential>, BootCredentialError> {
     let path = data.join(TOKEN_FILE);
     // An absent file is the legacy unpinned node, not an error.
     match fs::metadata(&path) {
@@ -230,14 +241,13 @@ pub(crate) fn load(data: &Path) -> Result<Option<BootCredential>, BootCredential
     }
     let mut pin = None;
     if let Some((Some(envelope), subkey_certificate)) = parsed {
-        let key =
-            pinned_key().map_err(|_| BootCredentialError::CredentialKey { path: path.clone() })?;
+        let key = root.map_err(|_| BootCredentialError::CredentialKey { path: path.clone() })?;
         crate::enroll::verify_credential_chained(
             &envelope,
             subkey_certificate.as_ref(),
             node_id.as_str(),
             &key,
-            BOOT_CREDENTIAL_FLOOR,
+            floor,
             envelope.enrollment.issued_at_ms,
         )
         .map_err(|reason| match reason {
@@ -459,6 +469,174 @@ mod tests {
         assert!(
             matches!(error, BootCredentialError::Malformed { .. }),
             "the refusal is a malformed file: {error}"
+        );
+    }
+
+    const ROOT_SEED: [u8; 32] = [0x71; 32];
+    const SUBKEY_SEED: [u8; 32] = [0x72; 32];
+    const OTHER_ROOT_SEED: [u8; 32] = [0x73; 32];
+    const NOW: u64 = 1_700_000_000_000;
+    const WORKSPACE: &str = "abababababababababababababababab";
+
+    fn root() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&ROOT_SEED)
+    }
+
+    fn subkey() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&SUBKEY_SEED)
+    }
+
+    fn envelope(
+        signer: &ed25519_dalek::SigningKey,
+        node: &str,
+        epoch: u64,
+        issued_at_ms: u64,
+    ) -> summrise_protocol::enrollment::EnrollmentEnvelope {
+        use ed25519_dalek::Signer as _;
+        use summrise_protocol::enrollment::EnrollmentV1;
+        let body = EnrollmentV1::new(WORKSPACE, node, node, epoch, issued_at_ms)
+            .expect("the fixture credential body is valid");
+        let signature = summrise_mesh::keys::hex_encode(
+            &signer.sign(body.canonical_message().as_bytes()).to_bytes(),
+        );
+        summrise_protocol::enrollment::EnrollmentEnvelope {
+            enrollment: body,
+            signature,
+        }
+    }
+
+    fn write_v1(
+        data: &Path,
+        node: &str,
+        envelope: &summrise_protocol::enrollment::EnrollmentEnvelope,
+        certificate: Option<&summrise_protocol::SubkeyCertificate>,
+    ) {
+        let mut document = serde_json::json!({
+            "id": node,
+            "token": "11".repeat(32),
+            "enrollment": serde_json::to_value(envelope).expect("the envelope serializes"),
+        });
+        if let Some(certificate) = certificate {
+            document["subkey"] =
+                serde_json::to_value(certificate).expect("the certificate serializes");
+        }
+        write_token_file(data, &document.to_string());
+    }
+
+    #[test]
+    fn a_root_signed_v1_boot_credential_pins_the_workspace() {
+        let (_dir, data) = node_data("boot-credential-root-v1");
+        let identity = crate::identity::load_or_mint(&data).expect("the fixture identity mints");
+        let node_id = identity.public_hex();
+        let signed = envelope(&root(), &node_id, 3, NOW);
+        write_v1(&data, &node_id, &signed, None);
+
+        let credential = load_at(&data, Ok(root().verifying_key()), BOOT_CREDENTIAL_FLOOR)
+            .expect("a root-signed v1 credential boots")
+            .expect("a present file is a credential");
+        assert_eq!(credential.device_id, node_id);
+        assert_eq!(
+            credential.pin(),
+            Some(&WorkspacePin::from_credential(WORKSPACE, 3)),
+            "the verified credential carries the workspace and its epoch pin"
+        );
+    }
+
+    #[test]
+    fn a_chained_subkey_boot_credential_verifies_against_the_pinned_root() {
+        let (_dir, data) = node_data("boot-credential-subkey-v1");
+        let identity = crate::identity::load_or_mint(&data).expect("the fixture identity mints");
+        let node_id = identity.public_hex();
+        let certificate =
+            summrise_protocol::sign_subkey(&root(), 3, &subkey().verifying_key(), NOW);
+        let signed = envelope(&subkey(), &node_id, 3, NOW);
+        write_v1(&data, &node_id, &signed, Some(&certificate));
+
+        let credential = load_at(&data, Ok(root().verifying_key()), BOOT_CREDENTIAL_FLOOR)
+            .expect("a chained subkey credential boots")
+            .expect("a present file is a credential");
+        assert_eq!(
+            credential.pin(),
+            Some(&WorkspacePin::from_credential(WORKSPACE, 3))
+        );
+        // The floor is a live-door rule: the same stored credential under a floor above its
+        // certificate epoch is refused, while boot's epoch-0 baseline accepts it.
+        let error = load_at(&data, Ok(root().verifying_key()), 4)
+            .expect_err("a floor above the certificate epoch refuses the credential");
+        assert!(
+            matches!(error, BootCredentialError::Credential { .. }),
+            "the refusal names the credential: {error}"
+        );
+    }
+
+    #[test]
+    fn a_broken_boot_credential_chain_is_refused() {
+        let (_dir, data) = node_data("boot-credential-broken-chain");
+        let identity = crate::identity::load_or_mint(&data).expect("the fixture identity mints");
+        let node_id = identity.public_hex();
+        let subkey_signed = envelope(&subkey(), &node_id, 3, NOW);
+        let cases = [
+            (
+                "certificate signed by another root",
+                None,
+                Some(summrise_protocol::sign_subkey(
+                    &ed25519_dalek::SigningKey::from_bytes(&OTHER_ROOT_SEED),
+                    3,
+                    &subkey().verifying_key(),
+                    NOW,
+                )),
+            ),
+            (
+                "certificate epoch does not match the credential",
+                None,
+                Some(summrise_protocol::sign_subkey(
+                    &root(),
+                    2,
+                    &subkey().verifying_key(),
+                    NOW,
+                )),
+            ),
+            (
+                "subkey-signed credential without its certificate",
+                Some(&subkey_signed),
+                None,
+            ),
+        ];
+        for (label, override_envelope, certificate) in cases {
+            crate::identity::load_or_mint(&data).expect("the fixture identity mints");
+            let signed = override_envelope.unwrap_or(&subkey_signed);
+            write_v1(&data, &node_id, signed, certificate.as_ref());
+            let error =
+                load_at(&data, Ok(root().verifying_key()), BOOT_CREDENTIAL_FLOOR).expect_err(label);
+            assert!(
+                matches!(error, BootCredentialError::Credential { .. }),
+                "{label}: the refusal names the credential: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_raised_process_floor_does_not_revoke_the_stored_boot_credential() {
+        let (_dir, data) = node_data("boot-credential-raised-floor");
+        let identity = crate::identity::load_or_mint(&data).expect("the fixture identity mints");
+        let node_id = identity.public_hex();
+        let certificate =
+            summrise_protocol::sign_subkey(&root(), 3, &subkey().verifying_key(), NOW);
+        let signed = envelope(&subkey(), &node_id, 3, NOW);
+        write_v1(&data, &node_id, &signed, Some(&certificate));
+
+        let _guard = crate::node::process_floor_with_env_for_test(0, Some("7"));
+        assert_eq!(
+            crate::node::process_min_epoch(),
+            7,
+            "the live floor is raised by the deployment flag"
+        );
+        let credential = load_at(&data, Ok(root().verifying_key()), BOOT_CREDENTIAL_FLOOR)
+            .expect("the raised live floor does not revoke the stored credential")
+            .expect("a present file is a credential");
+        assert_eq!(
+            credential.pin(),
+            Some(&WorkspacePin::from_credential(WORKSPACE, 3))
         );
     }
 
