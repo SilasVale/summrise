@@ -242,16 +242,18 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2. Presence: production has NoPresence, so `/mcp/all` tools/list is the closed 503 + Retry-After.
+// 2. Presence: the hub entry attaches self presence, so its own row is online and remote rows
+// are offline. An aggregate token whose scope holds no online device (node B only) still gets
+// the closed 503 + Retry-After and writes no row.
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn fleet_tools_list_without_presence_is_closed_503_with_retry_after() {
+async fn fleet_tools_list_without_an_online_scoped_device_is_closed_503_with_retry_after() {
     let fx = Fixture::start().await;
     let before = row_counts(&fx);
     let body = jsonrpc("tools/list", Some(1), json!({}));
     let response = fx
-        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .mcp(ALL, Some(&fx.fleet_b_only), &[], body.to_string())
         .await;
     assert_eq!(response.status(), 503, "{}", response.text());
     let json = response.json();
@@ -269,7 +271,62 @@ async fn fleet_tools_list_without_presence_is_closed_503_with_retry_after() {
         retry.parse::<u64>().is_ok_and(|seconds| seconds >= 1),
         "Retry-After is a positive integer: {retry:?}"
     );
-    assert_no_new_rows("presence closed", &fx, &before).await;
+    assert_no_new_rows("no online scoped device", &fx, &before).await;
+}
+
+/// Self presence is the one presence seam: an aggregate token whose scope includes the hub
+/// selects the online hub self for `tools/list` (node B is offline), in-process, with the
+/// scope's `device` argument and no target pair. Remote-only scopes keep the closed 503 above.
+#[tokio::test]
+async fn fleet_tools_list_selects_the_online_hub_self_when_it_is_in_scope() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let body = jsonrpc("tools/list", Some(2), json!({}));
+    let response = fx
+        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let json = response.json();
+    let tools = json["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list returns tools: {json}"));
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a tool name"))
+        .collect();
+    assert!(
+        names.contains(&"state.get") && names.contains(&"files.read"),
+        "the token's tools are listed: {names:?}"
+    );
+    // The two-device aggregate scope names both machines in the injected device argument.
+    let device = tools
+        .iter()
+        .find(|tool| tool["name"] == "state.get")
+        .and_then(|tool| tool["inputSchema"]["properties"]["device"]["description"].as_str())
+        .unwrap_or_else(|| panic!("state.get carries the device argument: {tools:?}"));
+    assert!(device.contains(&fx.node_id), "node-b is in scope: {device}");
+    assert!(device.contains(&fx.hub_id), "the hub is in scope: {device}");
+
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let hub_events = fx.hub_events();
+    let row = single_ingress(&hub_events, &trace, "mcp.aggregate", &fx.hub_id, 200);
+    assert_eq!(
+        row["bytes"].as_u64(),
+        Some(response.body.len() as u64),
+        "the ingress bytes equal the response body length"
+    );
+    settle().await;
+    assert!(
+        begin_for_trace(&fx.node_events(), &trace).is_empty(),
+        "a self tools/list never reaches node B"
+    );
+    assert!(
+        begin_for_trace(&hub_events, &trace).is_empty(),
+        "tools/list writes no target audit pair"
+    );
+    assert_eq!(row_counts(&fx).node_begins, before.node_begins);
+    assert_eq!(row_counts(&fx).hub_begins, before.hub_begins);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -27,7 +27,7 @@ use summrise_control::identity::{ControlIdentity, ExchangeCredential};
 use summrise_control::role::{
     ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
 };
-use summrise_control::serve::{ControlState, DayView, FleetDay, MeshRouteBroker};
+use summrise_control::serve::{ControlState, DayView, FleetDay, MeshRouteBroker, SelfPresence};
 use summrise_control::workspace::WorkspaceId;
 use summrise_mesh::Identity;
 use summrise_protocol::{EntryCall, EntryReply, ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH};
@@ -51,7 +51,8 @@ pub(crate) struct HubRuntime {
     /// MCP-door rows and the source of the hub entry's `/audit*` reads (S4b).
     pub(crate) audit_index: Arc<AuditLog>,
     /// The control state the hub entry's in-process control router and `/health` read: the
-    /// opened role with the hub's audit bridge, mesh route broker and fact sink attached.
+    /// opened role with the hub's audit bridge, self presence, mesh route broker and fact sink
+    /// attached.
     pub(crate) control_state: ControlState,
     /// The fact sink attached to the role; the serve path attaches the mesh broadcaster to it.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -345,8 +346,10 @@ impl PendingFactSink {
 /// Assemble the control state over an opened role: the control role's action rows go to the hub
 /// audit index, route candidates come from the configured mesh broker lookup, the fact seam is
 /// attached (the serve path wires the M5 P7 mesh broadcast) and `/fleet`'s `today` counts come
-/// from the same audit day reader `/audit/day` serves. Presence, mesh readiness and identity stay
-/// at their closed defaults until their owning slices wire them.
+/// from the same audit day reader `/audit/day` serves. Presence reports the hub's own device row
+/// online for `/fleet` and `/health`; every other device stays at the closed default until remote
+/// presence (rendezvous freshness + mesh session path state) is wired. Mesh readiness and
+/// identity stay at their closed defaults until their owning slices wire them.
 fn control_state_for(
     _config: &Config,
     role: &Arc<ControlRole>,
@@ -356,6 +359,10 @@ fn control_state_for(
     let now = Arc::new(|| crate::http::now_ms().max(0) as u64);
     ControlState::new(Arc::clone(role))
         .with_audit(audit_index.clone() as Arc<dyn ControlAudit>)
+        .with_presence(Arc::new(SelfPresence::new(
+            role.workspace_id(),
+            role.hub_node_id(),
+        )))
         .with_fleet_day(Arc::new(HubFleetDay {
             audit: Arc::clone(&audit_index),
             now,
@@ -1486,7 +1493,10 @@ mod tests {
             value["devices"], 1,
             "the count comes from the opened control store"
         );
-        assert_eq!(value["online"], 0, "no presence source is wired in M3b");
+        assert_eq!(
+            value["online"], 1,
+            "self presence reports the hub's own device online"
+        );
         assert_eq!(value["control_pending"], 0, "{value}");
         assert_eq!(value["control_stuck"], 0, "{value}");
         assert_eq!(value["features"]["assertion"], 1, "{value}");
@@ -1495,13 +1505,106 @@ mod tests {
         assert_eq!(value["features"]["data_plane"], 1, "{value}");
         assert_eq!(
             value["features"]["presence_view"], 0,
-            "no presence source answers: never advertised"
+            "self presence answers online facts, not the C4-6 applied-epoch pair: never advertised"
         );
         assert_eq!(value["features"]["control_ack"], 0, "{value}");
         assert!(value["version"].is_string(), "{value}");
         assert!(
             value.get("workspace").is_none() && value.get("hub_node_id").is_none(),
             "health names no workspace or device id: {value}"
+        );
+    }
+
+    /// B1: the real hub entry's `/fleet` lists the hub's own row online through the attached
+    /// self presence, while a second registered device stays offline (remote presence —
+    /// rendezvous freshness + mesh session path state — is the remaining follow-up). The same
+    /// self-presence source is what `/health` counts.
+    #[tokio::test]
+    async fn the_hub_entry_fleet_reports_the_hub_itself_online_and_another_device_offline() {
+        let other_id = hex(&SigningKey::from_bytes(&OTHER_IDENTITY_SEED)
+            .verifying_key()
+            .to_bytes());
+        let door = crate::entry::test_support::control_door_with(|state| {
+            let control = state
+                .control
+                .as_ref()
+                .expect("the control fixture mounts the hub control state");
+            control
+                .role()
+                .devices
+                .lock()
+                .expect("devices lock")
+                .register(
+                    &other_id,
+                    &other_id,
+                    Some("other-box".to_owned()),
+                    &[0x55; 32],
+                    crate::http::now_ms().max(0) as u64,
+                )
+                .expect("the second device registers");
+        })
+        .await;
+        let admin = door.cookie(summrise_protocol::principal::Role::Admin);
+        let answer = door.call("GET", "/fleet", Some(&admin), "").await;
+        assert_eq!(
+            crate::entry::test_support::status(&answer),
+            "HTTP/1.1 200 OK",
+            "{answer}"
+        );
+        let rows: serde_json::Value =
+            serde_json::from_str(crate::entry::test_support::body(&answer)).expect("fleet JSON");
+        let rows = rows.as_array().expect("fleet is an array");
+        assert_eq!(
+            rows.len(),
+            2,
+            "the hub row plus the second registered device: {rows:?}"
+        );
+        let hub_row = rows
+            .iter()
+            .find(|row| row["id"] == door.hub_node_id.as_str())
+            .unwrap_or_else(|| panic!("the hub row is listed: {rows:?}"));
+        assert_eq!(
+            hub_row["online"], true,
+            "the hub's own row is online: {hub_row}"
+        );
+        // Self presence carries the online bit only; it invents no device facts.
+        for absent in ["services", "version", "host", "update"] {
+            assert!(
+                hub_row.get(absent).is_none(),
+                "self presence fabricates no {absent}: {hub_row}"
+            );
+        }
+        let other_row = rows
+            .iter()
+            .find(|row| row["id"] == other_id.as_str())
+            .unwrap_or_else(|| panic!("the other device row is listed: {rows:?}"));
+        assert_eq!(other_row["name"], "other-box", "{other_row}");
+        assert_eq!(
+            other_row["online"], false,
+            "remote presence is not wired, so the other device stays offline: {other_row}"
+        );
+
+        // The same self presence is the one `/health` counts.
+        let health = crate::entry::test_support::http(
+            door.address,
+            &crate::entry::test_support::get("localhost", "/health"),
+        )
+        .await;
+        assert_eq!(
+            crate::entry::test_support::status(&health),
+            "HTTP/1.1 200 OK",
+            "{health}"
+        );
+        let health: serde_json::Value =
+            serde_json::from_str(crate::entry::test_support::body(&health)).expect("health JSON");
+        assert_eq!(health["devices"], 2, "{health}");
+        assert_eq!(
+            health["online"], 1,
+            "only the hub's own row is online: {health}"
+        );
+        assert_eq!(
+            health["features"]["presence_view"], 0,
+            "the C4-6 applied-epoch/delivery-ledger pair stays unadvertised: {health}"
         );
     }
 

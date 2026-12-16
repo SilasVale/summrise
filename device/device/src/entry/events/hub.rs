@@ -8,11 +8,12 @@
 //! attempt and never a decision.
 //!
 //! **Presence.** Who is online comes from the control role's [`summrise_control::serve::Presence`]
-//! seam (the same source `/health` and `/fleet` read). With no presence source wired the seam
-//! reports every device offline, so the hub's production feed follows only its own journal — the
-//! fleet becomes multi-device the moment the presence source (S4b) is attached, with no change
-//! here. The trait and merge engine are complete and tested with a real two-device fixture; no
-//! online presence is ever invented at this layer.
+//! seam (the same source `/health` and `/fleet` read). The hub entry attaches self presence,
+//! which reports the hub's own row online and every other device at the closed default; until
+//! remote presence is wired the hub's production feed therefore follows only its own journal —
+//! it becomes multi-device when remote presence (rendezvous freshness + mesh session path state)
+//! is attached, with no change here. The trait and merge engine are complete and tested with a
+//! real two-device fixture; no online presence is ever invented at this layer.
 //!
 //! The remote dial itself ([`dial_follow`]) is split out so the two-device no-console fixture
 //! exercises exactly the production credential, route check, dial, handshake and ingress row
@@ -298,8 +299,8 @@ pub(crate) fn hub_fleet(
 
 impl HubFleet {
     /// The workspace's registered devices, self included, with presence marking each online.
-    /// With no control state the fleet is self-only; with no presence source every other device
-    /// is offline (the seam's closed default).
+    /// With no control state the fleet is self-only; with self presence every other device is
+    /// offline (the seam's closed default) until remote presence is wired.
     fn fleet_targets(&self, _viewer: &EventViewer) -> Vec<EventTarget> {
         let mut targets = vec![EventTarget {
             device: self.self_device.clone(),
