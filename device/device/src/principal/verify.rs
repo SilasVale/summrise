@@ -14,7 +14,7 @@ pub(crate) fn verify(
     ctx: AssertionContext<'_>,
     replay: &ReplayLog,
 ) -> Result<AdmittedPrincipal, PrincipalRefusal> {
-    let key = crate::console::pinned_console_key().ok();
+    let key = crate::build_pin::pinned_console_key().ok();
     verify_with_key(credential, ctx, replay, key.as_ref())
 }
 

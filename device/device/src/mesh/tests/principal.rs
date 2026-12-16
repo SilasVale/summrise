@@ -121,7 +121,7 @@ async fn principal_dial_setup(
         device(&format!("{label}-b"), &broker, Some(relay)),
     );
     let (serving, seen) = recording_target(&target).await;
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     (dialer_device, target, dialer, route, serving, seen)
@@ -283,12 +283,8 @@ async fn two_serving_devices_dial_each_other_and_each_callee_audits_one_traced_p
         device("mesh-e2e-mutual-a", &broker, Some(relay)),
         device("mesh-e2e-mutual-b", &broker, Some(relay)),
     );
-    // Both devices serve, with the route door on: each direction's callee checks the route
-    // the caller's dialer already checked.
-    let mut a = a;
-    let mut b = b;
-    a.link.route = true;
-    b.link.route = true;
+    // Both devices serve: each direction's callee checks the route the caller's dialer already
+    // checked (the route door is unconditional since S5 P4).
     let _a_serving = start_serving(&a).await;
     let _b_serving = start_serving(&b).await;
 
@@ -338,7 +334,7 @@ async fn two_serving_devices_dial_each_other_and_each_callee_audits_one_traced_p
     crate::mcp::reset_authorize_calls();
 
     // A dials B on a signed one-shot route.
-    let mut a_dialer = dialer(&a, true);
+    let mut a_dialer = dialer(&a);
     a_dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route_ab = route_with_epoch(&a.peer_id(), &b.peer_id(), u64::MAX);
     let grant_b = grant_for(&b.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -363,7 +359,7 @@ async fn two_serving_devices_dial_each_other_and_each_callee_audits_one_traced_p
     assert_eq!(dialed_ab.peer_id, b.peer_id());
 
     // B dials A back, on its own signed one-shot route, while A is still serving.
-    let mut b_dialer = dialer(&b, true);
+    let mut b_dialer = dialer(&b);
     b_dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route_ba = route_with_epoch(&b.peer_id(), &a.peer_id(), u64::MAX);
     let grant_a = grant_for(&a.peer_id(), &["state.get"], now_ms() + 60_000);

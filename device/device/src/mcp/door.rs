@@ -6,7 +6,6 @@ use super::*;
 pub(crate) enum Arrival {
     Loopback,
     Panel,
-    Console,
     Mesh,
 }
 
@@ -16,7 +15,6 @@ impl Arrival {
         match self {
             Arrival::Loopback => "loopback",
             Arrival::Panel => "panel",
-            Arrival::Console => "console",
             Arrival::Mesh => "mesh",
         }
     }
@@ -26,7 +24,6 @@ impl Arrival {
         match self {
             // The panel is this machine's operator, exactly as the install-token surface is.
             Arrival::Loopback | Arrival::Panel => Transport::Loopback,
-            Arrival::Console => Transport::Console,
             // A mesh peer is remote however it was reached, so an absent grant is `NoGrant` rather
             // than the loopback default deny.
             Arrival::Mesh => Transport::Relay,
@@ -43,9 +40,8 @@ pub(crate) enum Caller<'a> {
         peer: Option<&'a str>,
         trace: Option<&'a str>,
     },
-    // The variant lands before the console's frame format switches to it (both must ship
-    // together); until then only the test constructs it.
-    #[allow(dead_code)]
+    // The token-scope caller: a scoped token arrives over the mesh through `entry`'s self-device
+    // door (the console channel that also carried it retired with S5 P4).
     Console {
         token_id: &'a str,
         scopes: &'a [String],
@@ -75,7 +71,7 @@ impl<'a> Caller<'a> {
             Caller::Granted { arrival, .. } => Holder {
                 kind: match arrival {
                     Arrival::Mesh => HolderKind::Mesh,
-                    Arrival::Loopback | Arrival::Panel | Arrival::Console => HolderKind::Grant,
+                    Arrival::Loopback | Arrival::Panel => HolderKind::Grant,
                 },
                 token_id: None,
             },
@@ -95,7 +91,7 @@ impl<'a> Caller<'a> {
             Caller::Principal { arrival, .. } => Holder {
                 kind: match arrival {
                     Arrival::Mesh => HolderKind::Mesh,
-                    Arrival::Loopback | Arrival::Panel | Arrival::Console => HolderKind::Grant,
+                    Arrival::Loopback | Arrival::Panel => HolderKind::Grant,
                 },
                 token_id: None,
             },

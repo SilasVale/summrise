@@ -11,13 +11,13 @@ The hub is the device runtime:
 
 - **`summrise-device`** advertises the built-in capabilities (terminal, files, browser, runs, screen,
   host, and the rest in `device/core/src/registry.rs`), executes their tools, writes the audit row and
-  serves MCP over loopback and the console channel with one authorization check. It also hosts
+  serves MCP over loopback and the mesh (one MCP surface, one authorization check). It also hosts
   plugins: each installed plugin is an MCP server child process, and its tools are advertised behind
   the same endpoint as `<namespace>.<tool>`, under the same token and in the same record.
 - **`summrise-launch`** starts, restarts, updates and repairs the app. It is the only process that
   writes `<install>/summrise-device.exe`, so an update cannot race the process it replaces.
-- **`summrise-console`** is the remaining console service: the device channel, the staged
-  installer and (until C5e retires it) the legacy stores. It keeps no browser session: a browser
+- **`summrise-console`** is the remaining console service: the staged installer and (until C5e
+  retires it) the legacy stores. It keeps no browser session: a browser
   signs in at the hub entry, and the console believes only the entry principal the entry
   dispatched in-process. It does not serve the page, execute tools or own plugin state.
 - **`summrise-helper`** is the Electron-owned Windows native child: it launches Chrome in the
@@ -53,11 +53,11 @@ checks the profile after resolving the target and refuses `-32001` with a `works
 audit row; the admin-only policy and grant setters write `workspace.policy` and `workspace.grant`
 rows (#192).
 
-A device announces the services it offers on its channel: its status frame carries an optional,
-versioned registration of at most 64 validated names. The console keeps them in an in-memory
-directory keyed by workspace and device id, bounded to 64 names per device and 4096 in total, and
-drops a row once the channel is no longer online - a registration is the device's whole claim, so a
-reconnect that offers less keeps nothing old (#185, #189). A service name resolves the aggregate MCP
+A device's node view announces the services it offers: an optional, versioned registration of at
+most 64 validated names (`node::registration`). The console channel that used to stream that
+registration and key an in-memory directory by workspace and device id retired in S5 P4; the
+registration remains the device's own fact, and the control role's directory is the service-name
+source the entry's MCP doors resolve through. A service name resolves the aggregate MCP
 `device` argument inside one workspace only: exact device id first, then a unique device name, then
 a unique service; several machines offering the name are refused as ambiguous rather than guessed,
 and the token's allow-list narrows the matches first (#190). The fleet list and the page's device
@@ -75,19 +75,19 @@ directory, no signed page-subkey/manifest chain and
 no runtime page override: a page change ships in the next signed device release. The console
 mounts none of these paths and answers every page-shaped path with a plain 404 (C5c-3).
 
-**The data-plane cutover is staged.** A node-to-node call can travel the console relay (the
-console forwards every frame) or a mesh route (the caller dials the callee with a signed
-`RouteGrant v1`; the route says *where*, and the callee still makes the one authorization
-decision and writes the one audit row). `SUMMRISE_P6_CUTOVER` names the stage: `legacy` (the
-rollback, and the default), `shadow` (the relay answers, a route is observed beside it) or
-`cutover` (a route when one can be issued, the relay otherwise, so one call always falls back).
-`GET /health` reports both the stage (`features.cutover`) and the plane a call actually takes
-(`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
-call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
+**The mesh is the only data plane (S5 P4).** The console relay and the device→console channel it
+served are gone: there is no outbound channel, no console `channels` module and no staged cutover.
+A node-to-node call travels a mesh route (the caller dials the callee with a signed `RouteGrant
+v1`; the route says *where*, and the callee still makes the one authorization decision and writes
+the one audit row), and a device serves on the mesh when `--mesh-broker` is configured.
+`SUMMRISE_P6_CUTOVER`, `ROUTE_ISSUER_AVAILABLE` and the `/health` `features.cutover` /
+`features.data_plane` members were deleted with the cutover: there is no dual path and rollback is
+the previous signed release. The console's `/health` keeps only `status`, `devices`, `uptime_s` and
+`version`; the hub entry's `/health` is the one that reports the entry's aggregate facts.
 
 **Journal events (`/events`) are entry-local and console-free (S3b).** Each device's
-`summrise-bus` journal is the only authority for its rows; no console process, console relay or
-shared upstream feed sits on the path. The hub entry's `GET /events` (cookie-gated, one verify
+`summrise-bus` journal is the only authority for its rows; no console process, console relay (retired
+in S5 P4) or shared upstream feed sits on the path. The hub entry's `GET /events` (cookie-gated, one verify
 per open) follows the hub's own journal in-process and, for every other workspace device the
 control presence seam lists online, one `events.follow` stream over the mesh: the node's
 `events.follow` internal route (`Kind::Req` open, `Kind::Stream` chunks carrying `hello` +
@@ -154,35 +154,30 @@ grows, so this section cites symbols, not lines (r48 audit m2).
 
 | Role | What it answers | State it owns | Persisted |
 |---|---|---|---|
-| Directory | Which devices serve a service name, inside one workspace | The names each live channel registered, bounded 64 per device and 4096 total (`directory.rs`) | No |
+| Directory | Which devices serve a service name, inside one workspace | The names a device registers, bounded 64 per device and 4096 total; the console channel that streamed them retired in S5 P4 | No |
 | Token minting | Permanent API tokens: create, rotate, revoke; the grant they exchange for | `tokens.json` (hashes only), the Ed25519 grant key, the workspace policy and grants | Yes |
-| Relay | MCP calls, terminal and frame streams to devices over their outbound channel | Device sockets and presence, in-flight calls, streams, transactions, frame feeds. The only stateful hop. | No |
+| Relay | Retired with the console channel (S5 P4): the relay no longer exists; the mesh is the transport | — | No |
 
-- **Directory.** `device/console/src/directory.rs` is the in-memory map keyed by
-  `(workspace, device)`, with `register`/`replace`/`remove`/`resolve`/`list`/`holders`. The
-  relay's channel registry (`device/console/src/channels.rs`) feeds it from the device
-  status frame, clears a device's row on close, and reads it through `services` and
-  `route_service`; the console's `resolve_service` library seam (kept for the P4 router role; no
-  route mounts it) is the consumer, and the entry's MCP doors resolve through the control role's
-  directory. A
-  registration exists only while the channel is online: presence is the evidence the name is still
-  served. The device registry (`devices.rs`, persisted `devices.json`) is identity and outlives a
-  restart; the directory is a claim that expires with the socket.
+- **Directory.** The console channel registry that used to feed the service directory from the
+  device status frame retired in S5 P4, together with the console relay and the `resolve_service`
+  library seam. The entry's MCP doors resolve through the control role's directory, and the
+  device's registration (`node::registration`) remains the device's own claim of what it offers.
+  The device registry (`devices.rs`, persisted `devices.json`) is identity and outlives a restart.
 - **Token minting.** `device/console/src/tokens.rs` owns the store: `Token`, the mint `issue`,
   `hash_token`, and `Tokens` with `create`, `rotate`, `revoke`, `find_by_hash` and `mark_used`.
   The routes are in `device/console/src/http.rs` (`list_tokens`, `create_token`, `rotate_token`,
   `revoke_token`); a presented token is exchanged for a grant there (`live_token`,
   `token_scope`), and signed by `grants::sign` (`device/console/src/grants/`). The grant key is
   the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify_configured`).
-- **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
-  in-flight calls, streams and the directory; the device channel route is `device_channel` in
-  `device/console/src/http/registration.rs`. S5 P2/P3 retired the Ops workspace, the console's
-  MCP doors, the terminal stream and the live tool catalogue; T4b retired the audit/journal read
-  exchange that rode the channel; C5c-5 retired the console `/auth` exchange boundary and its
-  browser session. After T4b/C5c-5 the channel has no remaining console wire consumer: it leaves
-  with C5d's channel stack. The remaining bearer readers are `device/console/src/mcp.rs`
-  (`bearer_value` for the denial log's credential fingerprint) and the channel's device-token
-  check in `http/identity.rs`; the console keeps no transaction book (`TxnBook` left with T4b).
+- **Relay (retired, S5 P4).** `device/console/src/channels.rs` (`ChannelRegistry`) and the
+  device channel route left with the console channel stack: the mesh is the only data plane and
+  `/devices/:id/channel` is a plain 404 at the console and at the hub entry. S5 P2/P3 retired the
+  Ops workspace, the console's MCP doors, the terminal stream and the live tool catalogue; T4b
+  retired the audit/journal read exchange that rode the channel; C5c-5 retired the console
+  `/auth` exchange boundary and its browser session. The remaining bearer readers are
+  `device/console/src/mcp.rs` (`bearer_value` for the denial log's credential fingerprint) and
+  the token check in `http/identity.rs`; the console keeps no transaction book (`TxnBook` left
+  with T4b).
 
 **Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
@@ -237,8 +232,8 @@ device/
   record/            the record: one SQLite database per process, a row per event, one sequence
   bus/               the record's change feed: envelopes, sequence, replay-then-live subscription
   launch/            the supervisor and the only writer of the app binary
-  device/            the app: capabilities, local HTTP/MCP, the console channel, the plugin host
-  console/           the remaining console service: the device channel, the installer, legacy stores; no page, no browser session
+  device/            the app: capabilities, local HTTP/MCP, the mesh transport, the plugin host
+  console/           the remaining console service: the installer, legacy stores, `/health`; no page, no browser session, no device channel
   console-page/      the embedded static page role: the built page and its brand assets (the entry serves it)
   console-logic/     the console page's decisions, in Rust
   mesh/              the device-to-device mesh: pinned QUIC identities, frames, a signed rendezvous
@@ -287,11 +282,12 @@ so the address bar settles on the real destination after one navigation.
 ## Console HTTP routes
 
 The console serves one HTTP surface from its control role in
-`device/console/src/http/console.rs`: **4 method+path pairs over 4 paths** — `/health`,
-`/devices/:id/channel`, `/installer` and `/installer/download` — after S5 P2/P3 retired the Ops
-rows, the console MCP doors, the terminal stream, `/activity/shot` and `/fleet/:id/tools`, T4b
-retired the eight J rows (`/audit*`, `/journal*`, `/denials`) and C5c-5 retired the four browser
-session rows (`/auth`, `/session`, `/logout`, `/join`). The complete table — each row's auth class,
+`device/console/src/http/console.rs`: **3 method+path pairs over 3 paths** — `/health`, `/installer`
+and `/installer/download` — after S5 P2/P3 retired the Ops rows, the console MCP doors, the terminal
+stream, `/activity/shot` and `/fleet/:id/tools`, T4b retired the eight J rows (`/audit*`,
+`/journal*`, `/denials`), C5c-5 retired the four browser session rows (`/auth`, `/session`,
+`/logout`, `/join`), and S5 P4 retired the device channel (`/devices/:id/channel`, now a plain 404).
+`/health` reports only `status`, `devices`, `uptime_s` and `version`. The complete table — each row's auth class,
 purpose and response shape,
 grouped by area, plus every public route and its justification — is
 [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
@@ -304,10 +300,10 @@ The workspace root key signs short-lived, portable principal assertions and a de
 offline: a call can name a principal without the device trusting the console for the decision.
 Since C5b M3b the assertion mint and its key live in the control role (`summrise-control`), mounted
 in-process by the hub entry; the console no longer serves `POST /principal/assertion`, and
-[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries no mint row. The console keeps only the forwarding
-side of the credential on its MCP frame path (`SUMMRISE_C1_ASSERTIONS=1`), and a device reads the
-credential frame member with `SUMMRISE_C1_VERIFY=1`; with either flag off the legacy path is
-unchanged, and the token and grant paths are untouched. The console keeps no browser session
+[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries no mint row. S5 P4 retired the console channel that
+forwarded the credential and the `SUMMRISE_C1_ASSERTIONS` / `SUMMRISE_C1_VERIFY` flags: a device
+verifies the credential frame member unconditionally on every door, and the token and grant paths
+are untouched. The console keeps no browser session
 (C5c-5): `/auth`, `/session`, `/logout` and `/join` are closed 404s here, the entry owns browser
 sign-in, and the console reads no cookie or operator token.
 
@@ -326,39 +322,43 @@ mint reads no destructive flag from the request.
 
 ## Presence and bounded credential age
 
-Presence and revocation answer one question: what may the console or a device still believe about a
-peer it cannot see? Three numbers bound it, and each is a constant in the code rather than a
-policy:
+Presence and revocation answer one question: what may the hub entry or a device still believe about
+a peer it cannot see? S5 P4 retired the console's channel registry and its 150 s presence window.
+The hub entry's control state attaches self presence (`summrise_control::serve::SelfPresence`): the
+hub's own registered row is online for `/fleet` and `/health`, and every other device gets the
+closed default (offline, no services, version, host or tools). Remote presence — rendezvous
+freshness plus mesh session path state, per the final spec — is the remaining follow-up: `/fleet`
+remote rows stay offline until it is, and `features.presence_view` stays 0 (it is the C4-6
+applied-epoch/delivery-ledger pair, not the fleet online flag). Mesh registration and broker lookups
+are *candidate liveness* - they answer "can a dial reach this peer", never "is this machine
+present" - and they write no audit row and add no second online answer to the page. `GET
+/fleet/:id/mesh` is the registration read; `GET /fleet` is presence.
+
+**Broker health is liveness, and the endpoint view says only that.** The broker's `GET /health`
+answers `{v, service, status}` - it names the service and nothing about its table: no peer id, no
+registration count. The console's `GET /mesh` keeps the legacy `broker` and adds
+`brokers: [{url, reachable}]`, one address-and-boolean per configured endpoint, and
+`GET /fleet/:id/mesh` asks every broker: `reachable` is true when any holds a fresh registration,
+a broker that does not answer is named per endpoint (`broker_unreachable`/`broker_timeout`), and a
+stale registration is still only candidate liveness - never presence.
+
+The console's `/health` is unauthenticated by design and aggregate-only: `status`, `devices`,
+`uptime_s` and `version`, never a workspace, device, service or principal name. The hub entry's
+`/health` carries the aggregate control facts (`control_pending`, `control_stuck`,
+`features.presence_view`) and the operator-scoped `/fleet` carries the per-device epoch view
+(`epoch`, `epoch_confirmed_at_ms`).
 
 | Bound | Value | Meaning |
 |---|---|---|
-| Presence window | 150 s (`PRESENCE_WINDOW`, `device/console/src/channels.rs`) | A device is online only while a frame arrives on its live channel inside the window. An open socket is not presence: a channel silent past the window is offline, its service-directory rows are dropped at read time, and it routes no call. |
-| Epoch gate | 60 s (`CONTROL_GATE`; retried every 10 s, `CONTROL_RETRY_INTERVAL`) | Every epoch bump is queued for each device of the workspace and re-sent until the device acknowledges the epoch it applied. A fact still unapplied after the gate is counted stuck, never silently dropped. |
-| Epoch credential age | 10 min (`MAX_EPOCH_CREDENTIAL_AGE_MS`) plus 5 min clock skew (`CLOCK_SKEW_MS`, `device/core/src/grant.rs`) | An epoch-bearing grant or assertion may not outlive the revocation window. The console refuses to sign one longer and clamps an assertion's TTL to it; a device refuses one whose remaining life or age proves it older, with the fieldless code `credential_age`. An epoch-0 credential keeps the legacy ceiling: it carries no revocation claim. |
-
-Presence is one fact per (workspace, device), held by the process that owns the device's
-WebSocket - the relay's `ChannelRegistry`. `online_for(workspace, device)` and
-`presence_view(workspace)` in `device/console/src/channels.rs` are the only reads. A workspace
-that does not own the channel gets the unknown device's answer - `online: false`, no services, no
-error - so a foreign id is never an existence oracle. The view is bounded (`MAX_PRESENCE_ROWS` =
-1024 rows; a larger fleet sets `truncated`), and `/fleet`/`/fleet/:id` serialise from it rather
-than from a second walk of the channel map. The service directory stays derived: a registration
-exists only while the channel is online.
-
-`/health` is unauthenticated by design, so it is aggregate-only: counts, the presence window
-(`presence_window_ms`), the epoch credential-age bound (`max_epoch_credential_age_ms`) and the
-control ledger's totals (`control_pending`, `control_stuck`) - never a workspace, device, service
-or principal name. The operator-scoped `/fleet` carries the per-device view: the epoch a device
-reported applying (`epoch`), when that pin was confirmed (`epoch_confirmed_at_ms`, omitted when the
-console never saw one) and whether a fact is still owed (`control_pending`).
+| Epoch gate | 60 s (`CONTROL_GATE`; retried every 10 s, `CONTROL_RETRY_INTERVAL`) | Every epoch bump is queued for each device of the workspace and re-sent until the device acknowledges the epoch it applied. A fact still unapplied after the gate is counted stuck, never silently dropped. S5 P4 retired the console channel's delivery obligation and `SUMMRISE_C4_CONTROL_ACK`; control delivery over the mesh is the C4/C5 follow-up. |
+| Epoch credential age | 10 min (`MAX_EPOCH_CREDENTIAL_AGE_MS`) plus 5 min clock skew (`CLOCK_SKEW_MS`, `device/core/src/grant.rs`) | An epoch-bearing grant or assertion may not outlive the revocation window. The control role refuses to sign one longer and clamps an assertion's TTL to it; a device refuses one whose remaining life or age proves it older, with the fieldless code `credential_age`. An epoch-0 credential keeps the legacy ceiling: it carries no revocation claim. |
 
 A refusal names nothing either. `stale_epoch` (the credential's epoch is below the device's pin),
 `epoch_unconfirmed` (equal to it, but no signed fact confirmed the pin after an offline bump) and
 `credential_age` are closed codes; the denial audit row carries the code as its `detail` and no
 principal id, workspace or epoch number. Control frames are not calls: they write no journal or
 audit row. The device-side halves of the age and unconfirmed rules are behind
-`SUMMRISE_C4_MAX_AGE=1` and `SUMMRISE_C4_EPOCH_CONFIRM=1`; `SUMMRISE_C4_CONTROL_ACK=0` is the
-console's documented rollback to one best-effort control write.
+`SUMMRISE_C4_MAX_AGE=1` and `SUMMRISE_C4_EPOCH_CONFIRM=1`.
 
 **The C4 flags.** Two device flags bound what an epoch-bearing credential may claim, and both
 default off. `SUMMRISE_C4_MAX_AGE=1` holds every epoch-bearing grant and assertion this device
@@ -368,14 +368,8 @@ doors (`device/device/src/remote.rs`, `principal.rs`). A legacy
 epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
 `SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
 been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
-
-The console's one C4 flag points the other way: `SUMMRISE_C4_CONTROL_ACK` is **on by default**,
-because the epoch-delivery obligation (write the signed control frame, retry it every
-`CONTROL_RETRY_INTERVAL`, stop once the device's status frame reports the epoch applied) is what
-C4-4 promises. `SUMMRISE_C4_CONTROL_ACK=0` is the rollback: no retry, each fact written once as
-before, while the device's status epoch member stays additive and ignored. The owed/applied
-ledger is bounded by registration, not by process lifetime: a channel that closes or a device
-that is revoked drops its entries (`device/console/src/channels.rs`).
+The console's `SUMMRISE_C4_CONTROL_ACK` flag retired with the console channel (S5 P4); the device's
+status epoch member remains additive and ignored.
 
 **Peer revocation is a control-plane fact, never a mesh authority.** `PeerRevocations v1`
 (`device/protocol/src/revocations.rs`) is a full, signed snapshot of revoked peer ids with its own
@@ -389,7 +383,7 @@ passes, never a second authorization function: a revoked peer is closed at chann
 dropped at relay-note intake before a serve slot, `remote::admit` refuses it as `revoked_peer`
 (one audit pair, `authorize` never reached), an outbound dial records one ingress row with
 `refused: revoked_peer` and opens nothing, and the router issues no `RouteGrant` to a revoked
-target (the caller sees the existing `Unknown` collapse, the console writes one denial row with
+target (the caller sees the existing `Unknown` collapse, the control role writes one denial row with
 detail `revoked_peer`). Brokers and relays never enforce it: they hold no trust root. The device
 rollback is `SUMMRISE_C2_REVOCATIONS=0` (frames ignored, file retained): inside that window an
 unreadable pin opens, while a pin that verifies on load still refuses exactly its list; with no
@@ -398,9 +392,11 @@ file and must not be read as enforcement. The flag
 is read on every call, so switching it takes a restart, and dropping it restores enforcement from
 the retained file with no residue. Revocations issued inside the window are dropped unpersisted
 and take effect only after the flag is removed, the device restarts and a snapshot is re-offered.
-Fail-closed holds whenever a pin file is on disk: a boot that cannot verify it — no pinned key, no
-workspace pin, or no console link — marks it unreadable at startup and refuses every peer until a
-verified load clears the mark; only a build that has never pinned, with no file on disk, keeps the
+Fail-closed holds whenever a pin file is on disk: a boot that cannot verify it — no pinned key or no
+workspace pin — marks it unreadable at startup and refuses every peer until a verified load clears
+the mark; S5 P4 moved that verified load from the retired console attach path into the router's
+service construction (`arm_revocation_pin_from_disk`), where the build root pin and boot pin are
+both present; only a build that has never pinned, with no file on disk, keeps the
 unpinned fail-open semantics. Deleting `peer-revocations.json` while running clears nothing in
 memory; the last-resort recovery is stop, delete, restart. The flag reaches only the device side's
 gates: the console's own snapshot is a separate store with no such env, so its router, aggregate,
@@ -421,10 +417,11 @@ The gallery is `/tmp/console-react-shot/r13/index.html`.
 
 ## The mesh data plane (P5)
 
-The device mesh (`device/mesh`) is a second transport to the same MCP surface: a peer reaches a
-device over QUIC (direct) or the TCP relay, and the callee verifies the frame exactly as the console
-channel does. The console relay stays live until P6; a mesh call is additive, and a device serves on
-the mesh only when `--mesh-broker` is configured.
+The device mesh (`device/mesh`) is the transport to the MCP surface now that the console channel
+and relay retired (S5 P4): a peer reaches a device over QUIC (direct) or the TCP relay, and the
+callee verifies the frame exactly as any other door does. The dial and the route binding are
+unconditional (`SUMMRISE_P5_DIAL`/`SUMMRISE_P5_MESH` retired); a device serves on the mesh only when
+`--mesh-broker` is configured.
 
 **Presence has one source.** The console's workspace-keyed directory and live device channels are
 retired. The hub entry's control state attaches self presence
@@ -459,13 +456,11 @@ token: a call with a route and no grant is refused as `NoGrant`, exactly as toda
 | mesh frame | 1 MiB (`MAX_FRAME_BYTES`), refused from the length prefix before the body is read |
 | mesh sessions | 64 served sessions; broker 64 KiB/row, 4096 rows, 32 requests/target, 4096 queued |
 | relay | bounded duplex, TLS inside the splice, ciphertext only, pair cap and pair timeout: `Busy`, not a queue |
-| console channel | 64 queued frames, 32 in flight per device, 5 s send, 30 s reply, 2 s reconnect wait |
 | terminal stream | 64 live streams, 20 s parked read |
 
 A slow reader applies backpressure; a full queue is a typed `Busy`, never unbounded growth. The
-caller side is gated by `SUMMRISE_P5_DIAL=1`; the callee-side flag (`SUMMRISE_P5_MESH`) and the
-route-binding fixtures are P5-3's slice (`r48-p5-callee-single-pass`), so this section describes the
-contract, not a deployed enablement.
+caller dial and the callee-side route binding are unconditional since S5 P4 retired the
+`SUMMRISE_P5_DIAL`/`SUMMRISE_P5_MESH` flags; rollback is the previous signed release.
 
 ## Where things are
 
@@ -486,9 +481,9 @@ authenticates a connection, never an authorization input.
 
 **The grant key is pinned in the device at build time; its seed never leaves the console.**
 `summrise-device` embeds the grant *public* key as `CONSOLE_GRANT_KEY_HEX`, taken from
-`SUMMRISE_CONSOLE_GRANT_KEY` at compile time (`device/device/src/console.rs`); a build that pins
-only the all-zero placeholder accepts no console frame, because `parse_console_key` refuses the
-placeholder by name. The matching seed lives only with the console, read once at startup from the
+`SUMMRISE_CONSOLE_GRANT_KEY` at compile time (`device/device/src/build_pin.rs`, moved there from
+the retired `console.rs` by S5 P4); a build that pins only the all-zero placeholder accepts no
+console frame, because `parse_console_key` refuses the placeholder by name. The matching seed lives only with the console, read once at startup from the
 required `--grant-key-file` by `load_grant_key` (`device/console/src/config.rs`), which refuses a
 grant-key file another account can read. There is no runtime reload on the device side: rotating
 this key means rebuilding devices with a new `SUMMRISE_CONSOLE_GRANT_KEY` — a new trust-root

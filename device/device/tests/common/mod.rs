@@ -6,16 +6,17 @@
 //! public types: role file, epoch-1 subkey custody, hub/node/ghost devices, fleet/device/expired/
 //! stale/member tokens, and one presented grant. No console process or console channel is used:
 //! the hub entry is driven over plain loopback HTTP. Node B boots its workspace pin from a seeded
-//! enrollment credential (the M5 pin source); its console URL is a dead loopback port and no
-//! channel is ever opened, because a node without a pinned workspace refuses every principal.
+//! enrollment credential (the M5 pin source); S5 P4 retired the console link, so no `console.json`
+//! link is seeded for the node, and a node without a pinned workspace refuses every principal.
 //!
 //! **Node B's pin is data-only fixture setup.** The enrollment credential in
-//! `<node data>/console-token.json` and the dead loopback URL in `console.json` are just the two
-//! files M5's boot reads; no console process or channel is started, and no production path is
-//! altered. M5 D8 makes a persisted `workspace-pin.json` floor-only (no credential pin body) until
-//! a later boot source exists, so the real restart path must still be covered by a dedicated test
-//! once that pin source lands. This fixture deliberately keeps the enrollment credential as
-//! test data rather than adding a production hack; see the S4/O18 report addendum for the handoff.
+//! `<node data>/console-token.json` is the console-free boot source the device reads directly at
+//! start (with the node's seeded `identity.key` matching its `id`); no console process or channel
+//! is started, and no production path is altered. M5 D8 makes a persisted `workspace-pin.json`
+//! floor-only (no credential pin body) until a later boot source exists, so the real restart path
+//! must still be covered by a dedicated test once that pin source lands. This fixture deliberately
+//! keeps the enrollment credential as test data rather than adding a production hack; see the
+//! S4/O18 report addendum for the handoff.
 //!
 //! ## Build-time root pin
 //!
@@ -35,7 +36,7 @@
 //! but a stale target can survive), rebuild it:
 //!
 //! ```text
-//! touch device/device/src/console.rs
+//! touch device/device/src/build_pin.rs
 //! cargo test --offline --manifest-path device/Cargo.toml -p summrise-device --test mcp_hub
 //! ```
 //!
@@ -644,10 +645,11 @@ impl Fixture {
             drop(tokens);
             drop(devices);
 
-            // Seed node B's enrollment credential as a node's verified console token file: it
-            // is the one supported source of the node's in-memory workspace pin body. No console
-            // process or channel exists; the seeded link points at a dead loopback port and the
-            // node's channel task never reaches anything.
+            // Seed node B's enrollment credential as the node's console-free boot pin source: it
+            // is the one supported source of the node's in-memory workspace pin body (S5 P4 reads
+            // it directly at start; the node's identity.key above matches the `id` it names). No
+            // console process or channel exists, and no deployment link is seeded: the retired
+            // console URL is not a fixture fact any more.
             let minted = role
                 .mint_enrollment(&node_id, &node_id, now)
                 .expect("the node enrollment credential mints");
@@ -666,15 +668,6 @@ impl Fixture {
                 &token_path,
                 &serde_json::to_string(&token_doc).expect("the node token serializes"),
             );
-            write_private(
-                &node_data.join("console.json"),
-                &serde_json::to_string(&json!({
-                    "url": "http://127.0.0.1:9",
-                    "token_file": token_path.to_string_lossy(),
-                }))
-                .expect("the node console seed serializes"),
-            );
-
             // Presented grant for node B under the epoch-1 subkey.
             let signed = role
                 .mint_grant(
@@ -744,7 +737,6 @@ impl Fixture {
             .arg("--mesh-relay")
             .arg(relay_addr.to_string());
         let mut hub_child = spawn_logged(&mut hub_cmd, &hub_logs, "hub");
-        node_cmd.env("SUMMRISE_NODE", "1");
         let mut node_child = spawn_logged(&mut node_cmd, &node_logs, "node");
 
         let hub_entry_url = format!("http://{entry_addr}");
@@ -1417,18 +1409,14 @@ struct TokenSecrets {
 
 fn command(binary: &str) -> Command {
     let mut command = Command::new(binary);
-    // The child reads only the configuration flags and the few P5 flags set below: a stray
-    // SUMMRISE_* variable in the test runner's environment must not silently steer the fixture.
+    // The child reads only the configuration flags: a stray SUMMRISE_* variable in the test
+    // runner's environment must not silently steer the fixture (the P4 legacy flags retired).
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("SUMMRISE_") {
             command.env_remove(key);
         }
     }
-    command
-        .env("SUMMRISE_C1_VERIFY", "1")
-        .env("SUMMRISE_P5_MESH", "1")
-        .env("SUMMRISE_P5_DIAL", "1")
-        .stdin(Stdio::null());
+    command.stdin(Stdio::null());
     command
 }
 
@@ -1462,7 +1450,7 @@ fn assert_binary_pin() {
             Err(format!(
                 "{binary} was not built with SUMMRISE_CONSOLE_GRANT_KEY={ROOT_PUBLIC_HEX} \
                  (the fixture root pin). Rebuild it with the pin exported:\n  \
-                 touch device/device/src/console.rs\n  \
+                 touch device/device/src/build_pin.rs\n  \
                  SUMMRISE_CONSOLE_GRANT_KEY={ROOT_PUBLIC_HEX} cargo test --offline \
                  --manifest-path device/Cargo.toml -p summrise-device --test mcp_hub"
             ))

@@ -2,11 +2,11 @@
 //!
 //! [`router_with_browser`] is the single place the routes are listed; [`router_with`] adds the
 //! default dependencies, [`router_with_limits`] shortens the terminal bounds for in-process tests,
-//! and [`router`] is the test-only entry with no console or mesh slot to fill.
+//! and [`router`] is the test-only entry with no mesh slot to fill.
 
 use super::*;
 
-/// Build the API's router. Test-only: production always has a console and a mesh slot to fill.
+/// Build the API's router. Test-only: production always has a mesh slot to fill.
 #[cfg(test)]
 pub(crate) fn router(config: &Config, store: Store) -> Router {
     router_with(
@@ -15,10 +15,8 @@ pub(crate) fn router(config: &Config, store: Store) -> Router {
         terminal::Limits::default(),
         None,
         None,
-        None,
         restart::none(),
         Arc::new(PluginHost::load(&config.data)),
-        None,
         None,
         "test",
     )
@@ -39,10 +37,8 @@ pub(crate) fn router_with_limits(
         limits,
         None,
         None,
-        None,
         restart::none(),
         Arc::new(PluginHost::load(&config.data)),
-        None,
         None,
         "test",
     );
@@ -62,12 +58,10 @@ pub(super) fn router_with(
     config: &Config,
     store: Store,
     limits: terminal::Limits,
-    console: Option<crate::console::ConsoleEndpoint>,
     mesh: Option<crate::mesh::MeshLink>,
     helper: Option<Arc<helper::Helper>>,
     restart: restart::Hook,
     plugins: Arc<PluginHost>,
-    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     bus: Option<Arc<summrise_bus::Bus>>,
     txn_boot: &str,
 ) -> (
@@ -78,38 +72,22 @@ pub(super) fn router_with(
     Arc<crate::mcp::DeviceServer>,
 ) {
     router_with_browser(
-        config,
-        store,
-        limits,
-        console,
-        mesh,
-        helper,
-        restart,
-        plugins,
-        update_check,
-        bus,
-        txn_boot,
-        None,
-        None,
-        None,
+        config, store, limits, mesh, helper, restart, plugins, bus, txn_boot, None, None, None,
     )
 }
 
 /// The same router with an optional explicit Browser registry. Production always passes `None`;
-/// tests use a headless-only registry pinned to a fixture executable. A test may also pin the
-/// console-auth facts (device id, root key, C1 flag, replay log) the same way, so a panel
-/// principal credential can be verified against a test root; production always passes `None`.
+/// tests use a headless-only registry pinned to a fixture executable. A test may also inject
+/// baseline/principal fixtures the same way; production always passes `None`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn router_with_browser(
     config: &Config,
     store: Store,
     limits: terminal::Limits,
-    console: Option<crate::console::ConsoleEndpoint>,
     mesh: Option<crate::mesh::MeshLink>,
     helper: Option<Arc<helper::Helper>>,
     restart: restart::Hook,
     plugins: Arc<PluginHost>,
-    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     bus: Option<Arc<summrise_bus::Bus>>,
     txn_boot: &str,
     browser_override: Option<Arc<browser::BrowserRegistry>>,
@@ -145,11 +123,9 @@ pub(super) fn router_with_browser(
             config,
             limits,
             audit.clone(),
-            console,
             mesh,
             restart.clone(),
             plugins,
-            update_check,
             bus.clone(),
             txn_boot,
             Arc::clone(&baselines),
@@ -177,7 +153,7 @@ pub(super) fn router_with_browser(
         port: config.port,
         role: config.role.role,
         hub_origin: config
-            .console_url
+            .hub_origin
             .as_deref()
             .map(|url| url.trim_end_matches('/').to_owned()),
         // This process's id, fixed for the life of the router: a transcript cursor names it so a

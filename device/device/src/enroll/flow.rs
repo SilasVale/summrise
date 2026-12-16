@@ -12,15 +12,15 @@ use summrise_protocol::enrollment::EnrollmentError;
 use summrise_protocol::SubkeyCertificate;
 
 use super::{
-    devices_url, is_hex_64, merge_console_link, parse_console_url, read_body, read_console_link,
+    devices_url, is_hex_64, merge_deployment_link, parse_hub_url, read_body, read_deployment_link,
     request, verify_credential_chained, write_private, ConsoleRefusal, EnrollError,
     EnrollInvocation, Enrollment, ErrorBody, RegisterBody, RegisterResponse, TokenFile,
     WireEnrollment, TOKEN_FILE,
 };
 
-/// Enrol this device with the console at `invocation.console_url`.
+/// Enrol this device through the hub entry at `invocation.hub_url`.
 pub(crate) async fn enroll(invocation: &EnrollInvocation) -> Result<Enrollment, EnrollError> {
-    enroll_with_key(invocation, crate::console::pinned_console_key().ok()).await
+    enroll_with_key(invocation, crate::build_pin::pinned_console_key().ok()).await
 }
 
 /// The same enrolment with an explicit verifier. Production supplies the key pinned at build
@@ -29,7 +29,7 @@ pub(super) async fn enroll_with_key(
     invocation: &EnrollInvocation,
     console_key: Option<VerifyingKey>,
 ) -> Result<Enrollment, EnrollError> {
-    let url = parse_console_url(&invocation.console_url, invocation.allow_plaintext)?;
+    let url = parse_hub_url(&invocation.hub_url, invocation.allow_plaintext)?;
     fs::create_dir_all(&invocation.data).map_err(|source| EnrollError::DataDir {
         path: invocation.data.clone(),
         source,
@@ -62,11 +62,11 @@ pub(super) async fn enroll_with_key(
             })
         }
     }
-    // Read and parse the existing link before the request too: a malformed `console.json` is a
-    // configuration error the operator must fix, and discovering it after the code was spent would
-    // make them mint a second one to learn the same thing.
-    let console_path = invocation.data.join(CONSOLE_FILE);
-    let link = read_console_link(&console_path)?;
+    // Read and parse the existing deployment link before the request too: a malformed
+    // `console.json` is a configuration error the operator must fix, and discovering it after the
+    // code was spent would make them mint a second one to learn the same thing.
+    let link_path = invocation.data.join(CONSOLE_FILE);
+    let link = read_deployment_link(&link_path)?;
     let identity = identity::load_or_mint(&invocation.data).map_err(EnrollError::Identity)?;
 
     let id = identity.public_hex();
@@ -174,16 +174,14 @@ pub(super) async fn enroll_with_key(
     .map_err(|error| EnrollError::BadResponse {
         detail: format!("cannot encode the registration response: {error}"),
     })?;
-    let link_bytes = merge_console_link(
+    let link_bytes = merge_deployment_link(
         link,
-        &invocation.console_url,
-        invocation.allow_plaintext,
-        &token_path,
-        &console_path,
+        &invocation.hub_url,
+        &link_path,
         response.mesh.as_ref(),
     )?;
     write_private(&token_path, &token_bytes)?;
-    write_private(&console_path, &link_bytes)?;
+    write_private(&link_path, &link_bytes)?;
 
     Ok(Enrollment {
         id: response.id,

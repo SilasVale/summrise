@@ -54,50 +54,10 @@ fn the_service_name_defaults_to_the_installers_name() {
     assert_eq!(flags, args, "nothing but the name flag is consumed here");
 }
 
-/// C3: a supervised install must be armable without starting a second app. The launcher takes
-/// the two console flags itself, persists them beside the install token, and the app reads that
-/// file; the service argv does not need them.
+/// A supervised install joins the mesh through the file, not through the service argv, and only
+/// the facts the operator named are persisted.
 #[test]
-fn the_console_flags_are_split_from_the_launcher_args_and_persisted() {
-    let args = vec![
-        "--install".to_string(),
-        "/srv/Summrise".to_string(),
-        "--data".to_string(),
-        "/var/lib/summrise".to_string(),
-        "--console-url".to_string(),
-        "https://console.example.test".to_string(),
-        "--console-token-file".to_string(),
-        "/var/lib/summrise/console-token.json".to_string(),
-    ];
-
-    let (rest, link) = split_console_args(&args).expect("the console flags parse");
-    assert_eq!(
-        rest,
-        vec![
-            "--install".to_string(),
-            "/srv/Summrise".to_string(),
-            "--data".to_string(),
-            "/var/lib/summrise".to_string(),
-        ],
-        "the app's own flags are what is left for parse_config"
-    );
-    let link = link.expect("both flags make a console link");
-    assert_eq!(link.url.as_deref(), Some("https://console.example.test"));
-    assert_eq!(
-        link.token_file.as_deref(),
-        Some(Path::new("/var/lib/summrise/console-token.json"))
-    );
-    assert_eq!(
-        (link.mesh_broker, link.mesh_relay, link.mesh_stun),
-        (None, None, None),
-        "an install with no mesh writes no mesh facts"
-    );
-}
-
-/// A supervised install may join the mesh without a console, and vice versa: one file carries
-/// both, and only the facts the operator named.
-#[test]
-fn the_mesh_flags_are_split_out_and_persisted_without_a_console() {
+fn the_mesh_flags_are_split_out_and_persisted() {
     let args = vec![
         "--install".to_string(),
         "/srv/Summrise".to_string(),
@@ -130,11 +90,27 @@ fn the_mesh_flags_are_split_out_and_persisted_without_a_console() {
         Some("203.0.113.10:3478"),
         "the reflector reaches the file, not the service argv"
     );
-    assert_eq!(
-        (link.url, link.token_file),
-        (None, None),
-        "a mesh-only install names no console"
+}
+
+/// S5 P4 retired the console link flags: the launcher no longer consumes them, and `parse_config`
+/// refuses what is left as unknown arguments rather than silently dropping them.
+#[test]
+fn the_retired_console_link_flags_are_unknown_arguments() {
+    let args = vec![
+        "--console-url".to_string(),
+        "https://console.example.test".to_string(),
+        "--console-token-file".to_string(),
+        "/var/lib/summrise/console-token.json".to_string(),
+    ];
+    let (rest, link) =
+        split_console_args(&args).expect("the launcher consumes no console link flag");
+    assert!(
+        link.is_none(),
+        "a console flag alone persists nothing: {rest:?}"
     );
+    let error = parse_config(&rest, Path::new("/opt/Summrise"), None)
+        .expect_err("a retired console link flag is not a launcher flag");
+    assert!(error.contains("--console-url"), "{error}");
 }
 
 #[test]
@@ -294,14 +270,4 @@ fn an_unknown_flag_still_reaches_parse_config_and_is_refused() {
     let error = parse_config(&rest, Path::new("/opt/Summrise"), None)
         .expect_err("the unknown flag is not a launcher flag");
     assert!(error.contains("--bogus"), "{error}");
-}
-
-#[test]
-fn a_lone_console_flag_is_a_configuration_error() {
-    let args = vec![
-        "--console-url".to_string(),
-        "https://console.example.test".to_string(),
-    ];
-    let error = split_console_args(&args).expect_err("a URL without a token file is incomplete");
-    assert!(error.contains("--console-token-file"), "{error}");
 }

@@ -161,7 +161,7 @@ pub(super) fn service_info(config: &Config, exe: &Path) -> ServiceInfo {
         error_control: ServiceErrorControl::Normal,
         executable_path: exe.to_path_buf(),
         // C3: one spelling of the service's argv, shared with the tests. `--data` is also where the
-        // app looks for `console.json`, so the console link and the service cannot name two
+        // app looks for `console.json`, so the deployment link and the service cannot name two
         // directories.
         launch_arguments: service_launch_arguments(&config.install, &config.data, config.port),
         dependencies: vec![],

@@ -91,7 +91,7 @@ fn facts() -> PanelFacts {
         channel: "test".to_owned(),
         audit: Some(Vec::new()),
         audit_truncated: false,
-        console_url: None,
+        hub_origin: None,
         sessions: Vec::new(),
         txns: Vec::new(),
     }
@@ -100,7 +100,7 @@ fn facts() -> PanelFacts {
 #[test]
 fn workspace_adapter_copies_only_contract_fields() {
     let mut facts = facts();
-    facts.console_url = Some("https://console.test".to_owned());
+    facts.hub_origin = Some("https://hub.test".to_owned());
     facts.sessions = vec![session("session-a", true, Some(AT))];
     facts.txns = vec![txn("txn-a", "session-a", "working", AT)];
     facts.audit = Some(vec![begin(
@@ -140,7 +140,7 @@ fn workspace_adapter_copies_only_contract_fields() {
         "token_file",
         "token_command",
         "mcp_endpoint",
-        "console_url",
+        "hub_origin",
         "console_attempt",
         "version",
         "channel",
@@ -253,7 +253,7 @@ fn workspace_projection_exposes_only_minimal_v1_wire_fields() {
     assert!(wire.get("data_dir").is_none());
     assert!(wire.get("token_file").is_none());
     assert!(wire.get("mcp_endpoint").is_none());
-    assert!(wire.get("console_url").is_none());
+    assert!(wire.get("hub_origin").is_none());
 }
 
 /// Defensive truthfulness guard for a mixed snapshot: an empty note is only honest when the

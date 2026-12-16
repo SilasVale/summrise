@@ -12,7 +12,7 @@ pub(crate) const BOOTSTRAP_FILE: &str = "console-bootstrap.json";
 /// What such a file says.
 #[derive(serde::Deserialize)]
 struct Bootstrap {
-    /// The console's base URL.
+    /// The hub entry base URL this machine enrolls through.
     url: String,
     /// The one-time code the operator minted for this machine.
     code: String,
@@ -41,7 +41,7 @@ pub(crate) async fn enroll_from_bootstrap(
         Err(error) => return Some(Err(EnrollError::Bootstrap(error.to_string()))),
     };
     let invocation = EnrollInvocation {
-        console_url: parsed.url,
+        hub_url: parsed.url,
         code: parsed.code,
         data: data.to_path_buf(),
         force: parsed.force,

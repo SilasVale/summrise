@@ -1,51 +1,43 @@
-//! The persisted console link file: `<data>/console.json`.
+//! The persisted deployment link file: `<data>/console.json`.
 //!
-//! Read here, after the command line and environment have spoken, for every console or mesh
-//! fact those direct instructions did not name. A file that exists must be private to its owner
-//! on Unix (0600); anything looser, half-named or unparseable is a typed refusal rather than a
-//! silently closed remote path. The entry door's own file is read in the `entry_file` submodule.
+//! Read here, after the command line and environment have spoken, for the mesh and files facts
+//! those direct instructions did not name, and for the hub origin. A file that exists must be
+//! private to its owner on Unix (0600); anything looser, half-named or unparseable is a typed
+//! refusal rather than a silently closed remote path. The entry door's own file is read in the
+//! `entry_file` submodule.
+//!
+//! S5 P4 retired the device→console link: the `url` member is read only as the hub origin, and the
+//! legacy `token_file` / `allow_plaintext` members an older deployment link may still carry are
+//! tolerated and ignored (no console credential is read from them; the enrollment credential file
+//! is read by the console-free loader at boot). No console URL or token flag or environment
+//! variable exists any more.
 
 use std::fs;
-use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use super::flags::reconcile_endpoints;
 use super::{
-    Config, ConfigError, CONSOLE_FILE, CONSOLE_PORT, MESH_BROKERS_FLAG, MESH_BROKER_FLAG,
-    MESH_RELAYS_FLAG, OLD_CONSOLE_PORT,
+    Config, ConfigError, CONSOLE_FILE, MESH_BROKERS_FLAG, MESH_BROKER_FLAG, MESH_RELAYS_FLAG,
 };
 
-/// A console URL written before the 2026-11-04 move, in this build's port.
-///
-/// A one-release migration, deliberately narrow: only the exact old port is rewritten, and only
-/// when it appears as `:<port>` — a host, a path or a token that happens to contain those digits
-/// is left alone.
-fn migrate_console_url(url: &str) -> Option<String> {
-    let old = format!(":{OLD_CONSOLE_PORT}");
-    if !url.contains(&old) {
-        return None;
-    }
-    Some(url.replace(&old, &format!(":{CONSOLE_PORT}")))
-}
-
 impl Config {
-    /// Read `<data>/console.json` for every feature its own flag and environment did not name.
+    /// Read `<data>/console.json` for every deployment fact its own flag and environment did not
+    /// name: the hub origin (`url`, read as the hub origin only) and the mesh/files facts.
     ///
     /// Absent is the normal standalone case and a no-op. Anything else is loud: a link that parses
-    /// but names a world-readable credential file, half a console pair, a relay with no broker, or
-    /// no fact at all, is a device that would otherwise serve with a remote path silently closed —
-    /// the failure mode the whole file exists to remove. A feature named by a flag (or by the
-    /// environment) is left alone, and the file's facts for the *other* feature still apply.
+    /// but is world-readable, names a relay with no broker, or names no fact at all, is a device
+    /// that would otherwise serve with a remote path silently closed — the failure mode the whole
+    /// file exists to remove. A feature named by a flag (or by the environment) is left alone, and
+    /// the file's facts for the *other* feature still apply.
     pub fn resolve_console_file(&mut self) -> Result<(), ConfigError> {
         // A feature the operator named on the command line (or in the environment) is an explicit
         // instruction and the file is not consulted for it. The file is still read when the
         // *other* feature needs it: one install step persists both, and naming one does not name
-        // the other.
-        let console_named = self.console_url.is_some() || self.console_token_file.is_some();
+        // the other. There is no flag for the hub origin, so only mesh/files can be pre-named.
         let mesh_named = self.mesh_broker.is_some();
         let files_named = self.files_shared_root.is_some();
-        if console_named && mesh_named && files_named {
+        if mesh_named && files_named && self.hub_origin.is_some() {
             return Ok(());
         }
         let path = self.data.join(CONSOLE_FILE);
@@ -72,9 +64,7 @@ impl Config {
             if mode & 0o077 != 0 {
                 return Err(ConfigError::ConsoleFile {
                     path,
-                    detail: format!(
-                        "mode {mode:04o}; it names the console credential file and must be 0600"
-                    ),
+                    detail: format!("mode {mode:04o}; it names deployment facts and must be 0600"),
                 });
             }
         }
@@ -88,41 +78,17 @@ impl Config {
                 detail: error.to_string(),
             })?;
 
-        if !console_named {
-            match (&link.url, &link.token_file) {
-                (None, None) => {}
-                (Some(url), Some(token_file)) => {
-                    if url.trim().is_empty() {
-                        return Err(ConfigError::ConsoleFile {
-                            path: path.clone(),
-                            detail: "the url is empty".to_owned(),
-                        });
-                    }
-                    if token_file.as_os_str().is_empty() {
-                        return Err(ConfigError::ConsoleFile {
-                            path: path.clone(),
-                            detail: "the token_file is empty".to_owned(),
-                        });
-                    }
-                    self.console_url = Some(url.clone());
-                    self.console_token_file = Some(token_file.clone());
-                    self.console_allow_plaintext = link.allow_plaintext;
-                    // 2026-11-04: the console moved from 19000 to 7736. A device enrolled before
-                    // the move still names the old port in this file and has no other way to learn
-                    // the new one, so the link is migrated here — once — instead of retrying a dead
-                    // port forever. Best effort: a data directory that refuses the write must not
-                    // stop the link this start.
-                    if let Some(migrated) = migrate_console_url(url) {
-                        self.console_url = Some(migrated.clone());
-                        let _ = fs::write(&path, text.replace(url.as_str(), &migrated));
-                    }
-                }
-                _ => {
+        if self.hub_origin.is_none() {
+            if let Some(url) = &link.url {
+                if url.trim().is_empty() {
                     return Err(ConfigError::ConsoleFile {
                         path: path.clone(),
-                        detail: "names one console fact without the other".to_owned(),
-                    })
+                        detail: "the url is empty".to_owned(),
+                    });
                 }
+                // The deployment link's `url` is the hub entry origin this machine enrolled
+                // through; it is never dialed as a console channel (there is none).
+                self.hub_origin = Some(url.clone());
             }
         }
 
@@ -219,7 +185,6 @@ impl Config {
         }
 
         if link.url.is_none()
-            && link.token_file.is_none()
             && link.mesh_broker.is_none()
             && link.mesh_brokers.is_none()
             && link.mesh_relay.is_none()
@@ -229,7 +194,7 @@ impl Config {
         {
             return Err(ConfigError::ConsoleFile {
                 path,
-                detail: "names neither the console (url, token_file), the mesh (mesh_broker, \
+                detail: "names neither the hub origin (url), the mesh (mesh_broker, \
                          mesh_relay, mesh_stun) nor a files_shared_root"
                     .to_owned(),
             });
@@ -238,23 +203,32 @@ impl Config {
     }
 }
 
-/// The shape the launcher persists at `<data>/console.json`.
+/// The shape the launcher and enrollment persist at `<data>/console.json`.
 ///
-/// The file keeps its name and now carries both remote facts a supervised install cannot put on
-/// the service's argv: the console's and the mesh's. Every field is optional, because an install
-/// may have one, the other, or both, and the launcher omits what it did not write.
+/// The file keeps its name and carries the deployment facts a supervised install cannot put on the
+/// service's argv: the hub origin (`url`), the mesh's (rendezvous broker, relay floor, STUN
+/// reflector, pins) and a second files root. Every field is optional, because an install may have
+/// one, the other, or both, and the launcher omits what it did not write.
+///
+/// The legacy console-link members (`token_file`, `allow_plaintext`) are accepted and ignored: an
+/// older deployment link still parses, and no console credential is read from it (S5 P4; the
+/// enrollment credential file is read by the console-free loader at boot, and C5e removes both).
 ///
 /// `deny_unknown_fields`: a field this build does not understand is a link written by a newer
-/// launcher, and silently ignoring it would arm a channel with a fact the operator did not choose.
+/// launcher, and silently ignoring it would arm a remote path with a fact the operator did not
+/// choose.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConsoleLinkFile {
+    /// The hub entry origin this machine was enrolled through, when the link names one.
     #[serde(default)]
     url: Option<String>,
-    #[serde(default)]
-    allow_plaintext: bool,
-    #[serde(default)]
-    token_file: Option<PathBuf>,
+    /// Ignored legacy console-link member: tolerated so an old deployment link still loads.
+    #[serde(default, rename = "allow_plaintext")]
+    _legacy_allow_plaintext: bool,
+    /// Ignored legacy console-link member: tolerated so an old deployment link still loads.
+    #[serde(default, rename = "token_file")]
+    _legacy_token_file: Option<std::path::PathBuf>,
     #[serde(default)]
     mesh_broker: Option<String>,
     #[serde(default)]
@@ -276,7 +250,7 @@ struct ConsoleLinkFile {
     mesh_broker_allow_insecure: bool,
     /// A second files root the operator configured, e.g. `H:\\tmp`.
     #[serde(default)]
-    files_shared_root: Option<PathBuf>,
+    files_shared_root: Option<std::path::PathBuf>,
 }
 
 #[cfg(test)]
@@ -284,34 +258,18 @@ mod tests {
     use super::super::tests::parse;
     use super::*;
 
-    /// The launcher persists `--console-url` / `--console-token-file` as `<data>/console.json`; the
-    /// app, started by the SCM with no console flags and no `SUMMRISE_CONSOLE_*` environment, reads
-    /// that file. This is what makes the console armable without starting a second instance.
+    /// S5 P4: the persisted deployment link's `url` is read as the hub origin, not as a console
+    /// channel. The legacy console members an old link may still carry (`token_file`,
+    /// `allow_plaintext`) are tolerated and ignored, and no console credential is read from them.
     #[test]
-    fn a_console_link_file_arms_a_supervised_install() {
-        let dir = crate::test_support::TempDir::new("console-link");
+    fn a_deployment_link_file_reads_the_hub_origin_and_ignores_legacy_console_members() {
+        let dir = crate::test_support::TempDir::new("deployment-link");
         let data = dir.join("data");
         std::fs::create_dir_all(&data).expect("the data directory is creatable");
-        let token_file = data.join("console-token.json");
-        std::fs::write(
-            data.join(super::CONSOLE_FILE),
-            format!(
-                r#"{{"url":"https://console.example.test","token_file":{}}}"#,
-                serde_json::json!(token_file.to_string_lossy())
-            ),
-        )
-        .expect("the launcher's console link is written");
-        // The launcher writes 0600; the test must too, or the app's own mode check (covered below)
-        // refuses this fixture before it reaches the assertion.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                data.join(super::CONSOLE_FILE),
-                std::fs::Permissions::from_mode(0o600),
-            )
-            .expect("the fixture mode is settable");
-        }
+        write_link_fixture(
+            &data,
+            r#"{"url":"https://hub.example.test","allow_plaintext":true,"token_file":"/old/console-token.json"}"#,
+        );
 
         let mut config = parse(
             &[
@@ -326,15 +284,17 @@ mod tests {
 
         config
             .resolve_console_file()
-            .expect("the persisted console link is readable");
+            .expect("the persisted deployment link is readable");
 
         assert_eq!(
-            config.console_url.as_deref(),
-            Some("https://console.example.test")
+            config.hub_origin.as_deref(),
+            Some("https://hub.example.test"),
+            "the link's url is the hub origin"
         );
         assert_eq!(
-            config.console_token_file.as_deref(),
-            Some(token_file.as_path())
+            (config.mesh_broker, config.mesh_relay, config.mesh_stun),
+            (None, None, None),
+            "a link without mesh facts arms no mesh"
         );
     }
 
@@ -372,9 +332,8 @@ mod tests {
             "the STUN reflector is a mesh fact the file can carry"
         );
         assert_eq!(
-            (config.console_url, config.console_token_file),
-            (None, None),
-            "a mesh-only install arms no console"
+            config.hub_origin, None,
+            "a mesh-only install names no hub origin"
         );
     }
 
@@ -609,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_that_names_neither_console_nor_mesh_is_refused() {
+    fn a_link_that_names_no_fact_is_refused() {
         let dir = crate::test_support::TempDir::new("link-empty");
         let data = dir.join("data");
         std::fs::create_dir_all(&data).expect("the data directory is creatable");
@@ -649,8 +608,8 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_console_link_file_leaves_the_console_off() {
-        let dir = crate::test_support::TempDir::new("console-link-absent");
+    fn a_missing_deployment_link_leaves_the_hub_origin_unset() {
+        let dir = crate::test_support::TempDir::new("deployment-link-absent");
         let data = dir.join("data");
         std::fs::create_dir_all(&data).expect("the data directory is creatable");
         let mut config = parse(
@@ -666,10 +625,9 @@ mod tests {
 
         config
             .resolve_console_file()
-            .expect("an absent console link is not an error");
+            .expect("an absent deployment link is not an error");
 
-        assert_eq!(config.console_url, None);
-        assert_eq!(config.console_token_file, None);
+        assert_eq!(config.hub_origin, None);
         assert_eq!(
             (config.mesh_broker, config.mesh_relay, config.mesh_stun),
             (None, None, None),
@@ -677,11 +635,41 @@ mod tests {
         );
     }
 
-    /// A group- or world-readable link names a credential file; refuse it rather than arm a channel
-    /// whose token path anyone on the box can rewrite.
+    /// An old console.json that carried only the console pair names no surviving fact any more:
+    /// the token file is ignored, so a link with no `url`, mesh or files fact is refused rather
+    /// than silently armed as a console channel.
+    #[test]
+    fn a_token_file_only_legacy_link_is_refused() {
+        let dir = crate::test_support::TempDir::new("legacy-token-only");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+        write_link_fixture(&data, r#"{"token_file":"/old/console-token.json"}"#);
+
+        let mut config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                data.to_str().expect("the fixture path is UTF-8"),
+            ],
+            &[],
+        )
+        .expect("the command line parses");
+        let error = config
+            .resolve_console_file()
+            .expect_err("a link with no surviving fact is a broken install");
+        assert!(
+            error.to_string().contains("neither"),
+            "the refusal says what is missing: {error}"
+        );
+        assert_eq!(config.hub_origin, None);
+    }
+
+    /// A group- or world-readable link names deployment facts; refuse it rather than read a file
+    /// anyone on the box can rewrite.
     #[cfg(unix)]
     #[test]
-    fn a_console_link_file_that_is_not_owner_only_is_refused() {
+    fn a_deployment_link_file_that_is_not_owner_only_is_refused() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = crate::test_support::TempDir::new("console-link-mode");
@@ -709,22 +697,25 @@ mod tests {
 
         let error = config
             .resolve_console_file()
-            .expect_err("a 0644 console link must be refused");
+            .expect_err("a 0644 deployment link must be refused");
 
         let text = error.to_string();
         assert!(text.contains("0644"), "the refusal names the mode: {text}");
         assert!(text.contains("0600"), "the refusal names the rule: {text}");
-        assert_eq!(config.console_url, None);
+        assert_eq!(config.hub_origin, None);
     }
 
+    /// S5 P4: no console flag exists any more to beat the persisted link, and the link's `url`
+    /// cannot be overridden by an environment variable either. The persisted `url` is the only hub
+    /// origin source; a mesh flag still wins for the mesh facts it names.
     #[test]
-    fn a_console_flag_beats_the_persisted_link() {
-        let dir = crate::test_support::TempDir::new("console-link-precedence");
+    fn no_console_link_input_exists_to_override_the_persisted_url() {
+        let dir = crate::test_support::TempDir::new("deployment-link-precedence");
         let data = dir.join("data");
         std::fs::create_dir_all(&data).expect("the data directory is creatable");
         write_link_fixture(
             &data,
-            r#"{"url":"https://persisted.example.test","token_file":"persisted-token.json"}"#,
+            r#"{"url":"https://persisted.example.test","mesh_broker":"http://persisted.example.test:8080"}"#,
         );
 
         let mut config = parse(
@@ -733,26 +724,26 @@ mod tests {
                 "/opt/summrise",
                 "--data",
                 data.to_str().expect("the fixture path is UTF-8"),
-                "--console-url",
-                "https://flag.example.test",
-                "--console-token-file",
-                "/tmp/flag-token.json",
+                "--mesh-broker",
+                "http://127.0.0.1:9090",
             ],
-            &[],
+            &[("SUMMRISE_CONSOLE_URL", "https://env.example.test")],
         )
-        .unwrap();
+        .expect("the command line parses");
 
         config
             .resolve_console_file()
-            .expect("a complete pair is left alone");
+            .expect("the persisted link is readable for the facts the flag did not name");
 
         assert_eq!(
-            config.console_url.as_deref(),
-            Some("https://flag.example.test")
+            config.hub_origin.as_deref(),
+            Some("https://persisted.example.test"),
+            "the persisted url is the hub origin; the retired env name is not read"
         );
         assert_eq!(
-            config.console_token_file.as_deref(),
-            Some(std::path::Path::new("/tmp/flag-token.json"))
+            config.mesh_broker.as_deref(),
+            Some("http://127.0.0.1:9090"),
+            "the mesh flag still beats the persisted mesh fact"
         );
     }
 }

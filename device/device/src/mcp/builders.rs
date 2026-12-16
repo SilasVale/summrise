@@ -67,10 +67,8 @@ impl DeviceServer {
             txns: Arc::new(TxnRegistry::new("test")),
             nonces: crate::remote::NonceLog::new(),
             principal_replay: crate::principal::ReplayLog::new(),
-            c1_verify: crate::remote::c1_verify_enabled(),
             supervised: config.supervised,
             restart: restart::none(),
-            update_check: None,
             plugins,
             bus: None,
             baselines: Arc::new(Baselines::new()),
@@ -108,25 +106,6 @@ impl DeviceServer {
         self
     }
 
-    /// Install the process's one update checker, which the console channel asks on a wake.
-    pub(crate) fn with_update_check(
-        mut self,
-        checker: Option<Arc<crate::update_check::UpdateChecker>>,
-    ) -> DeviceServer {
-        self.update_check = checker;
-        self
-    }
-
-    /// The checker this server asks when the console channel comes back, if the device has one.
-    pub(crate) fn update_checker(&self) -> Option<&Arc<crate::update_check::UpdateChecker>> {
-        self.update_check.as_ref()
-    }
-
-    /// The store, whose data directory holds what the facts report (the boot journal, the swap files).
-    pub(crate) fn store(&self) -> &Store {
-        &self.store
-    }
-
     /// The grant nonces this device has admitted.
     pub(crate) fn nonces(&self) -> &crate::remote::NonceLog {
         &self.nonces
@@ -143,18 +122,6 @@ impl DeviceServer {
         replay: crate::principal::ReplayLog,
     ) -> DeviceServer {
         self.principal_replay = replay;
-        self
-    }
-
-    /// Whether this build carries the principal credential at the real doors.
-    pub(crate) fn c1_verify(&self) -> bool {
-        self.c1_verify
-    }
-
-    /// Test-only override of `SUMMRISE_C1_VERIFY` (the process reads the env at construction).
-    #[cfg(test)]
-    pub(crate) fn with_c1_verify(mut self, enabled: bool) -> DeviceServer {
-        self.c1_verify = enabled;
         self
     }
 

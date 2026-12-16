@@ -38,13 +38,12 @@ impl ReadFixture {
             device(&format!("{label}-a"), &broker, Some(relay)),
             device(&format!("{label}-b"), &broker, Some(relay)),
         );
-        target.link.route = true;
         // The journal must exist before the serving task clones the server: the serving task holds
         // the clone it is spawned with.
         let bus = Arc::new(Bus::open(&target.config.data).expect("the target's journal opens"));
         target.server = target.server.clone().with_bus(Some(Arc::clone(&bus)));
         let serving = start_serving(&target).await;
-        let mut dialer = dialer(&dialer_device, true);
+        let mut dialer = dialer(&dialer_device);
         dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
         let route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), u64::MAX);
         ReadFixture {
@@ -420,11 +419,10 @@ async fn a_read_frame_without_a_grant_is_refused_before_any_doc() {
         device("mesh-read-nogrant-a", &broker, Some(relay)),
         device("mesh-read-nogrant-b", &broker, Some(relay)),
     );
-    target.link.route = true;
     let bus = Arc::new(Bus::open(&target.config.data).expect("the target's journal opens"));
     target.server = target.server.clone().with_bus(Some(Arc::clone(&bus)));
     let serving = start_serving(&target).await;
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let mut route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), u64::MAX);
     route.route_grant.id = "5b00ffff00000001".to_owned();

@@ -20,11 +20,8 @@ pub(crate) struct DeviceServer {
     pub(super) nonces: crate::remote::NonceLog,
     /// Single-use holder proofs, shared with the ops/panel doors.
     pub(super) principal_replay: crate::principal::ReplayLog,
-    /// `SUMMRISE_C1_VERIFY=1`: the new frame member is read; off, it is ignored like an old device.
-    pub(super) c1_verify: bool,
     pub(super) supervised: bool,
     pub(super) restart: restart::Hook,
-    pub(super) update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     pub(super) plugins: Arc<PluginHost>,
     pub(super) bus: Option<Arc<summrise_bus::Bus>>,
     /// The one boot-scoped pre-write baseline store, shared with the panel. Captures at the

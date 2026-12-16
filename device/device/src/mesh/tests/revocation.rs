@@ -104,7 +104,7 @@ async fn a_revoked_target_is_not_dialled() {
     );
     let _target_serving = start_serving(&target).await;
     revoke(dialer_device.server.revocations(), &[&target.peer_id()]);
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);

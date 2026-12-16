@@ -118,8 +118,7 @@ impl ProductionReadForwarder {
 /// timeout/transport/bad-answer attempt does.
 fn map_dial_error(error: DialError) -> ReadDialError {
     match error {
-        DialError::Disabled
-        | DialError::Route(_)
+        DialError::Route(_)
         | DialError::BadSignature
         | DialError::CallerMismatch
         | DialError::Expired

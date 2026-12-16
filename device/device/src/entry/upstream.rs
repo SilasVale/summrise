@@ -1,4 +1,4 @@
-//! The entry's two bootstrap calls to the control plane.
+//! The entry's two bootstrap calls to the control plane, and the stream sources beside them.
 //!
 //! A browser that is not signed in yet has nothing this device can verify offline, so the entry
 //! asks the control plane exactly two questions: `auth.exchange` (a typed token or a one-time
@@ -34,15 +34,14 @@ pub(crate) type UpstreamFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 
 /// The channel is bounded and delivery is a `try_send`: a full one deregisters the stream and
 /// closes its sender, so the serve loop never waits on a slow consumer (GU-N3-3).
 ///
-/// Moved here from `console_entry::stream` in S2 so the target's local stream producer and the
-/// mesh source share one definition; `console_entry` re-exports it until S5 P4 retires the
-/// console link.
+/// Moved here from the console stream module in S2 so the target's local stream producer and the
+/// mesh source share one definition; S5 P4 retired the console link and its module.
 pub(crate) const STREAM_CHANNEL_SLOTS: usize = 64;
 
 /// Why a stream's delivery channel closed with no terminal frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamFail {
-    /// The registry deregistered the stream or the link went away: no terminal frame follows.
+    /// The registry deregistered the stream or the channel went away: no terminal frame follows.
     Closed,
 }
 
@@ -216,88 +215,8 @@ fn refusal(reply: &EntryReply) -> Option<UpstreamError> {
     Some(UpstreamError::Refused(code.to_owned()))
 }
 
-/// The entry's first production [`StreamSource`]: the receiving half of one registered stream.
-///
-/// The registry in [`crate::console_entry`] owns the sender and the correlation id; this is what
-/// the relay's `fanout` drives. It invents no frame and no cursor: a chunk is decoded and handed
-/// on, `end` is a clean finish, and `error`, an undecodable payload or a channel that closed with
-/// no terminal frame are all one failure (`Some(Err(()))`, GU-N3-2).
-pub(crate) struct ConsoleStreamSource {
-    /// The route this stream targets. A label for records only: the open frame already carried
-    /// the route, so it plays no part in addressing.
-    #[allow(dead_code)]
-    route: String,
-    /// Frames the registry queues for this source.
-    rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
-    /// Deregisters this stream when the source is dropped, so a relay that ends by idle leaves
-    /// no registry row behind (R5). `None` for a source built without a registry.
-    cleanup: Option<Box<dyn FnOnce() + Send + 'static>>,
-    /// The uplink write half of this same stream, when the console link's seam opened it.
-    up: Option<crate::console_entry::StreamUp>,
-}
-
-impl ConsoleStreamSource {
-    /// The source over one opened stream's receiver, labelled with its route.
-    // Frozen for N5 (`l433` §1.2.3/§4); the production seam opens through [`Self::with_cleanup`].
-    #[allow(dead_code)]
-    pub(crate) fn new(
-        route: String,
-        rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
-    ) -> Self {
-        Self {
-            route,
-            rx,
-            cleanup: None,
-            up: None,
-        }
-    }
-
-    /// [`Self::new`] plus the deregistration a dropped source runs. The closure owns whatever the
-    /// registry needs (its tables and the stream id), so the source keeps no second copy of them.
-    pub(crate) fn with_cleanup(
-        route: String,
-        rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
-        cleanup: impl FnOnce() + Send + 'static,
-    ) -> Self {
-        Self {
-            route,
-            rx,
-            cleanup: Some(Box::new(cleanup)),
-            up: None,
-        }
-    }
-
-    /// Attach the uplink write half of this same stream (the console link's seam does).
-    pub(crate) fn with_up(mut self, up: crate::console_entry::StreamUp) -> Self {
-        self.up = Some(up);
-        self
-    }
-
-    /// The uplink write half, when this source has one: a clone shares the stream's one id.
-    // The N7 frames handler takes the write half from the source; this lane only tests it.
-    #[allow(dead_code)]
-    pub(crate) fn up(&self) -> Option<crate::console_entry::StreamUp> {
-        self.up.clone()
-    }
-
-    /// The route label, for tests of the production seam.
-    #[cfg(test)]
-    pub(crate) fn route(&self) -> &str {
-        &self.route
-    }
-}
-
-impl Drop for ConsoleStreamSource {
-    fn drop(&mut self) {
-        if let Some(cleanup) = self.cleanup.take() {
-            cleanup();
-        }
-    }
-}
-
-/// Decode one downstream stream frame into the fanout shape both stream sources
-/// share: chunk bytes, clean end, or failure. An undecodable chunk payload is a
-/// failure, never a silent skip.
+/// Decode one downstream stream frame into the fanout shape the mesh source uses: chunk bytes,
+/// clean end, or failure. An undecodable chunk payload is a failure, never a silent skip.
 fn stream_frame_chunk(frame: EntryStreamFrame) -> Option<Result<Arc<[u8]>, ()>> {
     match frame.kind {
         StreamKind::Chunk => match frame
@@ -313,18 +232,9 @@ fn stream_frame_chunk(frame: EntryStreamFrame) -> Option<Result<Arc<[u8]>, ()>> 
     }
 }
 
-impl StreamSource for ConsoleStreamSource {
-    async fn next_chunk(&mut self) -> Option<Result<Arc<[u8]>, ()>> {
-        match self.rx.recv().await {
-            Some(Ok(frame)) => stream_frame_chunk(frame),
-            // A close with no terminal frame is a broken link, never a clean end.
-            Some(Err(StreamFail::Closed)) | None => Some(Err(())),
-        }
-    }
-}
-
 /// The seq discipline of one mesh stream, transplanted from the console link's
-/// `route_stream` registry rule: the first frame is seq 0, each next exactly one
+/// `route_stream` registry rule (retired with the console link): the first frame is seq 0, each
+/// next exactly one
 /// more; a skipped, repeated or backward sequence — or an invalid frame — fails
 /// the stream as an error terminal and is never delivered; frames after a
 /// terminal frame are dropped.
@@ -371,7 +281,7 @@ impl MeshSeqGuard {
 
 /// The entry's mesh [`StreamSource`] (C5a-S3): the receiving half of one
 /// `Kind::Stream` channel to a target, through the same bounded delivery
-/// channel and seq discipline as the console link's source.
+/// channel and seq discipline.
 ///
 /// A reader task owns the channel's recv half: it validates each
 /// `entry_stream` frame (`validate()` + seq continuity, `route_stream`'s rule)
@@ -728,58 +638,24 @@ mod tests {
         }
     }
 
-    #[allow(clippy::type_complexity)]
-    fn stream_source() -> (
-        ConsoleStreamSource,
-        tokio::sync::mpsc::Sender<Result<EntryStreamFrame, StreamFail>>,
-    ) {
-        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
-        (ConsoleStreamSource::new("cdp-1".to_owned(), rx), tx)
-    }
-
-    /// R2: chunk decodes to bytes, end closes cleanly, error fails - the fanout shape.
-    #[tokio::test]
-    async fn the_three_stream_kinds_map_to_the_fanout_shape() {
-        let (mut source, tx) = stream_source();
-        assert_eq!(source.route, "cdp-1");
-        tx.send(Ok(chunk(0, b"hi"))).await.expect("queued");
+    /// R2: chunk decodes to bytes, end closes cleanly, error fails, and an undecodable payload is a
+    /// failure — the fanout shape the one remaining (mesh) stream source shares.
+    #[test]
+    fn the_stream_frame_mapping_is_the_fanout_shape() {
         assert_eq!(
-            source.next_chunk().await,
+            stream_frame_chunk(chunk(0, b"hi")),
             Some(Ok(Arc::from(b"hi".as_slice())))
         );
-        tx.send(Ok(end(1))).await.expect("queued");
-        assert_eq!(source.next_chunk().await, None);
-    }
-
-    /// R2: an error frame, an undecodable payload and a closed channel all read as failure;
-    /// a close with no terminal frame is never a clean end (GU-N3-2).
-    #[tokio::test]
-    async fn an_error_a_bad_payload_and_a_closed_channel_all_fail() {
-        let (mut source, tx) = stream_source();
-        tx.send(Ok(error(0))).await.expect("queued");
-        assert_eq!(source.next_chunk().await, Some(Err(())));
-
-        let (mut source, tx) = stream_source();
-        tx.send(Ok(EntryStreamFrame {
-            body_b64: Some("not base64 !!".to_owned()),
-            ..chunk(0, b"")
-        }))
-        .await
-        .expect("queued");
-        assert_eq!(source.next_chunk().await, Some(Err(())));
-
-        let (mut source, tx) = stream_source();
-        tx.send(Err(StreamFail::Closed)).await.expect("queued");
-        assert_eq!(source.next_chunk().await, Some(Err(())));
-
-        let (mut source, tx) = stream_source();
-        tx.send(Ok(chunk(0, b"hi"))).await.expect("queued");
+        assert_eq!(stream_frame_chunk(end(1)), None);
+        assert_eq!(stream_frame_chunk(error(0)), Some(Err(())));
         assert_eq!(
-            source.next_chunk().await,
-            Some(Ok(Arc::from(b"hi".as_slice())))
+            stream_frame_chunk(EntryStreamFrame {
+                body_b64: Some("not base64 !!".to_owned()),
+                ..chunk(0, b"")
+            }),
+            Some(Err(())),
+            "an undecodable chunk payload is a failure, never a silent skip"
         );
-        drop(tx);
-        assert_eq!(source.next_chunk().await, Some(Err(())));
     }
 
     // ---- C5a-S3: the mesh stream source's seq discipline and decode mapping ----

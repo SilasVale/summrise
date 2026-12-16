@@ -273,19 +273,19 @@ async fn a_session_records_the_door_that_opened_it() {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let token = Caller::Console {
         token_id: "tok-7f",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let grant_door = Caller::Granted {
         grant: &grant,
-        arrival: Arrival::Console,
+        arrival: Arrival::Loopback,
         peer: None,
         trace: None,
     };
@@ -934,7 +934,7 @@ async fn a_clients_session_less_call_is_refused_with_the_session_fix() {
         token_id: "tok-client",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
 

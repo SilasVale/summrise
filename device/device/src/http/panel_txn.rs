@@ -283,10 +283,8 @@ pub(super) async fn panel_snapshot(
         "events": events,
         "updateEvents": update_events,
         "forwardEvents": forward_events,
-        // The console link's own story. A device cannot report a failure while it is failing, so this
-        // is the last attempt it knows about — and it is the one place that knows it: the panel, on the
-        // machine, which is where an operator looks when the console says "offline".
-        "console_attempt": crate::console::last_attempt(),
+        // S5 P4 retired the console link and with it the device-side "console attempt" retry story:
+        // there is no outbound console connection left to report a last attempt for.
     }))
     .into_response()
 }

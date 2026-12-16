@@ -109,9 +109,7 @@ fn device_config(label: &str, broker: Option<&str>, relay: Option<&str>) -> (Tem
         release_sha: None,
         release_channel: None,
         supervised: false,
-        console_url: None,
-        console_token_file: None,
-        console_allow_plaintext: false,
+        hub_origin: None,
         mesh_broker: broker.map(str::to_owned),
         mesh_relay: relay.map(str::to_owned),
         mesh_stun: None,
@@ -208,7 +206,6 @@ async fn connect(
         target.server.clone(),
         signing().verifying_key(),
         target.peer_id(),
-        target.link.route,
     ));
     let mut session = dialer.link.join().await.expect("the dialer joins the mesh");
     let channel = timeout(PATIENCE, session.connect(&target.peer_id(), now_ms()))
@@ -312,6 +309,16 @@ fn route_signed(key: &SigningKey, route_grant: RouteGrantV1) -> RouteGrantEnvelo
 /// A well-formed v1 route from `caller` to `target`, signed by the pinned console key.
 fn route_for(caller: &str, target: &str, candidates: Vec<RouteCandidate>) -> RouteGrantEnvelope {
     let now = now_ms();
+    // A route with nothing to dial is refused by the wire reader, and the callee now binds the
+    // route member unconditionally (S5 P4 retired `SUMMRISE_P5_MESH`). Tests that do not name
+    // candidates still need a well-formed route: the caller reaches the target through the
+    // broker lookup, so the placeholder candidate is never dialed.
+    let candidates = if candidates.is_empty() {
+        vec![RouteCandidate::new(RouteCandidateKind::Tcp, "127.0.0.1:9")
+            .expect("a loopback candidate")]
+    } else {
+        candidates
+    };
     route_signed(
         &signing(),
         RouteGrantV1 {
@@ -358,10 +365,9 @@ fn route_with_epoch(caller: &str, target: &str, grant_epoch: u64) -> RouteGrantE
     )
 }
 
-/// A dialer over `device`'s link, with the dial flag set explicitly.
-fn dialer(device: &Device, dial: bool) -> Dialer {
-    let mut link = device.link.clone();
-    link.dial = dial;
+/// A dialer over `device`'s link (the dial is unconditional since S5 P4 retired `SUMMRISE_P5_DIAL`).
+fn dialer(device: &Device) -> Dialer {
+    let link = device.link.clone();
     Dialer::new(link, device.server.revocations().clone())
 }
 
@@ -373,7 +379,6 @@ async fn start_serving(device: &Device) -> JoinHandle<Result<(), MeshError>> {
         device.server.clone(),
         signing().verifying_key(),
         device.peer_id(),
-        device.link.route,
     ))
 }
 

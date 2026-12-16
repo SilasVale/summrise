@@ -295,18 +295,6 @@ def cmd_mint_token(args):
     return 0
 
 
-def cmd_patch_console(args):
-    if len(args) != 2:
-        die("patch-console <console.json> <token_file>")
-    console_path, token_file = args
-    write_private(
-        console_path,
-        json.dumps({"url": "http://127.0.0.1:9", "token_file": token_file}, separators=(",", ":"))
-        + "\n",
-    )
-    return 0
-
-
 def cmd_json_get(args):
     if len(args) != 2:
         die("json-get <file> <key>")
@@ -481,7 +469,6 @@ COMMANDS = {
     "free-port": cmd_free_port,
     "seed-codes": cmd_seed_codes,
     "mint-token": cmd_mint_token,
-    "patch-console": cmd_patch_console,
     "json-get": cmd_json_get,
     "pin-check": cmd_pin_check,
     "new-code": cmd_new_code,
@@ -858,7 +845,6 @@ start_hub() { # start_hub <epoch>
   [ -z "$HUB_PID" ] || fail "hub process already running"
   printf -- '--- start hub at role epoch %s %s ---\n' "$epoch" "$(date -u +%FT%TZ)" >>"$WORK/logs/hub.err"
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" TZ=UTC \
-    SUMMRISE_C1_VERIFY=1 SUMMRISE_P5_MESH=1 SUMMRISE_P5_DIAL=1 \
     "$DEVICE_BIN" --install "$HUB_INSTALL" --data "$HUB_DATA" --port "$HUB_API_PORT" \
       --mesh-broker "$HUB_BROKER" --mesh-relay "$HUB_RELAY" \
       >>"$WORK/logs/hub.out" 2>>"$WORK/logs/hub.err" &
@@ -882,14 +868,12 @@ start_node() { # start_node <a|b> [floor_env_epoch]
   printf -- '--- start node %s floor_env=%s %s ---\n' "$name" "${floor:-none}" "$(date -u +%FT%TZ)" >>"$WORK/logs/$logs.err"
   if [ -n "$floor" ]; then
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" TZ=UTC \
-      SUMMRISE_C1_VERIFY=1 SUMMRISE_P5_MESH=1 SUMMRISE_P5_DIAL=1 SUMMRISE_NODE=1 \
       SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH="$floor" \
       "$DEVICE_BIN" --install "$install" --data "$data" --port "$port" \
         --mesh-broker "$HUB_BROKER" --mesh-relay "$HUB_RELAY" \
         >>"$WORK/logs/$logs.out" 2>>"$WORK/logs/$logs.err" &
   else
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" TZ=UTC \
-      SUMMRISE_C1_VERIFY=1 SUMMRISE_P5_MESH=1 SUMMRISE_P5_DIAL=1 SUMMRISE_NODE=1 \
       "$DEVICE_BIN" --install "$install" --data "$data" --port "$port" \
         --mesh-broker "$HUB_BROKER" --mesh-relay "$HUB_RELAY" \
         >>"$WORK/logs/$logs.out" 2>>"$WORK/logs/$logs.err" &
@@ -930,9 +914,8 @@ enroll_node() { # enroll_node <a|b> <code>
     *) fail "unexpected enroll output for node $name: $out";;
   esac
   [[ "$id" =~ ^[0-9a-f]{64}$ ]] || fail "enroll node $name returned a malformed id"
-  # The enrollment credential is the node's boot pin source; the console channel link is pointed
-  # at a dead loopback port (no console process exists in 2.1.0), as the O23 fixture does.
-  helper patch-console "$data/console.json" "$data/console-token.json"
+  # The enrollment credential is the node's console-free boot pin source (S5 P4); enrollment
+  # wrote the deployment link's hub origin and no console channel exists.
   case "$name" in
     a) NODE_A_ID="$id";;
     b) NODE_B_ID="$id";;

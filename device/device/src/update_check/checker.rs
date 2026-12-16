@@ -22,10 +22,6 @@ pub const CHECK_SPACING: Duration = Duration::from_secs(10 * 60);
 /// After a failed probe, refuse every trigger for this long instead of retrying in a loop.
 pub const FAILURE_BACKOFF: Duration = Duration::from_secs(30 * 60);
 
-/// A console connection is a wake only after an absence longer than this. A channel that flaps
-/// every few seconds is not a machine coming back from sleep.
-pub const CHANNEL_AWAY: Duration = Duration::from_secs(5 * 60);
-
 /// The clock the guard reads. Millisecond Unix time, like `state.json`.
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -65,7 +61,6 @@ struct Guard {
     in_flight: bool,
     last_check_ms: Option<u64>,
     backoff_until_ms: Option<u64>,
-    last_channel_connect_ms: Option<u64>,
 }
 
 /// The one way this device starts an update check.
@@ -94,7 +89,6 @@ impl UpdateChecker {
                 in_flight: false,
                 last_check_ms,
                 backoff_until_ms: None,
-                last_channel_connect_ms: None,
             }),
         }
     }
@@ -121,36 +115,6 @@ impl UpdateChecker {
         tokio::spawn(async move {
             this.trigger(UpdateCheckTrigger::Start).await;
         })
-    }
-
-    /// Note a successful console connection and, if it is a wake, ask for a check.
-    ///
-    /// The first connection after a start is a wake (the process has no earlier connection to
-    /// compare). Afterwards a connection is a wake only when the channel was away for more than
-    /// [`CHANNEL_AWAY`]: a reconnect a second after a dropped socket is the network, not the machine
-    /// coming back. The returned handle is the spawned check, for a test that wants to await it; the
-    /// console drops it.
-    pub fn note_channel_connected(self: &Arc<Self>) -> Option<JoinHandle<()>> {
-        let now = (self.clock)();
-        let wake = {
-            let mut guard = self
-                .guard
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let wake = match guard.last_channel_connect_ms {
-                None => true,
-                Some(last) => now.saturating_sub(last) > millis(CHANNEL_AWAY),
-            };
-            guard.last_channel_connect_ms = Some(now);
-            wake
-        };
-        if !wake {
-            return None;
-        }
-        let this = Arc::clone(self);
-        Some(tokio::spawn(async move {
-            this.trigger(UpdateCheckTrigger::Channel).await;
-        }))
     }
 
     /// The one entry point every trigger uses.

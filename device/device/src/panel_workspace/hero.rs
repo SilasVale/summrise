@@ -33,7 +33,7 @@ pub(crate) fn terminal_session(view: &WorkspaceView, requested: Option<&str>) ->
 /// The lightweight machine hero: identity and the two doors, not another row of settings cards.
 #[allow(dead_code)] // Kept as the tested hero renderer; the final shell places identity in the sidebar.
 pub(crate) fn hero(facts: &PanelFacts) -> Markup {
-    let linked = facts.console_url.as_deref().filter(|url| !url.is_empty());
+    let linked = facts.hub_origin.as_deref().filter(|url| !url.is_empty());
     html! {
         section class="hero page-head workspace-hero" {
             div class="hero-identity" {
@@ -43,9 +43,9 @@ pub(crate) fn hero(facts: &PanelFacts) -> Markup {
                     span class="chip ok" { "Running" } " · Version " (facts.version) " · " (facts.channel) " · loopback only"
                 }
                 @if let Some(url) = linked {
-                    p class="lede" { "Linked to " span class="mono" { (url) } ". The console can reach this machine from anywhere." }
+                    p class="lede" { "Linked to " span class="mono" { (url) } ". The hub can reach this machine from anywhere." }
                 } @else {
-                    p class="lede" { "Not linked to a console. Enroll once to reach this machine from anywhere." }
+                    p class="lede" { "Not linked to a hub entry. Enroll once to reach this machine from anywhere." }
                 }
             }
             div class="actions" {

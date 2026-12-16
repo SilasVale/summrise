@@ -9,7 +9,7 @@ use super::*;
 async fn a_build_with_no_pinned_console_key_serves_no_mesh() {
     // The placeholder build is the one CI compiles. It must refuse to arm a link whose frames
     // it could not verify; a build that pins a key skips this test's premise.
-    if console::pinned_console_key().is_ok() {
+    if crate::build_pin::pinned_console_key().is_ok() {
         return;
     }
     let broker = start_broker().await;

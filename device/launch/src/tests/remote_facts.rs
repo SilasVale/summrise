@@ -1,12 +1,10 @@
 use super::*;
 
 #[test]
-fn a_mesh_only_link_is_written_without_console_fields() {
+fn a_mesh_only_link_writes_no_console_fields() {
     let tmp = TempDir::new("mesh-link");
     let data = tmp.path().join("data");
     let link = ConsoleLink {
-        url: None,
-        token_file: None,
         mesh_broker: Some("http://127.0.0.1:8080".to_string()),
         mesh_relay: Some("127.0.0.1:9000".to_string()),
         mesh_stun: Some("203.0.113.10:3478".to_string()),
@@ -105,8 +103,6 @@ fn a_mesh_rewrite_keeps_the_persisted_stun_reflector() {
     let tmp = TempDir::new("mesh-stun-preserve");
     let data = tmp.path().join("data");
     let installed = ConsoleLink {
-        url: None,
-        token_file: None,
         mesh_broker: Some("http://127.0.0.1:8080".to_string()),
         mesh_relay: Some("127.0.0.1:9000".to_string()),
         mesh_stun: Some("203.0.113.10:3478".to_string()),
@@ -118,8 +114,6 @@ fn a_mesh_rewrite_keeps_the_persisted_stun_reflector() {
     write_console_link(&data, &installed).expect("the installed link is writable");
 
     let rewrite = ConsoleLink {
-        url: None,
-        token_file: None,
         mesh_broker: Some("http://127.0.0.1:9090".to_string()),
         mesh_relay: Some("127.0.0.1:9001".to_string()),
         mesh_stun: None,
@@ -162,8 +156,6 @@ fn a_mesh_rewrite_keeps_the_persisted_pins() {
     let pin = "ab".repeat(32);
     let pin_next = "cd".repeat(32);
     let installed = ConsoleLink {
-        url: None,
-        token_file: None,
         mesh_broker: Some("https://broker.example.test:8443".to_string()),
         mesh_relay: None,
         mesh_stun: None,
@@ -175,8 +167,6 @@ fn a_mesh_rewrite_keeps_the_persisted_pins() {
     write_console_link(&data, &installed).expect("the installed link is writable");
 
     let rewrite = ConsoleLink {
-        url: None,
-        token_file: None,
         mesh_broker: Some("https://broker.example.test:8443".to_string()),
         mesh_relay: None,
         mesh_stun: None,
@@ -225,17 +215,15 @@ fn the_allow_insecure_switch_is_persisted_as_a_boolean() {
     assert_eq!(written["mesh_broker_allow_insecure"], true);
 }
 
-/// A console-only rewrite must not graft a reflector onto a link with no broker: the app would
-/// refuse the file as a half-fact.
+/// A rewrite that names no mesh fact must not graft a reflector onto a link with no broker: the
+/// app would refuse the file as a half-fact.
 #[test]
-fn a_console_only_rewrite_does_not_graft_a_mesh_stun() {
+fn a_non_mesh_rewrite_does_not_graft_a_mesh_stun() {
     let tmp = TempDir::new("mesh-stun-no-graft");
     let data = tmp.path().join("data");
     write_console_link(
         &data,
         &ConsoleLink {
-            url: None,
-            token_file: None,
             mesh_broker: Some("http://127.0.0.1:8080".to_string()),
             mesh_relay: None,
             mesh_stun: Some("203.0.113.10:3478".to_string()),
@@ -248,30 +236,22 @@ fn a_console_only_rewrite_does_not_graft_a_mesh_stun() {
     .expect("the installed link is writable");
 
     let rewrite = ConsoleLink {
-        url: Some("https://console.example.test".to_string()),
-        token_file: Some(data.join("console-token.json")),
         mesh_broker: None,
         mesh_relay: None,
         mesh_stun: None,
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: None,
-        files_shared_root: None,
+        files_shared_root: Some(tmp.path().join("shared")),
     };
     let prepared = link_to_persist(&data, &rewrite).expect("the rewrite is prepared");
     assert_eq!(prepared.mesh_stun, None);
 }
 
-/// Every combination of the two features is written as the file describes: the fields the
-/// operator named are present, and every absent field is omitted rather than written as null.
+/// Every combination of the remaining remote facts is written as the file describes: the fields
+/// the operator named are present, and every absent field is omitted rather than written as null.
 #[test]
 fn every_combination_of_remote_facts_is_written_with_only_the_named_fields() {
-    let console = [
-        "--console-url",
-        "https://console.example.test",
-        "--console-token-file",
-        "/var/lib/summrise/console-token.json",
-    ];
     let mesh = [
         "--mesh-broker",
         "http://127.0.0.1:8080",
@@ -280,22 +260,22 @@ fn every_combination_of_remote_facts_is_written_with_only_the_named_fields() {
         "--mesh-stun",
         "203.0.113.10:3478",
     ];
+    let shared = ["--files-shared-root", "/var/lib/summrise/shared"];
     let cases: [(&str, Vec<&str>, &[&str]); 5] = [
-        ("console only", console.to_vec(), &["url", "token_file"]),
         (
             "mesh only",
             mesh.to_vec(),
             &["mesh_broker", "mesh_relay", "mesh_stun"],
         ),
+        ("shared root only", shared.to_vec(), &["files_shared_root"]),
         (
-            "console and mesh",
-            console.iter().chain(mesh.iter()).copied().collect(),
+            "mesh and shared root",
+            mesh.iter().chain(shared.iter()).copied().collect(),
             &[
-                "url",
-                "token_file",
                 "mesh_broker",
                 "mesh_relay",
                 "mesh_stun",
+                "files_shared_root",
             ],
         ),
         (

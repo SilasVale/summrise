@@ -375,12 +375,12 @@ fn control_state_for(
 ///
 /// A placeholder build (no `SUMMRISE_CONSOLE_GRANT_KEY` at build time) is `None`: a configured
 /// root anchor is then the anchor. A malformed compiled key is a refused build fact, never a
-/// silent placeholder.
+/// silent placeholder. The pin seam lives in `build_pin` since S5 P4 retired the console link.
 pub(crate) fn build_root_pin() -> Result<Option<VerifyingKey>, HubError> {
-    match crate::console::pinned_console_key() {
+    match crate::build_pin::pinned_console_key() {
         Ok(key) => Ok(Some(key)),
-        Err(crate::console::KeyError::Placeholder) => Ok(None),
-        Err(crate::console::KeyError::BadKey) => Err(HubError::refused(
+        Err(crate::build_pin::KeyError::Placeholder) => Ok(None),
+        Err(crate::build_pin::KeyError::BadKey) => Err(HubError::refused(
             "root_anchor_malformed",
             "the build's SUMMRISE_CONSOLE_GRANT_KEY is not an Ed25519 public key",
         )),

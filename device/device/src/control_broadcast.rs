@@ -415,7 +415,7 @@ mod tests {
         slot.publish(1, handle);
         let server = DeviceServer::new(config, terminal::Limits::default());
         let peer = link.peer_id();
-        let serving = tokio::spawn(crate::mesh::serve(half, server, root_key, peer, false));
+        let serving = tokio::spawn(crate::mesh::serve(half, server, root_key, peer));
         (slot, serving)
     }
 
@@ -436,7 +436,7 @@ mod tests {
         let half = session.serve_half();
         let server = DeviceServer::new(config, terminal::Limits::default());
         let peer = link.peer_id();
-        let serving = tokio::spawn(crate::mesh::serve(half, server, root_key, peer, false));
+        let serving = tokio::spawn(crate::mesh::serve(half, server, root_key, peer));
         (session, serving)
     }
 

@@ -376,14 +376,16 @@ fn parse_port(value: &str) -> Result<u16, String> {
     Ok(port)
 }
 
-/// The remote link `--install-service` and `run` persist at `<data>/console.json`.
+/// The deployment link `--install-service` and `run` persist at `<data>/console.json`.
 ///
-/// The file keeps its name for compatibility, and it carries the facts a supervised install
-/// cannot put on the service's argv: the console's (URL and registration file) and the mesh's
-/// (rendezvous broker, relay floor, and STUN reflector). On a supervised install neither a flag
-/// nor the `SUMMRISE_*` environment exists — the SCM starts a fixed argv and `--install-service`
-/// cannot set the service's environment — so this file is the one path that arms the console or
-/// the mesh without starting a second app (C3).
+/// The file keeps its legacy name for compatibility (Q2: S5 P4 retired the console link, not the
+/// file name). It carries the facts a supervised install cannot put on the service's argv: the
+/// mesh's (rendezvous broker, relay floor, and STUN reflector) and the shared files root. On a
+/// supervised install neither a flag nor the `SUMMRISE_*` environment exists — the SCM starts a
+/// fixed argv and `--install-service` cannot set the service's environment — so this file is the
+/// one path that arms the mesh without starting a second app (C3). The console URL and token path
+/// that older installs persisted here are not read: the device's `url` is the hub origin
+/// (`config::console_file`), and a rewrite drops the retired console members.
 ///
 /// Every field is optional and an absent one is omitted from the JSON rather than written as
 /// `null`: an install with no mesh must not leave a file that claims one, and the app's own
@@ -391,12 +393,6 @@ fn parse_port(value: &str) -> Result<u16, String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsoleLink {
-    /// The console's base URL, when this install has a console.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// The file holding the registration response (`id`, `token`) the console returned.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub token_file: Option<PathBuf>,
     /// The mesh rendezvous broker's origin, when this install joins the mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh_broker: Option<String>,
@@ -541,17 +537,15 @@ fn validate_mesh_stun(stun: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Split `--console-url` / `--console-token-file` out of a launcher argv.
+/// Split the deployment link flags out of a launcher argv.
 ///
-/// The two console flags are all-or-nothing: a URL without a token file would arm a channel with no
-/// credential, and the app would refuse the pair anyway. The mesh flags are the same pair rule in
-/// the other direction: a broker alone is a direct-only mesh, but a relay without a broker could
-/// never be reached. The rest of the arguments are returned untouched for [`parse_config`], so the
-/// launcher keeps one spelling of install/data/port.
+/// S5 P4 retired the console link flags (`--console-url`, `--console-token-file`): they are no
+/// longer consumed here, so they reach [`parse_config`] as unknown arguments and a launcher run
+/// refuses them. The mesh flags keep their pair rules: a broker alone is a direct-only mesh, but a
+/// relay without a broker could never be reached. The rest of the arguments are returned untouched
+/// for [`parse_config`], so the launcher keeps one spelling of install/data/port.
 pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<ConsoleLink>), String> {
     let mut rest = Vec::with_capacity(args.len());
-    let mut url: Option<String> = None;
-    let mut token_file: Option<PathBuf> = None;
     let mut mesh_broker: Option<String> = None;
     let mut mesh_relay: Option<String> = None;
     let mut mesh_stun: Option<String> = None;
@@ -562,20 +556,6 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "--console-url" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| "--console-url needs a value".to_string())?;
-                url = Some(value.clone());
-                index += 2;
-            }
-            "--console-token-file" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| "--console-token-file needs a value".to_string())?;
-                token_file = Some(PathBuf::from(value));
-                index += 2;
-            }
             "--mesh-broker" => {
                 let value = args
                     .get(index + 1)
@@ -632,33 +612,6 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
         }
     }
 
-    // The console pair is all-or-nothing: a URL without a token file would arm a channel with no
-    // credential, and the app refuses that pair too.
-    match (&url, &token_file) {
-        (Some(url), Some(token_file)) => {
-            if url.trim().is_empty() {
-                return Err("--console-url is empty".to_string());
-            }
-            if token_file.as_os_str().is_empty() {
-                return Err("--console-token-file is empty".to_string());
-            }
-        }
-        (Some(_), None) => {
-            return Err(
-                "--console-url needs --console-token-file as well: the console link is \
-                 all-or-nothing"
-                    .to_string(),
-            )
-        }
-        (None, Some(_)) => {
-            return Err(
-                "--console-token-file needs --console-url as well: the console link is \
-                 all-or-nothing"
-                    .to_string(),
-            )
-        }
-        (None, None) => {}
-    }
     // The relay is the floor a rendezvous fallback lands on, and a STUN reflector only names the
     // address the rendezvous publishes. Without a broker neither could ever be used: refused here
     // for the same reason the app refuses it.
@@ -690,9 +643,7 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
         validate_mesh_stun(stun)?;
     }
 
-    if url.is_none()
-        && token_file.is_none()
-        && mesh_broker.is_none()
+    if mesh_broker.is_none()
         && mesh_relay.is_none()
         && mesh_stun.is_none()
         && mesh_broker_pin.is_none()
@@ -707,8 +658,6 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
     Ok((
         rest,
         Some(ConsoleLink {
-            url,
-            token_file,
             mesh_broker,
             mesh_relay,
             mesh_stun,
@@ -720,12 +669,11 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
     ))
 }
 
-/// Write the console link at `<data>/console.json`, owner-only on Unix.
+/// Write the deployment link at `<data>/console.json`, owner-only on Unix.
 ///
-/// It is a credential path (and on a shared box any reader could repoint the device's channel), so
-/// the mode is 0600 at creation *and* after the rename, which is the same fail-closed shape the
-/// installer uses for the token. The write is a random temporary sibling + rename: a crash can only
-/// leave the previous link or a complete new one.
+/// The link carries the mesh trust facts (broker pins), so the mode is 0600 at creation *and* after
+/// the rename, the same fail-closed shape the installer uses for the token. The write is a random
+/// temporary sibling + rename: a crash can only leave the previous link or a complete new one.
 pub fn write_console_link(data: &Path, link: &ConsoleLink) -> Result<(), String> {
     fs::create_dir_all(data)
         .map_err(|error| format!("cannot create {}: {error}", data.display()))?;
@@ -762,19 +710,18 @@ pub fn write_console_link(data: &Path, link: &ConsoleLink) -> Result<(), String>
     Ok(())
 }
 
-/// The link a launcher run writes: the operator's facts, with the token path made absolute and the
-/// existing STUN reflector and broker pins kept when the rewrite names the mesh but not them.
+/// The link a launcher run writes: the operator's facts, with the shared files root made absolute
+/// and the existing STUN reflector and broker pins kept when the rewrite names the mesh but not them.
 ///
 /// A rewrite is a replacement, not a merge: the flags the operator passed are the link. The
 /// reflector and the pins are the exceptions because they are mesh facts a broker/relay rewrite has
 /// no reason to drop — losing the reflector silently disables the direct path the previous install
 /// configured, and losing a pin locks every client out of a TLS broker. A rewrite that names a new
 /// value replaces it; one that names the mesh without it keeps the existing one, and removing the
-/// file is still how the operator disarms everything.
+/// file is still how the operator disarms everything. The retired console members are never
+/// written by a rewrite.
 pub fn link_to_persist(data: &Path, link: &ConsoleLink) -> Result<ConsoleLink, String> {
     let mut link = ConsoleLink {
-        url: link.url.clone(),
-        token_file: link.token_file.as_deref().map(absolute),
         mesh_broker: link.mesh_broker.clone(),
         mesh_relay: link.mesh_relay.clone(),
         mesh_stun: link.mesh_stun.clone(),
@@ -852,8 +799,8 @@ fn absolute(path: &Path) -> PathBuf {
 /// The SCM service's argv for this install, as values rather than a hand-built vector.
 ///
 /// One spelling shared by the installer (which registers it), the service (which parses it), and
-/// the tests: the data directory on this argv is also where `<data>/console.json` lives, and the
-/// two must name the same directory.
+/// the tests: the data directory on this argv is also where `<data>/console.json` (the deployment
+/// link) lives, and the two must name the same directory.
 pub fn service_launch_arguments(install: &Path, data: &Path, port: u16) -> Vec<std::ffi::OsString> {
     vec![
         std::ffi::OsString::from("service"),

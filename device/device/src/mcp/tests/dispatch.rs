@@ -133,8 +133,6 @@ async fn every_door_is_one_policy_pass_and_one_call_record() {
 #[tokio::test]
 async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
     let (server, config, bus, _dir) = journaled_server("mcp-principal-one-pair");
-    let server = server.with_c1_verify(true);
-    assert!(server.c1_verify(), "the door carries the documented flag");
     let target = format!("mcp:{}", "ab".repeat(32));
     let pin = crate::node::WorkspacePin::from_credential(&"07".repeat(16), 1);
     let door = crate::remote::PrincipalDoor {
@@ -162,7 +160,7 @@ async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
     .expect("a signed principal is admitted once");
     let caller = Caller::Principal {
         principal: &admitted,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: Some("principal-1"),
     };
 
@@ -194,7 +192,7 @@ async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
     assert_eq!(written[0]["decision"], "allow");
     assert_eq!(written[1]["event"], "end");
     assert_eq!(written[0]["id"], written[1]["id"]);
-    assert_eq!(written[0]["transport"], "console");
+    assert_eq!(written[0]["transport"], "mesh");
     assert!(
         serde_json::to_string(written).is_ok_and(|text| !text.contains("07070707")),
         "the audit names no principal id"
@@ -300,7 +298,7 @@ async fn a_console_token_scope_authorizes_without_a_grant() {
         token_id: "tok-1",
         scopes: &scopes,
         allow_destructive: false,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let reply = server
@@ -364,7 +362,7 @@ async fn the_console_operator_and_the_install_door_keep_device_scope() {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let operator_txn = txn_id_of(

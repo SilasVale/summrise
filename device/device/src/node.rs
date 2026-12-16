@@ -21,9 +21,12 @@ use summrise_protocol::ServiceName;
 use crate::config::Config;
 
 mod registration;
-pub(crate) use self::registration::{registration, service_names};
+#[cfg(test)]
+pub(crate) use self::registration::registration;
+pub(crate) use self::registration::service_names;
 
 mod panel;
+#[cfg(test)]
 pub(crate) use self::panel::Node;
 #[allow(unused_imports)] // NodePanel is named by the module doc and the node tests only
 pub(crate) use self::panel::NodePanel;

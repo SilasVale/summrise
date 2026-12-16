@@ -1924,7 +1924,6 @@ impl MeshTarget {
         let mut link = MeshLink::from_config(&config)
             .expect("the target mesh config is usable")
             .expect("the target has a broker");
-        link.set_route_for_test(true);
         link.set_punch_timeout_for_test(2_000);
         let peer_id = link.peer_id();
         let server = DeviceServer::new(&config, crate::capabilities::terminal::Limits::default())
@@ -1970,7 +1969,6 @@ impl MeshTarget {
             self.server.clone(),
             root_key,
             self.peer_id.clone(),
-            true,
         ))
     }
 }
@@ -2097,7 +2095,6 @@ impl ProductionReads {
         let mut hub_link = MeshLink::from_config(&config)
             .expect("the hub mesh config is usable")
             .expect("the hub has a broker");
-        hub_link.set_dial_for_test(true);
         hub_link.set_punch_timeout_for_test(2_000);
         let good_serving = good.serve(root_key).await;
         let deny_serving = deny
@@ -2212,7 +2209,6 @@ async fn production_read_state_and_control_read_run_against_the_real_control_rol
     let mut link = MeshLink::from_config(&fx.config)
         .expect("the hub mesh config is usable")
         .expect("the hub has a broker");
-    link.set_dial_for_test(true);
     link.set_punch_timeout_for_test(2_000);
     let state = ReadState::production(
         fx.control_state.clone(),
@@ -2252,10 +2248,9 @@ async fn production_read_state_and_control_read_run_against_the_real_control_rol
         subkey_min_epoch: fx.facts.subkey_min_epoch,
         workspace_pin: fx.facts.workspace_pin.clone(),
     };
-    let mut link = MeshLink::from_config(&fx.config)
+    let link = MeshLink::from_config(&fx.config)
         .expect("the hub mesh config is usable")
         .expect("the hub has a broker");
-    link.set_dial_for_test(true);
     let no_root_state = ReadState::production(
         fx.control_state.clone(),
         &no_root,
@@ -2375,11 +2370,9 @@ async fn production_read_state_and_control_read_run_against_the_real_control_rol
         root_key: fx.root_key,
         min_epoch: fx.facts.subkey_min_epoch,
     };
-    let mut link = MeshLink::from_config(&fx.config)
+    let link = MeshLink::from_config(&fx.config)
         .expect("the hub mesh config is usable")
         .expect("the hub has a broker");
-    link.set_dial_for_test(true);
-    link.set_punch_timeout_for_test(2_000);
     let forwarder = ProductionReadForwarder::new(link, trust, &fx.config.data);
     let trace = "ab".repeat(16);
     let mcp = json!({

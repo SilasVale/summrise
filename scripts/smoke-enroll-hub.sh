@@ -13,11 +13,12 @@
 #      with the mesh broker/relay;
 #   3. the node runs the real `--enroll <hub-entry-url> <code>` path: `POST /devices` against the
 #      hub entry, real signature, real code consumption, real answer verified against the build
-#      root pin, writing `console-token.json` and `console.json`;
+#      root pin, writing the console-free `console-token.json` credential and the deployment link
+#      `console.json` (its `url` the hub origin; the retired console members are not written);
 #   4. the node starts on the mesh; the hub's `/mcp/<node-id>` door (node bearer) forwards a
 #      `state.get` call over the mesh to the node, and `/mcp/<hub-id>` (hub bearer) runs one on
 #      the hub itself without dialing;
-#   5. the hub's and node's `events.jsonl` and `record.db` are read: the hub logs one ingress row
+#   5. the hub's and node's `audit.db`, `events.jsonl` and `record.db` are read: the hub logs one ingress row
 #      per call (bytes = the answered body's length), the remote target writes one mesh-transport
 #      begin/end pair plus a record call pair on the node, and the self target writes its pair and
 #      record call pair on the hub without touching the node.
@@ -368,8 +369,8 @@ done
 # the binary under test must carry the fixture root. Cargo tracks option_env! as a rebuild input;
 # a stale target with another pin gets one explicit rebuild, then a closed failure.
 if ! grep -aqF "$ROOT_PUB" "$DEVICE_BIN"; then
-    if [ -z "${SMOKE_NO_BUILD:-}" ] && [ -w "$ROOT/device/device/src/console.rs" ]; then
-        touch "$ROOT/device/device/src/console.rs"
+    if [ -z "${SMOKE_NO_BUILD:-}" ] && [ -w "$ROOT/device/device/src/build_pin.rs" ]; then
+        touch "$ROOT/device/device/src/build_pin.rs"
         (cd "$ROOT" && "$CARGO_BIN" build --manifest-path device/Cargo.toml -p summrise-device) \
             || fail "cargo build failed"
     fi
@@ -464,10 +465,9 @@ if ! RELAY_ADDR="$(read_bound_address "$RELAY_LOG" relay "$RELAY_PID" 10)"; then
 fi
 pass "relay bound $RELAY_ADDR"
 
-# The mesh/dial opt-ins are the deployment's, not inferred: the hub needs the dial to forward a
-# `/mcp/<device>` call to its target, and both processes read the mesh route member.
-MESH_ENV=(SUMMRISE_P5_MESH=1 SUMMRISE_P5_DIAL=1 SUMMRISE_C1_VERIFY=1)
-env "${MESH_ENV[@]}" "$DEVICE_BIN" \
+# The mesh dial and the route member are unconditional since S5 P4 retired the P5/C1 flags: no
+# feature environment is needed to arm the hub's `/mcp/<device>` forwarding or the node's doors.
+"$DEVICE_BIN" \
     --install "$HUB_INSTALL" --data "$HUB_DATA" --port "$HUB_PORT" \
     --mesh-broker "$BROKER_URL" --mesh-relay "$RELAY_ADDR" \
     >"$HUB_LOG" 2>&1 &
@@ -557,16 +557,14 @@ if len(subkey.get("public_key") or "") != 64 or len(subkey.get("signature") or "
 link = json.load(open(link_path, encoding="utf-8"))
 if link.get("url") != entry_url:
     raise SystemExit(f"console.json points at {link.get('url')!r}, not {entry_url!r}")
-if link.get("allow_plaintext") is not True:
-    raise SystemExit(f"console.json does not carry the explicit plaintext allowance: {link}")
-if link.get("token_file") != token_path:
-    raise SystemExit(f"console.json's token_file is {link.get('token_file')!r}, not {token_path!r}")
-print("console-token.json: id + channel token + epoch-1 enrollment credential and subkey; console.json: entry URL + allow_plaintext")
+if "allow_plaintext" in link or "token_file" in link:
+    raise SystemExit(f"console.json still carries retired console members: {link}")
+print("console-token.json: id + token + epoch-1 enrollment credential and subkey (console-free boot source); console.json: hub origin only, no retired console members")
 PY
 )"; then
-    fail "the enrollment files are not the verified console link the node expects"
+    fail "the enrollment files are not the verified deployment link the node expects"
 fi
-pass "enrollment wrote the 0600 console link ($ENROLL_FILES)"
+pass "enrollment wrote the 0600 deployment link ($ENROLL_FILES)"
 
 # The one-time code is spent: the control store no longer holds its hash.
 if ! SPENT_SUMMARY="$(python3 - "$HUB_DATA/control/codes.json" "$ENROLL_HASH" <<'PY'
@@ -587,33 +585,37 @@ PY
 fi
 pass "enrollment consumed the one-time code ($SPENT_SUMMARY)"
 
-# The hub's control audit carries the register row (its Entry shape: kind + device_id + status).
-if ! REGISTER_SUMMARY="$(python3 - "$HUB_DATA/events.jsonl" "$NODE_ID" <<'PY'
+# The hub's control audit index carries the register row (its Entry shape: kind + device_id +
+# status): S4b writes every control, entry-auth and MCP-door row to `<hub data>/audit.db`, the
+# append-only record beside the ingress-only `events.jsonl`.
+if ! REGISTER_SUMMARY="$(python3 - "$HUB_DATA/audit.db" "$NODE_ID" <<'PY'
 import json
+import sqlite3
 import sys
 import time
 
 path, node_id = sys.argv[1], sys.argv[2]
 deadline = time.time() + 10
-rows = []
+matches = []
 while time.time() < deadline:
-    rows = []
+    matches = []
     try:
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line:
-                try:
-                    rows.append(json.loads(line))
-                except Exception:
-                    pass
-    except FileNotFoundError:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        for (text,) in connection.execute("SELECT json FROM feed ORDER BY seq"):
+            try:
+                row = json.loads(text)
+            except Exception:
+                continue
+            if row.get("kind") == "register" and row.get("device_id") == node_id:
+                matches.append(row)
+        connection.close()
+    except sqlite3.Error:
         pass
-    matches = [row for row in rows if row.get("kind") == "register" and row.get("device_id") == node_id]
     if matches:
         break
     time.sleep(0.1)
 else:
-    raise SystemExit("no register row for the node in the hub audit")
+    raise SystemExit("no register row for the node in the hub audit index")
 if len(matches) != 1:
     raise SystemExit(f"expected one register row for the node, found {len(matches)}: {matches}")
 row = matches[0]
@@ -624,9 +626,9 @@ if not isinstance(row.get("ts_ms"), int):
 print(f"register row at ts_ms {row['ts_ms']}, status 200")
 PY
 )"; then
-    fail "the hub audit does not record the node registration"
+    fail "the hub audit index does not record the node registration"
 fi
-pass "hub events.jsonl records the node register row ($REGISTER_SUMMARY)"
+pass "hub audit.db records the node register row ($REGISTER_SUMMARY)"
 
 # Hub health now counts the hub row and the enrolled node: devices 2.
 if ! DEVICES_SUMMARY="$(python3 - "$ENTRY_PORT" <<'PY'
@@ -662,7 +664,7 @@ fi
 pass "hub entry /health counts the enrolled node ($DEVICES_SUMMARY)"
 
 # --- start the node and join the mesh ----------------------------------------------------------
-env "${MESH_ENV[@]}" "$DEVICE_BIN" \
+"$DEVICE_BIN" \
     --install "$NODE_INSTALL" --data "$NODE_DATA" --port "$NODE_PORT" \
     --mesh-broker "$BROKER_URL" --mesh-relay "$RELAY_ADDR" \
     >"$NODE_LOG" 2>&1 &

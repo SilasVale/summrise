@@ -24,7 +24,7 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EnrollInvocation {
     /// The console's base URL, as the operator wrote it.
-    pub(crate) console_url: String,
+    pub(crate) hub_url: String,
     /// The one-time code the operator minted.
     pub(crate) code: String,
     /// The data directory holding `identity.key`, `console-token.json` and `console.json`.
