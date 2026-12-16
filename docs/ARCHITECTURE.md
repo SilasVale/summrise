@@ -123,8 +123,10 @@ one `entry_route` ingress row per remote attempt; its own device is read in-proc
 rows or pair. Device resolution is ownership-only console parity and malformed/unknown/foreign ids
 answer one identical 404; read presence is tri-state (`Online`/`Offline`/`Unknown`, production
 `Unknown` until a presence source is wired, so the dial decides). `/denials` is retired at the hub
-entry (unknown-route 404, no store read). The console's own eight J rows remain its live surface
-until the deferred T4b deletion; no page source or bundle changes.
+entry (unknown-route 404, no store read). The console's own J routes are retired from the
+console (T4b): the console mounts no `/audit*`/`/journal*`/`/denials` row, the hub entry is the only
+origin that serves the seven J routes, and `/denials` stays retired. No page source or bundle
+changes.
 
 **The console process location is staged too (P6-D2).** The live console this release is the
 Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
@@ -280,9 +282,10 @@ so the address bar settles on the real destination after one navigation.
 ## Console HTTP routes
 
 The console serves one HTTP surface from its control role in
-`device/console/src/http/console.rs`: **16 method+path pairs over 16 paths** after S5 P2/P3
+`device/console/src/http/console.rs`: **8 method+path pairs over 8 paths** after S5 P2/P3
 retired the Ops rows, the console MCP doors, the terminal stream, `/activity/shot` and
-`/fleet/:id/tools`. The complete table — each row's auth class, purpose and response shape,
+`/fleet/:id/tools`, and T4b retired the eight console J rows (`/audit*`, `/journal*`, `/denials`).
+The complete table — each row's auth class, purpose and response shape,
 grouped by area, plus every public route and its justification — is
 [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
 step with it. The page and its brand assets are not console routes: the device entry is their

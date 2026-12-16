@@ -129,9 +129,9 @@ enum CsrfCred {
 
 /// Every remaining cookie- or credential-bearing write endpoint of the console after C3b
 /// removed the control-plane routes (enrollment, registration, grants, tokens, fleet, workspace,
-/// members, peer, mesh, mint) and S5 P2 removed the `/ops/*` writes. Only the session sign-in and
-/// MCP doors remain; GET-only rows (`/audit*`, `/journal*`, `/denials`, `/installer*`, the
-/// terminal stream) are not in the CSRF set.
+/// members, peer, mesh, mint), S5 P2 removed the `/ops/*` writes and T4b retired the console J
+/// reads. Only the session sign-in and MCP doors remain; GET-only rows (`/installer*`, `/session`,
+/// `/health`, the device channel) are not in the CSRF set.
 fn csrf_endpoints() -> Vec<(&'static str, String, CsrfCred)> {
     let id = "ab".repeat(32);
     let cookie = CsrfCred::Cookie;
@@ -540,7 +540,7 @@ async fn csrf_safe_methods_keep_todays_answers() {
     // G-S2
     let request = Request::builder()
         .method("GET")
-        .uri("/audit")
+        .uri("/installer")
         .header(header::COOKIE, &cookie)
         .header(header::ORIGIN, CSRF_EVIL_ORIGIN)
         .body(Body::empty())

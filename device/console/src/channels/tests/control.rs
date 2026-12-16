@@ -175,6 +175,19 @@ async fn an_old_device_without_the_feature_gets_no_control_frame() {
 async fn a_control_frame_is_not_a_call() {
     use crate::audit::Audit;
 
+    fn audit_rows(dir: &std::path::Path) -> Vec<serde_json::Value> {
+        let record = summrise_record::Record::open_file(dir.join("audit.db"), u64::MAX)
+            .expect("the audit record opens");
+        let mut rows: Vec<serde_json::Value> = record
+            .read_from(0)
+            .expect("the audit record reads")
+            .iter()
+            .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
+            .collect();
+        rows.reverse();
+        rows
+    }
+
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after the epoch")
@@ -192,7 +205,7 @@ async fn a_control_frame_is_not_a_call() {
     let id = device_id();
     registry.admit_for(&id, &registry.local);
     let mut open = registry.open_for_test(&id).await;
-    let rows_after_join = audit.newest(10).await.len();
+    let rows_after_join = audit_rows(&dir).len();
     assert_eq!(rows_after_join, 1, "the join is the only row so far");
 
     registry.record_frame(&id, open.generation);
@@ -204,7 +217,7 @@ async fn a_control_frame_is_not_a_call() {
     registry.retry_pending_control(clock.load(Ordering::Relaxed));
 
     assert_eq!(
-        audit.newest(10).await.len(),
+        audit_rows(&dir).len(),
         rows_after_join,
         "a control frame is not a call"
     );

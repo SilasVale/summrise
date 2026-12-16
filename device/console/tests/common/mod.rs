@@ -80,24 +80,6 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) fn new(label: &str) -> Self {
-        Self::with_options(label, Duration::from_secs(30), None)
-    }
-
-    /// A console whose `/mcp` wait is short enough for a test to observe the timeout.
-    pub(crate) fn with_timeout(label: &str, mcp_timeout: Duration) -> Self {
-        Self::with_options(label, mcp_timeout, None)
-    }
-
-    /// A console whose audit rotates after a few lines instead of 8 MiB.
-    pub(crate) fn with_audit_cap(label: &str, audit_max_bytes: u64) -> Self {
-        Self::with_options(label, Duration::from_secs(30), Some(audit_max_bytes))
-    }
-
-    pub(crate) fn with_options(
-        label: &str,
-        mcp_timeout: Duration,
-        audit_max_bytes: Option<u64>,
-    ) -> Self {
         let dir = TempDir::new(label);
         let data = dir.join("data");
         fs::create_dir_all(&data).expect("the data directory is creatable");
@@ -121,20 +103,8 @@ impl Fixture {
         };
         let clock = Arc::new(AtomicU64::new(START_MS));
         let reader = clock.clone();
-        let console = match audit_max_bytes {
-            Some(cap) => Console::load_with_clock_timeout_and_audit_cap(
-                &config,
-                move || reader.load(Ordering::Relaxed),
-                mcp_timeout,
-                cap,
-            ),
-            None => Console::load_with_clock_and_timeout(
-                &config,
-                move || reader.load(Ordering::Relaxed),
-                mcp_timeout,
-            ),
-        }
-        .expect("the fixture console loads");
+        let console = Console::load_with_clock(&config, move || reader.load(Ordering::Relaxed))
+            .expect("the fixture console loads");
         Self {
             _dir: dir,
             console,
@@ -166,13 +136,6 @@ impl Fixture {
         authenticate_on(&self.console).await
     }
 
-    /// Seed one outstanding enrollment code, as `POST /enroll` did before C3b removed the route.
-    pub(crate) async fn enroll(&self, _session: &str) -> (String, u64) {
-        testing::seed_enrollment_code(&self.console, self.now_ms())
-            .await
-            .expect("an enrollment code is seeded")
-    }
-
     /// Register a device as `POST /devices` did before C3b removed the route: the registry row
     /// (with the channel token's hash) and the `register` audit row are seeded through the
     /// test-only `testing` seam. The exact token is returned so a channel test can present it.
@@ -202,48 +165,6 @@ impl Fixture {
         .await
         .expect("the test device registers");
         (id, hex(&token))
-    }
-
-    pub(crate) async fn create_grant(
-        &self,
-        session: &str,
-        device_id: &str,
-        expires_in_s: u64,
-    ) -> Value {
-        self.create_grant_with_tools(session, device_id, &["files.read"], expires_in_s)
-            .await
-    }
-
-    pub(crate) async fn create_grant_with_tools(
-        &self,
-        session: &str,
-        device_id: &str,
-        tools: &[&str],
-        expires_in_s: u64,
-    ) -> Value {
-        self.create_grant_with_flag(session, device_id, tools, expires_in_s, false)
-            .await
-    }
-
-    pub(crate) async fn create_grant_with_flag(
-        &self,
-        session: &str,
-        device_id: &str,
-        tools: &[&str],
-        expires_in_s: u64,
-        allow_destructive: bool,
-    ) -> Value {
-        let _ = session;
-        testing::seed_grant(
-            &self.console,
-            device_id,
-            tools,
-            expires_in_s,
-            allow_destructive,
-            self.now_ms(),
-        )
-        .await
-        .expect("the grant is signed")
     }
 }
 
@@ -448,187 +369,6 @@ pub(crate) fn http_status(error: &tungstenite::Error) -> Option<u16> {
     }
 }
 
-pub(crate) async fn next_message(socket: &mut DeviceSocket) -> WsMessage {
-    loop {
-        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-            .await
-            .expect("a frame arrives")
-            .expect("the socket stays open")
-            .expect("a websocket message");
-        // The console subscribes to the device's journal as soon as the channel opens (S1). That
-        // frame is not a call, an answer or the close a test is waiting for; skip it here so every
-        // test that reads the next meaningful frame does not have to know it exists.
-        if let WsMessage::Text(text) = &message {
-            if let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) {
-                if frame.get("events").is_some() || frame.get("unsubscribe").is_some() {
-                    continue;
-                }
-            }
-        }
-        return message;
-    }
-}
-
-/// The next frame a device side received, exactly as it crossed the socket.
-///
-/// This is the reader a test uses when it must see the console's own transaction work: the
-/// `txn.begin` probe, a commit, or a frame the console must NOT have tagged. [`next_json`] layers a
-/// 2.0.12 device's automatic answer over it, so a test about something other than transactions does
-/// not have to know that every Required call begins one.
-pub(crate) async fn next_json_raw(socket: &mut DeviceSocket) -> Value {
-    loop {
-        let text = next_message(socket)
-            .await
-            .into_text()
-            .expect("a text frame");
-        let frame: Value = serde_json::from_str(text.as_str()).expect("the frame is JSON");
-        // The channel subscribes to the device's journal as soon as it opens (S1); that frame is not
-        // a call, and a test that reads the next call must not mistake it for one.
-        if frame.get("events").is_some() || frame.get("unsubscribe").is_some() {
-            continue;
-        }
-        return frame;
-    }
-}
-
-/// The next call-shaped frame, after answering any `txn.begin` the console sent to open one.
-///
-/// **A 2.0.12 DEVICE ANSWERS THE CONSOLE'S OWN TRANSACTION PROBE.** The console begins one
-/// device-scope transaction lazily and one session-bound transaction when a person uses a session,
-/// so the first Required call on a channel is preceded by a `txn.begin`. A test about a tool's
-/// behavior should not have to script that; a test about the transaction itself reads
-/// [`next_json_raw`] instead.
-pub(crate) async fn next_json(socket: &mut DeviceSocket) -> Value {
-    loop {
-        let frame = next_json_raw(socket).await;
-        if frame_tool(&frame) == Some("txn.begin") {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            answer(
-                socket,
-                &frame,
-                tools_call_answer(
-                    frame["id"].clone(),
-                    &json!({ "txn": format!("txn-auto-{n}"), "started_at_ms": START_MS })
-                        .to_string(),
-                    false,
-                ),
-            )
-            .await;
-            continue;
-        }
-        return frame;
-    }
-}
-
-/// The tool a `tools/call` frame names, or `None` for any other request.
-pub(crate) fn frame_tool(frame: &Value) -> Option<&str> {
-    if frame.get("mcp")?.get("method")?.as_str()? != "tools/call" {
-        return None;
-    }
-    frame.get("mcp")?.get("params")?.get("name")?.as_str()
-}
-
-/// The arguments object of a `tools/call` frame.
-pub(crate) fn frame_arguments(frame: &Value) -> &Value {
-    frame
-        .get("mcp")
-        .and_then(|mcp| mcp.get("params"))
-        .and_then(|params| params.get("arguments"))
-        .unwrap_or(&Value::Null)
-}
-
-/// The transaction a call frame carries, when it carries one.
-pub(crate) fn frame_txn(frame: &Value) -> Option<&str> {
-    frame_arguments(frame).get("txn")?.as_str()
-}
-
-/// The next frame must be the console beginning a transaction; returns it and its purpose.
-pub(crate) async fn expect_begin(socket: &mut DeviceSocket) -> (Value, String) {
-    let frame = next_json_raw(socket).await;
-    assert_eq!(
-        frame_tool(&frame),
-        Some("txn.begin"),
-        "the console opens its transaction first: {frame}"
-    );
-    let purpose = frame_arguments(&frame)["purpose"]
-        .as_str()
-        .expect("a begin names its purpose")
-        .to_owned();
-    (frame, purpose)
-}
-
-/// Answer a `txn.begin` with the id the device minted.
-pub(crate) async fn answer_begin(socket: &mut DeviceSocket, frame: &Value, txn: &str) {
-    answer(
-        socket,
-        frame,
-        tools_call_answer(
-            frame["id"].clone(),
-            &json!({ "txn": txn, "started_at_ms": START_MS, "goal_at_start": Value::Null })
-                .to_string(),
-            false,
-        ),
-    )
-    .await;
-}
-
-/// The next frame must be a `tools/call` naming `tool`.
-pub(crate) async fn expect_call(socket: &mut DeviceSocket, tool: &str) -> Value {
-    let frame = next_json_raw(socket).await;
-    assert_eq!(
-        frame_tool(&frame),
-        Some(tool),
-        "the device expected {tool}: {frame}"
-    );
-    frame
-}
-
-/// Answer a `tools/call` with a successful text result.
-pub(crate) async fn answer_tool(socket: &mut DeviceSocket, frame: &Value, body: Value) {
-    answer(
-        socket,
-        frame,
-        tools_call_answer(frame["id"].clone(), &body.to_string(), false),
-    )
-    .await;
-}
-
-/// Answer a `tools/call` with MCP's tool-level failure (`isError: true`), as a device refuses.
-pub(crate) async fn answer_refused(socket: &mut DeviceSocket, frame: &Value, sentence: &str) {
-    answer(
-        socket,
-        frame,
-        tools_call_answer(frame["id"].clone(), sentence, true),
-    )
-    .await;
-}
-
-pub(crate) async fn answer(socket: &mut DeviceSocket, frame: &Value, result: Value) {
-    let reply = json!({ "id": frame["id"].clone(), "result": result });
-    socket
-        .send(WsMessage::Text(reply.to_string()))
-        .await
-        .expect("the device answers");
-}
-
-/// The `tools/call` answer a real device sends: its whole JSON-RPC response.
-///
-/// `summrise-device` answers `tools/call` with `{"jsonrpc","id","result":{content,isError}}`, and its
-/// console channel carries that response whole under the channel's `result`. The console forwards it
-/// unchanged to `/mcp`, where the page reads `body.result.isError`; a test that hands the console a
-/// bare `{content,isError}` is testing a shape no device emits.
-pub(crate) fn tools_call_answer(id: Value, text: &str, is_error: bool) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": {
-            "content": [{ "type": "text", "text": text }],
-            "isError": is_error,
-        },
-    })
-}
-
 // ---- the audit index --------------------------------------------------------------------------
 
 /// Every audit line across the one rotation and the current file, oldest first.
@@ -658,40 +398,6 @@ pub(crate) fn jsonl_lines(fixture: &Fixture, stem: &str) -> Vec<Value> {
 }
 
 // ---- the denial index -------------------------------------------------------------------------
-
-/// Write `lines` into the console's record without going through the writer. The name is the old
-/// JSONL name (`audit.jsonl` or `audit.1.jsonl`); both name the one record now.
-pub(crate) fn seed_audit_file(fixture: &Fixture, name: &str, lines: &[Value]) {
-    let stem = name.trim_end_matches(".jsonl").trim_end_matches(".1");
-    let path = fixture.config.data.join(format!("{stem}.db"));
-    let record =
-        summrise_record::Record::open_file(&path, u64::MAX).expect("the console record opens");
-    // A seed replaces what the running console has written so far, exactly as writing the old file
-    // did; a second seed call for the same stem appends, as the two generations did.
-    if record.meta("test_seed").expect("meta reads").is_none() {
-        record.clear().expect("the seed clears the record");
-        record
-            .set_meta("test_seed", "1")
-            .expect("the seed marker writes");
-    }
-    let entries: Vec<(i64, String)> = lines
-        .iter()
-        .map(|line| (line["ts_ms"].as_u64().unwrap_or(0) as i64, line.to_string()))
-        .collect();
-    record
-        .append_many(&entries)
-        .expect("the lines are recorded");
-}
-
-/// The audit lines as text, for "no body was logged" checks.
-pub(crate) fn audit_text(fixture: &Fixture) -> String {
-    let mut text = String::new();
-    for line in audit_lines(fixture) {
-        text.push_str(&line.to_string());
-        text.push('\n');
-    }
-    text
-}
 
 /// Open a registered device's channel and wait until the upgrade callback has registered it.
 ///
@@ -756,25 +462,6 @@ pub(crate) async fn present_device(
     let session = fixture.authenticate().await;
     wait_until_online(fixture.app(), &session, &device_id).await;
     (device_id, token, device)
-}
-
-// ---- the machine's own record, and the window the page draws of it ------------------------------
-
-/// One `journal.read` answer as the device sends it: both ends of the retained journal, the window's
-/// rows, and whether an older retained row exists.
-pub(crate) fn journal_read_answer(
-    oldest_seq: u64,
-    last_seq: u64,
-    rows: Value,
-    more: bool,
-) -> Value {
-    json!({
-        "journal": true,
-        "oldest_seq": oldest_seq,
-        "last_seq": last_seq,
-        "rows": rows,
-        "more": more,
-    })
 }
 
 /// A response that is not JSON: an image's exact bytes and headers.
@@ -917,14 +604,6 @@ pub(crate) fn router_env() -> RouterEnv {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::set_var("SUMMRISE_P4_ROUTER", "0");
     RouterEnv { _lock: lock }
-}
-
-pub(crate) async fn answer_error(socket: &mut DeviceSocket, frame: &Value, error: Value) {
-    let reply = json!({ "id": frame["id"].clone(), "error": error });
-    socket
-        .send(WsMessage::Text(reply.to_string()))
-        .await
-        .expect("the device answers");
 }
 
 pub(crate) fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {

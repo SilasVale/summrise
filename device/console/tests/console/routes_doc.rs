@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 16 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 8 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -20,6 +20,20 @@ const CONSOLE_ROUTES_DOC: &str = include_str!("../../../../docs/CONSOLE-ROUTES.m
 
 /// A plausible value for a path parameter: the probe must reach the gate, not a path rejection.
 const MATRIX_DEVICE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The eight console J rows T4b retired: the hub entry serves the seven (`/audit*`, `/journal*`,
+/// `/audit/join`) in-process and `/denials` is retired there too. None is registered or documented
+/// on the console.
+const RETIRED_J_PATHS: [&str; 8] = [
+    "/audit",
+    "/audit/export",
+    "/audit/source",
+    "/audit/day",
+    "/audit/join",
+    "/journal/read",
+    "/journal/day",
+    "/denials",
+];
 
 /// The auth class one documented row names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +129,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 16, "the doc names 16 method+path pairs");
+    assert_eq!(rows.len(), 8, "the doc names 8 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -406,7 +420,7 @@ async fn verify_device_token(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 16 pairs as a set, not just a count.
+/// is registered) this pins the 8 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let fixture = Fixture::new("route-method-matrix");
@@ -488,7 +502,50 @@ fn every_registered_route_path_is_documented() {
             "{removed} left the console in C5c-3 but is still documented"
         );
     }
-    assert_eq!(registered.len(), 16, "16 method+path pairs over 16 paths");
+    // T4b retired the eight console J rows: the hub entry is the only J origin.
+    for removed in RETIRED_J_PATHS {
+        assert!(
+            !registered.contains(removed),
+            "{removed} left the console in T4b but is still registered"
+        );
+        assert!(
+            !documented.contains(removed),
+            "{removed} left the console in T4b but is still documented"
+        );
+    }
+    assert_eq!(registered.len(), 8, "8 method+path pairs over 8 paths");
+}
+
+/// T4b: the retired console J rows are absent from this router, not merely undocumented. The hub
+/// entry serves the seven in-process; `/denials` is retired. On the console each answers the
+/// closed unknown-route 404 with no `Allow` and no body.
+#[tokio::test]
+async fn the_retired_j_routes_are_not_mounted_here() {
+    let fixture = Fixture::new("retired-j-absent");
+    let session = fixture.authenticate().await;
+    for path in RETIRED_J_PATHS {
+        let reply = probe(
+            fixture.app(),
+            matrix_request("GET", path, Some(&session), None),
+            BodyRead::Read,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "GET {path} must not be a console route (got {})",
+            reply.status
+        );
+        assert!(
+            reply.headers.get(header::ALLOW).is_none(),
+            "GET {path}: a registered path would name its methods"
+        );
+        assert!(
+            reply.body.is_empty(),
+            "GET {path}: the retired row is a closed 404, got {:?}",
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
 }
 
 /// The 34 control pairs over 30 paths that C3b moved to `summrise-control` are gone from this

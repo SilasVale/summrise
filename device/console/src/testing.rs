@@ -2,11 +2,11 @@
 //!
 //! C5b M3b moved enrollment, device registration, grants and token minting onto the control role
 //! (C3), and the console's routes for them are gone (C3b). The console rows that the later slices
-//! still own — the device channel, the MCP doors, the terminal stream, `/journal/*`, `/audit*` and
-//! the `/ops/*` surface — still need devices, grants and tokens to exist. Their integration tests
-//! seed those stores here instead of through the removed HTTP routes, because the console cannot
-//! mount the control router (`summrise_control::{serve, preauth, token, identity}` are not part of
-//! the console's world) and `Console::inner` is crate-private.
+//! still own — the device channel, `/auth`, `/session`, `/logout`, `/join`, `/installer*` and
+//! `/health` — still need devices, grants and tokens to exist. Their integration tests seed those
+//! stores here instead of through the removed HTTP routes, because the console cannot mount the
+//! control router (`summrise_control::{serve, preauth, token, identity}` are not part of the
+//! console's world) and `Console::inner` is crate-private.
 //!
 //! **This module is test-only and transitional.** Nothing in production calls it; the binary
 //! never mounts it, it is not a route and it is not part of `registered_route_paths` or the route
