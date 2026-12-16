@@ -124,20 +124,9 @@ pub(crate) fn grant_for(tools: &[&str]) -> summrise_core::grant::Grant {
 pub(crate) fn door_callers<'a>(
     grant: &'a summrise_core::grant::Grant,
     scopes: &'a [String],
-) -> [(&'static str, Caller<'a>, &'static str, Option<&'static str>); 4] {
+) -> [(&'static str, Caller<'a>, &'static str, Option<&'static str>); 3] {
     [
         ("owner", Caller::Owner, "loopback", None),
-        (
-            "grant-console",
-            Caller::Granted {
-                grant,
-                arrival: Arrival::Console,
-                peer: None,
-                trace: Some("console-grant-1"),
-            },
-            "console",
-            Some("console-grant-1"),
-        ),
         (
             "grant-mesh",
             Caller::Granted {
@@ -150,16 +139,16 @@ pub(crate) fn door_callers<'a>(
             Some("mesh-grant-1"),
         ),
         (
-            "console-token",
+            "token-mesh",
             Caller::Console {
                 token_id: "tok-1",
                 scopes,
                 allow_destructive: false,
-                arrival: Arrival::Console,
-                trace: Some("console-token-1"),
+                arrival: Arrival::Mesh,
+                trace: Some("token-mesh-1"),
             },
-            "console",
-            Some("console-token-1"),
+            "mesh",
+            Some("token-mesh-1"),
         ),
     ]
 }
@@ -199,7 +188,7 @@ pub(crate) async fn console_call_with_trace(
                 token_id: "tok-1",
                 scopes: &["host.facts".to_owned()],
                 allow_destructive: false,
-                arrival: Arrival::Console,
+                arrival: Arrival::Mesh,
                 trace: Some(trace),
             },
         )

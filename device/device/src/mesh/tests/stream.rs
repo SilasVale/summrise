@@ -102,13 +102,12 @@ async fn stream_setup(
 ) {
     let broker = start_broker().await;
     let relay = start_relay().await;
-    let (dialer_device, mut target) = ordered(
+    let (dialer_device, target) = ordered(
         device(&format!("{label}-a"), &broker, Some(relay)),
         device(&format!("{label}-b"), &broker, Some(relay)),
     );
     // The stream admission binds the route with the same door the unary pass uses, so the
     // fixture turns the P5 flag on: every stream test opens under a real signed route.
-    target.link.route = true;
     let serving = start_serving(&target).await;
     let session = target
         .server
@@ -116,7 +115,7 @@ async fn stream_setup(
         .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
         .await
         .expect("a local shell on the target");
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     // The highest epoch: other tests move the process-wide pin and this fixture must never be
     // stale because of them.
@@ -696,7 +695,7 @@ async fn the_stream_dial_leg_refuses_a_route_for_another_device() {
         },
     };
     let leg = MeshStreamDial {
-        dialer: tokio::sync::Mutex::new(dialer(&dialer_device, true)),
+        dialer: tokio::sync::Mutex::new(dialer(&dialer_device)),
         subkey: SubkeyTrust {
             root_key: signing().verifying_key(),
             min_epoch: 0,
@@ -735,12 +734,11 @@ async fn the_stream_dial_leg_refuses_a_route_for_another_device() {
 async fn routed_pair(label: &str) -> Pair {
     let broker = start_broker().await;
     let relay = start_relay().await;
-    let (mut dialer_device, mut target) = ordered(
+    let (mut dialer_device, target) = ordered(
         device(&format!("{label}-a"), &broker, Some(relay)),
         device(&format!("{label}-b"), &broker, Some(relay)),
     );
     dialer_device.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
-    target.link.route = true;
     let (session, channel, serving) = connect(&dialer_device, &target).await;
     Pair {
         target,
@@ -1056,12 +1054,9 @@ fn stream_principal_for(
 /// **A PRINCIPAL BOUND TO THE OPEN'S METHOD, PATH AND CURSOR IS ADMITTED**: the mesh stream's
 /// principal path runs the holder proof over the HTTP-shaped open binding (never a synthesized
 /// MCP request), produces the terminal bytes, and audits one allow begin/end pair.
-#[allow(clippy::await_holding_lock)] // the pin guard serialises with the console pin tests
+#[allow(clippy::await_holding_lock)] // the pin guard serialises with the other pin tests
 #[tokio::test]
 async fn a_principal_bound_to_the_open_is_admitted_and_produces_the_stream() {
-    if !crate::remote::c1_verify_enabled() {
-        return;
-    }
     let _pin_guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the pin test");
     crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
         &"ab".repeat(16),

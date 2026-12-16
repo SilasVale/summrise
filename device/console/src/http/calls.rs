@@ -5,6 +5,7 @@
 //! retired with the console MCP proxy and terminal stream (S5 P3).
 
 use super::*;
+use axum::http::StatusCode;
 
 /// The facts one audit line names. One shape, named at the call site: the `Option`s are different
 /// facts, not interchangeable positionals. `caller` is present only on a line a proxied call wrote.
@@ -22,13 +23,4 @@ pub(crate) struct AuditFacts<'a> {
     pub(crate) txn: Option<&'a str>,
     /// The machine journal's `seq` for this call's outcome half, when the device named one.
     pub(crate) machine_seq: Option<u64>,
-}
-
-/// The consent the operator gave, as the audit's fixed pair of strings for a grant or a token.
-pub(crate) fn consent_detail(allow_destructive: bool) -> &'static str {
-    if allow_destructive {
-        "allow_destructive=true"
-    } else {
-        "allow_destructive=false"
-    }
 }

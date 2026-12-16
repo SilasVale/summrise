@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// A loopback console that answers `POST /devices` with the id the device just signed with.
+/// A loopback hub entry that answers the enrollment request with the id the device just signed with.
 ///
 /// C1's Windows half needs a real enrollment: that mode is what mints `<data>/identity.key` and
 /// `<data>/console-token.json`, and the test asserts the DACL of both against the shipped writer. The
@@ -234,15 +234,9 @@ fn the_install_service_mints_the_install_token_once() {
 
     let port = free_port();
     let _service = ProductService;
-    // C3: the supervised app is armed through `<data>/console.json`; the service argv carries no
-    // console fact because the SCM gives the installer no way to set its environment.
-    let first = install_product_service(
-        &install,
-        &data,
-        port,
-        None,
-        Some(("https://console.example.test", &console_token)),
-    );
+    // C3: with no remote flags the installer writes no deployment link; the service argv carries
+    // no remote fact because the SCM gives the installer no way to set its environment.
+    let first = install_product_service(&install, &data, port, None);
     assert!(
         first.status.success(),
         "--install-service failed:\nstdout: {}\nstderr: {}",
@@ -254,27 +248,17 @@ fn the_install_service_mints_the_install_token_once() {
     // the SCM's own reading of it; three restarts five seconds apart (and the one-hour reset).
     assert_failure_actions(SERVICE_NAME_FOR_PRODUCT, 3, 5000, 3600);
 
-    // C3: the link lands beside the token, names the URL and token file the operator passed, and
-    // the service argv names the same data directory the app will read it from.
+    // C3: no console link is written by an install that passes no remote flags, and the service
+    // argv names the same data directory the app will read a deployment link from.
     let link_path = data.join("console.json");
-    let link: Value = serde_json::from_slice(&fs::read(&link_path).unwrap_or_else(|error| {
-        panic!(
-            "the installer did not write {}: {error}",
-            link_path.display()
-        )
-    }))
-    .expect("the console link is JSON");
-    assert_eq!(link["url"], "https://console.example.test");
-    assert_eq!(
-        Path::new(link["token_file"].as_str().expect("token_file is a string")),
-        console_token.as_path(),
-        "the persisted token path is the absolute file the operator named"
+    assert!(
+        !link_path.exists(),
+        "an install with no remote flags writes no deployment link"
     );
-    let link_before = fs::read(&link_path).expect("read the console link");
     let command_line = service_command_line(SERVICE_NAME_FOR_PRODUCT);
     assert!(
         command_line.contains("--data") && command_line.contains(&data.display().to_string()),
-        "the service argv must name the data directory the console link lives in: {command_line}"
+        "the service argv must name the data directory the deployment link lives in: {command_line}"
     );
     assert!(
         command_line.contains(&format!("--port {port}")),
@@ -327,9 +311,9 @@ fn the_install_service_mints_the_install_token_once() {
         "the refusal names the path: {refusal}"
     );
 
-    // Idempotence: the bytes must be the same after a second install. The second run deliberately
-    // omits the console flags: re-running the installer must not disarm a working link.
-    let second = install_product_service(&install, &data, port, None, None);
+    // Idempotence: the bytes must be the same after a second install. Both runs pass no remote
+    // flags, so neither writes a link and the enrollment credential stays untouched.
+    let second = install_product_service(&install, &data, port, None);
     assert!(
         second.status.success(),
         "the second --install-service failed:\nstdout: {}\nstderr: {}",
@@ -341,9 +325,8 @@ fn the_install_service_mints_the_install_token_once() {
         first_bytes,
         "an existing install token must be left byte-for-byte alone"
     );
-    assert_eq!(
-        fs::read(&link_path).expect("read the console link after the second install"),
-        link_before,
-        "a re-run without the console flags leaves an existing link in place"
+    assert!(
+        !link_path.exists(),
+        "a re-run without remote flags still writes no deployment link"
     );
 }

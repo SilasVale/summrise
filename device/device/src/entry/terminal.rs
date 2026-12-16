@@ -8,8 +8,8 @@
 //!
 //! S2: the only upstream opener is [`ProductionTerminalStreams`] — the hub's device-addressed
 //! mesh grant stream door (or the same target admission/producer in-process for the hub's own
-//! device). The console `stream_open` fallback is gone: a door with no opener answers the closed
-//! `503 entry_upstream_unavailable`.
+//! device). The retired console stream opener fallback is gone: a door with no opener answers the
+//! closed `503 entry_upstream_unavailable`.
 //!
 //! Frames are relayed verbatim: the entry does not parse or rewrite the console's
 //! `output`/`end`/`fault` event blocks (U-C36-6, default branch A, same as N6). The entry only

@@ -1,7 +1,8 @@
-//! The device's own update story: what `state.json`, the pointer and the version sidecars say
-//! about the running version, the last verdict, the last update and the launcher's repairs.
+//! What the launcher's records say about releases, swaps and repairs, for the facts display.
 //!
-//! Split from `host.rs` (second cut). `super::*` brings the parent imports.
+//! Split from `host.rs` (second cut). `super::*` brings the parent imports. S5 P4 retired the
+//! console status frame and with it the device's own `update_story`; the launcher facts stay —
+//! `facts()` reads them for the host capability and the panel.
 
 use super::*;
 
@@ -13,88 +14,6 @@ const BASELINE_SIDECAR: &str = "baseline.json";
 /// How many of the launcher's repairs the facts keep. A repair is rare; five is enough to show a
 /// device that keeps coming back, and it bounds what a long log costs the facts.
 const RECENT_REPAIRS: usize = 5;
-
-/// The device's own update story, read from `<data>/state.json`, or `None` when it cannot be read.
-///
-/// The facts are the ones an operator cannot get from the console otherwise:
-///
-/// * `current` — the version this process actually runs, from `install.version` (the launcher's
-///   `--release-version` argv, not this build's compile-time version);
-/// * `verdict` — `lastVerdict`'s outcome and detail, the sentence the device wrote about its last
-///   start or the updater's last answer;
-/// * `last_update` — `update.to`/`outcome`/`lastResultAtMs`, present once the app has recorded a
-///   result: a folded swap answer, or the version change its own claimed start proves (the versioned
-///   handoff writes no result file). A staged release is not a result, and `to` alone would read as
-///   one;
-/// * `last_check` — `update.lastCheck`'s `atMs` and `trigger`, present when the state records a
-///   check. It is a separate fact from `last_update`: a machine that looked and found nothing has
-///   checked without producing a result, and the console must be able to say when it last looked;
-/// * `rolled_back_to` — present only when that last answer was `rolled_back`, and naming the version
-///   the device is now running: the swap result names the candidate that failed, and the version
-///   that took its place is the one this process started from.
-///
-/// Nothing is inferred beyond that: a field the state does not have is absent, and a document that
-/// does not parse yields no section at all.
-pub fn update_story(data: &Path) -> Option<serde_json::Value> {
-    let document = std::fs::read_to_string(data.join(crate::store::STATE_FILE)).ok()?;
-    let state = State::parse(&document).ok()?;
-    let mut story = serde_json::Map::new();
-    let current = state.install.version;
-    story.insert("current".to_owned(), current.clone().into());
-    story.insert(
-        "verdict".to_owned(),
-        serde_json::json!({
-            "outcome": verdict_outcome(state.last_verdict.outcome),
-            "detail": state.last_verdict.detail,
-        }),
-    );
-    if let (Some(outcome), Some(at_ms)) = (state.update.outcome, state.update.last_result_at_ms) {
-        let mut last = serde_json::Map::new();
-        if let Some(to) = state.update.to {
-            last.insert("to".to_owned(), to.into());
-        }
-        last.insert("outcome".to_owned(), update_outcome(outcome).into());
-        last.insert("at_ms".to_owned(), at_ms.into());
-        story.insert("last_update".to_owned(), serde_json::Value::Object(last));
-        if outcome == UpdateOutcome::RolledBack {
-            story.insert("rolled_back_to".to_owned(), current.into());
-        }
-    }
-    // The last check is separate from the last result: a device that checked today and found
-    // nothing new has no result to fold in, and its panel/console must still say it looked. Absent
-    // when the state document predates the field, so "not recorded" is not drawn as "never".
-    if let Some(check) = state.update.last_check {
-        story.insert(
-            "last_check".to_owned(),
-            serde_json::json!({
-                "at_ms": check.at_ms,
-                "trigger": check.trigger.as_str(),
-            }),
-        );
-    }
-    Some(serde_json::Value::Object(story))
-}
-
-/// The state document's verdict outcome, in the wire words `summrise-core` writes.
-///
-/// Spelled here rather than serialized through `serde` so a new variant in the core enum is a
-/// compile error in this frame instead of a silently missing word on the wire.
-fn verdict_outcome(outcome: VerdictOutcome) -> &'static str {
-    match outcome {
-        VerdictOutcome::Ok => "ok",
-        VerdictOutcome::Repaired => "repaired",
-        VerdictOutcome::NeedsAttention => "needs_attention",
-    }
-}
-
-/// The state document's update outcome, in the wire words `summrise-core` writes.
-fn update_outcome(outcome: UpdateOutcome) -> &'static str {
-    match outcome {
-        UpdateOutcome::Applied => "applied",
-        UpdateOutcome::RolledBack => "rolled_back",
-        UpdateOutcome::Refused => "refused",
-    }
-}
 
 /// What the launcher's records say, for display.
 ///
@@ -113,7 +32,7 @@ fn update_outcome(outcome: UpdateOutcome) -> &'static str {
 /// baseline generation; both are read from the launcher's files under the install root.
 ///
 /// This does not verify the sidecar's signature. The launcher verified it before it wrote the pair;
-/// this reports what the launcher wrote, a fact for the console and not a trust decision. A missing,
+/// this reports what the launcher wrote, a display fact and not a trust decision. A missing,
 /// unreadable or malformed sidecar is `null` for that generation, and one bad file never hides the
 /// other two. A pointer that is invalid falls back to the legacy generation state; a valid pointer
 /// whose version sidecar is missing, unreadable or malformed is `null` rather than the stale

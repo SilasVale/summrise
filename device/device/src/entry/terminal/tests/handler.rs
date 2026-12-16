@@ -185,7 +185,7 @@ fn mesh_frame(seq: u64, kind: StreamKind, body: &[u8]) -> EntryStreamFrame {
 /// **WITH AN OPENER WIRED, THE HANDLER OPENS THROUGH IT**: the device the
 /// path names reaches the opener as the expected device, the marker bytes reach
 /// the viewer, and the console control plane is never asked (S2 removed the
-/// `stream_open` fallback entirely).
+/// console stream opener fallback entirely).
 #[tokio::test]
 async fn a_wired_mesh_opener_serves_the_terminal_stream() {
     let mut door = test_support::auth_door();
@@ -288,7 +288,7 @@ async fn no_opener_answers_the_closed_503_and_never_calls_the_console() {
     assert_eq!(
         door.control.seen().len(),
         0,
-        "the console link was never asked: no `stream_open` fallback exists"
+        "the console link was never asked: no console stream opener fallback exists"
     );
     assert_eq!(
         door.state.viewer_caps.used(),

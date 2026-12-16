@@ -23,7 +23,8 @@
 //!    503/504 with one ingress row and no target pair;
 //! 7. the ownership-only J read still answers 200 under a strict workspace policy that refuses
 //!    the aggregate MCP call to the same node;
-//! 8. no console process, console link flag, console channel request or `sessions.json` exists
+//! 8. no console process, console link flag, console channel request or `sessions.json` exists;
+//!    node B carries only the console-free boot credential, never a `console.json` link (S5 P4)
 //!    in the fixture (node B's two data-only pin files are the documented pre-S5 P4 F3 exception);
 //! 9. no cookie or a wrong/expired/tampered/foreign-workspace assertion is the 401
 //!    `entry_auth_required` family with zero rows on every J route.
@@ -1735,17 +1736,17 @@ async fn no_console_process_or_channel_serves_the_two_device_fixture() {
     assert!(!fx.hub_data().join("sessions.json").exists());
     assert!(!fx.node_data().join("sessions.json").exists());
 
-    // 4. F3 precondition: before S5 P4, node B's workspace pin is seeded from the data-only
-    //    enrollment credential (`console-token.json`) and a dead loopback link (`console.json`).
-    //    No console process or channel reads or writes them; their absence is only asserted once
-    //    S5 P4's pin seam lands (handoff in the lane report).
+    // 4. S5 P4's pin-source conversion: node B boots its workspace pin from the console-free
+    //    enrollment credential (`console-token.json`) alone. The dead loopback `console.json`
+    //    link the pre-P4 fixture seeded is gone, and the node must carry no deployment link at
+    //    all in this fixture (it was never enrolled against a hub origin here).
     assert!(
         fx.node_data().join("console-token.json").exists(),
-        "node B's data-only pin credential exists pre-S5 P4 (F3)"
+        "node B's console-free pin credential exists"
     );
     assert!(
-        fx.node_data().join("console.json").exists(),
-        "node B's data-only dead loopback link exists pre-S5 P4 (F3)"
+        !fx.node_data().join("console.json").exists(),
+        "node B carries no dead console link: S5 P4 removed the console URL seed"
     );
 }
 

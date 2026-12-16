@@ -1,15 +1,37 @@
 //! The operator identity every authenticated route extracts: [`OperatorSession`].
 //!
 //! The console keeps no browser session: the one identity it believes is the
-//! [`crate::entry::EntryPrincipal`] the entry dispatch verified and inserted into the request it
-//! runs in-process. No header, cookie or route can produce that extension; the console's
-//! remaining operator rows (`/installer*`) take [`OperatorSession`].
+//! [`EntryPrincipal`] the entry dispatch verified and inserted into the request it runs
+//! in-process. No header, cookie or route can produce that extension; the console's remaining
+//! operator rows (`/installer*`) take [`OperatorSession`]. The device channel and its
+//! device-token check retired with S5 P4, so this is the only identity this crate reads.
 
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, MatchedPath};
 
+use crate::workspace::PrincipalId;
+
 use super::{ApiError, AppState};
+
+/// The identity an entry handler verified, inserted into the request it runs.
+///
+/// It is insertable only by the entry that verified the assertion - a header, cookie or route can
+/// never produce it - and it is the one operator identity [`crate::http`] believes: the console
+/// keeps no browser session to rank before it. The field stays crate-private; the entry verifies
+/// and inserts it in-process, and `testing::entry_principal` is the test seam.
+#[derive(Clone, Debug)]
+pub struct EntryPrincipal {
+    /// The member it claimed to be.
+    pub(crate) principal: PrincipalId,
+}
+
+impl EntryPrincipal {
+    /// The member the entry verified and inserted.
+    pub fn principal(&self) -> PrincipalId {
+        self.principal
+    }
+}
 
 /// An operator request, as an extractor: every route that takes this argument is authenticated
 /// before its body is read. The one identity is the entry principal extension.
@@ -29,7 +51,7 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(address)| address.ip());
-        if state.identity_from(parts.extensions.get::<crate::entry::EntryPrincipal>()) {
+        if state.identity_from(parts.extensions.get::<EntryPrincipal>()) {
             return Ok(OperatorSession);
         }
         let route = parts
@@ -55,6 +77,7 @@ mod tests {
     use axum::http::{header, Request, StatusCode};
     use tower::ServiceExt;
 
+    use super::EntryPrincipal;
     use crate::workspace::PrincipalId;
 
     /// The entry extension is the only operator identity; a header, a bearer or a legacy cookie
@@ -63,12 +86,17 @@ mod tests {
     async fn the_entry_extension_is_the_only_identity() {
         let console = crate::http::test_support::real_console();
         let app = console.inner.clone();
-        let entry = crate::entry::EntryPrincipal {
+        let entry = EntryPrincipal {
             principal: PrincipalId::OWNER,
         };
         assert!(
             app.identity_from(Some(&entry)),
             "the entry principal is an identity"
+        );
+        assert_eq!(
+            entry.principal(),
+            PrincipalId::OWNER,
+            "the principal names the member the entry verified"
         );
         assert!(
             !app.identity_from(None),
@@ -109,11 +137,9 @@ mod tests {
             .uri("/installer")
             .body(Body::empty())
             .expect("a request");
-        request
-            .extensions_mut()
-            .insert(crate::entry::EntryPrincipal {
-                principal: PrincipalId::OWNER,
-            });
+        request.extensions_mut().insert(EntryPrincipal {
+            principal: PrincipalId::OWNER,
+        });
         let response = console
             .router()
             .oneshot(request)

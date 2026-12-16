@@ -34,13 +34,11 @@ page is the story.
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_INSTALL` | `device/device/src/config.rs:428`; `device/device/src/main.rs:437`; `device/device/src/enroll.rs:771` | none: `--install` or this variable is required | path | The install root the launcher owns; an alternative to `--install` for the serving app and for the update-stage invocation. | operator | unset |
-| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/desktop-electron/src/device-port.js:23-26` | device: none, required; Electron desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` (device/launcher) and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the desktop host (for `device.port`) finds the device. | operator | unset |
+| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/desktop-electron/src/device-port.js:23-26` | device: none, required; Electron desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` (the deployment link) and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the desktop host (for `device.port`) finds the device. | operator | unset |
 | `SUMMRISE_PORT` | `device/device/src/config.rs:441`; `device/desktop-electron/src/hub-entry.js:37`; `device/launch/src/win.rs:342` | `7737` | TCP port `0..=65535` for the device parser (0 = ephemeral bind); the desktop host reader refuses 0 | The loopback HTTP port the device serves on (and the port the desktop host and launcher look for). | operator | unset |
 | `SUMMRISE_TOKEN_FILE` | `device/device/src/config.rs:447` | `<data>/token` | path | The file holding the device's bearer token. | operator | unset |
 | `SUMMRISE_FILES_ROOT` | `device/device/src/config.rs:452` | `<data>/workspace` | path | The sandbox root the files tools may read and write. | operator | unset |
 | `SUMMRISE_FILES_SHARED_ROOT` | `device/device/src/config.rs:455` | unset: no `shared` root | path | A second, named `shared` files root (for example a mounted volume). | operator | unset |
-| `SUMMRISE_CONSOLE_URL` | `device/device/src/config.rs:458` | unset = console link off | `ws`, `wss`, `http` or `https` URL | The console this device registers with and serves over an outbound channel. Must be paired with the token file. The desktop host does **not** read it; it uses `SUMMRISE_HUB_ORIGIN` and the hub-origin file below. | operator | unset |
-| `SUMMRISE_CONSOLE_TOKEN_FILE` | `device/device/src/config.rs:461` | unset: must be paired with the URL | path | The console registration response (`{id, token}` or `<id> <token>`). | operator | unset |
 | `SUMMRISE_MESH_BROKER` | `device/device/src/config.rs:480` | unset: mesh link off | broker origin URL | The mesh rendezvous broker (legacy one-element spelling). | operator | unset |
 | `SUMMRISE_MESH_BROKERS` | `device/device/src/config.rs:483` | unset | comma-separated broker origins | The broker set; must agree with the legacy spelling when both are given. | operator | unset |
 | `SUMMRISE_MESH_RELAY` | `device/device/src/config.rs:486` | unset | `host:port` | The relay floor; refused without a broker. | operator | unset |
@@ -101,40 +99,23 @@ device/deployment variables above (`SUMMRISE_DATA`, `SUMMRISE_PORT`, and for its
 
 ## Rollout gates (default off)
 
-These are the flags a rollout turns on one at a time. Off is the legacy path, byte for byte. The
-round that added the last group of them also added `SUMMRISE_NODE`,
-`SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_C4_MAX_AGE`,
-`SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P5_DIAL` and `SUMMRISE_P3_PRINCIPALS`.
+These are the flags a rollout turns on one at a time. Off is the legacy path, byte for byte.
+S5 P4 retired `SUMMRISE_NODE`, `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C1_VERIFY`,
+`SUMMRISE_P5_DIAL`, `SUMMRISE_P5_ROUTE` and `SUMMRISE_P5_MESH`: those behaviors are now
+unconditional, and rollback is the previous signed release. The remaining rows are the C4 and P3
+gates (owned elsewhere; untouched by S5 P4).
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_NODE` | `device/device/src/console.rs:55,62` | off | `1` | The console-channel identity check: the channel's device id must name this node's identity. | operator-gate | unset |
 | `SUMMRISE_P3_CLAIMS` | `device/console/src/control_plane.rs:20,24` | off | `1` | The console emits the signed enrolment credential in the registration answer and the token file. | operator-gate | unset |
 | `SUMMRISE_P3_PRINCIPALS` | `device/console/src/http.rs:332` | off | `1` | The principal control plane: members, join codes, role revocation. | operator-gate | unset |
-| `SUMMRISE_C1_ASSERTIONS` | `device/console/src/http.rs:334` | off | `1` | Mounts the principal-assertion mint (`POST /principal/assertion`). | operator-gate | unset |
-| `SUMMRISE_C1_VERIFY` | `device/device/src/remote.rs:34` | off | `1` | The device reads and verifies the principal credential carried in a frame. | operator-gate | unset |
 | `SUMMRISE_C4_MAX_AGE` | `device/device/src/remote.rs:52` | off | `1` | Bounds the remaining life of every epoch-bearing credential this device admits to the console's maximum age plus the clock skew. | operator-gate | unset |
 | `SUMMRISE_C4_EPOCH_CONFIRM` | `device/device/src/remote.rs:90` | off | `1` | Refuses an equal-epoch credential while the device's epoch pin has not been confirmed by a signed fact. | operator-gate | unset |
-| `SUMMRISE_P5_DIAL` | `device/device/src/config.rs:115,126` | off | `1` | The device may dial a peer over the mesh on a second session; off joins no session and reads no route. | operator-gate | unset |
-| `SUMMRISE_P5_ROUTE` | `device/console/src/router.rs:189` (`ROUTE_GRANT_FLAG`) | off | `1` | The console's peer door answers a signed `RouteGrant` naming the target's broker candidates, so an entry node can dial instead of answering `unavailable`; off answers exactly the pre-route resolution and device id. | operator-gate | unset |
-| `SUMMRISE_P5_MESH` | `device/device/src/remote.rs:41`; `device/device/src/mesh.rs:116` (doc) | off | `1` | The P5 callee: a served frame's optional `route` member is read and bound inside the one admission pass; off ignores the member exactly as a device that predates P5. | operator-gate | unset |
 ## Default-on gates
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_C2_RELAY_SET` | `device/mesh/src/session.rs:1760` (read in `relay_channel`; the name is the const at `:1963`, predicate `:1969-1971`) | on | `0` = off; anything else (including unset) = on | The relay-set path: a pair meets on a relay chosen from the configured set and the session id carries it (`<32 hex>@<relay>`), so a target refuses a relay it does not configure. `0` restores the legacy random session id and the primary relay. | operator-gate | set `0` |
-| `SUMMRISE_P4_ROUTER` | `device/console/src/router.rs:170,181`; `device/console/src/http.rs:9187` | on | `0` = off; anything else (including unset) = on | The MCP door resolves a `mcp://` `device` argument through the service router instead of its inline arm. `0` restores the inline arm byte for byte; a bare device id or name is unaffected either way. | operator-gate | set `0` |
-| `SUMMRISE_P5_ENTRY` | `device/device/src/entry/browser/door.rs:24` (const), `:37` (read), `:85` (`from_config` facts gate) | on when the facts exist (resolved root anchor and a mesh broker); `0` disables | `0` = off; anything else (including unset) = on | Mounts the browser call door (`POST /entry/mcp`) on the hub entry when its facts exist: the entry verifies the page's assertion as a fact, writes one ingress/routing row, forwards the call over the mesh and relays the answer. Without the facts, or with `0`, the route is the closed `404 entry_route_unknown`. | operator-gate | set `0`; restart the hub |
-
-## Console delivery and data-plane stage
-
-Both are console-side and both change how a call's facts or frames are delivered. Neither
-authorizes anything: the device still makes the one admission decision and writes the one audit row.
-
-| Flag | Read at | Default | Values | What it turns on | Class | Rollback |
-|---|---|---|---|---|---|---|
-| `SUMMRISE_C4_CONTROL_ACK` | `device/console/src/channels.rs:326` (helper `:320-328`, retried at `:797`) | on | `0` = off; anything else (including unset) = on | The console's epoch delivery obligation: it waits for the device's acknowledgement and retries owed facts instead of one best-effort write. The device's status member stays additive and ignored. | operator-gate | set `0`; read once per process, so restart the console |
-| `SUMMRISE_P6_CUTOVER` | `device/console/src/cutover.rs:22,88`; validated at startup at `device/console/src/main.rs:125`; re-read for `/health` at `device/console/src/cutover.rs:155` | `legacy` | `legacy`, `shadow`, `cutover` - exact lowercase only; anything else is a startup error | The staged data-plane cutover: `legacy` keeps every call on the console relay, `shadow` observes an issuable route beside the relay answer, `cutover` sends a call with an issuable route over the mesh and falls back to the relay per call. A stage authorizes nothing, and with no route issuer in this build (`cutover.rs:31`) a `cutover` stage is reported but never served. | operator-gate | unset or `legacy` |
 
 ## Browser and browsing
 
@@ -257,12 +238,11 @@ the value is read:
 
 | Change | What to do |
 |---|---|
-| Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `CONSOLE_*`, `MESH_*`, `P5_ENTRY`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
-| Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_NODE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
+| Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `MESH_*`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
+| Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
 | The mesh relay set (`SUMMRISE_C2_RELAY_SET`) | Takes effect on the next relay connection: it is read each time a relay channel is opened. No restart. |
-| Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`) | Restart the console: they shape its state before the first request. |
-| Console gates read at the route (`SUMMRISE_P3_CLAIMS`, `SUMMRISE_P4_ROUTER`) | Takes effect on the next request; no restart. |
-| Console delivery and cutover (`SUMMRISE_C4_CONTROL_ACK`, `SUMMRISE_P6_CUTOVER`) | Restart the console: `C4_CONTROL_ACK` is read once (a `OnceLock`) and `P6_CUTOVER` is parsed at startup, where a typo is refused. `/health` re-reads the stage, but that is a report, not the plane a call takes. |
+| Console/control gates read at startup (`SUMMRISE_P3_PRINCIPALS`) | Restart the console/control process: they shape its state before the first request. |
+| Control gate read at the route (`SUMMRISE_P3_CLAIMS`) | Takes effect on the next request; no restart. |
 | `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
 | `SUMMRISE_HUB_ORIGIN`, `SUMMRISE_START_VISIBLE`, `SUMMRISE_WINDOW_STATE` for the Electron host | Restart `SummriseDesktop.exe` (quit from the tray and start it again, or sign out/in): all three are read once at process start. `--hub-origin` on a launch overrides the env for that process only; the Run value and shortcuts carry no arguments. |
 | The hub-origin file (`<install>\etc\hub-origin.txt`) | Read at boot; restart `SummriseDesktop.exe` to change it. The local `/session` `hub_origin` is authoritative when the local device answers. |
@@ -274,23 +254,19 @@ the value is read:
 
 - **Never set `SUMMRISE_BROWSE_ALLOW_UNLIMITED` in production.** It is the dev escape hatch that
   accepts an unmeasured browser tree when the memory ceiling cannot be enforced.
-- **Never enable the default-off gates in production as a default.** `SUMMRISE_C1_VERIFY`,
-  `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`,
-  `SUMMRISE_P3_CLAIMS`, `SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH` and
-  `SUMMRISE_NODE` change admission or authority. They are rollout gates: enable one in a recorded
-  operator window, watch it, and keep the rollback (unset) one restart away. `SUMMRISE_P5_ENTRY`
-  is the exception that is now default-on once its facts exist: `=0` is the rollback lever for the
-  browser call door.
+- **Never enable the default-off gates in production as a default.** `SUMMRISE_C4_MAX_AGE`,
+  `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P3_CLAIMS` and `SUMMRISE_P3_PRINCIPALS` change admission
+  or authority. They are rollout gates: enable one in a recorded operator window, watch it, and
+  keep the rollback (unset) one restart away. S5 P4 retired `SUMMRISE_C1_VERIFY`,
+  `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_NODE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`,
+  `SUMMRISE_P5_ROUTE`, `SUMMRISE_P4_ROUTER`, `SUMMRISE_P5_ENTRY`, `SUMMRISE_C4_CONTROL_ACK` and
+  `SUMMRISE_P6_CUTOVER`; setting them is inert, and the rollback for the retired behavior is the
+  previous signed release.
 - **`SUMMRISE_CHROME` is a recovery override, not a production setting.** Leave it unset in
   production and treat a missing managed pack as a pack problem, not a reason to point the device at
   some other browser.
 - **Never set `SUMMRISE_CHROME_NO_SANDBOX` in production.** It adds `--no-sandbox` to Chrome: a
   browser without its OS sandbox is a lower-isolation browser. Use it only on a host that cannot
   sandbox (and record why); a host that can sandbox must not set it.
-- **`SUMMRISE_P6_CUTOVER=cutover` is not a production setting yet.** The route issuer is not in this
-  build (`device/console/src/cutover.rs:31`), so the stage is reported in `/health` while every call
-  still takes the relay; the report is not proof the mesh plane works.
-- **Leave `SUMMRISE_C4_CONTROL_ACK` on in production.** `=0` is the measured rollback for a delivery
-  problem, not a tuning knob: it drops the acknowledgement wait and the retry of owed facts.
 - **Secrets:** `SUMMRISE_SIGN_PASSWORD`, `SUMMRISE_LAUNCHER_SEED` and `SUMMRISE_RELEASE_SEED` are
   secrets. Never commit them, never echo them into logs, and prefer the CI secret store to a shell.

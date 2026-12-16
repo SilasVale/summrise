@@ -139,7 +139,6 @@ summrise-launch — repair, supervise and swap summrise-device.exe
 
   summrise-launch run [--install DIR] [--data DIR] [--port N]
                       [--files-shared-root PATH]
-                      [--console-url URL --console-token-file PATH]
                       [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]
                        [--mesh-broker-pin HEX [--mesh-broker-pin-next HEX]]
                        [--mesh-broker-allow-insecure]]
@@ -154,7 +153,6 @@ summrise-launch — repair, supervise and swap summrise-device.exe
   summrise-launch --install-service [--replace-baseline] [--seed-sidecar <path>]
                       [--install DIR] [--data DIR] [--port N]
                       [--files-shared-root PATH]
-                      [--console-url URL --console-token-file PATH]
                       [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]
                        [--mesh-broker-pin HEX [--mesh-broker-pin-next HEX]]
                        [--mesh-broker-allow-insecure]]
@@ -164,9 +162,9 @@ The port defaults to SUMMRISE_PORT, then {}. The install directory defaults to t
 launcher's own directory, and the data directory to <install>/data. The service name defaults to
 SummriseLaunch; a service registered under another name must pass that name to `service`.
 
---files-shared-root, --console-url/--console-token-file and
---mesh-broker/--mesh-relay/--mesh-stun and the three broker pin flags are persisted as
-<data>/console.json for the app to read; the service argv carries none of them. A broker must be
+--files-shared-root and --mesh-broker/--mesh-relay/--mesh-stun and the three broker pin flags are
+persisted as <data>/console.json for the app to read; the service argv carries none of them. The
+retired --console-url/--console-token-file flags are refused. A broker must be
 an http:// or https:// host:port origin, a relay or STUN reflector must be host:port, and either
 without a broker is refused. An https broker needs --mesh-broker-pin (64 hex); a pin needs an
 https broker; --mesh-broker-allow-insecure permits plaintext to a non-local broker. Running
@@ -299,12 +297,13 @@ pub(super) fn parse_install_version_args(args: &[String]) -> Result<(Config, boo
 }
 
 /// Parse `--install-service`'s arguments: the installer's normal flags, `--seed-sidecar <path>`, and
-/// the remote link flags (console and mesh).
+/// the deployment link flags (mesh facts and the shared files root).
 ///
 /// The seed sidecar is not a launcher flag — `parse_config` would refuse it, and a supervisor must
 /// never accept a sidecar from argv, so it is removed here and passed to the installer only (NEW-1).
 /// The remote flags are removed for the same reason and persisted as `<data>/console.json` (C3):
-/// the service's argv carries no remote fact, and its environment is not settable from here.
+/// the service's argv carries no remote fact, and its environment is not settable from here. The
+/// retired console link flags are not accepted here either.
 /// Parse `--start-shell`: where the installed Electron desktop host lives. The installer passes
 /// `--install`; a human can run it from the install directory and let the parent of this executable
 /// be the default.
@@ -540,7 +539,7 @@ pub(super) fn parse_install_args(
     Ok((config, seed_sidecar, console, replace))
 }
 
-/// Parse a `run` argv: the supervisor's flags plus the remote link, which is persisted not
+/// Parse a `run` argv: the supervisor's flags plus the deployment link, which is persisted not
 /// forwarded (the child reads `<data>/console.json`).
 pub(super) fn config_with_console(
     args: &[String],
@@ -549,18 +548,19 @@ pub(super) fn config_with_console(
     Ok((config_from_args(&launcher_args)?, console))
 }
 
-/// Persist the remote link when the operator supplied one; leave an existing link alone otherwise.
+/// Persist the deployment link when the operator supplied one; leave an existing link alone
+/// otherwise.
 ///
 /// An install without the flags does not erase a link a previous install wrote: the operator's only
 /// instruction to disarm is to remove the file, and an idempotent `--install-service` must not turn
-/// a working console or mesh channel off by being re-run.
+/// a working mesh off by being re-run.
 pub(super) fn persist_console_link(
     config: &Config,
     console: Option<&ConsoleLink>,
 ) -> Result<(), String> {
     match console {
         Some(link) => {
-            // The app resolves the token path from its own working directory (the install root),
+            // The app resolves the shared root from its own working directory (the install root),
             // not the operator's shell; persisting an absolute path is the only stable spelling.
             // `link_to_persist` also carries a previously installed `mesh_stun` forward when this
             // rewrite names the mesh without naming a reflector.

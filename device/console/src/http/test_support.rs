@@ -29,7 +29,6 @@ pub(crate) fn real_console() -> Console {
         mesh_broker: None,
         mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         version: "test".to_owned(),
-        entry_listener: false,
     };
     Console::load_with_clock(&config, || 1_000).unwrap()
 }

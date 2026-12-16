@@ -29,11 +29,12 @@
 //! **The caller side.** A serving session is split on join: `MeshSession::serve_half` is taken
 //! first, then the session itself moves into a [`summrise_mesh::DialHandle`] published into the
 //! shared [`DialSlot`], so this device can also dial out on the same session (the entry target
-//! path reads the slot). The P5 one-shot route dial ([`Dialer`]) keeps its own second session
-//! with the same identity. That dial is gated by `SUMMRISE_P5_DIAL=1` and consumes a
-//! signed [`RouteGrantEnvelope`]: the grant names the peer to dial, and the channel's authenticated
-//! key must be that peer before a frame is sent. The caller decides nothing: it writes one
-//! ingress/routing row and the target's own admission pass makes the authorization decision.
+//! path reads the slot). The one-shot route dial ([`Dialer`]) keeps its own second session with
+//! the same identity and consumes a signed [`RouteGrantEnvelope`]: the grant names the peer to
+//! dial, and the channel's authenticated key must be that peer before a frame is sent. The caller
+//! decides nothing: it writes one ingress/routing row and the target's own admission pass makes
+//! the authorization decision. S5 P4 retired the `SUMMRISE_P5_DIAL`/`SUMMRISE_P5_MESH` gates: the
+//! dial and the served route binding are unconditional (rollback is the previous signed release).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -54,7 +55,6 @@ use summrise_mesh::{
 use summrise_protocol::route::{RouteError, RouteGrantEnvelope};
 
 use crate::config::{Config, MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG};
-use crate::console;
 use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
 use crate::remote::{self, RemoteFrame, RouteDoor};
@@ -114,16 +114,6 @@ pub(crate) struct MeshLink {
     lookup_timeout_ms: u64,
     /// What this device trusts about the broker: its pins and the insecure opt-in.
     trust: BrokerTrust,
-    /// Whether `SUMMRISE_P5_DIAL=1`: this device may dial a peer on a second session.
-    ///
-    /// Off is the default, and off is byte-for-byte today's serving link: no second session is
-    /// joined and no route is read.
-    dial: bool,
-    /// Whether `SUMMRISE_P5_MESH=1`: a served frame's `route` member is read and bound.
-    ///
-    /// Off is the default, and off is byte-for-byte today's serving link: the member is ignored
-    /// and the existing console-channel grant path decides, exactly as a device that predates P5.
-    route: bool,
     /// The data directory. A dial happens outside any MCP dispatch, so it writes its one
     /// ingress/routing row to the same append-only audit log through a second [`crate::mcp::Audit`]
     /// handle - the same thing the HTTP surface already does.
@@ -261,8 +251,6 @@ impl MeshLink {
             punch_timeout_ms: PUNCH_TIMEOUT_MS,
             lookup_timeout_ms: summrise_mesh::LOOKUP_TIMEOUT_MS,
             trust,
-            dial: crate::config::p5_dial_enabled(),
-            route: crate::remote::p5_mesh_enabled(),
             data: config.data.clone(),
         }))
     }
@@ -277,21 +265,6 @@ impl MeshLink {
     #[cfg(test)]
     pub(crate) fn set_punch_timeout_for_test(&mut self, ms: u64) {
         self.punch_timeout_ms = ms;
-    }
-
-    /// Enable the serving route door for a fixture that exercises P5 routes without the process
-    /// env flag. Test-only, like `set_punch_timeout_for_test`: production reads
-    /// `SUMMRISE_P5_MESH` in `from_config`.
-    #[cfg(test)]
-    pub(crate) fn set_route_for_test(&mut self, route: bool) {
-        self.route = route;
-    }
-
-    /// Enable the caller dial for a fixture that exercises the production dial path without the
-    /// process env flag. Test-only: production reads `SUMMRISE_P5_DIAL` in `from_config`.
-    #[cfg(test)]
-    pub(crate) fn set_dial_for_test(&mut self, dial: bool) {
-        self.dial = dial;
     }
 
     /// The session configuration this link joins with.
@@ -345,8 +318,6 @@ pub(crate) fn broker_trust(config: &Config) -> Result<BrokerTrust, MeshError> {
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug)]
 pub(crate) enum DialError {
-    /// `SUMMRISE_P5_DIAL` is not `1`: nothing was opened, read or written.
-    Disabled,
     /// The route value is not a v1 grant this build reads whole.
     Route(RouteError),
     /// The grant's signature is not the pinned console key's.
@@ -375,7 +346,6 @@ pub(crate) enum DialError {
 impl std::fmt::Display for DialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Disabled => f.write_str("the mesh dial is disabled (SUMMRISE_P5_DIAL is not 1)"),
             Self::Route(error) => write!(f, "the route grant is not usable: {error}"),
             Self::BadSignature => f.write_str("the route grant is not signed by the pinned key"),
             Self::CallerMismatch => f.write_str("the route grant names another caller"),
@@ -657,8 +627,7 @@ impl Dialer {
     /// channel without waiting for an answer: acceptance is the first `Kind::Stream`
     /// chunk, a pre-open refusal arrives as a `Kind::Res` error frame on the read
     /// half (the unary answer's shape), and a quiet-but-admitted stream simply
-    /// sends nothing yet — the same no-ack open the console link's `stream_open`
-    /// has always made.
+    /// sends nothing yet — the same no-ack open the retired console stream opener made.
     pub(crate) async fn dial_stream(
         &mut self,
         route: &RouteGrantEnvelope,
@@ -816,10 +785,6 @@ impl Dialer {
         call: &str,
         ingress: bool,
     ) -> Result<(Channel, String), DialError> {
-        // One gate, first: with the flag off nothing is read, opened or written.
-        if !self.link.dial {
-            return Err(DialError::Disabled);
-        }
         // The signature first: nothing in the grant is believed before its bytes are the key's.
         if !route.understood() {
             return Err(DialError::Route(RouteError::UnsupportedVersion));
@@ -1060,7 +1025,6 @@ pub(crate) async fn serve(
     server: DeviceServer,
     key: VerifyingKey,
     device_id: String,
-    route_enabled: bool,
 ) -> Result<(), MeshError> {
     // The session's relay-note poller asks this before it takes a serve slot: the predicate is
     // the console's signed snapshot, and the mesh itself stays policy-free.
@@ -1074,9 +1038,7 @@ pub(crate) async fn serve(
             let server = server.clone();
             let device_id = device_id.clone();
             let key = key;
-            async move {
-                handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
-            }
+            async move { handle_channel(&server, &key, &device_id, peer, channel).await }
         },
         summrise_mesh::MAX_SERVED_SESSIONS,
     )
@@ -1094,7 +1056,6 @@ async fn handle_channel(
     device_id: &str,
     peer: String,
     channel: Channel,
-    route_enabled: bool,
 ) {
     // A revoked peer is closed at handler entry, before any frame is read: the channel is
     // authenticated but the identity behind it is revoked, and nothing it sends is worth parsing.
@@ -1126,7 +1087,6 @@ async fn handle_channel(
                     device_id,
                     &peer,
                     &frame,
-                    route_enabled,
                     producers.contains_key(&frame.id),
                 )
                 .await
@@ -1181,23 +1141,20 @@ async fn handle_channel(
                 }
             }
             Kind::Req => {
-                // The route is a member of the payload this transport authenticated, so it is read here
-                // with the peer the channel proved. With the flag off no route door is built at all: the
-                // member is ignored, byte-for-byte the pre-P5 serving path.
-                let route = route_enabled
-                    .then(|| frame.payload.get("route"))
-                    .flatten()
-                    .map(|value| RouteDoor {
-                        route: value,
-                        peer: &peer,
-                        pin: crate::node::current_pin(),
-                    });
+                // The route is a member of the payload this transport authenticated, so it is read
+                // here with the peer the channel proved. S5 P4 retired `SUMMRISE_P5_MESH`: a frame
+                // carrying a route binds it (and a bad or foreign route is refused), always.
+                let route = frame.payload.get("route").map(|value| RouteDoor {
+                    route: value,
+                    peer: &peer,
+                    pin: crate::node::current_pin(),
+                });
                 // The principal door is built here, once, from the process facts a test cannot inject
                 // through the frame: the target this device serves, the boot's pin and the replay log.
+                // S5 P4 retired `SUMMRISE_C1_VERIFY`: the principal credential is verified, always.
                 let target = format!("mcp:{device_id}");
-                let principal = server.c1_verify().then(|| {
-                    remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key))
-                });
+                let principal =
+                    remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key));
                 let Some(reply) = answer(
                     server,
                     key,
@@ -1205,7 +1162,7 @@ async fn handle_channel(
                     &peer,
                     &frame.payload,
                     route.as_ref(),
-                    principal.as_ref(),
+                    Some(&principal),
                 )
                 .await
                 else {
@@ -1370,10 +1327,10 @@ async fn answer(
 
 /// Start the mesh link: join, serve, and re-join on failure until the task is aborted.
 ///
-/// A build that pins no usable console key refuses to arm the link at all: every frame would be
+/// A build that pins no usable root key refuses to arm the link at all: every frame would be
 /// unverifiable, and serving them would be a worse failure than not serving.
 pub(crate) fn spawn(link: MeshLink, server: DeviceServer, dial_slot: DialSlot) -> JoinHandle<()> {
-    match console::pinned_console_key() {
+    match crate::build_pin::pinned_console_key() {
         Ok(key) => tokio::spawn(run(link, server, key, dial_slot)),
         Err(error) => {
             eprintln!("summrise-device: the mesh link is disabled: {error}");
@@ -1396,7 +1353,7 @@ async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey, dial_slot:
                 // The serve half must be taken before the session moves into the dial
                 // handle; publishing that handle is what lets this same session dial out.
                 let half = session.serve_half();
-                let serving = tokio::spawn(serve(half, server.clone(), key, device_id, link.route));
+                let serving = tokio::spawn(serve(half, server.clone(), key, device_id));
                 let handle = DialHandle::new(session);
                 generation = generation.saturating_add(1);
                 dial_slot.publish(generation, handle);

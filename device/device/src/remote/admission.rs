@@ -1,8 +1,10 @@
 //! The admission policy knobs: the documented feature gates, the maximum-age rule they enforce,
 //! and the refusal code every door answers with.
 //!
-//! Each gate reads one environment variable and hands its value to a pure decision, so a test pins
-//! the decision without mutating the process environment. Off is always today's byte-for-byte path.
+//! S5 P4 retired the `SUMMRISE_C1_VERIFY` and `SUMMRISE_P5_MESH` gates: principal verification and
+//! the mesh route binding are unconditional, so only the C4 knobs still read an environment
+//! variable. Each gate hands its value to a pure decision, so a test pins the decision without
+//! mutating the process environment.
 
 use ed25519_dalek::VerifyingKey;
 use summrise_core::grant::{CLOCK_SKEW_MS, MAX_EPOCH_CREDENTIAL_AGE_MS};
@@ -15,33 +17,6 @@ use super::GrantRefusal;
 /// It is the console's own code for "not authorized", and the mesh answers the same one: the
 /// caller's fix is the same either way — a grant that names this device and covers the tool.
 pub(crate) const GRANT_REFUSAL_CODE: i32 = -32001;
-
-/// The shared operator identity (C3): every door reads the principal credential
-/// (`x-summrise-principal-credential` header and the MCP frame member) and verifies it in the
-/// one admission pass by default, so the same operator session is admitted at any device's
-/// door without per-boot opt-in. Only an explicit `SUMMRISE_C1_VERIFY=0` turns verification
-/// off — the deployment rollback lever, so a bad pin can be backed out without a release.
-/// When no principal is presented the legacy token/grant paths are untouched.
-pub(crate) fn c1_verify_enabled() -> bool {
-    c1_verify_from(std::env::var("SUMMRISE_C1_VERIFY").ok().as_deref())
-}
-
-/// The flag's value as one pure decision, so a test never mutates the process environment.
-fn c1_verify_from(value: Option<&str>) -> bool {
-    value != Some("0")
-}
-
-/// The documented P5 callee flag. `1` reads a mesh frame's optional `route` member and binds it
-/// inside the one admission pass; anything else ignores the member, exactly as a device that
-/// predates P5 does.
-pub(crate) fn p5_mesh_enabled() -> bool {
-    p5_mesh_from(std::env::var("SUMMRISE_P5_MESH").ok().as_deref())
-}
-
-/// The flag's value as one pure decision, so a test never mutates the process environment.
-fn p5_mesh_from(value: Option<&str>) -> bool {
-    value == Some("1")
-}
 
 /// The documented C4 flag. `1` bounds the age of every epoch-bearing credential this device
 /// admits; anything else leaves today's byte-for-byte admission in place.
@@ -198,14 +173,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_route_member_is_ignored_when_the_flag_is_off() {
-        assert!(p5_mesh_from(Some("1")));
-        assert!(!p5_mesh_from(Some("0")));
-        assert!(!p5_mesh_from(Some("true")));
-        assert!(!p5_mesh_from(None));
-    }
-
     // -------------------------------------------------------------------------------------------
     // The grant door's document key (C5b M1 Step 2): no certificate is the pinned root exactly
     // as today; a certificate is believed only after its chain verifies against that pin, with
@@ -342,18 +309,6 @@ mod tests {
                 "{label}: refused by the closed code, never the root"
             );
         }
-    }
-
-    #[test]
-    fn principal_verification_is_on_unless_explicitly_disabled() {
-        assert!(
-            c1_verify_from(None),
-            "unset is the default deployment: verify"
-        );
-        assert!(c1_verify_from(Some("1")));
-        assert!(!c1_verify_from(Some("0")), "the explicit kill switch");
-        assert!(c1_verify_from(Some("true")));
-        assert!(c1_verify_from(Some("")));
     }
 
     #[test]

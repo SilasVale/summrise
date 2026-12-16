@@ -495,7 +495,10 @@ async fn workspace_mismatch_bad_proof_and_missing_pin_are_the_closed_refusals() 
     let header = header_for(&env, &env.target, &wrapper);
     let mut value: Value = serde_json::from_str(&header).unwrap();
     let signature = value["proof"]["signature"].as_str().unwrap().to_owned();
-    value["proof"]["signature"] = json!(format!("{}0", &signature[..signature.len() - 1]));
+    // Flip the last nibble to a different value: replacing it with a fixed `0` was a no-op
+    // whenever the generated signature already ended in `0`, letting the "tampered" proof verify.
+    let flipped = if signature.ends_with('0') { '1' } else { '0' };
+    value["proof"]["signature"] = json!(format!("{}{flipped}", &signature[..signature.len() - 1]));
     let (status, _, bytes) = reply(
         &env,
         request_with_principal("/mcp", wrapper, &value.to_string()),

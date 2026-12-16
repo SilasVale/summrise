@@ -10,11 +10,11 @@ use std::net::{IpAddr, SocketAddr};
 use summrise_release::Channel;
 
 use super::{
-    ConfigError, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG, ENTRY_BIND_FLAG, ENTRY_HOST_FLAG,
-    ENTRY_TRUSTED_PROXY_FLAG, MESH_BROKERS_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG,
-    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, MESH_RELAYS_FLAG, MESH_RELAY_FLAG,
-    MESH_STUN_FLAG, ROLE_FLAG, ROOT_PUBLIC_KEY_FILE_FLAG, SUBKEY_CERTIFICATE_FILE_FLAG,
-    SUBKEY_KEY_FILE_FLAG, SUBKEY_MIN_EPOCH_FLAG,
+    ConfigError, ENTRY_BIND_FLAG, ENTRY_HOST_FLAG, ENTRY_TRUSTED_PROXY_FLAG, MESH_BROKERS_FLAG,
+    MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
+    MESH_BROKER_PIN_NEXT_FLAG, MESH_RELAYS_FLAG, MESH_RELAY_FLAG, MESH_STUN_FLAG, ROLE_FLAG,
+    ROOT_PUBLIC_KEY_FILE_FLAG, SUBKEY_CERTIFICATE_FILE_FLAG, SUBKEY_KEY_FILE_FLAG,
+    SUBKEY_MIN_EPOCH_FLAG,
 };
 
 /// The flags the app accepts, so an unknown argument can be refused by name.
@@ -29,8 +29,6 @@ pub(super) enum Flag {
     ReleaseVersion,
     ReleaseSha,
     ReleaseChannel,
-    ConsoleUrl,
-    ConsoleToken,
     MeshBroker,
     MeshBrokers,
     MeshRelay,
@@ -61,8 +59,6 @@ impl Flag {
             "--release-version" => Some(Flag::ReleaseVersion),
             "--release-sha" => Some(Flag::ReleaseSha),
             "--release-channel" => Some(Flag::ReleaseChannel),
-            CONSOLE_URL_FLAG => Some(Flag::ConsoleUrl),
-            CONSOLE_TOKEN_FLAG => Some(Flag::ConsoleToken),
             MESH_BROKER_FLAG => Some(Flag::MeshBroker),
             MESH_BROKERS_FLAG => Some(Flag::MeshBrokers),
             MESH_RELAY_FLAG => Some(Flag::MeshRelay),
@@ -94,8 +90,6 @@ impl Flag {
             Flag::ReleaseVersion => "--release-version",
             Flag::ReleaseSha => "--release-sha",
             Flag::ReleaseChannel => "--release-channel",
-            Flag::ConsoleUrl => CONSOLE_URL_FLAG,
-            Flag::ConsoleToken => CONSOLE_TOKEN_FLAG,
             Flag::MeshBroker => MESH_BROKER_FLAG,
             Flag::MeshBrokers => MESH_BROKERS_FLAG,
             Flag::MeshRelay => MESH_RELAY_FLAG,

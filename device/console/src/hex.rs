@@ -22,12 +22,6 @@ pub(crate) fn decode_32(hex: &str) -> Option<[u8; SECRET_BYTES]> {
     raw.try_into().ok()
 }
 
-/// Decode hex of exactly 64 bytes: the length of an Ed25519 signature.
-pub(crate) fn decode_64(hex: &str) -> Option<[u8; 64]> {
-    let raw = decode(hex)?;
-    raw.try_into().ok()
-}
-
 fn decode(hex: &str) -> Option<Vec<u8>> {
     let digits = hex.as_bytes();
     if !digits.len().is_multiple_of(2) {
@@ -69,12 +63,5 @@ mod tests {
         assert_eq!(decode_32(&"zz".repeat(32)), None);
         assert_eq!(decode_32(&"00".repeat(31)), None);
         assert_eq!(decode_32(&"00".repeat(33)), None);
-    }
-
-    #[test]
-    fn a_signature_is_exactly_sixty_four_bytes() {
-        assert_eq!(decode_64(&"ab".repeat(64)), Some([0xab; 64]));
-        assert_eq!(decode_64(&"ab".repeat(63)), None);
-        assert_eq!(decode_64(&"ab".repeat(65)), None);
     }
 }

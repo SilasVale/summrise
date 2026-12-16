@@ -298,7 +298,7 @@ mod tests {
                     1_000,
                     "fleet.list",
                     "allow",
-                    Arrival::Console,
+                    Arrival::Mesh,
                     None,
                     None,
                     None,

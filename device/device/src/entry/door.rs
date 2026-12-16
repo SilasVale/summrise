@@ -1,7 +1,7 @@
 //! The hub entry's public router and its loopback HTTP listener.
 //!
 //! The router is the static page, `/entry/identity`, the two entry-local probes and the matrix
-//! demultiplexer - and, unless `SUMMRISE_P5_ENTRY=0` disables it, the browser call door
+//! demultiplexer - and, when its facts exist, the browser call door
 //! `/entry/mcp`.
 //! Nothing else: no loopback route is ever merged into it. The listener binds loopback only; TLS
 //! is the deployment's reverse proxy's, so the entry speaks plain HTTP to the proxy and never
@@ -51,8 +51,8 @@ pub struct DoorState {
     pub version: Arc<str>,
     /// When the door started, so `/health` can report an uptime.
     pub started: std::time::Instant,
-    /// The browser call door, when it is enabled (the default; `SUMMRISE_P5_ENTRY=0`
-    /// disables) and its facts exist.
+    /// The browser call door, when its facts exist (S5 P4 retired the flag that used to gate it;
+    /// rollback is the previous signed release).
     pub browser: Option<Arc<super::browser::BrowserEntry>>,
     /// The three hub MCP doors' shared state (`/mcp`, `/mcp/all`, `/mcp/:device`).
     ///
@@ -410,11 +410,6 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
                 RouteClass::Control | RouteClass::Target | RouteClass::Enroll => entry_error(
                     StatusCode::NOT_IMPLEMENTED,
                     "entry_not_routed",
-                    Some(classified.id),
-                ),
-                RouteClass::Refused => entry_error(
-                    StatusCode::FORBIDDEN,
-                    "entry_route_refused",
                     Some(classified.id),
                 ),
                 // A local row is mounted by `local_router` or by C3-1's routers; if one reaches the

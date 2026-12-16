@@ -18,7 +18,7 @@ async fn a_serving_device_can_also_dial_on_a_second_session_with_the_same_key() 
     let _own_serving = start_serving(&dialer_device).await;
     let _target_serving = start_serving(&target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -50,7 +50,7 @@ async fn a_route_grant_names_the_peer_the_channel_authenticated() {
     );
     let _target_serving = start_serving(&target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -86,7 +86,7 @@ async fn a_tampered_broker_lookup_cannot_change_the_target() {
     let _target_serving = start_serving(&target).await;
     let _dead = poison_candidate(&broker, &target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -140,7 +140,7 @@ async fn a_wrong_pin_fails_without_fallback() {
         },
     );
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     let error = dialer
         .dial(
             &route,
@@ -173,7 +173,7 @@ async fn with_no_relay_a_direct_failure_is_relay_unavailable() {
     let _target_serving = start_serving(&target).await;
     let _dead = poison_candidate(&broker, &target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -210,7 +210,7 @@ async fn a_failed_connect_does_not_burn_the_route() {
     let _target_serving = start_serving(&target).await;
     let _dead = poison_candidate(&broker, &target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -241,7 +241,7 @@ async fn a_failed_connect_does_not_burn_the_route() {
 async fn a_dialer_forgets_routes_that_expired() {
     let broker = start_broker().await;
     let device = device("mesh-dial-prune", &broker, None);
-    let mut dialer = dialer(&device, true);
+    let mut dialer = dialer(&device);
     let now = now_ms();
     dialer
         .used
@@ -269,7 +269,7 @@ async fn a_relayed_call_carries_opaque_ciphertext() {
     let _target_serving = start_serving(&target).await;
     let _dead = poison_candidate(&broker, &target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.relays = vec![tee_address];
     dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
@@ -319,7 +319,7 @@ async fn the_caller_writes_an_ingress_row_and_no_authorization_row() {
     );
     let _target_serving = start_serving(&target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
@@ -358,32 +358,6 @@ async fn the_caller_writes_an_ingress_row_and_no_authorization_row() {
 }
 
 #[tokio::test]
-async fn the_flags_off_path_never_opens_a_second_session() {
-    let broker = start_broker().await;
-    let dialer_device = device("mesh-dial-off", &broker, None);
-    let route = route_for(&dialer_device.peer_id(), &"11".repeat(32), Vec::new());
-    let mut dialer = dialer(&dialer_device, false);
-
-    let error = dialer
-        .dial(
-            &route,
-            &signing().verifying_key(),
-            state_call(208),
-            None,
-            "call-208",
-        )
-        .await
-        .expect_err("the flag is off");
-
-    assert!(matches!(error, DialError::Disabled), "{error}");
-    assert!(
-        !dialer.has_session(),
-        "no second session is opened when the flag is off"
-    );
-    assert!(audit_lines(&dialer_device.config).is_empty());
-}
-
-#[tokio::test]
 async fn no_inbound_port_is_opened() {
     // The device's one inbound TCP surface is its HTTP port. A dial is outbound, so after it
     // that port must still be free: the caller opened no second door into itself. The port is
@@ -408,7 +382,7 @@ async fn no_inbound_port_is_opened() {
         .expect("the fixture names a broker");
     let _target_serving = start_serving(&target).await;
 
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
     let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);

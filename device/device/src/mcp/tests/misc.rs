@@ -373,7 +373,7 @@ async fn pipe_capture_nonzero_keeps_unfinished_capture_and_private_metadata() {
         token_id: "pipe-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(
@@ -413,7 +413,7 @@ async fn pipe_capture_nonzero_keeps_unfinished_capture_and_private_metadata() {
                         token_id: "pipe-diagnostics",
                         scopes: &worker_scopes,
                         allow_destructive: true,
-                        arrival: Arrival::Console,
+                        arrival: Arrival::Mesh,
                         trace: None,
                     },
                     "runs.exec",
@@ -1067,7 +1067,7 @@ async fn a_console_token_call_records_its_token_id_on_the_allow_line() {
         // `terminal.create` is destructive, so the token that opens the session consents to
         // it; the read this test is about is not.
         allow_destructive: true,
-        arrival: Arrival::Console,
+        arrival: Arrival::Mesh,
         trace: None,
     };
     let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;

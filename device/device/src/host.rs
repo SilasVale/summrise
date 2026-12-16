@@ -17,16 +17,12 @@
 //! machine's Task Scheduler answer — whether it is registered, its last run and result, and its next
 //! run. It is what makes a dead safety net visible on the Machine tab.
 //!
-//! The frame's top-level `update` section is the device's own story instead: the version this process
-//! runs, the verdict it reached at its last start, and the updater's last answer, read from
-//! `<data>/state.json`. It is separate from [`facts`]' `update` block on purpose — that one is the
-//! launcher's files, this one is the state document the running app writes — and a device whose
-//! state is unreadable omits the section rather than sending a story it does not have.
+//! The console status frame that carried the device's own `update` story retired with the console
+//! channel (S5 P4); the launcher's records below remain the facts a display reads. The device's
+//! running version and last verdict are in the state document and the panel's own state reads.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-
-use summrise_core::{State, UpdateOutcome, VerdictOutcome};
 
 use crate::store::{read_pointer, PointerVersion, PREVIOUS_POINTER, VERSIONS_DIR, VERSION_SIDECAR};
 use crate::update::{swap_result_path, SwapOutcome, SwapResult};
@@ -37,7 +33,7 @@ pub use facts::*;
 
 mod update;
 
-pub use update::*;
+pub(crate) use update::*;
 
 mod platform;
 

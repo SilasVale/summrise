@@ -17,9 +17,8 @@ use super::flags::{
 use super::role_file::{Role, RoleConfig, RoleOverrides};
 
 use super::{
-    Config, ConfigError, Release, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG, DEFAULT_PORT,
-    ENTRY_BIND_FLAG, ENTRY_TRUSTED_PROXY_FLAG, MESH_BROKERS_FLAG, MESH_BROKER_FLAG,
-    MESH_RELAYS_FLAG, ROLE_FLAG, SUBKEY_MIN_EPOCH_FLAG,
+    Config, ConfigError, Release, DEFAULT_PORT, ENTRY_BIND_FLAG, ENTRY_TRUSTED_PROXY_FLAG,
+    MESH_BROKERS_FLAG, MESH_BROKER_FLAG, MESH_RELAYS_FLAG, ROLE_FLAG, SUBKEY_MIN_EPOCH_FLAG,
 };
 
 impl Config {
@@ -51,8 +50,6 @@ impl Config {
         let mut release_version = None;
         let mut release_sha = None;
         let mut release_channel = None;
-        let mut console_url: Option<String> = None;
-        let mut console_token_file: Option<PathBuf> = None;
         let mut mesh_broker: Option<String> = None;
         let mut mesh_brokers: Option<String> = None;
         let mut mesh_relay: Option<String> = None;
@@ -101,8 +98,6 @@ impl Config {
                 Flag::ReleaseVersion => release_version = Some(text_value(&value, flag.name())?),
                 Flag::ReleaseSha => release_sha = Some(text_value(&value, flag.name())?),
                 Flag::ReleaseChannel => release_channel = Some(parse_channel(&value)?),
-                Flag::ConsoleUrl => console_url = Some(text_value(&value, flag.name())?),
-                Flag::ConsoleToken => console_token_file = Some(PathBuf::from(value)),
                 Flag::MeshBroker => mesh_broker = Some(text_value(&value, flag.name())?),
                 Flag::MeshBrokers => mesh_brokers = Some(text_value(&value, flag.name())?),
                 Flag::MeshRelay => mesh_relay = Some(text_value(&value, flag.name())?),
@@ -171,28 +166,6 @@ impl Config {
         let files_shared_root =
             files_shared_root.or_else(|| env("SUMMRISE_FILES_SHARED_ROOT").map(PathBuf::from));
 
-        let console_url = console_url.or_else(|| {
-            env("SUMMRISE_CONSOLE_URL").and_then(|value| value.to_str().map(str::to_owned))
-        });
-        let console_token_file =
-            console_token_file.or_else(|| env("SUMMRISE_CONSOLE_TOKEN_FILE").map(PathBuf::from));
-        match (&console_url, &console_token_file) {
-            (None, None) => {}
-            (Some(_), Some(_)) => {}
-            (None, Some(_)) => {
-                return Err(ConfigError::Missing {
-                    option: CONSOLE_URL_FLAG,
-                    env: "SUMMRISE_CONSOLE_URL",
-                })
-            }
-            (Some(_), None) => {
-                return Err(ConfigError::Missing {
-                    option: CONSOLE_TOKEN_FLAG,
-                    env: "SUMMRISE_CONSOLE_TOKEN_FILE",
-                })
-            }
-        }
-
         let mesh_broker = mesh_broker.or_else(|| {
             env("SUMMRISE_MESH_BROKER").and_then(|value| value.to_str().map(str::to_owned))
         });
@@ -221,7 +194,6 @@ impl Config {
             });
         }
 
-        let console_allow_plaintext = console_url.is_some();
         // The role is resolved last: it reads `<data>/role.json` and lets the role/entry/subkey
         // flags win fact-by-fact over the file. A half hub or a misplaced fact is refused here,
         // before anything binds.
@@ -249,9 +221,9 @@ impl Config {
             release_sha,
             release_channel,
             supervised,
-            console_allow_plaintext,
-            console_url,
-            console_token_file,
+            // Filled from the persisted deployment link by `resolve_console_file` (read as the hub
+            // origin only); there is no console-link flag or environment variable any more.
+            hub_origin: None,
             mesh_broker,
             mesh_relay,
             mesh_stun,
@@ -361,9 +333,7 @@ mod tests {
                 release_sha: Some("b1946ac92492d2347c6235b4d2611184".to_owned()),
                 release_channel: Some(Channel::Canary),
                 supervised: false,
-                console_url: None,
-                console_token_file: None,
-                console_allow_plaintext: false,
+                hub_origin: None,
                 mesh_broker: Some("http://127.0.0.1:8080".to_owned()),
                 mesh_relay: Some("127.0.0.1:9000".to_owned()),
                 mesh_stun: Some("203.0.113.10:3478".to_owned()),
@@ -684,9 +654,7 @@ mod tests {
                 release_sha: None,
                 release_channel: None,
                 supervised: false,
-                console_url: None,
-                console_token_file: None,
-                console_allow_plaintext: false,
+                hub_origin: None,
                 mesh_broker: None,
                 mesh_relay: None,
                 mesh_stun: None,
@@ -755,58 +723,38 @@ mod tests {
         assert!(!other.supervised, "only 1 is the mark");
     }
 
+    /// S5 P4: the device→console link flags retired. Naming one is an unknown argument, not a
+    /// silently ignored value, and the environment names no console fact either.
     #[test]
-    fn the_console_link_is_off_unless_both_flags_are_given() {
-        let off = parse(
-            &["--install", "/opt/summrise", "--data", "/var/lib/summrise"],
-            &[],
-        )
-        .expect("the console is optional");
-        assert_eq!(off.console_url, None);
-        assert_eq!(off.console_token_file, None);
-
-        let on = parse(
+    fn the_retired_console_link_flags_are_unknown_arguments() {
+        let base = ["--install", "/opt/summrise", "--data", "/var/lib/summrise"];
+        for (flag, value) in [
+            ("--console-url", "https://console.example.test"),
+            ("--console-token-file", "/etc/summrise/console-token.json"),
+        ] {
+            let mut values = base.to_vec();
+            values.extend([flag, value]);
+            let error = parse(&values, &[]).expect_err("the console link flag is retired");
+            assert_eq!(
+                error,
+                ConfigError::UnknownArgument(flag.to_owned()),
+                "{flag} must be an unknown argument"
+            );
+        }
+        // The old environment names are not read: a device with only them configured parses with
+        // no console link and no hub origin (the persisted deployment link is the one source).
+        let plain = parse(
+            &base,
             &[
-                "--install",
-                "/opt/summrise",
-                "--data",
-                "/var/lib/summrise",
-                "--console-url",
-                "https://console.example.test",
-                "--console-token-file",
-                "/etc/summrise/console.json",
+                ("SUMMRISE_CONSOLE_URL", "https://console.example.test"),
+                (
+                    "SUMMRISE_CONSOLE_TOKEN_FILE",
+                    "/etc/summrise/console-token.json",
+                ),
             ],
-            &[],
         )
-        .expect("both console facts parse");
-        assert_eq!(
-            on.console_url.as_deref(),
-            Some("https://console.example.test")
-        );
-        assert_eq!(
-            on.console_token_file,
-            Some(PathBuf::from("/etc/summrise/console.json"))
-        );
-
-        let url_only = parse(
-            &[
-                "--install",
-                "/opt/summrise",
-                "--data",
-                "/var/lib/summrise",
-                "--console-url",
-                "https://console.example.test",
-            ],
-            &[],
-        )
-        .expect_err("a URL without a token would connect and be refused");
-        assert_eq!(
-            url_only,
-            ConfigError::Missing {
-                option: "--console-token-file",
-                env: "SUMMRISE_CONSOLE_TOKEN_FILE",
-            }
-        );
+        .expect("the retired environment names are ignored");
+        assert_eq!(plain.hub_origin, None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The browser entry's door: the flag, the state one call reads, and the one route.
+//! The browser entry's door: the state one call reads, and the one route.
 //!
 //! A child of [`super`]: this is where the door is armed (or not) from the process facts, and
 //! where the two legs the call handler uses are wired in. A missing fact is one log line and no
@@ -18,24 +18,9 @@ use super::route::{route_source, RouteSource};
 use crate::entry::directory::DirectoryStore;
 use crate::entry::subkey::SubkeyTrust;
 
-/// The documented flag. The browser call door is mounted by default when its facts exist
-/// (pinned root key and mesh link, see [`from_config`]); only an explicit `=0` disables it,
-/// the deployment rollback lever. There is no per-boot opt-in to remember.
-pub(crate) const BROWSER_ENTRY_FLAG: &str = "SUMMRISE_P5_ENTRY";
-
 /// The largest call body the door reads: the mesh's own frame ceiling, so a body the target could
 /// never receive is refused before it is buffered.
 const MAX_CALL_BYTES: usize = 1024 * 1024;
-
-/// The flag's value as one pure decision, so a test never mutates the process environment.
-pub(crate) fn p5_entry_from(value: Option<&str>) -> bool {
-    value != Some("0")
-}
-
-/// Whether the browser entry is on in this process.
-pub(crate) fn enabled() -> bool {
-    p5_entry_from(std::env::var(BROWSER_ENTRY_FLAG).ok().as_deref())
-}
 
 /// Everything one browser call reads. Built by `serve_entry` from the process facts, or by a test.
 pub(crate) struct BrowserEntry {
@@ -71,11 +56,11 @@ pub(crate) fn router(entry: Arc<BrowserEntry>) -> Router {
         .with_state(entry)
 }
 
-/// Build the door's state from the process facts, or `None` when the flag is off or a fact is
-/// missing.
+/// Build the door's state from the process facts, or `None` when a fact is missing.
 ///
-/// Every missing fact is one log line and no door: a half-armed public call door is worse than
-/// none, and the flag-off process stays byte-for-byte what it was.
+/// S5 P4 made the browser call door unconditional when its facts exist: the `SUMMRISE_P5_ENTRY`
+/// flag retired, and rollback is the previous signed release. Every missing fact is one log line
+/// and no door: a half-armed public call door is worse than none.
 ///
 /// `root_anchor` is the **resolved** workspace root anchor the hub boot opened the control role
 /// with (`hub::open` resolved it from `--root-public-key-file` / `control.root_public_key_file` /
@@ -87,9 +72,6 @@ pub(crate) fn from_config(
     control: Option<summrise_control::serve::ControlState>,
     root_anchor: Option<VerifyingKey>,
 ) -> Option<Arc<BrowserEntry>> {
-    if !enabled() {
-        return None;
-    }
     let root_key = match root_anchor {
         Some(key) => key,
         None => {

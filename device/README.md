@@ -11,9 +11,9 @@ The workspace has twenty-one members (`device/Cargo.toml`), six of which own dec
 |---|---|---|
 | `core` | every decision that is a value (state schema, `authorize`, session transitions, grants, the registry) | nothing — no I/O |
 | `release` | the signed release document and its channels; **the one update decision** (`select`); the offline `summrise-release sign` tool | nothing at runtime |
-| `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (console **and** mesh facts), `<data>/launcher.pid`, `<data>/app.pid` |
-| `device` | the running app: sessions, HTTP/MCP, console and mesh channels, the hub entry's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json`, `<data>/console.json` (the console half; mesh fields are preserved), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the hub entry's audit index when this device is the hub; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
-| `console` | the operator's control plane: auth, device registry, grant signing, the device channel, the audit/journal/denials index and installer (the `/mcp*` doors are the hub entry's; the Ops workspace, terminal stream, screenshot store and live tool catalogue retired in S5 P2/P3) | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
+| `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (the deployment link: mesh facts and shared root; legacy name), `<data>/launcher.pid`, `<data>/app.pid` |
+| `device` | the running app: sessions, HTTP/MCP, the mesh transport, the hub entry's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json` (console-free boot credential), `<data>/console.json` (deployment link: hub origin and mesh facts; legacy name), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the hub entry's audit index when this device is the hub; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
+| `console` | the operator's remaining service: the installer, legacy stores and `/health` (the `/mcp*` doors are the hub entry's; the Ops workspace, terminal stream, screenshot store and live tool catalogue retired in S5 P2/P3, and the device channel retired in S5 P4) | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
@@ -110,53 +110,57 @@ re-deriving a version (or a constant channel) from its own compile time.
 
 ## Enrolment (`--enroll`)
 
-A device registers itself with the console before the supervised install:
+A device registers itself through the hub entry before the supervised install:
 
 ```bash
-summrise-device --enroll <console-url> <code> [--data <data>] [--install <install>] [--force]
+summrise-device --enroll <hub-entry-url> <code> [--data <data>] [--install <install>] [--force]
 ```
 
-`<code>` is the one-time code the console mints (`POST /enroll` as the operator; 15 minutes, one
-use). The mode loads or mints `<data>/identity.key` — the same key the mesh names — signs
-`register\n{id}\n{code}\n{ts_ms}`, and posts the body to `<console-url>/devices`. On a 200 it writes
+`<code>` is the one-time enrollment code the hub control role mints (15 minutes, one use). The mode
+loads or mints `<data>/identity.key` — the same key the mesh names — signs
+`register\n{id}\n{code}\n{ts_ms}`, and posts the body to `<hub-entry-url>/devices`. On a 200 it writes
 two files:
 
-- `<data>/console-token.json` — the console's `{"id":"…","token":"…"}`, owner-only (0600 on Unix;
-  on Windows a protected DACL for `SYSTEM` and `BUILTIN\Administrators` only, read back and refused
-  if it is looser). The mode protects `<data>` before it writes either credential, so files created
-  later inherit the same DACL; `--install-service` hardens the directory as well, for installs that
-  ran the installer first;
-- `<data>/console.json` — merges `url` and `token_file` into the existing link, keeping any
-  `mesh_broker` / `mesh_relay` fields (and every other field) already there.
+- `<data>/console-token.json` — the console-free boot credential (`{"id":"…","token":"…"}` plus any
+  verified `enrollment`/`subkey` members), owner-only (0600 on Unix; on Windows a protected DACL for
+  `SYSTEM` and `BUILTIN\Administrators` only, read back and refused if it is looser). The mode
+  protects `<data>` before it writes either credential, so files created later inherit the same
+  DACL; `--install-service` hardens the directory as well, for installs that ran the installer
+  first. At start the device reads this file directly (no console link, no flag): when present it
+  verifies the credential and checks that its `id` names the node's own `identity.key`. The legacy
+  file name stays until C5e renames it;
+- `<data>/console.json` — the deployment link: merges `url` (the hub entry origin, read as
+  `hub_origin`) and the mesh facts the answer names, and removes the retired `token_file`/
+  `allow_plaintext` members from any existing link.
 
 Both are written atomically through a random temporary sibling and a rename. `<data>` defaults to
 `<install>/data`, with `<install>` from `--install`, `SUMMRISE_INSTALL`, or the directory the binary
 lives in, so an installed `summrise-device --enroll <url> <code>` needs no path flags.
 
-The console URL is `https` unless the host is loopback (`127.0.0.1`, `::1` or `localhost`): the
-registration carries the one-time code and the answer carries the long-lived channel token, so plain
-`http` to a remote console is refused as a usage error. A userinfo component is refused too — the base
-is persisted in `console.json` and printed. Redirects are not followed at all, so a console that
+The hub entry URL is `https` unless the host is loopback (`127.0.0.1`, `::1` or `localhost`): the
+registration carries the one-time code and the answer carries the long-lived credential, so plain
+`http` to a remote entry is refused as a usage error. A userinfo component is refused too — the base
+is persisted in `console.json` and printed. Redirects are not followed at all, so an entry that
 answers one is reported as a status, never forwarded the code.
 
 Exit codes are the mode's contract: **0** enrolled, **2** usage (a missing argument, a non-https
 non-loopback URL, or a URL with userinfo/query/fragment), **1** every refusal — a spent code, an
-absent or unreadable console, a signature the console refuses, or an existing token file without
+absent or unreadable hub entry, a signature the entry refuses, or an existing token file without
 `--force`. The token-file
 check runs **before** the request: a registration rotates the token and spends the code, so a second
 enrolment without `--force` is refused while both are still untouched.
 
-## The remote link (`console.json`)
+## The deployment link (`console.json`)
 
 A supervised app cannot be given its remote flags on its command line: the SCM starts a fixed argv.
 The launcher therefore persists them as `<data>/console.json` (mode 0600 on Unix, written
-atomically), and `--enroll` writes the same console half before an install by merging into the file
-rather than replacing it. The file keeps its old name and carries both features:
+atomically), and `--enroll` merges the hub origin and mesh facts into the same file rather than
+replacing it. S5 P4 retired the device→console link and its flags: the file keeps its legacy name
+and carries the mesh facts plus, when enrolled, the hub entry origin:
 
 ```json
 {
-  "url": "https://console.example.test",
-  "token_file": "/var/lib/summrise/console-token.json",
+  "url": "https://hub.example.test",
   "mesh_broker": "https://broker.example.test:8443",
   "mesh_broker_pin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "mesh_relay": "127.0.0.1:9000",
@@ -164,18 +168,20 @@ rather than replacing it. The file keeps its old name and carries both features:
 }
 ```
 
-Every field is optional, and an absent one is **omitted**, never written as `null`: a console-only
-install writes `url` and `token_file`, a mesh-only install writes `mesh_broker` and `mesh_relay`, and
-an install with neither writes no file at all. The console pair is all-or-nothing, and a relay or a
-STUN reflector without a broker is refused: the relay is the floor a rendezvous leads to, and a
-reflection is an address the rendezvous publishes. The launcher checks the broker is an
-`http://` or `https://` `host:port` origin, the relay and STUN reflector are `host:port` addresses,
-and the pin facts agree with the scheme (`https` needs a pin, a plaintext broker refuses one, a next
-pin needs a current one) before writing them, so a supervised install does not register a service
-that can only fail at startup. It passes none of those facts to the child. `--enroll` preserves
-`mesh_stun` when it merges the console half, and a launcher rewrite that names the mesh but not a
-reflector, pin or next pin carries the installed one forward, so a broker/relay update cannot
-silently disable the direct path or lock a TLS client out.
+Every field is optional, and an absent one is **omitted**, never written as `null`: an enrolled
+install writes `url`, a mesh-only install writes `mesh_broker` and `mesh_relay`, and an install
+with neither writes no file at all. The retired console members (`token_file`, `allow_plaintext`)
+are not written by `--enroll` or the launcher, and an old link that carries them still loads (they
+are ignored; the deployment link's `url` is read as `hub_origin`). A relay or a STUN reflector
+without a broker is refused: the relay is the floor a rendezvous leads to, and a reflection is an
+address the rendezvous publishes. The launcher checks the broker is an `http://` or `https://`
+`host:port` origin, the relay and STUN reflector are `host:port` addresses, and the pin facts agree
+with the scheme (`https` needs a pin, a plaintext broker refuses one, a next pin needs a current
+one) before writing them, so a supervised install does not register a service that can only fail at
+startup. It passes none of those facts to the child. `--enroll` preserves `mesh_stun` when it
+merges the deployment link, and a launcher rewrite that names the mesh but not a reflector, pin or
+next pin carries the installed one forward, so a broker/relay update cannot silently disable the
+direct path or lock a TLS client out.
 
 The file (and the command line) can also carry the set form: `mesh_brokers` and `mesh_relays` are
 comma-separated. A legacy single `mesh_broker`/`mesh_relay` is the one-element set; when both forms are
@@ -211,8 +217,12 @@ Resolution is per feature, and the order is **flag → environment → file**:
 
 | feature | flag | environment |
 |---|---|---|
-| console | `--console-url` + `--console-token-file` | `SUMMRISE_CONSOLE_URL` + `SUMMRISE_CONSOLE_TOKEN_FILE` |
 | mesh | `--mesh-broker` + `--mesh-relay` (optional `--mesh-stun`), or the sets `--mesh-brokers` + `--mesh-relays` | `SUMMRISE_MESH_BROKER` + `SUMMRISE_MESH_RELAY` (optional `SUMMRISE_MESH_STUN`), or `SUMMRISE_MESH_BROKERS` + `SUMMRISE_MESH_RELAYS` |
+
+The retired console link flags (`--console-url`, `--console-token-file`) and environment variables
+(`SUMMRISE_CONSOLE_URL`, `SUMMRISE_CONSOLE_TOKEN_FILE`) are unknown arguments/variables now; a
+deployment link's `url` is the only persisted hub origin, and the enrollment credential is read
+from `<data>/console-token.json` directly at boot (no flag, no env, no `SUMMRISE_NODE`).
 
 `--mesh-stun <addr>` makes the join ask a STUN reflector on the same UDP socket QUIC will own, before
 the endpoint is built: a NAT mapping belongs to that socket's 5-tuple, so a reflection asked on a
@@ -226,15 +236,14 @@ other machine can use it; without `--mesh-stun` the socket stays on `127.0.0.1:0
 elsewhere uses the relay floor.
 
 The app reads the file at start **only** for a feature whose own flag and environment are both
-absent. Naming one feature does not name the other: a console flag beside a mesh-only file arms both,
-from their respective sources, and a mesh flag never grafts the file's relay, reflector or pins onto
-the broker the operator named. When the file is absent, both remote paths stay off and nothing
-changes.
-An unreadable link, one that is group/world-readable (it names a credential path), one that names
-half a console pair or a relay/reflector with no broker, and one that names no fact at all are each a
-startup error naming the file — not a device that quietly serves without a console or without a
-mesh. Re-running `--install-service` without the flags leaves an existing link in place; removing
-the file is how the operator disarms it.
+absent: a mesh flag never grafts the file's relay, reflector or pins onto the broker the operator
+named. The link's `url` is read as the hub origin (never dialed); the legacy console link flags
+and environment variables are unknown arguments now. When the file is absent, the mesh stays off
+and the hub origin is empty.
+An unreadable link, one that is group/world-readable (it names mesh trust facts), one that names a
+relay/reflector with no broker, and one that names no fact at all are each a startup error naming
+the file — not a device that quietly serves without a mesh. Re-running `--install-service` without
+the flags leaves an existing link in place; removing the file is how the operator disarms it.
 
 The same boundary decides which broker URLs are accepted: a plaintext `http://` broker must be a
 loopback or private/tailnet address literal (or `localhost`), because the rendezvous is unauthenticated
@@ -273,7 +282,6 @@ The mesh broker hop is the one TLS boundary phase 2b adds. What each hop trusts:
 | peer -> peer | each peer | frames | self-signed cert pinned to peer id + challenge/exporter hello |
 | peer -> relay | relay process | session id, ciphertext lengths | peer TLS pinned end-to-end inside the splice |
 | device -> STUN | reflector | source address | none (spoofable = DoS only) |
-| device -> console channel | console | channel metadata | console TLS/ws + channel token |
 | operator -> device MCP | device loopback | calls | install token |
 
 The pin authenticates the broker only. It does not authenticate clients, hide metadata from the

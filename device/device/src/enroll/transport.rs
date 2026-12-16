@@ -1,18 +1,18 @@
-//! The console URL rules and the one HTTP request this mode makes.
+//! The hub-entry URL rules and the one HTTP request this mode makes.
 
 use reqwest::Url;
 
 use super::types::{CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, TOTAL_TIMEOUT};
 use super::EnrollError;
 
-/// Parse and validate the console base URL.
+/// Parse and validate the hub entry base URL this enrollment posts to.
 ///
 /// This is the release path's transport rule plus the shape this route needs: `summrise_release`
 /// owns "https unless loopback" (`http` is allowed only for `127.0.0.1`, `::1` and `localhost`), so
-/// enrollment cannot post the one-time code and receive the long-lived channel token in cleartext to
-/// a remote console (review I1). A query or fragment is refused because the route appended below is
+/// enrollment cannot post the one-time code and receive the enrollment credential in cleartext to
+/// a remote host (review I1). A query or fragment is refused because the route appended below is
 /// `/devices`; userinfo is refused because the base is persisted in `console.json` and printed.
-pub(super) fn parse_console_url(text: &str, allow_plaintext: bool) -> Result<Url, EnrollError> {
+pub(super) fn parse_hub_url(text: &str, allow_plaintext: bool) -> Result<Url, EnrollError> {
     let text = text.trim();
     let url = match summrise_release::parse_release_url(text) {
         Ok(url) => url,
@@ -38,7 +38,7 @@ pub(super) fn parse_console_url(text: &str, allow_plaintext: bool) -> Result<Url
     Ok(url)
 }
 
-/// The registration route under a console base that may carry a path prefix.
+/// The registration route under a hub entry base that may carry a path prefix.
 pub(super) fn devices_url(base: &Url) -> Url {
     let mut url = base.clone();
     let path = format!("{}/devices", url.path().trim_end_matches('/'));
@@ -52,7 +52,7 @@ pub(super) async fn request(url: &Url, body: &[u8]) -> Result<reqwest::Response,
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TOTAL_TIMEOUT)
         // A redirect is a status this mode reports, not a second host it follows: the body carries
-        // a one-time code, and an honest console has no reason to move the request elsewhere.
+        // a one-time code, and an honest hub entry has no reason to move the request elsewhere.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| EnrollError::Console {

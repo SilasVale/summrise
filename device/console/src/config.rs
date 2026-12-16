@@ -16,15 +16,15 @@ mod secrets;
 mod types;
 
 pub use flags::{
-    default_version, BIND_FLAG, DATA_FLAG, DEFAULT_BIND, DEFAULT_PORT, ENTRY_LISTENER_FLAG,
-    GRANT_KEY_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
+    default_version, BIND_FLAG, DATA_FLAG, DEFAULT_BIND, DEFAULT_PORT, GRANT_KEY_FLAG,
+    MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
     MESH_BROKER_PIN_NEXT_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
     SUBKEY_MIN_EPOCH_FLAG, VERSION_FLAG,
 };
 
 pub use types::{Config, ConfigError, SubkeyConfig};
 
-use flags_parse::{parse_switch, Flag};
+use flags_parse::Flag;
 
 pub use secrets::StartupError;
 

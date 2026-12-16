@@ -1,6 +1,6 @@
 //! The console's HTTP surface, driven in-process: no socket is bound for the HTTP routes and every
-//! temporary file lives under this test binary's own directory. The device channel is a real
-//! WebSocket, so those tests bind an ephemeral loopback listener and drive it with a fake device.
+//! temporary file lives under this test binary's own directory. S5 P4 retired the device channel
+//! (the only WebSocket route), so every surviving row is driven through the router directly.
 
 mod common;
 

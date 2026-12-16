@@ -238,7 +238,6 @@ impl EventFixture {
             device(&format!("{label}-a"), &broker, Some(relay)),
             device(&format!("{label}-b"), &broker, Some(relay)),
         );
-        target.link.route = true;
         // The journal must exist before the serving task clones the server: the serving task
         // holds the clone it was spawned with.
         let bus = Arc::new(if max_bytes == 0 {
@@ -248,7 +247,7 @@ impl EventFixture {
         });
         target.server = target.server.clone().with_bus(Some(Arc::clone(&bus)));
         let serving = start_serving(&target).await;
-        let mut dialer = dialer(&dialer_device, true);
+        let mut dialer = dialer(&dialer_device);
         dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
         let route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), u64::MAX);
         EventFixture {
@@ -562,14 +561,13 @@ async fn a_grant_not_covering_journal_read_is_refused_before_any_row() {
 async fn a_follow_without_a_journal_is_refused_pre_open() {
     let broker = start_broker().await;
     let relay = start_relay().await;
-    let (dialer_device, mut target) = ordered(
+    let (dialer_device, target) = ordered(
         device("events-nojournal-a", &broker, Some(relay)),
         device("events-nojournal-b", &broker, Some(relay)),
     );
-    target.link.route = true;
     // No `.with_bus(...)`: this target has no journal.
     let serving = start_serving(&target).await;
-    let mut dialer = dialer(&dialer_device, true);
+    let mut dialer = dialer(&dialer_device);
     dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
     let route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), u64::MAX);
     let grant = grant_for(
@@ -910,12 +908,7 @@ impl TwoDeviceEvents {
         // B: the journal exists before the serving task clones the server, the target admits
         // routes and portable principals, and B serves its follow over the mesh.
         let bus_b = Arc::new(Bus::open(&b.config.data).expect("the node journal opens"));
-        b.server = b
-            .server
-            .clone()
-            .with_bus(Some(Arc::clone(&bus_b)))
-            .with_c1_verify(true);
-        b.link.route = true;
+        b.server = b.server.clone().with_bus(Some(Arc::clone(&bus_b)));
         let serving_b = Some(start_serving(&b).await);
 
         // The fixture pins the workspace the target admits assertions against. The guard
@@ -952,10 +945,9 @@ impl TwoDeviceEvents {
             Arc::new(vec!["localhost".to_owned()]),
             Arc::new(now),
         ));
-        let mut link = crate::mesh::MeshLink::from_config(&a.config)
+        let link = crate::mesh::MeshLink::from_config(&a.config)
             .expect("the hub mesh facts")
             .expect("the hub names a broker");
-        link.dial = true;
         let remote_dial = RemoteDial::from_link_for_test(&a.config, &auth, link)
             .expect("the hub remote dialer builds");
         let fleet = Arc::new(TestMeshFleet {

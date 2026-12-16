@@ -13,6 +13,21 @@ use crate::denials::CredentialFacts;
 use super::ApiError;
 use super::{AuditFacts, Inner};
 
+/// The credential in `Authorization: Bearer …`.
+///
+/// The denial log reads it on the failure path only, to fingerprint the presented value.
+fn bearer_value(headers: &HeaderMap) -> Option<&str> {
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    Some(token.trim())
+}
+
 impl Inner {
     /// Write one audit line for an action that succeeded.
     ///
@@ -117,20 +132,7 @@ impl Inner {
         .await;
     }
 
-    /// Record an unauthenticated refusal with a reason more specific than its wire code.
-    ///
-    /// The wire deliberately gives every bad credential `unauthorized`; the denial log is where the
-    /// difference ("bad operator token" versus a missing session) is worth keeping.
-    pub(super) async fn refuse_as(
-        &self,
-        device_id: Option<&str>,
-        error: ApiError,
-        detail: &'static str,
-    ) -> ApiError {
-        self.record_denial(device_id, error, detail, None).await
-    }
-
-    /// [`Self::refuse_as`] with the denial log's attribution filled in: the route, the peer, and
+    /// Record an unauthenticated refusal with the denial log's attribution filled in: the route, the peer, and
     /// a one-way fingerprint of the presented credential.
     ///
     /// The header is read again here, on the failure path only. The presented value is hashed and
@@ -145,7 +147,7 @@ impl Inner {
         error: ApiError,
         detail: &'static str,
     ) -> ApiError {
-        let presented = crate::mcp::bearer_value(headers);
+        let presented = bearer_value(headers);
         let facts = CredentialFacts {
             credential_fp: presented.map(|value| crate::tokens::hash_token(value)[..8].to_owned()),
             credential_len: presented.map(|value| crate::denials::length_class(value.len())),

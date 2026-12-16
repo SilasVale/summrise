@@ -31,11 +31,9 @@ pub(crate) fn service_with_terminal(
     config: &Config,
     limits: terminal::Limits,
     audit: Arc<Audit>,
-    console: Option<crate::console::ConsoleEndpoint>,
     mesh: Option<crate::mesh::MeshLink>,
     restart: restart::Hook,
     plugins: Arc<PluginHost>,
-    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     bus: Option<Arc<summrise_bus::Bus>>,
     boot: &str,
 ) -> ServiceWithRegistries {
@@ -46,11 +44,9 @@ pub(crate) fn service_with_terminal(
         config,
         limits,
         audit,
-        console,
         mesh,
         restart,
         plugins,
-        update_check,
         bus,
         boot,
         Arc::new(Baselines::new()),
@@ -62,12 +58,31 @@ pub(crate) fn service_with_terminal(
 
 /// Arm the shared revocation pin from disk, unconditionally, before any spawn.
 ///
-/// A pin file this boot cannot verify (no pinned key, no workspace pin, or no console link
-/// at all) must fail closed from the first admission, not only when `spawn_with_key` happens
-/// to run its verified load. A later verified load still installs the snapshot and clears
-/// the mark; with no file on disk the mark is a no-op and a never-pinned device is unchanged.
+/// A pin file this boot cannot verify (no pinned key or no workspace pin) must fail closed from
+/// the first admission. S5 P4 retired the console channel whose attach path used to run the
+/// verified load; that load now happens here, right after the mark, with the build root pin and
+/// the boot pin the startup installed. A verified snapshot installs and clears the mark; with no
+/// file on disk the mark is a no-op and a never-pinned device is unchanged. The mark is armed
+/// before the mesh link spawns below, so a device that cannot verify its stored snapshot refuses
+/// every peer from the first admission rather than reading it as an empty set.
 pub(super) fn arm_revocation_pin_from_disk(server: &DeviceServer) {
-    server.revocations().mark_unreadable_if_file_present();
+    let pin = server.revocations();
+    pin.mark_unreadable_if_file_present();
+    let (Ok(key), Some(workspace)) = (
+        crate::build_pin::pinned_console_key(),
+        crate::node::current_pin(),
+    ) else {
+        return;
+    };
+    match pin.load(&key, workspace.workspace()) {
+        Ok(Some(epoch)) => {
+            eprintln!("summrise-device: the peer revocation snapshot at epoch {epoch} is loaded")
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("summrise-device: the peer revocation snapshot was not loaded: {error}")
+        }
+    }
 }
 
 /// The same service, with the caller's one boot-scoped baseline store shared into it.
@@ -76,11 +91,9 @@ pub(crate) fn service_with_terminal_and_baselines(
     config: &Config,
     limits: terminal::Limits,
     audit: Arc<Audit>,
-    console: Option<crate::console::ConsoleEndpoint>,
     mesh: Option<crate::mesh::MeshLink>,
     restart: restart::Hook,
     plugins: Arc<PluginHost>,
-    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     bus: Option<Arc<summrise_bus::Bus>>,
     boot: &str,
     baselines: Arc<Baselines>,
@@ -93,15 +106,13 @@ pub(crate) fn service_with_terminal_and_baselines(
             .with_txn_boot(boot)
             .with_restart(restart)
             .with_audit(audit)
-            .with_update_check(update_check)
             .with_bus(bus.clone())
             .with_baselines(baselines)
             .with_nonces(nonces)
             .with_principal_replay(principal_replay),
     );
-    // The revocation pin is armed before either spawn below: console and mesh are
-    // independently optional, so hanging this on the console's verified-load path would
-    // leave the mesh doors open whenever the console link is absent.
+    // The revocation pin is armed before the spawn below: a mesh link is optional, and hanging
+    // this on its verified-load path would leave the mesh doors open whenever no link is armed.
     arm_revocation_pin_from_disk(&server);
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
@@ -129,13 +140,9 @@ pub(crate) fn service_with_terminal_and_baselines(
     // The monitors' probe loops belong to the registry, not to an MCP session; a loaded watch
     // starts probing at startup, before any client asks for its status.
     server.monitor.spawn();
-    // The console link reaches the same handler the loopback surface does, so a call and its audit
-    // line are the same code whichever transport delivered it.
-    if let Some(endpoint) = console {
-        crate::console::spawn(endpoint, (*server).clone());
-    }
-    // A mesh peer reaches the same handler too, over the device's own identity instead of the
-    // console's WebSocket. Both are armed only when the operator configured them.
+    // A mesh peer reaches the same handler the loopback surface does, over the device's own
+    // identity: a call and its audit line are the same code whichever transport delivered it. The
+    // link is armed only when the operator configured one (S5 P4 retired the console channel).
     if let Some(link) = mesh {
         // The slot the serving session publishes its `DialHandle` into, by join
         // generation; entry target forwarding (C3-5 S3) and the hub's control broadcast (M5
