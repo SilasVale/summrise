@@ -66,6 +66,21 @@ The flags are read once at startup (or by the one-shot ceremony mode) and have n
 | `--control-bump-epoch --data <data> --expect-epoch N` | `device/device/src/ceremony.rs:39` | stopped hub data dir | One-shot offline bump N -> N+1: holds `control.lock`, requires the store to be at N and the N+1 subkey certificate to chain under the floor, persists `grant_epoch = N+1` plus one audit row, prints the new epoch. Never hot-reloads a running hub. |
 | `--designate-hub --data <data>` | `device/device/src/hub.rs` | hub data dir | One-shot: binds `workspace.hub` to this device's node id, self-enrolls the hub row, publishes the current epoch fact, prints the inventory and exits; no listener. |
 
+**Deployment tooling around those flags** (all shell/Python under `scripts/deploy/`, no product
+runtime change): `install-hub.sh` renders `role.json` with `control.root_public_key_file:
+"secrets/root.pub"` (or `--no-root-anchor` for a build-pin-only deployment), copies a supplied
+`--root-public-key-file` to `<data>/secrets/root.pub` (0600) and refuses a silent replacement;
+`hub-ceremony.sh` wraps `--subkey-init`/`--sign-subkey`/`--install-cert`/`--control-bump-epoch`/
+`--check` (certificate JSON is `{"epoch","public_key","issued_at_ms","signature"}`, 7-day
+`MAX_SUBKEY_CERT_AGE_MS`, no `signed_epoch` field; renewal is same-epoch `--sign --from-cert` +
+`--install-cert`); `hub-state.py` backs up/verifies/restores the data dir (`control/`, `role.json`,
+`secrets/`, `identity.key`, `entry-sessions.json`, `events.jsonl`, `workspace/`, `mesh/broker.key`);
+`hub-acceptance.sh` B2 requires a named root anchor and a live 7-day certificate and allows
+`identity.key`; `mirror-pointer.py` verifies the static mirror pointer/leaf set against the final
+8-role/22-asset (or C5e 3/12 interim) shape. Procedures: `docs/OPERATIONS.md` "Deploying the 2.1.0
+hub" and `deploy/runbooks/m6-cutover.md`. `SUMMRISE_MESH_RELAY` remains the only deployment env
+fact in the hub unit; no secret is ever put in the unit or argv.
+
 ## Desktop host (P2)
 
 The Electron desktop host (`device/desktop-electron`, `SummriseDesktop.exe`) is the one desktop
@@ -102,14 +117,13 @@ round that added the last group of them also added `SUMMRISE_NODE`,
 | `SUMMRISE_P5_DIAL` | `device/device/src/config.rs:115,126` | off | `1` | The device may dial a peer over the mesh on a second session; off joins no session and reads no route. | operator-gate | unset |
 | `SUMMRISE_P5_ROUTE` | `device/console/src/router.rs:189` (`ROUTE_GRANT_FLAG`) | off | `1` | The console's peer door answers a signed `RouteGrant` naming the target's broker candidates, so an entry node can dial instead of answering `unavailable`; off answers exactly the pre-route resolution and device id. | operator-gate | unset |
 | `SUMMRISE_P5_MESH` | `device/device/src/remote.rs:41`; `device/device/src/mesh.rs:116` (doc) | off | `1` | The P5 callee: a served frame's optional `route` member is read and bound inside the one admission pass; off ignores the member exactly as a device that predates P5. | operator-gate | unset |
-| `SUMMRISE_P5_ENTRY` | `device/device/src/entry/browser.rs:31` (const), `:44` (read), `:158` (armed at startup) | off | `1` | Mounts the browser call door (`POST /entry/mcp`) on the public entry: the entry verifies the page's assertion as a fact, writes one ingress/routing row, forwards the call over the mesh and relays the answer. Off serves only the page and the identity document. | operator-gate | unset |
-
 ## Default-on gates
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_C2_RELAY_SET` | `device/mesh/src/session.rs:1760` (read in `relay_channel`; the name is the const at `:1963`, predicate `:1969-1971`) | on | `0` = off; anything else (including unset) = on | The relay-set path: a pair meets on a relay chosen from the configured set and the session id carries it (`<32 hex>@<relay>`), so a target refuses a relay it does not configure. `0` restores the legacy random session id and the primary relay. | operator-gate | set `0` |
 | `SUMMRISE_P4_ROUTER` | `device/console/src/router.rs:170,181`; `device/console/src/http.rs:9187` | on | `0` = off; anything else (including unset) = on | The MCP door resolves a `mcp://` `device` argument through the service router instead of its inline arm. `0` restores the inline arm byte for byte; a bare device id or name is unaffected either way. | operator-gate | set `0` |
+| `SUMMRISE_P5_ENTRY` | `device/device/src/entry/browser/door.rs:24` (const), `:37` (read), `:85` (`from_config` facts gate) | on when the facts exist (resolved root anchor and a mesh broker); `0` disables | `0` = off; anything else (including unset) = on | Mounts the browser call door (`POST /entry/mcp`) on the hub entry when its facts exist: the entry verifies the page's assertion as a fact, writes one ingress/routing row, forwards the call over the mesh and relays the answer. Without the facts, or with `0`, the route is the closed `404 entry_route_unknown`. | operator-gate | set `0`; restart the hub |
 
 ## Console delivery and data-plane stage
 
@@ -150,7 +164,7 @@ binary's identity.
 |---|---|---|---|---|---|---|
 | `SUMMRISE_LAUNCHER_PUBKEY` | `device/launch/src/lib.rs:69` | zero placeholder: every seed is refused by name | hex Ed25519 public key | Pins the launcher key - the install boundary. Changing it is a full-reinstall boundary. | build | rebuild |
 | `SUMMRISE_RELEASE_PUBKEY` | `device/launch/src/lib.rs:81`; `device/device/src/update.rs:84` | zero placeholder: updates fail closed | hex Ed25519 public key | Pins the release key that signs manifests and artifacts. | build | rebuild |
-| `SUMMRISE_CONSOLE_GRANT_KEY` | `device/device/src/console.rs:78` | all-zero placeholder: no console frame is accepted | hex Ed25519 public key | Pins the console grant key. | build | rebuild |
+| `SUMMRISE_CONSOLE_GRANT_KEY` | `device/device/src/console.rs:78`; resolved as the hub root anchor in `device/device/src/hub.rs` (`build_root_pin`) and `device/control/src/config.rs` (`load_root_anchor`) | all-zero placeholder: hub boot refuses `root_anchor_missing` unless `--root-public-key-file`/`control.root_public_key_file` names an anchor; the mesh link never arms without a real build pin | hex Ed25519 public key | Pins the workspace root anchor at build time: grants, assertions, enrollment credentials, the hub's epoch subkey certificate chain and mesh trust verify against it. A configured root anchor and a real build pin must agree (`root_anchor_mismatch`); a placeholder build with a configured anchor may boot a hub but does not arm the mesh. | build | rebuild |
 | `SUMMRISE_BUILD_VERSION` | `device/console/build.rs:17`; `device/build/versioninfo.rs:155` | `CARGO_PKG_VERSION` | version string | Stamps the console and the Rust Windows VERSIONINFO. The Electron payload's version is not an environment variable: `installer.yml` and `publish-canary.bash` inject it through electron-builder's `extraMetadata` (packaged asar `package.json`/`app.getVersion()`), then `pe-face` stamps `$VERSION.0` into the PE; the committed `device/desktop-electron/package.json` stays `0.2.0`. | build | rebuild |
 | `SUMMRISE_VERSIONINFO_FILENAME` | `device/build/versioninfo.rs:165` | `<crate>.exe` | file name | The executable file name embedded in the Windows VERSIONINFO (the resource file itself is `versioninfo.rc`). | build | rebuild |
 | `WINDRES` | `device/build/versioninfo.rs:126` | unset: search for a resource compiler | path to an existing executable | The resource compiler used to stamp the Windows VERSIONINFO; a path that does not exist fails the build by name. | build | unset |
@@ -178,6 +192,8 @@ binary's identity.
 | `SUMMRISE_ORPHAN_PROFILE_PREFIXES` | `scripts/kill-orphan-browsers.sh:121` | empty | colon-separated profile prefixes | Extra browser profile directories the orphan sweep may kill. | operator | unset |
 | `SUMMRISE_LIVE_CONSOLE` | `scripts/mirror-proof-console.sh:22` | `https://console.saisi.online` | origin URL | The live console origin the mirror proof compares against. | operator | unset |
 | `SUMMRISE_MIRROR_CONSOLE` | `scripts/mirror-proof-console.sh:23` | `http://127.0.0.1:17736` | origin URL | The staged mirror origin it compares. | operator | unset |
+| `SUMMRISE_LIVE_ENTRY` | `scripts/mirror-proof-entry.sh:79` | none: `--live-origin` or this variable is required | `http://` or `https://` entry origin without a trailing slash | The live hub-entry origin the entry mirror proof compares against (plain `http://` for a local/CI hub entry; the proxy's `https://` name for a deployment). | operator | unset |
+| `SUMMRISE_MIRROR_ENTRY` | `scripts/mirror-proof-entry.sh:80` | none: `--mirror-origin` or this variable is required | `http://` or `https://` entry origin without a trailing slash | The staged mirror hub-entry origin it compares; must differ from the live origin. | operator | unset |
 | `SUMMRISE_LAUNCHER_SEED` | `.github/workflows/installer.yml:89` | unset: the CI build fails | hex seed | The launcher signing seed the release CI derives the public key from. Secret. | operator | unset |
 | `SUMMRISE_RELEASE_SEED` | `.github/workflows/installer.yml:90` | unset: the CI build fails | hex seed | The release signing seed. Secret. | operator | unset |
 
@@ -250,6 +266,7 @@ the value is read:
 | `SUMMRISE_HUB_ORIGIN`, `SUMMRISE_START_VISIBLE`, `SUMMRISE_WINDOW_STATE` for the Electron host | Restart `SummriseDesktop.exe` (quit from the tray and start it again, or sign out/in): all three are read once at process start. `--hub-origin` on a launch overrides the env for that process only; the Run value and shortcuts carry no arguments. |
 | The hub-origin file (`<install>\etc\hub-origin.txt`) | Read at boot; restart `SummriseDesktop.exe` to change it. The local `/session` `hub_origin` is authoritative when the local device answers. |
 | `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |
+| `SUMMRISE_LIVE_ENTRY`, `SUMMRISE_MIRROR_ENTRY` | Nothing: each invocation of `scripts/mirror-proof-entry.sh` reads them. |
 | Compile-time seams (`SUMMRISE_LAUNCHER_PUBKEY`, `SUMMRISE_RELEASE_PUBKEY`, `SUMMRISE_CONSOLE_GRANT_KEY`, `SUMMRISE_BUILD_VERSION`, `SUMMRISE_VERSIONINFO_FILENAME`, `WINDRES`) | Rebuild and re-release. Changing `SUMMRISE_LAUNCHER_PUBKEY` is a full-reinstall boundary, not an update. The Electron payload's version is injected by electron-builder `extraMetadata` and `pe-face` at build time (see `docs/OPERATIONS.md`), not by an environment variable at runtime. |
 
 ## Warnings
@@ -258,10 +275,11 @@ the value is read:
   accepts an unmeasured browser tree when the memory ceiling cannot be enforced.
 - **Never enable the default-off gates in production as a default.** `SUMMRISE_C1_VERIFY`,
   `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`,
-  `SUMMRISE_P3_CLAIMS`, `SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_P5_DIAL`,
-  `SUMMRISE_P5_MESH`, `SUMMRISE_P5_ENTRY` and `SUMMRISE_NODE` change admission or authority. They
-  are rollout gates: enable one in a recorded operator window, watch it, and keep the rollback
-  (unset) one restart away.
+  `SUMMRISE_P3_CLAIMS`, `SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH` and
+  `SUMMRISE_NODE` change admission or authority. They are rollout gates: enable one in a recorded
+  operator window, watch it, and keep the rollback (unset) one restart away. `SUMMRISE_P5_ENTRY`
+  is the exception that is now default-on once its facts exist: `=0` is the rollback lever for the
+  browser call door.
 - **`SUMMRISE_OPS_STREAM` is not one value set.** The device accepts `on`, `local` and `relay`; the
   console accepts `local` and `relay` (an `on` does not stamp the console page). The React page no
   longer mounts an Ops workspace (retired 2026-12-14): the value still shapes the device and console

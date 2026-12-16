@@ -19,6 +19,12 @@
 #   scripts/deploy/install-hub.sh --dry-run --binary FILE --sha256 HEX --version X.Y.Z --min-epoch N
 #   sudo scripts/deploy/install-hub.sh --binary FILE --sha256 HEX --version X.Y.Z --min-epoch N [...]
 #
+# The hub role file names the root anchor (`control.root_public_key_file`, default
+# `secrets/root.pub`, relative to the data dir). `--root-public-key-file FILE` installs a
+# 64-lowercase-hex anchor file as `<data>/secrets/root.pub` (0600, owner summrise); without it the
+# operator must place that file before the hub starts (or pass `--no-root-anchor` for a build whose
+# compiled build pin is the only anchor). The anchor is public; the root seed is never on the hub.
+#
 # Exit codes: 0 ok (check/dry-run passed, or apply succeeded), 1 refusal/failure, 2 usage error.
 set -euo pipefail
 
@@ -30,7 +36,8 @@ TEMPLATE="$ROOT/deploy/hub/role.json.template"
 UNIT_SOURCE="$ROOT/packaging/linux/summrise-hub.service"
 
 MODE="apply" # apply | check | dry-run | render
-BINARY="" SHA256="" VERSION="" SIDECAR="" RELEASE_PUBLIC_KEY="" CHANNEL="canary" RELEASE_CMD="summrise-release" ROOT_PUBLIC_KEY_FILE=""
+BINARY="" SHA256="" VERSION="" SIDECAR="" RELEASE_PUBLIC_KEY="" CHANNEL="canary" RELEASE_CMD="summrise-release"
+ROOT_PUBLIC_KEY_FILE="" ROOT_ANCHOR_REL="secrets/root.pub" NO_ROOT_ANCHOR=0 FORCE_ROOT_ANCHOR=0
 INSTALL_DIR="/opt/summrise-hub" DATA_DIR="/var/lib/summrise-hub" MIRROR_ROOT="/var/lib/summrise"
 SERVICE_USER="summrise" SERVICE_GROUP="summrise"
 ENTRY_BIND="127.0.0.1:7736" ALLOWED_HOST="console.saisi.online" TRUSTED_PROXY="127.0.0.1"
@@ -53,6 +60,19 @@ is_loopback_host() { [[ "$1" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ || "$1
 is_host() { [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] && [[ "$1" != *..* ]]; }
 sha_of() { sha256sum "$1" | awk '{print $1}'; }
 canon() { python3 -c 'import os,sys; print(os.path.realpath(os.path.abspath(sys.argv[1])))' "$1"; }
+anchor_error() { validate_anchor_file "$1" 2>&1; }
+validate_anchor_file() { # validate_anchor_file <path>: one 64-lowercase-hex public key, optional newline
+  python3 - "$1" <<'PY'
+import re, sys
+path = sys.argv[1]
+try:
+    text = open(path, encoding="utf-8").read()
+except OSError as exc:
+    sys.exit(f"cannot read root anchor {path}: {exc}")
+if not re.fullmatch(r"[0-9a-f]{64}\n?", text):
+    sys.exit(f"root anchor {path} must hold one 64-lowercase-hex Ed25519 public key (optional trailing newline)")
+PY
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -68,6 +88,8 @@ while [ $# -gt 0 ]; do
     --channel) [ $# -ge 2 ] || usage_err "--channel needs a value"; CHANNEL="$2"; shift ;;
     --release-cmd) [ $# -ge 2 ] || usage_err "--release-cmd needs a command"; RELEASE_CMD="$2"; shift ;;
     --root-public-key-file) [ $# -ge 2 ] || usage_err "--root-public-key-file needs a path"; ROOT_PUBLIC_KEY_FILE="$2"; shift ;;
+    --no-root-anchor) NO_ROOT_ANCHOR=1 ;;
+    --force-root-anchor) FORCE_ROOT_ANCHOR=1 ;;
     --install-dir) [ $# -ge 2 ] || usage_err "--install-dir needs a path"; INSTALL_DIR="$2"; shift ;;
     --data-dir) [ $# -ge 2 ] || usage_err "--data-dir needs a path"; DATA_DIR="$2"; shift ;;
     --mirror-root) [ $# -ge 2 ] || usage_err "--mirror-root needs a path"; MIRROR_ROOT="$2"; shift ;;
@@ -111,6 +133,10 @@ fi
 [[ -n "$MIN_EPOCH" ]] || die "--min-epoch N is required (migrated workspace grant_epoch; running install-hub without it would render an invalid role.json)"
 [[ "$MIN_EPOCH" =~ ^[0-9]+$ ]] || die "--min-epoch must be a non-negative integer (got '$MIN_EPOCH')"
 [[ "$CHANNEL" == "canary" || "$CHANNEL" == "stable" ]] || die "--channel must be canary or stable (got '$CHANNEL')"
+[[ "$NO_ROOT_ANCHOR" -eq 0 || "$FORCE_ROOT_ANCHOR" -eq 0 ]] || usage_err "--no-root-anchor and --force-root-anchor are mutually exclusive"
+[[ -z "$ROOT_PUBLIC_KEY_FILE" || "$NO_ROOT_ANCHOR" -eq 0 ]] || usage_err "--root-public-key-file and --no-root-anchor are mutually exclusive"
+[[ -z "$ROLE_JSON" || -z "$ROOT_PUBLIC_KEY_FILE" ]] || usage_err "--role-json cannot be combined with --root-public-key-file (place the anchor at the path role.json names)"
+[[ -z "$ROLE_JSON" || "$NO_ROOT_ANCHOR" -eq 0 ]] || usage_err "--role-json cannot be combined with --no-root-anchor (role.json owns the anchor field)"
 if [[ -z "$SUBKEY_KEY_FILE" ]]; then SUBKEY_KEY_FILE="secrets/epoch-${MIN_EPOCH}.seed"; fi
 if [[ -z "$SUBKEY_CERT_FILE" ]]; then SUBKEY_CERT_FILE="secrets/epoch-${MIN_EPOCH}.cert.json"; fi
 [[ "$SUBKEY_KEY_FILE" != "$SUBKEY_CERT_FILE" ]] || die "--subkey-key-file and --subkey-certificate-file must differ"
@@ -141,21 +167,30 @@ sidecar_verify() {
 }
 
 # --- role.json rendering -----------------------------------------------------
+if [[ "$NO_ROOT_ANCHOR" -eq 1 ]]; then ROOT_ANCHOR_REL=""; fi
+
 render_role_json() {
-  python3 - "$TEMPLATE" "$ENTRY_BIND" "$ALLOWED_HOST" "$TRUSTED_PROXY" "$STORE_DIR" "$SUBKEY_KEY_FILE" "$SUBKEY_CERT_FILE" "$MIN_EPOCH" <<'PY'
+  python3 - "$TEMPLATE" "$ENTRY_BIND" "$ALLOWED_HOST" "$TRUSTED_PROXY" "$STORE_DIR" "$SUBKEY_KEY_FILE" "$SUBKEY_CERT_FILE" "$MIN_EPOCH" "$ROOT_ANCHOR_REL" <<'PY'
 import json, sys
-tpl, bind, host, proxy, store, key, cert, epoch = sys.argv[1:9]
+tpl, bind, host, proxy, store, key, cert, epoch, root = sys.argv[1:10]
 text = open(tpl, encoding="utf-8").read()
+if not root:
+    text = "\n".join(line for line in text.splitlines() if "__ROOT_PUBLIC_KEY_FILE__" not in line) + "\n"
 for placeholder, value in (
     ("__ENTRY_BIND__", bind), ("__ALLOWED_HOST__", host), ("__TRUSTED_PROXY__", proxy),
     ("__STORE_DIR__", store), ("__SUBKEY_KEY_FILE__", key),
-    ("__SUBKEY_CERTIFICATE_FILE__", cert), ("__MIN_EPOCH__", epoch),
+    ("__SUBKEY_CERTIFICATE_FILE__", cert), ("__ROOT_PUBLIC_KEY_FILE__", root),
+    ("__MIN_EPOCH__", epoch),
 ):
     text = text.replace(placeholder, value)
 doc = json.loads(text)
 assert doc["role"] == "hub"
 assert doc["entry"]["bind"] == bind and doc["entry"]["allowed_hosts"] == [host]
 assert doc["control"]["store_dir"] == store and doc["control"]["min_epoch"] == int(epoch)
+if root:
+    assert doc["control"]["root_public_key_file"] == root
+else:
+    assert "root_public_key_file" not in doc["control"]
 print(json.dumps(doc, indent=2))
 PY
 }
@@ -195,8 +230,53 @@ assert re.match(r"^(127\.\d+\.\d+\.\d+|\[::1\]):\d+$", str(entry.get("bind", "")
 assert isinstance(entry.get("allowed_hosts"), list) and entry["allowed_hosts"], "entry.allowed_hosts must be non-empty"
 assert control.get("store_dir"), "control.store_dir is required"
 assert "min_epoch" in control and isinstance(control["min_epoch"], int), "control.min_epoch is required"
+root = control.get("root_public_key_file")
+if root is not None:
+    assert isinstance(root, str) and root.strip(), "control.root_public_key_file must be a non-empty path"
+    store = str(control["store_dir"]).rstrip("/")
+    if not root.startswith("/") and (root == store or root.startswith(store + "/")):
+        raise SystemExit("control.root_public_key_file must not be inside control.store_dir")
 PY
   echo "install-hub: using operator-provided $ROLE_JSON (its control/custody paths take precedence over flags)"
+fi
+
+# --- root anchor plan (before any change) ------------------------------------
+# The anchor is public (64 lowercase hex); the root seed never lives on the hub. Without
+# `--no-root-anchor`, role.json names `<data>/secrets/root.pub`. `--root-public-key-file FILE`
+# installs that source there (0600); otherwise the operator places it before the hub starts.
+ANCHOR_TARGET="" ANCHOR_SOURCE="" ANCHOR_MISSING=0
+if [[ -z "$ROLE_JSON" && -n "$ROOT_ANCHOR_REL" ]]; then
+  ANCHOR_TARGET="$DATA_DIR/$ROOT_ANCHOR_REL"
+  if [[ -n "$ROOT_PUBLIC_KEY_FILE" ]]; then
+    [[ -f "$ROOT_PUBLIC_KEY_FILE" ]] || die "--root-public-key-file '$ROOT_PUBLIC_KEY_FILE' does not exist"
+    if ! err="$(anchor_error "$ROOT_PUBLIC_KEY_FILE")"; then die "$err"; fi
+    c_src="$(canon "$ROOT_PUBLIC_KEY_FILE")"; c_tgt="$(canon "$ANCHOR_TARGET")"
+    if [[ "$c_src" != "$c_tgt" ]]; then
+      ANCHOR_SOURCE="$ROOT_PUBLIC_KEY_FILE"
+      if [[ -f "$ANCHOR_TARGET" ]] && ! cmp -s "$ROOT_PUBLIC_KEY_FILE" "$ANCHOR_TARGET" && [[ "$FORCE_ROOT_ANCHOR" -ne 1 ]]; then
+        die "existing root anchor at $ANCHOR_TARGET differs from --root-public-key-file; refusing to replace custody facts without --force-root-anchor"
+      fi
+    elif [[ "$MODE" != "render" ]]; then
+      if ! err="$(anchor_error "$ANCHOR_TARGET")"; then die "$err"; fi
+    fi
+  elif [[ -f "$ANCHOR_TARGET" ]]; then
+    if ! err="$(anchor_error "$ANCHOR_TARGET")"; then die "$err"; fi
+  else
+    ANCHOR_MISSING=1
+  fi
+elif [[ -n "$ROLE_JSON" ]]; then
+  ANCHOR_REL_FROM_ROLE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["control"].get("root_public_key_file") or "")' "$ROLE_JSON")"
+  if [[ -n "$ANCHOR_REL_FROM_ROLE" ]]; then
+    case "$ANCHOR_REL_FROM_ROLE" in
+      /*) ANCHOR_TARGET="$ANCHOR_REL_FROM_ROLE" ;;
+      *) ANCHOR_TARGET="$DATA_DIR/$ANCHOR_REL_FROM_ROLE" ;;
+    esac
+    if [[ -f "$ANCHOR_TARGET" ]]; then
+      if ! err="$(anchor_error "$ANCHOR_TARGET")"; then die "$err"; fi
+    else
+      ANCHOR_MISSING=1
+    fi
+  fi
 fi
 
 # --- existing install state --------------------------------------------------
@@ -216,7 +296,7 @@ fi
 if [[ "$MODE" == "check" || "$MODE" == "dry-run" ]]; then
   unit_preview="$(mktemp "${TMPDIR:-/tmp}/summrise-hub-unit.XXXXXX")"
   hub_unit_render "$UNIT_SOURCE" "$unit_preview" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" \
-    "$SERVICE_GROUP" "$LOCAL_PORT" "$RELAY" "$NO_RELAY" "$ROOT_PUBLIC_KEY_FILE" \
+    "$SERVICE_GROUP" "$LOCAL_PORT" "$RELAY" "$NO_RELAY" "" \
     "$VERSION" "$SHA256" "$CHANNEL" || { rm -f "$unit_preview"; die "unit template render failed"; }
   echo "install-hub: unit release facts: --release-version $VERSION --release-sha $SHA256 --release-channel $CHANNEL"
   rm -f "$unit_preview"
@@ -224,6 +304,13 @@ if [[ "$MODE" == "check" || "$MODE" == "dry-run" ]]; then
   echo "install-hub: install=$INSTALL_DIR data=$DATA_DIR user=$SERVICE_USER group=$SERVICE_GROUP"
   echo "install-hub: entry=$ENTRY_BIND allowed_host=$ALLOWED_HOST trusted_proxy=$TRUSTED_PROXY store_dir=$STORE_DIR min_epoch=$MIN_EPOCH"
   echo "install-hub: subkey_key_file=${SUBKEY_KEY_FILE} subkey_certificate_file=${SUBKEY_CERT_FILE} local_port=$LOCAL_PORT relay=${RELAY:-<none>}"
+  if [[ -n "$ANCHOR_TARGET" ]]; then
+    if [[ -n "$ANCHOR_SOURCE" ]]; then echo "install-hub: root_anchor_file=$ROOT_ANCHOR_REL (source $ANCHOR_SOURCE; will install 0600 at $ANCHOR_TARGET)"
+    elif [[ -f "$ANCHOR_TARGET" ]]; then echo "install-hub: root_anchor_file=$ROOT_ANCHOR_REL (present at $ANCHOR_TARGET)"
+    else echo "install-hub: root_anchor_file=$ROOT_ANCHOR_REL (ABSENT at $ANCHOR_TARGET: place it before the hub starts)"; fi
+  else
+    echo "install-hub: root_anchor_file=(none: compiled build pin is the anchor)"
+  fi
   echo "install-hub: unit=$UNIT_DIR/summrise-hub.service; role.json=$DATA_DIR/role.json; will NOT start the service"
   if [[ -n "$ROLE_JSON" ]]; then echo "install-hub: role.json source=$ROLE_JSON"; else echo "install-hub: role.json rendered from $TEMPLATE"; fi
   if [[ -f "$DATA_DIR/role.json" ]]; then
@@ -261,6 +348,18 @@ for sub in "$STORE_DIR" secrets mesh import evidence; do
 done
 chown_target "$DATA_DIR"
 
+# Root anchor (public key; never the root seed). Copy before the binary/role so a failed copy
+# leaves no half-installed role file pointing at an older anchor.
+if [[ -n "$ANCHOR_SOURCE" ]]; then
+  anchor_tmp="$DATA_DIR/.root.pub.new.$$"
+  install -m 0600 "$ANCHOR_SOURCE" "$anchor_tmp"
+  chown_target "$anchor_tmp"
+  mv -f "$anchor_tmp" "$ANCHOR_TARGET"
+  echo "install-hub: installed root anchor $(basename "$ANCHOR_TARGET") (0600) from $ANCHOR_SOURCE"
+elif [[ "$ANCHOR_MISSING" -eq 1 ]]; then
+  echo "install-hub: NOTE root anchor absent at $ANCHOR_TARGET; place the holder public key there (0600, owner $SERVICE_USER) before the hub starts" >&2
+fi
+
 # Binary: atomic replace (only reachable when absent or identical; the differing case refused above).
 tmp_bin="$INSTALL_DIR/.summrise-device.new.$$"
 install -m 0755 "$BINARY" "$tmp_bin"
@@ -289,11 +388,8 @@ echo "install-hub: wrote $DATA_DIR/role.json (0600)"
 # Unit render
 unit_tmp="$UNIT_DIR/.summrise-hub.service.new.$$"
 mkdir -p "$UNIT_DIR"
-if [[ -n "$ROOT_PUBLIC_KEY_FILE" ]]; then
-  [[ -f "$ROOT_PUBLIC_KEY_FILE" ]] || die "--root-public-key-file '$ROOT_PUBLIC_KEY_FILE' does not exist"
-fi
 hub_unit_render "$UNIT_SOURCE" "$unit_tmp" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" \
-  "$SERVICE_GROUP" "$LOCAL_PORT" "$RELAY" "$NO_RELAY" "$ROOT_PUBLIC_KEY_FILE" \
+  "$SERVICE_GROUP" "$LOCAL_PORT" "$RELAY" "$NO_RELAY" "" \
   "$VERSION" "$SHA256" "$CHANNEL" || { rm -f "$unit_tmp"; die "unit template render failed"; }
 chmod 0644 "$unit_tmp"
 if [[ -f "$UNIT_DIR/summrise-hub.service" ]] && ! cmp -s "$UNIT_DIR/summrise-hub.service" "$unit_tmp"; then
@@ -314,13 +410,17 @@ if [[ -z "$EVIDENCE_DIR" && -d "$DATA_DIR/evidence" ]]; then EVIDENCE_DIR="$DATA
 if [[ -n "$EVIDENCE_DIR" ]]; then
   mkdir -p "$EVIDENCE_DIR"
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  python3 - "$EVIDENCE_DIR/install-$ts.json" "$VERSION" "$SHA256" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" "$SERVICE_GROUP" "$ENTRY_BIND" "$ALLOWED_HOST" "$STORE_DIR" "$MIN_EPOCH" "$LOCAL_PORT" "$ROLE_JSON" "$CHANNEL" "$UNIT_DIR/summrise-hub.service" <<'PY'
+  anchor_evidence="${ROOT_ANCHOR_REL:-}"
+  if [[ -n "$ROLE_JSON" ]]; then anchor_evidence="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["control"].get("root_public_key_file") or "")' "$ROLE_JSON")"; fi
+  anchor_present="false"; [[ -n "$ANCHOR_TARGET" && -f "$ANCHOR_TARGET" ]] && anchor_present="true"
+  python3 - "$EVIDENCE_DIR/install-$ts.json" "$VERSION" "$SHA256" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" "$SERVICE_GROUP" "$ENTRY_BIND" "$ALLOWED_HOST" "$STORE_DIR" "$MIN_EPOCH" "$LOCAL_PORT" "$ROLE_JSON" "$CHANNEL" "$UNIT_DIR/summrise-hub.service" "$anchor_evidence" "$anchor_present" <<'PY'
 import json, sys, datetime
-out, version, sha, install, data, user, group, bind, host, store, epoch, port, role, channel, unit = sys.argv[1:16]
+out, version, sha, install, data, user, group, bind, host, store, epoch, port, role, channel, unit, anchor, anchor_present = sys.argv[1:18]
 doc = {"action": "install-hub", "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
        "version": version, "binary_sha256": sha, "install_dir": install, "data_dir": data,
        "user": user, "group": group, "entry_bind": bind, "allowed_host": host, "store_dir": store,
        "min_epoch": int(epoch), "local_port": int(port), "role_json_source": role or "rendered",
+       "root_anchor_file": anchor or None, "root_anchor_present": anchor_present == "true",
        "release_version": version, "release_sha256": sha, "release_channel": channel,
        "unit": unit}
 open(out, "w", encoding="utf-8").write(json.dumps(doc, indent=2) + "\n")
@@ -332,7 +432,8 @@ fi
 cat <<EOF
 install-hub: OK
 next steps (see deploy/runbooks/control-store-migration.md):
-  1. place custody files under $DATA_DIR/secrets (0600, owner $SERVICE_USER)
+  1. place custody files under $DATA_DIR/secrets (0600, owner $SERVICE_USER): epoch-$MIN_EPOCH.seed/.cert.json
+     and the public root anchor at ${ANCHOR_TARGET:-$DATA_DIR/secrets/root.pub} unless --no-root-anchor
   2. copy the 7 console state files into $DATA_DIR/$STORE_DIR with scripts/deploy/migrate-control-state.py
   3. run: $INSTALL_DIR/summrise-device --designate-hub --data $DATA_DIR   (service stopped)
   4. start: systemctl enable --now summrise-hub.service

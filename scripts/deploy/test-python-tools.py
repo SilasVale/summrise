@@ -10,7 +10,9 @@ launcher/release signature verification + document signatures, pointer-untouched
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -20,9 +22,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -35,6 +39,8 @@ KIT_VERIFY = DEPLOY / "verify-rollback-kit.py"
 CANDIDATE = DEPLOY / "candidate-check.py"
 RUN_CONSOLE_FIXTURE = DEPLOY / "tests" / "fixtures" / "run-console-real.cmd"
 RECEIVER = DEPLOY / "snapshot-receiver.py"
+HUB_STATE = DEPLOY / "hub-state.py"
+MIRROR_POINTER = DEPLOY / "mirror-pointer.py"
 NOW_MS = 1_700_000_000_000
 FUTURE_MS = 2_000_000_000_000
 PAST_MS = 1_000
@@ -666,6 +672,24 @@ print("designated hub " + os.environ["FAKE_HUB_ID"])
                    "--role-json", role_path, "--dry-run", "--now-ms", NOW_MS)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("owner-only", proc.stderr)
+        os.chmod(hub_data / "secrets" / "epoch-1.seed", 0o600)
+        # M4a root anchor, when named, must exist and be one 64-lowercase-hex public key
+        role2["control"]["root_public_key_file"] = "secrets/root.pub"
+        role_path.write_text(json.dumps(role2, indent=2) + "\n")
+        proc = run(MIGRATE, "import", "--source", self.src, "--hub-data", hub_data,
+                   "--role-json", role_path, "--dry-run", "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("root anchor file for control.root_public_key_file does not exist", proc.stderr)
+        (hub_data / "secrets" / "root.pub").write_text("not-a-public-key\n")
+        proc = run(MIGRATE, "import", "--source", self.src, "--hub-data", hub_data,
+                   "--role-json", role_path, "--dry-run", "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("must hold one 64-lowercase-hex", proc.stderr)
+        (hub_data / "secrets" / "root.pub").write_text("d" * 64 + "\n")
+        proc = run(MIGRATE, "import", "--source", self.src, "--hub-data", hub_data,
+                   "--role-json", role_path, "--dry-run", "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("root_public_key_file", json.loads((hub_data / "role.json").read_text())["control"])
 
     def test_epoch_zero_requires_explicit_override(self):
         src = write_console_store(self.tmp / "source-epoch0", epoch=0)
@@ -1721,6 +1745,510 @@ class CandidateCheckTests(unittest.TestCase):
         proc = self.check_cand(release_cmd=str(not_exec))
         self.assertEqual(proc.returncode, 2)
         self.assertIn("not an executable file", proc.stdout + proc.stderr)
+
+
+
+
+# ---------------------------------------------------------------------------
+# hub-state.py (backup / verify / restore of control/workspace/role/refresh/certs)
+# ---------------------------------------------------------------------------
+def make_hub_state(base: Path, epoch: int = 1, cert_age_h: float = 1.0):
+    """Create a realistic /var/lib/summrise-hub layout for hub-state tests."""
+    hub = base / "hub"
+    for d in (hub / "control", hub / "secrets", hub / "mesh", hub / "workspace" / "notes",
+              hub / "import", hub / "evidence"):
+        d.mkdir(parents=True, exist_ok=True)
+    os.chmod(hub, 0o700)
+    for d in (hub / "control", hub / "secrets", hub / "mesh", hub / "workspace", hub / "import", hub / "evidence"):
+        os.chmod(d, 0o700)
+    ws = {"id": "ws-hubstate", "name": "Fixture", "grant_epoch": epoch, "hub": "f" * 64,
+          "tokens": [], "service_grants": [], "shares": [], "mesh": {"broker": "https://100.85.163.159:8443", "pins": ["a" * 64]}}
+    (hub / "control" / "workspace.json").write_text(json.dumps(ws, indent=2) + "\n")
+    (hub / "control" / "tokens.json").write_text(json.dumps([{"id": "t1", "hash": "h" * 64}]) + "\n")
+    (hub / "control" / "devices.json").write_text(json.dumps([{"id": "d1"}]) + "\n")
+    (hub / "control" / "codes.json").write_text("[]\n")
+    (hub / "control" / "connections.json").write_text("[]\n")
+    (hub / "control" / "control.lock").write_text("1234\n")
+    for name in ("workspace.json", "tokens.json", "devices.json", "codes.json", "connections.json", "control.lock"):
+        os.chmod(hub / "control" / name, 0o600)
+    seed = hub / "secrets" / f"epoch-{epoch}.seed"
+    seed.write_text("subkey-seed-material-SECRET\n"); os.chmod(seed, 0o600)
+    cert = {"epoch": epoch, "public_key": "e" * 64,
+            "issued_at_ms": int(time.time() * 1000) - int(cert_age_h * 3600_000), "signature": "f" * 128}
+    cert_path = hub / "secrets" / f"epoch-{epoch}.cert.json"
+    cert_path.write_text(json.dumps(cert) + "\n"); os.chmod(cert_path, 0o600)
+    (hub / "secrets" / "root.pub").write_text("c" * 64 + "\n"); os.chmod(hub / "secrets" / "root.pub", 0o600)
+    (hub / "secrets" / "operator.token").write_text("operator-token-SECRET\n"); os.chmod(hub / "secrets" / "operator.token", 0o600)
+    (hub / "identity.key").write_text("d" * 64 + "\n"); os.chmod(hub / "identity.key", 0o600)
+    (hub / "entry-sessions.json").write_text(json.dumps({"schema": "entry.sessions.v1", "rows": [{"hash": "s" * 64}]}) + "\n")
+    os.chmod(hub / "entry-sessions.json", 0o600)
+    (hub / "events.jsonl").write_text('{"type":"hub.start"}\n'); os.chmod(hub / "events.jsonl", 0o600)
+    (hub / "state.json").write_text('{"version":1}\n'); os.chmod(hub / "state.json", 0o600)
+    (hub / "mesh" / "broker.key").write_text("broker-key-material\n"); os.chmod(hub / "mesh" / "broker.key", 0o600)
+    (hub / "workspace" / "notes" / "hello.txt").write_text("hub workspace file\n"); os.chmod(hub / "workspace" / "notes" / "hello.txt", 0o640)
+    (hub / "import" / "console-snapshot.json").write_text("{}\n")
+    (hub / "evidence" / "install.json").write_text("{}\n")
+    (hub / "mystery.txt").write_text("unmanaged root file\n")
+    role = {"role": "hub",
+            "entry": {"bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1"},
+            "control": {"store_dir": "control", "subkey_key_file": f"secrets/epoch-{epoch}.seed",
+                        "subkey_certificate_file": f"secrets/epoch-{epoch}.cert.json",
+                        "root_public_key_file": "secrets/root.pub", "min_epoch": epoch}}
+    (hub / "role.json").write_text(json.dumps(role, indent=2) + "\n"); os.chmod(hub / "role.json", 0o600)
+    return hub
+
+
+class HubStateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="deploy-hubstate-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def backup(self, hub, kit, *extra):
+        return run(HUB_STATE, "backup", "--hub-data", hub, "--kit", kit, *extra)
+
+    def verify(self, kit, *extra):
+        return run(HUB_STATE, "verify", "--kit", kit, *extra)
+
+    def restore(self, kit, dest, *extra):
+        return run(HUB_STATE, "restore", "--kit", kit, "--hub-data", dest, *extra)
+
+    def test_backup_verify_restore_roundtrip(self):
+        hub = make_hub_state(self.tmp)
+        kit = self.tmp / "kit"
+        report = self.tmp / "backup-report.json"
+        proc = self.backup(hub, kit, "--out", report)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("BACKUP_OK", proc.stdout)
+        self.assertIn("grant_epoch=1", proc.stdout)
+        self.assertIn("refresh_store=True", proc.stdout)
+        self.assertEqual(stat.S_IMODE(kit.stat().st_mode), 0o700)
+        manifest = json.loads((kit / "manifest.json").read_text())
+        self.assertEqual(manifest["schema"], "hub-state.v1")
+        paths = {e["path"] for e in manifest["files"]}
+        for expected in ("role.json", "identity.key", "entry-sessions.json", "events.jsonl", "state.json",
+                         "control/workspace.json", "control/tokens.json", "secrets/epoch-1.seed",
+                         "secrets/epoch-1.cert.json", "secrets/root.pub", "secrets/operator.token",
+                         "mesh/broker.key", "workspace/notes/hello.txt"):
+            self.assertIn(expected, paths)
+        self.assertNotIn("control/control.lock", paths)
+        self.assertFalse(any(p.startswith(("import/", "evidence/")) for p in paths))
+        self.assertIn("mystery.txt", manifest["excluded_unknown"])
+        # no secret value in the manifest or output
+        blob = (kit / "manifest.json").read_text() + proc.stdout + proc.stderr
+        for secret in ("subkey-seed-material-SECRET", "operator-token-SECRET", "broker-key-material", "d" * 64):
+            self.assertNotIn(secret, blob)
+        # every kit file is 0600 and only managed paths exist
+        for p in kit.rglob("*"):
+            if p.is_file():
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, str(p))
+        self.assertEqual(stat.S_IMODE((kit / "secrets").stat().st_mode), 0o700)
+
+        proc = self.verify(kit, "--out", str(self.tmp / "verify-report.json"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("VERIFY_OK", proc.stdout)
+        self.assertIn("cert_epoch=1", proc.stdout)
+
+        dest = self.tmp / "restored"
+        proc = self.restore(kit, dest)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("RESTORE_DRY_RUN", proc.stdout)
+        self.assertFalse(dest.exists(), "dry-run created the destination")
+        proc = self.restore(kit, dest, "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("RESTORE_OK", proc.stdout)
+        for rel in paths:
+            self.assertEqual((kit / rel).read_bytes(), (dest / rel).read_bytes(), rel)
+        self.assertEqual(stat.S_IMODE((dest / "secrets" / "epoch-1.seed").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((dest / "secrets" / "root.pub").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((dest / "role.json").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((dest / "workspace" / "notes" / "hello.txt").stat().st_mode), 0o640)
+        self.assertFalse((dest / "import").exists())
+        self.assertFalse((dest / "mystery.txt").exists())
+        self.assertFalse((dest / "control" / "control.lock").exists())
+        # restored tree passes verify as a kit-independent state check
+        proc = self.verify(kit)
+        self.assertEqual(proc.returncode, 0)
+
+    def test_backup_refuses_live_hub_root_seed_and_unknown_custody(self):
+        hub = make_hub_state(self.tmp)
+        kit = self.tmp / "kit"
+        lock = open(hub / "control" / "control.lock", "r+b")
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proc = self.backup(hub, kit)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("hub is running (control.lock is held)", proc.stderr)
+            self.assertFalse(kit.exists())
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            lock.close()
+        # root seed anywhere under the hub data is a custody stop
+        (hub / "grant.seed").write_text("root-seed-SECRET\n")
+        proc = self.backup(hub, kit)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("root/foreign seed material", proc.stderr)
+        self.assertNotIn("root-seed-SECRET", proc.stdout + proc.stderr)
+        (hub / "grant.seed").unlink()
+        # unknown file under secrets/ or control/ is a stop, not a silent drop
+        (hub / "secrets" / "mystery.txt").write_text("x\n")
+        proc = self.backup(hub, kit)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("unrecognized file under secrets/", proc.stderr)
+        (hub / "secrets" / "mystery.txt").unlink()
+        (hub / "control" / "mystery.json").write_text("{}\n")
+        proc = self.backup(hub, kit)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("unrecognized control-store file", proc.stderr)
+        (hub / "control" / "mystery.json").unlink()
+        # existing non-empty kit dir is never overwritten
+        kit.mkdir(); (kit / "keep").write_text("x")
+        proc = self.backup(hub, kit)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not empty", proc.stderr)
+
+    def test_restore_refuses_nonempty_and_archives_with_force(self):
+        hub = make_hub_state(self.tmp)
+        kit = self.tmp / "kit"
+        self.assertEqual(self.backup(hub, kit).returncode, 0)
+        dest = self.tmp / "restored"
+        (dest / "control").mkdir(parents=True)
+        (dest / "role.json").write_text('{"old":"role"}\n')
+        (dest / "control" / "workspace.json").write_text('{"old":"workspace"}\n')
+        os.chmod(dest / "role.json", 0o600); os.chmod(dest / "control" / "workspace.json", 0o600)
+        proc = self.restore(kit, dest, "--apply")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("destination already holds hub state", proc.stderr)
+        self.assertEqual((dest / "role.json").read_text(), '{"old":"role"}\n')
+        proc = self.restore(kit, dest, "--apply", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("RESTORE_OK", proc.stdout)
+        archives = list(self.tmp.glob("restored.pre-restore-*"))
+        self.assertEqual(len(archives), 1, archives)
+        self.assertEqual(stat.S_IMODE(archives[0].stat().st_mode), 0o700)
+        self.assertEqual((archives[0] / "role.json").read_text(), '{"old":"role"}\n')
+        self.assertEqual((archives[0] / "control" / "workspace.json").read_text(), '{"old":"workspace"}\n')
+        self.assertIn('"grant_epoch": 1', (dest / "control" / "workspace.json").read_text())
+        # a dry-run with --force plans the archive without writing anything
+        dest2 = self.tmp / "planned"
+        (dest2).mkdir()
+        (dest2 / "role.json").write_text("{}\n")
+        proc = self.restore(kit, dest2, "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("RESTORE_DRY_RUN", proc.stdout)
+        self.assertIn("would archive", proc.stdout)
+        self.assertEqual((dest2 / "role.json").read_text(), "{}\n")
+
+    def test_tampered_kit_and_stale_certificate(self):
+        hub = make_hub_state(self.tmp, cert_age_h=8 * 24 + 1)
+        kit = self.tmp / "stale-kit"
+        proc = self.backup(hub, kit)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("MAX_SUBKEY_CERT_AGE_MS", proc.stderr)
+        self.assertFalse(kit.exists())
+        proc = self.backup(hub, kit, "--allow-stale-cert")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("WARNING certificate", proc.stderr)
+        proc = self.verify(kit)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("MAX_SUBKEY_CERT_AGE_MS", proc.stderr)
+        proc = self.verify(kit, "--allow-stale-cert")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("WARNING certificate", proc.stderr)
+        # tampered file hash
+        bad = self.tmp / "tamper-kit"
+        hub2 = make_hub_state(self.tmp / "b")
+        self.assertEqual(self.backup(hub2, bad).returncode, 0)
+        tampered = bytearray((bad / "control" / "tokens.json").read_bytes())
+        tampered[0] = ord(" ") if tampered[0] != ord(" ") else ord("[")
+        (bad / "control" / "tokens.json").write_bytes(bytes(tampered))
+        proc = self.verify(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("sha256 mismatch", proc.stderr)
+        # unlisted extra file
+        bad2 = self.tmp / "extra-kit"
+        self.assertEqual(self.backup(hub2, bad2).returncode, 0)
+        (bad2 / "extra.txt").write_text("x")
+        proc = self.verify(bad2)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("unlisted files", proc.stderr)
+        # loosened kit mode
+        bad3 = self.tmp / "mode-kit"
+        self.assertEqual(self.backup(hub2, bad3).returncode, 0)
+        os.chmod(bad3 / "role.json", 0o644)
+        proc = self.verify(bad3)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("expected 0600", proc.stderr)
+        # restore refuses a tampered kit before writing anything
+        dest = self.tmp / "restore-tampered"
+        proc = self.restore(bad, dest, "--apply")
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(dest.exists())
+        # cert epoch not matching workspace grant_epoch
+        hub3 = make_hub_state(self.tmp / "c", epoch=1)
+        cert = json.loads((hub3 / "secrets" / "epoch-1.cert.json").read_text())
+        cert["epoch"] = 2
+        (hub3 / "secrets" / "epoch-1.cert.json").write_text(json.dumps(cert) + "\n")
+        proc = self.backup(hub3, self.tmp / "epoch-kit")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("epoch 2 != workspace grant_epoch 1", proc.stderr)
+        # restore into a symlinked data dir is refused before writes
+        target = self.tmp / "real-data"; target.mkdir()
+        link = self.tmp / "link-data"; link.symlink_to(target)
+        proc = self.restore(bad2, link, "--apply")
+        self.assertEqual(proc.returncode, 1)
+
+
+# ---------------------------------------------------------------------------
+# mirror-pointer.py (local mirror + origin; current 8/22, previous fallback, 3/12 C5e interim)
+# ---------------------------------------------------------------------------
+def _candidate_mod():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("candidate_check", str(CANDIDATE))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def write_mirror_version(root: Path, version: str, channel: str, roles, expect_assets: int, pointer: bool = False):
+    mod = _candidate_mod()
+    d = root / "releases" / f"v{version}" / channel
+    d.mkdir(parents=True, exist_ok=True)
+    names = mod.expected_assets(list(roles), version, channel)
+    assert len(names) == expect_assets, (len(names), expect_assets)
+    dev = f"summrise-device-{version}-{channel}.exe"
+    rel_name = f"release-{version}-{channel}.json"
+    docs_url = f"https://console.saisi.online/installers/releases/v{version}/{channel}/{dev}"
+    for name in names:
+        if name in ("SHA256SUMS", "READY"):
+            continue
+        if name == rel_name:
+            # device sha is filled after its payload is written
+            continue
+        if name == "inventory.json":
+            data = {"version": version, "channel": channel,
+                    "artifacts": {r: mod.role_assets(r, version, channel)[0] for r in roles}}
+            (d / name).write_text(json.dumps(data, indent=2) + "\n")
+        else:
+            (d / name).write_text(f"payload {name}\n")
+    dev_sha = sha((d / dev).read_bytes())
+    (d / rel_name).write_text(json.dumps({"version": version, "channel": channel, "sha256": dev_sha,
+                                          "artifactUrl": docs_url}) + "\n")
+    lines = []
+    for name in names:
+        if name in ("SHA256SUMS", "READY"):
+            continue
+        lines.append(f"{sha((d / name).read_bytes())}  {name}")
+    sums = ("\n".join(lines) + "\n").encode()
+    (d / "SHA256SUMS").write_bytes(sums)
+    (d / "READY").write_bytes((sha(sums) + "\n").encode())
+    if pointer:
+        (root / "channels").mkdir(parents=True, exist_ok=True)
+        ptr = {"version": version, "channel": channel, "sha256": dev_sha, "artifactUrl": docs_url}
+        (root / "channels" / f"release-{channel}.json").write_text(json.dumps(ptr, indent=2) + "\n")
+    return dev_sha
+
+
+def write_previous_mirror(root: Path, version: str = "2.0.50", channel: str = "canary"):
+    d = root / "releases" / f"v{version}" / channel
+    d.mkdir(parents=True, exist_ok=True)
+    names = []
+    for stem in ("summrise-launch", "summrise-device", "summrise-console", "summrise-shell"):
+        names += [f"{stem}-{version}-{channel}.exe", f"{stem}-{version}-{channel}.exe.sidecar.json"]
+    names += [f"SummriseSetup-{version}-{channel}.exe", f"SummriseSetup-{version}-{channel}.exe.sidecar.json"]
+    rel_name = f"release-{version}-{channel}.json"
+    names += [rel_name, f"{rel_name}.sidecar.json", "inventory.json", "inventory.json.sidecar.json"]
+    assert len(names) + 2 == 16, len(names)
+    for name in names:
+        if name in (rel_name, "inventory.json"):
+            continue
+        (d / name).write_text(f"old payload {name}\n")
+    dev = f"summrise-device-{version}-{channel}.exe"
+    dev_sha = sha((d / dev).read_bytes())
+    (d / rel_name).write_text(json.dumps({"version": version, "channel": channel, "sha256": dev_sha,
+                                          "artifactUrl": f"https://console.saisi.online/installers/releases/v{version}/{channel}/{dev}"}) + "\n")
+    (d / "inventory.json").write_text(json.dumps({"version": version, "channel": channel}) + "\n")
+    lines = [f"{sha((d / name).read_bytes())}  {name}" for name in names]
+    sums = ("\n".join(lines) + "\n").encode()
+    (d / "SHA256SUMS").write_bytes(sums)
+    (d / "READY").write_bytes((sha(sums) + "\n").encode())
+
+
+class _MirrorHandler(http.server.BaseHTTPRequestHandler):
+    root: Path = None
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        headers = {}
+        if path == "/installers/release-canary.json":
+            f = self.root / "channels" / "release-canary.json"
+            headers["Cache-Control"] = "no-store"
+        elif path.startswith("/installers/releases/"):
+            rel = path[len("/installers/"):]
+            f = self.root / rel
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            self.send_response(404); self.end_headers(); return
+        if not f.is_file():
+            self.send_response(404); self.end_headers(); return
+        data = f.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class MirrorPointerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="deploy-mirror-"))
+        self.mirror = self.tmp / "mirror"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def check(self, *extra):
+        return run(MIRROR_POINTER, "--mirror-root", self.mirror, *extra)
+
+    def make_final_mirror(self):
+        write_mirror_version(self.mirror, "2.1.0", "canary",
+                             ["launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup"], 22, pointer=True)
+        write_previous_mirror(self.mirror)
+
+    def test_final_mirror_local_and_origin_with_previous_retained(self):
+        self.make_final_mirror()
+        ptr = (self.mirror / "channels" / "release-canary.json").read_bytes()
+        report = self.tmp / "mirror.json"
+        proc = self.check("--version", "2.1.0", "--out", str(report))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("MIRROR_POINTER_OK", proc.stdout)
+        doc = json.loads(report.read_text())
+        self.assertTrue(doc["ok"])
+        rows = {r["id"]: r for r in doc["rows"]}
+        self.assertEqual(rows["pointer.version-match"]["status"], "PASS")
+        self.assertEqual(rows["current.asset-set"]["status"], "PASS")
+        self.assertEqual(rows["previous.asset-count"]["status"], "PASS")
+        self.assertEqual(rows["current.no-console-shell"]["status"], "PASS")
+        self.assertEqual((self.mirror / "channels" / "release-canary.json").read_bytes(), ptr,
+                         "mirror-pointer must be read-only")
+        # origin probes over a loopback HTTP server serving the same mirror tree
+        _MirrorHandler.root = self.mirror
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MirrorHandler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_address[1]}"
+            proc = self.check("--version", "2.1.0", "--origin", origin, "--out", str(self.tmp / "origin.json"))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("MIRROR_POINTER_OK", proc.stdout)
+            rows = {r["id"]: r["status"] for r in json.loads((self.tmp / "origin.json").read_text())["rows"]}
+            for rid in ("origin.pointer-status", "origin.pointer-bytes", "origin.pointer-cache",
+                        "origin.device-status", "origin.device-sha", "origin.device-cache",
+                        "origin.release-doc", "origin.current-no-console", "origin.unknown-404",
+                        "origin.previous-sums"):
+                self.assertEqual(rows.get(rid), "PASS", rid)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_pre_publish_pointer_at_previous(self):
+        write_previous_mirror(self.mirror, "2.0.50")
+        ptr = {"version": "2.0.50", "channel": "canary", "sha256": sha((self.mirror / "releases/v2.0.50/canary/summrise-device-2.0.50-canary.exe").read_bytes()),
+               "artifactUrl": "https://console.saisi.online/installers/releases/v2.0.50/canary/summrise-device-2.0.50-canary.exe"}
+        (self.mirror / "channels").mkdir(parents=True, exist_ok=True)
+        (self.mirror / "channels" / "release-canary.json").write_text(json.dumps(ptr) + "\n")
+        pre = self.tmp / "pre.json"
+        proc = run(MIRROR_POINTER, "--mirror-root", self.mirror, "--version", "2.1.0", "--pointer-version", "2.0.50",
+                   "--previous-version", "2.0.50", "--previous-assets", "16", "--out", pre)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        rows = {r["id"]: r["status"] for r in json.loads(pre.read_text())["rows"]}
+        self.assertEqual(rows["current.not-required"], "PASS")
+        self.assertEqual(rows["pointer.version-match"], "PASS")
+        self.assertEqual(rows["previous.device"], "PASS")
+        self.assertEqual(rows["previous.setup"], "PASS")
+
+    def test_c5e_interim_three_roles_twelve_assets(self):
+        write_mirror_version(self.mirror, "2.1.0", "canary", ["launch", "device", "setup"], 12, pointer=True)
+        proc = self.check("--version", "2.1.0", "--roles", "launch,device,setup", "--expect-assets", "12",
+                          "--previous-version", "")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("MIRROR_POINTER_OK", proc.stdout)
+
+    def test_failure_modes(self):
+        self.make_final_mirror()
+        # pointer sha does not match the device leaf
+        ptr_path = self.mirror / "channels" / "release-canary.json"
+        good_ptr = ptr_path.read_text()
+        ptr = json.loads(good_ptr); ptr["sha256"] = "0" * 64; ptr_path.write_text(json.dumps(ptr))
+        proc = self.check("--version", "2.1.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL pointer.sha256-device", proc.stdout)
+        ptr_path.write_text(good_ptr)
+        # pointer names a version other than --version
+        proc = self.check("--version", "9.9.9")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL pointer.version-match", proc.stdout)
+        # previous 2.0.50 directory missing (rollback window broken)
+        shutil.rmtree(self.mirror / "releases" / "v2.0.50")
+        proc = self.check("--version", "2.1.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL previous.dir", proc.stdout)
+        write_previous_mirror(self.mirror)
+        # READY no longer pins SHA256SUMS
+        d = self.mirror / "releases" / "v2.1.0" / "canary"
+        ready = (d / "READY").read_bytes()
+        (d / "READY").write_text("0" * 64 + "\n")
+        proc = self.check("--version", "2.1.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL current.ready-pin", proc.stdout)
+        (d / "READY").write_bytes(ready)
+        # console leaf added to the 2.1.0 set
+        cons = d / "summrise-console-2.1.0-canary.exe"
+        cons.write_text("console payload\n")
+        sums = (d / "SHA256SUMS").read_bytes()
+        new_sums = sums + f"{sha(cons.read_bytes())}  {cons.name}\n".encode()
+        (d / "SHA256SUMS").write_bytes(new_sums)
+        (d / "READY").write_bytes((sha(new_sums) + "\n").encode())
+        proc = self.check("--version", "2.1.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL current.no-console-shell", proc.stdout)
+        cons.unlink(); (d / "SHA256SUMS").write_bytes(sums); (d / "READY").write_bytes((sha(sums) + "\n").encode())
+        # unlisted extra file in the version dir
+        (d / "stray.bin").write_text("x")
+        proc = self.check("--version", "2.1.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL current.no-extra-files", proc.stdout)
+        (d / "stray.bin").unlink()
+        # missing required Linux asset (hub, broker, relay are part of the final 8 roles)
+        dev_sidecar = d / "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json"
+        orig = dev_sidecar.read_bytes()
+        dev_sidecar.unlink()
+        proc = self.check("--version", "2.1.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL current.leaves-hash", proc.stdout)
+        dev_sidecar.write_bytes(orig)
+        # origin pointer bytes differ from local -> origin.pointer-bytes FAIL
+        _MirrorHandler.root = self.mirror
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MirrorHandler)
+        t = threading.Thread(target=server.serve_forever, daemon=True); t.start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_address[1]}"
+            badroot = self.tmp / "other-mirror"
+            shutil.copytree(self.mirror, badroot)
+            ptrp = badroot / "channels" / "release-canary.json"
+            pj = json.loads(ptrp.read_text()); pj["sha256"] = "1" * 64; ptrp.write_text(json.dumps(pj, indent=2) + "\n")
+            _MirrorHandler.root = badroot
+            proc = self.check("--version", "2.1.0", "--origin", origin)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAIL origin.pointer-bytes", proc.stdout)
+        finally:
+            server.shutdown(); server.server_close()
+            _MirrorHandler.root = None
 
 
 if __name__ == "__main__":

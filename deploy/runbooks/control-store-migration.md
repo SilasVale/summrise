@@ -40,8 +40,13 @@ not drift. Everything else is reported and skipped, never copied:
 `operator.token` is handled separately: `--operator-token-dest /var/lib/summrise-hub/secrets/operator.token`
 copies it to the custody dir (0600, never in `control/`, never printed). The old console's operator
 token remains the hub sign-in credential unless C5c/M4 defines a new one (B-3, B-10).
-The root seed stays with the offline holder; the epoch-`N` **subkey** seed/cert are generated on the
-hub in Phase C (`secrets/epoch-N.seed`, `secrets/epoch-N.cert.json`; see the C5b-M4/M5 runbook).
+The root seed stays with the offline holder; the epoch-`N` **subkey** seed/cert and the public root
+anchor are installed on the hub in Phase C (`secrets/epoch-N.seed`, `secrets/epoch-N.cert.json`,
+`secrets/root.pub`; M4a CLI, wrapped by `scripts/deploy/hub-ceremony.sh` — see
+`docs/OPERATIONS.md#the-hub-role-and-key-custody-m4a` and `m6-cutover.md`). The certificate lives at
+most **7 days** (`MAX_SUBKEY_CERT_AGE_MS`); sign it on ceremony day and renew with the holder before
+expiry. `role.json` names `control.root_public_key_file: "secrets/root.pub"` (public); the root seed
+never reaches the hub.
 
 Legacy workspace defaults (console `workspace/model.rs`): a row with only `id`+`name` is read as
 `grant_epoch` **1**, `principals` 1, policy **Open** (for ≤1 principal), and no
@@ -62,8 +67,10 @@ than inventing data; migration keeps `hub` unset until designate.
   source is the state-only snapshot directory, not the console root.
 - Phase C done: `install-hub.sh` installed the hub binary + unit + `/var/lib/summrise-hub/role.json`
   and created `control/`, `secrets/`, `mesh/`, `import/`, `evidence/`; custody files for epoch `N`
-  exist (0600) and `min_epoch` matches; `summrise-hub.service` is **not running** and `control/` is
-  empty.
+  exist (0600), the public root anchor `secrets/root.pub` is one 64-lowercase-hex key (or the role
+  omits the field and the compiled build pin is the anchor), `min_epoch` matches, and
+  `hub-ceremony.sh --check` prints `CHECK_OK`; `summrise-hub.service` is **not running** and
+  `control/` is empty.
 - Run the tools as the `summrise` user (`sudo -u summrise`) so the created files are owned `summrise`;
   if run as root, `chown -R summrise:summrise /var/lib/summrise-hub/control` afterwards and re-check
   B2. The snapshot/report dirs must be readable/writable by that user.
@@ -133,8 +140,9 @@ sudo -u summrise python3 "$REPO/scripts/deploy/migrate-control-state.py" import 
   --report "$EV/migrate-import-2.0.50-$TS.json"
 ```
 
-What it does, in order: validates source/destination/role.json/custody (key + cert exist, owner-only,
-`min_epoch <= workspace.grant_epoch`; store dir matches); copies the **present allowlist files** to
+What it does, in order: validates source/destination/role.json/custody (key + cert exist, owner-only;
+`root_public_key_file` when named exists and is one 64-lowercase-hex key; `min_epoch <=
+workspace.grant_epoch`; store dir matches); copies the **present allowlist files** to
 `control/` atomically (0600; on 9VH 5 files — absent `join-codes.json`/`peer-revocations.json` are
 not fabricated, the hub reads them as empty), leaving `workspace.hub` **unset**; copies
 `operator.token` to `secrets/operator.token` (0600,
@@ -151,8 +159,8 @@ Refusals to expect (all exit 1, destination untouched or left for inspection):
 - malformed required source state file (`workspace.json`/`tokens.json`/`devices.json`) or an invalid
   allowlisted JSON file (STOP; unknown/non-state source files are ignored, not a refusal);
 - `control/` already contains a `hub` different from the one `--designate-hub` binds;
-- `role.json` mismatch: `store_dir` != `control`, custody file missing or not owner-only,
-  `min_epoch > workspace.grant_epoch`;
+- `role.json` mismatch: `store_dir` != `control`, custody file missing or not owner-only, named root
+  anchor missing/malformed, `min_epoch > workspace.grant_epoch`;
 - `--operator-token-dest` inside `control/`.
 
 Production never uses `--hub-node-id` (that sets `hub` in JSON without the device's self-enrollment;
@@ -168,6 +176,24 @@ python3 "$REPO/scripts/deploy/migrate-control-state.py" compare --before "$SNAP_
 
 `compare` must exit 0 (`compare OK`); it ignores only the documented volatile fields and the
 `hub` addition. Any `DIFF` is a **STOP**.
+
+**Before starting the hub**, take the verified state kit for rollback and hub-move
+(`scripts/deploy/hub-state.py`; service still stopped):
+
+```bash
+HUBKIT=/var/backups/summrise-hub-$TS
+sudo python3 scripts/deploy/hub-state.py backup --hub-data /var/lib/summrise-hub --kit "$HUBKIT" \
+  --out "$EV/hub-state-backup-$TS.json"      # BACKUP_OK; 0700 kit / 0600 files, manifest.json
+sudo python3 scripts/deploy/hub-state.py verify --kit "$HUBKIT"   # VERIFY_OK
+```
+
+The kit holds `control/`, `role.json`, `secrets/` (epoch seed/cert, root anchor, operator token),
+`identity.key`, `entry-sessions.json`, `events.jsonl`, `state.json`, `mesh/broker.key` and
+`workspace/`; `import/` and `evidence/` are excluded. It refuses a held `control.lock`, a root seed
+under hub data, unknown files under `control/` or `secrets/`, and a stale (>7-day) certificate unless
+`--allow-stale-cert`. Treat the kit as secret custody material (0700/0600, outside the repo/mirror);
+`restore` is dry-run unless `--apply`, archives existing state to a sibling
+`<hub-data>.pre-restore-<TS>/`, and never touches nginx/mirror/pointer.
 
 On `vm2` check the destination (B2): every file in the import report's after-manifest is present with
 matching sha256/bytes — on 9VH **5 state files** (`workspace.json`, `tokens.json`, `devices.json`,

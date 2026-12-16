@@ -15,6 +15,16 @@ Ownership is split:
   and internally consistent, contains no console/shell assets, verifies the sidecar/document
   signatures with the per-role keys, and that the public pointer is still at the previous release.
 
+**Current main `f68cac1b` status:** `device/release` still carries the 4-role P2 interim
+(`launch,device,console,setup`; 14 assets) and `device/console` still exists pending C5e. C5e removes
+the console and its deploy scripts → 3 roles / 12 assets interim (`launch,device,setup`); R1 then lands
+the final 8 roles / 22 assets (`launch,device,helper,desktop,hub,broker,relay,setup`), with the D3 6/18
+fallback (`launch,device,setup,hub,broker,relay`). `candidate-check.py`'s contract stays 8/22 default +
+6/18 fallback; it is unchanged by C5e/R1. For the C5e 3/12 interim pass
+`--expected-roles launch,device,setup --expected-count 12` (and `mirror-pointer.py --roles
+launch,device,setup --expect-assets 12`). Do not edit release asset stems, roles or the candidate-check
+contract in the deploy lane.
+
 Re-verify B-11 on the landed release tree before Phase B: release R1 lands the 8-role/22-asset map
 after P1/P2/C5e. If the landed role list, suffixes or signing-key map differs from the contract below,
 update `candidate-check.py` (`--expected-roles`, asset-name map, key map) and the fixture tests in the

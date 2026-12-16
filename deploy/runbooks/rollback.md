@@ -234,6 +234,40 @@ placeholders. `deploy-hub.sh` updates the installed unit in place on deploy, bac
   `--expected-release-channel`. This path does not touch the 9VH rollback kit, mirror, pointer or
   nginx.
 
+## 3.2 Hub state backup/restore (`hub-state.py`, vm2)
+
+The hub's state is `/var/lib/summrise-hub`: `control/` (the workspace and control store), `role.json`,
+`secrets/` (epoch subkey seed + root-signed certificate, public root anchor, operator token),
+`identity.key` (the hub node identity that `workspace.hub` names), `entry-sessions.json` (the browser
+refresh store), `events.jsonl`, `state.json`, `workspace/` (files root) and `mesh/broker.key`.
+`scripts/deploy/hub-state.py` handles it; it never edits nginx, the mirror, the pointer, units or
+release files.
+
+```bash
+# backup (hub stopped; refuses while control.lock is held, any root seed under hub data, or an
+# unknown file under control/ or secrets/). 0700 kit / 0600 files + manifest.json:
+sudo python3 scripts/deploy/hub-state.py backup --hub-data /var/lib/summrise-hub \
+  --kit /var/backups/summrise-hub-$TS --out /var/lib/summrise-hub/evidence/hub-state-backup-$TS.json
+sudo python3 scripts/deploy/hub-state.py verify --kit /var/backups/summrise-hub-$TS   # VERIFY_OK
+# restore (dry-run by default; --apply writes; --force archives existing managed state to a sibling
+# <hub-data>.pre-restore-<TS>/ and replaces it; --owner summrise when run as root):
+sudo python3 scripts/deploy/hub-state.py restore --kit /var/backups/summrise-hub-$TS \
+  --hub-data /var/lib/summrise-hub --apply --force --owner summrise
+```
+
+The kit is secret (custody seeds, operator token, refresh hashes, node identity): keep it 0700/0600
+outside the repo and the mirror. It is the hub-side rollback/hub-move source: take one after
+migration/designate and before the hub starts (Phase E.6), again after acceptance, and again on the
+same day as any later 2.1.x binary deploy. `import/` and `evidence/` are excluded (the console kit is
+the separate 9VH object). A certificate older than 7 days is refused unless `--allow-stale-cert`
+(recorded as a warning); renew before restoring an old kit, or the restored hub will refuse boot.
+
+**Epoch rollback boundary (M4a).** Restoring the `hub-state.py` kit restores `control/`, `role.json`
+and the epoch-N seed/certificate. That is safe only while no node has confirmed epoch N+1 (the node
+pin floor and `workspace-pin.json` then refuse epoch-N facts): before any confirmation, stop the hub,
+restore the kit, and restart; after a node confirmed N+1 there is no downgrade — restore N+1 state or
+fix forward. Never delete/hand-edit a pin file; `--control-bump-epoch` cannot be undone by code.
+
 ## 4. Drill A — origin/console rollback and re-cutover (Phase G, before devices are upgraded)
 
 Run while devices are still 2.0.50; do not advance the pointer.
@@ -259,8 +293,10 @@ Run while devices are still 2.0.50; do not advance the pointer.
    - stop `SummriseConsole`; remove the injected seed and re-seal it with the holder; scan the live
      tree to confirm no seed/`summrise-console` is running;
    - rebuild the hub control store **fresh** (move the drill copy aside; re-run inventory → import →
-     designate → compare from the frozen snapshot; or restore the pre-drill control-store backup if
-     that is what was recorded) — never copy over a live store;
+     designate → compare from the frozen snapshot) — or, when the pre-drill `hub-state.py` kit was
+     taken and no node confirmed a newer epoch, restore it with `restore --apply --force`
+     (dry-run first; it archives the replaced state to a sibling dir, refuses a held `control.lock`,
+     and leaves the 9VH/console origin rollback untouched) — never copy over a live store;
    - `sudo systemctl enable --now summrise-hub`; `ss -ltnp` shows 7736/7737 only on 127.0.0.1;
    - `sudo scripts/deploy/hub-nginx-switch.sh --to hub --backup-dir /var/backups/summrise-drill-a`;
    - verify origin `/health` = 2.1.0 hub, page meta 2.1.0, token call 200, loopback wrong Host → 421.
@@ -294,7 +330,14 @@ sequence (Phase E/F) and re-run the exposure audit + acceptance.
   sha/version); an older kit is not a rollback for a newer state without a recorded plan.
 - Hub binary/unit rollout on a later release uses the same `deploy-hub.sh` path with the new
   `--version`, candidate `--sha256`, `--channel` and (if signed) `--sidecar`/`--release-public-key`;
-  the unit release facts move with the binary and rollback restores both (§3.1).
+  the unit release facts move with the binary and rollback restores both (§3.1). Take a
+  `hub-state.py` kit before the rollout (§3.2) — a newer state may not be readable by the old binary
+  or a restored older store may not be valid after an epoch bump; restore the matching kit or fix
+  forward.
+- Deploy mirror/pointer check after any rollback/redeploy: `mirror-pointer.py --version <current>
+  --origin https://console.saisi.online` must stay `MIRROR_POINTER_OK`; never hand-edit the pointer.
+  After the rollback window closes and the old release directory is pruned, verify with
+  `--previous-version ""`.
 
 ## 8. Retention and cleanup
 
@@ -313,4 +356,6 @@ retired only after S6 PASS (`console-retire.ps1 -ConfirmRetire`; archives to
 - Drill A: nginx switch backups/`nginx -t`/reload, timings, origin health/page/token before and after,
   re-cutover commands, `rollback-drill-A.md` (F1);
 - Drill B: install/rollback timings, service/process/version checks, `rollback-drill-B.md` (F2);
+- Hub-state: pre-cutover kit + `verify` evidence (`hub-state-backup-*.json`), restore dry-run/apply
+  evidence for Drill A if used; hub-state-kit location/retention recorded;
 - F4: corrections folded into taskbook §8 / `RELEASE.md` record.
