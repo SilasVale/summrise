@@ -62,6 +62,15 @@ the entry page.
   open a pty in a real Chromium, read the marker back, count the token rows. The page's `npm ci`
   installs no browser: install the locked tooling and a Chromium first, as CI does
   (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
+- `npm run gate:device` (in `device/console-page/web`) — the device-origin browser gate: boots a
+  throwaway hub-role `summrise-device` fixture, signs in through a real one-time login code on the
+  entry, drives the embedded page in real Chromium to open a pty and read a typed marker back, joins
+  every `/mcp` call to its audit ingress + allow begin/end rows (no console binary), and proves the
+  local-entry leg (no Access, no hub reads, no session/token/control store). It needs a
+  `summrise-device` built with the public test root pin (`GATE_DEVICE_BIN` +
+  `SUMMRISE_CONSOLE_GRANT_KEY`), the page's `npm ci` and a Chromium; CI's `device` job runs it with
+  the preinstalled Chrome. It is not a substitute for `gate:browser`: the two drive the same page
+  through different origins (real hub entry vs. loopback console fixture).
 - `npm run gate:destructive` (in `device/console-page/web`) — the six destructive operator journeys (end a process, remove a machine,
   save a file, the plugin lifecycle, the workspace policy and its device grant, restart the app) through the built page in a
   real Chromium against a loopback fixture; local only for now (no CI step runs it), needing the same built page and Chromium as `gate:browser` above.

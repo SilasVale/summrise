@@ -894,6 +894,43 @@ credential.
   Nothing in this path audits or logs an assertion, refresh credential, login code or operator
   token.
 
+### Device-origin browser gate (`gate:device`)
+
+`npm run gate:device` (in `device/console-page/web`, `scripts/device-gate.mjs`) certifies the device
+origin itself, beside `gate:browser` (which drives the console's loopback fixture). It boots a
+throwaway hub-role `summrise-device` fixture whose entry is signed in with a real one-time login code
+(`--login-link` → `<data>/control/login.code`, hash-only, spent), then drives the built page in real
+Chromium: the first-visit identity notice and pin, `/entry/identity`, `/session`, the stamped page
+bytes, the fleet row and its `Open hub` door, a real pty `New session` with a typed marker read back,
+the audit join (one ingress + one allow begin/end row per `terminal.create`/`terminal.write`, on the
+hub, no console binary or console store), and the `/audit` view. Its local leg (`--local-only`, or
+part of the whole run) boots a plain local-role device and proves the local page: rail and phone bar
+without Access, the hub-only `#access` copy, no hub/control/forward reads, closed hub routes 404
+`not_found`, `/mcp` 401 or 404, device-only journal and events, and no session/token/control/audit
+store in the data directory. Pass the `GATE_DEVICE_BIN` you built with the public test root pin:
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.23.1/bin:$HOME/.cargo/bin:$PATH" TZ=UTC
+unset NODE_OPTIONS
+export SUMMRISE_CONSOLE_GRANT_KEY=48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
+export GATE_DEVICE_BIN="$PWD/device/target/debug/summrise-device"
+export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$HOME/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome"
+scripts/gate-certify.sh --root "$PWD" --label gate-device --attempts 2 --load-max 6 --lock gate \
+  --min-mib 1536 --timeout 600 --artifacts /tmp/gate-device-certify --summary /tmp/gate-device.summary \
+  -- bash -lc 'cd device/console-page/web && npm run gate:device'
+```
+
+CI's `device` job runs `npm run gate:device` with the runner's preinstalled Chrome
+(`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/google-chrome`) and the binary the job built
+(`GATE_DEVICE_BIN` at `device/target/debug/summrise-device`); `npm ci` in `device/console-page/web`
+supplies Playwright. When `GATE_DEVICE_BIN` is missing or stale, the gate rebuilds it with the pin
+into its target directory unless `GATE_DEVICE_NO_BUILD=1`. Evidence (`evidence.json`,
+`failure-<leg>.json`, `failure-<leg>.png`, server logs, screenshots) lands under
+`CONSOLE_GATE_ROOT` (default: a fresh temp directory); a red leg prints
+`GATE:DEVICE FAIL <leg>:<phase> <reason>` and a pass prints `GATE:DEVICE OK …`. It does not replace
+`gate:browser` (console fixture), `gate:motion`, or `gate:destructive`, and it never starts a
+console process: the page it drives is served by the device entry.
+
 ## Deploying the 2.1.0 hub (final, console-free architecture)
 
 The final architecture puts the hub on the always-on Linux host `vm2`; the old Windows console host

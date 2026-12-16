@@ -82,6 +82,8 @@ test("wiring matches text signatures and package regexes, and rejects a real mis
 
 test("gate signatures are derived from the command's own words", () => {
   assert.equal(isWired(gateSignatures(parseCommand("npm run gate:browser")), "run: npm run gate:browser"), true);
+  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:device")), "run: npm run gate:device"), true);
+  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:device")), "run: npm run gate:browser"), false);
   assert.equal(isWired(gateSignatures(parseCommand("npm test")), "run: npm test"), true);
   assert.equal(
     isWired(gateSignatures(parseCommand("cargo test -p summrise-console-page")), "cargo test -p summrise-console-page"),

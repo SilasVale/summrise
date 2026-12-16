@@ -428,7 +428,7 @@ export function isWired(signatures, commandsText) {
 export function gateSignatures(parts) {
   const signatures = [];
   for (const part of parts) {
-    if (part.op === "npm-script" && ["typecheck", "test", "gate:browser"].includes(part.script)) {
+    if (part.op === "npm-script" && ["typecheck", "test", "gate:browser", "gate:device"].includes(part.script)) {
       signatures.push({ kind: "text", value: part.script === "test" ? "npm test" : `npm run ${part.script}` });
     } else if (part.op === "cargo-test" && part.package) {
       signatures.push({ kind: "regex", value: `(^|\\s)-p\\s+${part.package}(\\s|$)` });
@@ -450,7 +450,7 @@ export function gateSignatures(parts) {
 export function commandIsGate(parts) {
   return parts.some(
     (part) =>
-      (part.op === "npm-script" && ["typecheck", "test", "gate:browser"].includes(part.script)) ||
+      (part.op === "npm-script" && ["typecheck", "test", "gate:browser", "gate:device"].includes(part.script)) ||
       part.op === "cargo-test" ||
       part.op === "cargo-xwin" ||
       (part.op === "cargo-run" && part.sub === "console-logic") ||

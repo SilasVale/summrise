@@ -195,6 +195,30 @@ jobs:
       # layout with a fake archive; the Windows installer has its own BROWSER_SOURCE path.
       - name: the browser pack installer lays out current
         run: ./scripts/test-browser-pack-install.sh
+      # **THE DEVICE-ORIGIN BROWSER GATE (C5c-6).** The other end of the page is the real hub
+      # entry, not the loopback fixture `gate:browser` drives: this job built `summrise-device`
+      # with the public test root pin, and the gate boots a throwaway hub fixture, signs in through
+      # a real one-time login code, drives the embedded page in Chromium to open a real pty and
+      # type a marker, joins the audit rows one-to-one, and proves the local-entry scope leg. The
+      # runner's preinstalled Chrome is the browser (the same binary the a11y step names), so no
+      # Playwright Chromium download is added to this 45-minute job; the page's npm dependencies
+      # are installed in place. `console-web` keeps `gate:browser`; neither job changes the other.
+      # Both steps are `run: |` blocks on purpose: `scripts/check.sh` replays the device job's
+      # single-line steps, and this gate needs `npm ci`, a Chromium and the built binary (like the
+      # console-web job's browser gates, which check.sh does not replay either).
+      - name: install the device gate's page dependencies
+        working-directory: device/console-page/web
+        run: |
+          npm ci --no-audit --no-fund
+      - name: the device-origin browser gate (real hub entry + login code + pty + no console)
+        working-directory: device/console-page/web
+        env:
+          SUMMRISE_CONSOLE_GRANT_KEY: 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
+          GATE_DEVICE_BIN: ${{ github.workspace }}/device/target/debug/summrise-device
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: /usr/bin/google-chrome
+          CONSOLE_GATE_ROOT: ${{ runner.temp }}/device-gate
+        run: |
+          npm run gate:device
       # THE CONSOLE DEPLOY'S FIRST STEP IS THE HOST DEVICE'S DOOR. The fetch and the swap are
       # `runs.exec` calls on DESKTOP-9VH92BJ, so an offline device stops a console deploy even
       # though the console serves its page. The script must refuse by name before it builds, not

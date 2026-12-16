@@ -95,6 +95,26 @@ echo "EXIT=${PIPESTATUS[0]}"
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` is optional; the gate finds Playwright's installed Chromium or
 the newest intact revision under `~/.cache/ms-playwright` itself.
 
+### `gate:device` (device-origin gate)
+
+```bash
+export SUMMRISE_CONSOLE_GRANT_KEY=48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
+export GATE_DEVICE_BIN="$WT/device/target/debug/summrise-device"   # built with the pin
+export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$HOME/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome"
+scripts/gate-certify.sh --root "$WT" --label "device-gate-$(git -C "$WT" rev-parse --short HEAD)" \
+  --attempts 2 --load-max 6 --lock gate --min-mib 1536 --timeout 600 \
+  --summary /tmp/gate-certify-device.summary \
+  -- bash -c 'cd device/console-page/web && npm run gate:device' \
+  2>&1 | tee /tmp/gate-certify-device.log
+echo "EXIT=${PIPESTATUS[0]}"
+```
+
+The gate boots its own throwaway hub and local fixtures under `CONSOLE_GATE_ROOT` (gate-certify
+exports a fresh directory per attempt), so it needs no console binary and no host action. It prints
+`GATE:DEVICE FAIL <leg>:<phase> <reason>` on failure and leaves `failure-<leg>.json`/`.png` plus the
+server logs in the attempt's artifacts directory; `GATE:DEVICE OK` is the pass line. A pass in
+`gate:certify`'s summary carries the attempt's `load1-at-start` like the other gates.
+
 ### `gate:motion` / `gate:destructive` / `screenshot.mjs`
 
 ```bash
