@@ -36,6 +36,22 @@ pub(crate) fn from_args(args: &[std::ffi::OsString]) -> Result<serde_json::Value
     }))
 }
 
+/// `main`'s `--check-record` arm: print the facts line on success, the refusal on stderr with
+/// exit 2 (or 1 for an unexpected failure), exactly as the serving binary's one-shot dispatcher
+/// has always answered.
+pub(crate) fn run_from_args(args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    match from_args(args) {
+        Ok(facts) => {
+            println!("{facts}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("summrise-device: {error}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

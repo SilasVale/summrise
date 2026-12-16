@@ -23,6 +23,7 @@ pub mod hash;
 pub mod hex;
 pub mod identity;
 pub mod mint;
+pub mod offline;
 pub mod preauth;
 pub mod role;
 pub mod router;

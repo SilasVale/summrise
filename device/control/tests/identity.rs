@@ -108,6 +108,7 @@ fn login_code_custody_expires_and_removes_the_file_and_refuses_a_foreign_mint() 
     );
 }
 
+#[cfg(unix)] // the mode rules it asserts are the Unix permission check (`InsecurePermissions`)
 #[test]
 fn operator_token_loads_and_verifies_constant_time_with_mode_and_shape_rules() {
     use std::os::unix::fs::PermissionsExt;

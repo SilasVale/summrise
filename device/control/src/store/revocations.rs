@@ -383,6 +383,9 @@ fn verify(
     now_ms: u64,
 ) -> Result<(), &'static str> {
     let key = match certificate {
+        // M4b root-acceptance arm: a snapshot with no certificate verifies under the root
+        // anchor (the pre-subkey path). M4b refuses it instead of falling back to the root;
+        // M4a keeps this one arm and adds no other root-accept path.
         None => *root,
         Some(certificate) => certificate
             .verify_chain(root, min_epoch, certificate.epoch, now_ms)

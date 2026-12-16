@@ -512,3 +512,87 @@ async fn wait_for_peer_count(seen: &Arc<Mutex<Vec<String>>>, expected: usize) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// M5 P7 / D3: a verified control-only frame confirms the pin and is admitted as control — the
+/// mesh answer writes no answer, no refusal row and no journal row. A forged fact is still
+/// refused (error answer plus its refusal row) and confirms nothing.
+#[test]
+fn a_control_only_frame_writes_no_refusal_row_and_a_forged_one_still_refuses() {
+    use summrise_protocol::ControlStateV1;
+
+    let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    runtime.block_on(async {
+        let broker = start_broker().await;
+        let target = device("control-d3", &broker, None);
+        let root = signing();
+        let key = root.verifying_key();
+        let workspace = "07".repeat(16);
+        let now = now_ms();
+        let seed = |epoch| {
+            crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+                &workspace, epoch,
+            ))
+        };
+        let signed = |signer: &SigningKey, epoch: u64| {
+            let mut fact = ControlStateV1::new(&workspace, epoch, now, &"00".repeat(64))
+                .expect("a control fact");
+            fact.signature = hex(&signer.sign(fact.canonical_message().as_bytes()).to_bytes());
+            json!({ "id": 0, "control": serde_json::to_value(&fact).expect("json") })
+        };
+        let peer = "hub-peer";
+        let audit = target.config.data.join("events.jsonl");
+
+        seed(1);
+        let reply = answer(
+            &target.server,
+            &key,
+            &target.peer_id(),
+            peer,
+            &signed(&root, 2),
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            reply.is_none(),
+            "a verified control-only frame gets no answer and no refusal"
+        );
+        let pin = crate::node::current_pin().expect("seeded");
+        assert_eq!(pin.grant_epoch(), 2, "the verified fact raised the pin");
+        assert!(pin.is_confirmed(), "the verified fact confirmed the pin");
+        let text = fs::read_to_string(&audit).unwrap_or_default();
+        assert!(
+            text.trim().is_empty(),
+            "D3: no refusal audit row is written for an admitted control fact: {text}"
+        );
+
+        seed(1);
+        let foreign = SigningKey::from_bytes(&[0x77; 32]);
+        let reply = answer(
+            &target.server,
+            &key,
+            &target.peer_id(),
+            peer,
+            &signed(&foreign, 2),
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            reply.is_some(),
+            "a forged control fact is still refused with an answer"
+        );
+        let pin = crate::node::current_pin().expect("seeded");
+        assert_eq!(pin.grant_epoch(), 1, "the refused fact moved nothing");
+        assert!(!pin.is_confirmed());
+        let text = fs::read_to_string(&audit).unwrap_or_default();
+        assert!(
+            text.lines().any(|line| line.contains("\"(unknown)\"")),
+            "the forged fact takes the refusal path with its audit row: {text}"
+        );
+    });
+}

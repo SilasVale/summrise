@@ -175,6 +175,9 @@ impl SelfExecutor for SelfDevice {
                 arrival: crate::mcp::Arrival::Mesh,
                 trace: Some(trace),
             },
+            // A control-only fact is never a call: this frame carries `mcp` and a grant, so
+            // admission cannot return it; closed refusal rather than a shadow call path.
+            crate::remote::Admitted::Control => return Err(ForwardError::BadAnswer),
         };
         Ok(self.server.handle(&mcp, caller).await)
     }
@@ -241,6 +244,9 @@ impl SelfExecutor for SelfDevice {
                 arrival: crate::mcp::Arrival::Mesh,
                 trace: Some(trace),
             },
+            // A control-only fact is never a call: this frame carries `mcp` and a principal, so
+            // admission cannot return it; closed refusal rather than a shadow call path.
+            crate::remote::Admitted::Control => return Err(ForwardError::BadAnswer),
         };
         Ok(self.server.handle(&mcp, caller).await)
     }

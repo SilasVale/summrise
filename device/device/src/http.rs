@@ -608,6 +608,7 @@ mod tests {
                 "test",
                 Some(browser),
                 None,
+                None,
             );
             (router::test_gate_compat(app), browser, txns, runs)
         }

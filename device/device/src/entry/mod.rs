@@ -52,7 +52,8 @@ pub(crate) struct HubAuthFacts {
     /// The in-process exchange/refresh plane (`LocalControlPlane`; unavailable until the
     /// identity flow is wired).
     pub(crate) control: Arc<dyn upstream::ControlPlane>,
-    /// The workspace root the assertion verifies against (the build pin; M4a re-points it).
+    /// The resolved workspace root anchor the assertion verifies against (the anchor the hub
+    /// boot resolved through `ControlConfig::load_root_anchor`, never a second build-pin read).
     pub(crate) root_key: Option<VerifyingKey>,
     /// The epoch subkey the control role mints assertions with, already chain-checked at open.
     pub(crate) subkey: Option<VerifyingKey>,
@@ -191,11 +192,15 @@ pub(crate) async fn serve_entry_with_mcp(
     }
     let identity = crate::identity::load_or_mint(&config.data)?;
     let release = config.release();
+    // The resolved workspace root anchor the hub boot used (never a second build-pin
+    // derivation): the browser call door chains and verifies against the same anchor.
+    let root_anchor = facts.root_key;
     let sessions = sessions::EntrySessions::open(&config.data)
         .map_err(|error| EntryError::Auth(error.to_string()))?;
     let own_peer = identity.public_hex();
     let page_id: String = own_peer.chars().take(32).collect();
-    let browser = browser::from_config(config, control.clone());
+    // M4a: the browser call door chains and verifies against the hub boot's resolved root anchor.
+    let browser = browser::from_config(config, control.clone(), root_anchor);
     // S4b: the MCP doors' `mcp`/`denied` rows go to the hub audit index through the S4 audit seam.
     // A fixture that opened no index keeps the S4 default sink (rows dropped, no fact published).
     let audit_sink: Arc<dyn mcp::audit::McpAuditSink> = match &audit_index {

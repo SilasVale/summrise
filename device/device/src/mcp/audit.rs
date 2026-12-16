@@ -150,6 +150,14 @@ impl Audit {
         self.append_line(row).await
     }
 
+    /// Append one control-role action row (`enroll`, `token`, `register`, `auth`, ...) to the
+    /// same `events.jsonl`. The running hub's control state writes to the audit index instead
+    /// (S4b); the offline ceremony and designate paths still record their one-shot action rows
+    /// through this bridge.
+    pub(crate) async fn record_control(&self, row: &summrise_control::audit::Entry<'_>) -> bool {
+        self.append_line(row).await
+    }
+
     /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
     /// byte-identical begin line: no `call` key is written when none was minted.
     #[allow(clippy::too_many_arguments)]
