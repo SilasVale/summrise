@@ -528,6 +528,33 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("non-state entries", proc.stderr)
 
+    def test_refresh_store_and_login_code_are_never_migrated(self):
+        (self.src / "refresh.json").write_text(json.dumps(refresh_doc()) + "\n")
+        proc, report = self.inventory()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        doc = json.loads(report.read_text())
+        skipped = {row["name"] for row in doc["excluded"]["skipped"]}
+        self.assertIn("refresh.json", skipped)
+        self.assertIn("login.code", skipped)
+        self.assertNotIn("refresh.json", doc["files"]["present"])
+        self.assertNotIn("refresh.json", {row["path"] for row in doc["files"]["manifest"]})
+        self.assertNotIn(refresh_doc()["rows"][0]["refresh_hash"], report.read_text())
+        hub_data = self.tmp / "hub-data"
+        report = self.tmp / "import.json"
+        proc = run(MIGRATE, "import", "--source", self.src, "--hub-data", hub_data, "--report", report, "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse((hub_data / "control" / "refresh.json").exists())
+        self.assertFalse((hub_data / "control" / "login.code").exists())
+        after = json.loads(report.read_text())["after"]
+        self.assertNotIn("refresh.json", {row["path"] for row in after["files"]["manifest"]})
+        # a hub-only refresh store already at the destination is never written over by a migration
+        (hub_data / "control" / "refresh.json").write_text(json.dumps(refresh_doc()) + "\n")
+        os.chmod(hub_data / "control" / "refresh.json", 0o600)
+        proc = run(MIGRATE, "import", "--source", self.src, "--hub-data", hub_data, "--force", "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("non-state entries", proc.stderr)
+        self.assertIn("refresh.json", proc.stderr)
+
     def test_operator_token_destination(self):
         hub_data = self.tmp / "hub-data"
         tok_dest = self.tmp / "secrets" / "operator.token"
@@ -1798,6 +1825,23 @@ def make_hub_state(base: Path, epoch: int = 1, cert_age_h: float = 1.0):
     return hub
 
 
+def refresh_doc(**row_overrides):
+    """A valid C5c-1 control/refresh.json document (one hash-only row)."""
+    row = {"refresh_hash": hashlib.sha256(b"browser-refresh-credential").hexdigest(),
+           "principal_id": "a1" * 16, "workspace": "b2" * 16, "role": "admin",
+           "created_at_ms": 1_700_000_000_000,
+           "expires_at_ms": 1_700_000_000_000 + 30 * 24 * 60 * 60 * 1000}
+    row.update(row_overrides)
+    return {"schema": "control.refresh.v1", "rows": [row]}
+
+
+def write_refresh(hub: Path, doc: dict, mode: int = 0o600) -> Path:
+    path = hub / "control" / "refresh.json"
+    path.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+    os.chmod(path, mode)
+    return path
+
+
 class HubStateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="deploy-hubstate-"))
@@ -1998,6 +2042,140 @@ class HubStateTests(unittest.TestCase):
         link = self.tmp / "link-data"; link.symlink_to(target)
         proc = self.restore(bad2, link, "--apply")
         self.assertEqual(proc.returncode, 1)
+
+    def test_refresh_store_backup_verify_restore_signed_in(self):
+        hub = make_hub_state(self.tmp)
+        refresh = write_refresh(hub, refresh_doc())
+        (hub / "control" / "login.code").write_text("login-code-SECRET-value\n", encoding="utf-8")
+        os.chmod(hub / "control" / "login.code", 0o600)
+        kit = self.tmp / "kit"
+        proc = self.backup(hub, kit, "--out", str(self.tmp / "backup-report.json"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("BACKUP_OK", proc.stdout)
+        self.assertIn("control_refresh_rows=1", proc.stdout)
+        self.assertIn("transient skipped: login.code", proc.stdout)
+        manifest = json.loads((kit / "manifest.json").read_text())
+        paths = {e["path"] for e in manifest["files"]}
+        self.assertIn("control/refresh.json", paths)
+        self.assertNotIn("control/login.code", paths)
+        self.assertNotIn("control/control.lock", paths)
+        self.assertEqual(manifest["state"]["control"]["refresh"], {"schema": "control.refresh.v1", "rows": 1})
+        self.assertEqual(manifest["state"]["control"]["transient"], ["login.code"])
+        blob = (kit / "manifest.json").read_text() + proc.stdout + proc.stderr
+        self.assertNotIn(refresh_doc()["rows"][0]["refresh_hash"], blob)
+        self.assertNotIn("login-code-SECRET-value", blob)
+        self.assertNotIn("browser-refresh-credential", blob)
+        self.assertEqual(stat.S_IMODE((kit / "control" / "refresh.json").stat().st_mode), 0o600)
+        self.assertFalse((kit / "control" / "login.code").exists())
+        proc = self.verify(kit)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("VERIFY_OK", proc.stdout)
+        self.assertIn("control_refresh_rows=1", proc.stdout)
+        # round-trip: refresh.json restored byte-identical 0600; login.code is never restored
+        dest = self.tmp / "restored"
+        proc = self.restore(kit, dest, "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("RESTORE_OK", proc.stdout)
+        self.assertIn("control/login.code is transient", proc.stdout)
+        self.assertIn("--login-link", proc.stdout)
+        self.assertEqual((dest / "control" / "refresh.json").read_bytes(), refresh.read_bytes())
+        self.assertEqual(stat.S_IMODE((dest / "control" / "refresh.json").stat().st_mode), 0o600)
+        self.assertFalse((dest / "control" / "login.code").exists())
+        # restoring over a destination that still holds a transient login.code archives it (never restores it)
+        dest2 = self.tmp / "restored-with-login"
+        (dest2 / "control").mkdir(parents=True)
+        (dest2 / "role.json").write_text("{}\n")
+        (dest2 / "control" / "login.code").write_text("stale-login-code-SECRET\n")
+        proc = self.restore(kit, dest2, "--apply", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse((dest2 / "control" / "login.code").exists())
+        archives = list(self.tmp.glob("restored-with-login.pre-restore-*"))
+        self.assertEqual(len(archives), 1, archives)
+        self.assertTrue((archives[0] / "control" / "login.code").exists())
+        self.assertNotIn("stale-login-code-SECRET", proc.stdout + proc.stderr)
+
+    def test_refresh_store_shape_mode_and_transient_are_strict(self):
+        hub = make_hub_state(self.tmp)
+        base = refresh_doc()
+        row = base["rows"][0]
+        cases = [
+            ("plaintext field", {"schema": "control.refresh.v1", "rows": [dict(row, refresh="refresh-SECRET-plaintext")]},
+             0o600, "keys must be exactly", "refresh-SECRET-plaintext"),
+            ("extra top key", {"schema": "control.refresh.v1", "rows": [row], "tokens": []}, 0o600, "keys must be exactly schema+rows", None),
+            ("wrong schema", {"schema": "control.refresh.v2", "rows": [row]}, 0o600, "schema", None),
+            ("plaintext hash", {"schema": "control.refresh.v1", "rows": [dict(row, refresh_hash="refresh-SECRET-token")]},
+             0o600, "refresh_hash is not sha256 hex", "refresh-SECRET-token"),
+            ("bad role", {"schema": "control.refresh.v1", "rows": [dict(row, role="owner")]}, 0o600, "role 'owner'", None),
+            ("bad principal", {"schema": "control.refresh.v1", "rows": [dict(row, principal_id="NOT-HEX")]},
+             0o600, "principal_id is not 32 lowercase hex", None),
+            ("empty window", {"schema": "control.refresh.v1", "rows": [dict(row, expires_at_ms=row["created_at_ms"])]},
+             0o600, "expires_at_ms must be after", None),
+            ("rows cap", {"schema": "control.refresh.v1", "rows": [row] * 257}, 0o600, "caps live rows at 256", None),
+            ("loose mode", base, 0o644, "expected 0600", None),
+        ]
+        for i, (label, doc, mode, needle, secret) in enumerate(cases):
+            write_refresh(hub, doc, mode)
+            kit = self.tmp / f"strict-kit-{i}"
+            proc = self.backup(hub, kit)
+            self.assertEqual(proc.returncode, 1, f"{label}: {proc.stdout}{proc.stderr}")
+            self.assertIn(needle, proc.stderr, label)
+            self.assertFalse(kit.exists(), f"{label}: an invalid refresh store created a kit")
+            if secret:
+                self.assertNotIn(secret, proc.stdout + proc.stderr, f"{label}: leaked refresh material")
+        # a symlinked refresh.json is refused, never followed
+        target = self.tmp / "refresh-target.json"
+        write_refresh(hub, base)
+        target.write_bytes((hub / "control" / "refresh.json").read_bytes())
+        (hub / "control" / "refresh.json").unlink()
+        (hub / "control" / "refresh.json").symlink_to(target)
+        proc = self.backup(hub, self.tmp / "symlink-kit")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not a regular file", proc.stderr)
+        (hub / "control" / "refresh.json").unlink()
+        # transient entries must be regular files: a directory (or symlink) named login.code is a stop
+        (hub / "control" / "login.code").mkdir()
+        proc = self.backup(hub, self.tmp / "dir-login-kit")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("login.code is not a regular file", proc.stderr)
+        (hub / "control" / "login.code").rmdir()
+        write_refresh(hub, base)
+        kit = self.tmp / "good-kit"
+        self.assertEqual(self.backup(hub, kit).returncode, 0)
+        # a kit that carries login.code (even with a matching manifest entry) is refused
+        bad = self.tmp / "login-kit"
+        shutil.copytree(kit, bad)
+        (bad / "control" / "login.code").write_text("one-time-code\n")
+        os.chmod(bad / "control" / "login.code", 0o600)
+        mf = json.loads((bad / "manifest.json").read_text())
+        mf["files"].append({"path": "control/login.code", "bytes": 15, "sha256": sha(b"one-time-code\n"), "source_mode": "0600"})
+        mf["total_files"] += 1
+        (bad / "manifest.json").write_text(json.dumps(mf, indent=2, sort_keys=True) + "\n")
+        proc = self.verify(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("kit must not carry login.code", proc.stderr)
+        # an unlisted login.code directory in a kit is refused too
+        bad2 = self.tmp / "login-dir-kit"
+        shutil.copytree(kit, bad2)
+        (bad2 / "control" / "login.code").mkdir()
+        proc = self.verify(bad2)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("must not carry control/login.code", proc.stderr)
+        # verify validates the refresh shape even when the manifest hash matches the tampered file
+        bad3 = self.tmp / "shape-kit"
+        shutil.copytree(kit, bad3)
+        tampered = json.dumps({"schema": "control.refresh.v1", "rows": [dict(row, refresh_hash="refresh-SECRET-token")]}) + "\n"
+        (bad3 / "control" / "refresh.json").write_text(tampered)
+        os.chmod(bad3 / "control" / "refresh.json", 0o600)
+        mf = json.loads((bad3 / "manifest.json").read_text())
+        for entry in mf["files"]:
+            if entry["path"] == "control/refresh.json":
+                entry["bytes"] = len(tampered.encode())
+                entry["sha256"] = sha(tampered.encode())
+        (bad3 / "manifest.json").write_text(json.dumps(mf, indent=2, sort_keys=True) + "\n")
+        proc = self.verify(bad3)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("refresh_hash is not sha256 hex", proc.stderr)
+        self.assertNotIn("refresh-SECRET-token", proc.stdout + proc.stderr)
 
 
 # ---------------------------------------------------------------------------

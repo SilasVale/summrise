@@ -31,6 +31,42 @@ fn public_hex(seed: &[u8; 32]) -> String {
     hex(SigningKey::from_bytes(seed).verifying_key().as_bytes())
 }
 
+/// What the binary was compiled with for `SUMMRISE_CONSOLE_GRANT_KEY`, classified the way
+/// `console::pinned_console_key` classifies it.
+///
+/// This is an integration test of a bin-only crate, so it cannot call the crate-private
+/// `pinned_console_key()`; mirroring its placeholder/malformed/valid classification keeps the
+/// expected CLI refusal honest for every compiled pin, not just CI's valid one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompiledPin {
+    /// Absent or the all-zero placeholder: the build pins no console key.
+    Placeholder,
+    /// Present but not a 32-byte Ed25519 key: the build refuses `root_anchor_malformed`.
+    Malformed,
+    /// A real compiled key: configuring a different root refuses `root_anchor_mismatch`.
+    Valid,
+}
+
+fn compiled_pin() -> CompiledPin {
+    let Some(text) = option_env!("SUMMRISE_CONSOLE_GRANT_KEY") else {
+        return CompiledPin::Placeholder;
+    };
+    let trimmed = text.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return CompiledPin::Malformed;
+    }
+    let bytes: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&trimmed[index * 2..index * 2 + 2], 16).expect("hex"))
+        .collect();
+    if bytes.iter().all(|byte| *byte == 0) {
+        return CompiledPin::Placeholder;
+    }
+    match ed25519_dalek::VerifyingKey::from_bytes(&bytes.try_into().expect("32 bytes")) {
+        Ok(_) => CompiledPin::Valid,
+        Err(_) => CompiledPin::Malformed,
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -355,10 +391,13 @@ fn control_bump_epoch_bumps_a_stopped_hub_and_refuses_locked_stale_and_mismatche
     assert_eq!(workspace_json(&hub)["grant_epoch"], 1);
 
     // A foreign root anchor refuses the next epoch's chain check: the configured certificate
-    // chains to the real root, not the override. A placeholder build (no compile-time pin) trusts
-    // the configured file and refuses the chain as `subkey_chain_invalid`; a build with the O23
-    // fixture root pin (`SUMMRISE_CONSOLE_GRANT_KEY`, as CI sets it) refuses the override earlier
-    // as `root_anchor_mismatch`. Both are closed refusals (exit 2) and leave the epoch untouched.
+    // chains to the real root, not the override. The closed code depends on the build pin the
+    // binary compiled with, classified the way `pinned_console_key` reads it: a placeholder build
+    // (absent or all-zero key) trusts the configured file and refuses the chain as
+    // `subkey_chain_invalid`; a real pin (CI sets the O23 fixture root) refuses the override
+    // earlier as `root_anchor_mismatch`; a malformed compiled key refuses as
+    // `root_anchor_malformed` before opening the store. All are closed refusals (exit 2) and leave
+    // the epoch untouched.
     let other_pub = hub.data.join("secrets/other-root.pub");
     fs::write(&other_pub, format!("{}\n", public_hex(&OTHER_SEED))).expect("other pub");
     let output = run(&[
@@ -372,10 +411,10 @@ fn control_bump_epoch_bumps_a_stopped_hub_and_refuses_locked_stale_and_mismatche
     ]);
     assert_eq!(output.status.code(), Some(2));
     let err = stderr(&output);
-    let expected = if option_env!("SUMMRISE_CONSOLE_GRANT_KEY").is_some() {
-        "summrise-device: root_anchor_mismatch: "
-    } else {
-        "summrise-device: subkey_chain_invalid: "
+    let expected = match compiled_pin() {
+        CompiledPin::Valid => "summrise-device: root_anchor_mismatch: ",
+        CompiledPin::Placeholder => "summrise-device: subkey_chain_invalid: ",
+        CompiledPin::Malformed => "summrise-device: root_anchor_malformed: ",
     };
     assert!(err.starts_with(expected), "{err}");
     assert_eq!(workspace_json(&hub)["grant_epoch"], 1);

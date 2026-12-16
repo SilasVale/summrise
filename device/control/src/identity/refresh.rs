@@ -4,9 +4,10 @@
 //! a long-lived refresh credential (presented only to the control role). The entry keeps the hash
 //! of the refresh credential in its own `entry-sessions.json` — the browser cookie record, at most
 //! sixteen rows — and the control role is the **authority** for which refresh credentials are
-//! live. This module is that authority: `<control>/refresh.json`, private (`0600` on Unix),
-//! written atomically without a backup copy, holding SHA-256 hashes only — a plaintext refresh
-//! credential never touches the disk.
+//! live. This module is that authority: `<control>/refresh.json`, private (`0600` on Unix, where
+//! a non-private file is refused on read rather than silently accepted), written atomically
+//! without a backup copy, holding SHA-256 hashes only — a plaintext refresh credential never
+//! touches the disk.
 //!
 //! Each row is `{refresh_hash, principal_id, workspace, role, expires_at_ms, created_at_ms}`:
 //! - `refresh_hash` is `sha256_hex(64-lowercase-hex refresh credential)`;
@@ -196,9 +197,13 @@ impl RefreshCustody {
     ) -> Result<RefreshRow, RefreshError> {
         let _guard = self.lock();
         let mut rows = Self::load(&self.path)?;
+        let before = rows.len();
         let wanted = Self::hash_refresh(presented);
         Self::prune(&mut rows, now_ms);
         let Some(index) = rows.iter().position(|row| row.refresh_hash == wanted) else {
+            if rows.len() != before {
+                let _ = self.save(&rows);
+            }
             return Err(RefreshError::Unknown);
         };
         let old = rows[index].clone();
@@ -232,6 +237,7 @@ impl RefreshCustody {
     fn load(path: &Path) -> Result<Vec<RefreshRow>, RefreshError> {
         match std::fs::read(path) {
             Ok(bytes) => {
+                verify_private(path)?;
                 let file: RefreshFile =
                     serde_json::from_slice(&bytes).map_err(|_| RefreshError::Storage)?;
                 if file.schema != REFRESH_SCHEMA {
@@ -269,4 +275,22 @@ impl RefreshCustody {
             rows.drain(..rows.len() - MAX_REFRESH_ROWS);
         }
     }
+}
+
+/// Refuse a refresh store another local account could read: it holds session refresh hashes.
+fn verify_private(path: &Path) -> Result<(), RefreshError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let metadata = std::fs::metadata(path).map_err(|_| RefreshError::Storage)?;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(RefreshError::Storage);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }

@@ -29,8 +29,9 @@ mod stream;
 
 mod verify;
 
+pub use dispatch::EntryPrincipal;
 pub(crate) use dispatch::{
-    install, EntryPrincipal, EntryStreamHandler, EntryStreamSink, EntryStreamUpHandler, FeedKey,
+    install, EntryStreamHandler, EntryStreamSink, EntryStreamUpHandler, FeedKey,
 };
 
 #[cfg(test)]
@@ -96,9 +97,7 @@ mod tests {
 
     fn console_inner(with_subkey: bool) -> (Console, TempDir) {
         let dir = TempDir::new("entry");
-        let token = dir.path().join("operator.token");
         let key = dir.path().join("grant.key");
-        std::fs::write(&token, "11".repeat(32)).unwrap();
         std::fs::write(&key, "22".repeat(32)).unwrap();
         // A new workspace opens at epoch 1, so the configured certificate names epoch 1: the
         // console chain-checks it here, at load, exactly as a deployment would.
@@ -134,12 +133,9 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for path in [&token, &key] {
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let config = Config {
-            operator_token_file: token,
             grant_key_file: key,
             subkey,
             data: dir.path().to_path_buf(),

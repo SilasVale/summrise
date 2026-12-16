@@ -1,16 +1,17 @@
 //! the documented-routes matrix against docs/CONSOLE-ROUTES.md.
 
-use crate::common::{http_status, matrix_request, probe, BodyRead, Fixture, TestServer};
+use crate::common::{
+    http_status, matrix_request, probe, with_entry_principal, BodyRead, Fixture, TestServer,
+};
 use axum::http::header;
 use axum::http::StatusCode;
 use serde_json::json;
-use serde_json::Value;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 8 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 4 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -35,11 +36,11 @@ const RETIRED_J_PATHS: [&str; 8] = [
     "/denials",
 ];
 
-/// The auth class one documented row names.
+/// The auth class one documented row names. C5c-5 retired the credential-in-body class with
+/// `/auth` and `/join`; the surviving four rows are public, entry-principal or device-token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Door {
     Public,
-    CredentialInBody,
     Operator,
     DeviceToken,
 }
@@ -51,8 +52,6 @@ impl Door {
     fn from_cell(cell: &str) -> Option<Self> {
         if cell.contains("public") {
             Some(Door::Public)
-        } else if cell.contains("credential in body") {
-            Some(Door::CredentialInBody)
         } else if cell.contains("device token") {
             Some(Door::DeviceToken)
         } else if cell.contains("OperatorSession") {
@@ -125,11 +124,10 @@ fn documented_route_rows() -> Vec<DocRow> {
 #[tokio::test]
 async fn every_documented_route_enforces_its_documented_auth_class() {
     let fixture = Fixture::new("route-auth-matrix");
-    let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 8, "the doc names 8 method+path pairs");
+    assert_eq!(rows.len(), 4, "the doc names 4 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -141,7 +139,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
 
     let mut unverified = Vec::new();
     for row in &rows {
-        if let Some(reason) = exercise_documented_row(&fixture, &session, row).await {
+        if let Some(reason) = exercise_documented_row(&fixture, row).await {
             unverified.push(format!("{}: {reason}", row.label()));
         }
     }
@@ -179,7 +177,7 @@ async fn the_entry_namespace_is_never_a_page_destination() {
     ] {
         let reply = probe(
             fixture.app(),
-            matrix_request("GET", path, None, None),
+            matrix_request("GET", path, None),
             BodyRead::Read,
         )
         .await;
@@ -202,17 +200,12 @@ async fn the_entry_namespace_is_never_a_page_destination() {
 
 /// Drive one documented row. Every branch asserts the class the doc names; a row that cannot be
 /// exercised in-process returns the reason instead of passing silently.
-async fn exercise_documented_row(
-    fixture: &Fixture,
-    session: &str,
-    row: &DocRow,
-) -> Option<&'static str> {
+async fn exercise_documented_row(fixture: &Fixture, row: &DocRow) -> Option<&'static str> {
     let uri = row.uri();
     match row.door {
         Door::Public => verify_public(fixture, row, &uri).await,
-        Door::CredentialInBody => verify_credential_in_body(fixture, row).await,
-        Door::Operator => verify_operator(fixture, session, row, &uri).await,
-        Door::DeviceToken => verify_device_token(fixture, session, row, &uri).await,
+        Door::Operator => verify_operator(fixture, row, &uri).await,
+        Door::DeviceToken => verify_device_token(fixture, row, &uri).await,
     }
 }
 
@@ -220,7 +213,7 @@ async fn exercise_documented_row(
 async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'static str> {
     let reply = probe(
         fixture.app(),
-        matrix_request(row.method, uri, None, None),
+        matrix_request(row.method, uri, None),
         BodyRead::Read,
     )
     .await;
@@ -242,113 +235,18 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 );
             }
         }
-        "/session" => {
-            assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
-            let probe_body = reply.json();
-            assert_eq!(
-                probe_body["authenticated"],
-                json!(false),
-                "{} says who nobody is",
-                row.label()
-            );
-            assert!(
-                probe_body.get("access").is_none(),
-                "/session carries no Access report: {probe_body}"
-            );
-        }
         other => panic!("a public row with no probe: {other}"),
     }
     None
 }
 
-/// A credential-in-body row needs no session, but a bad body is refused, never accepted.
-async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'static str> {
-    match row.path.as_str() {
-        "/auth" => {
-            let empty = probe(
-                fixture.app(),
-                matrix_request("POST", "/auth", None, Some(json!({}))),
-                BodyRead::Read,
-            )
-            .await;
-            assert_eq!(
-                empty.status,
-                StatusCode::UNAUTHORIZED,
-                "{} refuses an empty credential",
-                row.label()
-            );
-            let wrong = probe(
-                fixture.app(),
-                matrix_request(
-                    "POST",
-                    "/auth",
-                    None,
-                    Some(json!({ "token": "00".repeat(32) })),
-                ),
-                BodyRead::Read,
-            )
-            .await;
-            assert_eq!(
-                wrong.status,
-                StatusCode::UNAUTHORIZED,
-                "{} refuses a bad operator token",
-                row.label()
-            );
-            assert_eq!(
-                wrong.json()["error"],
-                json!("unauthorized"),
-                "{}",
-                row.label()
-            );
-        }
-        "/join" => {
-            // The join code is the credential: no session exists yet, and a missing or unknown
-            // code mints no principal.
-            let empty = probe(
-                fixture.app(),
-                matrix_request("POST", "/join", None, Some(json!({}))),
-                BodyRead::Read,
-            )
-            .await;
-            assert!(
-                empty.status.is_client_error(),
-                "{} refuses a missing code",
-                row.label()
-            );
-            let unknown = probe(
-                fixture.app(),
-                matrix_request(
-                    "POST",
-                    "/join",
-                    None,
-                    Some(json!({ "code": "00".repeat(32) })),
-                ),
-                BodyRead::Read,
-            )
-            .await;
-            assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", row.label());
-            assert_eq!(unknown.json()["error"], json!("join_code_denied"));
-        }
-        other => panic!("a credential-in-body row with no probe: {other}"),
-    }
-    None
-}
-
-/// The body a signed-in probe sends: the real shape where the handler reads one, `{}` elsewhere.
-fn operator_body(row: &DocRow) -> Option<Value> {
-    (row.method == "POST").then(|| json!({}))
-}
-
-/// An `OperatorSession` row: anonymous is 401, and a real session is not refused as anonymous.
-async fn verify_operator(
-    fixture: &Fixture,
-    session: &str,
-    row: &DocRow,
-    uri: &str,
-) -> Option<&'static str> {
+/// An `OperatorSession` row: anonymous is 401, and the in-process entry principal the entry
+/// dispatch verified opens the route (or is refused for a reason other than missing identity, such
+/// as `/installer/download` with no staged installer answering `no_installer`).
+async fn verify_operator(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'static str> {
     let anonymous = probe(
         fixture.app(),
-        matrix_request(row.method, uri, None, operator_body(row)),
+        matrix_request(row.method, uri, None),
         BodyRead::Read,
     )
     .await;
@@ -359,42 +257,33 @@ async fn verify_operator(
         row.label()
     );
 
-    // `/logout` ends the session it is given: hand it a fresh one so the rows after it still run.
-    let session = if row.path == "/logout" {
-        fixture.authenticate().await
-    } else {
-        session.to_owned()
-    };
     let signed_in = probe(
         fixture.app(),
-        matrix_request(row.method, uri, Some(&session), operator_body(row)),
+        with_entry_principal(matrix_request(row.method, uri, None)),
         BodyRead::Read,
     )
     .await;
     assert_ne!(
         signed_in.status,
         StatusCode::UNAUTHORIZED,
-        "{} accepts an operator session (got {})",
+        "{} accepts the entry principal (got {})",
         row.label(),
         signed_in.status
     );
     None
 }
 
-/// A device-token row: the channel takes a machine's token, so an operator session is refused too.
+/// A device-token row: the channel takes a machine's token, so no credential or a wrong bearer is
+/// refused before the upgrade.
 ///
 /// The channel is a real WebSocket upgrade, which a tower `oneshot` cannot carry (axum's extractor
 /// needs hyper's upgrade state): this is the one row driven over a loopback listener.
-async fn verify_device_token(
-    fixture: &Fixture,
-    session: &str,
-    row: &DocRow,
-    uri: &str,
-) -> Option<&'static str> {
+async fn verify_device_token(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'static str> {
     let server = TestServer::start(&fixture.console).await;
+    let wrong = "cd".repeat(32);
     for (credential, bearer) in [
         ("no credential", None),
-        ("an operator session", Some(session)),
+        ("a wrong bearer", Some(wrong.as_str())),
     ] {
         let mut request = format!("ws://{}{uri}", server.addr)
             .into_client_request()
@@ -420,7 +309,7 @@ async fn verify_device_token(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 8 pairs as a set, not just a count.
+/// is registered) this pins the 4 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let fixture = Fixture::new("route-method-matrix");
@@ -435,7 +324,7 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     }
 
     for (uri, methods) in &documented {
-        let request = matrix_request("PUT", uri, None, None);
+        let request = matrix_request("PUT", uri, None);
         let reply = probe(fixture.app(), request, BodyRead::Read).await;
         assert_eq!(
             reply.status,
@@ -513,7 +402,18 @@ fn every_registered_route_path_is_documented() {
             "{removed} left the console in T4b but is still documented"
         );
     }
-    assert_eq!(registered.len(), 8, "8 method+path pairs over 8 paths");
+    // C5c-5 retired the four console session rows: the hub entry is where a browser signs in.
+    for removed in ["/auth", "/session", "/logout", "/join"] {
+        assert!(
+            !registered.contains(removed),
+            "{removed} left the console in C5c-5 but is still registered"
+        );
+        assert!(
+            !documented.contains(removed),
+            "{removed} left the console in C5c-5 but is still documented"
+        );
+    }
+    assert_eq!(registered.len(), 4, "4 method+path pairs over 4 paths");
 }
 
 /// T4b: the retired console J rows are absent from this router, not merely undocumented. The hub
@@ -522,11 +422,10 @@ fn every_registered_route_path_is_documented() {
 #[tokio::test]
 async fn the_retired_j_routes_are_not_mounted_here() {
     let fixture = Fixture::new("retired-j-absent");
-    let session = fixture.authenticate().await;
     for path in RETIRED_J_PATHS {
         let reply = probe(
             fixture.app(),
-            matrix_request("GET", path, Some(&session), None),
+            matrix_request("GET", path, None),
             BodyRead::Read,
         )
         .await;
@@ -544,6 +443,71 @@ async fn the_retired_j_routes_are_not_mounted_here() {
             reply.body.is_empty(),
             "GET {path}: the retired row is a closed 404, got {:?}",
             String::from_utf8_lossy(&reply.body)
+        );
+    }
+}
+
+/// **C5c-5: THE CONSOLE KEEPS NO BROWSER SESSION.** `/auth`, `/session`, `/logout` and `/join` are
+/// retired from the console: the hub entry is where a browser signs in, and `/join` (member
+/// redemption) is retired per Q1. Absent from the registered paths, absent from the route doc, and
+/// every one answers the closed 404 with no `Allow` header — not a refusal that names methods.
+#[tokio::test]
+async fn the_retired_session_routes_are_not_mounted_here() {
+    const RETIRED: [(&str, &str); 4] = [
+        ("POST", "/auth"),
+        ("GET", "/session"),
+        ("POST", "/logout"),
+        ("POST", "/join"),
+    ];
+    let registered: std::collections::BTreeSet<String> =
+        summrise_console::Console::registered_route_paths()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    let documented: std::collections::BTreeSet<String> = documented_route_rows()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    for (_, path) in RETIRED {
+        assert!(
+            !registered.contains(path),
+            "{path} left the console in C5c-5 but is still registered"
+        );
+        assert!(
+            !documented.contains(path),
+            "{path} left the console in C5c-5 but docs/CONSOLE-ROUTES.md still documents it"
+        );
+    }
+
+    let fixture = Fixture::new("retired-session-routes-absent");
+    for (method, path) in RETIRED {
+        let body = (method == "POST").then(|| json!({ "token": "00".repeat(32) }));
+        let reply = probe(
+            fixture.app(),
+            matrix_request(method, path, body),
+            BodyRead::Read,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{method} {path} must not be a console route any more"
+        );
+        assert!(
+            reply.headers.get(header::ALLOW).is_none(),
+            "{method} {path}: a registered path would name its methods"
+        );
+        assert!(
+            reply.headers.get(header::LOCATION).is_none(),
+            "{method} {path}: a retired route does not redirect"
+        );
+        assert!(
+            reply.headers.get(header::SET_COOKIE).is_none(),
+            "{method} {path}: a retired route mints no cookie"
+        );
+        assert!(
+            reply.body.is_empty(),
+            "{method} {path}: the closed answer has no body"
         );
     }
 }
@@ -614,7 +578,6 @@ async fn the_moved_control_routes_are_not_mounted_here() {
     );
 
     let fixture = Fixture::new("moved-routes-absent");
-    let session = fixture.authenticate().await;
     for path in MOVED_PATHS {
         let uri = path
             .split('/')
@@ -626,7 +589,7 @@ async fn the_moved_control_routes_are_not_mounted_here() {
             .join("/");
         let reply = probe(
             fixture.app(),
-            matrix_request("GET", &uri, Some(&session), None),
+            matrix_request("GET", &uri, None),
             BodyRead::Read,
         )
         .await;

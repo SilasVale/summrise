@@ -1,11 +1,9 @@
-//! The operator identities every authenticated route extracts: who is asking
-//! ([`Operator`]) and the authenticated session ([`OperatorSession`]).
+//! The operator identity every authenticated route extracts: [`OperatorSession`].
 //!
-//! Split from `http.rs` as the contiguous extractor block: the identity types, the one label
-//! derivation the audit uses, and the `FromRequestParts` implementation that authenticates before
-//! a handler's body is read. The C1 mint's `MintCaller` extractor moved with the assertion-mint
-//! route to `summrise-control` (C3b of C5b M3b); the console's remaining routes take
-//! [`OperatorSession`].
+//! The console keeps no browser session: the one identity it believes is the
+//! [`crate::entry::EntryPrincipal`] the entry dispatch verified and inserted into the request it
+//! runs in-process. No header, cookie or route can produce that extension; the console's
+//! remaining operator rows (`/installer*`) take [`OperatorSession`].
 
 use std::net::SocketAddr;
 
@@ -13,16 +11,8 @@ use axum::extract::{ConnectInfo, MatchedPath};
 
 use super::{ApiError, AppState};
 
-/// Who the console believes is asking: a session, or an entry identity.
-pub(crate) struct Operator {
-    /// The verified email, when the entry assertion named one.
-    pub(super) email: Option<String>,
-    /// `"entry"` or `"session"`, for the probe and the audit.
-    pub(crate) via: &'static str,
-}
-
-/// An operator session, as an extractor: every route that takes this argument is authenticated
-/// before its body is read.
+/// An operator request, as an extractor: every route that takes this argument is authenticated
+/// before its body is read. The one identity is the entry principal extension.
 pub(crate) struct OperatorSession;
 
 #[axum::async_trait]
@@ -39,61 +29,100 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(address)| address.ip());
-        match state.operator_from(
-            &parts.headers,
-            parts.extensions.get::<crate::entry::EntryPrincipal>(),
-        ) {
-            Some(_operator) => Ok(OperatorSession),
-            None => {
-                let route = parts
-                    .extensions
-                    .get::<MatchedPath>()
-                    .map(|matched| matched.as_str().to_owned());
-                Err(state
-                    .refuse_attributed(
-                        &parts.headers,
-                        route.as_deref().unwrap_or("unknown"),
-                        peer,
-                        None,
-                        ApiError::unauthorized(),
-                        "unauthorized",
-                    )
-                    .await)
-            }
+        if state.identity_from(parts.extensions.get::<crate::entry::EntryPrincipal>()) {
+            return Ok(OperatorSession);
         }
+        let route = parts
+            .extensions
+            .get::<MatchedPath>()
+            .map(|matched| matched.as_str().to_owned());
+        Err(state
+            .refuse_attributed(
+                &parts.headers,
+                route.as_deref().unwrap_or("unknown"),
+                peer,
+                None,
+                ApiError::unauthorized(),
+                "unauthorized",
+            )
+            .await)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use axum::http::HeaderMap;
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
 
     use crate::workspace::PrincipalId;
 
-    /// The entry extension is believed before a session; a bare header never is.
-    /// (Moved from `entry.rs` when C4 deleted the unary entry arms; the identity read is the same.)
+    /// The entry extension is the only operator identity; a header, a bearer or a legacy cookie
+    /// never is. The console keeps no session to fall back to.
     #[tokio::test]
-    async fn the_entry_extension_is_believed_before_a_session() {
+    async fn the_entry_extension_is_the_only_identity() {
         let console = crate::http::test_support::real_console();
         let app = console.inner.clone();
         let entry = crate::entry::EntryPrincipal {
-            email: None,
             principal: PrincipalId::OWNER,
         };
-        let headers = HeaderMap::new();
-        let operator = app.identity_from(&headers, Some(&entry));
-        assert_eq!(operator.expect("the entry is an identity").via, "entry");
-        // A header alone is never an identity: an edge-supplied login is not a credential.
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-user", "someone".parse().unwrap());
-        let operator = app.identity_from(&headers, None);
-        assert!(operator.is_none(), "a header never makes an operator");
-        // An entry identity is an identity before any session.
+        assert!(
+            app.identity_from(Some(&entry)),
+            "the entry principal is an identity"
+        );
+        assert!(
+            !app.identity_from(None),
+            "without the entry principal nothing is an identity"
+        );
+
+        // A header/cookie/bearer alone is never an identity: the surviving operator route refuses
+        // an anonymous request and records the refusal.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/installer")
+            .header("x-forwarded-user", "operator@example.com")
+            .header(
+                "cf-access-jwt-assertion",
+                "eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImV2aWxAZXhhbXBsZS5jb20ifQ.x",
+            )
+            .header(header::AUTHORIZATION, format!("Bearer {}", "ab".repeat(32)))
+            .body(Body::empty())
+            .expect("a request");
+        let response = console
+            .router()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
         assert_eq!(
-            app.identity_from(&headers, Some(&entry))
-                .expect("the entry still wins")
-                .via,
-            "entry"
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "no header or bearer makes an operator"
+        );
+    }
+
+    /// The in-process entry principal the entry dispatch would insert opens the route.
+    #[tokio::test]
+    async fn the_entry_principal_opens_the_installer_route() {
+        let console = crate::http::test_support::real_console();
+        let mut request = Request::builder()
+            .method("GET")
+            .uri("/installer")
+            .body(Body::empty())
+            .expect("a request");
+        request
+            .extensions_mut()
+            .insert(crate::entry::EntryPrincipal {
+                principal: PrincipalId::OWNER,
+            });
+        let response = console
+            .router()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the entry principal is an operator"
         );
     }
 }

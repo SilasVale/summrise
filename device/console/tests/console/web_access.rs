@@ -1,9 +1,8 @@
 //! the web surface: sign-in, sessions, access headers and served pages.
 
 use crate::common::{
-    audit_lines, c1_assertions, denial_lines, get, get_with_cookie, hex, post_json, router_env,
-    send, send_bytes, send_text, send_with_headers, sign_in_cookie, Fixture, MINUTE_MS,
-    OPERATOR_TOKEN,
+    audit_lines, c1_assertions, get, hex, post_json, router_env, send, send_bytes, send_text,
+    send_with_headers, with_entry_principal, Fixture, DAY_MS, MINUTE_MS,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -23,14 +22,7 @@ use std::time::UNIX_EPOCH;
 /// them are gone, so naming one is an unknown argument (not a silently ignored value).
 #[test]
 fn retired_access_and_trusted_proxy_flags_are_unknown() {
-    let base = [
-        "--operator-token-file",
-        "op.token",
-        "--grant-key-file",
-        "grant.key",
-        "--data",
-        "data",
-    ];
+    let base = ["--grant-key-file", "grant.key", "--data", "data"];
     for (flag, value) in [
         ("--access-jwks", "jwks.json"),
         ("--access-aud", "aud"),
@@ -51,65 +43,10 @@ fn retired_access_and_trusted_proxy_flags_are_unknown() {
     }
 }
 
-/// C5c-4: the silent Access/trusted-proxy operator retired. Neither `/session` report nor
-/// `/logout` names an edge session, and a browser sign-out answers the empty object.
-#[tokio::test]
-async fn session_probe_has_no_access_report_and_logout_answers_empty() {
-    let fixture = Fixture::new("no-access-report");
-
-    let (status, body) = send(fixture.app(), get("/session", None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], false);
-    assert!(
-        body.get("access").is_none(),
-        "/session carries no Access report: {body}"
-    );
-
-    let cookie = sign_in_cookie(&fixture).await;
-    let (status, _headers, body) = send_with_headers(
-        fixture.app(),
-        Request::builder()
-            .method("GET")
-            .uri("/session")
-            .header(header::COOKIE, &cookie)
-            .body(Body::empty())
-            .expect("the request builds"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], true);
-    assert_eq!(body["via"], "session");
-    assert!(body.get("access").is_none(), "{body}");
-
-    let (status, headers, body) = send_with_headers(
-        fixture.app(),
-        Request::builder()
-            .method("POST")
-            .uri("/logout")
-            .header(header::COOKIE, &cookie)
-            .header(header::HOST, "console.test")
-            .header(header::ORIGIN, "http://console.test")
-            .body(Body::empty())
-            .expect("the request builds"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({}), "/logout answers an empty object");
-    assert!(
-        body.get("access_logout").is_none(),
-        "no edge logout URL is named: {body}"
-    );
-    assert!(
-        headers.get_all(header::SET_COOKIE).iter().any(|value| value
-            .to_str()
-            .is_ok_and(|cookie| cookie.starts_with("summrise_session=;"))),
-        "the session cookie is still cleared"
-    );
-}
-
-/// C5c-4 retired-behavior pin: a request carrying an Access assertion or the old trusted-proxy
-/// header is just a request. It names no operator, mints no session and is audited as no Access
-/// refusal — the only way in is an explicit credential presented to `/auth` or `/join`.
+/// C5c-4/C5c-5 retired-behavior pin: a request carrying an Access assertion or the old
+/// trusted-proxy header is just a request. It names no operator, mints no session and is audited
+/// as no Access refusal — the console believes only the entry principal the entry dispatch
+/// verified in-process, and it keeps no session route to exchange a credential at.
 #[tokio::test]
 async fn an_access_header_or_forwarded_user_never_becomes_an_operator() {
     let fixture = Fixture::new("retired-edge-headers");
@@ -128,35 +65,45 @@ async fn an_access_header_or_forwarded_user_never_becomes_an_operator() {
         Request::from_parts(parts, body)
     };
 
-    let (status, body) = send(fixture.app(), with_edge_headers(get("/session", None))).await;
+    let (status, body) = send(fixture.app(), with_edge_headers(get("/health"))).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["authenticated"], false,
-        "an edge header is not an identity: {body}"
+    assert!(
+        body.get("access_configured").is_none(),
+        "an edge header changes nothing /health reports: {body}"
     );
-    assert!(body.get("access").is_none(), "{body}");
 
-    let (status, _) = send(fixture.app(), with_edge_headers(get("/installer", None))).await;
+    let (status, _) = send(fixture.app(), with_edge_headers(get("/installer"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, headers, _) =
-        send_text(fixture.app(), with_edge_headers(get("/next", None))).await;
+    let (status, headers, _) = send_text(fixture.app(), with_edge_headers(get("/next"))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers.get(header::SET_COOKIE).is_none());
     assert!(headers.get(header::LOCATION).is_none());
 
-    let (status, headers, _) = send_text(
-        fixture.app(),
-        with_edge_headers(post_json("/auth", json!({}))),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(
-        headers.get(header::SET_COOKIE).is_none(),
-        "a header-only request mints no session"
-    );
+    // The retired session rows are closed 404s with edge headers too: nothing is minted or cleared.
+    for (label, request) in [
+        ("POST /auth", post_json("/auth", json!({}))),
+        ("GET /session", get("/session")),
+        ("POST /logout", post_json("/logout", json!({}))),
+        ("POST /join", post_json("/join", json!({}))),
+    ] {
+        let (status, headers, _) = send_text(fixture.app(), with_edge_headers(request)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}");
+        assert!(
+            headers.get(header::SET_COOKIE).is_none(),
+            "{label}: an edge header mints no session"
+        );
+        assert!(
+            headers.get(header::LOCATION).is_none(),
+            "{label}: nothing redirects"
+        );
+    }
 
     let lines = audit_lines(&fixture);
+    assert!(
+        lines.is_empty(),
+        "no sign-in and no Access refusal is audited: {lines:?}"
+    );
     assert!(
         lines.iter().all(|line| line["detail"] != "access refused"),
         "the retired Access refusal is never audited: {lines:?}"
@@ -167,7 +114,7 @@ async fn an_access_header_or_forwarded_user_never_becomes_an_operator() {
 #[tokio::test]
 async fn health_reports_no_access_configured_field() {
     let fixture = Fixture::new("health-no-access");
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         body.get("access_configured").is_none(),
@@ -180,8 +127,8 @@ async fn health_reports_no_access_configured_field() {
 #[tokio::test]
 async fn an_unknown_path_is_a_plain_404() {
     let fixture = Fixture::new("not-found");
-    // Unauthenticated: the 404 is the same answer whoever asks, so a typo never becomes a login wall.
-    let (status, headers, body) = send_text(fixture.app(), get("/next/no-such-page", None)).await;
+    // Anonymous: the 404 is the same answer whoever asks, so a typo never becomes a login wall.
+    let (status, headers, body) = send_text(fixture.app(), get("/next/no-such-page")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(
         headers
@@ -214,7 +161,7 @@ async fn the_console_serves_no_page_and_never_redirects_to_one() {
         "/activity",
         "/device/abc",
     ] {
-        let (status, headers, body) = send_text(fixture.app(), get(path, None)).await;
+        let (status, headers, body) = send_text(fixture.app(), get(path)).await;
         assert_eq!(
             status,
             StatusCode::NOT_FOUND,
@@ -235,123 +182,6 @@ async fn the_console_serves_no_page_and_never_redirects_to_one() {
     }
 }
 
-/// `/session` is a probe a client can call with the sign-in cookie; before this it could only see a
-/// bearer token, so `via: "session"` was unreachable and a signed-in browser read as signed out.
-#[tokio::test]
-async fn the_session_probe_sees_a_sign_in_cookie() {
-    let fixture = Fixture::new("session-probe-cookie");
-    let cookie = sign_in_cookie(&fixture).await;
-    let request = Request::builder()
-        .method("GET")
-        .uri("/session")
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .expect("the request builds");
-
-    let (status, body) = send(fixture.app(), request).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], true);
-    assert_eq!(body["via"], "session");
-}
-
-/// A sign-in leaves an audit line naming the way, and nothing about the credential. The typed
-/// operator token is the console's only way in: Access left with C5c-4, login codes moved to the
-/// hub entry's `/next`, and the console session itself retires in C5c-5.
-#[tokio::test]
-async fn each_way_in_writes_an_auth_line() {
-    let fixture = Fixture::new("auth-audit");
-
-    // The API's token exchange writes the row; the record is read directly because the console
-    // no longer mounts a J read route (T4b).
-    let session = fixture.authenticate().await;
-    assert_eq!(session.len(), 64, "the sign-in minted a session");
-
-    let rows = audit_lines(&fixture);
-    let details: Vec<&str> = rows
-        .iter()
-        .filter(|row| row["kind"] == "auth")
-        .filter_map(|row| row["detail"].as_str())
-        .collect();
-
-    assert!(
-        details.contains(&"token"),
-        "the token sign-in is in the audit: {details:?}"
-    );
-    // The row names the way in, never the secret it came with.
-    let text = format!("{rows:?}");
-    assert!(!text.contains(&hex(&OPERATOR_TOKEN)), "{text}");
-}
-
-/// C5c-2: the console no longer accepts a login code at `/auth`. A legacy `<data>/login.code`
-/// left by an older build is not read (or spent): `{"code":…}` is refused like an absent token,
-/// while the typed operator token remains the console's only way in.
-#[tokio::test]
-async fn a_console_login_code_is_no_longer_an_auth_credential() {
-    let fixture = Fixture::new("login-code-retired");
-    let data = &fixture.config.data;
-    let code = "a".repeat(64);
-    let login_code = data.join("login.code");
-    fs::write(
-        &login_code,
-        json!({ "code": code, "expires_at_ms": fixture.now_ms() + 2 * MINUTE_MS }).to_string(),
-    )
-    .expect("the legacy login code file");
-    let before = fs::read(&login_code).expect("the legacy file reads");
-
-    let (status, headers, body) =
-        send_with_headers(fixture.app(), post_json("/auth", json!({ "code": code }))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(body["error"], "unauthorized", "{body}");
-    assert!(
-        headers.get(header::SET_COOKIE).is_none(),
-        "a refused code sets no session cookie"
-    );
-    assert_eq!(
-        fs::read(&login_code).expect("the legacy file reads"),
-        before,
-        "the legacy login.code is untouched (never spent, never rewritten)"
-    );
-    assert!(
-        audit_lines(&fixture).is_empty(),
-        "a refused code writes no auth audit row"
-    );
-    let denied = denial_lines(&fixture);
-    assert_eq!(
-        denied.last().map(|row| row["detail"].clone()),
-        Some(json!("bad_operator_token")),
-        "the refusal is a bad-token denial: {denied:?}"
-    );
-
-    // A typed token of the wrong shape is refused the same way.
-    let (status, headers, body) = send_with_headers(
-        fixture.app(),
-        post_json("/auth", json!({ "token": "cd".repeat(32) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(body["error"], "unauthorized", "{body}");
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    assert!(audit_lines(&fixture).is_empty());
-
-    // The typed operator token is the only console credential left.
-    let (status, headers, body) = send_with_headers(
-        fixture.app(),
-        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        headers.get(header::SET_COOKIE).is_some(),
-        "a valid typed token still sets the session cookie"
-    );
-    assert_eq!(
-        audit_lines(&fixture).len(),
-        1,
-        "one auth row for the sign-in"
-    );
-}
-
 /// The page reads `features.service_uri` from this answer to decide whether the aggregate `device`
 /// argument accepts `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). It is a versioned
 /// capability number, not a boolean: `1` is the first version, and a page ignores a number it does
@@ -368,7 +198,7 @@ async fn health_advertises_the_service_uri_capability() {
     // asserting the whole features object.
     let _c1 = c1_assertions(false);
     let fixture = Fixture::new("health-features");
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     for (field, want) in [
         ("service_uri", 1),
@@ -412,7 +242,7 @@ async fn the_health_capability_is_absent_only_when_the_flag_is_explicitly_zero()
     let env = router_env();
     let fixture = Fixture::new("health-resolve-feature");
     let features = || async {
-        let (status, body) = send(fixture.app(), get("/health", None)).await;
+        let (status, body) = send(fixture.app(), get("/health")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body["features"].clone()
     };
@@ -450,7 +280,7 @@ async fn the_health_capability_is_absent_only_when_the_flag_is_explicitly_zero()
 async fn health_advertises_the_principal_assertion_capability() {
     let off = c1_assertions(false);
     let fixture = Fixture::new("health-assertion-feature-off");
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         body["features"].get("assertion").is_none(),
@@ -462,7 +292,7 @@ async fn health_advertises_the_principal_assertion_capability() {
 
     let _on = c1_assertions(true);
     let fixture = Fixture::new("health-assertion-feature-on");
-    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    let (status, body) = send(fixture.app(), get("/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body["features"]["assertion"],
@@ -472,65 +302,14 @@ async fn health_advertises_the_principal_assertion_capability() {
 }
 
 #[tokio::test]
-async fn the_session_store_keeps_at_most_thirty_two_sessions() {
-    let fixture = Fixture::new("session-cap");
-    let mut newest = String::new();
-    for _ in 0..=32 {
-        let (status, headers, _) = send_text(
-            fixture.app(),
-            post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        newest = headers
-            .get(header::SET_COOKIE)
-            .expect("a session cookie")
-            .to_str()
-            .expect("a cookie is ASCII")
-            .to_owned();
-    }
-
-    let text = fs::read_to_string(fixture.config.data.join("sessions.json"))
-        .expect("the sessions file is written");
-    let rows: Vec<Value> = serde_json::from_str(&text).expect("the file is JSON");
-    assert_eq!(rows.len(), 32, "the store is bounded");
-
-    let cookie = newest.split(';').next().expect("the name=value pair");
-    let (status, _, body) = send_text(fixture.app(), get_with_cookie("/session", cookie)).await;
-    assert_eq!(status, StatusCode::OK);
-    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
-    assert_eq!(
-        probe["authenticated"],
-        json!(true),
-        "the newest session is the one kept: {body}"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn the_session_file_is_readable_only_by_its_owner() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = Fixture::new("session-mode");
-    let _ = sign_in_cookie(&fixture).await;
-
-    let mode = fs::metadata(fixture.config.data.join("sessions.json"))
-        .expect("the sessions file exists")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o600, "a session hash is credential-grade");
-}
-
-#[tokio::test]
 async fn no_console_answer_is_cacheable() {
-    // A cached `/session` outlives a login, and a cached 404 or closed page path outlives a deploy:
-    // every answer the console gives carries `Cache-Control: no-store`.
+    // A cached answer outlives a deploy, and a cached 404 or closed page path outlives a route
+    // removal: every answer the console gives carries `Cache-Control: no-store`.
     let fixture = Fixture::new("no-store");
 
     // The console serves no page: the closed 404s are no-store too.
     for uri in ["/", "/app", "/next", "/events", "/favicon.ico"] {
-        let (status, headers, _) = send_with_headers(fixture.app(), get(uri, None)).await;
+        let (status, headers, _) = send_with_headers(fixture.app(), get(uri)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(
             headers
@@ -542,8 +321,8 @@ async fn no_console_answer_is_cacheable() {
     }
 
     for (uri, request) in [
-        ("/session", get("/session", None)),
-        ("/health", get("/health", None)),
+        ("/health", get("/health")),
+        ("/installer", with_entry_principal(get("/installer"))),
     ] {
         let (status, headers, _) = send_with_headers(fixture.app(), request).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
@@ -557,144 +336,18 @@ async fn no_console_answer_is_cacheable() {
     }
 }
 
-/// The JSON sign-in is the page's door too: it sets the same page cookie, and a request carrying only
-/// that cookie is an operator session. This is what keeps a bearer out of the page's JavaScript and a
-/// reload from asking for the 64-character operator token again.
+/// The console refuses framing on every surviving row, not only on the sign-in surface it retired
+/// in C5c-5: a clickjacked installer download or health answer is still the console answering as
+/// someone else's page. The global `no_store` layer adds `X-Frame-Options: DENY` to every answer.
 #[tokio::test]
-async fn the_api_sign_in_sets_the_session_cookie_and_a_cookie_alone_is_a_session() {
-    let fixture = Fixture::new("api-signin-cookie");
-    let (status, headers, _) = send_text(
-        fixture.app(),
-        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let cookie = headers
-        .get(header::SET_COOKIE)
-        .expect("the sign-in sets the page cookie")
-        .to_str()
-        .expect("a cookie is ASCII")
-        .to_owned();
-    assert!(cookie.contains("HttpOnly"), "{cookie}");
-    assert!(cookie.contains("SameSite=Lax"), "{cookie}");
-    assert!(
-        cookie.contains("Path=/"),
-        "the page and its JSON API share one cookie: {cookie}"
-    );
-    let pair = cookie
-        .split(';')
-        .next()
-        .expect("the name=value pair")
-        .to_owned();
-
-    // No Authorization header in anything below: the cookie is the credential.
-    let (status, _, body) = send_text(fixture.app(), get_with_cookie("/session", &pair)).await;
-    assert_eq!(status, StatusCode::OK);
-    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
-    assert_eq!(probe["authenticated"], json!(true), "{body}");
-
-    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/installer", &pair)).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "an operator route accepts the cookie alone"
-    );
-
-    let logout = Request::builder()
-        .method("POST")
-        .uri("/logout")
-        .header(header::COOKIE, pair.as_str())
-        .header(header::HOST, "console.test")
-        .header(header::ORIGIN, "http://console.test")
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, headers, _) = send_text(fixture.app(), logout).await;
-    assert_eq!(status, StatusCode::OK);
-    let cleared = headers
-        .get(header::SET_COOKIE)
-        .expect("the sign-out clears the cookie")
-        .to_str()
-        .expect("a cookie is ASCII")
-        .to_owned();
-    assert!(cleared.contains("Max-Age=0"), "{cleared}");
-    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/installer", &pair)).await;
-    assert_eq!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "the ended session is not a session"
-    );
-}
-
-#[tokio::test]
-async fn the_session_cookie_is_secure_by_default_except_plain_loopback() {
-    let fixture = Fixture::new("session-cookie-secure");
-    let mut request = post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) }));
-    request.headers_mut().insert(
-        axum::http::HeaderName::from_static("x-forwarded-proto"),
-        axum::http::HeaderValue::from_static("https"),
-    );
-    let (status, headers, _) = send_text(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::OK);
-    let cookie = headers
-        .get(header::SET_COOKIE)
-        .expect("a cookie")
-        .to_str()
-        .expect("ASCII");
-    assert!(cookie.contains("Secure"), "{cookie}");
-
-    // CSRF-1 G-SEC2/G-SEC8: automatic mode is Secure by default now, even with
-    // no forwarded-proto signal and no Host to recognise as loopback. A
-    // plaintext deployment that loses the cookie sets
-    // SUMMRISE_CONSOLE_SECURE_COOKIE=0 (the startup-warned escape hatch).
-    let (status, headers, _) = send_text(
-        fixture.app(),
-        post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let cookie = headers
-        .get(header::SET_COOKIE)
-        .expect("a cookie")
-        .to_str()
-        .expect("ASCII");
-    assert!(
-        cookie.contains("Secure"),
-        "automatic mode fails closed without an https signal: {cookie}"
-    );
-
-    // The one automatic exception: plain-HTTP loopback development (G-SEC3).
-    let mut request = post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) }));
-    request
-        .headers_mut()
-        .insert(header::HOST, "localhost:7738".parse().unwrap());
-    let (status, headers, _) = send_text(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::OK);
-    let cookie = headers
-        .get(header::SET_COOKIE)
-        .expect("a cookie")
-        .to_str()
-        .expect("ASCII");
-    assert!(
-        !cookie.contains("Secure"),
-        "plain loopback development keeps working without Secure: {cookie}"
-    );
-}
-
-/// The console refuses framing on the sign-in surface: a clickjacked token box is the one way this
-/// small surface can leak the operator secret. The page half retired with the console page (C5c-3);
-/// these rows stay until C5c-5 retires the console session.
-#[tokio::test]
-async fn the_console_refuses_framing_on_the_sign_in() {
-    let fixture = Fixture::new("console-frame-sign-in");
+async fn the_console_refuses_framing_on_every_surviving_row() {
+    let fixture = Fixture::new("console-frame");
     for (label, request) in [
-        ("POST /auth", post_json("/auth", json!({}))),
-        ("GET /session", get("/session", None)),
+        ("GET /health", get("/health")),
+        ("GET /installer", with_entry_principal(get("/installer"))),
     ] {
         let (status, headers, _) = send_text(fixture.app(), request).await;
-        assert!(
-            status == StatusCode::OK || status == StatusCode::UNAUTHORIZED,
-            "{label}: {status}"
-        );
+        assert_eq!(status, StatusCode::OK, "{label}");
         assert_eq!(
             headers
                 .get("x-frame-options")
@@ -707,53 +360,203 @@ async fn the_console_refuses_framing_on_the_sign_in() {
     }
 }
 
-/// The operator's own scope is `["*"]`, and the proxy must read that as a wildcard: an exact
-/// comparison here silently refused every grantless `tools/call` while the page had already stopped
-/// signing grants.
+/// **C5c-5: THE CONSOLE KEEPS NO BROWSER SESSION.** `/auth`, `/session`, `/logout` and `/join`
+/// are retired rows, not closed doors: the hub entry is where a browser signs in (`POST /auth`,
+/// `GET /next`, `GET /session`, `POST /logout`). A legacy `sessions.json` row and its bearer/cookie
+/// are never read, a legacy `login.code` is never touched, and the console writes none of these
+/// files and no `auth` audit line.
 #[tokio::test]
-async fn a_session_survives_a_console_restart() {
-    // Every deploy used to sign the operator out, because sessions were memory only. A session is
-    // written to `<data>/sessions.json` now, and the token itself never is.
-    let fixture = Fixture::new("session-restart");
-    let cookie = sign_in_cookie(&fixture).await;
+async fn the_console_keeps_no_browser_session() {
+    let fixture = Fixture::new("no-browser-session");
+    let data = &fixture.config.data;
+    let workspace: Value = serde_json::from_slice(
+        &fs::read(data.join("workspace.json")).expect("the workspace file exists"),
+    )
+    .expect("the workspace is JSON");
+    let workspace_id = workspace["id"].as_str().expect("a workspace id").to_owned();
 
-    let restarted = fixture.restart();
-    let (status, _, body) =
-        send_text(restarted.router(), get_with_cookie("/session", &cookie)).await;
-    assert_eq!(status, StatusCode::OK);
-    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
+    // A signed-in row an older console build left behind: a live, well-formed session for this
+    // workspace. It must never be accepted and the file must never be rewritten.
+    let stale_token = "ab".repeat(32);
+    let stale_token_bytes: [u8; 32] = [0xab; 32];
+    let sessions = data.join("sessions.json");
+    let seeded = json!([{
+        "token_hash": hex(&Sha256::digest(stale_token_bytes)),
+        "csrf": hex(&[0x22; 32]),
+        "expires_at_ms": fixture.now_ms() + DAY_MS,
+        "workspace": workspace_id,
+        "role": "admin",
+        "principal": "00".repeat(32),
+    }]);
+    fs::write(&sessions, seeded.to_string()).expect("the legacy sessions file");
+    let seeded_before = fs::read(&sessions).expect("the legacy file reads");
+
+    // A legacy login code at the old console path: never read, never spent.
+    let login_code = data.join("login.code");
+    let code = "a".repeat(64);
+    fs::write(
+        &login_code,
+        json!({ "code": code, "expires_at_ms": fixture.now_ms() + MINUTE_MS }).to_string(),
+    )
+    .expect("the legacy login code file");
+    let code_before = fs::read(&login_code).expect("the legacy file reads");
+
+    // Nothing that was a session route is a console route: no answer is a refusal, a redirect or a
+    // cookie — each is the router's closed 404 with an empty body and no credential surface.
+    let retired: Vec<(&str, Request<Body>)> = vec![
+        (
+            "POST /auth (valid-looking token)",
+            post_json("/auth", json!({ "token": hex(&[0x11; 32]) })),
+        ),
+        (
+            "POST /auth (bad token)",
+            post_json("/auth", json!({ "token": "00".repeat(32) })),
+        ),
+        (
+            "POST /auth (legacy code)",
+            post_json("/auth", json!({ "code": code })),
+        ),
+        ("GET /session", get("/session")),
+        (
+            "GET /session (stale cookie)",
+            Request::builder()
+                .method("GET")
+                .uri("/session")
+                .header(header::COOKIE, format!("summrise_session={stale_token}"))
+                .body(Body::empty())
+                .expect("the request builds"),
+        ),
+        (
+            "POST /logout (no credential)",
+            Request::builder()
+                .method("POST")
+                .uri("/logout")
+                .body(Body::empty())
+                .expect("the request builds"),
+        ),
+        (
+            "POST /logout (stale cookie)",
+            Request::builder()
+                .method("POST")
+                .uri("/logout")
+                .header(header::COOKIE, format!("summrise_session={stale_token}"))
+                .body(Body::empty())
+                .expect("the request builds"),
+        ),
+        (
+            "POST /join",
+            post_json("/join", json!({ "code": "00".repeat(32) })),
+        ),
+    ];
+    for (label, request) in retired {
+        let (status, headers, body) = send_with_headers(fixture.app(), request).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{label}: a retired route answers the closed 404, not a session refusal"
+        );
+        assert!(
+            headers.get(header::SET_COOKIE).is_none(),
+            "{label}: no route mints or clears a cookie"
+        );
+        assert!(
+            headers.get(header::LOCATION).is_none(),
+            "{label}: no route redirects"
+        );
+        assert!(
+            headers.get(header::ALLOW).is_none(),
+            "{label}: an unregistered path names no methods"
+        );
+        assert!(body.is_null(), "{label}: the closed answer has no body");
+    }
+
+    // A stale session credential is not an identity: neither its bearer nor its cookie opens the
+    // surviving operator route.
+    let bearer = Request::builder()
+        .method("GET")
+        .uri("/installer")
+        .header(header::AUTHORIZATION, format!("Bearer {stale_token}"))
+        .body(Body::empty())
+        .expect("the request builds");
+    let (status, _) = send(fixture.app(), bearer).await;
     assert_eq!(
-        probe["authenticated"],
-        json!(true),
-        "the restarted console accepts the cookie: {body}"
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a legacy sessions.json bearer is never accepted"
+    );
+    let cookie = Request::builder()
+        .method("GET")
+        .uri("/installer")
+        .header(header::COOKIE, format!("summrise_session={stale_token}"))
+        .body(Body::empty())
+        .expect("the request builds");
+    let (status, _) = send(fixture.app(), cookie).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a legacy sessions.json cookie is never accepted"
     );
 
-    // The session file holds hashes, not tokens.
-    let file =
-        std::fs::read_to_string(fixture.config.data.join("sessions.json")).expect("the file");
+    // No way in wrote an `auth` line, nothing wrote `sessions.json`, and the pre-seeded legacy
+    // files are exactly the bytes they were.
     assert!(
-        !file.contains(&cookie["summrise_session=".len()..]),
-        "{file}"
+        audit_lines(&fixture).is_empty(),
+        "no sign-in audit line is written: {:?}",
+        audit_lines(&fixture)
     );
-    assert!(file.contains("token_hash"), "{file}");
-}
+    assert_eq!(
+        fs::read(&sessions).expect("the legacy sessions file still reads"),
+        seeded_before,
+        "the console never rewrote the legacy sessions file"
+    );
+    assert_eq!(
+        fs::read(&login_code).expect("the legacy login code still reads"),
+        code_before,
+        "the console never spent or rewrote the legacy login code"
+    );
+    // Recursively, under the whole data directory: the console created no `sessions.json` of its
+    // own (the one above is the legacy row this test wrote).
+    let mut found = Vec::new();
+    let mut stack = vec![data.clone()];
+    while let Some(directory) = stack.pop() {
+        for entry in fs::read_dir(&directory).expect("the data directory reads") {
+            let entry = entry.expect("a directory entry");
+            let path = entry.path();
+            if entry.file_type().expect("a file type").is_dir() {
+                stack.push(path);
+            } else if path.file_name().is_some_and(|name| name == "sessions.json") {
+                found.push(path);
+            }
+        }
+    }
+    assert_eq!(
+        found,
+        vec![sessions.clone()],
+        "only the legacy file this test seeded exists; no sign-in wrote a second one"
+    );
 
-#[tokio::test]
-async fn a_session_expires_after_its_lifetime() {
-    let fixture = Fixture::new("session-expiry");
-    let cookie = sign_in_cookie(&fixture).await;
-
-    // One minute short of the month: the session still works.
-    fixture.advance_ms(30 * 24 * 60 * 60 * 1000 - 60_000);
-    let (_, _, body) = send_text(fixture.app(), get_with_cookie("/session", &cookie)).await;
-    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
-    assert_eq!(probe["authenticated"], json!(true), "{body}");
-
-    // A minute past it: the session is no longer an identity.
-    fixture.advance_ms(120_000);
-    let (_, _, body) = send_text(fixture.app(), get_with_cookie("/session", &cookie)).await;
-    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
-    assert_eq!(probe["authenticated"], json!(false), "{body}");
+    // Restarting the console changes nothing either: stale rows stay unread, the file stays put.
+    let restarted = fixture.restart();
+    let (status, _) = send(
+        restarted.router(),
+        Request::builder()
+            .method("GET")
+            .uri("/installer")
+            .header(header::AUTHORIZATION, format!("Bearer {stale_token}"))
+            .body(Body::empty())
+            .expect("the request builds"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a restart does not read the legacy sessions file"
+    );
+    assert_eq!(
+        fs::read(&sessions).expect("the legacy sessions file still reads"),
+        seeded_before,
+        "a restart never rewrites the legacy sessions file"
+    );
 }
 
 // ---- the release installer the console was given ---------------------------------------------
@@ -787,7 +590,6 @@ fn set_modified(path: &Path, seconds: u64) {
 #[tokio::test]
 async fn the_installer_routes_report_and_serve_the_file_the_console_was_given() {
     let fixture = Fixture::new("installer-facts");
-    let session = fixture.authenticate().await;
     write_installer(
         &fixture.config.data,
         "SummriseSetup-0.3.9.exe",
@@ -795,7 +597,7 @@ async fn the_installer_routes_report_and_serve_the_file_the_console_was_given() 
     );
 
     let (status, headers, body) =
-        send_with_headers(fixture.app(), get("/installer", Some(&session))).await;
+        send_with_headers(fixture.app(), with_entry_principal(get("/installer"))).await;
     assert_eq!(status, StatusCode::OK, "the facts: {body}");
     assert_eq!(body["available"], json!(true), "{body}");
     assert_eq!(body["filename"], json!("SummriseSetup-0.3.9.exe"));
@@ -819,8 +621,11 @@ async fn the_installer_routes_report_and_serve_the_file_the_console_was_given() 
         "an installer's facts are as fresh as the directory"
     );
 
-    let (status, headers, bytes) =
-        send_bytes(fixture.app(), get("/installer/download", Some(&session))).await;
+    let (status, headers, bytes) = send_bytes(
+        fixture.app(),
+        with_entry_principal(get("/installer/download")),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, INSTALLER_BYTES, "the download is the exact file");
     assert_eq!(
@@ -850,15 +655,17 @@ async fn the_installer_routes_report_and_serve_the_file_the_console_was_given() 
 #[tokio::test]
 async fn with_no_installer_the_routes_say_so_instead_of_failing() {
     let fixture = Fixture::new("installer-missing");
-    let session = fixture.authenticate().await;
 
     let (status, _, body) =
-        send_with_headers(fixture.app(), get("/installer", Some(&session))).await;
+        send_with_headers(fixture.app(), with_entry_principal(get("/installer"))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "available": false }));
 
-    let (status, headers, body) =
-        send_with_headers(fixture.app(), get("/installer/download", Some(&session))).await;
+    let (status, headers, body) = send_with_headers(
+        fixture.app(),
+        with_entry_principal(get("/installer/download")),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({ "error": "no_installer" }));
     assert_eq!(
@@ -875,7 +682,6 @@ async fn with_no_installer_the_routes_say_so_instead_of_failing() {
 #[tokio::test]
 async fn the_newest_installer_by_mtime_is_the_one_both_routes_answer_with() {
     let fixture = Fixture::new("installer-newest");
-    let session = fixture.authenticate().await;
     let older = write_installer(
         &fixture.config.data,
         "SummriseSetup-9.9.9.exe",
@@ -890,21 +696,26 @@ async fn the_newest_installer_by_mtime_is_the_one_both_routes_answer_with() {
     set_modified(&newer, 2_000);
 
     let (status, _, body) =
-        send_with_headers(fixture.app(), get("/installer", Some(&session))).await;
+        send_with_headers(fixture.app(), with_entry_principal(get("/installer"))).await;
     assert_eq!(status, StatusCode::OK, "the facts: {body}");
     assert_eq!(body["filename"], json!("SummriseSetup-0.0.1.exe"));
     assert_eq!(body["version"], json!("0.0.1"));
     assert_eq!(body["size_bytes"], json!(b"the newer release".len()));
 
-    let (status, _, bytes) =
-        send_bytes(fixture.app(), get("/installer/download", Some(&session))).await;
+    let (status, _, bytes) = send_bytes(
+        fixture.app(),
+        with_entry_principal(get("/installer/download")),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, b"the newer release");
 }
 
-/// Both routes are the operator's: an unauthenticated read of either gets no facts and no bytes.
+/// Both routes are the operator's: an anonymous read of either gets no facts and no bytes,
+/// and the entry principal the entry dispatch verified in-process opens both. No header, cookie or
+/// bearer can stand in for it.
 #[tokio::test]
-async fn the_installer_routes_need_the_operator_session() {
+async fn the_installer_routes_need_the_entry_principal() {
     let fixture = Fixture::new("installer-auth");
     write_installer(
         &fixture.config.data,
@@ -912,10 +723,22 @@ async fn the_installer_routes_need_the_operator_session() {
         INSTALLER_BYTES,
     );
 
-    let (status, _, body) = send_with_headers(fixture.app(), get("/installer", None)).await;
+    let (status, _, body) = send_with_headers(fixture.app(), get("/installer")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], json!("unauthorized"));
 
-    let (status, _, _) = send_bytes(fixture.app(), get("/installer/download", None)).await;
+    let (status, _, _) = send_bytes(fixture.app(), get("/installer/download")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _, body) =
+        send_with_headers(fixture.app(), with_entry_principal(get("/installer"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["available"], json!(true));
+    let (status, _, bytes) = send_bytes(
+        fixture.app(),
+        with_entry_principal(get("/installer/download")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, INSTALLER_BYTES);
 }

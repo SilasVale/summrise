@@ -128,7 +128,8 @@ fn newest_installer_up_to(data: &std::path::Path, max_bytes: u64) -> Option<Inst
 /// The version is the filename's; the size and sha256 are the bytes the download would serve.
 /// Nothing is cached and nothing is invented: a missing directory, and a file that vanished or
 /// grew between selection and read, are the same `{"available": false}` answer the page can state
-/// honestly.
+/// honestly. Both rows take the entry-principal [`OperatorSession`] gate: the console keeps no
+/// browser session and reads no cookie or bearer.
 pub(super) async fn installer_facts(
     State(app): State<AppState>,
     _: OperatorSession,
@@ -158,9 +159,9 @@ pub(super) async fn installer_facts(
 
 /// `GET /installer/download`: the same file `/installer` described, as an attachment.
 ///
-/// The page's link is same-origin, so the browser sends the HttpOnly session cookie and the gate
-/// is the one every operator route has; the global middleware adds `no-store`. No installer is a
-/// JSON 404 with a stable code, which the page can tell from an edge refusal.
+/// The caller is the entry principal the hub entry verified; the gate is the one every operator
+/// route has, and the global middleware adds `no-store`. No installer is a JSON 404 with a stable
+/// code, which the page can tell from an edge refusal.
 pub(super) async fn installer_download(
     State(app): State<AppState>,
     _: OperatorSession,

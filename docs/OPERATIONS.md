@@ -407,12 +407,8 @@ front (`oldest_seq > 1`) is retention, not loss. Every read — `/audit`, `/audi
 `/audit/export`, the live activity stream — is by `seq`, newest first; a day read whose early lines
 were pruned reports `since` instead of passing a partial day off as the whole day.
 
-> **Origin note (T4b).** The console no longer mounts `/audit*`, `/journal/*` or `/denials`; the
-> hub entry's audit index serves them. The console-host `127.0.0.1:19000` commands in this section
-> are historical pre-T4b examples — read these routes from the hub entry origin with the entry's
-> session/cookie instead.
-
-**What `/audit/source` reports.** `GET /audit/source` needs an operator session and is read-only
+**What `/audit/source` reports.** `GET /audit/source` is the hub entry's read (the console J rows
+retired in T4b): it needs the entry assertion cookie of a signed-in hub operator and is read-only
 (it writes no audit row). It answers one JSON object:
 
 | Field | Meaning |
@@ -424,17 +420,19 @@ were pruned reports `since` instead of passing a partial day off as the whole da
 | `rotations` | always `0` in the record build (kept for the page's shape) |
 | `rotated` | omitted in the record build |
 
-The read-only check, on the console host:
+The read-only check, at the hub origin:
 
 ```bash
-# exchange the operator token for a session, then read the source facts
-curl -s -X POST http://127.0.0.1:19000/auth -H 'content-type: application/json' \
-  -d "{\"token\":\"$(cat operator.token)\"}" | jq -r .token > session
-curl -s http://127.0.0.1:19000/audit/source -H "Authorization: Bearer $(cat session)"
+# sign in at the hub entry with the typed operator token, then read the source facts
+curl -s -c jar -X POST https://console.saisi.online/auth -H 'content-type: application/json' \
+  -d "{\"token\":\"$(cat <hub-data>/secrets/operator.token)\"}" >/dev/null
+curl -s -b jar https://console.saisi.online/audit/source
 ```
 
-A browser's explicit session cookie works the same way once the operator has signed in:
-`curl -s -b 'summrise_session=…' http://127.0.0.1:19000/audit/source`.
+A login link signs a browser in the same way: `summrise-device --login-link <entry-origin> --data
+<hub-data>` prints an entry URL whose `GET /next` sets the two HttpOnly entry cookies, and the
+browser then reads `/audit/source` at the hub origin. The console has no `/auth`, `/session`,
+`/logout` or session cookie any more (C5c-5), so a console URL cannot perform this read.
 
 **Expected steady state.** `rotations: 0`; `newest_ts_ms` at the last authenticated action;
 `oldest_ts_ms` at the earliest retained row, moving forward whenever pruning runs; `bytes` may sit
@@ -445,7 +443,7 @@ payload budget, not by the file size.
 **How a stuck rotation looks.** `bytes > max_bytes` with `rotations: 0` was the JSONL build's
 signature of a rotation that never ran: the current file had passed its cap and no rotated
 generation existed. In the record build `rotations` is always `0`, so that pair alone proves
-nothing. Sample `/audit/source` twice, minutes apart, while the console is serving calls:
+nothing. Sample `/audit/source` twice, minutes apart, while the hub is serving calls:
 
 - healthy: `newest_ts_ms` advances, and `oldest_ts_ms` advances too once the budget is full (or
   `bytes` stays bounded while it does not);
@@ -453,9 +451,9 @@ nothing. Sample `/audit/source` twice, minutes apart, while the console is servi
   samples.
 
 On a stuck sample, keep both answers and the sizes of `audit.db` and `audit.db-wal`, then restart
-the console ([console-deploy.md](console-deploy.md) has the start and rollback commands). Never
-delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
-part of it.
+the hub ([console-deploy.md](console-deploy.md) has the start and rollback commands). Never
+delete or rename `audit.db` by hand: it is the record, the hub holds it open, and the WAL is part
+of it.
 
 ## The hub entry (page, identity and doors)
 
@@ -505,16 +503,18 @@ compiled into the binary and served by the entry.
   nonce, `issued_at_ms` with its mesh identity key (`<data>/identity.key`); a page pins
   `device_id`. `tls.mode` is `proxy` because TLS is the proxy's; the entry never reads a
   certificate. A missing nonce is `400 nonce_required`.
-- `POST /auth` (`{"token":…}` or `{"code":…}`) and `GET /next?code=…` are the entry's sign-in
-  routes, origin-checked; `/auth` requires `Content-Type: application/json`. A valid typed token
-  or a live one-time login code is exchanged through the hub control identity and answers with
-  the two HttpOnly cookies (`POST /auth` answers `200 {token, expires_at_ms}`; `GET /next`
-  answers `303 /` carrying both cookies); a wrong, expired, spent or foreign-workspace credential
-  answers `401 entry_auth_required` with no cookie. `GET /next` without a code (or with an empty
-  one) is a plain navigation and answers `303 /` with no cookie and no exchange. A cross-site
-  `GET /next` or `POST /auth` is `403 entry_cross_origin` before the code is spent; a malformed
-  body or a missing JSON content type answers 400/415 `bad_request`. The operator routes that
-  mint codes and tokens are the in-process control mount, behind the assertion cookie.
+- `POST /auth` (`{"token":"<64 hex>"}` or `{"code":"<64 hex>"}`) and `GET /next?code=<64 hex>` are
+  the entry's sign-in routes, origin-checked; `/auth` requires `Content-Type: application/json`.
+  A typed operator token or a live one-time login code is exchanged through the hub control
+  identity for a workspace assertion and a refresh credential: `POST /auth` answers `200 {token,
+  expires_at_ms}` and `GET /next` answers `303 /`, both carrying the two `HttpOnly; Secure;
+  SameSite=Lax; Path=/` cookies (`summrise_entry`, `summrise_entry_refresh`). A wrong, expired,
+  spent or foreign-workspace credential answers `401 entry_auth_required` with no cookie. `GET
+  /next` without a code (or with an empty one) is a plain navigation and answers `303 /` with no
+  cookie and no exchange. A cross-site `GET /next` or `POST /auth` is `403 entry_cross_origin`
+  before the code is spent; a malformed body or a missing JSON content type answers 400/415
+  `bad_request`. The operator routes that mint codes and tokens are the in-process control
+  mount, behind the assertion cookie.
 - `GET /events` is the entry-local event feed; without the assertion cookie it answers
   `401 {"error":"entry_auth_required","route":"events.stream","status":401}`.
 - Control rows (`/workspace`, `/workspace/policy`, …) and the MCP doors are mounted in-process on
@@ -534,8 +534,8 @@ compiled into the binary and served by the entry.
 `<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
 (`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`), with the same retention rule
 as above (one record, oldest rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is
-written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows
-and the hub entry's MCP call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
+written through one `AuditLog` handle: control actions (`ControlAudit`) and the hub entry's MCP
+call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
 and `/audit/day` at the hub origin read it in-process; `/fleet`'s `today` counts the same day through
 the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot disagree.
 
@@ -600,6 +600,7 @@ is given the public root anchor and certificates the holder signed.
     "subkey_key_file": "secrets/epoch-1.seed",
     "subkey_certificate_file": "secrets/epoch-1.cert.json",
     "root_public_key_file": "secrets/root.pub",
+    "operator_token_file": "secrets/operator.token",
     "min_epoch": 1
   }
 }
@@ -611,6 +612,12 @@ is given the public root anchor and certificates the holder signed.
   they must be equal (`root_anchor_mismatch`). A placeholder build (no build pin) with a configured
   anchor is allowed. The anchor file is one 64-lowercase-hex Ed25519 public key with an optional
   trailing newline; no ownership or mode requirement.
+- **Operator token path:** `control.operator_token_file` is optional and relative to `<data>`
+  (no `..`, outside `control.store_dir`); omitted it defaults to
+  `<data>/secrets/operator.token`. `install-hub.sh` renders
+  `operator_token_file: "secrets/operator.token"`. The file is the typed sign-in credential
+  (`0600`, 64 lowercase hex); a missing, malformed or world-readable file refuses
+  `bad_credential` without naming the fault on the wire.
 - **Subkey custody:** the hub holds only the epoch subkey seed (`0600`, owner `summrise`) and the
   root-signed certificate JSON (`secrets/epoch-N.cert.json`). A certificate lives at most 7 days
   (`MAX_SUBKEY_CERT_AGE_MS`); renew or rotate before it expires. Missing, unreadable, malformed,
@@ -805,7 +812,16 @@ bash scripts/deploy/test-shell-tools.sh
 A hub's browser signs in at the **hub entry**, never through a console link: there is no console
 process, console URL or console token in the sign-in path, and no console `/auth`, `/next`,
 `/session` or `/logout` dependency. The entry keeps `entry-sessions.json` as its only browser
-session file; `sessions.json` is never created.
+session file; `sessions.json` is never created. The C5c-5 console build keeps no browser session of
+its own: `/auth`, `/session`, `/logout` and `/join` answer a closed 404 there (no `Allow`, no
+`Location`, no `Set-Cookie`), it reads no `summrise_session` cookie or bearer as an operator, and it
+never reads, writes or migrates `sessions.json` (the legacy reader in
+`device/console/src/migration.rs` names it only for snapshot/rollback and dies with the crate in
+C5e). A legacy console `<data>/sessions.json` is therefore ignored at cutover; old console sessions
+die, and hub browsers hold only the entry's `entry-sessions.json` plus control's
+`<control>/refresh.json`. `/join` (member redemption) is retired (Q1): `/members/join-codes`
+issuance remains at control, no hub-entry `/join` exists, and a join code is not an exchange
+credential.
 
 - **Credentials.** `POST /auth` takes exactly one of `{"token": "<64 hex>"}` or
   `{"code": "<64 hex>"}`; `GET /next?code=` redeems the same one-time code and lands on `/`
@@ -813,9 +829,10 @@ session file; `sessions.json` is never created.
   with no cookie and no exchange; a wrong, expired, replayed or foreign-workspace code answers
   `401 entry_auth_required` with no cookie. A cross-site `GET /next` or `POST /auth` is
   `403 entry_cross_origin` before any code is spent.
-  The typed token is the operator token at `control.operator_token_file` (default
-  `<data>/operator.token`, `0600`, 64 hex, compared in constant time; a missing, malformed or
-  world-readable file refuses `bad_credential` without naming the fault on the wire).
+  The typed token is the operator token at `control.operator_token_file` (relative to `<data>`;
+  default `<data>/secrets/operator.token`, `0600`, 64 hex, compared in constant time; a missing,
+  malformed or world-readable file refuses `bad_credential` without naming the fault on the
+  wire).
 - **Login-code custody.** `<control>/login.code` (hash-only, `0600`, atomic, no `.bak`) holds one
   one-time code: 64 random hex, two-minute TTL (`120_000` ms), the issuing workspace, and its
   SHA-256. A wrong code or a code from another workspace is refused without burning it; an
@@ -831,6 +848,9 @@ session file; `sessions.json` is never created.
   time: a second mint replaces the first. The console `--login-link` mode is gone; the legacy
   `<data>/login.code` at the data root is never read and is not migrated — a code left by an older
   build expires within two minutes, and the hub never mints one there.
+  `<control>/login.code` is transient deploy state: `hub-state.py` never backs it up or restores
+  it, `migrate-control-state.py` never migrates it, and `hub-acceptance.sh` B2 skips it; a kit
+  never carries it. Re-mint with `--login-link` after a restore or move.
 - **Exchange.** The control role's `Identity` verifies the credential, then mints one
   workspace-audience assertion under the current epoch subkey only (`mint_subkey_only`; root
   anchor, certificate chain and floor are the M4a ones, and no root acceptance is added or
@@ -840,6 +860,11 @@ session file; `sessions.json` is never created.
   The answer is the existing wire: `{assertion, refresh, expires_at_ms, principal_id, workspace,
   role, epoch, subkey}`; the assertion default lifetime is five minutes and never outlives its
   refresh row.
+- **Page assertion consent.** After signing in, the page mints its own page assertion at
+  `POST /principal/assertion`; an operator/admin session's assertion carries
+  `allow_destructive: true` for the page's own terminal and workspace tools, while a member
+  session's keeps `false`. The `/auth` cookie assertion above stays `allow_destructive: false`;
+  issued tokens and grants keep their own flags.
 - **Refresh custody.** `<control>/refresh.json` is the control role's authority for live refresh
   credentials (`0600`, atomic write, no `.bak`, hash-only). Each row is
   `{refresh_hash, principal_id, workspace, role, expires_at_ms, created_at_ms}` with
@@ -850,14 +875,19 @@ session file; `sessions.json` is never created.
   call). Expired rows are pruned and live rows are capped at 256. `revoke: true` removes the row
   and answers `{revoked: true}`; an unknown, expired, rotated or revoked refresh answers
   `bad_refresh` for rotate and revoke alike.
+  Deploy tooling treats `<control>/refresh.json` as hub-only non-migrated state: `migrate-control-state.py`
+  skips it (never copied into or over a hub store), `hub-state.py` includes it in backup/verify/restore
+  only in its hash-only 0600 shape (row values never printed), and `hub-acceptance.sh` B2 accepts it
+  after the first sign-in only with exact schema `control.refresh.v1`, exact row keys and 0600 — a
+  plaintext/extra field, loose mode, or listing it in the import manifest fails.
 - **Member safety.** A refresh re-mints the row's own `workspace`, `role` and `principal_id`;
   a member row stays `member` with its own principal and never becomes `admin` or the owner, and
   a row naming another workspace is refused `bad_refresh` without being rotated or revoked.
 - **Token store untouched.** C5c-1 adds no field to `tokens.json` and changes no `srm_` token
   door: existing `srm_` tokens keep working at the hub origin, and the token store's bytes are
   identical before and after exchanges/refreshes.
-- **Closed codes.** `bad_credential` (wrong/malformed token, code or holder), `bad_refresh`
-  (every non-live refresh), `invalid_holder` (malformed held key), `control_identity_unavailable`
+- **Closed codes.** `bad_credential` (wrong/malformed token or code), `bad_refresh` (every
+  non-live refresh), `invalid_holder` (malformed holder key), `control_identity_unavailable`
   (identity/refresh store fault), `control_op_unsupported` (an entry call that is not
   `auth.exchange`/`auth.refresh`), `bad_request` (malformed call body). A corrupt
   `refresh.json` refuses hub startup with `refresh_store_unusable`; it is never silently reset.
@@ -891,7 +921,8 @@ merge; the M6 deployment is operator-run with evidence.
    → apply with the signed Linux hub artifact (final release 8 roles/22 assets includes `hub`,
    `broker`, `relay` Linux binaries; C5e interim 3/12; current main is the 4/14 P2 interim),
    `--sha256`, `--version 2.1.0`, `--min-epoch <N>` and `--root-public-key-file <holder-pub-key>` (copied
-   to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor, `min_epoch`), renders
+   to `secrets/root.pub`, 0600). It writes `role.json` (entry/control/root anchor/operator token
+   path, `min_epoch`), renders
    `summrise-hub.service` with `--release-version 2.1.0 --release-sha <sha> --release-channel canary`,
    enables but never starts the unit. See [deploy/hub/README.md](../deploy/hub/README.md).
 2. **Custody (M4a)** — no root seed on the hub, no secret in argv/logs:
@@ -916,8 +947,11 @@ merge; the M6 deployment is operator-run with evidence.
    a root seed, unknown files under `control/`/`secrets/`, and a stale certificate); keep the 0700/0600
    kit as custody material. Restore is dry-run unless `--apply`; `--force` archives replaced state to a
    sibling `<hub-data>.pre-restore-<TS>/`. The kit covers control store, workspace dir, `role.json`,
-   refresh store (`entry-sessions.json`), custody seeds/certs/anchor/token, `identity.key`, journal and
-   broker key; `import/` and `evidence/` are excluded.
+   refresh store (`entry-sessions.json`), hub-only `control/refresh.json` when a browser has signed in
+   (hash-only rows, 0600), custody seeds/certs/anchor/token, `identity.key`, journal and broker key;
+   the transient `control.lock`/`control/login.code` and `import/`/`evidence/` are excluded. A kit taken
+   on a signed-in hub is therefore complete; re-mint `control/login.code` with
+   `summrise-device --login-link` after restore.
 5. **Start and verify**: `systemctl enable --now summrise-hub`; loopback
    `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200 `status=ok`,
    `version=2.1.0`, `role=hub`, `scope=hub`; `ss -ltnp` shows 7736/7737 on `127.0.0.1` only; wrong Host

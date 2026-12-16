@@ -34,7 +34,9 @@ IP/DNS/TLS moves, the maintenance window, and the rollback owner. Freeze control
    sudo python3 scripts/deploy/hub-state.py verify --kit /var/backups/summrise-hub-move-$TS
    ```
    The kit carries `control/` (present allowlist files; absent `join-codes.json`/`peer-revocations.json`
-   = empty/0; `control.lock` never), `role.json`, `secrets/` (epoch subkey seed + root-signed cert for
+   = empty/0; `control.lock` never; `refresh.json` when a browser has signed in, hash-only rows 0600;
+   the transient `login.code` never — re-mint a link with `summrise-device --login-link <origin>
+   --data <new-data>` after the move), `role.json`, `secrets/` (epoch subkey seed + root-signed cert for
    the current epoch; pre-provisioned `N+1`; public root anchor `root.pub`; `operator.token` — **never**
    a root seed; a root seed on the hub is a STOP/custody breach), `identity.key`, `entry-sessions.json`,
    `events.jsonl`, `state.json`, `workspace/` and `mesh/broker.key` (when present). `import/` and

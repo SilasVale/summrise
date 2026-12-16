@@ -1,7 +1,8 @@
 //! `summrise-console` — the operator-side service.
 //!
-//! It reads its operator token, grant key, data directory and listener from the command line, then
-//! serves until stopped. The listener is the only piece of this binary the library does not own.
+//! It reads its grant key, data directory and listener from the command line, then serves until
+//! stopped. The listener is the only piece of this binary the library does not own. The console
+//! keeps no browser session and reads no operator token: both are the hub control role's.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;

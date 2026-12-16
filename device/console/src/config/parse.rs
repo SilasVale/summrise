@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use super::{
     default_version, parse_switch, Config, ConfigError, Flag, SubkeyConfig, BIND_FLAG, DATA_FLAG,
     DEFAULT_BIND, DEFAULT_PORT, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG,
-    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, PORT_FLAG,
-    SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG,
+    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG,
+    SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG,
 };
 
 impl Config {
@@ -21,7 +21,6 @@ impl Config {
     where
         I: IntoIterator<Item = std::ffi::OsString>,
     {
-        let mut operator_token_file = None;
         let mut grant_key_file = None;
         let mut subkey_key_file = None;
         let mut subkey_certificate_file = None;
@@ -52,7 +51,6 @@ impl Config {
                     .ok_or(ConfigError::MissingValue(flag.name()))?,
             };
             match flag {
-                Flag::OperatorToken => operator_token_file = Some(PathBuf::from(value)),
                 Flag::GrantKey => grant_key_file = Some(PathBuf::from(value)),
                 Flag::SubkeyKey => subkey_key_file = Some(PathBuf::from(value)),
                 Flag::SubkeyCertificate => subkey_certificate_file = Some(PathBuf::from(value)),
@@ -136,8 +134,6 @@ impl Config {
             (None, Some(_)) => return Err(ConfigError::Missing(SUBKEY_KEY_FLAG)),
         };
         Ok(Config {
-            operator_token_file: operator_token_file
-                .ok_or(ConfigError::Missing(OPERATOR_TOKEN_FLAG))?,
             grant_key_file: grant_key_file.ok_or(ConfigError::Missing(GRANT_KEY_FLAG))?,
             subkey,
             data: data.ok_or(ConfigError::Missing(DATA_FLAG))?,

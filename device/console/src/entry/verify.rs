@@ -102,10 +102,7 @@ fn check_assertion(
         return Err("bad_assertion");
     }
     let principal = PrincipalId::from_hex(&envelope.assertion.principal).ok_or("malformed")?;
-    Ok(EntryPrincipal {
-        email: None,
-        principal,
-    })
+    Ok(EntryPrincipal { principal })
 }
 
 #[cfg(test)]

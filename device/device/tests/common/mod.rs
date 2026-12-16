@@ -1,5 +1,5 @@
-//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof and the S4b journal
-//! fan-out proof.
+//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof and the (deferred)
+//! S4b journal fan-out proof.
 //!
 //! Two real `summrise-device` processes (a hub and a target node) joined through an in-process
 //! mesh broker on loopback, with the hub's control store seeded through `summrise_control`'s
@@ -42,12 +42,17 @@
 //! [`Fixture::start`] scans the binary for the root public key and fails with that instruction when
 //! the built pin does not match, so the fixture never silently tests an unpinned binary.
 //!
-//! ## Reuse seam for S4b
+//! ## Reuse seam for the deferred S4b `journal_fanout` fixture
 //!
-//! `tests/journal_fanout.rs` includes this module with `mod common;` and drives the same hub and
-//! node: [`Fixture`] owns the seed/start/HTTP helpers, and [`read_events`], [`ingress_rows`],
-//! [`begin_for_trace`], [`end_for_id`] and [`assert_target_pair`] read `<data>/events.jsonl` and
-//! join the ingress row to the target audit pair on the 32-hex trace.
+//! `tests/journal_fanout.rs` is **not present**: the real-process J-read fixture (T5) is deferred
+//! to C5c-6 (C5c-2 landed without it), so no real-process J cookie is minted here and no
+//! test-only auth bypass exists.
+//! The in-process production read adapters are proven in `entry::reads::tests` against the real
+//! control role and a real loopback mesh. This module remains the shared two-process fixture for
+//! that lane when it lands: [`Fixture`] owns the seed/start/HTTP helpers, and [`read_events`],
+//! [`ingress_rows`], [`begin_for_trace`], [`end_for_id`] and [`assert_target_pair`] read
+//! `<data>/events.jsonl` and join the ingress row to the target audit pair on the 32-hex trace. A
+//! future `tests/journal_fanout.rs` includes this module with `mod common;`.
 
 #![allow(dead_code)]
 
@@ -79,7 +84,7 @@ use summrise_mesh::relay::RelayServer;
 use summrise_protocol::{
     canonical_json, sign_subkey, AssertionEnvelope, Audience, HolderProof, Policy,
     PrincipalAssertion, PrincipalCredential, ProofEnvelope, Role as ProtocolRole, ServiceName,
-    ASSERTION_VERSION, PROOF_VERSION,
+    SubkeyCertificate, ASSERTION_VERSION, PROOF_VERSION,
 };
 
 /// Fixture workspace root seed. Its public key (`48075a…15dd`) is the build-time
@@ -218,6 +223,17 @@ impl HttpResponse {
     }
 }
 
+/// A page assertion the entry's control role minted for a signed-in browser session, and the
+/// page-door credential built around it for one `/mcp` wrapper.
+pub struct PageMint {
+    /// The minted assertion (`allow_destructive` is the session-derived consent).
+    pub assertion: AssertionEnvelope,
+    /// The `x-summrise-subkey` certificate that signed the assertion.
+    pub subkey: SubkeyCertificate,
+    /// The `x-summrise-principal-credential` header value for the wrapper.
+    pub header: String,
+}
+
 /// The two refined processes and all seeded facts one O23 test drives.
 pub struct Fixture {
     dir: TempDir,
@@ -251,6 +267,10 @@ pub struct Fixture {
     pub fleet_token: String,
     /// Fleet token over B only (`Devices([node])`): the hub is registered but out of scope.
     pub fleet_b_only: String,
+    /// The hub's typed operator token at `<hub data>/secrets/operator.token` (the C5c-1 canonical
+    /// `control.operator_token_file`): signs a browser in at `POST /auth` (the page's own real
+    /// session path).
+    pub operator_token: String,
     /// Device token for node B (`Device(node)`), tools `files.read`/`runs.exec`.
     pub node_token: String,
     /// Device token for the hub device (`Device(hub)`), tools `files.read`.
@@ -344,6 +364,11 @@ impl Fixture {
         );
 
         let entry_addr = format!("127.0.0.1:{}", free_port());
+        let operator_token = "6b".repeat(32);
+        write_private(
+            &hub_data.join("secrets/operator.token"),
+            &format!("{operator_token}\n"),
+        );
         write_private(
             &hub_data.join("role.json"),
             &serde_json::to_string(&json!({
@@ -356,6 +381,7 @@ impl Fixture {
                     "store_dir": "control",
                     "subkey_key_file": "control/subkey.seed",
                     "subkey_certificate_file": "control/subkey.cert.json",
+                    "operator_token_file": "secrets/operator.token",
                     "min_epoch": 1,
                 },
             }))
@@ -670,6 +696,7 @@ impl Fixture {
             root_pub_hex,
             fleet_token: tokens.fleet_token,
             fleet_b_only: tokens.fleet_b_only,
+            operator_token,
             node_token: tokens.node_token,
             hub_token: tokens.hub_token,
             ghost_token: tokens.ghost_token,
@@ -729,6 +756,80 @@ impl Fixture {
             .await
             .unwrap_or_else(|error| panic!("POST {path} failed: {error}"));
         capture(response).await
+    }
+
+    /// Sign in at the entry's `POST /auth` with the hub's typed operator token (the browser's
+    /// real session path) and return the `summrise_entry` assertion cookie value.
+    pub async fn sign_in_operator(&self) -> String {
+        let answer = self
+            .post_raw(
+                "/auth",
+                &[
+                    ("content-type", "application/json"),
+                    ("origin", "https://localhost"),
+                ],
+                json!({ "token": self.operator_token }).to_string(),
+            )
+            .await;
+        assert_eq!(answer.status(), 200, "operator sign-in: {}", answer.text());
+        let cookies: Vec<String> = answer
+            .headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| value.split(';').next())
+            .map(str::to_owned)
+            .collect();
+        let assertion = cookies
+            .iter()
+            .find_map(|pair| pair.strip_prefix("summrise_entry="))
+            .unwrap_or_else(|| panic!("no summrise_entry cookie: {cookies:?}"));
+        assertion.to_owned()
+    }
+
+    /// Mint one page assertion through the entry's real `POST /principal/assertion` as the
+    /// signed-in browser session, then build the page-door credential for `wrapper`: the page's
+    /// holder key, `page:<32 hex>` proof target, `PageApi` binding and the subkey certificate
+    /// from the mint response.
+    pub async fn page_mint(&self, session_cookie: &str, wrapper: &Value) -> PageMint {
+        let now = now_ms();
+        let holder = SigningKey::from_bytes(&PAGE_HOLDER_SEED);
+        let holder_hex = hex(holder.verifying_key().as_bytes());
+        let cookie = format!("summrise_entry={session_cookie}");
+        let answer = self
+            .post_raw(
+                "/principal/assertion",
+                &[
+                    ("content-type", "application/json"),
+                    ("cookie", cookie.as_str()),
+                    ("origin", "https://localhost"),
+                ],
+                json!({ "holder": holder_hex, "audience": "workspace", "ttl_ms": 60_000 })
+                    .to_string(),
+            )
+            .await;
+        assert_eq!(
+            answer.status(),
+            200,
+            "page assertion mint: {}",
+            answer.text()
+        );
+        let assertion =
+            AssertionEnvelope::from_value(&answer.json()).expect("the mint returns an assertion");
+        assert_eq!(assertion.assertion.holder, holder_hex);
+        let subkey_json = answer
+            .header("x-summrise-subkey")
+            .unwrap_or_else(|| panic!("the mint carries the subkey header: {}", answer.text()));
+        let subkey_value: Value =
+            serde_json::from_str(&subkey_json).expect("the subkey header is JSON");
+        let subkey = SubkeyCertificate::from_value(&subkey_value).expect("a subkey certificate");
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let header = page_credential_from_mint(&assertion, &subkey, wrapper, &page_target, now);
+        PageMint {
+            assertion,
+            subkey,
+            header,
+        }
     }
 
     /// `POST path` as JSON, optionally with a bearer and extra headers.
@@ -1410,6 +1511,56 @@ fn page_credential_header(spec: &PageCredentialSpec<'_>) -> String {
     body.as_object_mut()
         .expect("a credential object")
         .insert("subkey".to_owned(), certificate.to_value());
+    serde_json::to_string(&body).expect("a credential serializes")
+}
+
+/// Decode one `summrise_entry` assertion cookie value back to its envelope.
+pub fn decode_entry_assertion(encoded: &str) -> AssertionEnvelope {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .expect("the cookie is base64url");
+    let value: Value = serde_json::from_slice(&bytes).expect("the cookie is assertion JSON");
+    AssertionEnvelope::from_value(&value).expect("an assertion envelope")
+}
+
+/// Build the page-door credential around an assertion the control role actually minted: the
+/// page's ephemeral holder key, `page:<32 hex>` proof target and `PageApi` binding over
+/// `POST /mcp` plus `wrapper`, with the mint's `x-summrise-subkey` certificate.
+fn page_credential_from_mint(
+    envelope: &AssertionEnvelope,
+    subkey: &SubkeyCertificate,
+    wrapper: &Value,
+    page_target: &str,
+    now: u64,
+) -> String {
+    let holder = SigningKey::from_bytes(&PAGE_HOLDER_SEED);
+    let claims = &envelope.assertion;
+    let assertion_hash = {
+        let mut hasher = Sha256::new();
+        hasher.update(claims.canonical_message().as_bytes());
+        hasher.update(b"\n");
+        hasher.update(envelope.signature.as_bytes());
+        hex(&hasher.finalize())
+    };
+    let request_hash = sha256_hex(&format!("POST\n/mcp\n{}", canonical_json(wrapper.clone())));
+    let proof = HolderProof {
+        v: PROOF_VERSION,
+        assertion_hash,
+        nonce: format!("{:016x}{:016x}", now, NEXT.fetch_add(1, Ordering::Relaxed)),
+        issued_at_ms: now,
+        target: page_target.to_owned(),
+        request_hash,
+    };
+    let signature = hex(&holder.sign(proof.canonical_message().as_bytes()).to_bytes());
+    let credential = PrincipalCredential {
+        assertion: envelope.clone(),
+        proof: ProofEnvelope { proof, signature },
+    };
+    let mut body = serde_json::to_value(&credential).expect("a credential serializes");
+    body.as_object_mut()
+        .expect("a credential object")
+        .insert("subkey".to_owned(), subkey.to_value());
     serde_json::to_string(&body).expect("a credential serializes")
 }
 
