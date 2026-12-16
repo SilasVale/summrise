@@ -1142,8 +1142,13 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     let binding = crate::principal::RequestBinding::Mcp(&mcp);
     let header = principal_header(&env, &env.target, &binding);
     let mut value: Value = serde_json::from_str(&header).unwrap();
-    let signature = value["proof"]["signature"].as_str().unwrap().to_owned();
-    value["proof"]["signature"] = json!(format!("{}0", &signature[..signature.len() - 1]));
+    let mut signature = value["proof"]["signature"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
+    value["proof"]["signature"] = json!(String::from_utf8(signature).expect("hex is ASCII"));
     let tampered = value.to_string();
     let (status, _, bytes) = reply(
         &env,
