@@ -242,20 +242,39 @@ it once, and every device enrolled afterwards receives it.
    summrise-broker --print-pin --tls-identity <data>/broker.key   # the pin, any time
    ```
 
-3. Write the workspace record once, from an admin session on the console:
+3. Write the workspace record once, with the hub **stopped** (the 2.1.0 supported operator path;
+   the old console admin-session `curl` to `127.0.0.1:19000` has no mesh route any more):
 
    ```bash
-   curl -s -X POST http://127.0.0.1:19000/workspace/mesh \
-     -H "Authorization: Bearer $(cat session)" -H 'content-type: application/json' \
-     -d '{"broker":"https://broker.example:8443","pins":["<64 hex>"]}'
+   PIN="$(summrise-broker --print-pin --tls-identity /var/lib/summrise-hub/mesh/broker.key \
+     | grep -Eo '[0-9a-f]{64}' | head -n 1)"
+   sudo -u summrise scripts/deploy/hub-ceremony.sh \
+     --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+     --device-binary /opt/summrise-hub/summrise-device --user summrise \
+     --set-mesh --broker https://100.85.163.159:8443 --pin "$PIN"
    ```
 
-   `pins` has 0-2 entries. `https` needs at least one pin; `http` is accepted only for a
-   loopback/private address, never a public one; a pin on plaintext is refused. The audit row names
-   the broker origin and the pin count, never a pin value.
+   This runs the offline `summrise-device --set-workspace-mesh` one-shot: it takes `control.lock`
+   (a running hub refuses `hub_store_locked`), requires the hub-bound store, validates the record
+   through `Workspace::set_mesh` (the mesh crate's policy: 1-2 pins for this path, distinct
+   Ed25519 keys; `https` needs a pin; `http` is accepted only for a loopback/private address,
+   never a public one and never with a pin), persists `workspace.json` atomically and writes one
+   `workspace.mesh` audit row naming the broker origin and pin count, never a pin value. No root
+   anchor or subkey chain is required. Migration is import-only — `migrate-control-state.py`
+   preserves a source `mesh` record or its absence and never synthesizes one; the real 9VH source
+   has none. Never hand-edit `workspace.json`; full sequence and refusal codes are in "Setting the
+   workspace mesh record (B-7)" above.
 
-4. Read it back: `GET /workspace/mesh` answers `{configured, broker, pins}` to any operator
-   session.
+   The control admin API still exists for page/assertion clients: `GET /workspace/mesh` (any
+   member) answers `{configured, broker, pins}`; `POST /workspace/mesh` (entry-asserted admin, body
+   `{"broker":"...","pins":["<64 hex>"]}`) writes the record and `DELETE /workspace/mesh` clears it,
+   each writing the same `workspace.mesh` audit row. `pins` has 0-2 entries there (the API accepts
+   an empty set only for plaintext loopback/private brokers; the offline CLI requires 1-2 pins).
+
+4. Read it back: `hub-acceptance.sh` C1 runs `summrise-broker --print-pin`, requires the printed
+   pin in `mesh.pins` and `mesh.broker` equal to the expected broker URL; `--set-mesh` also verifies
+   `workspace.json` and prints the public broker/pins. `GET /workspace/mesh` answers
+   `{configured, broker, pins}` to an authenticated member.
 
 5. Enroll each device. The registration answer carries the record, and `--enroll` merges it into
    `<data>\console.json` (`mesh_broker`, `mesh_broker_pin`, `mesh_broker_pin_next`) with the same
@@ -269,11 +288,10 @@ it once, and every device enrolled afterwards receives it.
    `console.json` by hand. A delivery with no pins removes a stale `mesh_broker_pin`/`_pin_next`
    (a leftover pin beside a plaintext broker would make the app refuse to start).
 
-6. Verify per host - there is no fleet-wide configuration read this round. On the console,
-   `GET /mesh` answers the broker and pins in force (the workspace record wins; the command-line
-   broker is the fallback) and `GET /fleet/<device-id>/mesh` asks the broker whether that device is
-   registered. On a device, read `<data>\console.json`; the app validates the pair at startup and
-   refuses a pin/broker mismatch, so a running app is the check.
+6. Verify per host - there is no fleet-wide configuration read this round. On the hub,
+   `hub-acceptance.sh` C1 is the authoritative record check and the broker's `/health` + `mesh`
+   readiness routes report the mesh view; on a device, read `<data>\console.json`; the app
+   validates the pair at startup and refuses a pin/broker mismatch, so a running app is the check.
 
 ### Planned rotation (no node stranded)
 
@@ -286,12 +304,14 @@ broker presents exactly one identity at a time.
    summrise-broker --init-identity <data>/broker.next.key
    ```
 
-2. Trust both pins, then update every node until each client trusts both:
+2. Trust both pins, then update every node until each client trusts both (hub stopped for the
+   offline record write; an entry-asserted admin client may instead `POST /workspace/mesh`):
 
    ```bash
-   curl -s -X POST http://127.0.0.1:19000/workspace/mesh \
-     -H "Authorization: Bearer $(cat session)" -H 'content-type: application/json' \
-     -d '{"broker":"https://broker.example:8443","pins":["<old>","<new>"]}'
+   sudo -u summrise scripts/deploy/hub-ceremony.sh \
+     --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+     --device-binary /opt/summrise-hub/summrise-device --user summrise \
+     --set-mesh --broker https://broker.example:8443 --pin "<old>" --pin "<new>"
    ```
 
    Verify per host (step 6): a node still on the old pin alone has not been updated.
@@ -309,9 +329,10 @@ broker presents exactly one identity at a time.
    `console.json`):
 
    ```bash
-   curl -s -X POST http://127.0.0.1:19000/workspace/mesh \
-     -H "Authorization: Bearer $(cat session)" -H 'content-type: application/json' \
-     -d '{"broker":"https://broker.example:8443","pins":["<new>"]}'
+   sudo -u summrise scripts/deploy/hub-ceremony.sh \
+     --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+     --device-binary /opt/summrise-hub/summrise-device --user summrise \
+     --set-mesh --broker https://broker.example:8443 --pin "<new>"
    ```
 
 5. Delete the old identity file once no node lists it.
@@ -319,9 +340,10 @@ broker presents exactly one identity at a time.
 ### Compromise: rotate now, reconnect after
 
 If the broker key may be known to someone else, do not wait for every node. Swap the identity,
-restart the broker, write the new pin to the record and update nodes as fast as you can. Broker
-connections fail until a node is updated; peer mesh connections keep working (peer QUIC pins are
-independent of the broker pin).
+restart the broker, write the new pin to the record (hub stopped, `--set-mesh --pin "<new>"`, or an
+entry-asserted admin `POST /workspace/mesh`) and update nodes as fast as you can. Broker connections
+fail until a node is updated; peer mesh connections keep working (peer QUIC pins are independent of
+the broker pin).
 
 ### A node that was missed
 
@@ -332,8 +354,9 @@ independent of the broker pin).
 - Otherwise re-enroll it (`--force`) or edit its `console.json` when it is reachable.
 
 `workspace.json` is written whole: an older console ignores the `mesh` object on read but drops it
-on its next write, so keep a copy before downgrading. `DELETE /workspace/mesh` clears the record;
-devices keep the last written `console.json` until an operator edits it.
+on its next write, so keep a copy before downgrading. `hub-ceremony.sh --clear-mesh` (offline, hub
+stopped) or `DELETE /workspace/mesh` clears the record; devices keep the last written
+`console.json` until an operator edits it.
 
 ### Rolling back to plaintext-loopback
 
@@ -356,8 +379,8 @@ unchanged (the QUIC peer pins are untouched); only the broker hop changes.
 5. Verify on the console: `GET /mesh` reports the broker and `GET /fleet/<device-id>/mesh`
    answers.
 6. If `workspace.json` holds a `mesh` record, keep a copy before downgrading: an older console
-   ignores it on read but drops it on its next persist. `DELETE /workspace/mesh` clears it
-   deliberately.
+   ignores it on read but drops it on its next persist. `hub-ceremony.sh --clear-mesh` (hub
+   stopped) or `DELETE /workspace/mesh` clears it deliberately.
 
 ## The audit log and its rotation
 
@@ -620,6 +643,11 @@ summrise-device --sign-subkey \
 # With the hub STOPPED, bump the store from epoch N to N+1 and print the new epoch:
 runuser -u summrise -- /opt/summrise-hub/summrise-device \
   --control-bump-epoch --data /var/lib/summrise-hub --expect-epoch N
+
+# With the hub STOPPED, write the workspace mesh record (broker origin + 1-2 public pins):
+runuser -u summrise -- /opt/summrise-hub/summrise-device \
+  --set-workspace-mesh --data /var/lib/summrise-hub \
+  --broker https://100.85.163.159:8443 --pin <64-hex>
 ```
 
 - `--control-bump-epoch` takes `control.lock` (`hub_store_locked` if the hub is still running),
@@ -649,6 +677,53 @@ runuser -u summrise -- /opt/summrise-hub/summrise-device \
   T0; because certificates live 7 days, the hub must carry a certificate signed within the
   previous 7 days at the M4b cutover. Until M4b lands, the device-side root-acceptance arms stay
   in place (isolated and named for deletion); M4a adds no new root-accept path.
+
+### Setting the workspace mesh record (B-7)
+
+The workspace mesh record (`workspace.json` `mesh: {broker, pins}`) is the provisioning source
+devices enroll from. Migration is import-only: it preserves the source record or its absence and
+never synthesizes one. On a 2.1.0 hub the stopped-hub operator path is the offline one-shot,
+normally through the `hub-ceremony.sh` wrapper:
+
+```bash
+# Hub stopped. Broker URL from install-mesh-infra.sh; pin from the broker's --print-pin.
+PIN="$(/opt/summrise-hub/summrise-broker --print-pin \
+  --tls-identity /var/lib/summrise-hub/mesh/broker.key | grep -Eo '[0-9a-f]{64}' | head -n 1)"
+sudo -u summrise scripts/deploy/hub-ceremony.sh \
+  --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json \
+  --device-binary /opt/summrise-hub/summrise-device --user summrise \
+  --set-mesh --broker https://100.85.163.159:8443 --pin "$PIN"
+# -> workspace mesh set: workspace=<id> hub=<hub> broker=https://... pins=<pin>
+# -> hub-ceremony: MESH_OK workspace=<id> broker=https://... pins=<pin> (...)
+```
+
+- `summrise-device --set-workspace-mesh --data <data> --broker <URL> --pin <hex> [--pin <hex>]`
+  (or `--clear`) takes `control.lock` (`hub_store_locked` if the hub is running), strict-loads
+  the workspace and requires it hub-bound to this hub's node id (`hub_unbound`/`hub_mismatch`; an
+  absent workspace is `hub_store_invalid`), then runs `Workspace::set_mesh` (the mesh crate's
+  policy: at most two distinct Ed25519 pins; `https` needs a pin; plaintext only loopback/private
+  and with no pin) or `Workspace::clear_mesh`. On success it persists `workspace.json` atomically
+  and writes one `workspace.mesh` audit row naming the actor, workspace, broker origin and pin
+  count (never a pin value). Closed refusal codes are `hub_store_locked`, `hub_store_invalid`,
+  `hub_unbound`, `hub_mismatch`, `invalid_mesh_broker`, `invalid_mesh_pin`,
+  `too_many_mesh_pins` and `workspace_persist_failed` (plus `hub_identity_unusable` and usage
+  exits).
+- The actor is the workspace's own admin principal (`Principal::admin(workspace.id)`); member
+  rows and their roles do not gate the offline path. **No root anchor, subkey chain or epoch
+  check is required** — the mesh record is admin state, not custody, and the epoch never moves.
+- `--clear` (wrapper `--clear-mesh`) removes the record and writes a clear row; when no record
+  exists it is an idempotent success (`cleared=false`, no write, no row). `--set-mesh --pin A
+  --pin B` records a rotation trust set (current + next pin); after nodes carry both, re-run with
+  the new pin alone.
+- The entry admin API still exists for page/assertion clients: `GET /workspace/mesh` (any member)
+  returns `{configured, broker, pins}`, `POST /workspace/mesh` (admin, body `{broker, pins}`)
+  writes it and `DELETE /workspace/mesh` clears it, each with the same `workspace.mesh` audit row.
+  It requires an entry-asserted admin principal; there is no mesh editor on the page, so the
+  offline one-shot is the practical stopped-hub operator path. Never hand-edit `workspace.json`.
+- Verify with `hub-acceptance.sh` C1: the broker's `--print-pin` must be in `mesh.pins` and
+  `mesh.broker` must equal the expected broker URL. Because the write changes `workspace.json`
+  after the import report, B2 accepts exactly the verified post-import mesh delta (removing
+  `mesh` must reproduce bytes hashing to the import manifest) and fails any other change.
 
 ### Control-state facts and the hub entry
 
@@ -827,6 +902,10 @@ merge; the M6 deployment is operator-run with evidence.
    state snapshots with `snapshot-receiver.py`, then `migrate-control-state.py inventory` → `import`
    (`--designate-hub`, `--operator-token-dest secrets/operator.token`, `--role-json role.json`) →
    `compare`; details in [deploy/runbooks/control-store-migration.md](../deploy/runbooks/control-store-migration.md).
+3b. **Mesh record (B-7)** — with the hub still stopped, write `workspace.mesh` from the Phase D broker
+   URL/pin: `scripts/deploy/hub-ceremony.sh --set-mesh --broker https://100.85.163.159:8443 --pin
+   "$PIN"` (see "Setting the workspace mesh record" above; migration does not synthesize it). Verify
+   C1 in acceptance.
 4. **Back up hub state before first start**: `scripts/deploy/hub-state.py backup --hub-data
    /var/lib/summrise-hub --kit /var/backups/summrise-hub-<TS>` and `verify` (refuses a running hub,
    a root seed, unknown files under `control/`/`secrets/`, and a stale certificate); keep the 0700/0600

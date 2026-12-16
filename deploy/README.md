@@ -24,7 +24,7 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
 | Role/config | `deploy/hub/role.json.template`, `deploy/hub/README.md` |
 | nginx | `deploy/nginx/console-saisi.conf.template`, `summrise-static-artifacts.conf.template`, `README.md`; `scripts/deploy/hub-nginx-switch.sh` |
 | Hub install/update | `scripts/deploy/install-hub.sh`, `scripts/deploy/deploy-hub.sh`, `scripts/deploy/lib/hub-unit.sh` |
-| Custody/ceremony | `scripts/deploy/hub-ceremony.sh` (M4a `--subkey-init`/`--sign-subkey`/`--control-bump-epoch` wrapper, cert install/renewal, `--check`); `docs/OPERATIONS.md` M4a section |
+| Custody/ceremony | `scripts/deploy/hub-ceremony.sh` (M4a `--subkey-init`/`--sign-subkey`/`--control-bump-epoch` wrapper, cert install/renewal, `--check`; B-7 stopped-hub `--set-mesh`/`--clear-mesh` for the workspace `mesh` record); `docs/OPERATIONS.md` M4a section and "Setting the workspace mesh record (B-7)" |
 | Hub state | `scripts/deploy/hub-state.py` (`backup`/`verify`/`restore`: control store, workspace, role, refresh store, custody certs) |
 | Mirror/pointer | `scripts/deploy/mirror-pointer.py` (read-only local mirror + origin: pointer, 8/22 leaves, `READY`/`SHA256SUMS`, retained 2.0.50, console 404) |
 | Mesh infra | `scripts/deploy/install-mesh-infra.sh` |

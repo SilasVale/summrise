@@ -255,6 +255,10 @@ fn help_lists_the_ceremony_and_custody_flags() {
         "--subkey-init",
         "--sign-subkey",
         "--control-bump-epoch",
+        "--set-workspace-mesh",
+        "--broker",
+        "--pin",
+        "--clear",
         "--epoch",
         "--root-public-key-file",
         "--subkey-certificate-file",
@@ -680,4 +684,393 @@ fn a_sign_subkey_certificate_from_the_holder_chains_to_the_root() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
+}
+
+fn mesh_event_rows(hub: &Hub) -> Vec<String> {
+    fs::read_to_string(hub.data.join("events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("\"kind\":\"workspace.mesh\""))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn valid_pin(seed: u8) -> String {
+    // A mesh pin names an Ed25519 public key; derive deterministic valid keys for the tests.
+    hex(SigningKey::from_bytes(&[seed; 32])
+        .verifying_key()
+        .as_bytes())
+}
+
+#[test]
+fn set_workspace_mesh_sets_two_pins_reloads_clears_and_audits_offline() {
+    let hub = designated_hub("mesh-set");
+    let data = hub.data.to_str().expect("utf8");
+    let broker = "https://100.85.163.159:8443";
+    let pin = valid_pin(0x71);
+    let next = valid_pin(0x72);
+
+    // One pin: the record is persisted with the canonical broker origin and one audit row.
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert!(output.status.success(), "set: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.starts_with("workspace mesh set: "), "{out}");
+    assert!(
+        out.contains(&format!("workspace={}", workspace_hex(&hub))),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("hub={}", public_hex(&IDENTITY_SEED))),
+        "{out}"
+    );
+    assert!(out.contains(&format!("broker={broker}")), "{out}");
+    assert!(out.contains(&format!("pins={pin}")), "{out}");
+    assert!(
+        !out.contains(&hex(&ROOT_SEED)),
+        "the root seed never prints"
+    );
+    assert!(
+        !out.contains(&hex(&IDENTITY_SEED)),
+        "the identity seed never prints"
+    );
+    let workspace = workspace_json(&hub);
+    assert_eq!(workspace["mesh"]["broker"], broker);
+    assert_eq!(workspace["mesh"]["pins"], serde_json::json!([pin]));
+    assert_eq!(workspace["grant_epoch"], 1, "the mesh write never bumps");
+    assert_eq!(
+        workspace["hub"],
+        serde_json::json!(public_hex(&IDENTITY_SEED)),
+        "the hub binding is untouched"
+    );
+    let events = mesh_event_rows(&hub);
+    assert_eq!(events.len(), 1, "one workspace.mesh audit row: {events:?}");
+    let row: serde_json::Value = serde_json::from_str(&events[0]).expect("audit row json");
+    assert_eq!(
+        row["detail"],
+        format!(
+            "workspace_mesh set; workspace={}; broker={broker}; pins=1",
+            workspace_hex(&hub)
+        )
+    );
+    assert_eq!(row["actor"], "session");
+    assert!(
+        !events[0].contains(&pin),
+        "the audit row names the pin count, not the pin"
+    );
+
+    // A rotation record carries two pins and replaces the first record; the second row counts 2.
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+        "--pin",
+        &next,
+    ]);
+    assert!(output.status.success(), "rotation set: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains(&format!("pins={pin},{next}")),
+        "pins are printed in trust order: {out}"
+    );
+    let workspace = workspace_json(&hub);
+    assert_eq!(
+        workspace["mesh"]["pins"],
+        serde_json::json!([pin, next]),
+        "the two-pin rotation is stored in trust order"
+    );
+    let events = mesh_event_rows(&hub);
+    assert_eq!(events.len(), 2);
+    assert!(
+        events[1].contains("pins=2"),
+        "the rotation row records the count: {}",
+        events[1]
+    );
+
+    // Clear removes the record, returns what it removed and writes the clear row; a repeat is
+    // idempotent (no write, no third row).
+    let output = run(&["--set-workspace-mesh", "--data", data, "--clear"]);
+    assert!(output.status.success(), "clear: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.starts_with("workspace mesh clear: "), "{out}");
+    assert!(out.contains("cleared=true"), "{out}");
+    assert!(out.contains(&format!("broker={broker}")), "{out}");
+    assert!(out.contains(&format!("pins={pin},{next}")), "{out}");
+    let workspace = workspace_json(&hub);
+    assert!(
+        workspace.get("mesh").is_none(),
+        "the clear removes the mesh record"
+    );
+    let events = mesh_event_rows(&hub);
+    assert_eq!(events.len(), 3);
+    assert!(
+        events[2].contains("workspace_mesh cleared;"),
+        "the clear row names the removal: {}",
+        events[2]
+    );
+    let output = run(&["--set-workspace-mesh", "--data", data, "--clear"]);
+    assert!(
+        output.status.success(),
+        "idempotent clear: {}",
+        stderr(&output)
+    );
+    let out = stdout(&output);
+    assert!(out.contains("cleared=false"), "{out}");
+    assert_eq!(
+        mesh_event_rows(&hub).len(),
+        3,
+        "an already-clear workspace writes no new audit row"
+    );
+    assert!(workspace_json(&hub).get("mesh").is_none());
+}
+
+#[test]
+fn set_workspace_mesh_needs_no_root_anchor_or_epoch_certificate() {
+    let hub = designated_hub("mesh-no-anchor");
+    let data = hub.data.to_str().expect("utf8");
+    let pin = valid_pin(0x73);
+    // The mesh record is admin state, not custody: a stopped hub whose root anchor file is
+    // absent and whose epoch certificate is unusable can still be given its mesh record.
+    fs::remove_file(hub.data.join("secrets/root.pub")).expect("remove root anchor");
+    fs::write(hub.data.join("secrets/epoch-1.cert.json"), b"{}\n").expect("corrupt cert");
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        "https://100.85.163.159:8443",
+        "--pin",
+        &pin,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        workspace_json(&hub)["mesh"]["pins"],
+        serde_json::json!([pin])
+    );
+    // The command does not start the hub or bind a listener: control.lock is free again.
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(hub.data.join("control/control.lock"))
+        .expect("lock file");
+    lock_file
+        .try_lock()
+        .expect("the one-shot released control.lock before exiting");
+}
+
+#[test]
+fn set_workspace_mesh_refuses_locked_unbound_mismatched_invalid_and_usage_calls() {
+    let hub = designated_hub("mesh-refusals");
+    let data = hub.data.to_str().expect("utf8");
+    let broker = "https://100.85.163.159:8443";
+    let pin = valid_pin(0x74);
+    let next = valid_pin(0x75);
+    let third = valid_pin(0x76);
+    let workspace_path = hub.data.join("control/workspace.json");
+    let saved = fs::read(&workspace_path).expect("workspace.json");
+
+    // A running hub holds control.lock: the write refuses without touching the workspace.
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(hub.data.join("control/control.lock"))
+        .expect("lock file");
+    lock_file.try_lock().expect("the test holds the hub lock");
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert_eq!(output.status.code(), Some(2), "a running hub refuses");
+    let err = stderr(&output);
+    assert!(
+        err.starts_with("summrise-device: hub_store_locked: "),
+        "{err}"
+    );
+    assert_eq!(err.matches("hub_store_locked").count(), 1, "{err}");
+    assert!(workspace_json(&hub).get("mesh").is_none());
+    assert!(mesh_event_rows(&hub).is_empty());
+    drop(lock_file);
+
+    // Invalid broker and pin policy: the mesh crate's closed codes, no write and no row.
+    let invalid: [(&str, Vec<String>, &str); 5] = [
+        ("not-a-url", vec![pin.clone()], "invalid_mesh_broker"),
+        (
+            "http://100.85.163.159:8443",
+            vec![pin.clone()],
+            "invalid_mesh_broker",
+        ),
+        (broker, vec!["zz".to_owned()], "invalid_mesh_pin"),
+        (broker, vec![pin.clone(), pin.clone()], "invalid_mesh_pin"),
+        (
+            broker,
+            vec![pin.clone(), next.clone(), third.clone()],
+            "too_many_mesh_pins",
+        ),
+    ];
+    for (bad_broker, pins, code) in invalid {
+        let mut args = vec![
+            "--set-workspace-mesh",
+            "--data",
+            data,
+            "--broker",
+            bad_broker,
+        ];
+        for bad_pin in &pins {
+            args.push("--pin");
+            args.push(bad_pin.as_str());
+        }
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "{bad_broker} {pins:?}");
+        let err = stderr(&output);
+        assert!(
+            err.starts_with(&format!("summrise-device: {code}: ")),
+            "expected {code}: {err}"
+        );
+        assert_eq!(err.matches(code).count(), 1, "{err}");
+    }
+    assert!(workspace_json(&hub).get("mesh").is_none());
+    assert!(mesh_event_rows(&hub).is_empty());
+
+    // Usage: missing broker, missing pin, clear combined with broker.
+    let output = run(&["--set-workspace-mesh", "--data", data, "--pin", &pin]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--broker"));
+    let output = run(&["--set-workspace-mesh", "--data", data, "--broker", broker]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--pin"));
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--clear",
+        "--broker",
+        broker,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--clear cannot be combined"));
+
+    // An unbound store refuses `hub_unbound`; a store bound to another hub refuses
+    // `hub_mismatch`; an absent workspace refuses `hub_store_invalid`.
+    let mut unbound = workspace_json(&hub);
+    unbound.as_object_mut().expect("object").remove("hub");
+    fs::write(&workspace_path, serde_json::to_vec(&unbound).expect("json")).expect("write");
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(err.starts_with("summrise-device: hub_unbound: "), "{err}");
+    assert_eq!(err.matches("hub_unbound").count(), 1, "{err}");
+    fs::write(&workspace_path, &saved).expect("restore workspace");
+
+    let mut foreign = workspace_json(&hub);
+    foreign["hub"] = serde_json::json!(public_hex(&OTHER_SEED));
+    fs::write(&workspace_path, serde_json::to_vec(&foreign).expect("json")).expect("write");
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(err.starts_with("summrise-device: hub_mismatch: "), "{err}");
+    assert_eq!(err.matches("hub_mismatch").count(), 1, "{err}");
+    fs::write(&workspace_path, &saved).expect("restore workspace");
+
+    fs::remove_file(&workspace_path).expect("remove workspace");
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        data,
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(
+        err.starts_with("summrise-device: hub_store_invalid: "),
+        "{err}"
+    );
+    fs::write(&workspace_path, &saved).expect("restore workspace");
+    assert!(workspace_json(&hub).get("mesh").is_none());
+    assert!(mesh_event_rows(&hub).is_empty());
+
+    // A non-hub role is refused as usage before any store access.
+    let node_dir = TempDir::new("mesh-node");
+    let node_data = node_dir.path().join("data");
+    fs::create_dir_all(&node_data).expect("data");
+    write_private(&node_data.join("role.json"), r#"{"role":"node"}"#);
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        node_data.to_str().expect("utf8"),
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("requires the hub role"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A hub role with no identity.key refuses `hub_identity_unusable` without minting one.
+    let no_identity = TempDir::new("mesh-no-identity");
+    let no_identity_data = no_identity.path().join("data");
+    fs::create_dir_all(no_identity_data.join("secrets")).expect("secrets");
+    write_private(&no_identity_data.join("role.json"), &Hub::role_json(1));
+    write_private(
+        &no_identity_data.join("secrets/root.pub"),
+        &format!("{}\n", public_hex(&ROOT_SEED)),
+    );
+    let output = run(&[
+        "--set-workspace-mesh",
+        "--data",
+        no_identity_data.to_str().expect("utf8"),
+        "--broker",
+        broker,
+        "--pin",
+        &pin,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(
+        err.starts_with("summrise-device: hub_identity_unusable: "),
+        "{err}"
+    );
+    assert!(!no_identity_data.join("identity.key").exists());
 }

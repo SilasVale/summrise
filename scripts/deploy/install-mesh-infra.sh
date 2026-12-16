@@ -246,6 +246,7 @@ next (see deploy/runbooks/m6-cutover.md Phase D):
   systemctl is-active summrise-broker summrise-relay
   ss -ltnp | grep -E ':8443|:8444'              # tailnet address only, never 0.0.0.0
   curl -k https://$BROKER_BIND/health
-  # record the pin and broker origin in the workspace mesh record through the landed admin path:
-  #   broker https://$BROKER_BIND  pins [$pin]
+  # with the hub stopped (after import/designate), write the workspace mesh record (B-7):
+  #   scripts/deploy/hub-ceremony.sh --set-mesh --broker https://$BROKER_BIND --pin $pin
+  # verify C1 with hub-acceptance.sh (mesh.broker == https://$BROKER_BIND; printed pin in pins)
 EOF
