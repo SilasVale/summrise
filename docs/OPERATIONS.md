@@ -841,6 +841,9 @@ session file; `sessions.json` is never created.
   time: a second mint replaces the first. The console `--login-link` mode is gone; the legacy
   `<data>/login.code` at the data root is never read and is not migrated — a code left by an older
   build expires within two minutes, and the hub never mints one there.
+  `<control>/login.code` is transient deploy state: `hub-state.py` never backs it up or restores
+  it, `migrate-control-state.py` never migrates it, and `hub-acceptance.sh` B2 skips it; a kit
+  never carries it. Re-mint with `--login-link` after a restore or move.
 - **Exchange.** The control role's `Identity` verifies the credential, then mints one
   workspace-audience assertion under the current epoch subkey only (`mint_subkey_only`; root
   anchor, certificate chain and floor are the M4a ones, and no root acceptance is added or
@@ -860,6 +863,11 @@ session file; `sessions.json` is never created.
   call). Expired rows are pruned and live rows are capped at 256. `revoke: true` removes the row
   and answers `{revoked: true}`; an unknown, expired, rotated or revoked refresh answers
   `bad_refresh` for rotate and revoke alike.
+  Deploy tooling treats `<control>/refresh.json` as hub-only non-migrated state: `migrate-control-state.py`
+  skips it (never copied into or over a hub store), `hub-state.py` includes it in backup/verify/restore
+  only in its hash-only 0600 shape (row values never printed), and `hub-acceptance.sh` B2 accepts it
+  after the first sign-in only with exact schema `control.refresh.v1`, exact row keys and 0600 — a
+  plaintext/extra field, loose mode, or listing it in the import manifest fails.
 - **Member safety.** A refresh re-mints the row's own `workspace`, `role` and `principal_id`;
   a member row stays `member` with its own principal and never becomes `admin` or the owner, and
   a row naming another workspace is refused `bad_refresh` without being rotated or revoked.
@@ -927,8 +935,11 @@ merge; the M6 deployment is operator-run with evidence.
    a root seed, unknown files under `control/`/`secrets/`, and a stale certificate); keep the 0700/0600
    kit as custody material. Restore is dry-run unless `--apply`; `--force` archives replaced state to a
    sibling `<hub-data>.pre-restore-<TS>/`. The kit covers control store, workspace dir, `role.json`,
-   refresh store (`entry-sessions.json`), custody seeds/certs/anchor/token, `identity.key`, journal and
-   broker key; `import/` and `evidence/` are excluded.
+   refresh store (`entry-sessions.json`), hub-only `control/refresh.json` when a browser has signed in
+   (hash-only rows, 0600), custody seeds/certs/anchor/token, `identity.key`, journal and broker key;
+   the transient `control.lock`/`control/login.code` and `import/`/`evidence/` are excluded. A kit taken
+   on a signed-in hub is therefore complete; re-mint `control/login.code` with
+   `summrise-device --login-link` after restore.
 5. **Start and verify**: `systemctl enable --now summrise-hub`; loopback
    `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200 `status=ok`,
    `version=2.1.0`, `role=hub`, `scope=hub`; `ss -ltnp` shows 7736/7737 on `127.0.0.1` only; wrong Host
