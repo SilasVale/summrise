@@ -614,7 +614,7 @@ function attachPageListeners(page, origin, state) {
       } catch {
         /* a malformed body is a finding of its own */
       }
-      mcpCalls.push({ tool, at: entry.at });
+      mcpCalls.push({ request, tool, at: entry.at });
     }
   });
   page.on('response', (response) => {
@@ -665,12 +665,13 @@ function attachPageListeners(page, origin, state) {
     }
     if (url.pathname === '/mcp') {
       const at = record.at;
-      const callIndex = mcpCalls.findLastIndex((call) => call.response === undefined && call.at <= at + 5);
-      const call = callIndex >= 0 ? mcpCalls[callIndex] : null;
+      // Playwright hands back the same Request object the request handler saw: match by identity,
+      // never by timing, so concurrent calls (resize/read/write) cannot swap their answers.
+      const call = mcpCalls.find((entry) => entry.request === response.request()) ?? null;
       response
         .text()
         .then((text) => {
-          if (call) call.response = { status: record.status, bytes: Buffer.byteLength(text) };
+          if (call) call.response = { status: record.status, bytes: Buffer.byteLength(text), at };
           responseBodies.push({ status: record.status, bytes: Buffer.byteLength(text), at, tool: call?.tool ?? null });
         })
         .catch(() => {});
