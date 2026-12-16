@@ -770,6 +770,13 @@ async fn session(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap, uri: Ur
                 refresh,
                 expires_at_ms,
             }) => {
+                // The control plane's assertion is envelope JSON; the cookie carries its
+                // base64url form, exactly as sign-in encodes it. Never set the raw JSON as a
+                // cookie value: the verifier reads base64url and would refuse it as malformed.
+                let assertion = match encode_assertion_len(&assertion) {
+                    Ok(assertion) => assertion,
+                    Err(_) => return signed_out(),
+                };
                 let max_age = expires_at_ms.saturating_sub(auth.now_ms()) / 1000;
                 let mut response = authenticated(&Verified {
                     principal_id: session.principal_id,
