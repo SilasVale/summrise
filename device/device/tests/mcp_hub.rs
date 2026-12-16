@@ -1036,6 +1036,102 @@ async fn page_credential_preserves_destructive_consent_without_escalation() {
     );
 }
 
+/// F1: the page's own session assertion carries destructive consent. A real operator signs in at
+/// the entry (`POST /auth`), the page mints its assertion at `POST /principal/assertion`, and the
+/// bridged `/mcp` destructive call clears the target's principal approval gate. The entry's
+/// `/auth` cookie assertion keeps its own `allow_destructive: false`; the page mint is the page
+/// tools' consent boundary.
+#[tokio::test]
+async fn an_operator_page_session_mint_carries_destructive_consent_through_the_bridge() {
+    let fx = Fixture::start().await;
+    let workspace = fx.node_data().join("workspace");
+
+    // The operator signs in with the typed operator token at the entry's real `/auth` route.
+    let session = fx.sign_in_operator().await;
+    let entry_assertion = decode_entry_assertion(&session);
+    assert_eq!(entry_assertion.assertion.role, ProtocolRole::Admin);
+    assert_eq!(entry_assertion.assertion.principal, "00".repeat(16));
+    assert!(
+        !entry_assertion.assertion.allow_destructive,
+        "the entry `/auth` cookie assertion keeps its own allowance (false)"
+    );
+
+    // The page then asks the control role for its own page assertion, bound to the page's holder
+    // key and the exact `/mcp` wrapper it will send.
+    let wrapper = proxy_wrapper(
+        &fx.node_id,
+        tools_call(
+            1,
+            "files.write",
+            json!({"path": "bridge-operator-session.txt", "content": "consented"}),
+        ),
+    );
+    let mint = fx.page_mint(&session, &wrapper).await;
+    assert_eq!(mint.assertion.assertion.role, ProtocolRole::Admin);
+    assert_eq!(mint.assertion.assertion.principal, "00".repeat(16));
+    assert!(
+        mint.assertion.assertion.allow_destructive,
+        "an operator/admin browser session mints a destructive-consenting page assertion"
+    );
+    assert_eq!(
+        mint.subkey.epoch, 1,
+        "the minted assertion rides the epoch-1 subkey"
+    );
+    let minted_row = ingress_rows(&fx.hub_events())
+        .into_iter()
+        .rev()
+        .find(|row| row["route"] == "assertion.mint")
+        .unwrap_or_else(|| panic!("the page mint wrote one ingress row"));
+    assert_eq!(minted_row["status"], 200, "{minted_row}");
+
+    // The page credential goes through the entry's `/mcp` bridge: its destructive consent is
+    // preserved into the child, so the target's principal approval gate no longer refuses it and
+    // the call reaches the file tool's own transaction gate (`session_required`).
+    let before = row_counts(&fx);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", mint.header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let body = response.json();
+    assert_eq!(body.get("error"), None, "{}", response.text());
+    assert!(
+        result_text(&body).is_some_and(|text| text.contains("session_required")),
+        "a consented page call clears the target approval gate: {body}"
+    );
+    assert!(
+        !workspace.join("bridge-operator-session.txt").exists(),
+        "without a transaction session the tool still writes nothing"
+    );
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    single_ingress(&fx.hub_events(), &trace, "mcp.proxy", &fx.node_id, 200);
+    let id = wait_target_begin("node B", || fx.node_events(), &trace).await;
+    wait_target_end("node B", || fx.node_events(), id, &trace).await;
+    let events = fx.node_events();
+    let begin_rows = begin_for_trace(&events, &trace);
+    assert_eq!(begin_rows.len(), 1, "{begin_rows:?}");
+    assert_eq!(begin_rows[0]["tool"], "files.write");
+    assert_eq!(begin_rows[0]["decision"], "deny");
+    let end_rows = end_for_id(&events, id);
+    assert_eq!(end_rows.len(), 1, "{end_rows:?}");
+    assert_eq!(end_rows[0]["ok"], false, "{}", end_rows[0]);
+    assert_eq!(
+        end_rows[0]["error_kind"], "session_required",
+        "{}",
+        end_rows[0]
+    );
+    assert_eq!(
+        begins(&fx.hub_events()).len(),
+        before.hub_begins,
+        "the self target ran nothing: the call went to node B only"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // 12. Grant-bearer refusals: closed 403 codes, zero ingress/pairs.
 // ---------------------------------------------------------------------------------------------

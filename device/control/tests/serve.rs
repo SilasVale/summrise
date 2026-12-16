@@ -573,6 +573,59 @@ async fn principal_assertion_mint_is_bound_to_the_verified_caller_and_audited_on
         .any(|r| r["kind"] == "denied" && r["status"] == 400));
 }
 
+#[tokio::test]
+async fn principal_assertion_mint_derives_destructive_consent_from_the_verified_role() {
+    let fixture = Fixture::new("serve-assertion-consent", None).await;
+    let router = summrise_control::serve::router(fixture.state.clone());
+    let holder = hex::encode(&fixture.root.verifying_key().to_bytes());
+    let request = json!({ "holder": holder, "audience": "workspace", "ttl_ms": 60_000 });
+
+    for (label, caller, role, allow_destructive) in [
+        ("admin", fixture.admin(), ClaimRole::Admin, true),
+        ("operator", fixture.operator(), ClaimRole::Operator, true),
+        ("member", fixture.member(), ClaimRole::Member, false),
+    ] {
+        let answer = send(
+            &router,
+            Method::POST,
+            "/principal/assertion",
+            Some(request.clone()),
+            Some(caller),
+            &[],
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{label}: {:?}", answer.body);
+        let envelope: summrise_protocol::AssertionEnvelope =
+            serde_json::from_value(answer.body.clone()).expect("assertion envelope");
+        assert_eq!(envelope.assertion.role, role, "{label}");
+        assert_eq!(
+            envelope.assertion.allow_destructive, allow_destructive,
+            "{label}: destructive consent follows the verified browser session role"
+        );
+    }
+
+    // The request cannot ask for destructive consent: the mint body has no such field.
+    let answer = send(
+        &router,
+        Method::POST,
+        "/principal/assertion",
+        Some(json!({
+            "holder": holder,
+            "audience": "workspace",
+            "allow_destructive": true,
+        })),
+        Some(fixture.member()),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a request-supplied destructive flag is refused: {:?}",
+        answer.body
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Fleet
 // ---------------------------------------------------------------------------
