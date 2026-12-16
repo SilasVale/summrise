@@ -46,6 +46,7 @@ import {
 import { useMachineDay } from "./useMachineDay";
 import { useMachineRows } from "./useMachineRows";
 import { DEVICE_TAB_LABELS, MobileTabBar, PAGE_LABELS, Rail, type DeviceTab, type Page } from "./Rail";
+import { PageHeading } from "./PageHeading";
 import { Modal } from "./Modal";
 import { ConnectSheet, type ConnectSection } from "./ConnectSheet";
 import { AccessPage } from "./AccessPage";
@@ -572,8 +573,6 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
-  /** Whether the console let this tab in through the proxy's identity rather than a token. */
-  const [proxied, setProxied] = useState(false);
   const [renaming, setRenaming] = useState<Device | null>(null);
   const [removing, setRemoving] = useState<Device | null>(null);
   const [connect, setConnect] = useState<{
@@ -640,7 +639,6 @@ export function App() {
   }, [ownBuild]);
   /** When this console process began, from `/health`'s uptime; null until the answer lands. */
   const [consoleStartedAt, setConsoleStartedAt] = useState<number | null>(null);
-  const [accessNote, setAccessNote] = useState<string | null>(null);
   const phone = useMediaQuery("(max-width: 639px)");
   /**
    * The selection as the page reads it: a machine id or bare service name, or a v1 namespace
@@ -1141,11 +1139,11 @@ export function App() {
    * both reads and clears each banner its answer settles.
    */
   useEffect(() => {
-    if (!session?.authenticated) return;
+    if (!session?.authenticated || session.scope === "local") return;
     if (auditReadDevice === auditScopeDevice) return;
     // The page's notice derives from `auditRead`; a rejected promise still needs its handler.
     rereadAudit().catch(() => {});
-  }, [session?.authenticated, auditScopeDevice, auditReadDevice, rereadAudit]);
+  }, [session?.authenticated, session?.scope, auditScopeDevice, auditReadDevice, rereadAudit]);
 
   const probe = useCallback(async () => {
     const owner = activitySession.current;
@@ -1157,15 +1155,16 @@ export function App() {
     // A fresh answer to /session starts a clean page: the previous session's failures do not stand
     // over this one. The read failures `refreshData` reports below are this session's, and stay.
     setFailures([]);
-    // The page remembers HOW it was let in, past a local sign-out: a proxy identity cannot be ended
-    // from this tab, so the signed-out screen must not hand the operator a token form with no way to
-    // use it. `via` is the console's own answer, not a guess from the headers.
-    if (state.via === "proxy") setProxied(true);
     if (!state.authenticated) return;
     // A fresh session starts a fresh read: the previous session's failure must not stand over it.
-    setFleetRead({ state: "reading" });
-    await refreshData();
-    if (owner !== activitySession.current) return;
+    // Those reads are hub-only (`/fleet`, `/tokens`, `/audit`): a local-scope entry serves this
+    // device only and mounts none of them, so it does not ask. The local page lane owns the
+    // device-local reads; Access consumes the same scope signal and hides itself.
+    if (state.scope !== "local") {
+      setFleetRead({ state: "reading" });
+      await refreshData();
+      if (owner !== activitySession.current) return;
+    }
     try {
       const health = await api.health();
       if (owner !== activitySession.current) return;
@@ -1207,23 +1206,16 @@ export function App() {
       await probe();
       return;
     }
+    if (session.scope === "local") return;
     await refreshData();
-  }, [probe, refreshData, session?.authenticated]);
+  }, [probe, refreshData, session?.authenticated, session?.scope]);
 
   useEffect(() => {
     probe().catch((cause) => {
       if (cause instanceof NoAnswer || cause instanceof TypeError) {
-        // The edge answered instead of the console. On this host that is an Access login page after
-        // the session lapsed, and a reload is what re-enters Access; the guard is what keeps a broken
-        // edge from reloading forever.
-        if (reloadOnce()) {
-          window.location.reload();
-          return;
-        }
-        setSession({ authenticated: false });
-        setAccessNote(
-          "The console did not answer: the request was intercepted before it arrived. An expired Cloudflare Access session looks exactly like this — reload to sign in through Access."
-        );
+        // The edge or a proxy answered with its own page instead of the console's JSON. There is
+        // no silent edge sign-in to re-enter, so this is a read failure the panel reports.
+        reportProbeFailure(cause);
         return;
       }
       if (cause instanceof HttpError && cause.status === 401) {
@@ -1246,18 +1238,18 @@ export function App() {
   // where `device.joined`/`device.left` are written and after the fleet/token writes - after
   // which this timer is deleted rather than shortened.
   useEffect(() => {
-    if (!session?.authenticated) return;
+    if (!session?.authenticated || session.scope === "local") return;
     const timer = window.setInterval(() => {
       refreshFleetAndTokens().catch(() => {
         /* a poll that fails is retried by the next one; the sign-in state decides the rest */
       });
     }, FLEET_FALLBACK_MS);
     return () => window.clearInterval(timer);
-  }, [session?.authenticated, refreshFleetAndTokens]);
+  }, [session?.authenticated, session?.scope, refreshFleetAndTokens]);
   // The tab coming back is the operator's own signal that the slow fallback is overdue: one read
   // on focus, and one when it becomes visible again (a hidden tab's timer may have been throttled).
   useEffect(() => {
-    if (!session?.authenticated) return;
+    if (!session?.authenticated || session.scope === "local") return;
     const readNow = () => {
       if (document.visibilityState === "hidden") return;
       refreshFleetAndTokens().catch(() => {});
@@ -1268,7 +1260,7 @@ export function App() {
       document.removeEventListener("visibilitychange", readNow);
       window.removeEventListener("focus", readNow);
     };
-  }, [session?.authenticated, refreshFleetAndTokens]);
+  }, [session?.authenticated, session?.scope, refreshFleetAndTokens]);
   // **THE ONE FLEET SIGNAL THE STREAM ALREADY CARRIES.** A machine joining or leaving its channel
   // writes `device.joined`/`device.left`, and those lines reach this page as activity. The newest
   // line is checked rather than every line: one boundary is enough to owe a reread, and a burst
@@ -1277,23 +1269,17 @@ export function App() {
   // being wrong.
   const newestLiveTool = live.lines[0]?.tool;
   useEffect(() => {
+    if (session?.scope === "local") return;
     if (newestLiveTool !== "device.joined" && newestLiveTool !== "device.left") return;
     readFleet().catch(() => {});
-  }, [newestLiveTool, readFleet]);
+  }, [newestLiveTool, readFleet, session?.scope]);
 
   const signOut = () => {
-    // Best effort, and deliberately not awaited: the request goes out with the token still in hand,
-    // and the page clears whether it answers, fails or never arrives. A slow console must not leave
-    // a live session in this tab.
-    // The console's cookie is ours; behind Access the identity is the edge's. When the answer names
-    // the edge's logout, follow it — otherwise the next request is signed straight back in and the
-    // button looks broken.
-    api
-      .logout()
-      .then((answer) => {
-        if (answer?.access_logout) window.location.assign(answer.access_logout);
-      })
-      .catch(() => {});
+    // Best effort, and deliberately not awaited: the request goes out with the session still in
+    // hand, and the page clears whether it answers, fails or never arrives. A slow console must not
+    // leave a live session in this tab. The server ends the session and clears the cookie; no edge
+    // logout URL exists to follow.
+    api.logout().catch(() => {});
     setSession({ authenticated: false });
     setFailures([]);
     setDevices([]);
@@ -1818,8 +1804,8 @@ export function App() {
   if (!session.authenticated || signInRoute) {
     const alreadySignedIn = session.authenticated;
     /**
-     * The token form, wherever the panel offers it: the signed-out card's way in, the proxied
-     * card's alternative, and — while signed in — the disclosed way to replace the session.
+     * The token form, wherever the panel offers it: the signed-out card's way in and — while
+     * signed in — the disclosed way to replace the session.
      */
     const tokenForm = (
       <>
@@ -1874,33 +1860,6 @@ export function App() {
                 {tokenForm}
               </details>
             </>
-          ) : proxied ? (
-            <>
-              {/* SIGNING OUT IS A TAB'S GESTURE, NOT THE IDENTITY'S. The console was reached through
-                  a proxy that stamps the tailnet login on every request, so a local sign-out cannot
-                  end it — and the token form below, shown alone, would be a dead end for a person
-                  who was never given a token. Say what happened and how to come back. */}
-              <h1>Signed out of this tab</h1>
-              <p className="lede">
-                This console signs operators in through the network: the proxy in front of it sends
-                your tailnet login with every request. Signing out cleared this tab, and loading it
-                again signs you back in.
-              </p>
-              <div className="login-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  // Drop `#signin` before reloading: the address is the panel, and a proxied identity
-                  // that reloads there would be shown the panel again rather than the console.
-                  onClick={() =>
-                    window.location.assign(window.location.pathname + window.location.search)
-                  }
-                >
-                  Load the console again
-                </button>
-              </div>
-              <p className="hint">Or paste the operator token below.</p>
-            </>
           ) : (
             <>
               <h1>Sign in to the console</h1>
@@ -1908,24 +1867,6 @@ export function App() {
                 The operator token is the 64-character secret in the file the console's{" "}
                 <code>--operator-token-file</code> names, on the console host.
               </p>
-              {accessNote && <p className="error" role="alert">{accessNote}</p>}
-              {!accessNote && session.access?.header && session.access.error && (
-                <p className="error" role="alert">
-                  Cloudflare Access signed you in, but the console refused the token:{" "}
-                  {session.access.error}
-                </p>
-              )}
-              {!accessNote && !session.access?.header && session.access?.configured && (
-                <p className="hint">
-                  This page has no sign-in. Reload through Cloudflare Access, or paste the operator
-                  token below.
-                </p>
-              )}
-              {!accessNote && session.access && !session.access.configured && (
-                <p className="hint">
-                  Access trust is off on this console, so the operator token is the only way in.
-                </p>
-              )}
             </>
           )}
           {!alreadySignedIn && tokenForm}
@@ -1950,6 +1891,12 @@ export function App() {
       </div>
     );
   }
+
+  // The one scope signal: a local entry's `/session` says `scope: "local"`. Access is the hub's
+  // credential surface, so the local page hides the destination and a direct `#access` draws the
+  // hub-only empty state. Absent scope is the hub (older fixtures keep the five surfaces).
+  const localScope = session.scope === "local";
+  const hubAccess = localScope ? hubAccessUrl(session.hub_origin) : null;
 
   // THE COMMAND THE CONSOLE PRINTS IS THE ONE THE MANUAL PROVES. Without --data the code is spent
   // into a store beside the exe, and the installed SummriseLaunch service never sees it; without
@@ -1993,7 +1940,7 @@ export function App() {
         aria-modal={phone && navigationOpen ? true : undefined}>
         {phone && navigationOpen && <NavigationDrawer panel={navigationRef} layer={navigationLayerRef} onClose={closeNavigation} />}
         {phone && <button type="button" className="workspace-nav-close" aria-label="Close navigation" onClick={closeNavigation}>Close</button>}
-        <Rail page={page} onPage={go} machineName={chosen ? chosen.name ?? shortId(chosen.id) : undefined} />
+        <Rail page={page} onPage={go} machineName={chosen ? chosen.name ?? shortId(chosen.id) : undefined} local={localScope} />
       </aside>
       <button type="button" className="workspace-nav-backdrop" hidden={!phone || !navigationOpen} aria-label="Close navigation" tabIndex={-1}
         onClick={closeNavigation} />
@@ -2174,15 +2121,36 @@ export function App() {
         )}
 
         {page === "access" && (
-          <AccessPage
-            device={chosen}
-            devices={devices}
-            focusTokenId={accessFocusTokenId}
-            onConnect={() => setConnect({ section: "clients", device: chosen })}
-            revision={accessRevision}
-            onTokensChanged={() => void readTokens()}
-            onNotice={setNotice}
-          />
+          localScope ? (
+            <div className="page access-hub-only">
+              <PageHeading
+                title="Access is on the hub"
+                kicker="Workspace"
+                description="Tokens, workspace trust and grants are managed at the hub's Access page; this local entry serves only this device."
+              />
+              <section className="panel empty">
+                <p className="hint">
+                  This device is in local scope. Tokens, workspace policy and device grants are
+                  managed at the hub origin.
+                </p>
+                {hubAccess !== null && (
+                  <a className="btn primary" href={hubAccess}>
+                    Open Access on the hub
+                  </a>
+                )}
+              </section>
+            </div>
+          ) : (
+            <AccessPage
+              device={chosen}
+              devices={devices}
+              focusTokenId={accessFocusTokenId}
+              onConnect={() => setConnect({ section: "clients", device: chosen })}
+              revision={accessRevision}
+              onTokensChanged={() => void readTokens()}
+              onNotice={setNotice}
+            />
+          )
         )}
 
         {page === "activity" && (
@@ -2635,7 +2603,7 @@ export function App() {
           </DevicePageShell>
         )}
       </main>
-      {phone && <MobileTabBar page={page} onPage={go} navigationOpen={navigationOpen} />}
+      {phone && <MobileTabBar page={page} onPage={go} navigationOpen={navigationOpen} local={localScope} />}
 
       {connect && (
         <ConnectSheet
@@ -2777,20 +2745,17 @@ function asSentence(text: string): string {
   return text.length === 0 ? text : text[0].toUpperCase() + text.slice(1);
 }
 
-/// Whether this page may reload itself once to re-enter Cloudflare Access.
-///
-/// The guard is a timestamp rather than a flag: a session that expires an hour later in the same tab
-/// still gets its reload, while an edge that keeps answering with a login page cannot put the page in
-/// a reload loop.
-function reloadOnce(): boolean {
-  const key = "summrise.access.reload";
+/// The hub's Access destination when a local entry recorded a usable hub origin. Only an absolute
+/// http(s) URL is a signpost; a missing or malformed value leaves no link rather than a dead one.
+/// The local entry never calls the hub: this is an address for the operator to open.
+function hubAccessUrl(origin?: string): string | null {
+  if (!origin) return null;
   try {
-    const now = Date.now();
-    const last = Number(window.sessionStorage.getItem(key) ?? "0");
-    if (now - last < 20_000) return false;
-    window.sessionStorage.setItem(key, String(now));
-    return true;
+    const url = new URL(origin);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    url.hash = "access";
+    return url.toString();
   } catch {
-    return false;
+    return null;
   }
 }

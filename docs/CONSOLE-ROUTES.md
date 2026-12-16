@@ -35,7 +35,7 @@ themselves, and the `/ops/*` namespace is gated by middleware.
 
 | Class | What the caller presents | Decided by |
 |---|---|---|
-| `OperatorSession` | One of: a Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`, when Access is configured); the trusted-proxy identity header, **only** when the connecting peer is exactly the configured `--trusted-proxy` address; a console session token (`Authorization: Bearer <64 hex chars>`); or the `summrise_session` cookie. | `OperatorSession` extractor → `Inner::operator_from` → `identity_from` |
+| `OperatorSession` | A console session token (`Authorization: Bearer <64 hex chars>`), the `summrise_session` cookie, or an entry principal the hub entry verified before dispatching in-process. A request header never becomes an identity: no Access JWT, trusted-proxy or forwarded-user header is read. | `OperatorSession` extractor → `Inner::operator_from` → `identity_from` |
 | `OperatorSession + operator role` | A valid session, and the workspace principal may call device services: an operator or an admin. A member is authenticated but read-only and is refused. | `require_operator` inside the handler |
 | `OperatorSession + ops view grant` | A valid session whose principal holds the ops read grant. | `ops_capability_gate` → `ops::capability::authorize` |
 | `OperatorSession + takeover grant` | A valid session whose principal holds the ops takeover grant. | `ops_capability_gate` → `ops::capability::authorize` |
@@ -57,8 +57,8 @@ authenticated principal and the server's ops policy, checked against the route
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
 | POST | `/auth` | credential in body | Exchange an operator token or login code for a session. | JSON `{token, expires_at_ms}` + `Set-Cookie: summrise_session=…` (401 on a bad code) |
-| GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?, access:{configured, header, error?}}` |
-| POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{access_logout: url\|null}` + clearing `Set-Cookie` |
+| GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?}` (no Access report) |
+| POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{}` + clearing `Set-Cookie` |
 
 ### Device channel, join and live catalogue (3)
 
@@ -125,7 +125,7 @@ takeover grant, not just a read grant.
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| GET | `/health` | public | Liveness for a supervisor or a person before any credential exists. | JSON `Health{status, devices, online, uptime_s, access_configured, max_queued_frames, version, features{service_uri, assertion, resolve?}}` |
+| GET | `/health` | public | Liveness for a supervisor or a person before any credential exists. | JSON `Health{status, devices, online, uptime_s, max_queued_frames, version, features{service_uri, assertion, resolve?}}` |
 | GET | `/installer` | `OperatorSession` | Facts about the staged Windows installer the Add-a-machine flow offers. | JSON `{available:false}` or `{available, filename, version, size_bytes, sha256}` |
 | GET | `/installer/download` | `OperatorSession` | The staged installer bytes as an attachment. | `application/octet-stream` `.exe`; JSON 404 `no_installer` if none |
 
@@ -136,9 +136,9 @@ bounded in what it may say:
 
 | Route | Why it is public | What it exposes |
 |---|---|---|
-| `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, whether Access is configured, the page capabilities it advertises (`service_uri` always; `assertion` while the mint is configured; `resolve` unless `SUMMRISE_P4_ROUTER=0`). No device details, no secrets. |
+| `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, the page capabilities it advertises (`service_uri` always; `assertion` while the mint is configured; `resolve` unless `SUMMRISE_P4_ROUTER=0`). No device details, no secrets. |
 | `GET /ops/health` | The ops diagnostic shape: the first question about a dark stream is "is it deliberately dark?" — so it must answer even at `off`. See [below](#opshealth). | Ops mode and state, buffer counts, configured frame target, uptime, source states. No viewer, no credential, no event payloads. |
-| `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request, and Access configuration facts. Never another caller's data. |
+| `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request. Never another caller's data. |
 | `POST /auth` | A session cannot exist before this exchange; the credential is in the body. | A session token, only for a valid operator token or login code. |
 | `POST /join` | A member has no session yet; the join code is the credential, spent atomically. | A session token, only for a valid unspent join code. |
 
@@ -174,9 +174,9 @@ first:
 4. `no_store` — every answer is one request's answer; the one exception is `/activity/shot`, which
    sets its own private one-minute cache.
 
-The console mounts no page router: the entry serves the page and its assets. The `access_sign_in`
-layer's only trigger was the unmounted `GET /next`; it remains installed for C5c-4 to retire with
-the rest of the silent Access auto-operator.
+The console mounts no page router: the entry serves the page and its assets. There is no silent
+Access or trusted-proxy auto-sign-in layer: the only ways to an operator identity are an explicit
+`/auth` or `/join` exchange and the entry's verified assertion principal.
 
 ## Keeping this table true
 

@@ -390,7 +390,6 @@ async fn session() -> Response {
         "authenticated": false,
         "via": "entry",
         "scope": "hub",
-        "access": { "configured": false, "header": false },
     }))
     .into_response()
 }

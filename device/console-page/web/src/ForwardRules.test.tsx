@@ -16,25 +16,6 @@ const mocked = vi.mocked(callTool);
 
 const GRANT: Grant = { deviceId: "device-1", envelope: { token: "envelope" } };
 
-/// The tool list this build advertises. `forward.list` present means the machine can carry rules at
-/// all — the fact the section gates its first read on.
-const liveTools = vi.hoisted(() => ({
-  tools: ["forward.list", "forward.probe"] as string[],
-  loading: false,
-  error: null as string | null
-}));
-
-vi.mock("./useLiveTools", () => ({
-  useLiveTools: () => ({
-    tools: liveTools.tools.map((name) => ({ name })),
-    stale: false,
-    error: liveTools.error,
-    offline: false,
-    loading: liveTools.loading,
-    retry: () => {}
-  })
-}));
-
 /**
  * One rule's wire shape, copied from the DEVICE'S OWN ANSWER (the hundred-and-fortieth list).
  *
@@ -142,9 +123,6 @@ const both = (rows: unknown[], forwardEvents: unknown, present = true) =>
 describe("ForwardRules", () => {
   beforeEach(() => {
     mocked.mockReset();
-    liveTools.tools = ["forward.list", "forward.probe"];
-    liveTools.loading = false;
-    liveTools.error = null;
   });
 
   it("reads the machine's rules and says what each one is doing", async () => {
@@ -202,19 +180,19 @@ describe("ForwardRules", () => {
     expect(section.getByRole("button", { name: "Refresh rules" })).toBeTruthy();
   });
 
-  it("says an OLDER build cannot carry rules, instead of a refusal with a Retry", async () => {
-    liveTools.tools = ["monitor.list"];
-    try {
-      device(() => answer([]));
-      render(<ForwardRules grant={GRANT} deviceId="device-old" />);
+  it("maps the device's unknown-tool refusal to the Older build sentence, not a refusal with a Retry", async () => {
+    // There is no catalogue pre-check any more (D1/O21): the static console registry always lists
+    // the forward tools, so the machine's own `unknown tool: forward.list` refusal is the fact
+    // that says this build is older. The one call names the fact; no Retry is offered.
+    device(() => {
+      throw new ToolError("unknown tool: forward.list", 200, null, true);
+    });
+    render(<ForwardRules grant={GRANT} deviceId="device-old" />);
 
-      expect(await screen.findByText("Older build")).toBeTruthy();
-      expect(screen.getByText(/does not advertise the forward tools yet/)).toBeTruthy();
-      // The proof that this is a sentence and not a failure: nothing was asked.
-      expect(called("forward.list").length).toBe(0);
-    } finally {
-      liveTools.tools = ["forward.list", "forward.probe"];
-    }
+    expect(await screen.findByText("Older build")).toBeTruthy();
+    expect(screen.getByText(/does not advertise the forward tools yet/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(called("forward.list").length).toBe(1);
   });
 
   it("measures a rule's age on ONE clock, so a device ahead of the console is not a bogus age", async () => {

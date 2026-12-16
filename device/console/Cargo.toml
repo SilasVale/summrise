@@ -16,7 +16,6 @@ ed25519-dalek = "3"
 # The day read cuts at the console host's local midnight, the same midnight the page's timeline
 # cuts at. `clock` is only the local-timezone lookup; the console keeps no calendar of its own.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-jsonwebtoken = "9"
 # Session tokens, enrollment codes and device tokens are OS randomness. `rand_core` is the RNG
 # boundary `ed25519-dalek` already speaks, so the console does not carry a second RNG stack.
 rand_core = { version = "0.6", features = ["getrandom"] }
@@ -77,6 +76,3 @@ flate2 = "1"
 # `test-util` gives the approval gate's ten-minute deadline a virtual clock: a test that waits ten
 # real minutes is a test nobody runs, and the expiry path is the one a person never sees.
 tokio = { version = "1", features = ["test-util"] }
-# The page's Access sign-in is tested with a real signed assertion, not a stub: the verifier the
-# test exercises is the one the deployment runs.
-jsonwebtoken = "9"

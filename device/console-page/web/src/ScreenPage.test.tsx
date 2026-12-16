@@ -295,6 +295,19 @@ describe("ScreenPage", () => {
     expect(screen.queryByRole("button", { name: "Capture screen" })).not.toBeInTheDocument();
   });
 
+  it("keeps the browser view free of an Ops takeover card or request", () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      render(<ScreenHarness initial="browser" />);
+      expect(screen.getByRole("heading", { name: "Browser pane" })).toBeInTheDocument();
+      expect(screen.queryByText(/takeover/i)).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps a lost transport response's outcome unknown", async () => {
     mocks.callTool.mockRejectedValue(new ToolError("Failed to fetch", 0));
     render(<ScreenHarness />);

@@ -19,7 +19,6 @@
 
 #![forbid(unsafe_code)]
 
-mod access;
 mod activity;
 mod audit;
 mod auth;
@@ -53,10 +52,9 @@ pub use summrise_control::{
     assertion, codes, devices, directory, grants, joins, revocations, router, tokens, workspace,
 };
 
-pub use access::{Access, AccessError, ACCESS_HEADER};
 pub use config::{
-    AccessConfig, Config, ConfigError, OpsPolicy, StartupError, SubkeyConfig, BIND_FLAG,
-    DEFAULT_BIND, DEFAULT_PORT,
+    Config, ConfigError, OpsPolicy, StartupError, SubkeyConfig, BIND_FLAG, DEFAULT_BIND,
+    DEFAULT_PORT,
 };
 pub use devices::Device;
 pub use grants::{

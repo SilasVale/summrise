@@ -44,9 +44,11 @@ export function AccountMenu({
   };
   const identity = session.email
     ? session.email
-    : session.via === "access"
-      ? "signed in through Cloudflare Access"
-      : "signed in with the operator token";
+    : session.via === "entry"
+      ? "signed in at the hub entry"
+      : session.via === "local" || session.scope === "local"
+        ? "signed in on this device"
+        : "signed in with the operator token";
   return (
     <details
       className="account"

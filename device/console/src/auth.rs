@@ -20,7 +20,7 @@ use crate::workspace::{PrincipalId, Role, Workspace, WorkspaceId};
 
 /// How long a session token is valid.
 ///
-/// Thirty days, not one: the console is a single operator's page behind Cloudflare Access, and a
+/// Thirty days, not one: the console is a single operator's page behind a reverse proxy, and a
 /// day-long session meant signing in again every morning — the one thing an operator asked about
 /// twice. The session is a hash on disk, `HttpOnly`, `SameSite=Lax`, and `Secure` whenever the
 /// request arrived over TLS, so the longer life widens nothing an attacker could not already reach

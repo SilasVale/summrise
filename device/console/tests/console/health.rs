@@ -189,7 +189,6 @@ async fn health_carries_no_workspace_device_service_or_principal_name() {
     assert_eq!(
         members,
         [
-            "access_configured",
             "control_pending",
             "control_stuck",
             "devices",

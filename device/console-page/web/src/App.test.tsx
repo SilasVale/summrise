@@ -8,7 +8,7 @@ import { auditFailed } from "./auditFilter";
 import { rangeText } from "./auditTime";
 import type { AuditLine } from "./api";
 import { VITALS_KEY_PREFIX, type VitalsSample } from "./vitals";
-import { resetLiveToolsCache } from "./useLiveTools";
+import { resetToolCatalogueCache } from "./useToolCatalogue";
 import { resetJoinMarks } from "./useJoinMarks";
 import { resetMachineDays } from "./useMachineDay";
 import { resetMachineRows } from "./useMachineRows";
@@ -42,7 +42,6 @@ const mocks = vi.hoisted(() => ({
   rename: vi.fn(),
   remove: vi.fn(),
   tools: vi.fn(),
-  liveTools: vi.fn(),
   auditJoin: vi.fn(),
   journalRead: vi.fn(),
   journalDay: vi.fn(),
@@ -77,7 +76,6 @@ vi.mock("./api", () => ({
     rename: mocks.rename,
     remove: mocks.remove,
     tools: mocks.tools,
-    liveTools: mocks.liveTools,
     auditJoin: mocks.auditJoin,
     journalRead: mocks.journalRead,
     journalDay: mocks.journalDay,
@@ -280,25 +278,15 @@ function dayFromLines(lines: readonly AuditLine[]) {
   return day;
 }
 
-/** One built-in and the plugin tool that makes the plugin section supported. */
+/** One built-in and one plugin-management tool, in the static `/tools` registry's shape. */
 const filesTool = {
   name: "files.read",
   description: "read a file",
-  inputSchema: {
-    type: "object",
-    properties: { path: { type: "string" } },
-    required: ["path"]
-  },
-  source: "builtin",
-  capability: "files",
   destructive: false
 };
 const pluginTool = {
   name: "plugins.list",
   description: "list the plugins",
-  inputSchema: { type: "object", properties: {} },
-  source: "builtin",
-  capability: "plugins",
   destructive: false
 };
 const helloPlugin = {
@@ -341,8 +329,8 @@ class TestEventSource {
 beforeEach(() => {
   localStorage.clear();
   // The catalogue cache is module-level and survives a test; a test that sets the fixture must not
-  // read the previous one's empty list.
-  resetLiveToolsCache();
+  // read the previous one's registry answer.
+  resetToolCatalogueCache();
   TestEventSource.instances = [];
   vi.stubGlobal("EventSource", TestEventSource);
   // The fragment is the page's address; a test that leaves Device open must not decide where the
@@ -352,7 +340,7 @@ beforeEach(() => {
   mocks.session.mockImplementation(async () =>
     signedIn
       ? { authenticated: true, via: "token" }
-      : { authenticated: false, access: { configured: false, header: false } }
+      : { authenticated: false }
   );
   mocks.health.mockResolvedValue({ version: "0.3.42", devices: 2 });
   // The holder start is the page's optional second authority: a console that does not advertise
@@ -460,12 +448,9 @@ beforeEach(() => {
   mocks.tokens.mockResolvedValue([]);
   mocks.createToken.mockResolvedValue({ id: "tok-1", token: "srm_" + "a".repeat(64) });
   mocks.revokeToken.mockResolvedValue(undefined);
-  // The Connect sheet asks the client for the tool registry; that request is not this test's subject,
-  // so the client's answer fails and the sheet keeps its fallback list.
+  // The catalogue is the console's static `/tools` registry; that request is not this test's
+  // subject, so the default answer fails and the page keeps its embedded fallback list.
   mocks.tools.mockRejectedValue(new TypeError("Failed to fetch"));
-  // The hub reads the selected machine's live catalogue. An empty list is a real answer; these tests
-  // are about the shell, not about what the device advertises.
-  mocks.liveTools.mockResolvedValue({ tools: [] });
   pluginMocks.list.mockReset();
   pluginMocks.list.mockResolvedValue([]);
 });
@@ -2158,9 +2143,7 @@ describe("App", () => {
     window.history.replaceState(null, "", "#capabilities/files.read");
     // A device-specific catalogue needs a machine; the selection survives a reload.
     localStorage.setItem("summrise.selected.device", workshop.id);
-    mocks.liveTools.mockResolvedValue({
-      tools: [filesTool]
-    });
+    mocks.tools.mockResolvedValue([filesTool]);
     await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -2175,9 +2158,7 @@ describe("App", () => {
   });
 
   it("opens a tool's sheet when the fragment changes after sign-in", async () => {
-    mocks.liveTools.mockResolvedValue({
-      tools: [filesTool]
-    });
+    mocks.tools.mockResolvedValue([filesTool]);
     await bootAndSignIn();
     // A catalogue belongs to a machine, so pick one the way a person does.
     fireEvent.click(screen.getAllByRole("button", { name: /workshop/ })[0]);
@@ -2221,9 +2202,7 @@ describe("App", () => {
   it("says so when the URL names a tool the machine does not have", async () => {
     window.history.replaceState(null, "", "#capabilities/not-a-tool");
     localStorage.setItem("summrise.selected.device", workshop.id);
-    mocks.liveTools.mockResolvedValue({
-      tools: [filesTool]
-    });
+    mocks.tools.mockResolvedValue([filesTool]);
     await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -3288,7 +3267,7 @@ describe("App", () => {
   });
 
   it("answers what the machine can do on one Tools tab: the run form, the catalogue, the plugins", async () => {
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool, pluginTool] });
+    mocks.tools.mockResolvedValue([filesTool, pluginTool]);
     pluginMocks.list.mockResolvedValue([helloPlugin]);
     await bootAndSignIn();
     selectDevice("workshop");
@@ -3319,7 +3298,7 @@ describe("App", () => {
     signedIn = false;
     window.history.replaceState(null, "", hash);
     localStorage.setItem("summrise.selected.device", workshop.id);
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool, pluginTool] });
+    mocks.tools.mockResolvedValue([filesTool, pluginTool]);
     pluginMocks.list.mockResolvedValue([helloPlugin]);
     const view = await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), {
@@ -3382,9 +3361,9 @@ describe("App", () => {
 
   it("says an offline machine is offline once on the Tools tab", async () => {
     mocks.devices.mockResolvedValue([{ ...workshop, online: false }, attic]);
-    // The console's answer for a machine that is not connected: the read fails, it does not say
-    // "this build advertises no tools" — that would be the older-build state instead.
-    mocks.liveTools.mockRejectedValue(new HttpError(503, "device_offline"));
+    // D1/O21: the catalogue is the console's static registry, so an offline machine still lists
+    // those tools; only its own `plugins.list` read waits for it to reconnect.
+    mocks.tools.mockResolvedValue([filesTool, pluginTool]);
     await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -3397,12 +3376,14 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tools" }));
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
 
+    // The static catalogue is served regardless of reachability; no Retry an offline machine could
+    // not use.
+    expect(await screen.findByRole("button", { name: /files\.read/ })).toBeInTheDocument();
     // The shell's one notice; neither section repeats the machine's state.
     expect(screen.getAllByText(/This machine is offline/)).toHaveLength(1);
     expect(screen.queryByText(/not connected/)).toBeNull();
-    // Nor does the empty section pretend the machine is an older build with no tools.
-    expect(screen.getByText(/The console has no tool list from this machine yet\./)).toBeInTheDocument();
     expect(screen.getByText("The console has no plugin list from this machine yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("keeps the workspace mounted, hidden, across a destination change", async () => {
@@ -3448,31 +3429,6 @@ describe("App", () => {
     expect(clearInterval).toHaveBeenCalledWith(timer);
   });
 
-  it("follows the edge's sign-out when the console names one", async () => {
-    // Behind Cloudflare Access the console cookie is only half the identity; the answer names the
-    // edge's logout and the page must follow it, or the next request signs the operator back in.
-    const assign = vi.fn();
-    const original = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...original, assign }
-    });
-    try {
-      mocks.logout.mockResolvedValue({
-        access_logout: "https://edge.example/cdn-cgi/access/logout"
-      });
-      await bootAndSignIn();
-      openAccount();
-      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-      await waitFor(() =>
-        expect(assign).toHaveBeenCalledWith("https://edge.example/cdn-cgi/access/logout")
-      );
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, value: original });
-      mocks.logout.mockResolvedValue(undefined);
-    }
-  });
-
   it("signs out on the server and clears the fleet", async () => {
     await bootAndSignIn();
     expect(screen.getAllByText("workshop").length).toBeGreaterThan(0);
@@ -3488,30 +3444,6 @@ describe("App", () => {
     expect(document.title).toBe("Sign in · Summrise console");
     expect(screen.queryByText("workshop")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Fleet summary" })).not.toBeInTheDocument();
-  });
-
-  it("signs a proxy identity out of the tab without offering a token it cannot use", async () => {
-    mocks.session.mockImplementation(async () => ({
-      authenticated: true,
-      via: "proxy",
-      email: "13122231591@163.com (DESKTOP-9VH92BJ)"
-    }));
-    render(<App />);
-    await screen.findByRole("heading", { name: "Overview", level: 1 });
-
-    openAccount();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-
-    // The identity is the network's; a local sign-out cannot end it, and the token form would be a
-    // dead end for an operator who never had one. The page says both and offers the way back.
-    expect(mocks.logout).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("heading", { name: "Signed out of this tab" })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Sign in to the console" })
-    ).not.toBeInTheDocument();
-    expect(screen.getByText(/tailnet login/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Load the console again" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Operator token")).toBeInTheDocument();
   });
 
   it("clears the page even when the logout request is rejected", async () => {
@@ -4580,5 +4512,151 @@ describe("the hub's day-failure door", () => {
     // counts every caller (the console's failed read, which the day count left out, is drawn).
     expect.soft(screen.queryByText("YESTERDAY FAILED")).toBeNull();
     expect.soft(screen.queryByText("TODAY CONSOLE FAILED")).toBeNull();
+  });
+});
+
+/**
+ * C5c-4: the Access destination is the hub's, and the silent Access/trusted-proxy operator is
+ * retired. The page reads the scope signal from `/session`: local scope hides Access and draws a
+ * hub-only empty state for a direct `#access`; hub scope (absent or explicit) keeps all five.
+ */
+describe("Access is hub-only", () => {
+  const localSession = (extra: Record<string, unknown> = {}) => ({
+    authenticated: true,
+    via: "local",
+    scope: "local",
+    ...extra
+  });
+
+  it("hides Access from the rail and phone bar on a local-scope session", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 639px)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }));
+    mocks.session.mockResolvedValue(localSession());
+    render(<App />);
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+
+    const phoneBar = screen.getByRole("navigation", { name: "Primary tabs" });
+    expect(within(phoneBar).queryByRole("button", { name: "Access" })).toBeNull();
+    expect(
+      within(phoneBar)
+        .getAllByRole("button")
+        .map((button) => button.textContent?.trim())
+    ).toEqual(["Overview", "Machines", "Activity", "Device"]);
+
+    // The phone drawer carries the same rail; open it so the rail is in the accessibility tree.
+    fireEvent.click(screen.getByRole("button", { name: "Navigation" }));
+    const rail = await screen.findByRole("navigation", { name: "Destinations" });
+    expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
+    expect(
+      Array.from(rail.querySelectorAll<HTMLButtonElement>(".rail-btn")).map((button) =>
+        button.textContent?.trim()
+      )
+    ).toEqual(["Overview", "Machines", "Activity", "Device"]);
+  });
+
+  it("renders a hub-only empty state for direct #access on local scope, with the hub link", async () => {
+    window.history.replaceState(null, "", "#access");
+    mocks.session.mockResolvedValue(
+      localSession({ hub_origin: "https://hub.example" })
+    );
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Access is on the hub", level: 1 })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Access on the hub" })).toHaveAttribute(
+      "href",
+      "https://hub.example/#access"
+    );
+    // AccessPage is not mounted and none of its reads runs on local scope.
+    const main = document.querySelector("main");
+    expect(main).not.toBeNull();
+    const inMain = within(main!);
+    expect(document.querySelector(".access-page")).toBeNull();
+    expect(inMain.queryByRole("button", { name: "Connect a client" })).toBeNull();
+    expect(inMain.queryByRole("heading", { name: "Access", level: 1 })).toBeNull();
+    for (const read of [
+      mocks.workspace,
+      mocks.tokens,
+      mocks.installer,
+      mocks.grantWorkspaceDevice,
+      mocks.setWorkspacePolicy,
+      mocks.revokeWorkspaceDevice
+    ]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(document.body.textContent).toMatch(/tokens/i);
+    expect(document.body.textContent).toMatch(/workspace/i);
+    expect(document.body.textContent).toMatch(/grants/i);
+  });
+
+  it.each([undefined, "not-a-url", "javascript:alert(1)"])(
+    "names the hub origin without a dead link when local scope records %s",
+    async (hubOrigin) => {
+      window.history.replaceState(null, "", "#access");
+      mocks.session.mockResolvedValue(
+        localSession(hubOrigin === undefined ? {} : { hub_origin: hubOrigin })
+      );
+      render(<App />);
+
+      expect(
+        await screen.findByRole("heading", { name: "Access is on the hub", level: 1 })
+      ).toBeInTheDocument();
+      const main = document.querySelector("main");
+      expect(main).not.toBeNull();
+      const inMain = within(main!);
+      expect(screen.queryByRole("link", { name: "Open Access on the hub" })).toBeNull();
+      expect(inMain.queryByRole("link")).toBeNull();
+      expect(inMain.getByText(/hub origin/i)).toBeInTheDocument();
+    }
+  );
+
+  it("keeps the five surfaces and the Access page when scope is explicitly hub", async () => {
+    window.history.replaceState(null, "", "#access");
+    mocks.session.mockResolvedValue({
+      authenticated: true,
+      via: "token",
+      scope: "hub"
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    const rail = screen.getByRole("navigation", { name: "Destinations" });
+    for (const name of ["Overview", "Machines", "Activity", "Access", "Device"]) {
+      expect(within(rail).getByRole("button", { name })).toBeInTheDocument();
+    }
+    expect(document.querySelector(".access-page")).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Access is on the hub" })).toBeNull();
+  });
+
+  it("keeps explicit operator-token sign-in with no Access copy even for legacy Access fields", async () => {
+    mocks.session.mockResolvedValue({
+      authenticated: false,
+      access: { configured: true, header: true, error: "bad access token" }
+    });
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to the console", level: 1 })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Operator token")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Cloudflare|Access/i);
+  });
+
+  it("signs out on the server without following any edge logout URL", async () => {
+    mocks.logout.mockResolvedValue({ ignored: "edge url the page must not follow" });
+    await bootAndSignIn();
+    openAccount();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to the console", level: 1 })
+    ).toBeInTheDocument();
+    expect(mocks.logout).toHaveBeenCalledTimes(1);
+    // The page stays on its own address: an ignored edge URL never replaced it.
+    expect(window.location.hash).toBe("#signin");
   });
 });

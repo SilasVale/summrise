@@ -23,7 +23,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use summrise_console::testing;
-use summrise_console::AccessConfig;
 use summrise_console::Config;
 use summrise_console::Console;
 use summrise_console::OpsPolicy;
@@ -35,14 +34,6 @@ use tower::ServiceExt;
 pub(crate) const OPERATOR_TOKEN: [u8; 32] = [0x11; 32];
 
 pub(crate) const GRANT_SEED: [u8; 32] = [0x22; 32];
-
-/// The throwaway Access team the unit tests under `src/access.rs` already use: this file signs its
-/// own assertions with the same fixture key, so a page test meets the verifier the deployment runs.
-pub(crate) const ACCESS_AUDIENCE: &str = "test-audience-tag";
-
-pub(crate) const ACCESS_ISSUER: &str = "https://test-team.cloudflareaccess.com";
-
-pub(crate) const ACCESS_JWKS: &str = include_str!("../fixtures/access-test-jwks.json");
 
 pub(crate) const START_MS: u64 = 1_000_000;
 
@@ -128,8 +119,6 @@ impl Fixture {
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             entry_listener: false,
-            access: None,
-            trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
@@ -159,37 +148,6 @@ impl Fixture {
             clock,
             config,
         }
-    }
-
-    /// A console with Cloudflare Access configured the way the deployment has it: three facts and a
-    /// pinned JWKS on disk. The key that signs the tests' assertions is the one the JWKS names.
-    pub(crate) fn with_access(label: &str) -> Self {
-        let mut fixture = Self::new(label);
-        let jwks = fixture._dir.join("access-jwks.json");
-        fs::write(&jwks, ACCESS_JWKS).expect("the pinned JWKS is written");
-        let mut config = fixture.config.clone();
-        config.access = Some(AccessConfig {
-            jwks,
-            audience: ACCESS_AUDIENCE.to_owned(),
-            issuer: ACCESS_ISSUER.to_owned(),
-        });
-        let reader = fixture.clock.clone();
-        fixture.console = Console::load_with_clock(&config, move || reader.load(Ordering::Relaxed))
-            .expect("the console reloads with Access");
-        fixture.config = config;
-        fixture
-    }
-
-    /// A console that believes one reverse proxy's `X-Forwarded-User`: the tailnet deployment.
-    pub(crate) fn with_trusted_proxy(label: &str, proxy: Ipv4Addr) -> Self {
-        let mut fixture = Self::new(label);
-        let mut config = fixture.config.clone();
-        config.trusted_proxy = Some(proxy.into());
-        let reader = fixture.clock.clone();
-        fixture.console = Console::load_with_clock(&config, move || reader.load(Ordering::Relaxed))
-            .expect("the console reloads with the trusted proxy");
-        fixture.config = config;
-        fixture
     }
 
     pub(crate) fn app(&self) -> Router {

@@ -88,7 +88,7 @@ async fn ops_audit_lines_attribute_the_authenticated_principal() {
             Request::builder()
                 .uri("/ops/query?limit=5")
                 .header("authorization", operator.clone())
-                // Inert without `--trusted-proxy`: it may not become the audit actor.
+                // Inert: a legacy header may not become the audit actor.
                 .header("x-summrise-ops-viewer", "evil")
                 .body(Body::empty())
                 .unwrap(),
@@ -221,42 +221,26 @@ fn the_audit_actor_label_is_bounded() {
         principal: PrincipalId::OWNER,
     };
     for (via, email) in [
-        ("access", "a".repeat(500)),
-        ("proxy", "p".repeat(500)),
-        ("access", "x@example.com".to_owned()),
+        ("entry", "a".repeat(500)),
+        ("session", "x@example.com".to_owned()),
     ] {
         let label = operator(via, Some(email)).label();
         assert!(label.chars().count() <= 128, "bounded: {label}");
     }
     assert_eq!(operator("session", None).label(), "session");
+    assert_eq!(operator("entry", None).label(), "entry");
     assert_eq!(
-        operator("access", Some("x@example.com".to_owned())).label(),
-        "access:x@example.com"
+        operator("entry", Some("x@example.com".to_owned())).label(),
+        "entry",
+        "the label vocabulary is entry/session, never a claimed login"
     );
 }
 
-/// F-H: `ops:audit:read` was declared but never enforced, so it was removed. Neither viewer
-/// path may mint it again: the trusted-proxy header is canonicalised against a fixed
-/// vocabulary, and the principal path is a function of the policy's two booleans.
+/// F-H: `ops:audit:read` was declared but never enforced, so it was removed. No viewer path may
+/// mint it again: the principal path is a function of the policy's two booleans, and the legacy
+/// header path is gone with the trusted proxy.
 #[test]
 fn the_retired_audit_grant_is_unreachable() {
-    let request = Request::builder()
-        .header(
-            "x-summrise-ops-capability",
-            "ops:audit:read,audit:read,ops:view,ops:view:redacted,ops:takeover,agent:heartbeat",
-        )
-        .body(())
-        .unwrap();
-    assert_eq!(
-        ops::Viewer::from_headers(request.headers()).grants,
-        vec![
-            ops::Viewer::VIEW.to_owned(),
-            ops::Viewer::REDACTED.to_owned(),
-            ops::Viewer::TAKEOVER.to_owned(),
-            ops::Viewer::HEARTBEAT.to_owned(),
-        ],
-        "a header asserting every known grant still mints no audit grant"
-    );
     let operator = Operator {
         email: None,
         via: "session",
@@ -324,7 +308,7 @@ async fn every_ops_route_audits_the_bounded_principal_actor() {
                 .method(*method)
                 .uri(route.path)
                 .header("authorization", operator.clone())
-                // Inert without `--trusted-proxy`: it may never become the audit actor.
+                // Inert: a legacy header may never become the audit actor.
                 .header("x-summrise-ops-viewer", "evil");
             if *method == "POST" {
                 request = request.header("content-type", "application/json");

@@ -33,27 +33,12 @@ the edge — the 1002 the operator saw. The CNAME-to-tunnel form is the supporte
 
 ## Why the origin is nginx and not the console
 
-The console resolves an operator *before* any session:
-
-```rust
-// device/console/src/http.rs
-fn session_operator_from(&self, headers, peer) {
-    if let Some(operator) = self.proxy_operator(headers, peer) { return Some(operator); }  // first
-    …
-}
-fn proxy_operator(&self, headers, peer) {
-    if peer != Some(trusted) { return None; }               // --trusted-proxy 100.85.163.159
-    let login = headers.get("x-forwarded-user")?;            // non-empty is enough
-    …
-}
-```
-
-The tunnel runs on 100.85.163.159, so a tunnel that pointed straight at the console would arrive from
-the trusted address with the client's own headers intact: **any public request could name itself**.
-Measured: a direct `curl -H 'X-Forwarded-User: attacker@example.com' http://100.74.250.98:19000/fleet`
-returns `200` with the fleet. Through nginx the same header returns `401` because the block sets
-`proxy_set_header X-Forwarded-User "";`, which makes `proxy_operator` return `None` and leaves the
-console with token checks.
+The console resolves an operator only from a console session (an explicit `/auth` or `/join`
+exchange) or from an entry principal the entry verified. A request header never becomes an
+identity: `Cf-Access-Jwt-Assertion`, `x-forwarded-user` and the other edge headers are inert, so a
+request that names itself is anonymous (`401`) wherever it arrives from. The nginx front still
+terminates TLS and exposes only `/mcp`; a tunnel pointed straight at the console would expose every
+route on that name.
 
 ## The checks that define "working"
 

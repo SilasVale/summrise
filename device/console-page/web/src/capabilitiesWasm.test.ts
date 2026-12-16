@@ -6,8 +6,7 @@
 // shell on both sides (ICU collation is a platform service), so this compares everything except
 // what neither version decides.
 import { describe, expect, it } from "vitest";
-import type { LiveTool } from "./api";
-import { filterTools, groupByCapability } from "./capabilities";
+import { filterTools, groupByCapability, type CapabilityTool } from "./capabilities";
 
 // ── The pre-migration TypeScript, as the oracle ──────────────────────────────────────────────
 
@@ -27,8 +26,8 @@ const JOBS: Record<string, string> = {
   system: "List and end processes, test a port."
 };
 
-function oracleGroupByCapability(tools: LiveTool[]) {
-  const groups = new Map<string, LiveTool[]>();
+function oracleGroupByCapability(tools: CapabilityTool[]) {
+  const groups = new Map<string, CapabilityTool[]>();
   for (const tool of tools) {
     const name = tool.capability || tool.name.split(".")[0] || "other";
     const list = groups.get(name);
@@ -63,7 +62,7 @@ function oracleGroupByCapability(tools: LiveTool[]) {
   return [...built, ...plugins];
 }
 
-function oracleFilterTools(tools: LiveTool[], query: string): LiveTool[] {
+function oracleFilterTools(tools: CapabilityTool[], query: string): CapabilityTool[] {
   const needle = query.trim().toLowerCase();
   if (needle === "") return tools;
   return tools.filter((tool) =>
@@ -73,16 +72,15 @@ function oracleFilterTools(tools: LiveTool[], query: string): LiveTool[] {
 
 // ── The matrix ─────────────────────────────────────────────────────────────────────────────
 
-const tool = (name: string, capability: string, source = "builtin", destructive = false): LiveTool => ({
+const tool = (name: string, capability: string, source = "builtin", destructive = false): CapabilityTool => ({
   name,
   description: `About ${name}`,
-  inputSchema: {},
   capability,
   source,
   destructive
 });
 
-const catalogues: LiveTool[][] = [
+const catalogues: CapabilityTool[][] = [
   [],
   [tool("terminal.exec", "terminal")],
   [

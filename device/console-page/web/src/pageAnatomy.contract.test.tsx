@@ -48,7 +48,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { auditFailed } from "./auditFilter";
 import type { AuditLine } from "./api";
-import { resetLiveToolsCache } from "./useLiveTools";
+import { resetToolCatalogueCache } from "./useToolCatalogue";
 import { resetJoinMarks } from "./useJoinMarks";
 import { resetMachineDays } from "./useMachineDay";
 import { resetMachineRows } from "./useMachineRows";
@@ -71,7 +71,6 @@ const mocks = vi.hoisted(() => ({
   rename: vi.fn(),
   remove: vi.fn(),
   tools: vi.fn(),
-  liveTools: vi.fn(),
   auditJoin: vi.fn(),
   journalRead: vi.fn(),
   journalDay: vi.fn(),
@@ -104,7 +103,6 @@ vi.mock("./api", () => ({
     rename: mocks.rename,
     remove: mocks.remove,
     tools: mocks.tools,
-    liveTools: mocks.liveTools,
     auditJoin: mocks.auditJoin,
     journalRead: mocks.journalRead,
     journalDay: mocks.journalDay,
@@ -221,7 +219,7 @@ function dayFromLines(lines: readonly AuditLine[]) {
 
 beforeEach(() => {
   localStorage.clear();
-  resetLiveToolsCache();
+  resetToolCatalogueCache();
   TestEventSource.instances = [];
   vi.stubGlobal("EventSource", TestEventSource);
   window.history.replaceState(null, "", window.location.pathname);
@@ -321,7 +319,6 @@ beforeEach(() => {
   mocks.createToken.mockResolvedValue({ id: "tok-1", token: "srm_" + "a".repeat(64) });
   mocks.revokeToken.mockResolvedValue(undefined);
   mocks.tools.mockRejectedValue(new TypeError("Failed to fetch"));
-  mocks.liveTools.mockResolvedValue({ tools: [] });
   pluginMocks.list.mockReset();
   pluginMocks.list.mockResolvedValue([]);
 });

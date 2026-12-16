@@ -148,8 +148,6 @@ mod tests {
             data: dir.path().to_path_buf(),
             bind: "127.0.0.1".parse().unwrap(),
             port: 0,
-            access: None,
-            trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),

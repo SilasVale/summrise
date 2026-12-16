@@ -6,13 +6,6 @@
 
 use std::sync::Arc;
 
-/// The header a trusted reverse proxy uses to name the operator it let in.
-///
-/// Not a credential on its own: the console believes it only when the connection arrives from the
-/// address `--trusted-proxy` names, and the proxy overwrites whatever the browser sent. A request
-/// from anywhere else is asked for the operator token even when it carries this header.
-pub(super) const PROXY_IDENTITY_HEADER: &str = "x-forwarded-user";
-
 /// The env var naming the console's allowed cross-origin origins (CSRF-1): a
 /// comma-separated list of whole `scheme://authority` origins. Unset (or an
 /// all-empty value) derives the expected origin from the request Host instead.
@@ -28,10 +21,9 @@ pub(super) const RETRY_AFTER_MS: u64 = 1_000;
 
 /// How many sessions the store keeps.
 ///
-/// One operator, a handful of browsers. Signing in mints a session for an Access-verified request
-/// that carried no cookie, so without a cap a browser that refuses cookies would append one per page
-/// load and every request would scan the growing list. The oldest is dropped, which is the one a
-/// person is least likely to be using.
+/// One operator, a handful of browsers. Each explicit sign-in mints a session, so without a cap a
+/// client that kept signing in would append one per request and every request would scan the
+/// growing list. The oldest is dropped, which is the one a person is least likely to be using.
 pub(super) const MAX_SESSIONS: usize = 32;
 
 /// The largest body the standard MCP endpoint buffers, after the grant has been verified.
