@@ -95,7 +95,7 @@ impl ReadControl for ControlRead {
     }
 
     fn presence(&self, _target: &DeviceRef) -> ReadPresence {
-        // Production has no presence source wired at the hub entry yet (R1): the dial decides.
+        // Production has no read-presence source wired at the hub entry yet (R1): the dial decides.
         ReadPresence::Unknown
     }
 

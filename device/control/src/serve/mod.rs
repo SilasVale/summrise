@@ -26,6 +26,6 @@ pub use routes::{control_paths, route_by_id, ControlAuth, ControlRoute, CONTROL_
 pub use state::{
     store_role, BrokerHealth, Clock, ControlCaller, ControlState, DayView, DeviceMeshView,
     FleetDay, MeshReadiness, MeshRouteBroker, NoFleetDay, NoMeshReadiness, NoPresence,
-    NoRouteBroker, Presence, PresenceFacts, RetryFacts, RouteBroker, RouteBrokerError, SystemClock,
-    VerifiedPrincipal,
+    NoRouteBroker, Presence, PresenceFacts, RetryFacts, RouteBroker, RouteBrokerError,
+    SelfPresence, SystemClock, VerifiedPrincipal,
 };

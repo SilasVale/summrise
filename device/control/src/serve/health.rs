@@ -1,6 +1,8 @@
 //! The control-owned half of the hub entry's `/health`: the device count, the online count
 //! from the presence seam and the feature stamps the page reads. Role/scope/version/uptime are
 //! the hub-role listener's and are not here; no id, name, key, workspace or secret ever is.
+//! The hub entry attaches self presence, so its own registered row is the one online device;
+//! remote rows stay offline until remote presence is wired.
 
 use serde::Serialize;
 
@@ -9,15 +11,17 @@ use super::state::ControlState;
 /// The control-owned health facts the hub entry composes into its `/health` answer.
 ///
 /// `devices` is the hosted workspace's registered device count (0 when no control role is
-/// open); `online` is the number of those devices the presence seam reports online (0 until a
-/// presence source exists); `control_pending`/`control_stuck` stay 0 until a delivery ledger
-/// exists; a fact the hub does not actually answer is never reported as served.
+/// open); `online` is the number of those devices the presence seam reports online (the hub
+/// entry's self presence reports its own row; every other device stays at the closed default);
+/// `control_pending`/`control_stuck` stay 0 until a delivery ledger exists; a fact the hub does
+/// not actually answer is never reported as served.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HealthFacts {
     pub status: &'static str,
     /// Registered devices in the hosted workspace.
     pub devices: usize,
-    /// Devices whose presence is live right now (0 until presence is wired).
+    /// Devices whose presence is live right now (the hub entry reports its own row; an unopened
+    /// hub or a closed presence seam reports 0).
     pub online: usize,
     /// Owed epoch facts (0 until a delivery ledger is wired).
     pub control_pending: usize,
@@ -39,7 +43,8 @@ pub struct HealthFeatures {
     pub resolve: u32,
     /// `1` = the mesh route can be issued (the hub mints a signed route for a target).
     pub data_plane: u32,
-    /// `1` only when a presence source actually answers applied-epoch facts; `0` in M3b.
+    /// `1` only when a presence source actually answers applied-epoch facts; `0` in M3b. Self
+    /// presence answers online facts, not applied-epoch facts, so this stays `0`.
     pub presence_view: u32,
     /// `1` only when a delivery ledger actually acknowledges epochs; `0` in M3b.
     pub control_ack: u32,
