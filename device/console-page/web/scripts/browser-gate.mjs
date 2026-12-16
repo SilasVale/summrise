@@ -681,6 +681,26 @@ const state = {
 };
 
 /**
+ * The page's hidden work session and transaction (B2b).
+ *
+ * The operator's `terminal.create` (no goal) still increments `state.created` and owns the
+ * `gate-pty-N` ids the gate's terminal legs assert. The page's umbrella passes a goal; it is a
+ * separate id sequence, so the hidden session is listed by `terminal.list` (as a real device would
+ * list it) without disturbing the operator session counts, and the page's own filter must keep it
+ * out of tabs, auto-attach and the Sessions list.
+ */
+const work = { seq: 0, sessions: new Map(), txns: new Map(), listed: 0 };
+const REQUIRED_NO_SESSION = new Set([
+  'browser.close', 'browser.eval', 'browser.navigate', 'browser.open', 'browser.screenshot',
+  'browser.shutdown', 'files.list', 'files.mkdir', 'files.read', 'files.write', 'host.restart',
+  'memory.list', 'memory.search', 'monitor.add', 'monitor.probe', 'monitor.remove', 'plugins.add',
+  'plugins.logs', 'plugins.remove', 'plugins.restart', 'runs.exec', 'screen.capture',
+  'system.net_test', 'system.process_kill'
+]);
+const SESSION_REQUIRED = (name) =>
+  `${name}: session_required: this call must ride a session: create one with \`terminal.create\`, then \`txn.begin {session, purpose}\` and pass \`txn\` on calls that name no session`;
+
+/**
  * The local calendar day for the lines one route serves, by the page's four buckets.
  *
  * The gate's `/audit/day` answers this, so Activity's header counts the same day the console would;
@@ -1079,9 +1099,24 @@ function apiReply(request, url) {
     const call = bodyOf(request)?.request?.params;
     const name = call?.name;
     const args = call?.arguments ?? {};
+    // **THE DEVICE'S TXN GATE, MIRRORED.** Required no-session calls must carry the page's working
+    // transaction; a missing `txn` fails like a real target's `session_required`, not silently.
+    if (REQUIRED_NO_SESSION.has(name) && !work.txns.has(String(args.txn ?? ''))) {
+      return json({ result: { isError: true, content: [{ type: 'text', text: SESSION_REQUIRED(name) }] } });
+    }
     if (name === 'terminal.list') {
-      const sessions = state.created >= 3 ? [{ id: 'gate-pty-3', kind: 'pty', started_at_ms: NOW,
-        holder: { kind: 'console', token_id: null }, goal: { text: LONG_UNICODE, by: { kind: 'console', token_id: null }, at_ms: NOW } }] : [];
+      // The page's hidden work sessions are listed too, as a real device lists them; the page's
+      // own filter is what must keep them out of the UI.
+      const sessions = [...work.sessions].map(([id, entry]) => ({
+        id,
+        kind: 'pty',
+        started_at_ms: NOW,
+        holder: { kind: 'mesh', token_id: null },
+        goal: { text: entry.goal, by: { kind: 'mesh', token_id: null }, at_ms: NOW }
+      }));
+      if (sessions.length > 0) work.listed += 1;
+      if (state.created >= 3) sessions.push({ id: 'gate-pty-3', kind: 'pty', started_at_ms: NOW,
+        holder: { kind: 'console', token_id: null }, goal: { text: LONG_UNICODE, by: { kind: 'console', token_id: null }, at_ms: NOW } });
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(sessions) }] } });
     }
     if (name === 'terminal.screen') {
@@ -1140,6 +1175,14 @@ function apiReply(request, url) {
       });
     }
     if (name === 'terminal.create') {
+      // Only the page's umbrella passes a goal; the operator's New session does not. The hidden
+      // session has its own id sequence and never changes `state.created`.
+      if (typeof args.goal === 'string' && args.goal.length > 0) {
+        work.seq += 1;
+        const id = `gate-work-${work.seq}`;
+        work.sessions.set(id, { txn: null, goal: args.goal });
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ id }) }] } });
+      }
       state.opened = true;
       state.created += 1;
       return json({
@@ -1147,9 +1190,28 @@ function apiReply(request, url) {
       });
     }
     // The page's terminal work rides the session's transaction: it begins one after
-    // `terminal.create`, and `terminal.close` ends that transaction with the session. The fixture
-    // answers the begin the way the device does; the device's own tests own the policy.
+    // `terminal.create`, and `terminal.close` ends that transaction with the session. The page's
+    // hidden work session also begins its umbrella here; the device's own tests own the policy.
     if (name === 'txn.begin') {
+      const session = String(args.session ?? '');
+      const hidden = work.sessions.get(session);
+      if (hidden) {
+        if (hidden.txn) {
+          return json({
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'txn.begin: txn_already_open: a transaction is already open for that scope; commit or abort it first' }],
+              structuredContent: { txn: hidden.txn, purpose: args.purpose }
+            }
+          });
+        }
+        const txn = `gate-work-txn-${session.slice('gate-work-'.length)}`;
+        hidden.txn = txn;
+        work.txns.set(txn, session);
+        return json({
+          result: { content: [{ type: 'text', text: JSON.stringify({ txn, started_at_ms: NOW, goal_at_start: null }) }] }
+        });
+      }
       return json({
         result: {
           content: [
@@ -1334,7 +1396,20 @@ function apiReply(request, url) {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(record) }] } });
     }
     if (name === 'terminal.close') {
+      const id = String(args.id ?? '');
+      const hidden = work.sessions.get(id);
+      if (hidden) {
+        work.sessions.delete(id);
+        if (hidden.txn) work.txns.delete(hidden.txn);
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ closed: true, txn_aborted: hidden.txn }) }] } });
+      }
       return json({ result: { content: [{ type: 'text', text: '{}' }] } });
+    }
+    if (name === 'txn.commit' || name === 'txn.abort') {
+      const txn = String(args.txn ?? '');
+      work.txns.delete(txn);
+      for (const entry of work.sessions.values()) if (entry.txn === txn) entry.txn = null;
+      return json({ result: { content: [{ type: 'text', text: JSON.stringify({ txn, state: name === 'txn.commit' ? 'committed' : 'aborted' }) }] } });
     }
     if (name === 'state.get') {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({
@@ -9251,7 +9326,32 @@ try {
     ]) {
       await page.locator('.session-menu > summary').click();
       await page.locator('.session-menu').getByRole('button', { name: button }).click();
-      await page.getByRole('dialog', { name: title, exact: true }).waitFor({ state: 'visible' });
+      const dialog = page.getByRole('dialog', { name: title, exact: true });
+      await dialog.waitFor({ state: 'visible' });
+      if (key === 'sessions') {
+        // **THE PAGE'S HIDDEN WORK SESSION IS LISTED BY THE DEVICE, NEVER BY THE PAGE.** The fixture
+        // answered `terminal.list` with its row; the Sessions dialog and the tabs must not draw it.
+        if (work.listed === 0 || work.sessions.size === 0) {
+          throw new Error('the hidden work session was never listed by the fixture, so the filter was not exercised');
+        }
+        const visible = await dialog.innerText();
+        const tabSessions = await page.locator('.tab-main .tab-session').evaluateAll((nodes) =>
+          nodes.map((node) => node.getAttribute('title') ?? '')
+        );
+        const goals = await page.locator('.session-card-goal-text').allTextContents();
+        for (const [hiddenId, entry] of work.sessions) {
+          if (visible.includes(hiddenId) || visible.includes(entry.goal)) {
+            throw new Error(`the Sessions dialog exposed the page's hidden work session ${hiddenId}`);
+          }
+          if (tabSessions.includes(hiddenId)) {
+            throw new Error(`a terminal tab attached to the page's hidden work session ${hiddenId}`);
+          }
+          if (goals.some((goal) => goal.includes(entry.goal))) {
+            throw new Error(`the session card rendered the hidden work session's goal for ${hiddenId}`);
+          }
+        }
+        step('the hidden work session is listed by the device yet absent from tabs, the card and Sessions');
+      }
       await collectRenderedAcceptance(`terminal-${key}-1280`, 'terminal', 'workspace', { overlay: true });
       await page.keyboard.press('Escape');
       await page.getByRole('dialog').waitFor({ state: 'detached' });

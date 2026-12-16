@@ -736,6 +736,10 @@ function requestBody(request) {
   }
 }
 
+// B2b: the page's hidden work session and transaction. `terminal.create {goal}` is the umbrella;
+// the operator's New session passes no goal and keeps the fixed `shot-pty-1` id.
+const shotWork = { seq: 0, sessions: new Map(), txns: new Map() };
+
 function replyFor(request, url) {
   const method = request.method();
   const pathname = url.pathname;
@@ -991,12 +995,42 @@ function replyFor(request, url) {
       });
     }
     if (name === 'terminal.create') {
+      if (typeof body?.request?.params?.arguments?.goal === 'string' && body.request.params.arguments.goal.length > 0) {
+        shotWork.seq += 1;
+        const id = `shot-work-${shotWork.seq}`;
+        shotWork.sessions.set(id, { txn: null, goal: body.request.params.arguments.goal });
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ id }) }] } });
+      }
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ id: 'shot-pty-1' }) }] } });
     }
     // The page's terminal work rides the session's transaction: it begins one after
-    // `terminal.create`, and `terminal.close` ends that transaction with the session.
+    // `terminal.create`, and `terminal.close` ends that transaction with the session. The hidden
+    // work session's umbrella begins here too.
     if (name === 'txn.begin') {
+      const session = String(body?.request?.params?.arguments?.session ?? '');
+      const hidden = shotWork.sessions.get(session);
+      if (hidden) {
+        if (hidden.txn) {
+          return json({
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'txn.begin: txn_already_open: a transaction is already open for that scope; commit or abort it first' }],
+              structuredContent: { txn: hidden.txn, purpose: body.request.params.arguments.purpose }
+            }
+          });
+        }
+        const txn = `shot-work-txn-${session.slice('shot-work-'.length)}`;
+        hidden.txn = txn;
+        shotWork.txns.set(txn, session);
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ txn, started_at_ms: NOW, goal_at_start: null }) }] } });
+      }
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ txn: 'shot-txn-1', started_at_ms: NOW, goal_at_start: null }) }] } });
+    }
+    if (name === 'txn.commit' || name === 'txn.abort') {
+      const txn = String(body?.request?.params?.arguments?.txn ?? '');
+      shotWork.txns.delete(txn);
+      for (const entry of shotWork.sessions.values()) if (entry.txn === txn) entry.txn = null;
+      return json({ result: { content: [{ type: 'text', text: JSON.stringify({ txn, state: name === 'txn.commit' ? 'committed' : 'aborted' }) }] } });
     }
     if (name === 'terminal.resize') {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ rows: 24, cols: 80 }) }] } });
@@ -1005,6 +1039,13 @@ function replyFor(request, url) {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ data: '', cursor: 0 }) }] } });
     }
     if (name === 'terminal.close') {
+      const id = String(body?.request?.params?.arguments?.id ?? '');
+      const hidden = shotWork.sessions.get(id);
+      if (hidden) {
+        shotWork.sessions.delete(id);
+        if (hidden.txn) shotWork.txns.delete(hidden.txn);
+        return json({ result: { content: [{ type: 'text', text: JSON.stringify({ closed: true, txn_aborted: hidden.txn }) }] } });
+      }
       return json({ result: { content: [{ type: 'text', text: '{}' }] } });
     }
     return null;

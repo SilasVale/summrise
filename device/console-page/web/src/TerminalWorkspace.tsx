@@ -51,10 +51,12 @@ import {
   connectArguments,
   documentIsVisible,
   endedSentence,
+  filterPageSessions,
   NEW_CONNECT,
   NEW_PRESET,
   openTerminalSession,
   refusesField,
+  useReleasePageTxnOnUnmount,
   safeSession,
   searchDecorations,
   sessionRefusal,
@@ -784,9 +786,8 @@ export function TerminalWorkspace({
     });
   }, []);
 
-  useEffect(() => {
-    grantRef.current = grant;
-  }, [grant]);
+  useEffect(() => { grantRef.current = grant; }, [grant]);
+  useReleasePageTxnOnUnmount(grantRef);
 
   // A newly signed grant is the remedy a grant fault names, so a renewal clears those faults. This is
   // declared before the poll effect so the immediate poll after a renewal already sees them cleared.
@@ -1952,7 +1953,7 @@ export function TerminalWorkspace({
         held.deviceId === deviceId ? held.cache : null
       );
       sessionCacheRef.current = { deviceId, cache };
-      const sessions: SessionListEntry[] = [...items];
+      const sessions: SessionListEntry[] = filterPageSessions([...items], deviceId);
       // Newest first. The device lists its sessions oldest-first, and the page attaches to the head:
       // without this an operator opening the Terminal met the shell they abandoned an hour ago,
       // while the one an AI client had just started sat at the bottom of the list.

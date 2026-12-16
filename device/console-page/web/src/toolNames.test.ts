@@ -35,7 +35,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Every tool name `callTool` is handed anywhere under `src/` (tests excluded — they answer, they do not call).
+ * Every tool name `callTool` — or the page manager's internal `sendToolCall` — is handed anywhere
+ * under `src/` (tests excluded — they answer, they do not call).
  *
  * Computed ONCE at module load (`CALLED_NAMES` below), not per test. This file used to re-walk
  * and re-read all of `src/` inside each of three tests — four full synchronous scans per file
@@ -57,7 +58,7 @@ function scanCalledNames(): Map<string, string[]> {
   for (const file of walk(root)) {
     if (!/\.(ts|tsx)$/.test(file) || /\.test\.(ts|tsx)$/.test(file)) continue;
     const body = readFileSync(file, "utf8");
-    for (const match of body.matchAll(/callTool\(\s*[^,]+,\s*"([^"]+)"/g)) {
+    for (const match of body.matchAll(/(?:callTool|sendToolCall)\(\s*[^,]+,\s*"([^"]+)"/g)) {
       const list = out.get(match[1]) ?? [];
       list.push(path.relative(root, file));
       out.set(match[1], list);

@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { RunForm } from "./RunForm";
 import { RUN_LIMIT_DETAILS, runLimitDetail } from "./runHonesty";
 import type { Grant } from "./terminal";
+import { resetPageTxnForTest } from "./terminalTxn";
 
 // Mock only the wire: the MCP decoder, ToolError and form stay production code.
 const GRANT: Grant = { deviceId: "run-machine", envelope: null };
@@ -34,12 +35,65 @@ function submit(command = "run-test") {
 function resultSection() {
   return within(screen.getByText("Result").closest("section")!);
 }
-let wire: ReturnType<typeof vi.fn>;
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+let wire: Mock<FetchLike>;
+let requestLog: unknown[];
+
+/**
+ * The action wire is `wire`; the page's hidden work-session handshake is answered beside it.
+ *
+ * The umbrella's `terminal.create`/`txn.begin`/`terminal.close` calls are not run actions, so
+ * they never consume a case's `wire.mockResolvedValueOnce` queue or count in `wire.mock.calls`:
+ * every assertion below still counts and indexes the runs.exec/runs.status calls it was written
+ * for, and the handshake itself is asserted once as an umbrella reused across both runs.
+ */
+function handshake(_input: RequestInfo | URL, init?: RequestInit): Response | null {
+  const body = JSON.parse(String(init?.body)) as { request?: { params?: { name?: string } } };
+  const name = body?.request?.params?.name;
+  if (name === "terminal.create") {
+    return response({ content: [{ type: "text", text: JSON.stringify({ id: "page-work-session" }) }], isError: false });
+  }
+  if (name === "txn.begin") {
+    return response({ content: [{ type: "text", text: JSON.stringify({ txn: "page-work-txn", started_at_ms: 1, goal_at_start: null }) }], isError: false });
+  }
+  if (name === "terminal.close") {
+    return response({ content: [{ type: "text", text: "{}" }], isError: false });
+  }
+  return null;
+}
+
+function toolNameOf(call: unknown): string | undefined {
+  const init = (call as [string, RequestInit])[1];
+  const body = JSON.parse(String(init.body));
+  return body?.request?.params?.name as string | undefined;
+}
+
+function txnOf(call: unknown): string | undefined {
+  const init = (call as [string, RequestInit])[1];
+  const body = JSON.parse(String(init.body));
+  return body?.request?.params?.arguments?.txn as string | undefined;
+}
+
+function umbrellaCalls(): string[] {
+  return requestLog.map((call) => toolNameOf(call)).filter((name): name is string => name !== undefined);
+}
+
 beforeEach(() => {
-  wire = vi.fn();
-  vi.stubGlobal("fetch", wire);
+  resetPageTxnForTest();
+  wire = vi.fn<FetchLike>();
+  requestLog = [];
+  // Record every request (handshake included) on requestLog without double-counting action calls:
+  // the wrapper below is the fetch the page sees; `wire` remains the action-only wire.
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    requestLog.push([input, init]);
+    const reply = handshake(input, init);
+    return reply ?? wire(input, init);
+  });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  resetPageTxnForTest();
+  vi.unstubAllGlobals();
+});
 
 describe("a real MCP response reaches the run form", () => {
   it("replaces the prior success with this completed failed run and both output streams", async () => {
@@ -62,6 +116,10 @@ describe("a real MCP response reaches the run form", () => {
     expect(screen.queryByText("old successful output")).not.toBeInTheDocument();
     expect(screen.queryByText(/this attempt did not replace it/)).not.toBeInTheDocument();
     expect(wire).toHaveBeenCalledTimes(2);
+    // The page's hidden work session was created once and reused across both runs; each run
+    // carried its transaction id in the /mcp body's tool arguments.
+    expect(umbrellaCalls()).toEqual(["terminal.create", "txn.begin", "runs.exec", "runs.exec"]);
+    expect(wire.mock.calls.map((call) => txnOf(call))).toEqual(["page-work-txn", "page-work-txn"]);
   });
 
   it("shows the completed timeout's empty streams and exit facts", async () => {

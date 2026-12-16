@@ -9,8 +9,9 @@
 //
 // 200 characters of markup where a sentence goes. This file pins the three sentences, and the
 // device's own refusal, which must keep passing through VERBATIM.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { callTool, toolFailure, ToolError, type Grant } from "./terminal";
+import { resetPageTxnForTest } from "./terminalTxn";
 
 const grant: Grant = { deviceId: "device-1", envelope: null };
 
@@ -27,14 +28,42 @@ function answer(reply: Reply = {}): Response {
   } as Response;
 }
 
-let fetchMock: ReturnType<typeof vi.fn>;
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+let fetchMock: Mock<FetchLike>;
+let actionFetch: Mock<FetchLike>;
+
+/**
+ * The page now establishes a hidden work session before a Required no-session call; these tests
+ * are about the action exchange itself, so the handshake is answered here and every other request
+ * goes to `actionFetch` (the object each case programs and counts).
+ */
+function handshake(_input: RequestInfo | URL, init?: RequestInit): Response | null {
+  const body = JSON.parse(String(init?.body)) as { request?: { params?: { name?: string } } };
+  const name = body?.request?.params?.name;
+  if (name === "terminal.create") {
+    return answer({
+      text: JSON.stringify({ result: { content: [{ type: "text", text: JSON.stringify({ id: "page-work-session" }) }] } })
+    });
+  }
+  if (name === "txn.begin") {
+    return answer({
+      text: JSON.stringify({
+        result: { content: [{ type: "text", text: JSON.stringify({ txn: "page-work-txn", started_at_ms: 1, goal_at_start: null }) }] }
+      })
+    });
+  }
+  return null;
+}
 
 beforeEach(() => {
-  fetchMock = vi.fn();
-  vi.stubGlobal("fetch", fetchMock);
+  resetPageTxnForTest();
+  actionFetch = vi.fn<FetchLike>();
+  fetchMock = actionFetch;
+  vi.stubGlobal("fetch", vi.fn<FetchLike>(async (input, init) => handshake(input, init) ?? actionFetch(input, init)));
 });
 
 afterEach(() => {
+  resetPageTxnForTest();
   vi.unstubAllGlobals();
 });
 

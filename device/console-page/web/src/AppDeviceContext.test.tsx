@@ -7,6 +7,7 @@ import { resetJoinMarks } from "./useJoinMarks";
 import { resetMachineDays } from "./useMachineDay";
 import { resetMachineRows } from "./useMachineRows";
 import { resetToolCatalogueCache } from "./useToolCatalogue";
+import { resetPageTxnForTest } from "./terminalTxn";
 
 // Xterm probes optional canvas while importing the real hidden workspace. jsdom has no canvas.
 const canvasContext = vi.hoisted(() => {
@@ -28,6 +29,7 @@ function json(value: unknown) {
 }
 
 beforeEach(() => {
+  resetPageTxnForTest();
   calls = [];
   fleetReads = 0;
   localStorage.clear();
@@ -47,6 +49,9 @@ beforeEach(() => {
       const result = tool === "browser.list"
         ? [{ id: `page-${body.device_id}`, title: body.device_id === MACHINE_A.id ? "Workshop page" : "Attic page", url: `https://${body.device_id}.test/`, type: "page" }]
         : tool === "browser.shutdown" ? { stopped: true }
+        : tool === "terminal.create" ? { id: "page-work-session" }
+        : tool === "txn.begin" ? { txn: "page-work-txn", started_at_ms: 1, goal_at_start: null }
+        : tool === "terminal.close" ? { closed: true }
         : tool === "terminal.list" ? [] : null;
       if (result === null) throw new Error(`Unexpected MCP tool: ${tool}`);
       return json({ result: { content: [{ type: "text", text: JSON.stringify(result) }] } });
@@ -67,6 +72,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetPageTxnForTest();
   vi.unstubAllGlobals();
 });
 
