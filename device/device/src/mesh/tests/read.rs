@@ -173,8 +173,10 @@ fn expected_document(fixture: &ReadFixture, tool: &str, args: &Value) -> Value {
         .as_object()
         .expect("the read arguments are an object")
         .clone();
-    let text = crate::capabilities::journal::call(tool, arguments, Some(&fixture.bus))
-        .expect("the journal capability answers");
+    let text = match crate::capabilities::journal::call(tool, arguments, Some(fixture.bus.as_ref())) {
+        Ok(text) => text,
+        Err(_) => panic!("the journal capability answers"),
+    };
     serde_json::from_str(&text).expect("the capability document is JSON")
 }
 

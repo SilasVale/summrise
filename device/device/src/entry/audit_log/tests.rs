@@ -341,7 +341,15 @@ fn the_mcp_adapter_maps_the_door_row_and_uses_the_hub_clock() {
     assert_eq!(console["tool"], "host.facts");
     assert_eq!(console["caller"], "console");
     assert!(console.get("token_id").is_none());
-    assert_eq!(console["sentence"], "Read the machine's facts");
+    assert!(
+        console.get("sentence").is_none(),
+        "the stored row has no sentence; the read path adds it"
+    );
+    assert_eq!(
+        super::sentence::line_sentence(&console),
+        "Read the machine's facts",
+        "the generic stored-row sentence names the tool, never its raw name"
+    );
 }
 
 #[test]
@@ -361,13 +369,11 @@ fn an_entry_carries_no_payload_or_secret_field() {
         .keys()
         .map(String::as_str)
         .collect();
-    let mut expected = vec![
-        "ts_ms",
-        "kind",
-        "status",
-        "sentence",
-    ];
+    // A stored row carries only the required facts; `sentence` is a read-time field the handlers
+    // and the live broadcast add (the console's own stored shape has no `sentence` either).
+    let mut expected = vec!["ts_ms", "kind", "status"];
     expected.sort_unstable();
+    assert!(stored.get("sentence").is_none(), "the stored row carries no sentence: {stored}");
     let mut actual: Vec<&str> = keys
         .iter()
         .copied()
@@ -416,21 +422,23 @@ fn the_day_reads_the_local_calendar_day_half_open_and_buckets_by_the_page_rule()
     let midnight = local_day_start_ms(now);
     assert!(midnight > 0 && midnight < now, "midnight={midnight} now={now}");
     let device = "ab".repeat(32);
+    // Append oldest to newest: the scan runs newest-first by record sequence, so the one row
+    // before midnight must be the record's first row for the scan to stop on it.
     let rows = [
+        // A row before midnight is outside the day, and ends the backwards scan.
+        json!({ "ts_ms": midnight - 1, "kind": "mcp", "device_id": device, "status": 200, "caller": "client" }),
         // A client call through a token: client, failed (status 500).
         json!({ "ts_ms": midnight, "kind": "mcp", "device_id": device, "status": 500, "caller": "client" }),
         // A client call whose caller is absent but a token proves it: client, ok.
         json!({ "ts_ms": midnight + 1, "kind": "mcp", "device_id": device, "status": 200, "token_id": "tok-1" }),
-        // The hub's own read: console, ok.
-        json!({ "ts_ms": now - 1, "kind": "mcp", "device_id": device, "status": 200, "caller": "console" }),
-        // A failed console read: console_failed.
-        json!({ "ts_ms": now - 2, "kind": "mcp", "device_id": device, "status": 502, "caller": "console" }),
         // An operator action with no caller: unattributed, ok.
         json!({ "ts_ms": now - 3, "kind": "grant", "status": 200 }),
+        // A failed console read: console_failed.
+        json!({ "ts_ms": now - 2, "kind": "mcp", "device_id": device, "status": 502, "caller": "console" }),
+        // The hub's own read: console, ok.
+        json!({ "ts_ms": now - 1, "kind": "mcp", "device_id": device, "status": 200, "caller": "console" }),
         // A row exactly at `now` is outside the half-open day.
         json!({ "ts_ms": now, "kind": "mcp", "device_id": device, "status": 200, "caller": "client" }),
-        // A row before midnight is outside the day.
-        json!({ "ts_ms": midnight - 1, "kind": "mcp", "device_id": device, "status": 200, "caller": "client" }),
     ];
     for row in &rows {
         assert!(audit.store.append(row), "the row seeds");
@@ -496,6 +504,7 @@ fn day_since_is_stated_when_the_record_starts_after_midnight() {
     let audit = open(&dir);
     let mut row = entry("mcp", 200);
     row.ts_ms = midnight;
+    row.caller = Some(Caller::Client);
     append(&audit, &row);
     let day = audit.day(now);
     assert_eq!(day.all.client_calls, 1);
@@ -646,7 +655,11 @@ fn failure_is_proven_by_status_ok_or_jsonrpc_detail() {
     assert!(day_failed(&json!({ "status": 200, "detail": "jsonrpc error -32001" })));
     assert!(!day_failed(&json!({ "status": 200 })));
     assert!(!day_failed(&json!({ "status": 200, "ok": true })));
-    assert!(!day_failed(&json!({ "status": 424, "detail": "device_error", "ok": true })));
+    // A 424 is a tool-level failure the hub stored as a refusal; the optional `ok` never clears
+    // a failing status (the shared table names the same case).
+    assert!(day_failed(&json!({ "status": 424, "detail": "device_error", "ok": true })));
+    // A 200 with a non-jsonrpc detail stays a success: the rule reads the two failure proofs.
+    assert!(!day_failed(&json!({ "status": 200, "detail": "device_error", "ok": true })));
     assert!(!day_failed(&json!({})));
 }
 

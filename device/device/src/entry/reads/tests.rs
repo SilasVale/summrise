@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 use summrise_bus::Bus;
-use summrise_control::audit::{Caller as ControlCaller, ControlAudit, Entry as ControlEntry};
+use summrise_control::audit::{ControlAudit, Entry as ControlEntry};
 use summrise_core::grant::{canonical_message, Grant};
 use summrise_protocol::principal::Role as PrincipalRole;
 use summrise_protocol::route::{CandidateKind, RouteCandidate, RouteGrantEnvelope, RouteGrantV1};
@@ -423,10 +423,11 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     let cookie = door.cookie(PrincipalRole::Operator);
     let a = remote_id();
     let b = "dd".repeat(32);
-    // Newest-first append order: A, B, C, D; the newest reply is D, C, B, A.
+    // Append oldest to newest (record order is the newest-first read order): A(+1000), C(+1500),
+    // B(+2000), D(+3000); the newest reply is D, B, C, A.
     seed(&door, day_start + 1_000, "mcp", Some(&a), 200, Some(HubCaller::Client), Some("state.get"), Some(&"11".repeat(16)), Some("tok-1"));
-    seed(&door, day_start + 2_000, "mcp", Some(&a), 500, Some(HubCaller::Client), Some("runs.exec"), Some(&"22".repeat(16)), None);
     seed(&door, day_start + 1_500, "grant", None, 200, None, None, None, None);
+    seed(&door, day_start + 2_000, "mcp", Some(&a), 500, Some(HubCaller::Client), Some("runs.exec"), Some(&"22".repeat(16)), None);
     seed(&door, day_start + 3_000, "mcp", Some(&b), 200, Some(HubCaller::Console), Some("files.read"), Some(&"33".repeat(16)), None);
     let index_before = door.index_rows().len();
     let ingress_before = ingress_rows(&door).len();
@@ -440,7 +441,7 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     assert_eq!(lines[1]["ts_ms"], day_start + 2_000);
     assert_eq!(lines[2]["ts_ms"], day_start + 1_500);
     assert_eq!(lines[3]["ts_ms"], day_start + 1_000);
-    assert_eq!(lines[0]["sentence"], "Read `files.read`"); // files.read has its own template
+    assert_eq!(lines[0]["sentence"], "Read a file");
     assert!(lines[0]["sentence"].as_str().is_some_and(|text| !text.is_empty()));
     assert_eq!(lines[0]["caller"], "console");
     assert_eq!(lines[1]["sentence"], "`runs.exec` failed");
@@ -477,9 +478,14 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     .await;
     assert_eq!(status, 200, "{range}");
     let range_lines = range["lines"].as_array().expect("the range object lines");
-    assert_eq!(range_lines.len(), 1, "B at `to` is excluded: {range}");
-    assert_eq!(range_lines[0]["ts_ms"], day_start + 1_000);
-    assert_eq!(range["lines_read"], 2, "the scan read B and A: {range}");
+    assert_eq!(
+        range_lines.len(),
+        2,
+        "C at +1500 and A at +1000 are in [from, to); B at `to` is excluded: {range}"
+    );
+    assert_eq!(range_lines[0]["ts_ms"], day_start + 1_500, "newest first");
+    assert_eq!(range_lines[1]["ts_ms"], day_start + 1_000);
+    assert_eq!(range["lines_read"], 4, "the scan read all four rows >= `from`: {range}");
     assert!(range.get("since_ms").is_none(), "coverage starts at `from`: {range}");
     assert!(range.get("bounded").is_none());
     assert!(range.get("scan_limit").is_none());
@@ -487,18 +493,21 @@ async fn audit_routes_read_the_hub_index_and_write_no_rows() {
     let (_, at_limit, _) = get(
         &door,
         Some(&cookie),
-        &format!("/audit?from={from}&to={to}&limit=0"),
+        &format!("/audit?from={from}&to={to}&limit=1"),
     )
     .await;
     assert_eq!(at_limit["at_limit"], true, "{at_limit}");
-    assert_eq!(at_limit["lines"], json!([]));
+    assert_eq!(at_limit["lines"].as_array().map(Vec::len), Some(1));
+    assert_eq!(at_limit["lines"][0]["ts_ms"], day_start + 1_500);
     let (_, ranged_device, _) = get(
         &door,
         Some(&cookie),
-        &format!("/audit?from={from}&to={to}&device={b}"),
+        &format!("/audit?from={from}&to={}&device={b}", day_start + 4_000),
     )
     .await;
-    assert_eq!(ranged_device["lines"], json!([]), "the device filters the scanned range");
+    let ranged_device_lines = ranged_device["lines"].as_array().expect("the device-filtered lines");
+    assert_eq!(ranged_device_lines.len(), 1, "the device filters the scanned range: {ranged_device}");
+    assert_eq!(ranged_device_lines[0]["device_id"], b);
 
     // Day summary: [local midnight, now), the page's buckets, and the fresh-record since.
     let (status, day, _) = get(&door, Some(&cookie), "/audit/day").await;
@@ -676,7 +685,7 @@ async fn audit_export_refuses_a_range_past_the_scan_bound() {
     assert_eq!(range["bounded"], true, "{range}");
     assert_eq!(range["scan_limit"], 50_000);
     assert_eq!(range["lines_read"], 50_000);
-    assert_eq!(range["at_limit"], false);
+    assert_eq!(range["at_limit"], true, "the 100-line default draw cut the 50k range");
     assert!(range["lines"].as_array().is_some_and(|lines| lines.len() == 100));
     // A day read hits the same bound and says so.
     let (_, day, _) = get(&door, Some(&cookie), "/audit/day").await;
@@ -702,17 +711,6 @@ async fn journal_reads_refuse_unknown_devices_identically() {
             device(&remote_id(), &remote_peer()),
         ],
     ));
-    let before = {
-        let door = door_for(read_state(
-            control.clone(),
-            Some(forwarder.clone()),
-            None,
-            morning(),
-        ))
-        .await;
-        door.audit_rows().len()
-    };
-    let _ = before;
     let door = door_for(read_state(control, Some(forwarder.clone()), None, morning())).await;
     let cookie = door.cookie(PrincipalRole::Operator);
 
@@ -736,10 +734,11 @@ async fn journal_reads_refuse_unknown_devices_identically() {
             format!("/journal/day?device={presented}&from=0&to=1"),
             format!("/audit/join?device={presented}&traces=a"),
         ] {
-            let (status, body, _) = get(&door, Some(&cookie), &prefix).await;
-            assert_eq!(status, 404, "{prefix}: {body}");
+            let answer = door.call("GET", &prefix, Some(&cookie), "").await;
+            assert_eq!(status_of(&answer), 404, "{prefix}: {answer}");
+            let body = json_of(&answer);
             assert_eq!(body["error"], "unknown_device", "{prefix}: {body}");
-            bodies.push(test_support::body(&door.call("GET", &prefix, Some(&cookie), "").await).to_owned());
+            bodies.push(test_support::body(&answer).to_owned());
         }
     }
     assert!(
@@ -765,40 +764,30 @@ async fn journal_query_refusals_name_their_rule() {
     let door = door_for(read_state(control, Some(forwarder.clone()), None, morning())).await;
     let cookie = door.cookie(PrincipalRole::Operator);
     let b = remote_id();
-    let cases: [(&str, &str); 12] = [
-        ("/journal/read?device=", "device_required"),
+    let cases: Vec<(String, &str)> = vec![
+        ("/journal/read".to_owned(), "device_required"),
+        (format!("/journal/read?device={b}&limit=0"), "invalid_limit"),
+        (format!("/journal/read?device={b}&limit=201"), "invalid_limit"),
+        (format!("/journal/read?device={b}&limit=x"), "invalid_limit"),
+        (format!("/journal/read?device={b}&before=0"), "invalid_before"),
+        (format!("/journal/read?device={b}&before=x"), "invalid_before"),
+        (format!("/journal/day?device={b}&to=2"), "invalid_day_from"),
+        (format!("/journal/day?device={b}&from=2"), "invalid_day_to"),
         (
-            "/journal/read?device=not-hex",
-            "unknown_device",
-        ),
-        (&format!("/journal/read?device={b}&limit=0"), "invalid_limit"),
-        (&format!("/journal/read?device={b}&limit=201"), "invalid_limit"),
-        (&format!("/journal/read?device={b}&limit=x"), "invalid_limit"),
-        (&format!("/journal/read?device={b}&before=0"), "invalid_before"),
-        (&format!("/journal/read?device={b}&before=x"), "invalid_before"),
-        (
-            &format!("/journal/day?device={b}&to=2"),
-            "invalid_day_from",
-        ),
-        (
-            &format!("/journal/day?device={b}&from=2"),
-            "invalid_day_to",
-        ),
-        (
-            &format!("/journal/day?device={b}&from=2&to=2"),
+            format!("/journal/day?device={b}&from=2&to=2"),
             "invalid_day_range",
         ),
         (
-            &format!("/journal/day?device={b}&from=0&to={}", 27 * 3_600_000u64),
+            format!("/journal/day?device={b}&from=0&to={}", 27 * 3_600_000u64),
             "invalid_day_span",
         ),
         (
-            &format!("/audit/join?device={b}&traces=%20"),
+            format!("/audit/join?device={b}&traces=%20"),
             "invalid_traces",
         ),
     ];
     for (path, code) in cases {
-        let (status, body, _) = get(&door, Some(&cookie), path).await;
+        let (status, body, _) = get(&door, Some(&cookie), &path).await;
         assert_eq!(status, 400, "{path}: {body}");
         assert_eq!(body["error"], code, "{path}: {body}");
     }
@@ -1095,7 +1084,7 @@ async fn remote_journal_reads_dial_once_and_write_one_ingress_row_each() {
     let (status, join, bytes) = get(
         &door,
         Some(&cookie),
-        &format!("/audit/join?device={b}&traces=a, b,c"),
+        &format!("/audit/join?device={b}&traces=a,%20b,c"),
     )
     .await;
     assert_eq!(status, 200, "{join}");
@@ -1407,13 +1396,17 @@ async fn denials_is_retired_and_non_hub_j_routes_are_hub_only() {
 /// SINK IS ALREADY VISIBLE TO `/audit`, AND `/fleet.today` COUNTS THE SAME DAY AS `/audit/day`.**
 #[tokio::test]
 async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_audit_day() {
-    let clock = real_now();
+    // The injected clock runs a minute ahead of the hub's own: every row the real clock stamps
+    // is inside the injected `[midnight, now)` day, while `/fleet` counts the same rows at the
+    // real moment. Both reads see the same two rows and the same coverage.
+    let now = real_now();
+    let clock = now + 60_000;
     let control = Arc::new(FakeControl::new(&self_id(), Vec::new()));
     let door = door_for(read_state(control, None, None, clock)).await;
     let cookie = door.cookie(PrincipalRole::Operator);
     let hub = door.hub_node_id.clone();
     let trace = "ab".repeat(16);
-    let row_ts = clock.saturating_sub(1_000);
+    let row_ts = now.saturating_sub(5_000);
 
     // M3b's control rows go through `ControlAudit` → the same `AuditLog`.
     let control_row = ControlEntry {

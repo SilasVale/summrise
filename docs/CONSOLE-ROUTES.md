@@ -103,6 +103,12 @@ takeover grant, not just a read grant.
 
 ### Audit, journal and denials (8)
 
+> S4b note: the hub entry now serves seven of these eight at the hub origin (the four `/audit*`
+> over its own `<hub data>/audit.db`, and `/audit/join`, `/journal/read`, `/journal/day` over the
+> internal journal read); `/denials` is retired at the hub entry. The console rows below are
+> still its current 31/31 surface until T4b removes them; see "The hub entry" at the end of this
+> file.
+
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
 | GET | `/audit` | `OperatorSession` | The audit window, bounded. | JSON lines / `AuditRangeView` |
@@ -212,5 +218,17 @@ rows** the M3b move added (`enroll.status`, `workspace.services{,.revoke}`,
 `members.remove`, `principal/assertion` id `assertion.mint`) and classifies **`devices.register`
 (`POST /devices`) as `Enroll`** — the pre-assertion class, distinct from `Control`. A local/node
 entry has no control state and mounts none of these rows: they keep the closed 501/`Refused`
-answers of the matrix, and no control store is ever opened. S4's `/mcp*` doors, S5's retired
-rows, and S4b's `/audit*`/`/journal/*`/`/denials` are not mounted here.
+answers of the matrix, and no control store is ever opened.
+
+S4's `/mcp*` doors are mounted at the hub entry. **S4b's seven J rows are served there in-process**
+(`device/device/src/entry/reads/`): `/audit`, `/audit/export`, `/audit/source` and `/audit/day`
+answer from the hub's audit index (`<hub data>/audit.db`), and `/audit/join`, `/journal/read`,
+`/journal/day` read one target through the internal unary mesh route (`journal.get`,
+`journal.read`, `journal.day`). They sit behind the same operator-assertion gate as the control
+reads, write no ingress row for the four `/audit*` rows, and write one `entry_route` row per remote
+dial for the three target rows. `/denials` is **retired** at the hub entry: the matrix's
+`denials.list` row is removed (entry matrix **70 → 69 rows**, 55 Control) and the route answers the
+door's unknown-route 404; no console store is read.
+
+The console's eight J rows in the table above remain part of its 31/31 surface until the deferred
+T4b deletion lands; S5's retired rows are not mounted here.

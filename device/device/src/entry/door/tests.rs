@@ -621,6 +621,10 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                     route.id.as_str(),
                     "mcp.aggregate" | "mcp.proxy" | "mcp.device"
                 )
+                // S4b mounted the seven J rows: with no read state they answer the closed read
+                // gate (503 `unavailable`, no matrix id in the body), asserted by
+                // `the_public_door_never_reaches_a_loopback_handler` above.
+                && !crate::entry::reads::is_read_route(route.id.as_str())
     }) {
         let path = concrete(route.path);
         let answer = ask(&door, route.method.as_str(), &path, "").await;

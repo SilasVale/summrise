@@ -426,6 +426,35 @@ the console ([console-deploy.md](console-deploy.md) has the start and rollback c
 delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
 part of it.
 
+**The hub's audit index (S4b).** At the hub origin the audit is the **hub entry's** index:
+`<hub data>/audit.db`, one `summrise-record` capped at 8 MiB
+(`AUDIT_MAX_BYTES` in `device/device/src/entry/audit_log/record.rs`), with the same retention rule
+as above (one record, oldest rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is
+written through one `AuditLog` handle: control actions (`ControlAudit`), entry-auth rows (C5c-1/2)
+and the hub entry's MCP call/denial rows (`McpAuditSink`). `/audit`, `/audit/export`, `/audit/source`
+and `/audit/day` at the hub origin read it in-process; `/fleet`'s `today` counts the same day through
+the control role's `FleetDay` seam, so the fleet row and `/audit/day` cannot disagree.
+
+**History starts at cutover.** The hub index is not seeded from the console's `audit.db` or
+`denials.db`; those old stores are archived, never imported. A fresh hub index therefore reports an
+empty window and `since_ms` at its first retained row. The console's own `<data>/audit.db` remains
+its record until the console's remaining audit producers retire (S5/C5d).
+
+**Export at the hub origin.** `GET /audit/export?from=<ms>&to=<ms>` keeps the file contract:
+chronological JSON Lines, `Content-Disposition`, `x-audit-range`, `x-audit-since`, and
+`413 range_too_large` when the 50,000-line scan bound cannot prove the range (with
+`x-audit-bounded: 50000`). A full-range export of an index holding more than 50,000 retained rows
+therefore needs range splitting; that is the documented bound, not a partial file.
+
+**Journal reads and `/denials`.** `/journal/read`, `/journal/day` and `/audit/join` at the hub origin
+are single-target reads over the internal unary mesh route (`journal.read`/`journal.day`/`journal.get`,
+admitted with a one-tool child grant and a one-shot route). Each remote attempt writes one
+`entry_route` ingress row to the hub's `events.jsonl` (`journal.read`, `journal.day`, `audit.join`);
+the target writes one allow/deny audit pair and **no** journal rows; the hub's own device is read
+in-process with zero rows or pair. Reads write no hub audit row. `/denials` is retired at the hub
+entry (404); the old console `denials.db` is archived with the console stores and no request reads
+it.
+
 ## The entry door (device-hosted page over TLS)
 
 A device can serve the embedded operator page (and its brand assets), the `/events` stream and a
