@@ -2,7 +2,7 @@
 # Read-only hub acceptance checks (acceptance matrix A1-A4, A10-A11, B1-B3, B6, B8, C1-C2, C5).
 #
 #   sudo scripts/deploy/hub-acceptance.sh \
-#        --origin https://console.saisi.online --device-id <hub/fleet device hex> \
+#        --origin https://console.saisi.online --device-id <fleet node device hex> \
 #        --token-file /run/summrise/acceptance-token \
 #        --control-dir /var/lib/summrise-hub/control --hub-data /var/lib/summrise-hub \
 #        --inventory-report DIR/inventory-*.json --migration-report DIR/migrate-import-*.json \
@@ -22,8 +22,9 @@
 #      health body exposes release sha/channel fields (release_sha/releaseSha/sha256,
 #      release_channel/releaseChannel/channel) they must equal --expected-release-sha /
 #      --expected-release-channel (default: installed hub binary sha, canary)
-#   A3 local entry (127.0.0.1:7737): /api/health 200, / 200 with meta console-version=2.1.0,
-#      /session -> authenticated:true, via:"local", scope:"local", device_id=<--device-id>;
+#   A3 local entry (127.0.0.1:7736): /api/health 200, / 200 with meta console-version=2.1.0,
+#      /session -> authenticated:true, via:"local", scope:"local", device_id=<the hub's own row
+#      in control/workspace.json> (the node listener is the hub, not --device-id);
 #      /fleet /tokens /workspace /members closed (403/404); /mcp/all -> 403 {"error":"hub_only"};
 #      Host: console.saisi.online -> 421 (local entry refuses the origin host)
 #   A4 origin /health = entry health; origin / = page with meta console-version=2.1.0
@@ -131,7 +132,7 @@ while [ $# -gt 0 ]; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[[ -n "$DEVICE_ID" ]] || usage_err "--device-id is required (the node's device id for /session, /mcp/<id> and the token proof)"
+[[ -n "$DEVICE_ID" ]] || usage_err "--device-id is required (the fleet node device id for /mcp/<id> and the token proof; the local /session row is the hub's own)"
 [[ "$DEVICE_ID" =~ ^[A-Za-z0-9_-]+$ ]] || usage_err "--device-id must be a simple id"
 [[ -n "$TOKEN_FILE" && -f "$TOKEN_FILE" ]] || usage_err "--token-file is required and must exist (never printed)"
 [[ -n "$INVENTORY_REPORT" && -f "$INVENTORY_REPORT" ]] || usage_err "--inventory-report is required for B1 (migrate inventory report)"
@@ -1014,6 +1015,20 @@ if [[ "$CODE" != "200" ]]; then record "A2-health-loopback" fail "loopback /heal
 else cp "$TMP/body" "$TMP/health-loopback.json"; run_assert "A2-health-loopback" health-hub "$TMP/health-loopback.json" "$EXPECTED_VERSION" "$EXPECTED_RELEASE_SHA" "$EXPECTED_RELEASE_CHANNEL"; fi
 
 # --- A3 local entry -----------------------------------------------------------
+# The local entry's session is the hub listener's own device row; --device-id names the fleet
+# node target used by /mcp/<id> and the token proof. Read the hub row from the opened control
+# store (fixture stores without a workspace row keep the old --device-id fallback).
+LOCAL_DEVICE_ID="$DEVICE_ID"
+if [[ -f "$CONTROL_DIR/workspace.json" ]]; then
+  hub_row="$(python3 -c 'import json,sys
+try:
+    row = json.load(open(sys.argv[1])).get("hub")
+    print(row if isinstance(row, str) else "")
+except Exception:
+    print("")' "$CONTROL_DIR/workspace.json" 2>/dev/null || true)"
+  [[ -n "$hub_row" ]] && LOCAL_DEVICE_ID="$hub_row"
+fi
+
 fetch "$LOCAL_ENTRY/api/health"
 if [[ "$CODE" != "200" ]]; then record "A3-local-health" fail "local /api/health -> $CODE (expected 200)"
 else cp "$TMP/body" "$TMP/local-health.json"; run_assert "A3-local-health" health-local "$TMP/local-health.json" "$EXPECTED_VERSION"; fi
@@ -1024,7 +1039,7 @@ else cp "$TMP/body" "$TMP/local-page.html"; run_assert "A3-local-page" page-meta
 
 fetch "$LOCAL_ENTRY/session"
 if [[ "$CODE" != "200" ]]; then record "A3-local-session" fail "local /session -> $CODE (expected 200)"
-else cp "$TMP/body" "$TMP/local-session.json"; run_assert "A3-local-session" session-local "$TMP/local-session.json" "$DEVICE_ID"; fi
+else cp "$TMP/body" "$TMP/local-session.json"; run_assert "A3-local-session" session-local "$TMP/local-session.json" "$LOCAL_DEVICE_ID"; fi
 
 local_ctrl=""; local_ctrl_bad=0
 for p in /fleet /tokens /workspace /members; do

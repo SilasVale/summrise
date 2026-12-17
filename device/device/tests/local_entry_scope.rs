@@ -520,6 +520,9 @@ async fn the_local_entry_serves_the_embedded_page_in_local_scope_and_hides_the_h
     let device = LocalDevice::start("page-scope");
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        // The local entry may close an idle keep-alive socket; a pool of zero makes every probe a
+        // fresh connection, so a reused dead socket cannot turn a passing route into a CI flake.
+        .pool_max_idle_per_host(0)
         .build()
         .expect("the HTTP client builds");
     device.wait_healthy(&http).await;
@@ -613,6 +616,7 @@ async fn the_local_entry_refuses_every_hub_control_fleet_and_forward_route() {
     let device = LocalDevice::start("closed-table");
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(0)
         .build()
         .expect("the HTTP client builds");
     device.wait_healthy(&http).await;
@@ -668,6 +672,7 @@ async fn the_local_entry_keeps_no_control_or_token_store_and_never_mints_an_asse
     let device = LocalDevice::start("no-store");
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(0)
         .build()
         .expect("the HTTP client builds");
     device.wait_healthy(&http).await;
@@ -739,6 +744,7 @@ async fn the_local_entry_cannot_reach_another_device() {
     let device = LocalDevice::start("no-cross-device");
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(0)
         .build()
         .expect("the HTTP client builds");
     device.wait_healthy(&http).await;
