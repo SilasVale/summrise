@@ -18,7 +18,10 @@ Usage:
 The control store allowlist is the seven console-shape files plus the hub-only `refresh.json`
 (C5c-1: `{"schema":"control.refresh.v1","rows":[{refresh_hash,principal_id,workspace,role,
 expires_at_ms,created_at_ms}]}`, hash-only, 0600 — backup/verify/restore validate that shape and
-never print row values). `control.lock` (advisory lock, mode is not part of the store) and the
+never print row values), plus the atomic-writer's `.bak` companion of any allowlisted state file
+(the control store keeps the previous complete JSON as `<name>.bak` on every rewrite; it is
+preserved so a rollback keeps the same recovery copy the hub had). `control.lock` (advisory lock,
+mode is not part of the store) and the
 transient `control/login.code` (hash-only one-time code, <=2 min TTL, spent on use) are skipped
 rather than copied; a kit never carries them. `login.code` is re-minted with
 `summrise-device --login-link` after a restore/move.
@@ -74,10 +77,19 @@ ALLOWED_SECRET_PATTERNS = (
     re.compile(r"^epoch-[0-9]+\.cert\.json$"),
 )
 ALLOWED_SECRET_NAMES = {"root.pub", "operator.token"}
+CONTROL_BACKUP_RE = re.compile(r"^(.+)\.bak$")
 EXCLUDED_DIRS = {"import": "console migration snapshot archive (not hub state)",
                  "evidence": "reports and acceptance evidence (not hub state)"}
 MAX_CERT_AGE_MS = 7 * 24 * 60 * 60 * 1000
 HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def is_control_state_or_backup(name: str) -> bool:
+    """Whether `name` under `control/` is an allowlisted state file or its atomic-write `.bak`."""
+    if name in CONTROL_FILES:
+        return True
+    match = CONTROL_BACKUP_RE.match(name)
+    return bool(match and match.group(1) in CONTROL_FILES)
 HEX128 = re.compile(r"[0-9a-f]{128}")
 
 
@@ -313,7 +325,7 @@ def collect_paths(data: Path):
             continue
         if p.is_dir():
             raise StateError(f"unexpected directory under control store: {store_rel}/{p.name}")
-        if p.name not in CONTROL_FILES:
+        if not is_control_state_or_backup(p.name):
             raise StateError(f"unrecognized control-store file {store_rel}/{p.name}; update hub-state.py's allowlist before backing up (never drop state silently)")
         copy[f"{store_rel}/{p.name}"] = p
     if not (control_dir / "workspace.json").is_file():
@@ -631,7 +643,7 @@ def verify_kit(kit: Path, allow_stale: bool, scope_label: str) -> dict:
         if rel in root_files or rel.startswith("workspace/"):
             continue
         if rel.startswith(store + "/"):
-            if rel[len(store) + 1:] not in CONTROL_FILES:
+            if not is_control_state_or_backup(rel[len(store) + 1:]):
                 raise StateError(f"kit holds an unrecognized control-store file: {rel}")
             continue
         if rel.startswith("control/"):

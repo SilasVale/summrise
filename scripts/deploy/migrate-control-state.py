@@ -486,7 +486,17 @@ def inventory_dir(directory: Path, allow_unknown=False, now_ms=None, include_man
     return inv, {name: parsed[name][0] for name in parsed}, raw_bytes
 
 
-def _compare_inventories(before, after, allow_hub_added=True):
+def _compare_inventories(before, after, allow_hub_added=True, allow_designate_norm=False):
+    """Compare two inventories, allowing only the changes a successful designation makes.
+
+    `summrise-device --designate-hub` does two things beyond setting `workspace.hub`: it
+    normalizes the console's implicit workspace defaults into explicit fields (`grant_epoch: 1`,
+    `principals: 1`) and it registers the hub's own node id as a device row.  Both are semantic
+    no-ops for the migrated state (the effective values before and after are equal), but they
+    change the raw presence shape, the device count, the devices.json hash and the workspace.json
+    hash.  Without this allowance a real 9VH migration fails its own post-designate compare even
+    though every preserved value is intact; see the real-console fixture test.
+    """
     diffs = []
 
     def cmp(path, a, b):
@@ -498,13 +508,38 @@ def _compare_inventories(before, after, allow_hub_added=True):
                 "policy_effective", "principals", "principals_present", "principals_effective",
                 "defaults_applied", "members_count", "service_grants_count", "shares_count",
                 "mesh_present"):
+        if allow_designate_norm and key in (
+                "grant_epoch_present", "principals", "principals_present", "defaults_applied"):
+            continue
         cmp(f"workspace.{key}", bw.get(key), aw.get(key))
     # field presence/types for the required console fields
     bf = bw.get("fields", {})
     af = aw.get("fields", {})
     for key in ("id", "name", "policy", "principals", "granted", "grant_epoch", "members",
                 "service_grants", "shares", "mesh"):
+        if allow_designate_norm and key in ("grant_epoch", "principals"):
+            continue
         cmp(f"workspace.fields.{key}", bf.get(key), af.get(key))
+    if allow_designate_norm:
+        # A designation may make an implicit default explicit, never drop a field that was
+        # already explicit and never change its effective value.
+        if bw.get("grant_epoch_present") and not aw.get("grant_epoch_present"):
+            diffs.append({"path": "workspace.grant_epoch_present",
+                          "before": True, "after": False})
+        if bw.get("principals_present") and not aw.get("principals_present"):
+            diffs.append({"path": "workspace.principals_present",
+                          "before": True, "after": False})
+        if aw.get("principals_present") and aw.get("principals") != aw.get("principals_effective"):
+            diffs.append({"path": "workspace.principals",
+                          "before": bw.get("principals_effective"),
+                          "after": aw.get("principals")})
+        before_defaults = set(bw.get("defaults_applied") or [])
+        after_defaults = set(aw.get("defaults_applied") or [])
+        if not after_defaults <= before_defaults or not ((before_defaults - after_defaults)
+                                                         <= {"grant_epoch", "principals"}):
+            diffs.append({"path": "workspace.defaults_applied",
+                          "before": sorted(before_defaults),
+                          "after": sorted(after_defaults)})
     if not allow_hub_added:
         cmp("workspace.hub_present", bw.get("hub_present"), aw.get("hub_present"))
 
@@ -516,7 +551,24 @@ def _compare_inventories(before, after, allow_hub_added=True):
 
     cmp("tokens", strip_volatile(before.get("tokens", {}), ("expired", "live")),
         strip_volatile(after.get("tokens", {}), ("expired", "live")))
-    cmp("devices", before.get("devices", {}), after.get("devices", {}))
+    bdev = before.get("devices", {})
+    adev = after.get("devices", {})
+    hub_id = aw.get("hub") if aw.get("hub_present") else None
+    hub_device_added = False
+    if allow_hub_added and allow_designate_norm and hub_id:
+        b_ids = list(bdev.get("ids") or [])
+        a_ids = list(adev.get("ids") or [])
+        b_rest = {k: v for k, v in bdev.items() if k not in ("count", "ids")}
+        a_rest = {k: v for k, v in adev.items() if k not in ("count", "ids")}
+        hub_device_added = (
+            bdev.get("count") == len(b_ids)
+            and adev.get("count") == len(a_ids)
+            and hub_id not in b_ids
+            and sorted(b_ids + [hub_id]) == sorted(a_ids)
+            and b_rest == a_rest
+        )
+    if not hub_device_added:
+        cmp("devices", bdev, adev)
     cmp("codes", strip_volatile(before.get("codes", {}), ("expired", "unspent")),
         strip_volatile(after.get("codes", {}), ("expired", "unspent")))
     cmp("joins", strip_volatile(before.get("joins", {}), ("expired", "outstanding")),
@@ -525,6 +577,39 @@ def _compare_inventories(before, after, allow_hub_added=True):
     cmp("revocations", before.get("revocations", {}), after.get("revocations", {}))
     cmp("files.absent", before.get("files", {}).get("absent"), after.get("files", {}).get("absent"))
     return diffs
+
+
+def _devices_only_hub_added(before_bytes, after_bytes, hub_id):
+    """True when devices.json changed only by appending the hub's own node row.
+
+    The inventory comparison can see the added id; this byte-level check makes sure no existing
+    device row was rewritten and no second row was smuggled in.  Designate writes the file with a
+    different JSON layout, so the bytes differ even when the rows are preserved.
+    """
+    if not hub_id or before_bytes is None or after_bytes is None:
+        return False
+    try:
+        before = json.loads(before_bytes.decode("utf-8"))
+        after = json.loads(after_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(before, list) or not isinstance(after, list):
+        return False
+
+    def by_id(rows):
+        out = {}
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+                return None
+            out[row["id"]] = row
+        return out
+
+    old, new = by_id(before), by_id(after)
+    if old is None or new is None or hub_id in old:
+        return False
+    if set(new) != set(old) | {hub_id}:
+        return False
+    return all(new[device_id] == row for device_id, row in old.items())
 
 
 def write_report(report, path):
@@ -799,13 +884,21 @@ def cmd_import(args):
                                  f"(store files were copied; fix and re-run designate manually; do not start the hub)")
         report["dest"]["hub_binding"]["designated"] = True
     # --- after inventory + comparison ------------------------------------------
-    after, _, _ = inventory_dir(dest, allow_unknown=False, now_ms=now_ms)
+    after, _, after_raw = inventory_dir(dest, allow_unknown=False, now_ms=now_ms)
     # source has no hub; before inventory recorded hub absent, after may have it.
     before_for_cmp = json.loads(json.dumps(inv))
-    diffs = _compare_inventories(before_for_cmp, after, allow_hub_added=True)
+    diffs = _compare_inventories(before_for_cmp, after, allow_hub_added=True,
+                                 allow_designate_norm=args.designate_hub)
     # file hashes: everything except workspace.json (which may gain "hub") must be byte-identical.
+    # Designate also appends its own device row to devices.json; that one file may differ, but
+    # only when the byte-level check proves every pre-existing row is untouched.
     src_manifest = {row["path"]: row["sha256"] for row in inv["files"]["manifest"]}
     dst_manifest = {row["path"]: row["sha256"] for row in after["files"]["manifest"]}
+    hub_device_added = (
+        args.designate_hub
+        and _devices_only_hub_added(raw.get("devices.json"), after_raw.get("devices.json"),
+                                    after["workspace"].get("hub"))
+    )
     for name in sorted(set(src_manifest) | set(dst_manifest)):
         if name not in src_manifest:
             diffs.append({"path": f"file.{name}", "before": None, "after": dst_manifest[name]})
@@ -819,6 +912,8 @@ def cmd_import(args):
             if args.hub_node_id is None and not args.designate_hub:
                 if src_manifest[name] != dst_manifest[name]:
                     diffs.append({"path": "file.workspace.json.bytes", "before": src_manifest[name], "after": dst_manifest[name]})
+            continue
+        if name == "devices.json" and hub_device_added:
             continue
         if src_manifest[name] != dst_manifest[name]:
             diffs.append({"path": f"file.{name}.bytes", "before": src_manifest[name], "after": dst_manifest[name]})
@@ -849,13 +944,17 @@ def cmd_import(args):
 
 
 def cmd_compare(args):
-    before = json.load(open(args.before, encoding="utf-8"))
-    after = json.load(open(args.after, encoding="utf-8"))
+    before_doc = json.load(open(args.before, encoding="utf-8"))
+    after_doc = json.load(open(args.after, encoding="utf-8"))
+    designate = bool(((after_doc.get("dest") or {}).get("hub_binding") or {}).get("designated"))
+    before = before_doc
+    after = after_doc
     if before.get("kind") == "console-control-import":
         before = before["before"]
     if after.get("kind") == "console-control-import":
         after = after["after"] or {}
-    diffs = _compare_inventories(before, after, allow_hub_added=True)
+    diffs = _compare_inventories(before, after, allow_hub_added=True,
+                                 allow_designate_norm=designate)
     if diffs:
         for d in diffs:
             print(f"migrate-control-state: DIFF {d['path']}: {d['before']!r} -> {d['after']!r}")

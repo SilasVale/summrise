@@ -666,6 +666,81 @@ print("designated hub " + os.environ["FAKE_HUB_ID"])
         self.assertIn("designate-hub failed", proc.stderr)
         self.assertNotIn("hub", json.loads((hub2 / "control" / "workspace.json").read_text()))
 
+    def test_real_designate_normalizes_workspace_and_adds_the_hub_device_row(self):
+        """The real 9VH shape: minimal workspace plus the hub's own device row.
+
+        A fake designate that only writes `workspace.hub` hid the real binary's two extra effects:
+        it makes the console's implicit defaults explicit (`grant_epoch: 1`, `principals: 1`) and
+        registers the hub's node id in devices.json.  The import compare must accept exactly those
+        changes and still reject a rogue second device row.
+        """
+        source = write_real_console_store(self.tmp / "real-source")
+        hub_data, role_path, _ = self._role_fixture()
+        fake = self.tmp / "fake-real-designate"
+        fake.write_text(f"""#!/usr/bin/env python3
+import json, os, shutil, sys
+args = sys.argv[1:]
+if "--designate-hub" not in args:
+    sys.exit(9)
+hub_id = os.environ["FAKE_HUB_ID"]
+data = args[args.index("--data") + 1]
+ws_path = os.path.join(data, "control", "workspace.json")
+ws = json.load(open(ws_path))
+ws.setdefault("grant_epoch", 1)
+ws.setdefault("principals", 1)
+ws["hub"] = hub_id
+open(ws_path, "w").write(json.dumps(ws, indent=2) + "\\n")
+dev_path = os.path.join(data, "control", "devices.json")
+rows = json.load(open(dev_path))
+owner = ws["id"]
+if os.environ.get("FAKE_EXTRA_DEVICE") == "1":
+    rows.append({{"id": "e" * 64, "public_key": "e" * 64, "name": "rogue",
+                 "registered_at_ms": 1, "last_seen_ms": 2, "last_version": "2.1.0",
+                 "owner": owner, "token_hash": "f" * 64}})
+rows.append({{"id": hub_id, "public_key": hub_id, "name": "hub",
+             "registered_at_ms": 3, "last_seen_ms": 4, "last_version": None,
+             "owner": owner, "token_hash": "0" * 64}})
+shutil.copyfile(dev_path, dev_path + ".bak")
+open(dev_path, "w").write(json.dumps(rows, indent=1) + "\\n")
+print("designated hub " + hub_id + " devices=" + str(len(rows)))
+""")
+        os.chmod(fake, 0o755)
+        env = dict(os.environ, FAKE_HUB_ID=HUBID)
+        inv = self.tmp / "real-inventory.json"
+        proc = run(MIGRATE, "inventory", "--source", source, "--report", inv, "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = self.tmp / "real-import.json"
+        proc = run(MIGRATE, "import", "--source", source, "--hub-data", hub_data,
+                   "--role-json", role_path, "--designate-hub", "--device-binary", fake,
+                   "--report", report, "--now-ms", NOW_MS, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc = json.loads(report.read_text())
+        self.assertTrue(doc["comparison"]["ok"], doc["comparison"])
+        self.assertTrue(doc["after"]["workspace"]["grant_epoch_present"])
+        self.assertEqual(doc["after"]["workspace"]["principals"], 1)
+        self.assertEqual(doc["after"]["devices"]["count"], 5)
+        self.assertIn(HUBID, doc["after"]["devices"]["ids"])
+        proc = run(MIGRATE, "compare", "--before", inv, "--after", report)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("compare OK", proc.stdout)
+        self.assertTrue((hub_data / "control" / "devices.json.bak").is_file())
+
+        # A second, non-hub device row must still fail both the inventory compare and the
+        # byte-level devices.json check; the hub allowance must not become a blanket bypass.
+        hub2 = self.tmp / "hub-data-rogue"
+        (hub2 / "secrets").mkdir(parents=True)
+        for name in ("epoch-1.seed", "epoch-1.cert.json"):
+            shutil.copy(hub_data / "secrets" / name, hub2 / "secrets" / name)
+            os.chmod(hub2 / "secrets" / name, 0o600)
+        shutil.copy(role_path, hub2 / "role.json")
+        env_rogue = dict(env, FAKE_EXTRA_DEVICE="1")
+        proc = run(MIGRATE, "import", "--source", source, "--hub-data", hub2,
+                   "--role-json", hub2 / "role.json", "--designate-hub", "--device-binary", fake,
+                   "--report", self.tmp / "real-import-rogue.json", "--now-ms", NOW_MS, env=env_rogue)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("DIFF devices", proc.stderr)
+        self.assertIn("DIFF file.devices.json.bytes", proc.stderr)
+
     def test_role_json_custody_checks(self):
         hub_data, role_path, fake_device = self._role_fixture()
         # missing custody file
@@ -1914,6 +1989,37 @@ class HubStateTests(unittest.TestCase):
         # restored tree passes verify as a kit-independent state check
         proc = self.verify(kit)
         self.assertEqual(proc.returncode, 0)
+
+    def test_atomic_write_bak_files_are_preserved_and_unknown_bak_still_refused(self):
+        hub = make_hub_state(self.tmp)
+        for name, text in (("devices.json.bak", '[{"id":"d0"}]\n'),
+                           ("tokens.json.bak", "[]\n")):
+            path = hub / "control" / name
+            path.write_text(text)
+            os.chmod(path, 0o600)
+        kit = self.tmp / "kit-bak"
+        proc = self.backup(hub, kit)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        manifest = json.loads((kit / "manifest.json").read_text())
+        paths = {e["path"] for e in manifest["files"]}
+        self.assertIn("control/devices.json.bak", paths)
+        self.assertIn("control/tokens.json.bak", paths)
+        self.assertIn("control/devices.json", paths)
+        proc = self.verify(kit)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        dest = self.tmp / "restored-bak"
+        proc = self.restore(kit, dest, "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for name in ("devices.json.bak", "tokens.json.bak"):
+            self.assertEqual((kit / "control" / name).read_bytes(),
+                             (dest / "control" / name).read_bytes(), name)
+
+        # A .bak whose base name is not managed state is still an unknown file, not a silent drop.
+        (hub / "control" / "mystery.json.bak").write_text("{}\n")
+        proc = self.backup(hub, self.tmp / "kit-unknown-bak")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("unrecognized control-store file", proc.stderr)
+        self.assertIn("mystery.json.bak", proc.stderr)
 
     def test_backup_refuses_live_hub_root_seed_and_unknown_custody(self):
         hub = make_hub_state(self.tmp)
