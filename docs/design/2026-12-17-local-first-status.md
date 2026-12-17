@@ -170,7 +170,7 @@ state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see Â
 
 | Gate | Result | Evidence |
 |---|---|---|
-| Post-review fix (`1fa23570`) | `connect_as_client` recovers a `Closed` path; client-connect 3/3; mesh 9 suites, **285 passed, 0 failed**; `group_e2e` 1 passed, 40.85 s; clippy changed crates exit 0; `scripts/check.sh --fast` exit 0 on `main`; full workspace rerun in `group2-workspace-tests2.log` | `group2-test-mesh2.log`, `group2-mesh-client2.log`, `group2-e2e10.log`, `group2-clippy-changed2.log`, `group2-final-clippy.log`, `group2-check-fast.log`, `group2-workspace-tests2.log` |
+| Post-review fix (`1fa23570`) | `connect_as_client` recovers a `Closed` path; client-connect 3/3; mesh 9 suites, **285 passed, 0 failed**; `group_e2e` 1 passed, 40.85 s; clippy changed crates exit 0; `scripts/check.sh --fast` exit 0 on `main`; full 18-crate workspace rerun: **88 suites, 3766 passed, 0 failed, 1 ignored**, exit 0; full workspace clippy exit 0 | `group2-test-mesh2.log`, `group2-mesh-client2.log`, `group2-e2e10.log`, `group2-clippy-changed2.log`, `group2-final-clippy.log`, `group2-check-fast.log`, `group2-workspace-tests2.log` |
 | Full device suite | `cargo test -p summrise-device`: 19 suites, **2067 passed, 0 failed, 1 ignored** (`forward_wire`, needs sshd; CI runs it with `--ignored`), exit 0; `group_e2e` 1 passed, 40.93 s | `group2-test-device.log`, `group2-e2e9.log` |
 | Mesh suite | `cargo test -p summrise-mesh`: 9 suites, **284 passed, 0 failed**, exit 0; client-connect regression 2/2 | `group2-test-mesh.log`, `group2-mesh-client.log` |
 | Clippy | `cargo clippy -p summrise-mesh -p summrise-device --all-targets -D warnings`: exit 0 | `group2-clippy-changed.log` |
