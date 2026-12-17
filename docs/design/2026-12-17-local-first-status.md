@@ -284,7 +284,10 @@ is covered by a real-boot test and still needs the candidate proof:
   finalize/build-finalize-config scripts and their failing tests (a side-loaded canary does not run
   them; a published release must rewrite or delete them); D9 evidence owner/reviewer/signoff; the
   real joined-group browser run and `gate:local --only real`; the B7 epoch-rotation decision (D5
-  default: no live rotation).
+  default: no live rotation); Windows lifecycle CI still has no real `2.0.50 → 2.2.0` /
+  `2.1.0-draft → 2.2.0` Setup upgrade cases (`lf-windows-upgrade.md` §2 H), so `UPG-5` needs the
+  real-machine evidence plus an explicitly recorded Lead acceptance (or a new Windows CI case)
+  before sign-off.
 
 ### 2.3 Commit, push and deploy state
 
