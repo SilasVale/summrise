@@ -1,10 +1,10 @@
 # Connecting an AI client
 
-> **Status at the 2026-12-17 pause.** What works is local and in the working tree (uncommitted):
+> **Status (2026-12-17 ~22:00 CST).** What works is local and committed with slice 1 (`d86a90e8`):
 > `POST /mcp` on this machine with the device install token, and the local page's own bridge
-> `POST /api/local/mcp`. The group backend is paused work in progress and green nowhere; the
-> group MCP doors (`/mcp/all`, `/mcp/:device`) are **not usable** at the pause and must not be
-> configured yet. Current state and the confirmed 2.2.0 canary boundaries are in
+> `POST /api/local/mcp`. The group backend is preserved WIP on `wip/lf-snapshot-20261217` (not on
+> `main`), green nowhere; the group MCP doors (`/mcp/all`, `/mcp/:device`) are **not usable** and
+> must not be configured yet. Current state and the confirmed 2.2.0 canary boundaries are in
 > [the status document](design/2026-12-17-local-first-status.md); the short path is
 > [`QUICKSTART.md`](QUICKSTART.md).
 
@@ -14,11 +14,11 @@ credential and never a way into the page.
 
 ## The doors at a glance
 
-| Door | Where | Credential | Reaches | Status at the pause |
+| Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
-| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | device install token (`<data>/token`) | this machine | **current** (working tree) |
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin page gate) | this machine, for the page's six Machine tabs | **current** (working tree) |
-| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | any machine in the group; target chosen by the required `device` argument | **canary v1 target**; paused WIP, not usable |
+| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | device install token (`<data>/token`) | this machine | **current** |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin page gate) | this machine, for the page's six Machine tabs | **current** (slice 1, committed) |
+| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | any machine in the group; target chosen by the required `device` argument | **canary v1 target**; paused WIP on the snapshot branch, not usable |
 | `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | the group router, for clients on the operator's private network | **deferred** for the 2.2.0 canary; private listener loopback-only |
 
 Retired with the public console and hub entry: `mcp.saisi.online`,
@@ -87,9 +87,9 @@ origin.
   minted and revoked by a group admin in **Fleet → Access** (or the group panel), scoped to a set
   of group machines, a non-empty tool set, destructive consent and an optional expiry. The value
   is shown once and stored only as a hash; the audit names the token's record id, never the
-  secret. **Not live at the pause**: the group backend is paused WIP and token minting/revocation
-  exists only as uncommitted work. Until it lands and is verified, there is no fleet token to
-  configure.
+  secret. **Not live**: the group backend is preserved WIP on `wip/lf-snapshot-20261217`, not on
+  `main`; token minting/revocation exists only there. Until it lands and is verified, there is no
+  fleet token to configure.
 - **Grants are no longer an operator-facing credential.** The old hub-entry flow — sign in with an
   operator token, `POST /grants`, carry a hex grant — retired with the public console. On the
   group path the host mints a short-lived per-call grant internally and a fleet token is
@@ -129,11 +129,11 @@ The target contract (2.2.0 canary v1; **not usable at the pause**):
   the operator's private network. That host-private door is **deferred** for the 2.2.0 canary and
   the host's listener stays loopback-only.
 
-**Why it is not usable yet (at the pause):**
+**Why it is not usable yet:**
 
 - The group backend (`device/device/src/group/**`, `http/group.rs`, `http/group_client.rs`,
-  `mesh.rs` group frames) is uncommitted, was not compiling at the pause, and no group suite is
-  green.
+  `mesh.rs` group frames) is preserved on `wip/lf-snapshot-20261217`, not on `main`; it was not
+  compiling at the pause and no group suite is green.
 - The group MCP hook is absent: `entry/mcp/group.rs` does not exist and the host is opened without
   an MCP hook, so the host answers `mcp_unavailable` for every call.
 - The gateway and host contracts disagree: the gateway sends aggregate calls with no `device`

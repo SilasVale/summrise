@@ -4,10 +4,11 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-**Current state (2026-12-17 pause).** The local-first page, local MCP (`POST /mcp` and the page
-bridge `POST /api/local/mcp`) and the local-first desktop shell are landed in the working tree,
-uncommitted. The group backend is paused work in progress and green nowhere. The 2.1.0 draft is
-held and obsolete; the 2.2.0 canary targets are in
+**Current state (2026-12-17 ~22:00 CST).** The local-first page, local MCP (`POST /mcp` and the
+local page door `POST /api/local/mcp`) and the local-first desktop shell are landed, committed on
+`main` (`d86a90e8`, pushed); the landing is deployed (`0d46451d…`, verified live); the group
+backend is paused work in progress on `wip/lf-snapshot-20261217`, green nowhere and not on `main`.
+The 2.1.0 draft is held and obsolete; the 2.2.0 canary targets are in
 [the status document](design/2026-12-17-local-first-status.md), which is the living handoff — read
 it with this page. `console.saisi.online` and `mcp.saisi.online` remain only as transitional
 legacy until the canary proves and are not part of the product.
@@ -54,16 +55,16 @@ no login: the loopback listener and the same-origin gate are the local proof, an
 account is the operator boundary. `GET /session` on the local device returns the local scope plus
 `name` and `version`, with no cookie; the old hub-entry session shape is retired.
 
-**Local-first page state (2026-12-17 pause):** the page (`src/local/` plus `localApi.ts` /
-`localDoor.ts` / `localRoutes.ts`) and the local MCP route `POST /api/local/mcp` are landed in the
-working tree (uncommitted); `dist/index.html` was rebuilt at 19:35 and the full `npm test` needs a
-rerun on the final tree (the last run was 4319 passed, 2 expected fail, while an edit was still
-landing). The local-origin real-browser gate is `scripts/gate-local.mjs`; its five fixture legs
-pass on that dist. It is wired as `npm run gate:local` in `package.json` and into CI's
-`console-web` job, and its `real` leg
-(`--device-bin` / `LOCAL_GATE_DEVICE_BIN`, a real local-role `summrise-device`) and a joined-group
-fixture are pending. The page's route table and labels now live in the page source and
-`ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page shape.
+**Local-first page state (2026-12-17 ~22:00 CST):** the page (`src/local/` plus `localApi.ts` /
+`localDoor.ts` / `localRoutes.ts`) and the local MCP route `POST /api/local/mcp` are committed on
+`main` (`d86a90e8`); `dist/index.html` is `f44e6b595f86…` (1,554,234 B), built from source and
+matching `scripts/build-web.sh --check`; the full `npm test` passes on the final tree
+(183 files, 4321 passed, 2 expected fail). The local-origin real-browser gate is
+`scripts/gate-local.mjs`; its five fixture legs pass, and its `real` leg
+(`--device-bin` / `LOCAL_GATE_DEVICE_BIN`, a real local-role `summrise-device`) has also been run
+on Linux and passes (3.5 s; evidence in the status doc). A real joined-group fixture e2e is a
+slice-2 gate. The page's route table and labels now live in the page source and `ARCHITECTURE.md`;
+`docs/PRODUCT.md` owns the page shape.
 
 ```bash
 cd device/console-page/web
@@ -88,8 +89,8 @@ node scripts/gate-local.mjs --device-bin /path/to/summrise-device   # adds the r
 node scripts/gate-local.mjs --only local,fleet-error                # subset while iterating
 ```
 
-The gate script is new in the working tree (untracked until the slice is committed), wired into
-`package.json` and CI. It drives the committed `dist/index.html` in real Chromium behind a
+The gate script is committed with slice 1, wired into `package.json` and CI. It drives the
+committed `dist/index.html` in real Chromium behind a
 gate-owned loopback fixture (or a real local-role device with `--device-bin`), records every
 request and raw MCP body, and writes screenshots plus `evidence.json` to `LOCAL_GATE_ROOT`
 (default `/mnt/build/lanes24/lf-evidence/local-gate/` on the build host). Exit 0 means every
@@ -195,8 +196,8 @@ offline page. There is no hub origin to prefer: `--hub-origin`, `SUMMRISE_HUB_OR
 loads a public console origin or a `/next` login route. Navigation outside the admitted local pages
 is snapped back.
 
-**Desktop shell state (2026-12-17 slice-1 pass):** the local-first shell is landed in the working
-tree (uncommitted): a local-only main window with a native Windows titlebar (drag, minimise,
+**Desktop shell state (2026-12-17 slice-1 pass):** the local-first shell is landed and committed
+with slice 1: a local-only main window with a native Windows titlebar (drag, minimise,
 maximise, close and resize by the OS; page content below the caption), the minimal four-item tray
 plus `New ▸`, and the application-menu Help rows (About, diagnostics, data folder); the tray
 tooltip carries `Summrise <version> · <Local or Group> · <state>`. Every window's first frame and
@@ -566,8 +567,9 @@ roles, tokens, grants, audit, epoch custody and presence, and runs the MCP route
 Its listeners bind loopback/private addresses only. The custody facts in `role.json` are described
 under [The hub role and key custody](#the-hub-role-and-key-custody).
 
-**State (2026-12-17 pause):** the group backend is uncommitted WIP, was not compiling at the
-pause, and no group suite is green. The group MCP hook (`entry/mcp/group.rs`) is absent and the
+**State (2026-12-17 ~22:00 CST):** the group backend is preserved WIP on
+`wip/lf-snapshot-20261217` (not on `main`), was not compiling at the pause, and no group suite is
+green. The group MCP hook (`entry/mcp/group.rs`) is absent and the
 host is opened with no hook, so the MCP op answers `mcp_unavailable`; the local `/mcp/all` gateway
 and the host contracts disagree (`device` missing for aggregate calls), so no group MCP call is
 proven end to end. The private listener's bind/allowed-host shape, the group control API
@@ -581,9 +583,9 @@ surface or restore the page/login routes. The confirmed 2.2.0 canary boundaries 
 
 | Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback page gate) | this machine, for the page's six tabs | landed in the working tree |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback page gate) | this machine, for the page's six tabs | landed (slice 1, committed) |
 | `POST /mcp` | local device | device install token | this machine, for an AI client on this machine | current; unchanged |
-| `POST /mcp/all` | local device gateway, forwarded to the group host | fleet token (`srm_…`) | any machine in the group; target from the required `device` argument | canary target; paused WIP, not usable |
+| `POST /mcp/all` | local device gateway, forwarded to the group host | fleet token (`srm_…`) | any machine in the group; target from the required `device` argument | canary target; paused WIP (on the snapshot branch), not usable |
 | `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | the group router, for clients on the operator's private network | deferred for the canary; loopback listener only |
 
 Group control (fleet, audit, tokens, enrolment codes, admin pairing, rename, leave, remove, epoch
@@ -908,8 +910,9 @@ What holds instead:
 - **Local calls vs group calls.** Local page calls audit at the local device; group calls audit at
   the host and the target device.
 
-**Group backend (paused WIP):** the group control proxy routes (`/api/group/*` exist only as
-uncommitted WIP), admin pairing redemption and the removal/retention of the retired browser-session
+**Group backend (paused WIP on `wip/lf-snapshot-20261217`, not on `main`):** the group control
+proxy routes (`/api/group/*` exist only there), admin pairing redemption and the removal/retention
+of the retired browser-session
 and refresh stores (`entry-sessions.json`, `<control>/refresh.json`) are settled by the group work.
 Until then, do not run `--login-link`, do not script `POST /auth` or `GET /next`, and do not treat
 `entry-sessions.json` or `<control>/refresh.json` as current operator state.

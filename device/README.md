@@ -123,9 +123,10 @@ device through the retired public hub entry (`POST <entry>/devices`) and persist
 origin in `<data>/console.json`. There is no public hub entry or operator page any more, so no
 `<hub-entry-url>` enrollment is current.
 
-**State and confirmed 2.2.0 canary scope (2026-12-17 pause):** the group backend
+**State and confirmed 2.2.0 canary scope (2026-12-17 ~22:00 CST):** the group backend
 (`device/device/src/group/**`, `http/src/group.rs`, `http/src/group_client.rs`, the mesh group
-frames) is uncommitted WIP, was not compiling at the pause, and no group suite is green — no real
+frames) is preserved WIP on `wip/lf-snapshot-20261217`, not on `main`; it was not compiling at the
+pause, and no group suite is green — no real
 join works yet. For the canary the host is `vm2`, migrated from the 2.1.0 hub to the private group
 host with a loopback-only listener; the existing `DESKTOP-9VH92BJ` (9VH) and
 `DESKTOP-84T3LIN` (84T) join as existing workspace devices with their existing identity
@@ -309,8 +310,8 @@ the loopback listener and the same-origin gate are the operator proof, and the l
 the operator boundary. The page's six Machine tabs call `POST /api/local/mcp` with a raw JSON-RPC
 body on loopback (no token); when the machine has joined a group, group data and remote machine
 calls go through the local group proxy (`/api/group/*`), and fleet reads exist only then. The
-local-first page is landed in the working tree (uncommitted at the 2026-12-17 pause); its group
-views render from the proxy contract against fixtures, and the real group backend — including the
+local-first page is landed and committed with slice 1 (`d86a90e8`); its group views render from the
+proxy contract against fixtures, and the real group backend — including the
 `/api/group/*` routes — is paused WIP and not live.
 
 The current AI-client door is the local `POST /mcp` with the install token (`<data>/token`, this

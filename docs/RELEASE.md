@@ -9,7 +9,7 @@
 | Stream | State |
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **HELD and obsolete.** Never published. Do not publish, finalize or deploy it; its evidence is marked obsolete. |
-| **2.2.0 canary** | **Target; not released.** Local-first page, local MCP, desktop shell and light brand are in the uncommitted working tree (slice 1); the group backend is paused WIP (slice 2). No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened. |
+| **2.2.0 canary** | **Target; not released.** Local-first page, local MCP, desktop shell, light brand and landing are committed on `main` (`d86a90e8`) and the landing is live (`0d46451d…`); the group backend is preserved WIP on `wip/lf-snapshot-20261217` (slice 2). No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened. |
 | **2.0.50** | Last published release still served by the public pointer; untouched. |
 
 The 2.2.0 canary boundaries are recorded in

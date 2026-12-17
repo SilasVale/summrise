@@ -46,7 +46,7 @@ instructions**.
 
 ## 2. Current state
 
-### 2.1 Slice 1 — finished and gated (in the working tree / slice-1 commits)
+### 2.1 Slice 1 — finished, gated, committed (`d86a90e8`) and pushed; landing live (`0d46451d…`)
 
 | Area | State | Evidence / notes |
 |---|---|---|
@@ -67,6 +67,14 @@ instructions**.
 `/mnt/build/lanes24/lf-evidence/slice1-final/` for the page (typecheck/test/build/gate/audit/fixture),
 `landing` and brand evidence under `lf-evidence/brand-light/`, desktop logs under `/tmp/desk-*.log`
 (re-run at integration).
+
+**Independent review (`slice1-reviewer`, task-4): ACCEPT WITH FOLLOW-UPS.** No code, gate, security
+or commit-readiness defect was found; the reviewer independently re-ran every gate on `7e5bb167`
+(including its own real-device `gate:local` leg) and confirmed M1–M5 fixed in code and F1/F6/F7/F8
+fixed. The one Medium finding was docs-only (stale "uncommitted/working tree" wording and the
+PRODUCT rule-8 skip-link sentence); a docs-only follow-up corrects it. Report:
+`/mnt/build/lanes24/slice1-review-final.md`; evidence:
+`/mnt/build/lanes24/lf-evidence/slice1-review-final/`.
 
 **Known slice-1 follow-ups (non-blocking; do not claim them done):**
 

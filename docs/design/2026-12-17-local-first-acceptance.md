@@ -372,7 +372,7 @@ appropriate evidence file).
 | D4 | Host private `/mcp/all` | **Decided/default: deferred/disabled** for the 2.2.0 canary per `lf-group-contract.md` v2 (the local `/mcp/all` gateway covers AI clients). `MCP-4` records `N/A` + the decision and proves no non-loopback `/mcp/all` listener; if Lead explicitly enables a private listener and it lands, test it instead. Record the Lead approval in `$EV/15-signoff/`. | MCP-4, RET-5 |
 | D5 | Live B7 epoch rotation during acceptance | **Open:** default is no live rotation in the canary (release plan §13 D7 unless separately approved); if waived, record the waiver + stale-refusal test evidence (epoch-N refused at host and target; N+1 works). If approved, run the host-side ceremony and record the same evidence live. | MCP-5, MCP-3 |
 | D6 | Member remote-machine policy | **Decided for v1 canary:** member page calls carry member device authority with destructive consent for the tools Terminal/Files/Runs need (`allow_destructive=true`, static registry tools; full local-operator page authority). Admin role stays separate for tokens, enroll/join codes, pairing issue, rename and remove; pairing redeem is how a member becomes admin. Optional membership policy/narrowing is follow-up. Record the policy and tool outcomes in `mcp/02-remote-page.txt`/`roles/01-matrix.txt`. | MCP-2, ROL-1, ROL-2 |
-| D7 | Local-only MCP card placement | **Decided (slice-1 working tree):** the local-only operator uses **avatar menu → MCP access** (`device/console-page/web/src/local/LocalApp.tsx`, `LocalGroup.tsx`; `docs/PRODUCT.md`); the joined operator uses Fleet → Access (same card with group context). `MCP-1` checks both; record card paths/labels. | MCP-1, LOC-2, VIS-3 |
+| D7 | Local-only MCP card placement | **Decided (slice 1, committed `d86a90e8`):** the local-only operator uses **avatar menu → MCP access** (`device/console-page/web/src/local/LocalApp.tsx`, `LocalGroup.tsx`; `docs/PRODUCT.md`); the joined operator uses Fleet → Access (same card with group context). `MCP-1` checks both; record card paths/labels. | MCP-1, LOC-2, VIS-3 |
 | D8 | Tray tooltip group slot | **Landed shape:** the shell passes `TRAY_GROUP_LOCAL` (`Local` placeholder; `device/desktop-electron/src/main.ts`); `tray-menu.js` formats `Summrise <version> · <Local or Group> · <state>` and the unit test pins `Group: home`. Group state is not wired because the group backend is paused WIP (slice 2); at the pause the tooltip reads `Summrise 2.2.0 · Local · <state>`. **Lead decision:** wire the group slot before the candidate (after group slice 2) and re-run WIN-2's group sub-item, or accept `Local` only as a recorded v1 limit and do not claim `Local/Group` verified. | WIN-4, WIN-2 |
 | D9 | Evidence root/owner, host-evidence copier, independent reviewer, sign-off date | **Open (Lead/operator):** assign the evidence owner, the person who copies host-side evidence into `$EV/host/`, the independent reviewer (not the implementer) for `VIS-3` and index sampling, and the sign-off date. Root layout stays `$EV=/mnt/build/lanes24/lf-evidence/2.2.0-<UTC>/`. | Sign-off, VIS-3 |
 
@@ -397,9 +397,9 @@ appropriate evidence file).
   `RET-1`/`RET-5`; anti-framing headers and the loopback/OS-account caveat (`LOC-1`, `RET-5`,
   `MCP-6`, v1 boundaries); D1–D9 statuses. Row IDs, counts and the sign-off table are unchanged
   (44 rows A–I); no row is claimed PASS.
-- **2026-12-17 evening (task-105, docs cleanup):** status set to the paused/re-plan truth (slice 1
-  landed in the uncommitted working tree; slice 2 paused WIP, not compiling, group-MCP hook
-  absent; no row executed; link to the status doc); `LOC-3` allows the local-only
+- **2026-12-17 evening (task-105, docs cleanup):** status set to the paused/re-plan truth (at that
+  point slice 1 was uncommitted WIP; slice 2 paused WIP, not compiling, group-MCP hook absent; no
+  row executed; link to the status doc); `LOC-3` allows the local-only
   `GET /api/group/status` membership probe and requires zero other group/fleet/audit/token/tool
   reads; v1 boundaries add the disabled control-fact auto-learn and the transitional
   `console.saisi.online`/`mcp.saisi.online` state; `RET-1` now checks no 2.2.0 dependency and the

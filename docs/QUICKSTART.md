@@ -6,8 +6,9 @@ client, make a call, add a plugin. There is no browser console and no sign-in. T
 [`PLUGINS.md`](PLUGINS.md) (the plugin contract). The product statement is
 [`PRODUCT.md`](PRODUCT.md). Current state is in
 [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md): the local
-page, local MCP and desktop shell are landed in the working tree (uncommitted at the pause) and
-the group backend is paused WIP, so joining a group is not live yet.
+page, local MCP and desktop shell are landed on `main` (slice 1, `d86a90e8`) and the landing is
+deployed (`0d46451d…`); the group backend is preserved WIP on `wip/lf-snapshot-20261217`, so
+joining a group is not live yet.
 
 ## 1. Install
 
@@ -77,10 +78,11 @@ the page.
 
 Onboarding is a single card with three choices: **Use this machine only**, **Create a group**,
 **Join a group**; create and join stay reachable from the group chip and the rail footer. The
-local-first page is landed in the working tree (uncommitted at the 2026-12-17 pause), with the
-local-origin browser gate `npm run gate:local` (five fixture legs pass; the real-device leg and a
-joined-group fixture are pending). The group views render from the group proxy contract against
-fixtures; the real group backend is paused WIP (see §2). The old five-destination hub console
+local-first page is landed on `main` (slice 1, `d86a90e8`), with the local-origin browser gate
+`npm run gate:local` (five fixture legs pass; the real-device leg passes on Linux; a joined-group
+fixture is a slice-2 gate). The group views render from the group proxy contract against
+fixtures; the real group backend is preserved WIP on `wip/lf-snapshot-20261217` (see §2). The old
+five-destination hub console
 (Overview · Machines · Activity · Access · Device) and its browser sign-in are retired.
 
 ## 4. Connect a client

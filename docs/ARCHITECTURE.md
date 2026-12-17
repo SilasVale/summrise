@@ -64,19 +64,20 @@ hub origin to prefer. That page is the whole operator UI:
 | `POST /mcp` | an AI client on this machine | install token from `<data>/token`; not the page's door |
 | `/events` | the page's live feed | self-only SSE on the loopback listener |
 
-**Where it stands (2026-12-17 pause).** The local-first page is landed in the working tree
-(uncommitted): `src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`, a rebuilt
-`dist/index.html`, and the local-origin real-browser gate (`scripts/gate-local.mjs`, wired as
-`npm run gate:local` in `package.json` and into CI's `console-web` job). That gate's five fixture
-legs pass on the 19:35 build; its `real` leg (`--device-bin`) and a joined-group fixture are
-pending. The old `gate:browser` / `gate:device` / `gate:destructive` / `gate:flow` / `gate:motion`
+**Where it stands (2026-12-17 ~22:00 CST).** The local-first page is landed and committed as slice
+1 (`d86a90e8`): `src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`, a rebuilt
+`dist/index.html` (`f44e6b595f86…`), and the local-origin real-browser gate
+(`scripts/gate-local.mjs`, wired as `npm run gate:local` in `package.json` and into CI's
+`console-web` job). That gate's five fixture legs pass and its `real` leg (`--device-bin`, a real
+local-role `summrise-device`) passes on Linux; a real joined-group fixture e2e is a slice-2 gate.
+The old `gate:browser` / `gate:device` / `gate:destructive` / `gate:flow` / `gate:motion`
 scripts and the old five-surface screenshot tooling were removed in the 2026-12-17 cleanup (git
 history only); they targeted the retired sign-in or the pre-local-first page and are not current
 proof. CI's `console-web` job runs the typecheck, jsdom suite, freshness check and `gate:local`.
 The legacy hub-entry page in the same tree is retained only for old-mode tests until the group
-slice retires it. Known open page defects (a11y, retired hub probes on boot, tab-strip
-`aria-current`, first-frame colour, the local-palette token exemption) are listed in the status
-document.
+slice retires it. The slice-1 fixes (skip link, aria-current per nav group, retired boot probes,
+first-frame colour, local text accent) are in the tree; remaining follow-ups (local-palette token
+contract coverage, minor render side effects) are listed in the status document.
 
 ## The device runtime
 
@@ -143,7 +144,8 @@ remote MCP is intended to use a host-minted short-lived grant (recommended 60 s 
 confirmed when the group backend lands). Control-fact auto-learn of `host_peer_id` is disabled for 2.2.0: the group
 address is explicit (upgrade-seeded config or operator entry).
 
-**State at the pause.** The group backend is uncommitted WIP and green nowhere: `group/`,
+**State at the pause.** The group backend is preserved WIP on `wip/lf-snapshot-20261217` (not on
+`main`) and green nowhere: `group/`,
 `http/group.rs`, `http/group_client.rs` and the mesh group frames were not compiling at the pause;
 `entry/mcp/group.rs` does not exist and the host is opened with no MCP hook, so every group MCP
 call answers `mcp_unavailable`; the local `/mcp/all` gateway sends aggregate calls without
@@ -156,9 +158,9 @@ review findings: the status document.
 
 | Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's six tabs | landed in the working tree |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's six tabs | landed (slice 1, committed) |
 | `POST /mcp` | local device | install token (`<data>/token`) | this machine, for an AI client on this machine | current; unchanged |
-| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | any machine in the group; target from the required `device` argument | canary target; paused WIP, not usable |
+| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | any machine in the group; target from the required `device` argument | canary target; paused WIP (on the snapshot branch), not usable |
 | `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | the group router, for clients on the operator's private network | deferred for the canary; loopback-only listener |
 
 No public MCP origin exists in the architecture; `mcp.saisi.online` is retired (transitional
@@ -222,7 +224,7 @@ device/
   record/ bus/     the record (one SQLite database per process) and its change feed
   launch/          supervisor/updater; only writer of the app binary and baseline generations
   device/          the app: capabilities, local HTTP/MCP, local page, mesh, plugins, group client
-    src/group/     group store/host/hook (paused WIP, uncommitted)
+    src/group/     group store/host/hook (paused WIP on wip/lf-snapshot-20261217; not on main)
     src/http/      local + entry routes; group.rs / group_client.rs (paused WIP)
     src/entry/     hub-role entry + MCP doors (group MCP hook absent, pending)
   control/         the hub role's control stores: workspace, devices, tokens, grants, custody
