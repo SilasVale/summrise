@@ -105,8 +105,10 @@ impl MeshSession {
     /// A client-dialled channel that completed its exchange and is replaced by
     /// the next call is a normal end, not a path that flapped: the next call
     /// starts a fresh path budget instead of paying the retry backoff or
-    /// spending the six-attempt budget. Failed attempts still accumulate as
-    /// [`connect`](Self::connect) documents.
+    /// spending the six-attempt budget. Failed attempts inside one call still
+    /// accumulate as [`connect`](Self::connect) documents; an exhausted path
+    /// from an earlier outage is not terminal for a later client call either,
+    /// so a member recovers when its host returns instead of needing a restart.
     pub async fn connect_as_client(
         &mut self,
         peer: &PeerId,
@@ -138,7 +140,15 @@ impl MeshSession {
             self.path_peer = Some(peer_key);
         }
         if self.path.state() == PathState::Closed {
-            return Err(SessionError::Exhausted);
+            if as_client {
+                // An RPC that failed while the peer was away must not make the
+                // peer unreachable for the life of the session: a fresh client
+                // call after an outage starts a new path. The key-ordered
+                // `connect` keeps the terminal path its callers rely on.
+                self.path = Path::new(self.punch_timeout_ms, STABLE_WINDOW_MS);
+            } else {
+                return Err(SessionError::Exhausted);
+            }
         }
 
         // The instant `Path` armed its rendezvous deadline, turned into the

@@ -139,3 +139,78 @@ async fn repeated_client_connects_do_not_spend_the_retry_budget() {
 
     listener.serve.abort();
 }
+
+/// A host outage that spends the path budget does not make the host
+/// unreachable for the rest of the member process: after the peer returns, the
+/// next client dial starts a fresh path and reaches it.
+#[tokio::test]
+async fn an_exhausted_client_path_recovers_when_the_peer_returns() {
+    let broker = start_broker().await;
+    let listener_identity = Identity::generate();
+    let listener_peer = listener_identity.public_hex();
+    let listener = Arc::new(
+        MeshSession::join(
+            listener_identity.clone(),
+            config(&broker, None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the listener joins"),
+    );
+    let live = listener
+        .endpoint
+        .local_addr()
+        .expect("the listener's bound address");
+    let serve = spawn_serve(&listener, |_peer, channel| echo_frames(channel));
+
+    // The host is registered with no direct candidate while its relay refuses
+    // the connection: each client dial fails fast and closes a path.
+    Rendezvous::new(listener_identity.clone(), Vec::new(), REGISTRATION_TTL_MS)
+        .register(&broker)
+        .await
+        .expect("the listener registers without candidates");
+    let refusing = TcpListener::bind(loopback())
+        .await
+        .expect("a loopback listener");
+    let refusing_addr = refusing.local_addr().expect("the bound address");
+    drop(refusing);
+    let dialer = MeshSession::join(
+        Identity::generate(),
+        config_with_relays(&broker, vec![refusing_addr], DIRECT_TIMEOUT_MS),
+    )
+    .await
+    .expect("the dialer joins");
+    let dialer = DialHandle::new(dialer);
+
+    for attempt in 1..=6u8 {
+        let error = timeout(PATIENCE, dialer.connect_as_client(&listener_peer, now_ms()))
+            .await
+            .unwrap_or_else(|_| panic!("failed client connect {attempt} hung"))
+            .expect_err("a host with no candidate and a refusing relay is unreachable");
+        assert!(
+            !matches!(error, SessionError::Exhausted),
+            "attempt {attempt} must fail on the transport, not on a stale exhausted path: {error:?}"
+        );
+    }
+
+    // The host returns with a live candidate; the next call must recover.
+    Rendezvous::new(
+        listener_identity.clone(),
+        vec![Candidate::new(
+            CandidateKind::Udp,
+            live.to_string(),
+            now_ms(),
+        )],
+        REGISTRATION_TTL_MS,
+    )
+    .register(&broker)
+    .await
+    .expect("the listener publishes its live candidate");
+    let mut channel = timeout(PATIENCE, dialer.connect_as_client(&listener_peer, now_ms()))
+        .await
+        .expect("the recovery connect timed out")
+        .expect("a client dial after an exhausted path reaches the returned host");
+    let echo = echo_some(&mut channel, 7).await;
+    assert_eq!(echo["id"], 7);
+
+    serve.abort();
+}
