@@ -242,6 +242,7 @@ jobs:
           # pe-face edits resources itself; electron-builder must not race it with rcedit/signing.
           npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$VERSION"
           desktop_dir="$PWD/dist/win-unpacked"
+          desktop_dir_win="$(cygpath -w "$desktop_dir")"
           exe="$desktop_dir/SummriseDesktop.exe"
           asar="$desktop_dir/resources/app.asar"
           test -f "$exe" || { echo "::error::electron-builder produced no SummriseDesktop.exe"; exit 1; }
@@ -278,7 +279,7 @@ jobs:
           echo "desktop payload: exe=$exe sha256=$exe_sha"
           echo "desktop payload: asar=$asar sha256=$asar_sha bytes=$asar_bytes"
           echo "desktop payload version: $VERSION (PE $VERSION.0, asar $VERSION)"
-          echo "DESKTOP_DIR=$desktop_dir" >> "$GITHUB_ENV"
+          printf 'DESKTOP_DIR=%s\nDESKTOP_DIR_WIN=%s\n' "$desktop_dir" "$desktop_dir_win" >> "$GITHUB_ENV"
 
       # **THE BINARIES INSIDE THE SETUP ARE SIGNED TOO, AND BEFORE MAKENSIS COPIES THEM.**
       # `publish-canary.bash` signs the same payload for the canary update path; the installer build
@@ -319,7 +320,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $zip = "device/desktop-electron/dist/SummriseDesktop-$env:VERSION-$env:CHANNEL.zip"
           if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-          Compress-Archive -Path "$env:DESKTOP_DIR\*" -DestinationPath $zip -CompressionLevel Optimal
+          Compress-Archive -Path "$env:DESKTOP_DIR_WIN\*" -DestinationPath $zip -CompressionLevel Optimal
           if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "desktop zip was not written: $zip" }
           $bytes = (Get-Item -LiteralPath $zip).Length
           Write-Host "desktop zip: $zip bytes=$bytes"
