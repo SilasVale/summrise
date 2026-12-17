@@ -684,19 +684,34 @@ jobs:
           # "window and view built". Both accept the local entry URL, never the hub (D7).
           function Invoke-DesktopProbe {
             param([string[]]$Arguments)
-            $out = Join-Path $env:RUNNER_TEMP ("desktop-probe-" + [guid]::NewGuid().ToString('N') + '.out')
-            $err = Join-Path $env:RUNNER_TEMP ("desktop-probe-" + [guid]::NewGuid().ToString('N') + '.err')
-            $process = Start-Process -FilePath $desktopExe -ArgumentList $Arguments -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            # `Start-Process -PassThru` can leave ExitCode empty for a short-lived Electron
+            # process under Windows PowerShell (the JSON said exit_code 0 while the wrapper saw
+            # null). Drive the child through System.Diagnostics.Process directly and read both
+            # pipes asynchronously so the exit code and output are always captured.
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $desktopExe
+            $psi.Arguments = ($Arguments -join ' ')
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $process = New-Object System.Diagnostics.Process
+            $process.StartInfo = $psi
+            [void]$process.Start()
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
             if (-not $process.WaitForExit(30000)) {
-              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              try { $process.Kill() } catch { }
               throw "SummriseDesktop.exe $($Arguments -join ' ') did not exit within 30 s"
             }
-            $stdout = if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out -Raw } else { '' }
-            $stderr = if (Test-Path -LiteralPath $err) { Get-Content -LiteralPath $err -Raw } else { '' }
-            Write-Host "SummriseDesktop.exe $($Arguments -join ' ') exit: $($process.ExitCode)"
+            $process.WaitForExit()
+            $exitCode = $process.ExitCode
+            $stdout = $stdoutTask.GetAwaiter().GetResult()
+            $stderr = $stderrTask.GetAwaiter().GetResult()
+            Write-Host "SummriseDesktop.exe $($Arguments -join ' ') exit: $exitCode"
             Write-Host $stdout
             if ($stderr) { Write-Host "stderr: $stderr" }
-            [pscustomobject]@{ ExitCode = $process.ExitCode; StdOut = [string]$stdout; StdErr = [string]$stderr }
+            [pscustomobject]@{ ExitCode = $exitCode; StdOut = [string]$stdout; StdErr = [string]$stderr }
           }
 
           $selfCheck = Invoke-DesktopProbe -Arguments @('--self-check')
