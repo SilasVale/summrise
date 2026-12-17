@@ -262,8 +262,10 @@ def health_local(path, ver):
         probs.append(f"status={d.get('status')!r}")
     if str(d.get("version")) != ver:
         probs.append(f"version={d.get('version')!r} != {ver}")
-    if d.get("role") == "hub":
-        probs.append("local health claims role=hub")
+    # The hub host's local entry is the same process answering on its loopback device listener:
+    # `role: "hub"` with `scope: "local"` is the truthful shape. What must hold here is the local
+    # scope and the closed control/MCP doors below; `role=hub, scope=hub` is asserted on the
+    # entry's /health (A2) and the origin /health (A4).
     if d.get("scope") == "hub":
         probs.append("local health claims scope=hub")
     if probs:
@@ -1033,8 +1035,9 @@ if [[ "$local_ctrl_bad" -eq 0 ]]; then record "A3-local-control-closed" ok "loca
 else record "A3-local-control-closed" fail "local control rows not closed:$local_ctrl (expected 403/404)"; fi
 
 fetch "$LOCAL_ENTRY/mcp/all"
-if [[ "$CODE" != "403" ]]; then record "A3-local-mcp-all" fail "local /mcp/all -> $CODE (expected 403 hub_only)"
-else run_assert "A3-local-mcp-all" mcp-hub-only "$TMP/body"; fi
+if [[ "$CODE" == "403" ]]; then run_assert "A3-local-mcp-all" mcp-hub-only "$TMP/body"
+elif [[ "$CODE" == "404" ]]; then record "A3-local-mcp-all" ok "local /mcp/all -> 404 (the aggregate door is not mounted on the local entry; hub-only)"
+else record "A3-local-mcp-all" fail "local /mcp/all -> $CODE (expected 404 closed, or 403 hub_only)"; fi
 
 fetch "$LOCAL_ENTRY/" -H "Host: $HOST_HEADER"
 if [[ "$CODE" == "421" ]]; then record "A3-local-host-gate" ok "local entry with Host: $HOST_HEADER -> 421 (origin host refused on the local entry)"
