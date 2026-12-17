@@ -103,6 +103,28 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # One validated version owns the compiled runtime, seed sidecar and NSIS filename.
+      # Set it before compiling, rather than labelling an already-built 0.1.0 binary afterwards.
+      # It must also come before the Linux-artifact download: that step names the artifact with
+      # `$VERSION` and `$CHANNEL`, which are written to GITHUB_ENV here.
+      - name: select the release version before compiling
+        shell: bash
+        env:
+          RAW_VERSION: ${{ github.event.inputs.version || github.ref_name }}
+          CHANNEL: ${{ github.event.inputs.channel || 'canary' }}
+        run: |
+          set -euo pipefail
+          version="${RAW_VERSION#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::release version must be X.Y.Z (optionally prefixed with v)"
+            exit 1
+          fi
+          case "$CHANNEL" in
+            stable|canary) ;;
+            *) echo "::error::channel must be stable or canary"; exit 1 ;;
+          esac
+          printf 'VERSION=%s\nSUMMRISE_BUILD_VERSION=%s\nCHANNEL=%s\n' \
+            "$version" "$version" "$CHANNEL" >> "$GITHUB_ENV"
       # THE LINUX ARTIFACTS COME FROM `linux-artifacts`. `gh run download` fetches this same run's
       # completed artifact without adding another third-party action; the files stay executable in
       # Git Bash and are passed to the stage step as the hub/broker/relay inputs.
@@ -135,27 +157,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1
-
-      # One validated version owns the compiled runtime, seed sidecar and NSIS filename.
-      # Set it before compiling, rather than labelling an already-built 0.1.0 binary afterwards.
-      - name: select the release version before compiling
-        shell: bash
-        env:
-          RAW_VERSION: ${{ github.event.inputs.version || github.ref_name }}
-          CHANNEL: ${{ github.event.inputs.channel || 'canary' }}
-        run: |
-          set -euo pipefail
-          version="${RAW_VERSION#v}"
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::release version must be X.Y.Z (optionally prefixed with v)"
-            exit 1
-          fi
-          case "$CHANNEL" in
-            stable|canary) ;;
-            *) echo "::error::channel must be stable or canary"; exit 1 ;;
-          esac
-          printf 'VERSION=%s\nSUMMRISE_BUILD_VERSION=%s\nCHANNEL=%s\n' \
-            "$version" "$version" "$CHANNEL" >> "$GITHUB_ENV"
 
       # The runtime embeds the committed HTML. A separate ci run is not a prerequisite of this job,
       # so check this checkout's locked web build before even compiling the release signer.
