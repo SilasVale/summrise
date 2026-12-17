@@ -661,7 +661,14 @@ jobs:
           Set-Content -LiteralPath 'C:\SummriseCI\summrise-shell.exe' -Value 'stale pre-P2 rust shell' -Encoding ASCII
           $repair = Start-Process -FilePath $setup -ArgumentList '/S', '/D=C:\SummriseCI' -Wait -PassThru
           Write-Host "same-root reinstall exit: $($repair.ExitCode)"
-          if ($repair.ExitCode -ne 0) { throw "the same-root reinstall failed: $($repair.ExitCode)" }
+          if ($repair.ExitCode -ne 0) {
+            $setupLog = Join-Path $env:TEMP 'summrise-setup.log'
+            if (Test-Path -LiteralPath $setupLog) {
+              Write-Host '=== summrise-setup.log (same-root reinstall failure) ==='
+              Get-Content -LiteralPath $setupLog -Tail 200 | ForEach-Object { Write-Host $_ }
+            }
+            throw "the same-root reinstall failed: $($repair.ExitCode)"
+          }
           Assert-SummriseShortcuts
           $legacyTask = Get-ScheduledTask -TaskName 'SummriseDesktop' -ErrorAction SilentlyContinue
           if ($null -ne $legacyTask) { throw "SummriseDesktop survived the upgrade install: $($legacyTask.State)" }
@@ -734,6 +741,30 @@ jobs:
             if ($desktopCheck.StdOut -notmatch 'http://127\.0\.0\.1:') { throw "Electron --check-window did not name the local entry URL: $($desktopCheck.StdOut)" }
             Write-Host "session ${sessionId}: Electron --check-window built the local window and view (exit 0)"
           }
+
+      # Diagnostics for a failed install/reinstall: the setup log is the only place that says which
+      # step aborted and why. Print it (and the service/process state) before the job ends so the
+      # next fix does not need a second run just to read the log.
+      - name: print installer diagnostics on failure
+        if: failure()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          foreach ($name in @('summrise-setup.log', 'summrise-uninstall.log')) {
+            $path = Join-Path $env:TEMP $name
+            if (Test-Path -LiteralPath $path) {
+              Write-Host "=== $path ==="
+              Get-Content -LiteralPath $path -Tail 300 | ForEach-Object { Write-Host $_ }
+            } else {
+              Write-Host "=== $path (missing) ==="
+            }
+          }
+          Write-Host '=== service state ==='
+          Get-Service -Name SummriseLaunch -ErrorAction SilentlyContinue | Format-List Name,Status,StartType | Out-String | Write-Host
+          Write-Host '=== summrise processes ==='
+          Get-Process -Name summrise-launch,summrise-device,SummriseDesktop,summrise-helper -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,Path,StartTime | Format-Table -AutoSize | Out-String | Write-Host
+          Write-Host '=== install tree ==='
+          Get-ChildItem -LiteralPath 'C:\SummriseCI' -Force -ErrorAction SilentlyContinue | Select-Object Mode,Length,Name | Format-Table -AutoSize | Out-String | Write-Host
 
       - name: uninstall it on the runner
         shell: powershell
