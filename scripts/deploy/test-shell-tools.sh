@@ -1013,6 +1013,11 @@ doc = {"schema": "control.refresh.v1", "rows": [{
 os.chmod(root / "refresh.json", 0o600)
 (root / "login.code").write_text("login-code-SECRET-value\n")
 os.chmod(root / "login.code", 0o600)
+# The control store's atomic writer leaves the previous complete JSON as `<name>.bak`; a real
+# designate already produces devices.json.bak. B2 accepts allowlisted companions beside the
+# import manifest and still refuses unknown names.
+(root / "devices.json.bak").write_text('[{"id":"previous"}]\n')
+os.chmod(root / "devices.json.bak", 0o600)
 PY
   local ev="$t/ev-positive"
   need_ok "hub acceptance positive fixture" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --evidence-dir "$ev"
@@ -1028,8 +1033,17 @@ PY
   if grep -Rq -e "$rhash" -e 'login-code-SECRET-value' "$ev" "$WORK/out" "$WORK/err"; then fail "acceptance output/evidence leaked refresh store material"; fi
   contains "$WORK/out" 'control/refresh.json present after sign-in (1 hash-only rows, schema control.refresh.v1, mode 0600)'
   contains "$WORK/out" 'transient skipped: login.code (not migrated state)'
+  contains "$WORK/out" 'atomic-write backups: devices.json.bak'
   contains "$ev/routes.txt" '/fleet 401'
   ok "hub-acceptance passes all 37 fixture rows across A1-A4/A10-A11/B1-B3/B6/B8/C1-C2/C5 without leaking tokens"
+
+  # An unknown *.bak name is still an unexpected control-store file, not silently skipped.
+  printf '{}\n' >"$t/hub/control/mystery.json.bak"; chmod 600 "$t/hub/control/mystery.json.bak"
+  expect_rc 1 "acceptance unknown bak name" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  contains "$WORK/out" 'unexpected mystery.json.bak'
+  rm -f "$t/hub/control/mystery.json.bak"
+  ok "hub-acceptance B2 refuses a *.bak whose base name is not managed control state"
 
   # missing fixture input -> usage error, never a silent skip
   local nojournal=() skip=0 a

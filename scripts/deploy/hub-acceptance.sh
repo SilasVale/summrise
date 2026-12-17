@@ -519,6 +519,16 @@ def workspace_mesh_delta(path, want):
 # advisory lock (its mode/owner are not store facts, and its file persists after a clean stop);
 # `login.code` is C5c-2's hash-only one-time code (<=2 min TTL, spent on use, absent when spent).
 TRANSIENT_CONTROL = {"control.lock", "login.code"}
+# The control store's atomic writer keeps the previous complete JSON as `<name>.bak` on every
+# rewrite. Those companions are not imported state, but a running hub creates them naturally
+# (designate already writes devices.json.bak); B2 accepts them beside the manifest files and
+# still refuses any other extra name. Modes/owner are checked by B2-control-perms like every
+# other control-file.
+CONTROL_STATE_NAMES = {
+    "workspace.json", "tokens.json", "devices.json", "codes.json", "join-codes.json",
+    "connections.json", "peer-revocations.json", "refresh.json",
+}
+CONTROL_BACKUP_RE = re.compile(r"^(.+)\.bak$")
 REFRESH_SCHEMA = "control.refresh.v1"
 REFRESH_ROLES = {"member", "operator", "admin"}
 REFRESH_KEYS = {"refresh_hash", "principal_id", "workspace", "role", "expires_at_ms", "created_at_ms"}
@@ -582,6 +592,7 @@ def control_manifest(control_dir, report):
     root = Path(control_dir)
     got = {}
     transient = []
+    atomic_backups = []
     # Transient control entries are skipped only in their documented regular-file shape; a
     # directory or symlink with one of those names is a STOP, not silently ignored.
     for name in sorted(TRANSIENT_CONTROL):
@@ -594,6 +605,10 @@ def control_manifest(control_dir, report):
             rel = str(p.relative_to(root))
             if rel in TRANSIENT_CONTROL:
                 transient.append(rel)
+                continue
+            backup = CONTROL_BACKUP_RE.match(rel)
+            if backup and backup.group(1) in CONTROL_STATE_NAMES and not p.is_symlink():
+                atomic_backups.append(rel)
                 continue
             data = p.read_bytes()
             got[rel] = (hashlib.sha256(data).hexdigest(), len(data))
@@ -635,9 +650,10 @@ def control_manifest(control_dir, report):
     if probs:
         finish(False, "; ".join(probs[:8]))
     transient_note = f"; transient skipped: {', '.join(sorted(transient))} (not migrated state)" if transient else ""
+    backup_note = f"; atomic-write backups: {', '.join(sorted(atomic_backups))}" if atomic_backups else ""
     if mesh_delta:
-        finish(True, f"{len(got)} control files match the import report after-manifest; workspace.json's only delta is the verified post-import mesh record (pre-mesh bytes match){refresh_note}{transient_note}")
-    finish(True, f"{len(got)} control files match the import report after-manifest (sha256 + bytes){refresh_note}{transient_note}")
+        finish(True, f"{len(got)} control files match the import report after-manifest; workspace.json's only delta is the verified post-import mesh record (pre-mesh bytes match){refresh_note}{transient_note}{backup_note}")
+    finish(True, f"{len(got)} control files match the import report after-manifest (sha256 + bytes){refresh_note}{transient_note}{backup_note}")
 
 
 def control_perms(control_dir, owner):
