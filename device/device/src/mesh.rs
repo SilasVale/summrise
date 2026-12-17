@@ -37,9 +37,11 @@
 //! dial and the served route binding are unconditional (rollback is the previous signed release).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::pin::Pin;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -1017,6 +1019,356 @@ impl DialSlot {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The process-level group-host hook
+// ---------------------------------------------------------------------------------------------
+//
+// Group control RPC rides the same mesh channel as every other frame, in its own namespace:
+// `{"group":{"op":"...","params":{...},"id":<u64>}}`. A group host is built by `http::serve`
+// from the opened hub runtime and installed here; `handle_channel` consults the hook for every
+// inbound frame whose payload names `group`, BEFORE the stream/MCP admission path. A device
+// that is not a group host (and any test that installs no host) answers the closed
+// `group_disabled` envelope and never forwards the frame to `remote::admit` or the MCP server.
+
+/// The closed code a device without a group host answers. Not a group-core op code: the group
+/// core never runs on a non-host, so the mesh layer owns this refusal.
+pub(crate) const GROUP_DISABLED: &str = "group_disabled";
+
+/// What one group-frame dispatch may borrow: a boxed future, like [`crate::group::GroupMcpFuture`].
+pub(crate) type GroupHostFuture<'a> = Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
+
+/// The process-level group-host hook.
+///
+/// Implemented for the real [`crate::group::GroupHost`] (the only production implementation) and
+/// by test doubles that exercise the transport without a control store. The trait exists so the
+/// mesh interception path and its tests do not grow a second copy of the host's admission rules.
+#[allow(dead_code)] // the local-admin arm is consumed by group-device's /api/group/* proxy
+pub(crate) trait GroupHostBridge: Send + Sync {
+    /// Answer one raw group request (`{"group":{"op","params","id"}}`) as the mesh-authenticated
+    /// `peer_id`: the peer is the channel's authenticated key, never a payload field.
+    ///
+    /// Returns the complete raw response envelope `{"group":{...}}`.
+    fn group_rpc<'a>(&'a self, peer_id: &'a str, request: &'a Value) -> GroupHostFuture<'a>;
+
+    /// Answer the same raw request as the hub's local admin (the hub machine's own page). This
+    /// is an in-process call; it never reaches the mesh.
+    fn group_local_admin<'a>(&'a self, request: &'a Value) -> GroupHostFuture<'a>;
+}
+
+/// The real host over the group core: the mesh-authenticated peer id is passed through untouched.
+impl GroupHostBridge for crate::group::GroupHost {
+    fn group_rpc<'a>(&'a self, peer_id: &'a str, request: &'a Value) -> GroupHostFuture<'a> {
+        Box::pin(async move {
+            match self.handle_rpc(peer_id, request).await {
+                Some(reply) => reply,
+                // `handle_rpc` answers every payload with a top-level `group` key; only a
+                // non-group payload is `None`, which this path never sends.
+                None => group_error_payload(
+                    "",
+                    0,
+                    crate::group::codes::INVALID_REQUEST,
+                    "the payload carries no group object",
+                ),
+            }
+        })
+    }
+
+    fn group_local_admin<'a>(&'a self, request: &'a Value) -> GroupHostFuture<'a> {
+        Box::pin(async move { self.handle_local_admin(request).await })
+    }
+}
+
+/// The installed host bridge, or `None` when this process serves no group RPC.
+fn group_host_slot() -> &'static RwLock<Option<Arc<dyn GroupHostBridge>>> {
+    static SLOT: OnceLock<RwLock<Option<Arc<dyn GroupHostBridge>>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(None))
+}
+
+/// The installed concrete host (for the hub's local routes). Kept beside the bridge because an
+/// `Arc<dyn GroupHostBridge>` cannot be downcast to `Arc<GroupHost>` without a second allocation.
+fn group_host_typed_slot() -> &'static RwLock<Option<Arc<crate::group::GroupHost>>> {
+    static SLOT: OnceLock<RwLock<Option<Arc<crate::group::GroupHost>>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(None))
+}
+
+/// Install the process's group host. Called by `http::serve` on hub boot before the entry
+/// serves; a later call replaces the host (tests reinstall between fixtures).
+pub(crate) fn install_group_host(host: Arc<crate::group::GroupHost>) {
+    *group_host_typed_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&host));
+    install_group_host_bridge(host);
+}
+
+/// Install a bridge (the test seam; production uses [`install_group_host`]).
+pub(crate) fn install_group_host_bridge(host: Arc<dyn GroupHostBridge>) {
+    *group_host_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(host);
+}
+
+/// Forget the installed group host (test reset). Production never calls this: a hub keeps its
+/// host for the life of the process.
+#[cfg(test)]
+pub(crate) fn clear_group_host() {
+    *group_host_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *group_host_typed_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// The installed group host (the hub's own local-admin target), if one is installed.
+#[allow(dead_code)] // group-device's local group routes read this (slice 2c)
+pub(crate) fn installed_group_host() -> Option<Arc<crate::group::GroupHost>> {
+    group_host_typed_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The installed group-host bridge, if one is installed.
+pub(crate) fn installed_group_host_bridge() -> Option<Arc<dyn GroupHostBridge>> {
+    group_host_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Dispatch a raw group request as the hub's local admin, in-process.
+///
+/// `request` is `{"group":{"op","params","id"}}`; the answer is the host's raw
+/// `{"group":{"ok",...}}` envelope. `None` means this process serves no group host (a plain
+/// device, or a hub whose group store failed to open). The hub's own local page (group-device's
+/// `/api/group/*` routes) calls this instead of dialing the mesh to itself.
+#[allow(dead_code)] // group-device's local group routes call this (slice 2c)
+pub(crate) async fn group_local_call(request: &Value) -> Option<Value> {
+    let host = installed_group_host_bridge()?;
+    Some(host.group_local_admin(request).await)
+}
+
+/// The closed group error envelope for a frame the host did not answer.
+fn group_error_payload(op: &str, id: u64, code: &str, message: &str) -> Value {
+    json!({
+        "group": {
+            "ok": false,
+            "op": op,
+            "id": id,
+            "error": { "code": code, "message": message },
+        }
+    })
+}
+
+/// The `op`/`id` a malformed group frame still carries back, when it names them: the same
+/// reading the group core's [`crate::group::proto::parse_request`] does for its error envelope.
+fn group_frame_meta(payload: &Value) -> (String, u64) {
+    let group = payload.get("group");
+    let op = group
+        .and_then(|group| group.get("op"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let id = group
+        .and_then(|group| group.get("id"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    (op, id)
+}
+
+/// Whether a frame belongs to the group namespace: any top-level `"group"` key.
+///
+/// The key decides, never the value: a malformed or mixed payload (`{"group":..,"mcp":..}`) is
+/// still intercepted and refused as a group error, so it can never slip into stream or MCP
+/// admission under a second member.
+fn is_group_payload(payload: &Value) -> bool {
+    crate::group::is_group_frame(payload)
+}
+
+/// Dispatch one group frame to the installed host, or answer a closed group error.
+///
+/// This function is the only thing `handle_channel` calls for a group frame: it never touches
+/// streams, `remote::admit`, the MCP server, the audit log or the nonce log. A frame that mixes
+/// `group` with any other top-level member (`mcp`, `grant`, `control`, `route`, ...) is refused
+/// as `invalid_request` before any host code runs; a well-formed group frame is answered by the
+/// host, which owns the op table and every membership/role rule; a device with no installed host
+/// answers `group_disabled`. The host may itself answer `invalid_request` for a malformed group
+/// object (the same stable code the group core uses on the local-admin path).
+async fn answer_group_frame(peer: &str, payload: &Value) -> Value {
+    let (op, id) = group_frame_meta(payload);
+    let Some(object) = payload.as_object() else {
+        return group_error_payload(
+            &op,
+            id,
+            crate::group::codes::INVALID_REQUEST,
+            "a group frame is a JSON object",
+        );
+    };
+    // The group namespace claims the frame only when `group` is the single top-level member:
+    // a frame carrying a call, grant, control fact or route beside it is neither a group request
+    // nor an MCP request, and is refused here before any host or admission branch sees it.
+    if object.len() != 1 {
+        return group_error_payload(
+            &op,
+            id,
+            crate::group::codes::INVALID_REQUEST,
+            "a group frame carries only the group object",
+        );
+    }
+    let Some(host) = installed_group_host_bridge() else {
+        return group_error_payload(
+            &op,
+            id,
+            GROUP_DISABLED,
+            "this device does not serve group RPC",
+        );
+    };
+    let reply = host.group_rpc(peer, payload).await;
+    // A host is expected to answer with the group envelope; never emit an unshaped payload on
+    // the group namespace (a bug becomes a closed error, never a corrupt frame).
+    if reply.get("group").is_none() {
+        return group_error_payload(
+            &op,
+            id,
+            "group_internal",
+            "the group host returned no group envelope",
+        );
+    }
+    reply
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-device group client configuration learning
+// ---------------------------------------------------------------------------------------------
+//
+// Existing devices (9VH/84T) were enrolled before a group host had a group address, so they do
+// not know the host peer id. The hub broadcasts control-only facts over the mesh; the frame is
+// admitted only after its signature verifies under the pinned control anchor, and the mesh
+// channel already authenticated the sender's peer id. A verified control-only fact is therefore
+// good evidence for the host peer id, and the device records it in
+// `<data>/group-client.json` (the group-device module's config file) so a member can auto-join.
+//
+// The writer is merge-safe: it preserves every key the group client wrote (`group_name`,
+// `local_admin`, ...), only sets `host_peer_id` when it is absent, and never overwrites a
+// different recorded host or a document it cannot parse. The file is written atomically and
+// owner-only from the instant the temporary exists (fsutil's private sibling discipline).
+
+/// The per-device data directory, keyed by the device's own mesh peer id.
+fn data_dirs() -> &'static Mutex<HashMap<String, PathBuf>> {
+    static DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    DIRS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record the data directory `mesh::run` serves this device identity from.
+///
+/// Production calls this once when the link starts; tests that drive `answer` directly call it
+/// so the learning path knows where `<data>/group-client.json` lives.
+pub(crate) fn register_mesh_data_dir(device_id: &str, data: PathBuf) {
+    data_dirs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(device_id.to_owned(), data);
+}
+
+/// The data directory registered for `device_id`, if any.
+fn mesh_data_dir(device_id: &str) -> Option<PathBuf> {
+    data_dirs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(device_id)
+        .cloned()
+}
+
+/// Remove one registered data directory (test reset).
+#[cfg(test)]
+pub(crate) fn forget_mesh_data_dir(device_id: &str) {
+    data_dirs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(device_id);
+}
+
+/// Merge `host_peer_id` into `<data>/group-client.json` (owner-only, atomic).
+///
+/// Rules, in order:
+/// - a missing file becomes `{"host_peer_id":"<peer>"}`;
+/// - an existing JSON object keeps every key it has; `host_peer_id` is inserted only when absent;
+/// - an existing `host_peer_id` equal to `peer` is a no-op, and a different one is left untouched
+///   (a hub move is an operator action, never a frame race);
+/// - a document that is not a JSON object is left untouched and reported as an error.
+pub(crate) fn remember_host_peer_id(data: &Path, host_peer_id: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let path = data.join("group-client.json");
+    let mut document: serde_json::Map<String, Value> = match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(object)) => object,
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "group-client.json is not a JSON object",
+                ))
+            }
+            Err(error) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("group-client.json is not readable JSON: {error}"),
+                ))
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error),
+    };
+    match document.get("host_peer_id") {
+        Some(Value::String(existing)) if existing == host_peer_id => return Ok(()),
+        // A different recorded host is never replaced by a frame.
+        Some(_) => return Ok(()),
+        None => {}
+    }
+    document.insert(
+        "host_peer_id".to_owned(),
+        Value::String(host_peer_id.to_owned()),
+    );
+    let mut bytes = serde_json::to_vec_pretty(&Value::Object(document))?;
+    bytes.push(b'\n');
+    let (temporary, mut file) = crate::fsutil::create_new_sibling_private(&path)?;
+    let written = (|| -> std::io::Result<()> {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    std::fs::rename(&temporary, &path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(&path) {
+            if metadata.permissions().mode() & 0o777 != 0o600 {
+                let mut permissions = metadata.permissions();
+                permissions.set_mode(0o600);
+                let _ = std::fs::set_permissions(&path, permissions);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Learn the group host's peer id from an admitted control-only frame.
+///
+/// Best effort: a missing data directory, an unwritable file or a conflicting recorded host is
+/// one diagnostic line and never changes the admission result.
+fn learn_host_peer(device_id: &str, peer: &str) {
+    let Some(data) = mesh_data_dir(device_id) else {
+        return;
+    };
+    if let Err(error) = remember_host_peer_id(&data, peer) {
+        eprintln!("summrise-device: could not record the group host peer id: {error}");
+    }
+}
+
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
 ///
 /// `device_id` is the id a frame's grant must name: this device's peer id.
@@ -1080,6 +1432,21 @@ async fn handle_channel(
     while let Ok(frame) = recv_half.recv_frame().await {
         producers.retain(|_, (handle, _)| !handle.is_finished());
         match frame.kind {
+            // Group control RPC rides the mesh in its own namespace. The top-level `group`
+            // key decides, and it is checked first: a group frame (including a malformed or
+            // mixed one) is answered here and never reaches stream/MCP admission, the audit
+            // log or `remote::admit`. The peer is the channel's authenticated identity.
+            Kind::Req if is_group_payload(&frame.payload) => {
+                let reply = answer_group_frame(&peer, &frame.payload).await;
+                let response = Frame {
+                    kind: Kind::Res,
+                    id: frame.id,
+                    payload: reply,
+                };
+                if send.lock().await.send_frame(&response).await.is_err() {
+                    break;
+                }
+            }
             Kind::Req if stream::is_stream_open(&frame.payload) => {
                 match stream::answer_stream_open(
                     server,
@@ -1264,6 +1631,11 @@ async fn answer(
     // refusal audit row and no journal row (M5 P7, D3). A forged or broken fact never reaches
     // here: admission returned `BadSignature` and the refusal path above answers and audits.
     if matches!(admitted, remote::Admitted::Control) {
+        // A verified control-only fact came from the peer this channel authenticated. The
+        // control anchor is the hub's (only the workspace's control key signs these facts), so
+        // the peer id is the group host's address. Record it for the local group client; a
+        // device that already recorded a host keeps it (hub moves are operator actions).
+        learn_host_peer(device_id, peer);
         return None;
     }
     // S4b: the one internal unary read route (`journal.read`/`journal.day`/`journal.get`) runs
@@ -1341,6 +1713,9 @@ pub(crate) fn spawn(link: MeshLink, server: DeviceServer, dial_slot: DialSlot) -
 
 /// Join and serve forever, with the console link's backoff between attempts.
 async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey, dial_slot: DialSlot) {
+    // The group-client learning path needs the data directory for this device id: control
+    // facts arrive on the serving half, which sees only the server, not the link.
+    register_mesh_data_dir(&link.peer_id(), link.data.clone());
     let mut attempt: u8 = 1;
     let mut generation: u64 = 0;
     loop {

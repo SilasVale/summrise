@@ -25,6 +25,7 @@ mod caller_dial;
 mod config;
 mod dial_slot;
 mod events;
+mod group;
 mod grants;
 mod principal;
 mod read;

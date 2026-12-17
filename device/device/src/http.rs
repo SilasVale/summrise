@@ -40,6 +40,8 @@ use crate::watchdog;
 mod app_state;
 mod events_local;
 mod gate;
+mod group;
+mod group_client;
 mod journal_read;
 mod local_entry;
 mod local_mcp;
@@ -761,6 +763,7 @@ mod tests {
                     )),
                     txns: self.txns.clone(),
                     baselines: Arc::new(Baselines::new()),
+                    group_dial: crate::mesh::DialSlot::new(),
                     bus: None,
                 }
             }
@@ -2231,6 +2234,7 @@ mod tests {
                     )),
                     txns: Arc::new(crate::txns::TxnRegistry::new("close-panel")),
                     baselines: Arc::new(Baselines::new()),
+                    group_dial: crate::mesh::DialSlot::new(),
                     bus: None,
                 });
                 Self {

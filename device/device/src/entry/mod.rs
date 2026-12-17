@@ -65,6 +65,22 @@ pub(crate) struct HubAuthFacts {
     pub(crate) workspace_pin: Option<(String, u64)>,
 }
 
+/// Which surface the hub entry serves.
+///
+/// The public operator page and its sign-in/session/control routes are retired for a group host:
+/// production hub boot serves the MCP doors (`/mcp`, `/mcp/all`, `/mcp/:id`), the pre-assertion
+/// `/devices` row and `/health` only. Direct fixtures keep the legacy operator door so the
+/// entry's page, sign-in, control-mount and stream tests remain meaningful without a group host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EntryMode {
+    /// The legacy operator door: embedded page, sign-in routes, control mount and streams.
+    #[default]
+    OperatorPage,
+    /// The group host: MCP doors, `/devices` preauth and `/health`; no page, auth, operator
+    /// session, control mount or page streams.
+    GroupHost,
+}
+
 /// Why the hub entry could not start.
 ///
 /// Every variant is a refusal: the entry never falls back to a weaker configuration (no TLS
@@ -174,6 +190,33 @@ pub(crate) async fn serve_entry_with_mcp(
     audit_index: Option<Arc<audit_log::AuditLog>>,
     mcp_wiring: mcp::McpWiring,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
+    serve_entry_with_mcp_mode(
+        config,
+        facts,
+        control,
+        bus,
+        audit_index,
+        mcp_wiring,
+        EntryMode::OperatorPage,
+    )
+    .await
+}
+
+/// [`serve_entry_with_mcp`] with the public surface selected by `mode`.
+///
+/// Production hub boot (`http::serve`) calls this with [`EntryMode::GroupHost`]: no page, no
+/// sign-in routes, no operator session store, no cookie assertion, no browser call door, no
+/// control mount and no `/events` page stream are built or mounted. Direct fixtures keep
+/// [`EntryMode::OperatorPage`] through [`serve_entry_with_mcp`].
+pub(crate) async fn serve_entry_with_mcp_mode(
+    config: &Config,
+    facts: HubAuthFacts,
+    control: Option<summrise_control::serve::ControlState>,
+    bus: Option<Arc<summrise_bus::Bus>>,
+    audit_index: Option<Arc<audit_log::AuditLog>>,
+    mcp_wiring: mcp::McpWiring,
+    mode: EntryMode,
+) -> Result<Option<door::EntryDoor>, EntryError> {
     if config.role.role != Role::Hub {
         return Ok(None);
     }
@@ -191,15 +234,28 @@ pub(crate) async fn serve_entry_with_mcp(
     }
     let identity = crate::identity::load_or_mint(&config.data)?;
     let release = config.release();
+    // The operator surface: page/auth/session/browser/control-mount/streams. A group host
+    // builds none of it; the mode chooses once, here, so the router never has to guess.
+    let operator = mode == EntryMode::OperatorPage;
     // The resolved workspace root anchor the hub boot used (never a second build-pin
     // derivation): the browser call door chains and verifies against the same anchor.
     let root_anchor = facts.root_key;
-    let sessions = sessions::EntrySessions::open(&config.data)
-        .map_err(|error| EntryError::Auth(error.to_string()))?;
+    let sessions = if operator {
+        Some(
+            sessions::EntrySessions::open(&config.data)
+                .map_err(|error| EntryError::Auth(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let own_peer = identity.public_hex();
     let page_id: String = own_peer.chars().take(32).collect();
     // M4a: the browser call door chains and verifies against the hub boot's resolved root anchor.
-    let browser = browser::from_config(config, control.clone(), root_anchor);
+    let browser = if operator {
+        browser::from_config(config, control.clone(), root_anchor)
+    } else {
+        None
+    };
     // S4b: the MCP doors' `mcp`/`denied` rows go to the hub audit index through the S4 audit seam.
     // A fixture that opened no index keeps the S4 default sink (rows dropped, no fact published).
     let audit_sink: Arc<dyn mcp::audit::McpAuditSink> = match &audit_index {
@@ -229,21 +285,25 @@ pub(crate) async fn serve_entry_with_mcp(
     };
     // S4b: the J-row reads share the boot facts: control resolution/route minting, the mesh link
     // (with the entry's pinned trust) and the hub's own bus for in-process self reads.
-    let reads = control.as_ref().map(|control_state| {
-        Arc::new(reads::ReadState::production(
-            control_state.clone(),
-            &facts,
-            mesh,
-            &config.data,
-            bus.clone(),
-        ))
-    });
+    let reads = if operator {
+        control.as_ref().map(|control_state| {
+            Arc::new(reads::ReadState::production(
+                control_state.clone(),
+                &facts,
+                mesh,
+                &config.data,
+                bus.clone(),
+            ))
+        })
+    } else {
+        None
+    };
     // S2: the terminal stream's production opener. The hub entry always wires it when it has the
     // control state to resolve/prepare against (a direct fixture with no control keeps `None`, and
     // the handler answers the closed 503 — never the removed console fallback). A hub with control
     // but no mesh link/server still wires it: its remote/self refusals are closed 503/502.
     let audit = Arc::new(crate::mcp::Audit::new(&config.data));
-    let terminal_streams: Option<Arc<dyn upstream::TerminalStreamOpener>> =
+    let terminal_streams: Option<Arc<dyn upstream::TerminalStreamOpener>> = if operator {
         control.as_ref().map(|control_state| {
             Arc::new(terminal::ProductionTerminalStreams::production(
                 control_state.clone(),
@@ -252,31 +312,41 @@ pub(crate) async fn serve_entry_with_mcp(
                 terminal_server,
                 &config.data,
             )) as Arc<dyn upstream::TerminalStreamOpener>
-        });
+        })
+    } else {
+        None
+    };
 
-    let auth = Arc::new(auth::EntryAuth::new(
-        sessions,
-        facts.control,
-        facts.root_key,
-        facts.subkey,
-        facts.subkey_certificate,
-        facts.subkey_min_epoch,
-        facts.workspace_pin,
-        format!("page:{page_id}"),
-        Arc::new(entry.allowed_hosts.clone()),
-        Arc::new(now),
-    ));
+    let auth = match (operator, sessions) {
+        (true, Some(sessions)) => Some(Arc::new(auth::EntryAuth::new(
+            sessions,
+            facts.control,
+            facts.root_key,
+            facts.subkey,
+            facts.subkey_certificate,
+            facts.subkey_min_epoch,
+            facts.workspace_pin,
+            format!("page:{page_id}"),
+            Arc::new(entry.allowed_hosts.clone()),
+            Arc::new(now),
+        ))),
+        _ => None,
+    };
     // O18: the page-door verifier the `/mcp` bridge uses for a presented page credential. The
     // same entry auth state that verifies cookies/headers owns the pinned trust and replay log.
-    mcp_state.page_auth = Some(Arc::clone(&auth));
+    mcp_state.page_auth = auth.clone();
     // S3b: the hub entry's fleet follows the hub's own journal in-process plus one
     // `events.follow` per fleet device the presence source lists online. Without a local
     // journal there is no source at all: `/events` answers closed 503, never a console fallback.
     let self_device = identity.public_hex();
-    let events = bus
-        .clone()
-        .map(|bus| events::hub::hub_fleet(config, control.clone(), &auth, bus, self_device));
+    let events = match (&auth, operator) {
+        (Some(auth), true) => bus
+            .clone()
+            .map(|bus| events::hub::hub_fleet(config, control.clone(), auth, bus, self_device)),
+        _ => None,
+    };
     let state = door::DoorState {
+        mode,
         page: Arc::new(summrise_console_page::StaticPage::new(&release.version)),
         identity: Arc::new(identity),
         role: Role::Hub,
@@ -291,7 +361,7 @@ pub(crate) async fn serve_entry_with_mcp(
         // with the process's control state, self server and mesh dialer when the boot provided
         // them. A fixture with no control still answers the closed gate, never a shadow path.
         mcp: Some(Arc::new(mcp_state)),
-        auth: Some(auth),
+        auth,
         // The control router's one ingress row goes to the same audit log as every other door
         // row (the data directory `browser.rs`'s ingress row is built from).
         audit,

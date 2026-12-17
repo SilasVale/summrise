@@ -73,6 +73,31 @@ pub async fn serve(
         )),
         _ => None,
     };
+    // The group host: only the hub role serves group RPC. Its store migrates/opens from the
+    // control role's current devices (`<control>/group.json`) and the host is installed into the
+    // mesh hook before the hub entry binds, so the first group frame a member sends finds it.
+    // A store that cannot open is a startup refusal, never a silent downgrade to a device that
+    // ignores group frames; a non-hub device installs nothing and answers `group_disabled`.
+    let _group_host: Option<std::sync::Arc<crate::group::GroupHost>> = match &hub {
+        Some(hub) => {
+            let (host, migrated) = crate::group::GroupHost::open(
+                hub.control_state.clone(),
+                Some(std::sync::Arc::clone(&hub.audit_index)),
+                None,
+            )
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("the group host cannot open: {error}"),
+                )
+            })?;
+            eprintln!("summrise-device: group host attached (migrated={migrated})");
+            let host = std::sync::Arc::new(host);
+            crate::mesh::install_group_host(std::sync::Arc::clone(&host));
+            Some(host)
+        }
+        None => None,
+    };
     // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
     // open run as `interrupted`. The registry exists only after `router_with` returns; arming here
     // also covers the check-update handoff, which calls the same hook directly.
@@ -96,7 +121,11 @@ pub async fn serve(
                 audit_index,
                 ..
             } = hub;
-            entry::serve_entry_with_mcp(
+            // The production hub entry is the group host: MCP doors, `/devices` preauth and
+            // `/health` only. The public operator page and its sign-in/session/control routes
+            // are retired; direct entry fixtures keep the legacy door through
+            // `serve_entry_with_mcp`'s default operator mode.
+            entry::serve_entry_with_mcp_mode(
                 &config,
                 auth,
                 Some(control_state),
@@ -106,6 +135,7 @@ pub async fn serve(
                     server: Some(server),
                     mesh: mesh_for_entry,
                 },
+                entry::EntryMode::GroupHost,
             )
             .await
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?

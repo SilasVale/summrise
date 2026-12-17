@@ -49,5 +49,23 @@ pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/helper",
     // The local page's own MCP door: served under the local browser gate and never at the entry.
     "/api/local/mcp",
+    // The local-first group proxy: the page's group routes under the local browser gate, and the
+    // AI-client fleet-token gateway (`/mcp/all`) beside `/mcp` outside the install-token gate.
+    "/api/group/status",
+    "/api/group/fleet",
+    "/api/group/audit",
+    "/api/group/tokens",
+    "/api/group/tokens/:id",
+    "/api/group/epoch",
+    "/api/group/mcp",
+    "/api/group/join",
+    "/api/group/create",
+    "/api/group/enroll",
+    "/api/group/pair",
+    "/api/group/pair/redeem",
+    "/api/group/rename",
+    "/api/group/leave",
+    "/api/group/machines/:id/remove",
+    "/mcp/all",
     "/mcp",
 ];

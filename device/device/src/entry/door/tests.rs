@@ -2202,3 +2202,179 @@ async fn a_member_join_code_never_signs_in_and_never_mints_the_owner() {
         .expect("the join code still redeems");
     assert_eq!(role, summrise_control::workspace::Role::Member);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Group-host entry mode (slice 2b)
+// ---------------------------------------------------------------------------------------------
+
+/// **THE GROUP HOST HAS NO OPERATOR PAGE.** Production hub boot (`http::serve`) selects
+/// [`crate::entry::EntryMode::GroupHost`]: the entry mounts the three MCP doors, the
+/// pre-assertion `/devices` row and `/health`, and nothing else. The operator page (`/`, `/app`,
+/// brand assets), sign-in/session routes (`/auth`, `/next`, `/logout`, `/session`),
+/// `/entry/identity`, `/events`, the browser call door (`/entry/mcp`), the control mount and the
+/// page matrix rows all answer the closed `404 entry_route_unknown` and set no cookie.
+#[tokio::test]
+async fn the_group_host_entry_serves_mcp_devices_and_health_only() {
+    let fixture = test_support::open_hub_fixture("group-host-entry", |_| {});
+    let config = fixture.config;
+    let runtime = fixture.runtime;
+    let data = config.data.clone();
+    let door = crate::entry::serve_entry_with_mcp_mode(
+        &config,
+        runtime.auth,
+        Some(runtime.control_state),
+        None,
+        Some(std::sync::Arc::clone(&runtime.audit_index)),
+        crate::entry::mcp::McpWiring::default(),
+        crate::entry::EntryMode::GroupHost,
+    )
+    .await
+    .expect("the group-host entry binds")
+    .expect("a hub binds the entry");
+
+    // No operator session store is opened or created for a group host.
+    assert!(
+        files_named(&data, "entry-sessions.json").is_empty(),
+        "a group host creates no operator entry-session store"
+    );
+
+    // /health stays open and reports the hub facts without any credential.
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", "/health"),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 200, "{answer}");
+    let health = json_body(&answer);
+    assert_eq!(health["status"], "ok", "{health}");
+    assert_eq!(health["entry"], true, "{health}");
+    assert_eq!(health["role"], "hub", "{health}");
+    assert_eq!(health["scope"], "hub", "{health}");
+    assert!(set_cookie_pairs(&answer).is_empty(), "{answer}");
+    assert_eq!(
+        test_support::header(&answer, "x-frame-options"),
+        Some("DENY")
+    );
+    assert_eq!(
+        test_support::header(&answer, "cache-control"),
+        Some("no-store")
+    );
+
+    // Every retired operator route is closed: never a page, redirect, login shape or cookie.
+    let closed: &[(&str, &str)] = &[
+        ("GET", "/"),
+        ("GET", "/app"),
+        ("GET", "/favicon.ico"),
+        ("GET", "/assets/icon.png"),
+        ("GET", "/auth"),
+        ("POST", "/auth"),
+        ("GET", "/next"),
+        ("GET", "/next?code=deadbeef"),
+        ("POST", "/logout"),
+        ("GET", "/session"),
+        ("GET", "/events"),
+        (
+            "GET",
+            "/entry/identity?nonce=0123456789abcdef0123456789abcdef",
+        ),
+        ("GET", "/fleet"),
+        ("GET", "/audit"),
+        ("GET", "/workspace"),
+        ("POST", "/principal/assertion"),
+        ("POST", "/entry/mcp"),
+        (
+            "GET",
+            "/terminal/00112233445566778899aabbccddeeff/session-1/stream",
+        ),
+    ];
+    for (method, path) in closed {
+        let body = if *method == "POST" { "{}" } else { "" };
+        let answer = test_support::http(
+            door.address,
+            &test_support::request("localhost", method, path, body),
+        )
+        .await;
+        assert_eq!(
+            status_code(&answer),
+            404,
+            "{method} {path} is closed on the group host: {answer}"
+        );
+        let answer_body = test_support::body(&answer);
+        assert!(
+            answer_body.contains("entry_route_unknown"),
+            "{method} {path} carries the closed code: {answer_body}"
+        );
+        assert!(
+            !answer_body.contains("console-version"),
+            "{method} {path} serves no page bytes: {answer_body}"
+        );
+        assert!(
+            !answer_body.contains("authenticated"),
+            "{method} {path} serves no session/login shape: {answer_body}"
+        );
+        assert!(
+            set_cookie_pairs(&answer).is_empty(),
+            "{method} {path} sets no cookie: {answer}"
+        );
+    }
+
+    // The MCP doors are mounted and gated: without a credential each is the MCP door's closed
+    // 401 (never the router's 404), and none sets a cookie.
+    let post_json = |path: &str, body: &str| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    for path in [
+        "/mcp",
+        "/mcp/all",
+        "/mcp/00112233445566778899aabbccddeeff",
+    ] {
+        let answer = test_support::http(door.address, &post_json(path, "{}")).await;
+        assert_eq!(
+            status_code(&answer),
+            401,
+            "POST {path} is mounted and token-gated: {answer}"
+        );
+        assert!(
+            set_cookie_pairs(&answer).is_empty(),
+            "POST {path} sets no cookie: {answer}"
+        );
+        assert!(
+            !test_support::body(&answer).contains("entry_route_unknown"),
+            "POST {path} is a mounted row, not the closed fallback: {answer}"
+        );
+    }
+
+    // The pre-assertion enrollment row stays available on the private host entry: a malformed
+    // body is the preauth handler's 4xx, never the router's closed 404.
+    let answer = test_support::http(door.address, &post_json("/devices", "{}")).await;
+    assert!(
+        (400..500).contains(&status_code(&answer)),
+        "POST /devices is mounted outside the assertion gate: {answer}"
+    );
+    assert!(
+        !test_support::body(&answer).contains("entry_route_unknown"),
+        "POST /devices is the preauth row, not the closed fallback: {answer}"
+    );
+    assert!(set_cookie_pairs(&answer).is_empty(), "{answer}");
+
+    // The Host allowlist and the security headers still guard the group host.
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("evil.example", "/health"),
+    )
+    .await;
+    assert_eq!(
+        status_code(&answer),
+        421,
+        "the Host gate still refuses a foreign Host: {answer}"
+    );
+    assert!(
+        test_support::body(&answer).contains("host_not_allowed"),
+        "the Host gate answers its closed code: {answer}"
+    );
+    assert!(set_cookie_pairs(&answer).is_empty(), "{answer}");
+}

@@ -30,6 +30,7 @@ mod entry;
 mod event_log;
 mod files_baseline;
 mod fsutil;
+mod group;
 mod helper;
 mod host;
 mod http;

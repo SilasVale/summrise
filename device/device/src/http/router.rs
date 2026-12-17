@@ -118,6 +118,9 @@ pub(super) fn router_with_browser(
     // One holder-proof log for the process: a proof admitted at the panel cannot be replayed at
     // the MCP door, whichever transport carried it.
     let principal_replay = crate::principal::ReplayLog::new();
+    // The group client dials the group host on the same serving session the entry target
+    // forwarder uses; keep one clone before the slot moves into the MCP service.
+    let group_dial = mesh_dial.clone().unwrap_or_default();
     let (mcp_service, terminal, browser, txns, runs, server) =
         crate::mcp::service_with_terminal_and_baselines(
             config,
@@ -167,6 +170,7 @@ pub(super) fn router_with_browser(
         txns: Arc::clone(&txns),
         baselines,
         bus,
+        group_dial,
     };
 
     // `/mcp` is the same secret as `/api/state`: the gate runs before the MCP service sees the
@@ -286,9 +290,42 @@ pub(super) fn router_with_browser(
         )
         .route_layer(middleware::from_fn(crate::mcp::limit_request_body))
         .route_layer(axum::extract::DefaultBodyLimit::disable());
+    // The local-first group proxy: the page's group reads and actions behind the same browser
+    // gate as the page's own MCP door. `/api/group/mcp` carries a JSON-RPC request and gets the
+    // same 8 MiB body bound as `/api/local/mcp`; the other routes take tiny JSON bodies.
+    let group_mcp = Router::new()
+        .route("/api/group/mcp", post(super::group::group_mcp))
+        .route_layer(middleware::from_fn(crate::mcp::limit_request_body))
+        .route_layer(axum::extract::DefaultBodyLimit::disable());
+    let group_routes = Router::new()
+        .route("/api/group/status", get(super::group::group_status))
+        .route("/api/group/fleet", get(super::group::group_fleet))
+        .route("/api/group/audit", get(super::group::group_audit))
+        .route(
+            "/api/group/tokens",
+            get(super::group::group_tokens).post(super::group::group_token_create),
+        )
+        .route(
+            "/api/group/tokens/:id",
+            axum::routing::delete(super::group::group_token_revoke),
+        )
+        .route("/api/group/epoch", get(super::group::group_epoch))
+        .route("/api/group/join", post(super::group::group_join))
+        .route("/api/group/create", post(super::group::group_create))
+        .route("/api/group/enroll", post(super::group::group_enroll))
+        .route("/api/group/pair", post(super::group::group_pair))
+        .route("/api/group/pair/redeem", post(super::group::group_pair_redeem))
+        .route("/api/group/rename", post(super::group::group_rename))
+        .route("/api/group/leave", post(super::group::group_leave))
+        .route(
+            "/api/group/machines/:id/remove",
+            post(super::group::group_machine_remove),
+        )
+        .merge(group_mcp);
     let browser_routes =
         browser_routes
             .merge(local_mcp)
+            .merge(group_routes)
             .route_layer(middleware::from_fn_with_state(
                 state.clone(),
                 super::gate::local_browser_gate,
@@ -307,8 +344,15 @@ pub(super) fn router_with_browser(
         .route("/api/state", get(current_state))
         .route("/api/authorize", post(authorize_request))
         .route("/helper", post(register_helper))
+        // The local fleet-token gateway: a programmatic door beside `/mcp` (loopback peer/Host
+        // only, not the browser same-origin gate, not the install-token gate). It forwards the
+        // request over the group RPC `mcp` op with the fleet token; the host validates it.
+        .route("/mcp/all", post(super::group::gateway_mcp_all))
         .merge(mcp);
     let app = browser_routes.merge(probes).with_state(state.clone());
+    // The presence heartbeat runs while this machine has a group (or runs the host); it is a
+    // background no-op otherwise and never blocks or feeds the local machine tabs.
+    super::group_client::spawn_heartbeat(&state);
 
     // The embedded local page at the root. The `/console-app` alias and the S4 kill-switch are
     // gone: the local entry is one page at `/`.

@@ -119,6 +119,7 @@ pub(crate) fn state() -> DoorState {
     let dir = temp_dir("state");
     let identity = crate::identity::load_or_mint(&dir).expect("a device identity");
     DoorState {
+        mode: super::EntryMode::OperatorPage,
         page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity),
         role: Role::Hub,
@@ -186,6 +187,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         Arc::new(move || clock.load(Ordering::SeqCst)),
     ));
     let state = DoorState {
+        mode: super::EntryMode::OperatorPage,
         page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity),
         role: Role::Hub,
@@ -571,6 +573,7 @@ pub(crate) async fn control_door_with(
     // The entry process's holder key: an assertion must name it for the proof to verify.
     let holder = auth.holder_hex();
     let mut state = super::door::DoorState {
+        mode: super::EntryMode::OperatorPage,
         page: Arc::new(summrise_console_page::StaticPage::new("test")),
         identity: Arc::new(identity),
         role: Role::Hub,

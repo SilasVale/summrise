@@ -2276,4 +2276,85 @@ mod tests {
             "detail never repeats the file bytes: {error}"
         );
     }
+
+    /// **THE HUB BOOT ATTACHES THE GROUP HOST OVER ITS OPENED CONTROL ROLE.** The group store
+    /// migrates `<control>/group.json` from the control devices on the first attach, its
+    /// `hub_peer_id` is the hub's own identity (the workspace hub node id), a second attach is
+    /// idempotent, and the installed host answers the hub's in-process local-admin call (the
+    /// local page's path) without any mesh dial.
+    #[tokio::test]
+    async fn the_hub_group_host_attaches_over_the_control_role_and_answers_local_admin() {
+        use crate::group::{request, GroupHost};
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .expect("the group attach test");
+        let (_dir, config) = fixture("hub-group-attach");
+        let runtime = open_with_root(&config, root().verifying_key(), NOW).expect("hub opens");
+        let hub_peer = runtime.identity.public_hex();
+        let group_path = config.data.join("control/group.json");
+        assert!(
+            !group_path.exists(),
+            "a fresh hub has no group file before the group host attaches"
+        );
+
+        // The exact call `http::serve` makes on hub boot.
+        let (host, migrated) = GroupHost::open(
+            runtime.control_state.clone(),
+            Some(Arc::clone(&runtime.audit_index)),
+            None,
+        )
+        .expect("the group host opens over the control role");
+        assert!(migrated, "the first attach migrates the workspace into a group");
+        assert_eq!(
+            host.hub_peer_id(),
+            hub_peer,
+            "the group store's hub peer id is the hub identity / workspace hub node id"
+        );
+        assert!(group_path.is_file(), "the group store lands at control/group.json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&group_path)
+                .expect("the group store exists")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "the group store is owner-only");
+        }
+
+        // A second attach (the next boot) loads the store; it never re-migrates from devices.
+        let (again, migrated_again) = GroupHost::open(
+            runtime.control_state.clone(),
+            Some(Arc::clone(&runtime.audit_index)),
+            None,
+        )
+        .expect("the existing group store reopens");
+        assert!(!migrated_again, "an existing group.json is never re-migrated");
+        assert_eq!(again.hub_peer_id(), hub_peer);
+
+        // Installing the host is what makes the in-process local-admin entry answer: the hub's
+        // own page path, no mesh dial, the hub identity as caller.
+        crate::mesh::install_group_host(Arc::new(again));
+        let answer = crate::mesh::group_local_call(&request("status", serde_json::json!({}), 1))
+            .await
+            .expect("the installed host answers the local-admin entry");
+        assert_eq!(answer["group"]["ok"], true, "{answer}");
+        assert_eq!(answer["group"]["op"], "status", "{answer}");
+        assert_eq!(answer["group"]["id"], 1, "{answer}");
+        assert_eq!(answer["group"]["result"]["joined"], true, "{answer}");
+        assert_eq!(answer["group"]["result"]["role"], "admin", "{answer}");
+        assert_eq!(
+            answer["group"]["result"]["hub_peer_id"], hub_peer.as_str(),
+            "the local admin sees its own hub peer id as the group address: {answer}"
+        );
+
+        crate::mesh::clear_group_host();
+        assert!(
+            crate::mesh::group_local_call(&request("status", serde_json::json!({}), 2))
+                .await
+                .is_none(),
+            "a process with no installed host answers no local-admin call"
+        );
+    }
 }

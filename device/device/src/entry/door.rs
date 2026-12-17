@@ -27,7 +27,7 @@ use tokio::net::TcpListener;
 use super::auth::{self, EntryAuth};
 use super::identity;
 use super::routes::{self, RouteClass, RouteError, RouteId};
-use super::EntryError;
+use super::{EntryError, EntryMode};
 use crate::config::Role;
 
 /// How long a client may take to send its request head: a peer that opens a connection and
@@ -37,6 +37,9 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Everything the public router's handlers and layers read.
 #[derive(Clone)]
 pub struct DoorState {
+    /// Which public surface this entry serves: the legacy operator page (direct fixtures) or
+    /// the group host (MCP doors, `/devices` preauth and `/health` only).
+    pub mode: EntryMode,
     /// The secret-free page the door serves.
     pub page: Arc<StaticPage>,
     /// This device's mesh identity, the signer of `/entry/identity`.
@@ -201,9 +204,19 @@ impl StreamRegistry {
     }
 }
 
-/// The public router: the page, the identity document, the entry-local probes, the matrix
-/// demultiplexer, and the guards in front of all of them.
+/// The public router: the legacy operator door for a direct fixture, or the group host's closed
+/// surface for production hub boot. The guards in front of both are the same (security headers,
+/// no-store, Host allowlist and proxy-header hygiene).
 pub(crate) fn public_router(state: DoorState) -> Router {
+    match state.mode {
+        EntryMode::OperatorPage => operator_router(state),
+        EntryMode::GroupHost => group_host_router(state),
+    }
+}
+
+/// The legacy operator door: the page, the identity document, the entry-local probes, the matrix
+/// demultiplexer, the browser call door, sign-in routes and the control mount.
+fn operator_router(state: DoorState) -> Router {
     let identity = Router::new()
         .route("/entry/identity", get(identity::identity_document))
         .with_state(state.clone());
@@ -263,6 +276,68 @@ pub(crate) fn public_router(state: DoorState) -> Router {
             state,
             super::headers::hygiene,
         ))
+}
+
+/// The group host's public door: the three MCP doors, the pre-assertion `/devices` row (when the
+/// control role is wired) and `/health`.
+///
+/// Nothing else is mounted. The operator page (`/`, `/app`, brand assets), `/auth`, `/next`,
+/// `/logout`, `/session`, `/entry/identity`, `/events`, the browser call door `/entry/mcp`, the
+/// control mount and every matrix row are absent, so each answers the closed
+/// `404 entry_route_unknown` (never a page, redirect, login shape or cookie). The legacy operator
+/// door remains reachable only through [`EntryMode::OperatorPage`] fixtures.
+fn group_host_router(state: DoorState) -> Router {
+    let mut router: Router<DoorState> = Router::new()
+        .route("/health", get(health))
+        .route("/mcp", axum::routing::post(group_host_mcp))
+        .route("/mcp/all", axum::routing::post(group_host_mcp))
+        .route("/mcp/:device", axum::routing::post(group_host_mcp));
+    // The one pre-assertion bootstrap row: enrollment stays open on the private host entry.
+    if let Some(control) = state.control.clone() {
+        let preauth: Router<DoorState> =
+            super::mount::preauth_router(state.clone(), control).with_state(());
+        router = router.merge(preauth);
+    }
+    let router = router.with_state(state.clone());
+    router
+        .method_not_allowed_fallback(group_host_closed)
+        .fallback(group_host_closed)
+        .layer(middleware::from_fn(no_store))
+        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            super::headers::host_gate,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state,
+            super::headers::hygiene,
+        ))
+}
+
+/// Every route the group host does not mount: the closed unknown-route answer, no cookie.
+async fn group_host_closed(_request: Request<axum::body::Body>) -> Response {
+    entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None)
+}
+
+/// Dispatch one of the group host's three MCP doors (`/mcp`, `/mcp/all`, `/mcp/:device`).
+///
+/// The row id decides, exactly as on the operator door; the MCP door's own token/principal gates
+/// are unchanged, so an unauthenticated call is refused by that gate and never by the router.
+async fn group_host_mcp(
+    axum::extract::State(state): axum::extract::State<DoorState>,
+    request: Request<axum::body::Body>,
+) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    match routes::classify(&method, &path) {
+        Ok(classified) => mcp_dispatch(&state, &classified, &path, request).await,
+        Err(_) => entry_host_closed_error(),
+    }
+}
+
+/// The closed unknown-route answer for a group-host dispatch that matched no MCP row.
+fn entry_host_closed_error() -> Response {
+    entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None)
 }
 
 /// The matrix's local rows that the entry serves itself, mounted from the table.

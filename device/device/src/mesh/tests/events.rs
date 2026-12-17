@@ -965,6 +965,7 @@ impl TwoDeviceEvents {
         let events: Arc<dyn EventFleet> = Arc::clone(&fleet) as Arc<dyn EventFleet>;
         let identity = crate::identity::load_or_mint(&a.config.data).expect("the hub identity");
         let door = DoorState {
+            mode: crate::entry::EntryMode::OperatorPage,
             page: Arc::new(StaticPage::new("")),
             identity: Arc::new(identity),
             role: crate::config::Role::Hub,
