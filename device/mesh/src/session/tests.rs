@@ -26,6 +26,7 @@ use crate::rendezvous::{
 
 mod broker_failover;
 mod broker_freshness;
+mod client_connect;
 mod config_builders;
 mod endpoint_sets;
 mod handshake;

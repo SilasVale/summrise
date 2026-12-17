@@ -83,6 +83,44 @@ impl MeshSession {
     /// relay consumes the retry budget instead of looking like a path that was
     /// up for a minute.
     pub async fn connect(&mut self, peer: &PeerId, now_ms: u64) -> Result<Channel, SessionError> {
+        self.connect_inner(peer, now_ms, false).await
+    }
+
+    /// Reach `peer` as the dialing side and return a channel to the peer's serve half.
+    ///
+    /// [`connect`](Self::connect) picks the direct-path role from the two keys:
+    /// the higher key dials and the lower key accepts a dial. That pairing is
+    /// only safe when both sides call [`connect`](Self::connect) for each
+    /// other. A caller that talks to the peer's *server* (a request/response
+    /// RPC answered by `serve`) must not accept: when both peers dial each
+    /// other at once - a member's group call to its host and the host's control
+    /// broadcast to that member - a key-ordered accept can take the other
+    /// caller's dial and cross two channels that expect different frames.
+    ///
+    /// This entry point always dials, whatever the key order, so the incoming
+    /// connection lands in the peer's serve loop and its frames are dispatched
+    /// by payload. If the direct path does not open, the relay fallback is the
+    /// same: the peer's serve half answers the rendezvous request.
+    ///
+    /// A client-dialled channel that completed its exchange and is replaced by
+    /// the next call is a normal end, not a path that flapped: the next call
+    /// starts a fresh path budget instead of paying the retry backoff or
+    /// spending the six-attempt budget. Failed attempts still accumulate as
+    /// [`connect`](Self::connect) documents.
+    pub async fn connect_as_client(
+        &mut self,
+        peer: &PeerId,
+        now_ms: u64,
+    ) -> Result<Channel, SessionError> {
+        self.connect_inner(peer, now_ms, true).await
+    }
+
+    async fn connect_inner(
+        &mut self,
+        peer: &PeerId,
+        now_ms: u64,
+        as_client: bool,
+    ) -> Result<Channel, SessionError> {
         let peer_key = Identity::public_from_hex(peer)
             .map_err(|_| SessionError::BadPeerId(peer.to_owned()))?;
         if peer_key == self.identity.public_bytes() {
@@ -124,12 +162,24 @@ impl MeshSession {
             // timer starts below.
             match self.path.state() {
                 PathState::Direct => {
-                    let produced = self.path.apply(PathEvent::DirectClosed, clock.now());
-                    actions.extend(produced);
+                    if as_client {
+                        // The previous client-dialled channel completed its
+                        // exchange and the caller is opening the next one: that
+                        // is a normal end, not a path that flapped, so it does
+                        // not spend the retry budget or wait its backoff.
+                        self.path = Path::new(self.punch_timeout_ms, STABLE_WINDOW_MS);
+                    } else {
+                        let produced = self.path.apply(PathEvent::DirectClosed, clock.now());
+                        actions.extend(produced);
+                    }
                 }
                 PathState::Relayed => {
-                    let produced = self.path.apply(PathEvent::RelayClosed, clock.now());
-                    actions.extend(produced);
+                    if as_client {
+                        self.path = Path::new(self.punch_timeout_ms, STABLE_WINDOW_MS);
+                    } else {
+                        let produced = self.path.apply(PathEvent::RelayClosed, clock.now());
+                        actions.extend(produced);
+                    }
                 }
                 PathState::Punching => {
                     self.path = Path::new(self.punch_timeout_ms, STABLE_WINDOW_MS);
@@ -193,7 +243,14 @@ impl MeshSession {
                         continue;
                     }
                     match self
-                        .try_direct(&peer_key, &peer_id, &candidates, deadline_ms, &clock)
+                        .try_direct(
+                            &peer_key,
+                            &peer_id,
+                            &candidates,
+                            deadline_ms,
+                            &clock,
+                            as_client,
+                        )
                         .await
                     {
                         DirectAttempt::Open(session) => {

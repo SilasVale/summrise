@@ -1,0 +1,141 @@
+use super::*;
+
+/// A session that both serves and dials as a client, the shape both devices in a
+/// group run: each side answers frames arriving on its endpoint and dials the
+/// other's endpoint for its own requests.
+struct Peer {
+    handle: DialHandle,
+    serve: JoinHandle<Result<(), SessionError>>,
+}
+
+async fn peer(identity: Identity, broker: &str) -> (Peer, SocketAddr, String) {
+    let peer_id = identity.public_hex();
+    let session = MeshSession::join(identity.clone(), config(broker, None, DIRECT_TIMEOUT_MS))
+        .await
+        .expect("the peer joins");
+    let address = session.endpoint.local_addr().expect("the endpoint address");
+    Rendezvous::new(
+        identity,
+        vec![Candidate::new(
+            CandidateKind::Udp,
+            address.to_string(),
+            now_ms(),
+        )],
+        REGISTRATION_TTL_MS,
+    )
+    .register(broker)
+    .await
+    .expect("the peer registers its direct candidate");
+    let half = session.serve_half();
+    let serve = tokio::spawn(async move {
+        half.serve(HANDSHAKE_TIMEOUT, |_peer, channel| echo_frames(channel))
+            .await
+    });
+    (
+        Peer {
+            handle: DialHandle::new(session),
+            serve,
+        },
+        address,
+        peer_id,
+    )
+}
+
+/// Two peers that dial each other at the same time as clients each reach the
+/// other's serve half: neither channel is taken by a key-ordered accept and
+/// crossed with the other caller's frames.
+#[tokio::test]
+async fn two_peers_dialling_each_other_as_clients_do_not_cross_channels() {
+    let broker = start_broker().await;
+    let (a, a_addr, a_peer) = peer(Identity::generate(), &broker).await;
+    let (b, b_addr, b_peer) = peer(Identity::generate(), &broker).await;
+    let a_key = Identity::public_from_hex(&a_peer).expect("a public key");
+    let b_key = Identity::public_from_hex(&b_peer).expect("b public key");
+    assert_ne!(a_addr, b_addr);
+
+    let (to_b, to_a) = timeout(PATIENCE, async {
+        tokio::join!(
+            a.handle.connect_as_client(&b_peer, now_ms()),
+            b.handle.connect_as_client(&a_peer, now_ms())
+        )
+    })
+    .await
+    .expect("both client dials resolve");
+    let mut to_b = to_b.expect("a reaches b");
+    let mut to_a = to_a.expect("b reaches a");
+    assert_eq!(to_b.peer(), b_key);
+    assert_eq!(to_a.peer(), a_key);
+
+    // Each side sends a request on its own dial and must read back its own
+    // echoed payload, not the other side's request.
+    let (echo_b, echo_a) = timeout(PATIENCE, async {
+        tokio::join!(echo_some(&mut to_b, 11), echo_some(&mut to_a, 22))
+    })
+    .await
+    .expect("both echoes arrive");
+    assert_eq!(
+        echo_b,
+        json!({"echo": "mesh", "binary": [0, 1, 2, 255], "id": 11})
+    );
+    assert_eq!(
+        echo_a,
+        json!({"echo": "mesh", "binary": [0, 1, 2, 255], "id": 22})
+    );
+
+    a.serve.abort();
+    b.serve.abort();
+}
+
+async fn echo_some(channel: &mut Channel, id: u64) -> serde_json::Value {
+    let request = Frame {
+        kind: Kind::Req,
+        id,
+        payload: json!({"echo": "mesh", "binary": [0, 1, 2, 255], "id": id}),
+    };
+    channel
+        .send_frame(&request)
+        .await
+        .expect("the request goes out");
+    let response = timeout(PATIENCE, channel.recv_frame())
+        .await
+        .expect("the echo timed out")
+        .expect("the echo arrives");
+    assert_eq!(
+        response.kind,
+        Kind::Res,
+        "a request was crossed with a response"
+    );
+    assert_eq!(response.id, id);
+    response.payload
+}
+
+/// Consecutive client-dialled channels each carry one exchange; the completed
+/// channels do not spend the path retry budget or wait out the backoff.
+#[tokio::test]
+async fn repeated_client_connects_do_not_spend_the_retry_budget() {
+    let broker = start_broker().await;
+    let (listener, _listener_addr, listener_peer) = peer(Identity::generate(), &broker).await;
+    let dialer_identity = Identity::generate();
+    let dialer = MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+        .await
+        .expect("the dialer joins");
+    let dialer = DialHandle::new(dialer);
+
+    let started = Instant::now();
+    for id in 1..=8u64 {
+        let mut channel = timeout(PATIENCE, dialer.connect_as_client(&listener_peer, now_ms()))
+            .await
+            .unwrap_or_else(|_| panic!("client connect {id} timed out"))
+            .unwrap_or_else(|error| panic!("client connect {id} failed: {error}"));
+        let echo = echo_some(&mut channel, id).await;
+        assert_eq!(echo["id"], id);
+        drop(channel);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "eight client connects must not wait out the retry backoff: {:?}",
+        started.elapsed()
+    );
+
+    listener.serve.abort();
+}

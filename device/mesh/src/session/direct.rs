@@ -28,7 +28,12 @@ impl MeshSession {
     ///
     /// The role is a function of the two keys, not of who called first: the
     /// higher key is the QUIC/TLS client and dials the candidates; the lower
-    /// key is the server and accepts, verifying the dialer's hello.
+    /// key is the server and accepts, verifying the dialer's hello. A caller
+    /// that talks to the peer's serve half ([`MeshSession::connect_as_client`])
+    /// always dials, so its connection cannot be taken by a pending
+    /// key-ordered accept on the peer.
+    ///
+    /// [`MeshSession::connect_as_client`]: super::MeshSession::connect_as_client
     pub(super) async fn try_direct(
         &self,
         peer_key: &PublicKey,
@@ -36,8 +41,9 @@ impl MeshSession {
         candidates: &[SocketAddr],
         deadline_ms: u64,
         clock: &Clock,
+        as_client: bool,
     ) -> DirectAttempt {
-        if self.identity.public_bytes() > *peer_key {
+        if as_client || self.identity.public_bytes() > *peer_key {
             self.dial(peer_key, candidates, deadline_ms, clock).await
         } else {
             self.accept_direct(peer_key, peer_id, deadline_ms, clock)

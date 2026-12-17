@@ -248,6 +248,22 @@ impl DialHandle {
     pub async fn dial(&self, peer: &PeerId, now_ms: u64) -> Result<Channel, SessionError> {
         self.session.lock().await.connect(peer, now_ms).await
     }
+
+    /// Reach `peer`'s serve half and return a channel, as
+    /// [`MeshSession::connect_as_client`] does: the call always dials, so a
+    /// concurrent call from the peer cannot be taken by a key-ordered accept in
+    /// this process and crossed with this channel.
+    pub async fn connect_as_client(
+        &self,
+        peer: &PeerId,
+        now_ms: u64,
+    ) -> Result<Channel, SessionError> {
+        self.session
+            .lock()
+            .await
+            .connect_as_client(peer, now_ms)
+            .await
+    }
 }
 
 /// The session's pin resolver: a mesh peer id **is** its public key.
