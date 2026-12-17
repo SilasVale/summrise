@@ -242,9 +242,11 @@ is covered by a real-boot test and still needs the candidate proof:
   `legacy_console_data_boots_healthy_without_the_retired_origin`: legacy `console.json` with
   `url=https://console.saisi.online` and an unreachable mesh plus a legacy `{id, token}`
   credential; `/health` healthy, `/session` has no `hub_origin` and no console origin, and
-  `/api/panel` and `/` carry no console origin), `m5_drill` 4, `local_mcp` 3, clippy exit 0;
-  `check-no-console` still 0 violations / 19 exemptions. This closes the R0-D code gap; RET-4 still
-  needs the canary browser/network capture on 9VH and 84T.
+  `/api/panel` and `/` carry no console origin), `m5_drill` 4, `local_mcp` 3, full device suite 19
+  suites / 2068 passed / 1 ignored, clippy and fmt exit 0 (`group2-r0-d-tests.log`,
+  `group2-r0-device-full.log`, `group2-clippy-r0.log`); `check-no-console` still 0 violations / 19
+  exemptions (`group2-r0-noconsole.log`). Landed as `c5e39850` on `main` and pushed. This closes
+  the R0-D code gap; RET-4 still needs the canary browser/network capture on 9VH and 84T.
 - **R0-F (84T mesh facts and workspace pin) — runbook added, execution is canary work.**
   `docs/OPERATIONS.md` gives the supported pre-join path: elevated
   `summrise-launch --install-service --install … --data … --port … --mesh-broker …
@@ -252,17 +254,23 @@ is covered by a real-boot test and still needs the candidate proof:
   not restart a running service), then the page's `Join a group`; no hand edits. It also records
   the workspace-pin preflight/STOP rule: a node pinned to a different workspace has no supported
   rebind in 2.2.0, while a legacy unpinned node adopts the host workspace from the control fact.
-  9VH already carries the mesh facts; 84T's preflight and provisioning run in the operator window.
+  It also requires the host workspace's device rows and token hashes for 9VH and 84T to be checked
+  before touching either machine: a missing 84T row means a typed `not_enrolled` join refusal and
+  no in-band enrolment in the v1 canary (fresh/re-enrol is deferred), so the window must STOP and
+  record it. 9VH already carries the mesh facts; 84T's preflight and provisioning run in the
+  operator window.
 - **R0-I (2.2.0 boot from legacy data) — covered on Linux; candidate proof pending.** The new
   real-boot legacy test is the device half of the installer's `--install-version` proof; the
   Windows probe on a copy of 9VH/84T data remains a canary step and is where a stale credential or
   cross-workspace pin would surface as a typed STOP.
 - **Still open for the canary (not code):** the operator window and Windows RDP/interactive access;
-  OPS-1 device-row check on vm2 before the first group-host boot; the Authenticode certificate
+  OPS-1 device-row/token-hash check on vm2 before the first group-host boot (including whether
+  84T's 2.0.50 identity is in the host registry); the Authenticode certificate
   (`WINDOWS_SIGNING_PFX` / `WINDOWS_SIGNING_PFX_PASSWORD` are absent from GitHub Actions, so an
   Actions build is unsigned and is not a released 2.2.0 artifact under R1); the stale 2.1.0
-  finalize/stage scripts and their failing tests; D9 evidence owner/reviewer/signoff; the real
-  joined-group browser run and `gate:local --only real`; the B7 epoch-rotation decision (D5
+  finalize/build-finalize-config scripts and their failing tests (a side-loaded canary does not run
+  them; a published release must rewrite or delete them); D9 evidence owner/reviewer/signoff; the
+  real joined-group browser run and `gate:local --only real`; the B7 epoch-rotation decision (D5
   default: no live rotation).
 
 ### 2.3 Commit, push and deploy state
@@ -276,6 +284,8 @@ is covered by a real-boot test and still needs the candidate proof:
   test retirement); `git log --oneline 7e5bb167..main` shows them, together with the docs follow-up
   on `main` that this work reconciles with. The push of slice 2 is recorded by the Lead after the
   fast-forward; do not assume it before then.
+- Canary-readiness R0-D/F/I work is committed on `main` as `c5e39850` (`fix(device): retire the
+  public console origin from 2.2.0 state and docs`) and pushed to `origin/main`.
 - **Landing: deployed and verified live.** Worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`
   (previous `c88104a1…`) serves `https://summrise.saisi.online`: live index `sha256 c783accc…`
   byte-identical to `landing/public/index.html`, references `favicon.f14f542bed.svg` and

@@ -359,6 +359,14 @@ that fails the 2.2.0 boot verification is a typed startup refusal: the installer
 `--install-version` probe aborts before stopping the old service, so STOP and report it — do not
 delete or hand-edit the credential or the pin file.
 
+The same preflight checks the host workspace's device rows and channel-token hashes for both 9VH
+and 84T (compare hashes only; never print a token): a join needs the node's existing identity in
+the migrated registry. If 84T's 2.0.50 row/hash is missing, its join returns the typed
+`not_enrolled` refusal and there is **no in-band enrolment** in the v1 canary — STOP before
+touching 84T and record the gap; a re-enrol through `--enroll` needs an operator-issued one-time
+code on the host entry (fresh-device enrolment is deferred), and hand-editing the registry,
+credential or pin files is never allowed.
+
 ## The mesh broker's key: provisioning and rotation
 
 A client trusts the mesh broker by pinning its Ed25519 public key - there is no CA fallback. The
