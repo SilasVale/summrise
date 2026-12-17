@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { trayMenuRows, trayTooltip, TRAY_GROUP_LOCAL } = require("../src/tray-menu.js");
+const { trayGroupFromStatus, trayMenuRows, trayTooltip, TRAY_GROUP_LOCAL } = require("../src/tray-menu.js");
 const { sections } = require("../src/app-menu.js");
 
 const topRows = (rows) => rows.filter((row) => row.type !== "separator");
@@ -73,6 +73,37 @@ test("the tooltip carries Summrise version · Local/Group · state", () => {
     "an omitted group defaults to Local");
   assert.equal(trayTooltip({}), "Summrise unknown \u00b7 Local \u00b7 unknown",
     "missing facts keep the three fields and name the gap");
+});
+
+test("the tooltip's group slot comes from /api/group/status: Group: <name> when joined, Local otherwise", () => {
+  assert.equal(
+    trayGroupFromStatus({ joined: true, reachable: true, group: { name: "home" } }),
+    "Group: home",
+    "a reachable joined status names the group",
+  );
+  assert.equal(
+    trayGroupFromStatus({ joined: true, reachable: false, group: { name: " home " } }),
+    "Group: home",
+    "a cached/host-down status still names the confirmed group, trimmed",
+  );
+  assert.equal(
+    trayTooltip({
+      version: "2.2.0",
+      group: trayGroupFromStatus({ joined: true, group: { name: "home" } }),
+      state: "answered 00:00:00 \u00b7 v2.2.0, up 3m 24s, 2 sessions",
+    }),
+    "Summrise 2.2.0 \u00b7 Group: home \u00b7 answered 00:00:00 \u00b7 v2.2.0, up 3m 24s, 2 sessions",
+    "the wired group label feeds the one tooltip formatter",
+  );
+  for (const [label, status] of [
+    ["not joined", { joined: false }],
+    ["a bare auto-join candidate", { joined: false, reachable: false, host_peer_id: "a".repeat(64) }],
+    ["a joined status with no group facts", { joined: true }],
+    ["a joined status with an empty group name", { joined: true, group: { name: "   " } }],
+    ["a malformed answer", null],
+  ]) {
+    assert.equal(trayGroupFromStatus(status), TRAY_GROUP_LOCAL, `${label} keeps Local`);
+  }
 });
 
 test("P2 source scan: no shell fallback, --fallback intent, shell-payload, --panel or Rust-shell invocation remains in src/", () => {

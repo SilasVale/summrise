@@ -17,8 +17,10 @@
 // is no generic "Open" row and no "Open console" row.
 //
 // THE TOOLTIP CARRIES THE FACTS THE TRAY NO LONGER SHOWS AS ROWS: `Summrise <version> · <Local or
-// Group state> · <state>`. For now the group state is `Local` (the shell has no group state yet);
-// `<state>` is the live observation computed by the policy crate (`refreshTrayHealth`).
+// Group: name> · <state>`. The group slot comes from the local device's `GET /api/group/status`:
+// `Group: <name>` when the machine belongs to a group (including the cached unreachable status),
+// `Local` otherwise. `<state>` is the live observation computed by the policy crate
+// (`refreshTrayHealth`).
 const TRAY_GROUP_LOCAL = "Local";
 
 function trayMenuRows() {
@@ -50,4 +52,15 @@ function trayTooltip(facts) {
   return `Summrise ${version} \u00b7 ${group} \u00b7 ${state}`;
 }
 
-module.exports = { TRAY_GROUP_LOCAL, trayMenuRows, trayTooltip };
+/** The tooltip's group slot from one `GET /api/group/status` answer: `Group: <name>` when this
+ *  machine is joined (reachable or cached unreachable), `Local` when it is not joined or the
+ *  answer is missing/malformed. The name is the host's group name, never a guess from a config. */
+function trayGroupFromStatus(status) {
+  if (!status || typeof status !== "object" || status.joined !== true) return TRAY_GROUP_LOCAL;
+  const group = status.group && typeof status.group === "object" ? status.group : null;
+  const name = group && typeof group.name === "string" ? group.name.trim() : "";
+  if (!name) return TRAY_GROUP_LOCAL;
+  return `Group: ${name}`;
+}
+
+module.exports = { TRAY_GROUP_LOCAL, trayGroupFromStatus, trayMenuRows, trayTooltip };

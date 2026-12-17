@@ -13,3 +13,6 @@ export interface TrayRow {
 
 export function trayMenuRows(): TrayRow[];
 export function trayTooltip(facts?: { version?: string; group?: string; state?: string }): string;
+
+/** The tooltip's group slot from `GET /api/group/status`: `Group: <name>` when joined, `Local` otherwise. */
+export function trayGroupFromStatus(status: unknown): string;

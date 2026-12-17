@@ -180,7 +180,7 @@ import { desktopDataFolder, diagnosticsText, aboutText } from "./shell-diagnosti
 // THE TRAY'S ROWS AND TOOLTIP ARE DATA (`tray-menu.js`): the minimal top-level rows, the New ▸
 // Session submenu and the version · Local/Group · state tooltip. This file maps each action to its
 // one effect.
-import { TRAY_GROUP_LOCAL, trayMenuRows, trayTooltip, type TrayRow } from "./tray-menu";
+import { TRAY_GROUP_LOCAL, trayGroupFromStatus, trayMenuRows, trayTooltip, type TrayRow } from "./tray-menu";
 // THE INSTALLER'S CLI CHECKS: the argument decision, the session refusal, the check items and the
 // exit code they imply live in `cli-check.ts` so they are testable without Electron. This file
 // supplies the facts and creates the one window the window smoke needs.
@@ -297,6 +297,10 @@ let trayFacts: { version: string; uptime: string; sessions: number; cpu: number 
   { version: "", uptime: "", sessions: 0, cpu: null, mem: null };
 /** The last health line the poll computed; diagnostics/About quote the latest observation. */
 let trayHealthLabel = "";
+/** The tooltip's group slot from the last answered `/api/group/status`: `Local` until a group is
+ *  joined, then `Group: <name>`. Kept across a failed poll (keep-last), so a host outage does not
+ *  flip a joined machine back to `Local`. */
+let trayGroupLabel = TRAY_GROUP_LOCAL;
 /** WHEN /api/status last ANSWERED (null = it never has since launch). */
 let trayLastAnsweredAt: number | null = null;
 
@@ -1417,8 +1421,8 @@ if (gotTheLock) {
     const iconPath = appIcon();
     tray = new Tray(iconPath ? iconPath : nativeImage.createEmpty());
     // THE TOOLTIP CARRIES WHAT THE MINIMAL TRAY NO LONGER SHOWS AS ROWS: version · Local/Group · state.
-    // Group state is `Local` for now (the shell has no group state in this slice); `<state>` is the
-    // policy crate's live observation, refreshed on the poll below.
+    // The group slot is `Local` until the poll below reads `GET /api/group/status`, then
+    // `Group: <name>` while this machine is joined; `<state>` is the policy crate's live observation.
     const trayVersion = (): string =>
       (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown";
     tray.setToolTip(trayTooltip({ version: trayVersion(), group: TRAY_GROUP_LOCAL, state: "starting" }));
@@ -1469,6 +1473,20 @@ if (gotTheLock) {
       trayLastAnsweredAt = next.lastAnsweredAt;
       const health = next.health;
       trayHealthLabel = health;
+      // The group slot is a second bounded read of this machine's own loopback API. A machine that
+      // is not joined answers `{joined:false}` (still `Local`); a confirmed member keeps `Group:
+      // <name>` from the cached unreachable status when the host is down. A failed read keeps the
+      // last label, like `statusText` above keeps the last health facts.
+      if (running) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), STATUS_FETCH_MS);
+          const r = await fetch(`${agentBase()}/api/group/status`, { signal: ctrl.signal });
+          clearTimeout(t);
+          if (r.ok) trayGroupLabel = trayGroupFromStatus(await r.json());
+        } catch { /* keep last */ }
+      }
+      if (phase !== "running") return;
       // The agent died WHILE the main window was showing the local entry: re-enter the load loop so
       // the window swaps to the offline page (and the automatic retry takes over). A mid-load failure
       // is handled by did-fail-load instead. One loop guard so repeated tray polls cannot stack
@@ -1483,7 +1501,7 @@ if (gotTheLock) {
       if (running && agentWatchActive) agentWatchActive = false;
       // THE TOOLTIP NAMES THE OBSERVATION, NOT A VERDICT: the crate computes it from one poll with the
       // instant it was observed, because a relative age would freeze for the next 30 s.
-      tray!.setToolTip(trayTooltip({ version: trayVersion(), group: TRAY_GROUP_LOCAL, state: health }));
+      tray!.setToolTip(trayTooltip({ version: trayVersion(), group: trayGroupLabel, state: health }));
       // THE MENU'S ROWS ARE DATA (`tray-menu.js`), so the wording, order and exact action set are
       // tested without Electron. This file owns only what each action DOES. The New ▸ submenu carries
       // the four Session rows; About/version, diagnostics and the data folder live in the application
