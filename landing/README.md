@@ -4,14 +4,14 @@ The public face of the product: `public/` is the whole site, deployed as static 
 Cloudflare Workers at **https://summrise.saisi.online**.
 
 > **State at the 2026-12-17 slice-1 pass.** The local-first copy, the light N3b brand marks and the
-> fingerprinted assets are final in the working tree: the favicon is the light mark under its
-> content hash, the social card was re-rendered from `og.html` with the light mark, and the page
-> checks, the negative suite, the layout gate and fingerprint idempotence pass on this tree.
-> **The tree is not deployed yet.** Live `summrise.saisi.online` is the earlier local-first deploy
-> (Cloudflare worker version `c88104a1…`), whose index still serves the pre-light favicon
-> (`ecac70f931`) and pre-light OG (`66f45358aa`). Do not call the light-brand landing live until
-> the Lead deploys and the live index, favicon and OG bytes match this tree; deploy is the Lead's
-> or operator's action.
+> fingerprinted assets are final and **deployed**: Cloudflare worker version
+> `0d46451d-0a99-495a-8b00-f35bb20de6c4` serves this tree at `https://summrise.saisi.online`.
+> Verified live 2026-12-17T13:58Z: the live index bytes equal `landing/public/index.html`
+> (`sha256 c783accc…`), it references `favicon.f14f542bed.svg` and `og.3d3c9fb2a7.png`, both live
+> asset hashes match the tree, the old favicon/OG hashes return 404, and the page has zero
+> console references (`lf-evidence/landing-redeploy-light-verify.txt`). The 2.2.0 canary release
+> itself is still pending; the copy's local-first product is ahead of the published releases, as
+> the deploy-timing note below says.
 
 ## Why this is not Rust
 
@@ -193,10 +193,8 @@ asserts the header and footer tiles and the light favicon, and rejects any dark 
 The favicon's content is the light 48-square mark under its content hash,
 `assets/favicon.f14f542bed.svg`; the old dark favicon hash (`ecac70f931`) and old OG hash
 (`66f45358aa`) are no longer in `public/assets`, and `og.3d3c9fb2a7.png` replaced the previous
-render. The previous live deploy (`c88104a1…`) still serves those old URLs from its own build;
-once the Lead deploys this tree, the new index references the new hashes and the old
-immutable-cache entries may keep answering until purged or expired. Do not claim a light-brand
-deployment until the live favicon and OG bytes match the tree.
+render. The live deploy `0d46451d…` serves the new index and hashes; the old URLs return 404
+(verified 2026-12-17T13:58Z, `lf-evidence/landing-redeploy-light-verify.txt`).
 
 The cross-tree brand gate (`node scripts/check-brand-assets.mjs`) checks the landing favicon and
 OG content hashes against these names and the manifest alongside the desktop, installer and
@@ -232,10 +230,12 @@ wrangler deploy
 DNS record and the certificate are created by the deploy. The `workers.dev` URL also exists; on a
 network that poisons `workers.dev` it is not reachable, which is why the page has its own name.
 
-**Current state (2026-12-17).** The tree is **not deployed**: live is the earlier local-first
-deploy (Cloudflare version `c88104a1…`), not this light-brand tree. Before deploying, run the
-checks in "Check it" on the final tree; then verify the live index, the favicon hash
-(`favicon.f14f542bed.svg`) and the OG hash (`og.3d3c9fb2a7.png`) after deploy. CI's `landing` job
-and the dry-run `landing-deploy` workflow run `node landing/check.mjs`; the layout gate runs in
-CI's `landing` job. Deploy is the Lead's / operator's action, not something the landing pass does
-itself.
+**Current state (2026-12-17).** The tree is **deployed** as Cloudflare worker version
+`0d46451d-0a99-495a-8b00-f35bb20de6c4`: live `summrise.saisi.online` serves the light-brand
+local-first index and assets (hash-checked 2026-12-17T13:58Z; see
+`/mnt/build/lanes24/lf-evidence/landing-redeploy-light-verify.txt`). The previous deploy was
+`c88104a1…`. Before any future deploy, run the checks in "Check it" on the final tree; then verify
+the live index, the favicon hash (`favicon.f14f542bed.svg`) and the OG hash
+(`og.3d3c9fb2a7.png`) after deploy. CI's `landing` job and the dry-run `landing-deploy` workflow
+run `node landing/check.mjs`; the layout gate runs in CI's `landing` job. Deploy remains the Lead's
+/ operator's action, not something the landing pass does itself.

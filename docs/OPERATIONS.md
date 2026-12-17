@@ -123,9 +123,12 @@ re-rendered light-mark OG card (`landing/public/assets/og.3d3c9fb2a7.png`) are f
 `landing/public/assets/manifest.json` and the index references are in sync
 (`node landing/fingerprint.mjs` re-runs with 0 renamed). `node landing/check.mjs`,
 `node --test landing/check.test.mjs`, `node scripts/layout-gate.mjs landing/public 390 768 1280` and
-`node scripts/check-brand-assets.mjs` pass (9 assets). **Not deployed yet:** live
-`summrise.saisi.online` is the earlier local-first deploy (`c88104a1…`); deploying and verifying
-the live bytes is the Lead's or operator's action.
+`node scripts/check-brand-assets.mjs` pass (9 assets). **Deployed 2026-12-17T13:58Z** as Cloudflare
+worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`: live `summrise.saisi.online` serves this
+index (`sha256 c783accc…`, byte-identical to `landing/public/index.html`), its favicon
+(`f14f542bed…`) and OG (`3d3c9fb2a7…`) match the tree, the old hashes return 404 and the index has
+no console references (`lf-evidence/landing-redeploy-light-verify.txt`). The 2.2.0 canary release
+is still pending; the landing describes the local-first product ahead of the published release.
 
 ## The Electron desktop host (P2)
 

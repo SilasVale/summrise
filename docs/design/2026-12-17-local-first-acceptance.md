@@ -1,12 +1,14 @@
 # Local-first page and self-hosted group: 2.2.0 acceptance checklist
 
-**Status (at writing, 2026-12-17 evening CST; re-planned after the operator pause):** acceptance
-plan for the **2.2.0** canary; **not executed yet**. `main` at `4e44ad5e` carries the design only.
-The working tree is dirty and uncommitted at the pause: **slice 1** (local-first page, `POST
-/api/local/mcp`, desktop shell, light brand, landing audit) is landed in the working tree with
-fixture/browser-gate/unit evidence only, not committed or accepted; **slice 2** (group backend:
-mesh group RPC, group store, local `/api/group/*`, local `/mcp/all` gateway) is **paused WIP — not
-compiling, group-MCP hook absent, not reviewed or gated** — so no group feature is claimed live.
+**Status (at writing, 2026-12-17 evening CST; re-planned after the operator pause; updated
+2026-12-17 ~22:00 CST):** acceptance plan for the **2.2.0** canary; **not executed yet**. `main`
+now carries **slice 1** (local-first page, `POST /api/local/mcp`, desktop shell, light brand,
+landing audit) committed as `d86a90e8` on top of `4e44ad5e`, with unit, fixture/browser-gate and
+real-device Linux evidence — still **not installed-candidate accepted**; the landing is deployed
+(`0d46451d…`, 2026-12-17T13:58Z). **Slice 2** (group backend: mesh group RPC, group store, local
+`/api/group/*`, local `/mcp/all` gateway) is **paused WIP — not compiling, group-MCP hook absent,
+not reviewed or gated** — preserved on `wip/lf-snapshot-20261217` (`4582a3bc`), so no group
+feature is claimed live.
 No row below has been run on an installed candidate and no gate is claimed as passed by this
 document; fixture screenshots and unit/desktop logs are supporting evidence only. The held 2.1.0
 draft and its evidence are obsolete and satisfy no row here. The living state, open defects and

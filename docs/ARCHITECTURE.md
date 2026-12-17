@@ -206,8 +206,9 @@ pinned transport and trust-root rules above are the currently landed mesh contra
   (`landing/public/assets/favicon.f14f542bed.svg`) and OG card
   (`landing/public/assets/og.3d3c9fb2a7.png`) are fingerprinted with their manifest/index
   references in sync, and `node scripts/check-brand-assets.mjs` is the cross-tree gate. **Still
-  not deployed:** live `summrise.saisi.online` is the earlier local-first deploy (`c88104a1…`).
-  See [`landing/README.md`](../landing/README.md).
+  deployed** (`0d46451d…`, 2026-12-17T13:58Z): live `summrise.saisi.online` serves the light-brand
+  index and bytes matching the tree (old favicon/OG hashes 404). See
+  [`landing/README.md`](../landing/README.md) and `lf-evidence/landing-redeploy-light-verify.txt`.
 - **Files and environment:** the [`device/README.md`](../device/README.md) maps the install,
   update, identity and custody files; runtime facts and refusal codes are in
   [`OPERATIONS.md`](OPERATIONS.md) and [`PROTOCOL-REFERENCE.md`](PROTOCOL-REFERENCE.md).

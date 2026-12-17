@@ -1,11 +1,11 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-17 ~21:50 CST.** This is the living status document for the 2.2.0 local-first
-work. Slice 1 (local page, local MCP door, desktop shell, brand, landing, static gates) is finished
-and gated in the working tree; the slice-2 group work is preserved only on the snapshot branch
+**Status as of 2026-12-17 ~22:05 CST.** This is the living status document for the 2.2.0 local-first
+work. Slice 1 (local page, local MCP door, desktop shell, brand, landing, static gates) is finished,
+gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice 1); the landing is deployed
+(`0d46451d…`) and verified live. The slice-2 group work is preserved only on the snapshot branch
 `wip/lf-snapshot-20261217` and is **not** on `main` or in the clean slice-1 tree. The next session
-starts with slice 2. This file is not an approval to publish or deploy; see §2.4 for what remains
-un-deployed.
+starts with slice 2. 2.2.0 itself is not released or deployed; see §2.3.
 
 **Read first:** [PRODUCT.md](../PRODUCT.md) (the product statement), the approved architecture
 [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md), the
@@ -57,7 +57,7 @@ instructions**.
 | Local MCP | `POST /api/local/mcp` landed: raw JSON-RPC, same-origin/loopback gate, no token, 8 MiB, Owner/install authority; local `/session` carries `name`+`version` without cookie; `/mcp` install-token door unchanged | `device/device/tests/local_mcp.rs` 3/3 (real boot), `local_entry_scope.rs` extended (real boot); full CI cargo test set **3696 passed, 0 failed, 1 ignored** across 90 test binaries; clippy `-D warnings` clean; fmt clean; `cargo xwin check` exit 0 (needs `WINDRES=/usr/bin/llvm-windres`) |
 | Desktop shell | Local-only main window, native Windows titlebar, 4-item tray, Help menu; all three window first-frames and the host/offline documents use white `#ffffff`; `host.html`/`offline.html` inline the light SVG mark (terracotta removed) | desktop typecheck exit 0; `npm test` **230/230**; `icon-facts.test.mjs` 5/5; `installer_upgrade` 20/20; real Windows interactive behavior is **not yet tested** |
 | Brand | All device icons are the light mark: installer `summrise.ico` 9 PNG entries (16..256), desktop `icon.ico` 7 entries (16..256) + `icon.png` 256, console-page `icon-16/32/128.png`; cross-tree gate passes 9 assets | `/mnt/build/lanes24/lf-evidence/brand-light/README.md` (+ `verify.log`, `manifest.json`, `assets.sha256`, `previews/`, `tests/`); `node scripts/check-brand-assets.mjs` ok |
-| Landing | Favicon `landing/public/assets/favicon.f14f542bed.svg` (light, content hash), OG `landing/public/assets/og.3d3c9fb2a7.png` (1200×630, re-rendered light card); `manifest.json` + `index.html` rewritten; old favicon/OG gone; `landing/README.md` + root `README.md` current | `landing/check.mjs` ok (127 strings, 26 contrast pairs, 4 non-text); `check.test.mjs` 4/4; layout gate 3 cells / 0 failures; fingerprint 0 renamed twice; landing `check.test.mjs` now wired into CI's `landing` job and pre-push. **Not deployed** (see §2.4) |
+| Landing | Favicon `landing/public/assets/favicon.f14f542bed.svg` (light, content hash), OG `landing/public/assets/og.3d3c9fb2a7.png` (1200×630, re-rendered light card); `manifest.json` + `index.html` rewritten; old favicon/OG gone; `landing/README.md` + root `README.md` current | `landing/check.mjs` ok (127 strings, 26 contrast pairs, 4 non-text); `check.test.mjs` 4/4; layout gate 3 cells / 0 failures; fingerprint 0 renamed twice; landing `check.test.mjs` now wired into CI's `landing` job and pre-push. **Deployed** 2026-12-17T13:58Z as worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`; live index byte-identical (`sha256 c783accc…`), live favicon/OG hashes match the tree, old hashes 404, 0 console refs (`lf-evidence/landing-redeploy-light-verify.txt`) |
 | Static gates | `scripts/check-no-console.mjs` and `scripts/check-brand-assets.mjs` are finished: 5 no-console rules scan 1038 files / 11 surfaces for the retired console/login/token/sign-in signals (0 violations, 19 scoped legacy-hub exemptions, stale exemption fails); brand gate decodes 9 assets for the light tile/ink S/orange arc, sizes, byte identity, content hashes, manifest and index references, rejecting dark tile/legacy sunrise/terracotta | 26 new `node:test` regressions pass; wired as 4 single-line `device`-job steps in `ci.yml` (+ `landing/check.test.mjs` in the `landing` job) and into `scripts/pre-push-gates.sh`; `doc-gate-map` 77 refs / 16 gates wired; `check.sh` discovers the steps |
 | Docs | AGENTS/OPERATIONS/ARCHITECTURE/status updated to the slice-1 truth; 2026-12-17 cleanup record in §5 | `node scripts/doc-gate-map.mjs` ok; `doc-gate-map.test` 12/12; static gates (`check-architecture`, activity contract, c6-contract, monolith-ratchet) pass |
 
@@ -163,16 +163,20 @@ slice-1 edits to `Cargo.toml`, `tests/local_mcp.rs` and `tests/local_entry_scope
 
 ### 2.3 Commit, push and deploy state
 
-- Slice-1 work is committed on `main` in logical commits on top of `4e44ad5e` (see
-  `git log 4e44ad5e..HEAD`); the WIP snapshot branch stays unmerged. The old `4e44ad5e` design
-  commit had not been pushed before this pass either — `origin/main` was behind by one.
-- **GitHub `main` and the public landing still show the old state until this commit is pushed and
-  the landing is deployed.** `README.md` now references
-  `landing/public/assets/local-page-preview.a9708f405f.png` (committed with the landing assets) and
-  the landing index references `favicon.f14f542bed.svg` / `og.3d3c9fb2a7.png`.
-- **Landing deploy:** run the gate sequence in `landing/README.md`, then deploy with wrangler and
-  verify the live index, favicon and OG bytes (`c88104a1…` is the previous live version). Deploy is
-  the Lead's/operator's action; do not claim the light brand is live until the live bytes match.
+- Slice 1 is committed on `main` as `d86a90e8` on top of `4e44ad5e` (541 files: page, local MCP,
+  desktop, brand/landing, static gates/CI, docs and the obsolete-record cleanup). A follow-up docs
+  commit records the landing deployment; the WIP snapshot branch stays unmerged.
+- Push: the commit is pushed to `origin/main` (`https://github.com/SilasVale/summrise.git`) together
+  with the docs follow-up (see `git log origin/main..main` — empty after the push); the old
+  `4e44ad5e` design commit is included in that push.
+- **Landing: deployed and verified live.** Worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`
+  (previous `c88104a1…`) serves `https://summrise.saisi.online`: live index `sha256 c783accc…`
+  byte-identical to `landing/public/index.html`, references `favicon.f14f542bed.svg` and
+  `og.3d3c9fb2a7.png`, live asset hashes match the tree, old `favicon.ecac70f931.svg` /
+  `og.66f45358aa.png` return 404, 0 console references
+  (`/mnt/build/lanes24/lf-evidence/landing-redeploy-light.txt` and
+  `landing-redeploy-light-verify.txt`). The 2.2.0 canary release itself is still pending; the
+  landing copy describes the local-first product ahead of the published release.
 - **2.2.0 canary:** not released, not deployed; vm2 is still on its previous state and 9VH/84T are
   untouched. `2.1.0` stays held/obsolete.
 
@@ -207,13 +211,16 @@ All under `/mnt/build/lanes24/` (outside the repo; same host survives a new sess
   `lf-evidence/a11y-visual/REPORT.md`, `lf-evidence/gates/`, `lf-evidence/review/`,
   `lf-evidence/fixture/`.
 - logs: `slice1-workspace-tests1.log`, `slice1-clippy1.log`, `slice1-release-tests.log`,
-  `slice1-xwin-check2.log`, `slice1-real-gate3.log`, `slice1-brand-verify.log`.
+  `slice1-xwin-check2.log`, `slice1-real-gate4.log`, `slice1-gate-local-final.log`,
+  `slice1-buildweb-check2.log`, `slice1-brand-verify.log`, `slice1-review-final.md`.
 - group WIP: `wip/lf-snapshot-20261217` in the repo; reports `group-core-impl.md`,
   `group-mesh-impl.md`, `group-device-impl.md`, `group-research/01..06`,
   `group-research/03-host-package.md`, `lf-group-contract.md` (v2 mesh RPC), `lf-windows-upgrade.md`,
   `lf-release-plan.md`, `lf-draft-obsolete.md`; the old `lf-group-review.md` is not on disk (see §2.2).
-- landing: `lf-evidence/landing-redeploy.txt`; old deploy version `c88104a1…`; old OG draft
-  `/tmp/og-draft2.png` is superseded by `landing/public/assets/og.3d3c9fb2a7.png`.
+- landing: `lf-evidence/landing-redeploy.txt` (previous deploy `c88104a1…`),
+  `lf-evidence/landing-redeploy-light.txt` + `landing-redeploy-light-verify.txt` (current
+  `0d46451d…`); old OG draft `/tmp/og-draft2.png` is superseded by
+  `landing/public/assets/og.3d3c9fb2a7.png`.
 - environment: `root-helper.sh` (root commands on vm2), `CARGO_BUILD_JOBS=2` + separate
   `CARGO_TARGET_DIR` for concurrent cargo runs; `cargo xwin` needs `WINDRES=/usr/bin/llvm-windres`
   on this host; never print tokens/seeds; never `chmod /dev/null`.
