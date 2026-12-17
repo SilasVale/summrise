@@ -249,8 +249,10 @@ is covered by a real-boot test and still needs the candidate proof:
   the R0-D code gap; RET-4 still needs the canary browser/network capture on 9VH and 84T.
 - **Full workspace gates on the current `main` (`ecb346be`).** `cargo test` over the CI's 18
   crates: **88 suites, 3767 passed, 0 failed, 1 ignored, exit 0**; workspace `cargo fmt --check` exit
-  0; workspace `cargo clippy --all-targets -- -D warnings` exit 0 (`group2-r0-workspace-gates.log`).
-  This is a Linux-host gate run, not a Windows lifecycle or candidate proof.
+  0; workspace `cargo clippy --all-targets -- -D warnings` exit 0; `scripts/check.sh --fast` exit 0
+  (`check: every command passed`; `group2-r0-workspace-gates.log`, `group2-r0-check-fast.log`).
+  `main.rs` was shortened by one doc line to stay under its existing monolith-ratchet cap. This is
+  a Linux-host gate run, not a Windows lifecycle or candidate proof.
 - **R0-F (84T mesh facts and workspace pin) — runbook added, execution is canary work.**
   `docs/OPERATIONS.md` gives the supported pre-join path: elevated
   `summrise-launch --install-service --install … --data … --port … --mesh-broker …

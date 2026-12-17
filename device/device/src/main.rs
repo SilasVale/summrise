@@ -12,9 +12,8 @@
 //! the Windows lifecycle test and for a human reproducing a refusal without an HTTP client. The
 //! hidden `--check-update <url>` mode fetches a signed release document, verifies and stages it, and
 //! makes the same handoff. The `--enroll <hub-entry-url> <code>` mode registers this device through
-//! the hub's `POST /devices` before a supervised install: it writes the enrollment credential
-//! (`console-token.json`) and merges the deployment link's mesh/files facts
-//! (`console.json`, no hub origin persisted).
+//! the hub's `POST /devices`: it writes the enrollment credential (`console-token.json`) and merges
+//! the deployment link's mesh/files facts (`console.json`, no hub origin persisted).
 
 #![forbid(unsafe_code)]
 
