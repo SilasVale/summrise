@@ -1641,7 +1641,14 @@ mod tests {
         ] {
             let from = source.join(file);
             if from.is_file() {
-                fs::copy(&from, control.join(file)).expect("the snapshot copy is read-only");
+                let to = control.join(file);
+                fs::copy(&from, &to).expect("the snapshot copy is read-only");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&to, fs::Permissions::from_mode(0o600))
+                        .expect("the copied control file is owner-only");
+                }
             }
         }
         write_private(

@@ -174,6 +174,12 @@ impl TempDir {
         ));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("the test directory is creatable");
+        // Windows tests write identity keys, role files, boot credentials and session stores
+        // straight into this directory. Production writers protect every one of them; the test
+        // fixture directory must carry the same SYSTEM/Administrators-only DACL before the first
+        // write so those files inherit it instead of the runner temp directory's looser ACL.
+        #[cfg(windows)]
+        summrise_winsec::protect_dir(&path).expect("the test directory is protected");
         Self { path }
     }
 
