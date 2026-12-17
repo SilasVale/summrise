@@ -3,9 +3,13 @@ import type { Session } from "../api";
 import { exactMoment } from "../format";
 import {
   GROUP_REQUEST_MS,
+  HOST_UNREACHABLE_REASON,
   groupAction,
+  isGroupAddress,
   localMachineFacts,
+  mergeGroupFacts,
   parseGroupInfo,
+  parseGroupStatus,
   readGroupAudit,
   readGroupEpoch,
   readGroupFleet,
@@ -13,6 +17,7 @@ import {
   readGroupTokens,
   readLocalSnapshot,
   readLocalToolList,
+  unreachableReasonDetail,
   type FetchLike
 } from "../localApi";
 
@@ -29,20 +34,46 @@ function reply(status: number, body: unknown, statusText = ""): Response {
 const session = (extra: Partial<Session> = {}): Session =>
   ({ authenticated: true, via: "local", scope: "local", ...extra }) as Session;
 
+const GROUP_ADDRESS = "9f2c4e7a1b6d8f0a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a";
+
 const GROUP = {
   joined: true,
+  reachable: true,
+  host_peer_id: GROUP_ADDRESS,
+  role: "admin",
   group: {
     id: "grp-home-0001",
     name: "home",
-    host: "100.64.0.9:7738",
+    host: GROUP_ADDRESS,
     role: "admin",
     this_device_id: "dev-this-0001",
     members: [
       { id: "dev-this-0001", name: "workshop", online: true, role: "admin", last_seen_ms: 1_000 },
       { id: "dev-attic-0002", name: "attic", online: false, role: "member", last_seen_ms: 900 }
     ],
-    mcp: { local: "http://127.0.0.1:7777/mcp", group: "http://100.64.0.9:7738/mcp/all" }
+    mcp: { local: "http://127.0.0.1:7777/mcp", group: "http://127.0.0.1:7777/mcp/all" }
   }
+};
+
+/** The proxy's bounded host-down answer: joined membership, cached facts, empty member list. */
+const HOST_DOWN_STATUS = {
+  joined: true,
+  reachable: false,
+  cached: true,
+  host_peer_id: GROUP_ADDRESS,
+  group_name: "home",
+  role: "member",
+  this_device_id: "dev-this-0001",
+  host: GROUP_ADDRESS,
+  group: {
+    name: "home",
+    host: GROUP_ADDRESS,
+    role: "member",
+    this_device_id: "dev-this-0001",
+    members: [],
+    mcp: { local: "http://127.0.0.1:7777/mcp", group: "http://127.0.0.1:7777/mcp/all" }
+  },
+  mcp: { local: "http://127.0.0.1:7777/mcp", group: "http://127.0.0.1:7777/mcp/all" }
 };
 
 describe("local session facts", () => {
@@ -142,11 +173,11 @@ describe("group facts tolerance", () => {
     expect(info).toMatchObject({
       id: "grp-home-0001",
       name: "home",
-      host: "100.64.0.9:7738",
+      host: GROUP_ADDRESS,
       role: "admin",
       thisDeviceId: "dev-this-0001",
       mcpLocal: "http://127.0.0.1:7777/mcp",
-      mcpGroup: "http://100.64.0.9:7738/mcp/all"
+      mcpGroup: "http://127.0.0.1:7777/mcp/all"
     });
     expect(info.members.map((member) => [member.name, member.online, member.role])).toEqual([
       ["workshop", true, "admin"],
@@ -177,13 +208,86 @@ describe("group facts tolerance", () => {
 });
 
 describe("group reads", () => {
-  it("maps 404/405/501 and {joined:false} to not joined, and a joined document to GroupInfo", async () => {
+  it("maps 404/405/501 and {joined:false} to not joined, and a reachable joined document to GroupInfo", async () => {
     for (const status of [404, 405, 501]) {
       await expect(readGroupStatus(async () => reply(status, {}))).resolves.toEqual({ kind: "not_joined" });
     }
     await expect(readGroupStatus(async () => reply(200, { joined: false }))).resolves.toEqual({ kind: "not_joined" });
     const joined = await readGroupStatus(async () => reply(200, GROUP));
     expect(joined).toEqual({ kind: "joined", group: parseGroupInfo(GROUP) });
+    // A bare group document from an older proxy is still joined; a missing `reachable` is not down.
+    await expect(readGroupStatus(async () => reply(200, GROUP.group))).resolves.toEqual({
+      kind: "joined",
+      group: parseGroupInfo(GROUP.group)
+    });
+  });
+
+  it("treats 200 {joined:true, reachable:false} as unreachable with the cached facts it carried, never joined", async () => {
+    const read = await readGroupStatus(async () => reply(200, HOST_DOWN_STATUS));
+    expect(read.kind).toBe("unreachable");
+    if (read.kind !== "unreachable") return;
+    expect(read.reason).toBe(HOST_UNREACHABLE_REASON);
+    // The proxy's cached document has no group id and lists no members; what it does carry is
+    // parsed (name, group address, role, MCP endpoints) so the panel can show real facts.
+    expect(read.group).toMatchObject({
+      id: "—",
+      name: "home",
+      host: GROUP_ADDRESS,
+      role: "member",
+      members: [],
+      mcpLocal: "http://127.0.0.1:7777/mcp",
+      mcpGroup: "http://127.0.0.1:7777/mcp/all"
+    });
+    expect(parseGroupStatus(HOST_DOWN_STATUS)).toEqual(read);
+    // reachable:false without any group facts is still unreachable, but carries no facts.
+    expect(parseGroupStatus({ joined: true, reachable: false })).toEqual({
+      kind: "unreachable",
+      group: null,
+      reason: HOST_UNREACHABLE_REASON
+    });
+    // A bare auto-join candidate the host could not confirm is not joined at all.
+    await expect(
+      readGroupStatus(async () => reply(200, { joined: false, reachable: false, host_peer_id: GROUP_ADDRESS }))
+    ).resolves.toEqual({ kind: "not_joined" });
+    expect(parseGroupStatus(null)).toEqual({ kind: "not_joined" });
+    expect(parseGroupStatus({})).toEqual({ kind: "not_joined" });
+  });
+
+  it("merges unreachable cached facts over the last confirmed cache without inventing fields", () => {
+    const cached = parseGroupInfo(GROUP)!;
+    const returned = parseGroupStatus(HOST_DOWN_STATUS);
+    const merged = mergeGroupFacts(returned.kind === "unreachable" ? returned.group : null, cached)!;
+    // The live cache keeps the group id and member list the host-down document omits.
+    expect(merged.id).toBe("grp-home-0001");
+    expect(merged.members.map((member) => member.name)).toEqual(["workshop", "attic"]);
+    // The status answer stays authoritative for the facts it does carry.
+    expect(merged.name).toBe("home");
+    expect(merged.host).toBe(GROUP_ADDRESS);
+    expect(merged.role).toBe("member");
+    expect(merged.mcpGroup).toBe("http://127.0.0.1:7777/mcp/all");
+    // No cache: the returned facts are kept as they are; no facts either side: null.
+    expect(mergeGroupFacts(returned.kind === "unreachable" ? returned.group : null, null)).toEqual(
+      returned.kind === "unreachable" ? returned.group : null
+    );
+    expect(mergeGroupFacts(null, cached)).toEqual(cached);
+    expect(mergeGroupFacts(null, null)).toBeNull();
+  });
+
+  it("validates a group address as the host's 64-hex peer id, never an IP:port", () => {
+    expect(isGroupAddress(GROUP_ADDRESS)).toBe(true);
+    expect(isGroupAddress(`  ${GROUP_ADDRESS.toUpperCase()}  `)).toBe(true);
+    expect(isGroupAddress("100.64.0.9:7738")).toBe(false);
+    expect(isGroupAddress("100.64.0.9")).toBe(false);
+    expect(isGroupAddress("9f2c4e7a1b6d8f0a")).toBe(false);
+    expect(isGroupAddress(`${GROUP_ADDRESS}0`)).toBe(false);
+    expect(isGroupAddress("zzzz".repeat(16))).toBe(false);
+    expect(isGroupAddress("")).toBe(false);
+  });
+
+  it("keeps the ordinary reachable:false report out of the failure-reason parenthetical", () => {
+    expect(unreachableReasonDetail(HOST_UNREACHABLE_REASON)).toBe("");
+    expect(unreachableReasonDetail("")).toBe("");
+    expect(unreachableReasonDetail("the group host did not answer in time")).toBe("the group host did not answer in time");
   });
 
   it("names a refusing or unreachable group status read without throwing", async () => {
@@ -301,14 +405,16 @@ describe("group reads", () => {
 
   it("posts a group action and separates unavailable, refused and accepted", async () => {
     const fetchFn = vi.fn<FetchLike>(async () => reply(200, { ok: true }));
-    await expect(groupAction("/api/group/join", { code: "abc", host: "h" }, fetchFn)).resolves.toEqual({
+    await expect(
+      groupAction("/api/group/join", { host_peer_id: GROUP_ADDRESS, code: "abc" }, fetchFn)
+    ).resolves.toEqual({
       kind: "ok",
       value: { ok: true }
     });
     const [url, init] = fetchFn.mock.calls[0]!;
     expect(url).toBe("/api/group/join");
     expect(init?.method).toBe("POST");
-    expect(JSON.parse(String(init?.body))).toEqual({ code: "abc", host: "h" });
+    expect(JSON.parse(String(init?.body))).toEqual({ host_peer_id: GROUP_ADDRESS, code: "abc" });
     await expect(groupAction("/api/group/leave", {}, async () => reply(404, {}))).resolves.toEqual({
       kind: "unavailable"
     });

@@ -322,7 +322,7 @@
 }
 
 .lf-foot-group { margin: 0; font-size: 12px; font-weight: 600; color: var(--lf-ink); }
-.lf-foot-meta { margin: 0; }
+.lf-foot-meta { margin: 0; overflow-wrap: anywhere; }
 .lf-foot-warn { color: var(--lf-warn-text); }
 
 .lf-link {
@@ -656,6 +656,7 @@ button.lf-chip:hover { background: var(--lf-surface); }
 
 .lf-form { display: grid; gap: 10px; justify-items: start; max-width: 420px; }
 .lf-form label { display: grid; gap: 4px; width: 100%; font-size: 12px; font-weight: 500; color: var(--lf-ink); }
+.lf-form .lf-field-help { font-weight: 400; font-size: 11px; line-height: 1.45; }
 .lf-form-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; max-width: none; }
 .lf-form-row label { width: min(260px, 100%); }
 .lf-shell input[type="text"],
@@ -800,7 +801,7 @@ button.lf-chip:hover { background: var(--lf-surface); }
 .lf-member-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--lf-line); border-radius: 8px; font-size: 12px; }
 .lf-member-name { font-weight: 600; }
 .lf-code-result { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--lf-line); border-radius: 10px; background: var(--lf-surface); }
-.lf-code-result code { font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+.lf-code-result code { font-family: var(--font-mono); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .lf-modal-foot { display: flex; justify-content: flex-end; padding-top: 4px; }
 
 /* ── MCP client card ─────────────────────────────────────────────────────────────────────── */

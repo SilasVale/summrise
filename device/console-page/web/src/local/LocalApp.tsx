@@ -26,15 +26,18 @@ import type { LocalRoute, LocalTab } from "../localRoutes";
 import logoUrl from "../logo.svg";
 import {
   localMachineFacts,
+  mergeGroupFacts,
   parseGroupInfo,
   readGroupAudit,
   readGroupFleet,
   readGroupStatus,
   readLocalSnapshot,
+  unreachableReasonDetail,
   type FetchLike,
   type GroupAuditLine,
   type GroupInfo,
   type GroupMachine,
+  type GroupStatusRead,
   type LocalSnapshot
 } from "../localApi";
 import { navigate } from "../navigation";
@@ -59,6 +62,14 @@ import { LocalGroupPanel, LocalOnboarding, type LocalGroupState, type PanelView 
 import "./local.css";
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
+
+/**
+ * How often the page re-checks membership while joined. The host going down while the page stays
+ * open must flip the page to the cached unreachable state without waiting for a manual Retry, and
+ * the same read runs on window focus / visibility change. Tests inject a short interval through
+ * the `statusRefreshMs` prop (or drive the focus event directly).
+ */
+export const GROUP_STATUS_REFRESH_MS = 20_000;
 
 const RAIL_ICONS: Record<LocalTab | "overview" | "machines" | "activity" | "access", string> = {
   terminal: "M4 5h16v14H4zM7.5 9l3 3-3 3M12.5 15h4",
@@ -118,8 +129,21 @@ function surfacePlainSentence(group: GroupInfo | null, remote: boolean, reachabl
   return `Same page, same origin: machine tabs always work; Fleet appears because this machine joined group "${group.name}".`;
 }
 
-export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fetchFn?: FetchLike }) {
+export function LocalApp({
+  session,
+  fetchFn: fetchProp,
+  statusRefreshMs
+}: {
+  session: Session;
+  fetchFn?: FetchLike;
+  /** Membership refresh interval while joined; defaults to {@link GROUP_STATUS_REFRESH_MS}. */
+  statusRefreshMs?: number;
+}) {
   const fetchFn = useMemo(() => fetchProp ?? defaultFetch, [fetchProp]);
+  const refreshMs =
+    typeof statusRefreshMs === "number" && Number.isFinite(statusRefreshMs) && statusRefreshMs > 0
+      ? statusRefreshMs
+      : GROUP_STATUS_REFRESH_MS;
   const facts = useMemo(() => localMachineFacts(session), [session]);
   const thisId = facts.id;
   // The reused tab components read these two module signals synchronously on first render.
@@ -145,7 +169,8 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
   const [audit, setAudit] = useState<GroupListState<GroupAuditLine>>(emptyGroupList());
   const [groupRefreshing, setGroupRefreshing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const groupSeq = useRef(0);
+  const statusFlight = useRef<Promise<GroupStatusRead> | null>(null);
+  const mountedRef = useRef(true);
   const fleetSeq = useRef(0);
   const auditSeq = useRef(0);
   const menuSummaryRef = useRef<HTMLElement | null>(null);
@@ -160,42 +185,14 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
   const hasGroup = groupContext !== null;
   const onboarding = !onboarded && groupState.state === "local";
 
-  const loadGroup = useCallback(
-    async (mode: "initial" | "retry" = "initial") => {
-      const seq = ++groupSeq.current;
-      if (mode === "initial") setGroupState({ state: "checking" });
-      else setGroupRefreshing(true);
-      const result = await readGroupStatus(fetchFn);
-      if (seq !== groupSeq.current) return;
-      setGroupRefreshing(false);
-      if (result.kind === "joined") {
-        setGroupState({ state: "joined", group: result.group });
-        writeCachedGroup(result.group);
-        return;
-      }
-      if (result.kind === "not_joined") {
-        setGroupState({ state: "local" });
-        writeCachedGroup(null);
-        return;
-      }
-      setGroupState({ state: "unreachable", group: parseGroupInfo(readCachedGroup()), reason: result.reason });
-    },
-    [fetchFn]
-  );
-
-  useEffect(() => {
-    void loadGroup("initial");
-  }, [loadGroup]);
-
-  // The local snapshot only feeds the Access/MCP card and the version fallback; failure is null.
-  useEffect(() => {
-    let live = true;
-    void readLocalSnapshot(fetchFn).then((read) => {
-      if (live && read !== null) setSnapshot(read);
-    });
-    return () => {
-      live = false;
-    };
+  /** One status read at a time: boot, Retry, focus and post-action reads share the in-flight one. */
+  const readStatus = useCallback((): Promise<GroupStatusRead> => {
+    if (statusFlight.current === null) {
+      statusFlight.current = readGroupStatus(fetchFn).finally(() => {
+        statusFlight.current = null;
+      });
+    }
+    return statusFlight.current;
   }, [fetchFn]);
 
   const loadFleet = useCallback(async () => {
@@ -218,6 +215,119 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
     else setAudit({ state: "failed", items: [], reason: result.reason });
   }, [fetchFn]);
 
+  /**
+   * Apply one membership answer. `joined` carries live facts; `unreachable` (the proxy's 200
+   * `{joined:true, reachable:false}`) keeps the cached facts from the answer merged over the local
+   * cache and is never treated as joined, so live Fleet reads stay suppressed; `not_joined` returns
+   * to local only; a transport failure is unreachable from the last confirmed cache.
+   */
+  const applyStatus = useCallback(
+    (result: GroupStatusRead, reloadFleet = false) => {
+      if (result.kind === "joined") {
+        setGroupState({ state: "joined", group: result.group });
+        writeCachedGroup(result.group);
+        // A machine that is in a group has passed first-run setup even if the flag was cleared.
+        setOnboarded(true);
+        writeOnboarded(true);
+        if (reloadFleet) {
+          void loadFleet();
+          void loadAudit();
+        }
+        return;
+      }
+      if (result.kind === "not_joined") {
+        setGroupState({ state: "local" });
+        writeCachedGroup(null);
+        return;
+      }
+      if (result.kind === "unreachable") {
+        // The reachable:false answer is authoritative for name/address/role; the page's own cache
+        // still carries the group id and member list the proxy could not echo while the host is down.
+        const info = mergeGroupFacts(result.group, parseGroupInfo(readCachedGroup()));
+        if (info !== null) writeCachedGroup(info);
+        setGroupState({ state: "unreachable", group: info, reason: result.reason });
+        return;
+      }
+      setGroupState({
+        state: "unreachable",
+        group: parseGroupInfo(readCachedGroup()),
+        reason: result.reason
+      });
+    },
+    [loadFleet, loadAudit]
+  );
+
+  const loadGroup = useCallback(
+    async (mode: "initial" | "retry" | "refresh" = "initial") => {
+      // A background refresh skips when a read is already in flight; boot/retry ride the same
+      // promise instead of opening a second request, so status reads never overlap.
+      if (mode === "refresh" && statusFlight.current !== null) return;
+      if (mode === "initial") setGroupState({ state: "checking" });
+      else if (mode === "retry") setGroupRefreshing(true);
+      let result: GroupStatusRead;
+      try {
+        result = await readStatus();
+      } catch (cause) {
+        result = { kind: "failed", reason: cause instanceof Error ? cause.message : String(cause) };
+      } finally {
+        if (mode === "retry") setGroupRefreshing(false);
+      }
+      if (!mountedRef.current) return;
+      applyStatus(result);
+    },
+    [applyStatus, readStatus]
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    void loadGroup("initial");
+  }, [loadGroup]);
+
+  // Membership self-refresh while joined: the periodic tick plus window focus / visibility change
+  // let a host that goes down while the page is open flip to the cached unreachable state with no
+  // manual Retry. A hidden tab skips ticks, unmount clears the timer and listeners, and the shared
+  // in-flight read above keeps a tick from overlapping a foreground refresh.
+  useEffect(() => {
+    if (!joined) return;
+    const visible = () =>
+      typeof document === "undefined" || (document.visibilityState !== "hidden" && !document.hidden);
+    const timer = window.setInterval(() => {
+      if (!visible()) return;
+      void loadGroup("refresh");
+    }, refreshMs);
+    const onFocus = () => {
+      if (!visible()) return;
+      void loadGroup("refresh");
+    };
+    const onVisibility = () => {
+      if (visible()) void loadGroup("refresh");
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [joined, refreshMs, loadGroup]);
+
+  // The local snapshot only feeds the Access/MCP card and the version fallback; failure is null.
+  useEffect(() => {
+    let live = true;
+    void readLocalSnapshot(fetchFn).then((read) => {
+      if (live && read !== null) setSnapshot(read);
+    });
+    return () => {
+      live = false;
+    };
+  }, [fetchFn]);
+
   // Fleet reads run only while joined; a failed group read never blocks a machine tab.
   useEffect(() => {
     if (!joined) {
@@ -237,19 +347,15 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
   }, []);
 
   const refreshAfterChange = useCallback(async () => {
-    const result = await readGroupStatus(fetchFn);
-    if (result.kind === "joined") {
-      setGroupState({ state: "joined", group: result.group });
-      writeCachedGroup(result.group);
-      void loadFleet();
-      void loadAudit();
-    } else if (result.kind === "not_joined") {
-      setGroupState({ state: "local" });
-      writeCachedGroup(null);
-    } else {
-      setGroupState({ state: "unreachable", group: parseGroupInfo(readCachedGroup()), reason: result.reason });
+    let result: GroupStatusRead;
+    try {
+      result = await readStatus();
+    } catch (cause) {
+      result = { kind: "failed", reason: cause instanceof Error ? cause.message : String(cause) };
     }
-  }, [fetchFn, loadFleet, loadAudit]);
+    if (!mountedRef.current) return;
+    applyStatus(result, true);
+  }, [applyStatus, readStatus]);
 
   // ── Address: one derived route, remembered locally, legacy hashes redirected ────────────────
   // Fleet routing follows group context (joined or cached-unreachable) so a Fleet bookmark survives
@@ -468,7 +574,7 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
               go({ kind: "fleet", page: "overview" }, "enter");
             }}
             onLeft={leaveGroup}
-            onChanged={() => void refreshAfterChange()}
+            onChanged={() => refreshAfterChange()}
           />
         )}
       </div>
@@ -476,6 +582,10 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
   }
 
   const groupStatusValue = groupState.state;
+  // The proxy's 200 `reachable:false` has no message of its own ("host not answering" is the whole
+  // statement); a transport failure's reason is worth showing in parentheses.
+  const downReason = groupState.state === "unreachable" ? unreachableReasonDetail(groupState.reason) : "";
+  const downDetail = downReason !== "" ? ` (${downReason})` : "";
   const groupChip =
     group !== null ? (
       <button type="button" className="lf-chip lf-chip-group" data-lf-group-chip="true" onClick={() => openPanel("group")}>
@@ -506,6 +616,7 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
       data-lf-shell="true"
       data-group-state={groupStatusValue}
       data-onboarding="false"
+      data-lf-status-refresh-ms={refreshMs}
     >
       {skipLink}
       <aside className="lf-rail" aria-label="Summrise navigation">
@@ -589,7 +700,7 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
           {group !== null ? (
             <>
               <p className="lf-foot-group">Group: {group.name}</p>
-              <p className="lf-foot-meta">Host: {group.host}</p>
+              <p className="lf-foot-meta">Group address: {group.host}</p>
               <p className="lf-foot-meta">
                 {roleLabel(group.role)} · {group.members.length} machine{group.members.length === 1 ? "" : "s"}
               </p>
@@ -597,6 +708,9 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
           ) : groupState.state === "unreachable" && groupState.group !== null ? (
             <>
               <p className="lf-foot-group">Group: {groupState.group.name}</p>
+              {groupState.group.host !== "—" && (
+                <p className="lf-foot-meta">Group address: {groupState.group.host}</p>
+              )}
               <p className="lf-foot-meta lf-foot-warn">Unreachable · cached info</p>
               <button type="button" className="lf-link" onClick={() => openPanel("group")}>
                 Open group panel →
@@ -698,6 +812,23 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
               )}
             </header>
 
+            {groupState.state === "unreachable" && (
+              <div className="lf-error" role="alert" data-lf-host-down="true">
+                <span>
+                  The group host is not answering right now{downDetail}. Local machine tabs keep working; cached
+                  group facts stay in the group panel.
+                </span>
+                <button
+                  type="button"
+                  className="lf-btn lf-btn-small"
+                  disabled={groupRefreshing}
+                  onClick={() => void loadGroup("retry")}
+                >
+                  {groupRefreshing ? "Retrying…" : "Retry"}
+                </button>
+              </div>
+            )}
+
             <nav className="lf-tabs" aria-label="Machine workspace">
               {LOCAL_TABS.map((tab) => (
                 <button
@@ -791,9 +922,8 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
               <div className="lf-stack" data-lf-fleet-page={route.page} data-lf-fleet-unreachable="true">
                 <div className="lf-error" role="alert" data-lf-fleet-error="true">
                   <span>
-                    The group host is not answering right now
-                    {groupState.state === "unreachable" && groupState.reason !== "" ? ` (${groupState.reason})` : ""}. Cached
-                    group facts stay in the group panel; Fleet reads resume when the host returns.
+                    The group host is not answering right now{downDetail}. Cached group facts stay in the
+                    group panel; Fleet reads resume when the host returns.
                   </span>
                   <button
                     type="button"
@@ -833,7 +963,7 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
                 onRetryFleet={() => void loadFleet()}
                 onOpenMachine={openMachine}
                 onAddMachine={() => openPanel("add")}
-                onChanged={() => void refreshAfterChange()}
+                onChanged={() => refreshAfterChange()}
                 fetchFn={fetchFn}
               />
             )}
@@ -854,7 +984,7 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
                 tokenCommand={snapshot?.tokenCommand ?? null}
                 groupEndpoint={groupEndpoint}
                 fetchFn={fetchFn}
-                onChanged={() => void refreshAfterChange()}
+                onChanged={() => refreshAfterChange()}
                 onOpenGroupPanel={() => openPanel("group")}
               />
             )}
@@ -884,7 +1014,7 @@ export function LocalApp({ session, fetchFn: fetchProp }: { session: Session; fe
             go({ kind: "fleet", page: "overview" }, "enter");
           }}
           onLeft={leaveGroup}
-          onChanged={() => void refreshAfterChange()}
+          onChanged={() => refreshAfterChange()}
         />
       )}
     </div>

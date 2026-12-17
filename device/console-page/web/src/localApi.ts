@@ -2,13 +2,16 @@
  * The local-first page's data layer: local session facts, the group proxy client, and the local
  * MCP reads the shell itself needs.
  *
- * **GROUP ENDPOINTS ARE TOLERATED, NOT ASSUMED (slice 1).** The self-hosted group backend lands in
- * a later slice; the page still builds the whole join/create/group surface against the proxy
- * contract in design 2026-12-17 §5.3, so the day the backend answers the same page works. Until
- * then:
+ * **GROUP ENDPOINTS ARE TOLERATED, NOT ASSUMED.** The page is the consumer of the loopback
+ * `/api/group/*` proxy (design 2026-12-17 §5.3); the proxy shapes its answers for this module:
  *   - `GET /api/group/status` 404/405/501 (or `{joined:false}`) is **not joined**: no Fleet nav,
  *     no error banner, nothing stuck on "Reading…".
- *   - any other refusal/timeout on a read is **failed**: named reason + Retry, bounded by
+ *   - `200 {joined:true, reachable:true, group:{…}}` is **joined**: the host answered and the group
+ *     facts are live.
+ *   - `200 {joined:true, reachable:false, group:{…}}` is **unreachable**, not joined: the host did
+ *     not answer, so the page keeps the cached facts from that document (merged with the last known
+ *     local cache) and draws an explicit host error + Retry, while Fleet reads stay suppressed.
+ *   - any other refusal/timeout on a read is **failed**: a named reason + Retry, bounded by
  *     {@link GROUP_REQUEST_MS} so a silent host can never hold a pill or a page in loading.
  *   - an action's 404/405/501 is **unavailable**: the panel says the group service is not on this
  *     machine yet, explicitly.
@@ -28,6 +31,30 @@ const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
 /** How long a group read or action may stay silent before it becomes a named failure. */
 export const GROUP_REQUEST_MS = import.meta.env.MODE === "test" ? 400 : 5_000;
+
+/**
+ * The group address: the host's 64-hex mesh peer id shown in the host's Group panel. It is not an
+ * IP address and carries no port; the join form validates it before sending a join request.
+ */
+export const GROUP_ADDRESS_PATTERN = /^[0-9a-f]{64}$/i;
+
+export function isGroupAddress(value: string): boolean {
+  return GROUP_ADDRESS_PATTERN.test(value.trim());
+}
+
+/**
+ * The reason the page carries for a `200 {joined:true, reachable:false}` status answer. The proxy
+ * has no message on that shape: "joined but unreachable" is the whole statement, and the page's
+ * host-down copy already says it, so {@link unreachableReasonDetail} keeps it out of the
+ * parenthetical while still showing a real transport failure's own sentence.
+ */
+export const HOST_UNREACHABLE_REASON = "the group host is not answering";
+
+/** A failure's own sentence, or `""` for the ordinary reachable:false status report. */
+export function unreachableReasonDetail(reason: string): string {
+  const text = reason.trim();
+  return text !== "" && text !== HOST_UNREACHABLE_REASON ? text : "";
+}
 /** Bound on the local `/api/panel` snapshot read (Access card facts). */
 const SNAPSHOT_REQUEST_MS = import.meta.env.MODE === "test" ? 400 : 8_000;
 /** Bound on the local `tools/list` read (Tools tab catalogue). */
@@ -239,7 +266,12 @@ export function parseGroupMember(value: unknown): GroupMember | null {
   };
 }
 
-/** Parse the group membership document from `/api/group/status` (or a cached copy). */
+/**
+ * Parse the group facts inside a `/api/group/status` answer (or a cached copy). This reads facts,
+ * not membership: `{joined:true, reachable:false}` carries the cached group facts and parses here
+ * too, while {@link parseGroupStatus} is what decides that such an answer is **unreachable**, not
+ * joined. A `{joined:false}` document has no facts and returns null.
+ */
 export function parseGroupInfo(value: unknown): GroupInfo | null {
   if (!isObject(value)) return null;
   if (value.joined === false) return null;
@@ -282,19 +314,80 @@ export function parseGroupInfo(value: unknown): GroupInfo | null {
 
 export type GroupStatusRead =
   | { kind: "joined"; group: GroupInfo }
+  | { kind: "unreachable"; group: GroupInfo | null; reason: string }
   | { kind: "not_joined" }
   | { kind: "failed"; reason: string };
 
+/** Whether a status document carries any group facts at all (an unreachable status may carry none). */
+function groupFactsPresent(value: Record<string, unknown>): boolean {
+  const nested = isObject(value.group) ? value.group : null;
+  if (nested !== null) {
+    if (trimmed(nested.id) !== "" || trimmed(nested.name) !== "" || trimmed(nested.host) !== "") return true;
+    if (Array.isArray(nested.members) && nested.members.length > 0) return true;
+  }
+  return (
+    trimmed(value.group_id) !== "" ||
+    trimmed(value.group_name) !== "" ||
+    trimmed(value.host_peer_id) !== "" ||
+    trimmed(value.host) !== ""
+  );
+}
+
 /**
- * Read this machine's membership. 404/405/501 and `{joined:false}` are not joined; a slow,
+ * Parse one `/api/group/status` answer. The proxy contract has three 200 shapes: joined with live
+ * facts, joined-but-host-unreachable with cached facts (`reachable:false`, never treated as
+ * joined), and `{joined:false}` for not joined. A bare group document (older proxy) still parses
+ * as joined so a tolerated shape does not become a blank page.
+ */
+export function parseGroupStatus(value: unknown): GroupStatusRead {
+  if (!isObject(value)) return { kind: "not_joined" };
+  if (value.joined === false) return { kind: "not_joined" };
+  if (value.joined === true && value.reachable === false) {
+    const group = parseGroupInfo(value);
+    return {
+      kind: "unreachable",
+      group: group !== null && groupFactsPresent(value) ? group : null,
+      reason: HOST_UNREACHABLE_REASON
+    };
+  }
+  const info = parseGroupInfo(value);
+  return info === null ? { kind: "not_joined" } : { kind: "joined", group: info };
+}
+
+/**
+ * Fill the facts an unreachable status could not carry from the last confirmed local cache.
+ *
+ * The proxy's `reachable:false` document is authoritative for the group's name, address and role,
+ * but it may omit the group id and lists no members while the host is down. The page's own cache
+ * (written on every live status) still has them, so the cached group panel keeps its id and
+ * member list instead of dropping to "—" / empty for the duration of an outage. Nothing is
+ * invented: a field stays empty when neither source has it.
+ */
+export function mergeGroupFacts(returned: GroupInfo | null, cached: GroupInfo | null): GroupInfo | null {
+  if (returned === null) return cached;
+  if (cached === null) return returned;
+  return {
+    id: returned.id !== "—" ? returned.id : cached.id,
+    name: returned.name,
+    host: returned.host !== "—" ? returned.host : cached.host,
+    role: returned.role,
+    thisDeviceId: returned.thisDeviceId ?? cached.thisDeviceId,
+    members: returned.members.length > 0 ? returned.members : cached.members,
+    mcpLocal: returned.mcpLocal ?? cached.mcpLocal,
+    mcpGroup: returned.mcpGroup ?? cached.mcpGroup
+  };
+}
+
+/**
+ * Read this machine's membership. 404/405/501 and `{joined:false}` are not joined; a 200
+ * `{joined:true, reachable:false}` is `unreachable` with the cached group facts it carried; a slow,
  * unreachable or refusing service is `failed` with a sentence the page can name and retry.
  */
 export async function readGroupStatus(fetchFn: FetchLike = defaultFetch): Promise<GroupStatusRead> {
   const answer = await groupRequest<unknown>("/api/group/status", { method: "GET" }, fetchFn);
   if (answer.kind === "unavailable") return { kind: "not_joined" };
   if (answer.kind === "failed") return { kind: "failed", reason: answer.reason };
-  const info = parseGroupInfo(answer.value);
-  return info === null ? { kind: "not_joined" } : { kind: "joined", group: info };
+  return parseGroupStatus(answer.value);
 }
 
 export type GroupMachine = {

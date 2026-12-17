@@ -2,7 +2,7 @@
  * Onboarding and the group panel (design 2026-12-17 §3.3).
  *
  * Onboarding is the first-run card with three choices: use this machine only, create a group on
- * this machine, or join a group through its host's private address and a one-time code. The group
+ * this machine, or join a group through its group address (the host's 64-hex peer id) and a one-time code. The group
  * panel is the overlay the topbar group chip opens, not a destination: it carries the group facts,
  * members, both MCP endpoints and the admin-gated actions, and when not joined it is where create
  * and join live.
@@ -31,7 +31,7 @@ import type {
   LocalMachineFacts,
   LocalSnapshot
 } from "../localApi";
-import { groupAction, readGroupStatus } from "../localApi";
+import { groupAction, isGroupAddress, readGroupStatus, unreachableReasonDetail } from "../localApi";
 
 export type LocalGroupState =
   | { state: "checking" }
@@ -133,7 +133,7 @@ export function LocalGroupPanel({
   onRetryStatus: () => void;
   onJoined: (group: GroupInfo) => void;
   onLeft: () => void;
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
 }) {
   const joined = groupState.state === "joined" ? groupState.group : null;
   const cached = groupState.state === "unreachable" ? groupState.group : null;
@@ -148,11 +148,16 @@ export function LocalGroupPanel({
   const [groupName, setGroupName] = useState("");
   const [joinHost, setJoinHost] = useState("");
   const [joinCode, setJoinCode] = useState("");
+  const [joinAddressInvalid, setJoinAddressInvalid] = useState(false);
   const [renameTo, setRenameTo] = useState(group?.name ?? "");
   const [pairCode, setPairCode] = useState("");
   const [enroll, setEnroll] = useState<{ host: string; code: string; expiresAtMs: number | null } | null>(null);
-  const [pairing, setPairing] = useState<{ code: string; expiresAtMs: number | null } | null>(null);
+  const [pairing, setPairing] = useState<{ code: string; host: string; expiresAtMs: number | null } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // A transport failure's own sentence is worth showing; the proxy's plain reachable:false report
+  // has no extra detail to add to the host-down copy.
+  const unreachableDetail = unreachable ? unreachableReasonDetail(groupState.state === "unreachable" ? groupState.reason : "") : "";
+  const downColon = unreachableDetail !== "" ? `: ${unreachableDetail}` : "";
   // The panel's first focusable action can be destructive ("Leave group" for a member), so the
   // dialog opens on its neutral Close instead: one Tab reaches the actions, Enter cannot confirm.
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -169,16 +174,19 @@ export function LocalGroupPanel({
   }, [view]);
   useEffect(() => {
     if (group !== null) setRenameTo(group.name);
-  }, [group]);
+  }, [group?.name]);
 
-  const failureOf = (action: "create" | "join" | "leave" | "rename" | "enroll" | "pair" | "remove", result: GroupActionResult): PanelError => {
+  const failureOf = (action: string, result: GroupActionResult): PanelError => {
     if (result.kind === "unavailable") {
       return {
         message: "The group service is not available on this machine yet (HTTP 404). Nothing was changed."
       };
     }
     if (result.kind === "failed" && result.status === 403) {
-      return { message: "Only a group admin can do that on this group. Ask an admin to pair this machine as admin." };
+      return {
+        message:
+          "Only a group admin can do that on this group. Ask an admin for a pairing code and redeem it from the group panel."
+      };
     }
     return {
       message: `The group host refused this ${action}: ${result.kind === "failed" ? result.reason : "no answer"}.`
@@ -222,8 +230,17 @@ export function LocalGroupPanel({
     const host = joinHost.trim();
     const code = joinCode.trim();
     if (host === "" || code === "") return;
+    if (!isGroupAddress(host)) {
+      setJoinAddressInvalid(true);
+      setError({
+        message:
+          "The group address must be the group host's 64-character peer id (hex digits), shown in its Group panel. An IP address or port is not a group address. Nothing was sent."
+      });
+      return;
+    }
+    setJoinAddressInvalid(false);
     void run(async () => {
-      const result = await groupAction("/api/group/join", { host, code }, fetchFn);
+      const result = await groupAction("/api/group/join", { host_peer_id: host, code }, fetchFn);
       if (result.kind === "ok") {
         await confirmJoined();
         return;
@@ -253,10 +270,14 @@ export function LocalGroupPanel({
       const result = await groupAction("/api/group/pair", {}, fetchFn);
       if (result.kind === "ok") {
         const parsed = codeField(result.value);
-        setPairing({ code: parsed.code, expiresAtMs: parsed.expiresAtMs });
+        setPairing({
+          code: parsed.code,
+          host: parsed.host ?? group?.host ?? "—",
+          expiresAtMs: parsed.expiresAtMs
+        });
         return;
       }
-      setError({ ...failureOf("pair", result), retry: () => submitPairIssue() });
+      setError({ ...failureOf("admin pairing", result), retry: () => submitPairIssue() });
     });
   };
 
@@ -268,10 +289,10 @@ export function LocalGroupPanel({
       if (result.kind === "ok") {
         setPairCode("");
         setNotice("Pairing code redeemed. This machine is now a group admin.");
-        onChanged();
+        await onChanged();
         return;
       }
-      setError({ ...failureOf("pair", result), retry: () => submitPairRedeem() });
+      setError({ ...failureOf("pairing code", result), retry: () => submitPairRedeem() });
     });
   };
 
@@ -328,7 +349,7 @@ export function LocalGroupPanel({
           <>
             <GroupError
               slot="group"
-              message={`The group host did not answer: ${groupState.state === "unreachable" ? groupState.reason : "no answer"}. Local machine tabs still work.`}
+              message={`The group host did not answer${downColon}. Local machine tabs still work.`}
               onRetry={onRetryStatus}
             />
             <p className="lf-muted">No cached group facts are available; once the host answers, the group appears here.</p>
@@ -367,15 +388,21 @@ export function LocalGroupPanel({
           }}
         >
           <label>
-            <span>Host private address</span>
+            <span>Group address</span>
             <input
               value={joinHost}
-              onChange={(event) => setJoinHost(event.target.value)}
-              placeholder="e.g. 100.85.163.159:8443"
-              aria-label="Host private address"
+              onChange={(event) => {
+                setJoinHost(event.target.value);
+                setJoinAddressInvalid(false);
+              }}
+              placeholder="64-character peer id of the group host"
+              aria-label="Group address"
+              aria-invalid={joinAddressInvalid || undefined}
+              autoComplete="off"
               spellCheck={false}
               disabled={busy}
             />
+            <span className="lf-muted lf-field-help">The host machine&rsquo;s 64-character peer id, shown in its Group panel.</span>
           </label>
           <label>
             <span>One-time code</span>
@@ -400,8 +427,8 @@ export function LocalGroupPanel({
             <section className="lf-panel-section" aria-labelledby="lf-create-group">
               <h3 id="lf-create-group">Create a group</h3>
               <p className="lf-muted">
-                Make this machine the group host. Other machines join over your private network
-                with its address and a one-time code. This machine becomes the first admin.
+                Make this machine the group host. Other machines join with this group&rsquo;s
+                address and a one-time code. This machine becomes the first admin.
               </p>
               {createForm}
             </section>
@@ -409,8 +436,8 @@ export function LocalGroupPanel({
             <section className="lf-panel-section" aria-labelledby="lf-join-group">
               <h3 id="lf-join-group">Join a group</h3>
               <p className="lf-muted">
-                Enter the host&rsquo;s private address and a one-time code from an admin. This
-                machine appears in the group and gains the Fleet pages.
+                Enter the group address shown in the group host&rsquo;s Group panel and a one-time
+                code from an admin. This machine appears in the group and gains the Fleet pages.
               </p>
               {joinForm}
             </section>
@@ -419,20 +446,21 @@ export function LocalGroupPanel({
               <section className="lf-panel-section" aria-labelledby="lf-create-group">
                 <h3 id="lf-create-group">Create a group</h3>
                 <p className="lf-muted">
-                  Make this machine the group host; others join with its address and a one-time code.
+                  Make this machine the group host; others join with its group address and a one-time code.
                 </p>
                 {createForm}
               </section>
               <section className="lf-panel-section" aria-labelledby="lf-join-group">
                 <h3 id="lf-join-group">Join a group</h3>
                 <p className="lf-muted">
-                  Enter the host&rsquo;s private address and a one-time code from an admin.
+                  Enter the group address shown in the host&rsquo;s Group panel and a one-time code from an admin.
                 </p>
                 {joinForm}
               </section>
               <p className="lf-muted">
                 A group is private and self-hosted: one of your machines runs the group host, and
-                the others join over your own network. There is no account and no public console.
+                the others join with its group address and a one-time code. There is no account
+                and no public console.
               </p>
             </>
           )}
@@ -448,7 +476,7 @@ export function LocalGroupPanel({
           <h3>Add machine</h3>
           <p className="lf-muted">
             On the new machine, open Summrise and choose <strong>Join a group</strong>, then enter
-            this address and the one-time code below. The code is single use and expires shortly.
+            this group address and the one-time code below. The code is single use and expires shortly.
           </p>
           {error !== null && <GroupError slot="group" message={error.message} onRetry={error.retry} />}
           {enroll === null ? (
@@ -461,7 +489,7 @@ export function LocalGroupPanel({
           ) : (
             <div className="lf-code-result" data-lf-enroll-code>
               <dl className="lf-facts">
-                <div><dt>Host address</dt><dd><code>{enroll.host}</code></dd></div>
+                <div><dt>Group address</dt><dd><code>{enroll.host}</code></dd></div>
                 <div><dt>One-time code</dt><dd><code data-lf-enroll-code-value>{enroll.code === "" ? "—" : enroll.code}</code></dd></div>
               </dl>
               <p className="lf-muted">{expirySentence(enroll.expiresAtMs)}</p>
@@ -486,25 +514,35 @@ export function LocalGroupPanel({
           </p>
           {error !== null && <GroupError slot="group" message={error.message} onRetry={error.retry} />}
           {notice !== null && <p className="lf-notice" role="status">{notice}</p>}
-          <section className="lf-panel-section" aria-labelledby="lf-pair-issue">
-            <h4 id="lf-pair-issue">Issue a code (admin)</h4>
-            {pairing === null ? (
-              <div className="lf-actions-row">
-                <button type="button" className="lf-btn" disabled={busy || !admin || unreachable} onClick={submitPairIssue}>
-                  {busy ? "Issuing…" : "Issue pairing code"}
-                </button>
-                {!admin && <span className="lf-gated-note">Only a group admin can issue a pairing code.</span>}
-              </div>
-            ) : (
-              <div className="lf-code-result" data-lf-pair-code>
-                <p>Pairing code: <code data-lf-pair-code-value>{pairing.code === "" ? "—" : pairing.code}</code></p>
-                <p className="lf-muted">{expirySentence(pairing.expiresAtMs)}</p>
-                <button type="button" className="lf-btn lf-btn-small" onClick={() => setPairing(null)}>Issue another</button>
-              </div>
-            )}
-          </section>
+          {admin && (
+            <section className="lf-panel-section" aria-labelledby="lf-pair-issue">
+              <h4 id="lf-pair-issue">Issue a code (admin)</h4>
+              {pairing === null ? (
+                <div className="lf-actions-row">
+                  <button type="button" className="lf-btn" disabled={busy || unreachable} onClick={submitPairIssue}>
+                    {busy ? "Issuing…" : "Issue pairing code"}
+                  </button>
+                </div>
+              ) : (
+                <div className="lf-code-result" data-lf-pair-code>
+                  <dl className="lf-facts">
+                    <div><dt>Group address</dt><dd><code data-lf-pair-host="true">{pairing.host === "" ? "—" : pairing.host}</code></dd></div>
+                    <div><dt>Pairing code</dt><dd><code data-lf-pair-code-value="true">{pairing.code === "" ? "—" : pairing.code}</code></dd></div>
+                  </dl>
+                  <p className="lf-muted">{expirySentence(pairing.expiresAtMs)}</p>
+                  <button type="button" className="lf-btn lf-btn-small" onClick={() => setPairing(null)}>Issue another</button>
+                </div>
+              )}
+            </section>
+          )}
+          {!admin && (
+            <p className="lf-gated-note">
+              Only a group admin can issue a pairing code. Enter the code an admin gives you below to
+              make this machine a group admin.
+            </p>
+          )}
           <section className="lf-panel-section" aria-labelledby="lf-pair-redeem">
-            <h4 id="lf-pair-redeem">Redeem a code on this machine</h4>
+            <h4 id="lf-pair-redeem">Redeem admin pairing code</h4>
             <form
               className="lf-form lf-form-row"
               onSubmit={(event) => {
@@ -524,7 +562,7 @@ export function LocalGroupPanel({
                 />
               </label>
               <button type="submit" className="lf-btn" disabled={busy || unreachable || pairCode.trim() === ""}>
-                {busy ? "Working…" : "Pair this machine"}
+                {busy ? "Working…" : "Redeem pairing code"}
               </button>
             </form>
           </section>
@@ -592,7 +630,7 @@ export function LocalGroupPanel({
         {unreachable && (
           <GroupError
             slot="group"
-            message={`The group host did not answer: ${groupState.state === "unreachable" ? groupState.reason : "no answer"}. Showing the last cached group info; local machine tabs still work.`}
+            message={`The group host did not answer${downColon}. Showing the last cached group info; local machine tabs still work.`}
             onRetry={onRetryStatus}
           />
         )}
@@ -643,14 +681,22 @@ export function LocalGroupPanel({
         </section>
         <div className="lf-panel-actions">
           <button type="button" className="lf-btn" disabled={!admin || unreachable} title={admin ? undefined : "Only a group admin can add a machine."} onClick={() => { setError(null); setSub("add"); }}>Add machine</button>
-          <button type="button" className="lf-btn" disabled={!admin || unreachable} title={admin ? undefined : "Only a group admin can issue pairing codes."} onClick={() => { setError(null); setSub("pair"); }}>Admin pairing</button>
+          <button
+            type="button"
+            className="lf-btn"
+            disabled={unreachable}
+            title={admin ? "Issue or redeem admin pairing codes." : "Redeem a pairing code from an admin to make this machine an admin."}
+            onClick={() => { setError(null); setSub("pair"); }}
+          >
+            {admin ? "Admin pairing" : "Redeem admin pairing code"}
+          </button>
           <button type="button" className="lf-btn" disabled={!admin || unreachable} title={admin ? undefined : "Only a group admin can rename the group."} onClick={() => { setError(null); setSub("rename"); }}>Rename group</button>
           <button type="button" className="lf-btn lf-btn-danger" disabled={unreachable} onClick={() => { setError(null); setSub("leave"); }}>Leave group</button>
         </div>
         {!admin && (
           <p className="lf-gated-note">
             You are a member of this group: group info and Fleet are read-only for administration.
-            An admin can pair this machine as admin.
+            An admin can issue a pairing code; redeem it from the group panel to make this machine an admin.
           </p>
         )}
       </>

@@ -107,7 +107,7 @@ function groupFactsList(
   const facts: { label: string; value: string; slot?: string }[] = [
     { label: "Group", value: group.name },
     { label: "Group ID", value: group.id, slot: "id" },
-    { label: "Host", value: group.host, slot: "host" },
+    { label: "Group address", value: group.host, slot: "address" },
     { label: "Your role", value: roleLabel(group.role), slot: "role" },
     { label: "Members", value: membersSentence(group.members), slot: "members" },
     { label: "This machine", value: `${thisName} · ${roleLabel(group.role)}` }
@@ -127,7 +127,7 @@ export function GroupFacts({ group, thisId, thisName }: { group: GroupInfo; this
           <dt>{fact.label}</dt>
           <dd
             data-lf-group-id={fact.slot === "id" ? "true" : undefined}
-            data-lf-group-host={fact.slot === "host" ? "true" : undefined}
+            data-lf-group-address={fact.slot === "address" ? "true" : undefined}
             data-lf-group-role={fact.slot === "role" ? "true" : undefined}
             data-lf-group-members={fact.slot === "members" ? "true" : undefined}
           >
@@ -308,7 +308,7 @@ export function LocalOverview({
       : fleet.state === "failed" || fleet.state === "unavailable"
         ? "The group's machine list could not be read; Retry above."
         : machines.length === 0
-          ? "No machines in this group yet. Add one with its join address and a one-time code."
+          ? "No machines in this group yet. Add one with the group address and a one-time code."
           : `Group "${group.name}" is online · ${online} of ${machines.length} machine${machines.length === 1 ? "" : "s"} online`;
   return (
     <div className="lf-stack" data-lf-fleet-page="overview">
@@ -463,7 +463,7 @@ export function LocalMachines({
         <GroupReadNotice kind="fleet" state={fleet} reason={fleetReason} onRetry={onRetryFleet} />
         {removeError !== null && <GroupError message={removeError.message} onRetry={removeError.retry} />}
         {fleet.state === "ready" && machines.length === 0 ? (
-          <p className="lf-muted">No machines in this group yet. Use Add machine to get a join address and a one-time code.</p>
+          <p className="lf-muted">No machines in this group yet. Use Add machine to get the group address and a one-time code.</p>
         ) : machines.length > 0 ? (
           <table className="lf-table">
             <caption className="sr-only">Machines in this group</caption>
@@ -522,7 +522,7 @@ export function LocalMachines({
           </table>
         ) : null}
         {!admin && (
-          <p className="lf-gated-note">Only a group admin can add or remove machines and mint tokens. Ask an admin on the host machine to pair this machine as admin.</p>
+          <p className="lf-gated-note">Only a group admin can add or remove machines and mint tokens. An admin can issue a pairing code; redeem it from the group panel to make this machine an admin.</p>
         )}
       </section>
     </div>
@@ -857,7 +857,7 @@ export function LocalAccess({
         )}
         <div className="lf-actions-row">
           <button type="button" className="lf-btn lf-btn-small" onClick={onOpenGroupPanel}>Open group panel</button>
-          <span className="lf-muted">Admin pairing codes are issued and redeemed in the group panel; custody ceremonies stay on the group host.</span>
+          <span className="lf-muted">Admin pairing codes are issued (admin) and redeemed (member) in the group panel; custody ceremonies stay on the group host.</span>
         </div>
       </section>
     </div>

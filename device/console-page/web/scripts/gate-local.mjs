@@ -15,8 +15,11 @@
 //   GET  /api/panel          the loopback snapshot (Access card facts; no token value)
 //   POST /api/local/mcp      raw JSON-RPC 2.0 (same body an MCP client sends); answers as the owner
 //   GET  /events             self-only SSE (snapshot + keep-alive)
-//   GET  /api/group/status   404 = not joined; 200 {joined,group} = joined; slow/5xx = unreachable
-//   /api/group/{fleet,audit,tokens,epoch,enroll,pair,rename,leave,create,join,mcp,...} the proxy
+//   GET  /api/group/status   404/{joined:false} = not joined; 200 {joined:true,reachable:true,group} =
+//                            joined; 200 {joined:true,reachable:false,group} = joined-but-host-
+//                            unreachable (cached facts); slow/5xx = failed read
+//   POST /api/group/join     {host_peer_id: <64-hex group address>, code}; any other shape is refused
+//   /api/group/{fleet,audit,tokens,epoch,enroll,pair,pair/redeem,rename,leave,create,mcp,...} the proxy
 //   local panel reads the reused tabs use (/api/panel/ops, /api/panel/files/diff, /journal/read, ...)
 // It records every request, refusal and raw MCP body so the assertions are observations, not claims.
 //
@@ -27,10 +30,19 @@
 //             no token header, no envelope) → avatar "MCP access" card → not-joined group panel →
 //             remembered route / first-run Terminal / legacy hashes → no /fleet read, no operator
 //             cookie, no login wall, no console.saisi.online request, no "Reading the fleet…".
+//   join      onboarding → "Join a group": the address field is labelled as the group address (the
+//             host's 64-hex peer id), an IP:port is refused locally with nothing posted, and a
+//             valid join posts exactly {host_peer_id, code}; the machine joins as a member and the
+//             panel shows the group address from the status answer.
 //   unreachable  cached group + hanging `/api/group/status`: the page leaves "checking" for
 //             "unreachable" inside the group read bound (5 s) with cached group info shown; local
 //             Terminal still opens a pty and reads a marker; the group panel shows the cached facts
 //             with an explicit error + Retry, and Retry recovers once the host answers.
+//   host-down joined machine whose `/api/group/status` answers 200 {joined:true, reachable:false}:
+//             the boot is unreachable with the cached facts the answer carried (no local cache
+//             seeded), chip/footer/Fleet nav stay, zero Fleet reads leave the machine, local tabs
+//             keep working; Retry re-reads status; when the host returns Retry recovers; a later
+//             host-down is picked up by the window-focus refresh with no Retry click.
 //   fleet-error  joined machine + hanging `/api/group/fleet`: Fleet Overview shows an explicit
 //             error with Retry inside the bound (no "Reading the fleet…" forever), and Retry
 //             recovers once the group host answers.
@@ -38,8 +50,16 @@
 //             Activity/Access), rail footer, group panel (id/host/role/members/both MCP endpoints/
 //             actions), all four Fleet pages from `/api/group/*` data, machine workspace still
 //             works; zero legacy `/fleet`, `/tokens`, `/audit`, `/mcp` reads.
-//   member    same group with role member: Fleet gating stays, admin-only group actions are gated
-//             and Leave group stays available.
+//   member    same group with role member: Fleet gating stays, admin-only group actions are gated,
+//             Leave group stays available, and the member can open "Redeem admin pairing code",
+//             see a wrong code refused by the host, redeem the admin's code, and then see the
+//             cached role/admin actions refresh to admin.
+//   group-remote  joined page with the other group machine online: selecting it in the machine
+//             selector and opening Files calls `files.list` through `POST /api/group/mcp` (body
+//             `{device_id: OTHER_DEVICE_ID, request: <JSON-RPC 2.0>}`, same-origin), never through
+//             `/api/local/mcp`; the fixture validates `device_id`; the remote listing renders;
+//             selecting this machine back reads Files through `/api/local/mcp` again; strict
+//             per-nav-group aria-current holds for the remote machine too.
 //   real      only with `--device-bin <path>` / `LOCAL_GATE_DEVICE_BIN`: boots a real local-role
 //             `summrise-device` (page embedded, `/api/local/mcp` mounted) and proves the local leg
 //             against the real runtime: onboarding, six tabs, real pty marker via `/api/local/mcp`,
@@ -139,9 +159,16 @@ const HOSTNAME = 'DESKTOP-9VH92BJ';
 const DEVICE_ID = '4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687';
 const OTHER_DEVICE_ID = '99dab2e4e4886c5d6fdd106afdc7adea7eae20b4ad4259cc3d15fb5b3e9fdc50';
 const OTHER_NAME = 'DESKTOP-84T3LIN';
+/** The short machine key the local route carries for the other group machine (first 12 chars). */
+const OTHER_MACHINE_KEY = OTHER_DEVICE_ID.slice(0, 12);
 const GROUP_ID = 'grp-home-7f3a';
 const GROUP_NAME = 'home';
-const GROUP_HOST = '100.64.0.9:7420';
+// The group address is the host machine's 64-hex mesh peer id (shown in its Group panel), never an
+// IP address or port.
+const GROUP_ADDRESS = '9f2c4e7a1b6d8f0a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a';
+const PAIR_CODE = 'pair-9c1d';
+const JOIN_CODE = 'home-join-4f2a';
+const MEMBER_PAIRING_WRONG = 'wrong-code';
 const TOKEN_NAME = 'laptop-ai';
 const MARKER = `lf-gate-marker-${randomBytes(4).toString('hex')}`;
 const MARKER_UNREACHABLE = `lf-gate-unreachable-${randomBytes(4).toString('hex')}`;
@@ -257,13 +284,13 @@ function parseArgs(argv) {
 }
 function usageFail(message) {
   console.error(`${SCRIPT}: ${message}`);
-  console.error(`Usage: node scripts/gate-local.mjs [--only local,unreachable,fleet-error,joined,member,real] [--device-bin <summrise-device>] [--keep]`);
+  console.error(`Usage: node scripts/gate-local.mjs [--only local,join,unreachable,host-down,fleet-error,joined,member,group-remote,real] [--device-bin <summrise-device>] [--keep]`);
   process.exit(2);
 }
 function printHelp() {
   console.log(`gate-local — local-origin real-browser gate for the local-first page
 
-  node scripts/gate-local.mjs [--only local,unreachable,fleet-error,joined,member,real] [--device-bin <summrise-device>] [--keep]
+  node scripts/gate-local.mjs [--only local,join,unreachable,host-down,fleet-error,joined,member,group-remote,real] [--device-bin <summrise-device>] [--keep]
 
 Environment: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, LOCAL_GATE_ROOT, LOCAL_GATE_WAIT_SCALE,
 LOCAL_GATE_DEVICE_BIN, LOCAL_GATE_RELEASE_VERSION, LOCAL_GATE_KEEP.
@@ -288,6 +315,7 @@ function createState() {
     group: {
       mode: 'not_joined',
       role: 'admin',
+      otherOnline: false,
       fleetMode: 'healthy',
       auditMode: 'healthy',
       statusCalls: 0,
@@ -298,7 +326,12 @@ function createState() {
       auditAt: null,
       tokenCalls: 0,
       epochCalls: 0,
-      actionCalls: []
+      actionCalls: [],
+      joinBodies: [],
+      pairRedeemBodies: [],
+      mcpBodies: [],
+      mcpCalls: [],
+      mcpRejected: []
     },
     mcp: {
       posts: [],
@@ -318,20 +351,63 @@ function createState() {
 }
 
 function groupPayload(state, role = 'admin') {
+  // The other group machine is offline by default (the joined/member legs assert the 1 online /
+  // 1 offline summary); the group-remote leg sets `otherOnline` so its tabs may call tools.
+  const otherOnline = state.group.otherOnline === true;
   return {
     joined: true,
+    reachable: true,
+    host_peer_id: GROUP_ADDRESS,
+    group_name: GROUP_NAME,
+    role,
+    this_device_id: DEVICE_ID,
+    host: GROUP_ADDRESS,
     group: {
       id: GROUP_ID,
       name: GROUP_NAME,
-      host: GROUP_HOST,
+      host: GROUP_ADDRESS,
       role,
       this_device_id: DEVICE_ID,
       members: [
         { id: DEVICE_ID, name: HOSTNAME, online: true, role, last_seen_ms: Date.now() },
-        { id: OTHER_DEVICE_ID, name: OTHER_NAME, online: false, role: 'member', last_seen_ms: Date.now() - 60_000 }
+        {
+          id: OTHER_DEVICE_ID,
+          name: OTHER_NAME,
+          online: otherOnline,
+          role: 'member',
+          last_seen_ms: Date.now() - (otherOnline ? 30_000 : 60_000)
+        }
       ],
       mcp: { local: `${state.base}/mcp`, group: `${state.base}/mcp/all` }
-    }
+    },
+    mcp: { local: `${state.base}/mcp`, group: `${state.base}/mcp/all` }
+  };
+}
+
+/**
+ * The bounded host-down status the proxy answers for a confirmed membership (`200 {joined:true,
+ * reachable:false, …}`): cached facts only, no group id and an empty member list (the host cannot
+ * be asked). The page must read this as unreachable, keep the cached facts, and not mark joined.
+ */
+function unreachableStatusPayload(state, role = 'admin') {
+  return {
+    joined: true,
+    reachable: false,
+    cached: true,
+    host_peer_id: GROUP_ADDRESS,
+    group_name: GROUP_NAME,
+    role,
+    this_device_id: DEVICE_ID,
+    host: GROUP_ADDRESS,
+    group: {
+      name: GROUP_NAME,
+      host: GROUP_ADDRESS,
+      role,
+      this_device_id: DEVICE_ID,
+      members: [],
+      mcp: { local: `${state.base}/mcp`, group: `${state.base}/mcp/all` }
+    },
+    mcp: { local: `${state.base}/mcp`, group: `${state.base}/mcp/all` }
   };
 }
 
@@ -360,11 +436,19 @@ function cachedGroupInfo(state, role = 'admin') {
   };
 }
 
-function fleetPayload() {
+function fleetPayload(state) {
+  const otherOnline = state.group.otherOnline === true;
   return {
     machines: [
       { id: DEVICE_ID, name: HOSTNAME, online: true, version: RELEASE_VERSION, last_seen_ms: Date.now(), role: 'admin' },
-      { id: OTHER_DEVICE_ID, name: OTHER_NAME, online: false, version: RELEASE_VERSION, last_seen_ms: Date.now() - 60_000, role: 'member' }
+      {
+        id: OTHER_DEVICE_ID,
+        name: OTHER_NAME,
+        online: otherOnline,
+        version: RELEASE_VERSION,
+        last_seen_ms: Date.now() - (otherOnline ? 30_000 : 60_000),
+        role: 'member'
+      }
     ]
   };
 }
@@ -938,6 +1022,7 @@ function handleGroup(entry, method, pathname, searchParams, bodyText, response, 
     if (group.mode === 'not_joined') return json(404, { error: 'not_found' });
     if (group.mode === 'hang') return holdResponse(state, entry, response);
     if (group.mode === 'error') return json(500, { error: 'group_unavailable', message: 'the group host did not answer' });
+    if (group.mode === 'host_down') return json(200, unreachableStatusPayload(state, group.role));
     return json(200, groupPayload(state, group.role));
   }
   if (method === 'GET' && pathname === '/api/group/fleet') {
@@ -945,7 +1030,7 @@ function handleGroup(entry, method, pathname, searchParams, bodyText, response, 
     if (group.fleetAt === null) group.fleetAt = Date.now();
     if (group.fleetMode === 'hang') return holdResponse(state, entry, response);
     if (group.fleetMode === 'error') return json(503, { error: 'group_unavailable', message: 'the group host did not answer' });
-    return json(200, fleetPayload());
+    return json(200, fleetPayload(state));
   }
   if (method === 'GET' && pathname === '/api/group/audit') {
     group.auditCalls += 1;
@@ -981,14 +1066,31 @@ function handleGroup(entry, method, pathname, searchParams, bodyText, response, 
   }
   if (method === 'POST' && pathname === '/api/group/enroll') {
     group.actionCalls.push('enroll');
-    return json(200, { host: GROUP_HOST, code: 'home-join-4f2a', expires_at_ms: Date.now() + 600_000 });
+    return json(200, { host: GROUP_ADDRESS, code: JOIN_CODE, expires_at_ms: Date.now() + 600_000 });
   }
   if (method === 'POST' && pathname === '/api/group/pair') {
     group.actionCalls.push('pair');
-    return json(200, { code: 'pair-9c1d', expires_at_ms: Date.now() + 600_000 });
+    if (group.role !== 'admin') {
+      return json(403, {
+        error: { code: 'admin_required', message: 'only a group admin can issue a pairing code' },
+        message: 'only a group admin can issue a pairing code'
+      });
+    }
+    return json(200, { code: PAIR_CODE, host: GROUP_ADDRESS, expires_at_ms: Date.now() + 600_000 });
   }
   if (method === 'POST' && pathname === '/api/group/pair/redeem') {
     group.actionCalls.push('pair.redeem');
+    const body = parseBody() ?? {};
+    group.pairRedeemBodies.push(body);
+    // The host checks the one-time code; a wrong code is a 400 with its own sentence, and a valid
+    // redemption makes this machine admin so the status refresh that follows reports the new role.
+    if (body.code !== PAIR_CODE) {
+      return json(400, {
+        error: { code: 'invalid_code', message: 'the pairing code is invalid or has expired' },
+        message: 'the pairing code is invalid or has expired'
+      });
+    }
+    group.role = 'admin';
     return json(200, { ok: true, role: 'admin' });
   }
   if (method === 'POST' && pathname === '/api/group/rename') {
@@ -997,23 +1099,83 @@ function handleGroup(entry, method, pathname, searchParams, bodyText, response, 
   }
   if (method === 'POST' && pathname === '/api/group/leave') {
     group.actionCalls.push('leave');
+    group.mode = 'not_joined';
     return json(200, { joined: false });
   }
   if (method === 'POST' && pathname === '/api/group/create') {
     group.actionCalls.push('create');
+    group.mode = 'joined';
+    group.role = 'admin';
     return json(200, groupPayload(state, 'admin'));
   }
   if (method === 'POST' && pathname === '/api/group/join') {
     group.actionCalls.push('join');
+    const body = parseBody() ?? {};
+    group.joinBodies.push(body);
+    const host = typeof body.host_peer_id === 'string' ? body.host_peer_id.trim() : '';
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    // The contract is `{host_peer_id, code}` with the host's 64-hex peer id; the old `host` alias
+    // and a private IP:port are refused, so a page that regresses fails here as the real proxy would.
+    const keys = Object.keys(body).sort().join(',');
+    if (keys !== 'code,host_peer_id' || !/^[0-9a-f]{64}$/i.test(host) || code === '') {
+      return json(400, {
+        error: {
+          code: 'invalid_host',
+          message: "the group address must be the host's 64-character mesh peer id (the Group address shown on the host's admin panel)"
+        },
+        message: "the group address must be the host's 64-character mesh peer id (the Group address shown on the host's admin panel)"
+      });
+    }
+    group.mode = 'joined';
+    group.role = 'member';
     return json(200, groupPayload(state, 'member'));
   }
   if (method === 'POST' && pathname === '/api/group/mcp') {
+    const body = parseBody();
+    const request = body !== null && typeof body === 'object' && !Array.isArray(body) ? body.request : null;
+    const deviceId = body !== null && typeof body === 'object' && !Array.isArray(body) ? body.device_id : null;
+    // The page's group proxy contract: `{device_id: <a group machine>, request: <JSON-RPC 2.0>}`.
+    // Validate both fields here, as the real proxy does before it dials the host; a malformed body
+    // is a 400 and is recorded as rejected so the leg can prove the fixture refused it.
+    const knownDevice = deviceId === DEVICE_ID || deviceId === OTHER_DEVICE_ID;
+    if (
+      !knownDevice ||
+      request === null ||
+      typeof request !== 'object' ||
+      Array.isArray(request) ||
+      request.jsonrpc !== '2.0' ||
+      typeof request.method !== 'string'
+    ) {
+      group.mcpRejected.push({ body, reason: 'device_id must name a group machine and request must be a JSON-RPC 2.0 request' });
+      return json(400, {
+        error: {
+          code: 'device_required',
+          message: 'device_id must name a group machine and request must be a JSON-RPC 2.0 request'
+        },
+        message: 'device_id must name a group machine and request must be a JSON-RPC 2.0 request'
+      });
+    }
     group.actionCalls.push('mcp');
-    const body = parseBody() ?? {};
-    const request = body.request ?? {};
-    const params = request.params ?? {};
-    const name = params.name ?? '';
-    const args = params.arguments ?? {};
+    group.mcpBodies.push(body);
+    const params = request.params !== null && typeof request.params === 'object' ? request.params : {};
+    const name = typeof params.name === 'string' ? params.name : '';
+    const args = params.arguments !== null && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
+    group.mcpCalls.push({
+      deviceId,
+      method: request.method,
+      name,
+      args: { ...args },
+      id: request.id ?? null,
+      poll: body.poll === true,
+      at: Date.now()
+    });
+    if (request.method !== 'tools/call') {
+      return json(200, {
+        jsonrpc: '2.0',
+        id: request.id ?? 1,
+        error: { code: -32601, message: `the group proxy fixture only serves tools/call, got ${request.method}` }
+      });
+    }
     const outcome = mcpTool(state, name, args);
     if (outcome === null) {
       return json(200, { jsonrpc: '2.0', id: request.id ?? 1, error: { code: -32601, message: `unknown tool ${name}` } });
@@ -1556,8 +1718,8 @@ async function assertNarrowRailNames(page, label) {
   assertEqual(rail.filter((entry) => entry.key === 'brand').map((entry) => entry.ariaLabel).join(','), 'Summrise', `${label}: narrow rail brand label`);
 }
 
-async function assertTabActive(page, tab, { title = 'This machine' } = {}) {
-  await waitForHash(page, `#machine/this/${tab}`);
+async function assertTabActive(page, tab, { title = 'This machine', machine = 'this' } = {}) {
+  await waitForHash(page, `#machine/${machine}/${tab}`);
   await page.locator(`[data-lf-tab-body][data-lf-tab="${tab}"]`).waitFor({ state: 'visible', timeout: wait(15_000) });
   const stateInfo = await page.evaluate((tabKey) => {
     const visible = (el) => el.getClientRects().length > 0;
@@ -1728,6 +1890,7 @@ async function runFixtureLeg(browser, html, name, setup, body) {
   if (setup.group) {
     state.group.mode = setup.group.mode ?? 'not_joined';
     state.group.role = setup.group.role ?? 'admin';
+    state.group.otherOnline = setup.group.otherOnline === true;
     state.group.fleetMode = setup.group.fleetMode ?? 'healthy';
     state.group.auditMode = setup.group.auditMode ?? 'healthy';
   }
@@ -2135,6 +2298,7 @@ async function runUnreachableLeg(browser, html) {
       const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
       assert(footer.includes(`Group: ${GROUP_NAME}`), `unreachable footer lost the cached group name: ${JSON.stringify(footer)}`);
       assert(/cached info/i.test(footer), `unreachable footer does not say cached info: ${JSON.stringify(footer)}`);
+      assert(footer.includes(GROUP_ADDRESS), `unreachable footer lost the cached group address: ${JSON.stringify(footer)}`);
       // Cached facts keep the Fleet nav (cached group info stays on the page), but no group read
       // runs while the host is unreachable: Fleet pages draw an explicit error + Retry instead.
       const tabs = await readTabs(page);
@@ -2197,9 +2361,10 @@ async function runUnreachableLeg(browser, html) {
       const statusRetry = groupError.first().getByRole('button', { name: 'Retry', exact: true });
       assert((await statusRetry.count()) >= 1, `unreachable group panel has no Retry: ${JSON.stringify(errorText)}`);
       const cachedId = normalize(await panel.locator('[data-lf-group-id]').first().innerText());
-      const cachedHost = normalize(await panel.locator('[data-lf-group-host]').first().innerText());
+      const cachedAddress = normalize(await panel.locator('[data-lf-group-address]').first().innerText());
       assert(cachedId.includes(GROUP_ID), `cached group panel lost the group id: ${JSON.stringify(cachedId)}`);
-      assert(cachedHost.includes(GROUP_HOST), `cached group panel lost the host: ${JSON.stringify(cachedHost)}`);
+      assert(cachedAddress.includes(GROUP_ADDRESS), `cached group panel lost the group address: ${JSON.stringify(cachedAddress)}`);
+      assert(/Group address/i.test(panelText), `cached group panel does not label the address as the group address: ${JSON.stringify(panelText.slice(0, 300))}`);
       const addMachine = panel.getByRole('button', { name: 'Add machine', exact: true });
       assertEqual(await addMachine.first().isEnabled(), false, 'an unreachable group panel lets the admin press Add machine');
       await page.screenshot({ path: path.join(OUT, 'unreachable-group-panel.png') });
@@ -2248,6 +2413,375 @@ async function runUnreachableLeg(browser, html) {
         requests: [...new Set(state.requests.map((request) => `${request.method} ${request.path}${request.search}`))].sort(),
         refusals: state.refusals.map(normalizeRefusal),
         failedPaths: [...new Set(listeners.requestFailures.map((failure) => failure.path))],
+        externalRequests: [],
+        consoleOriginRequests: []
+      };
+    }
+  );
+}
+
+// ---------- the join leg ----------------------------------------------------------------------
+
+async function runJoinLeg(browser, html) {
+  return runFixtureLeg(
+    browser,
+    html,
+    'join',
+    { group: { mode: 'not_joined', role: 'member' } },
+    async ({ page, context, fixture, state, listeners, evidence }) => {
+      state.phase = 'join:onboarding';
+      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
+      await waitForShell(page, { onboarding: 'true' }, 30_000);
+      await page.locator('[data-lf-onboarding]').waitFor({ state: 'visible', timeout: wait(15_000) });
+      await waitForCondition(() => state.group.statusCalls >= 1, { timeoutMs: wait(8_000), label: 'not-joined /api/group/status read' });
+      await assertNoLoginWall(page, 'join onboarding');
+      await assertSkipLink(page, 'join onboarding');
+      await page.locator('[data-lf-onboarding]').getByRole('button', { name: 'Join a group', exact: true }).click();
+
+      // --- the join form: group address (64-hex peer id), never a private IP:port ----------------
+      state.phase = 'join:form';
+      const panel = page.locator('[data-lf-group-panel]');
+      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const dialog = page.locator('[role="dialog"]:visible').first();
+      assertEqual(await dialog.getAttribute('aria-label'), 'Create or join a group', 'join panel dialog label');
+      const formText = normalize(await panel.innerText());
+      assert(/Group address/i.test(formText), `join panel does not name the group address: ${JSON.stringify(formText.slice(0, 400))}`);
+      assert(/64-character peer id/i.test(formText), `join panel does not explain the 64-character peer id: ${JSON.stringify(formText.slice(0, 400))}`);
+      assert(!/Host private address|private address/i.test(formText), `join panel still asks for a private address: ${JSON.stringify(formText.slice(0, 400))}`);
+      assert(!/100\.\d+\.\d+\.\d+/.test(formText), `join panel still shows an IP address placeholder: ${JSON.stringify(formText.slice(0, 400))}`);
+      const addressInput = panel.getByLabel('Group address', { exact: true });
+      assertEqual(await addressInput.count(), 1, 'join panel "Group address" input count');
+      const placeholder = (await addressInput.getAttribute('placeholder')) ?? '';
+      assert(/64-character/i.test(placeholder), `join address placeholder is not the group address: ${JSON.stringify(placeholder)}`);
+      const codeInput = panel.getByLabel('One-time code', { exact: true });
+      assert((await codeInput.count()) === 1, 'join panel "One-time code" input missing');
+      await page.screenshot({ path: path.join(OUT, 'join-panel.png') });
+      evidence.screenshots.push(path.join(OUT, 'join-panel.png'));
+      evidence.joinForm = { label: 'Group address', placeholder, help: /64-character peer id/i.test(formText) };
+      step('join: the address field is labelled as the group address (64-character peer id), not a private IP:port');
+
+      // --- an IP:port is refused locally with truthful copy and nothing is posted -----------------
+      state.phase = 'join:invalid';
+      await addressInput.fill('100.64.0.9:7420');
+      await codeInput.fill(JOIN_CODE);
+      await panel.getByRole('button', { name: 'Join a group', exact: true }).click();
+      await waitForCondition(async () => (await panel.locator('[data-lf-group-error]').count()) > 0, {
+        timeoutMs: wait(8_000),
+        interval: 150,
+        label: 'client-side group address validation error'
+      });
+      const invalidText = normalize(await panel.locator('[data-lf-group-error]').first().innerText());
+      assert(/64-character peer id/i.test(invalidText), `invalid address error does not name the group address: ${JSON.stringify(invalidText)}`);
+      assert(/IP address or port is not a group address/i.test(invalidText), `invalid address error does not refuse an IP:port: ${JSON.stringify(invalidText)}`);
+      assert(/Nothing was sent/i.test(invalidText), `invalid address error does not say nothing was sent: ${JSON.stringify(invalidText)}`);
+      assertEqual(state.group.joinBodies.length, 0, 'an IP:port address still posted /api/group/join');
+      assert(!state.group.actionCalls.includes('join'), 'an IP:port address still reached the join action');
+      await page.screenshot({ path: path.join(OUT, 'join-invalid-address.png') });
+      evidence.screenshots.push(path.join(OUT, 'join-invalid-address.png'));
+      evidence.joinInvalid = { error: invalidText, posted: state.group.joinBodies.length };
+      step('join: an IP:port is refused locally with a truthful group-address error and no request');
+
+      // --- a valid group address posts exactly {host_peer_id, code} and joins as a member ---------
+      state.phase = 'join:submit';
+      await addressInput.fill(GROUP_ADDRESS);
+      await panel.getByRole('button', { name: 'Join a group', exact: true }).click();
+      await waitForCondition(() => state.group.joinBodies.length >= 1, {
+        timeoutMs: wait(10_000),
+        interval: 150,
+        label: 'POST /api/group/join with the group address'
+      });
+      const body = state.group.joinBodies[0];
+      assertEqual(Object.keys(body).sort().join(','), 'code,host_peer_id', 'join request body keys');
+      assertEqual(body.host_peer_id, GROUP_ADDRESS, 'join request host_peer_id');
+      assertEqual(body.code, JOIN_CODE, 'join request code');
+      assert(!('host' in body), `join request still sends the old host field: ${JSON.stringify(body)}`);
+      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 15_000);
+      await assertFleetActive(page, 'overview');
+      const chip = await chipText(page);
+      assertEqual(chip, 'Group: home', 'joined-by-join group chip');
+      const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
+      assert(footer.includes(`Group address: ${GROUP_ADDRESS}`), `joined footer lost the group address: ${JSON.stringify(footer)}`);
+      assert(/Member · 2 machines/i.test(footer), `joined-by-join footer role/members: ${JSON.stringify(footer)}`);
+      await waitForCondition(async () => (await bodyText(page)).includes(OTHER_NAME), {
+        timeoutMs: wait(12_000),
+        interval: 150,
+        label: 'Fleet Overview after joining'
+      });
+      await assertNoLoginWall(page, 'join shell');
+      await assertNoReadingFleet(page);
+      await assertSkipLink(page, 'join shell');
+      await page.screenshot({ path: path.join(OUT, 'join-overview.png') });
+      evidence.screenshots.push(path.join(OUT, 'join-overview.png'));
+      step('join: a valid address posts {host_peer_id, code}, becomes a member and lands on Fleet Overview');
+
+      // --- the joined panel shows the group address from the status answer ------------------------
+      state.phase = 'join:panel';
+      await page.locator('[data-lf-group-chip]').click();
+      const groupDialog = page.locator('[role="dialog"]:visible').first();
+      await groupDialog.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const groupPanel = groupDialog.locator('[data-lf-group-panel]');
+      await groupPanel.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const groupPanelText = normalize(await groupPanel.innerText());
+      const address = normalize(await groupPanel.locator('[data-lf-group-address]').first().innerText());
+      const addressLabel = await groupPanel.evaluate((el) => {
+        const row = [...el.querySelectorAll('dl.lf-facts > div')].find((entry) => entry.querySelector('[data-lf-group-address]') !== null);
+        return row?.querySelector('dt')?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+      });
+      assertEqual(address, GROUP_ADDRESS, 'join panel group address');
+      assertEqual(addressLabel, 'Group address', 'join panel group address row label');
+      assert(!/Host private address|private address/i.test(groupPanelText), 'join panel still asks for a private address');
+      assert(groupPanelText.includes(GROUP_NAME), `join panel lost the group name: ${JSON.stringify(groupPanelText.slice(0, 300))}`);
+      assert(/Member/i.test(await groupPanel.locator('[data-lf-group-role]').first().innerText()), 'join panel role is not Member');
+      const memberListText = normalize(await groupPanel.locator('[data-lf-member-list]').first().innerText());
+      assert(memberListText.includes(HOSTNAME) && memberListText.includes(OTHER_NAME), `join panel member list: ${JSON.stringify(memberListText.slice(0, 300))}`);
+      await page.screenshot({ path: path.join(OUT, 'join-group-panel.png') });
+      evidence.screenshots.push(path.join(OUT, 'join-group-panel.png'));
+      evidence.joinPanel = { address, addressLabel, role: 'member', members: memberListText.slice(0, 200) };
+      await closeDialog(page, 'join group panel');
+      // Strict per-nav-group aria-current after the join as well (Fleet page, then a machine tab).
+      await assertFleetActive(page, 'overview');
+      await clickRailTab(page, 'terminal');
+      await assertTabActive(page, 'terminal', { title: HOSTNAME });
+      step('join: the joined panel shows the group address from the status answer; aria-current stays one per nav group');
+
+      // --- final assertions --------------------------------------------------------------------
+      state.phase = 'join:assertions';
+      assertForbiddenRequests(state.requests, HUB_LEGACY_FORBIDDEN, 'join');
+      await assertNoLoginWall(page, 'join final');
+      await assertNoReadingFleet(page);
+      await assertNoOperatorCookie(page, context, listeners, state, 'join');
+      await assertNoExternalRequests(page, listeners, state, fixture.base, 'join');
+      assertPageClean({ listeners, state, label: 'join', allowedRefusals: EXPECTED_LOCAL_REFUSALS });
+      evidence.join = { body, chip, footer, address, addressLabel, statusCalls: state.group.statusCalls };
+      evidence.network = {
+        requests: [...new Set(state.requests.map((request) => `${request.method} ${request.path}${request.search}`))].sort(),
+        refusals: state.refusals.map(normalizeRefusal),
+        externalRequests: [],
+        consoleOriginRequests: []
+      };
+    }
+  );
+}
+
+// ---------- the host-down (200 {joined:true, reachable:false}) leg ----------------------------
+
+async function runHostDownLeg(browser, html) {
+  return runFixtureLeg(
+    browser,
+    html,
+    'host-down',
+    {
+      group: { mode: 'host_down', role: 'admin', fleetMode: 'healthy', auditMode: 'healthy' },
+      initStorage: { 'summrise.local.onboarded': '1' }
+    },
+    async ({ page, context, fixture, state, listeners, evidence }) => {
+      // No local cache is seeded: the cached facts must come from the reachable:false status
+      // answer (name, group address, role, MCP endpoints).
+      state.phase = 'host-down:boot';
+      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
+      await waitForShell(page, { onboarding: 'false', groupState: 'unreachable' }, 30_000);
+      await assertTabActive(page, 'terminal', { title: HOSTNAME });
+      assert(state.group.statusCalls >= 1, 'the page never asked /api/group/status on the host-down boot');
+      assert(state.group.statusCalls <= 3, `the host-down status read spun (${state.group.statusCalls} calls)`);
+      const refreshMs = Number(await page.locator('[data-lf-shell]').getAttribute('data-lf-status-refresh-ms'));
+      assert(refreshMs >= 15_000 && refreshMs <= 30_000, `status refresh interval is not in the 15-30 s window: ${refreshMs}`);
+      const chip = await chipText(page);
+      assert(/unreachable/i.test(chip), `host-down group chip says: ${JSON.stringify(chip)}`);
+      const statusPill = normalize(await page.locator('[data-lf-status]').innerText());
+      assert(/offline/i.test(statusPill), `host-down status pill says: ${JSON.stringify(statusPill)}`);
+      const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
+      assert(footer.includes(`Group: ${GROUP_NAME}`), `host-down footer lost the cached group name: ${JSON.stringify(footer)}`);
+      assert(footer.includes(`Group address: ${GROUP_ADDRESS}`), `host-down footer lost the cached group address: ${JSON.stringify(footer)}`);
+      assert(/cached info/i.test(footer), `host-down footer does not say cached info: ${JSON.stringify(footer)}`);
+      const tabs = await readTabs(page);
+      assertEqual(tabs.fleet.map((entry) => entry.key).join(','), FLEET_ORDER.join(','), 'Fleet nav from reachable:false cached facts');
+      assertEqual(state.group.fleetCalls, 0, 'fleet reads ran on the host-down boot (they must wait for the host)');
+      assertEqual(state.group.auditCalls, 0, 'audit reads ran on the host-down boot (they must wait for the host)');
+      // Machine tab: explicit host-down error + Retry; local tabs keep working.
+      const banner = page.locator('[data-lf-host-down="true"]');
+      await banner.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const bannerText = normalize(await banner.innerText());
+      assert(/not answering right now/i.test(bannerText), `host-down banner sentence: ${JSON.stringify(bannerText)}`);
+      assert((await banner.getByRole('button', { name: 'Retry', exact: true }).count()) >= 1, 'host-down banner has no Retry');
+      await page.getByRole('button', { name: 'New session', exact: true }).waitFor({ state: 'visible', timeout: wait(15_000) });
+      await assertNoLoginWall(page, 'host-down boot');
+      await assertNoReadingFleet(page);
+      await assertNoBusy(page, 'host-down boot');
+      await page.screenshot({ path: path.join(OUT, 'host-down-banner.png') });
+      evidence.screenshots.push(path.join(OUT, 'host-down-banner.png'));
+      step(`host-down: boot from 200 {joined:true, reachable:false} is unreachable with returned cached facts (${refreshMs} ms refresh), zero Fleet reads`);
+
+      // --- group panel: the facts the status answer carried (no local cache was seeded) -----------
+      state.phase = 'host-down:panel';
+      await page.locator('[data-lf-group-chip]').click();
+      const dialog = page.locator('[role="dialog"]:visible').first();
+      await dialog.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const panel = dialog.locator('[data-lf-group-panel]');
+      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const panelText = normalize(await panel.innerText());
+      const groupError = panel.locator('[data-lf-group-error]');
+      await waitForCondition(async () => (await groupError.count()) > 0, {
+        timeoutMs: wait(8_000),
+        interval: 150,
+        label: 'host-down group panel error + Retry'
+      });
+      const errorText = normalize(await groupError.first().innerText());
+      assert(/did not answer/i.test(errorText), `host-down group panel error sentence: ${JSON.stringify(errorText)}`);
+      assert((await groupError.first().getByRole('button', { name: 'Retry', exact: true }).count()) >= 1, 'host-down group panel error has no Retry');
+      const panelAddress = normalize(await panel.locator('[data-lf-group-address]').first().innerText());
+      const panelId = normalize(await panel.locator('[data-lf-group-id]').first().innerText());
+      const panelRole = normalize(await panel.locator('[data-lf-group-role]').first().innerText());
+      const panelMembers = normalize(await panel.locator('[data-lf-group-members]').first().innerText());
+      assertEqual(panelAddress, GROUP_ADDRESS, 'host-down panel group address from the status answer');
+      assertEqual(panelId, '—', 'host-down panel invents a group id the status answer did not carry');
+      assert(/Admin/i.test(panelRole), `host-down panel role: ${JSON.stringify(panelRole)}`);
+      assert(/0 machines/i.test(panelMembers), `host-down panel member summary: ${JSON.stringify(panelMembers)}`);
+      assert(/did not list this group.s members/i.test(panelText), `host-down panel invents members: ${JSON.stringify(panelText.slice(0, 300))}`);
+      assert(/Group address/i.test(panelText), `host-down panel does not label the group address: ${JSON.stringify(panelText.slice(0, 300))}`);
+      assert(!/Host private address|private address/i.test(panelText), 'host-down panel asks for a private address');
+      assertEqual(await panel.getByRole('button', { name: 'Add machine', exact: true }).isEnabled(), false, 'host-down panel lets the admin press Add machine');
+      assertEqual(await panel.getByRole('button', { name: 'Leave group', exact: true }).isEnabled(), false, 'host-down panel lets the admin press Leave group');
+      await page.screenshot({ path: path.join(OUT, 'host-down-group-panel.png') });
+      evidence.screenshots.push(path.join(OUT, 'host-down-group-panel.png'));
+      evidence.hostDownPanel = { address: panelAddress, id: panelId, role: panelRole, members: panelMembers, error: errorText };
+      await closeDialog(page, 'host-down group panel');
+      step('host-down: the panel shows the cached facts the reachable:false status carried, with an explicit error and Retry');
+
+      // --- Fleet page: explicit error + Retry, no live read --------------------------------------
+      state.phase = 'host-down:fleet';
+      await clickFleet(page, 'overview');
+      await assertFleetActive(page, 'overview');
+      const fleetError = page.locator('[data-lf-fleet-error="true"]');
+      await waitForCondition(async () => (await fleetError.count()) > 0 && (await fleetError.first().isVisible()), {
+        timeoutMs: wait(10_000),
+        interval: 150,
+        label: 'host-down Fleet error + Retry'
+      });
+      const fleetErrorText = normalize(await fleetError.first().innerText());
+      assert(/The group host is not answering right now\./i.test(fleetErrorText), `host-down Fleet error sentence: ${JSON.stringify(fleetErrorText)}`);
+      assert(!/not answering right now \(/i.test(fleetErrorText), `reachable:false Fleet error added a failure parenthetical: ${JSON.stringify(fleetErrorText)}`);
+      assertEqual(state.group.fleetCalls, 0, 'a Fleet read ran while the host was down');
+      assertEqual(state.group.auditCalls, 0, 'an audit read ran while the host was down');
+      await page.screenshot({ path: path.join(OUT, 'host-down-fleet-error.png') });
+      evidence.screenshots.push(path.join(OUT, 'host-down-fleet-error.png'));
+      step('host-down: Fleet Overview shows the host error + Retry with zero Fleet reads');
+
+      // --- Retry while the host is still down: refresh status, stay unreachable, no Fleet reads ---
+      state.phase = 'host-down:retry-down';
+      const statusBeforeRetry = state.group.statusCalls;
+      await fleetError.first().getByRole('button', { name: 'Retry', exact: true }).click();
+      await waitForCondition(() => state.group.statusCalls > statusBeforeRetry, {
+        timeoutMs: wait(10_000),
+        interval: 100,
+        label: 'Retry re-reading /api/group/status while the host is down'
+      });
+      await waitForCondition(
+        async () => {
+          const button = fleetError.first().getByRole('button', { name: 'Retry', exact: true });
+          return (await fleetError.count()) > 0 && (await button.count()) > 0 && (await button.isEnabled());
+        },
+        { timeoutMs: wait(10_000), interval: 150, label: 'host-down Retry button ready again' }
+      );
+      await waitForShell(page, { onboarding: 'false', groupState: 'unreachable' }, 10_000);
+      assertEqual(state.group.fleetCalls, 0, 'a Fleet read ran after Retry while the host was still down');
+      assertEqual(state.group.auditCalls, 0, 'an audit read ran after Retry while the host was still down');
+      assert((await fleetError.count()) > 0, 'the host-down Fleet error disappeared while the host was still down');
+      step('host-down: Retry refreshes status, stays unreachable and still reads no Fleet data while the host is down');
+
+      // --- the host returns: Retry recovers and Fleet reads resume --------------------------------
+      state.phase = 'host-down:recover';
+      state.group.mode = 'joined';
+      const statusBeforeRecover = state.group.statusCalls;
+      await fleetError.first().getByRole('button', { name: 'Retry', exact: true }).click();
+      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 15_000);
+      await waitForCondition(async () => (await fleetError.count()) === 0 && (await bodyText(page)).includes(OTHER_NAME), {
+        timeoutMs: wait(12_000),
+        interval: 150,
+        label: 'Fleet Overview recovery after the host returned'
+      });
+      assert(state.group.statusCalls > statusBeforeRecover, 'the recovery Retry did not re-read /api/group/status');
+      assert(state.group.fleetCalls >= 1, 'Fleet reads did not resume after the host returned');
+      assert(state.group.auditCalls >= 1, 'audit reads did not resume after the host returned');
+      const recoveredChip = await chipText(page);
+      assertEqual(recoveredChip, 'Group: home', 'recovered group chip after host-down');
+      const recoveredFooter = normalize(await page.locator('[data-lf-rail-footer]').innerText());
+      assert(recoveredFooter.includes(`Group address: ${GROUP_ADDRESS}`), `recovered footer lost the group address: ${JSON.stringify(recoveredFooter)}`);
+      assert(/\bAdmin\b/.test(recoveredFooter), `recovered footer lost the admin role: ${JSON.stringify(recoveredFooter)}`);
+      assert(/2 machines/i.test(recoveredFooter), `recovered footer lost the member count: ${JSON.stringify(recoveredFooter)}`);
+      await page.screenshot({ path: path.join(OUT, 'host-down-recovered.png') });
+      evidence.screenshots.push(path.join(OUT, 'host-down-recovered.png'));
+      step('host-down: Retry recovered the group and Fleet reads resumed');
+
+      // --- the host goes down while the page stays open: the focus refresh flips it, no Retry -----
+      state.phase = 'host-down:focus';
+      const statusBeforeFocus = state.group.statusCalls;
+      const fleetBeforeFocus = state.group.fleetCalls;
+      const auditBeforeFocus = state.group.auditCalls;
+      state.group.mode = 'host_down';
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await waitForShell(page, { onboarding: 'false', groupState: 'unreachable' }, 15_000);
+      await waitForCondition(() => state.group.statusCalls > statusBeforeFocus, {
+        timeoutMs: wait(8_000),
+        interval: 100,
+        label: 'focus refresh reading /api/group/status'
+      });
+      assertEqual(state.group.fleetCalls, fleetBeforeFocus, 'Fleet reads ran after the host went down on the focus refresh');
+      assertEqual(state.group.auditCalls, auditBeforeFocus, 'audit reads ran after the host went down on the focus refresh');
+      const downChip = await chipText(page);
+      assert(/unreachable/i.test(downChip), `focus-refresh group chip says: ${JSON.stringify(downChip)}`);
+      // The page was on Fleet Overview when the host went down: the cached group keeps the Fleet
+      // nav current and the page draws its error + Retry again.
+      await assertFleetActive(page, 'overview');
+      await waitForCondition(async () => (await fleetError.count()) > 0 && (await fleetError.first().isVisible()), {
+        timeoutMs: wait(10_000),
+        interval: 150,
+        label: 'host-down Fleet error after the focus refresh'
+      });
+      assert((await fleetError.first().getByRole('button', { name: 'Retry', exact: true }).count()) >= 1, 'focus-refresh host-down error has no Retry');
+      // The page's own cache (written while joined) fills the id and member list the proxy's
+      // reachable:false answer omits; the returned name/address/role stay authoritative.
+      await page.locator('[data-lf-group-chip]').click();
+      const downDialog = page.locator('[role="dialog"]:visible').first();
+      await downDialog.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const downPanel = downDialog.locator('[data-lf-group-panel]');
+      await downPanel.waitFor({ state: 'visible', timeout: wait(8_000) });
+      const downAddress = normalize(await downPanel.locator('[data-lf-group-address]').first().innerText());
+      const downId = normalize(await downPanel.locator('[data-lf-group-id]').first().innerText());
+      const downMembers = normalize(await downPanel.locator('[data-lf-member-list]').innerText());
+      assertEqual(downAddress, GROUP_ADDRESS, 'focus-refresh host-down group address');
+      assert(downId.includes(GROUP_ID), `focus-refresh host-down panel lost the cached group id: ${JSON.stringify(downId)}`);
+      assert(downMembers.includes(HOSTNAME) && downMembers.includes(OTHER_NAME), `focus-refresh host-down panel lost the cached members: ${JSON.stringify(downMembers.slice(0, 300))}`);
+      await page.screenshot({ path: path.join(OUT, 'host-down-focus-panel.png') });
+      evidence.screenshots.push(path.join(OUT, 'host-down-focus-panel.png'));
+      await closeDialog(page, 'host-down focus panel');
+      // A machine tab still works with the cached facts while the host is down.
+      await clickRailTab(page, 'terminal');
+      await assertTabActive(page, 'terminal', { title: HOSTNAME });
+      await banner.waitFor({ state: 'visible', timeout: wait(8_000) });
+      await page.getByRole('button', { name: 'New session', exact: true }).waitFor({ state: 'visible', timeout: wait(15_000) });
+      step('host-down: a window-focus refresh flipped the open page to unreachable with cached facts and no manual Retry');
+
+      // --- final assertions ----------------------------------------------------------------------
+      state.phase = 'host-down:assertions';
+      assertForbiddenRequests(state.requests, HUB_LEGACY_FORBIDDEN, 'host-down');
+      await assertNoLoginWall(page, 'host-down final');
+      await assertNoReadingFleet(page);
+      await assertNoOperatorCookie(page, context, listeners, state, 'host-down');
+      await assertNoExternalRequests(page, listeners, state, fixture.base, 'host-down');
+      assertPageClean({ listeners, state, label: 'host-down', allowedRefusals: EXPECTED_BOOT_REFUSALS });
+      evidence.hostDown = {
+        refreshMs,
+        statusCalls: state.group.statusCalls,
+        fleetCalls: state.group.fleetCalls,
+        auditCalls: state.group.auditCalls,
+        focusFlipped: true,
+        fleetReadsWhileDown: 0,
+        cachedAddress: downAddress,
+        cachedId: downId
+      };
+      evidence.network = {
+        requests: [...new Set(state.requests.map((request) => `${request.method} ${request.path}${request.search}`))].sort(),
+        refusals: state.refusals.map(normalizeRefusal),
         externalRequests: [],
         consoleOriginRequests: []
       };
@@ -2342,9 +2876,226 @@ async function runFleetErrorLeg(browser, html) {
   );
 }
 
+// ---------- the group-remote leg (tool call to another group machine) -------------------------
+
+async function runGroupRemoteLeg(browser, html) {
+  return runFixtureLeg(
+    browser,
+    html,
+    'group-remote',
+    { group: { mode: 'joined', role: 'admin', otherOnline: true }, initStorage: { 'summrise.local.onboarded': '1' } },
+    async ({ page, context, fixture, state, listeners, evidence }) => {
+      const localMcp = () => state.requests.filter((request) => request.path === '/api/local/mcp');
+      const groupMcp = () => state.requests.filter((request) => request.path === '/api/group/mcp');
+      const localToolCalls = (name) => state.mcp.calls.filter((call) => call.name === name);
+      const shot = async (file) => {
+        const filePath = path.join(OUT, file);
+        await page.screenshot({ path: filePath });
+        evidence.screenshots.push(filePath);
+      };
+
+      // --- join the group, on this machine's Terminal -------------------------------------------
+      state.phase = 'group-remote:boot';
+      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
+      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
+      await assertTabActive(page, 'terminal', { title: HOSTNAME });
+      await waitForCondition(() => state.group.fleetCalls >= 1, {
+        timeoutMs: wait(10_000),
+        interval: 150,
+        label: 'Fleet read for the machine selector'
+      });
+      const localTerminalProbe = await waitForCondition(
+        () => state.mcp.calls.some((call) => call.name === 'terminal.list'),
+        { timeoutMs: wait(12_000), interval: 150, label: 'local Terminal terminal.list probe over /api/local/mcp' }
+      );
+      assert(localTerminalProbe, 'the local Terminal never probed terminal.list over /api/local/mcp');
+      // The selector lists this machine and the other group machine; the other one is online in
+      // this leg so its tabs may call tools.
+      await waitForCondition(async () => (await page.locator('[data-lf-machine-selector] option').allTextContents()).includes(OTHER_NAME), {
+        timeoutMs: wait(10_000),
+        interval: 150,
+        label: 'other group machine in the machine selector'
+      });
+      const options = await page
+        .locator('[data-lf-machine-selector] option')
+        .evaluateAll((elements) => elements.map((el) => ({ value: el.value, label: (el.textContent ?? '').trim() })));
+      assert(
+        options.some((option) => option.value === OTHER_MACHINE_KEY && option.label === OTHER_NAME),
+        `machine selector does not offer the other group machine: ${JSON.stringify(options)}`
+      );
+      assertEqual(await page.locator('[data-lf-machine-selector]').inputValue(), 'this', 'machine selector starts on this machine');
+      await assertNoLoginWall(page, 'group-remote boot');
+      await assertNoReadingFleet(page);
+      const localPostsBeforeSelect = localMcp().length;
+      const localCallsBeforeSelect = state.mcp.calls.length;
+      assertEqual(localToolCalls('files.list').length, 0, 'the local Files tab listed files before the remote flow');
+      step('group-remote: booted joined; the selector offers the other group machine next to this machine');
+
+      // --- select the other group machine ---------------------------------------------------------
+      state.phase = 'group-remote:select-other';
+      await page.locator('[data-lf-machine-selector]').selectOption({ label: OTHER_NAME });
+      await waitForHash(page, `#machine/${OTHER_MACHINE_KEY}/terminal`);
+      // Strict per-nav-group aria-current with the remote machine selected: the rail Machine nav
+      // and the workspace strip both mark Terminal; no Fleet button is current.
+      const remoteTerminalTab = await assertTabActive(page, 'terminal', { title: OTHER_NAME, machine: OTHER_MACHINE_KEY });
+      assertEqual(remoteTerminalTab.breadcrumb, `${OTHER_NAME} / Terminal`, 'remote Terminal breadcrumb');
+      assertEqual(await page.locator('[data-lf-machine-selector]').inputValue(), OTHER_MACHINE_KEY, 'machine selector value for the remote machine');
+      const remoteNote = normalize(await page.locator('.lf-remote-note').innerText());
+      assert(remoteNote.includes(OTHER_NAME) && /Online/i.test(remoteNote), `remote machine note: ${JSON.stringify(remoteNote)}`);
+      // The remote Terminal's own session probe goes through the group proxy as well, with the
+      // remote machine's device id; nothing local runs once the remote machine is selected.
+      await waitForCondition(
+        () => state.group.mcpCalls.some((call) => call.deviceId === OTHER_DEVICE_ID && call.name === 'terminal.list'),
+        { timeoutMs: wait(12_000), interval: 150, label: 'remote Terminal terminal.list probe over /api/group/mcp' }
+      );
+      assertEqual(localMcp().length, localPostsBeforeSelect, 'a /api/local/mcp post ran after selecting the remote machine on its Terminal');
+      assertEqual(state.mcp.calls.length, localCallsBeforeSelect, 'a local tool call ran after selecting the remote machine on its Terminal');
+      await shot('group-remote-terminal.png');
+      step(`group-remote: ${OTHER_NAME} selected; its Terminal probe went through /api/group/mcp and aria-current stays one per nav group`);
+
+      // --- Files on the remote machine: files.list through POST /api/group/mcp -------------------
+      state.phase = 'group-remote:files';
+      await clickRailTab(page, 'files');
+      await waitForHash(page, `#machine/${OTHER_MACHINE_KEY}/files`);
+      const remoteFilesTab = await assertTabActive(page, 'files', { title: OTHER_NAME, machine: OTHER_MACHINE_KEY });
+      assertEqual(remoteFilesTab.breadcrumb, `${OTHER_NAME} / Files`, 'remote Files breadcrumb');
+      await waitForCondition(
+        () => state.group.mcpCalls.some((call) => call.deviceId === OTHER_DEVICE_ID && call.name === 'files.list'),
+        { timeoutMs: wait(12_000), interval: 150, label: 'files.list over /api/group/mcp' }
+      );
+      await waitForCondition(async () => (await bodyText(page)).includes('notes.txt'), {
+        timeoutMs: wait(12_000),
+        interval: 150,
+        label: 'remote Files tab rendering the fixture listing'
+      });
+      // Every /api/group/mcp request is a same-origin POST carrying a body the fixture accepted.
+      const groupPosts = groupMcp();
+      const groupWire = listeners.requests.filter((request) => request.path === '/api/group/mcp');
+      assert(groupPosts.length >= 1, 'no /api/group/mcp request was made for the remote machine');
+      assertEqual(groupWire.length, groupPosts.length, 'recorded /api/group/mcp requests vs wire listeners');
+      for (const request of groupWire) {
+        assertEqual(request.method, 'POST', 'remote MCP request method');
+        assertEqual(request.origin, fixture.base, `remote MCP request origin (${request.path})`);
+      }
+      assertEqual(state.group.mcpRejected.length, 0, `the fixture rejected /api/group/mcp bodies: ${JSON.stringify(state.group.mcpRejected)}`);
+      assert(state.group.actionCalls.includes('mcp'), 'the fixture never recorded the group mcp action');
+      // The remote files.list: {device_id: OTHER_DEVICE_ID, request: {jsonrpc, id, method, params}}.
+      const remoteFiles = state.group.mcpBodies.filter(
+        (body) => body.request && body.request.params && body.request.params.name === 'files.list'
+      );
+      assert(remoteFiles.length >= 1, `no files.list body on /api/group/mcp: ${JSON.stringify(state.group.mcpCalls)}`);
+      for (const body of remoteFiles) {
+        assertEqual(body.device_id, OTHER_DEVICE_ID, 'remote files.list device_id');
+        assertEqual(Object.keys(body).sort().join(','), 'device_id,request', `remote files.list body keys: ${JSON.stringify(body)}`);
+        assertEqual(body.request.jsonrpc, '2.0', 'remote files.list request.jsonrpc');
+        assertEqual(body.request.method, 'tools/call', 'remote files.list request.method');
+        assertEqual(body.request.params.name, 'files.list', 'remote files.list request.params.name');
+        assertEqual(typeof body.request.id, 'number', 'remote files.list request.id');
+        assert(
+          body.request.params.arguments !== null && typeof body.request.params.arguments === 'object',
+          `remote files.list request.params.arguments: ${JSON.stringify(body.request.params.arguments)}`
+        );
+      }
+      // Same request, different door: the remote read never touched /api/local/mcp, and no local
+      // files.list happened while the remote machine was selected.
+      assertEqual(localToolCalls('files.list').length, 0, 'files.list leaked to /api/local/mcp while the remote machine was selected');
+      assertEqual(localMcp().length, localPostsBeforeSelect, 'a /api/local/mcp post ran while the remote machine was selected');
+      assertEqual(state.mcp.calls.length, localCallsBeforeSelect, 'a local tool call ran while the remote machine was selected');
+      assert(
+        state.group.mcpBodies.every((body) => body.device_id === OTHER_DEVICE_ID),
+        `a /api/group/mcp body named a device other than the selected remote machine: ${JSON.stringify(state.group.mcpBodies.map((body) => body.device_id))}`
+      );
+      await shot('group-remote-files.png');
+      evidence.groupRemote = {
+        selected: { name: OTHER_NAME, id: OTHER_DEVICE_ID, key: OTHER_MACHINE_KEY },
+        selectorOptions: options,
+        groupMcpPosts: groupPosts.length,
+        groupCalls: state.group.mcpCalls.map((call) => ({ deviceId: call.deviceId, method: call.method, name: call.name, poll: call.poll })),
+        remoteFilesBody: remoteFiles[0],
+        renderedListing: 'notes.txt',
+        localMcpDuringRemote: localMcp().length - localPostsBeforeSelect
+      };
+      step('group-remote: remote Files read files.list via POST /api/group/mcp {device_id: OTHER, request: JSON-RPC} and rendered it');
+
+      // --- select this machine back: Files reads through /api/local/mcp again ---------------------
+      state.phase = 'group-remote:back-to-this';
+      const backAt = Date.now();
+      const groupCallsAtBack = state.group.mcpCalls.length;
+      const localFilesBeforeBack = localToolCalls('files.list').length;
+      await page.locator('[data-lf-machine-selector]').selectOption('this');
+      await waitForHash(page, '#machine/this/files');
+      const backTab = await assertTabActive(page, 'files', { title: HOSTNAME });
+      assertEqual(backTab.breadcrumb, `${HOSTNAME} / Files`, 'back-to-this Files breadcrumb');
+      assertEqual(await page.locator('[data-lf-machine-selector]').inputValue(), 'this', 'machine selector value back on this machine');
+      await waitForCondition(() => state.mcp.calls.some((call) => call.name === 'files.list'), {
+        timeoutMs: wait(12_000),
+        interval: 150,
+        label: 'files.list over /api/local/mcp after selecting this machine back'
+      });
+      await waitForCondition(async () => (await bodyText(page)).includes('notes.txt'), {
+        timeoutMs: wait(12_000),
+        interval: 150,
+        label: 'this machine Files tab rendering the fixture listing'
+      });
+      assert(
+        localToolCalls('files.list').length > localFilesBeforeBack,
+        'the local machine did not read files.list over /api/local/mcp after selecting this machine back'
+      );
+      assert(localMcp().some((request) => request.at >= backAt), 'no /api/local/mcp request ran after selecting this machine back');
+      // The remote machine is no longer being called for data: any group post after the switch is
+      // only the hidden-session cleanup on the remote machine, never another files.list.
+      const groupAfterBack = state.group.mcpCalls.slice(groupCallsAtBack);
+      for (const call of groupAfterBack) {
+        assertEqual(call.deviceId, OTHER_DEVICE_ID, `a group call after switching back targeted ${call.deviceId} instead of the remote machine`);
+        assert(call.name !== 'files.list', `a remote files.list ran after switching back to this machine: ${JSON.stringify(call)}`);
+      }
+      assertEqual(state.group.mcpRejected.length, 0, `the fixture rejected /api/group/mcp bodies: ${JSON.stringify(state.group.mcpRejected)}`);
+      assert(
+        state.group.mcpBodies.every((body) => body.device_id === OTHER_DEVICE_ID),
+        `a /api/group/mcp body named a device other than the remote machine: ${JSON.stringify(state.group.mcpBodies.map((body) => body.device_id))}`
+      );
+      await shot('group-remote-back-this.png');
+      evidence.groupRemoteBack = {
+        selector: 'this',
+        localFilesListCalls: localToolCalls('files.list').length,
+        localMcpPosts: localMcp().length,
+        groupCallsAfterBack: groupAfterBack.map((call) => ({ deviceId: call.deviceId, name: call.name }))
+      };
+      step('group-remote: selecting this machine back read Files via /api/local/mcp; no remote files.list ran again');
+
+      // --- final assertions ------------------------------------------------------------------------
+      state.phase = 'group-remote:assertions';
+      assertForbiddenRequests(state.requests, HUB_LEGACY_FORBIDDEN, 'group-remote');
+      await assertNoLoginWall(page, 'group-remote final');
+      await assertNoReadingFleet(page);
+      await assertNoOperatorCookie(page, context, listeners, state, 'group-remote');
+      await assertNoExternalRequests(page, listeners, state, fixture.base, 'group-remote');
+      assertPageClean({ listeners, state, label: 'group-remote', allowedRefusals: EXPECTED_BOOT_REFUSALS });
+      const finalGroupWire = listeners.requests.filter((request) => request.path === '/api/group/mcp');
+      const finalGroupState = groupMcp();
+      assertEqual(finalGroupWire.length, finalGroupState.length, 'final /api/group/mcp requests vs wire listeners');
+      evidence.network = {
+        requests: [...new Set(state.requests.map((request) => `${request.method} ${request.path}${request.search}`))].sort(),
+        refusals: state.refusals.map(normalizeRefusal),
+        groupMcpRequests: finalGroupState.map((request, index) => ({
+          path: request.path,
+          origin: finalGroupWire[index]?.origin ?? null,
+          method: request.method,
+          body: request.body.slice(0, 400)
+        })),
+        localMcpRequests: localMcp().map((request) => request.body.slice(0, 400)),
+        localMcpPosts: localMcp().length,
+        externalRequests: [],
+        consoleOriginRequests: []
+      };
+    }
+  );
+}
+
 // ---------- the joined legs (admin / member) --------------------------------------------------
 
 const ADMIN_PANEL_ACTIONS = ['Add machine', 'Admin pairing', 'Rename group', 'Leave group'];
+const MEMBER_PANEL_ACTIONS = ['Add machine', 'Redeem admin pairing code', 'Rename group', 'Leave group'];
 
 async function isGated(page, locator) {
   return locator.evaluate((el) => {
@@ -2375,7 +3126,8 @@ async function runJoinedLeg(browser, html, { role, name }) {
       assertEqual(chip, 'Group: home', `${name}: group chip`);
       const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
       assert(/home/.test(footer), `${name}: rail footer missing group name: ${JSON.stringify(footer)}`);
-      assert(footer.includes(GROUP_HOST), `${name}: rail footer missing host: ${JSON.stringify(footer)}`);
+      assert(footer.includes(`Group address: ${GROUP_ADDRESS}`), `${name}: rail footer missing the group address: ${JSON.stringify(footer)}`);
+      assert(!/100\.\d+\.\d+\.\d+/.test(footer), `${name}: rail footer still shows an IP address: ${JSON.stringify(footer)}`);
       assert(new RegExp(role, 'i').test(footer), `${name}: rail footer missing role ${role}: ${JSON.stringify(footer)}`);
       assert(/2\s*member/i.test(footer) || /\b2\b/.test(footer), `${name}: rail footer missing member count: ${JSON.stringify(footer)}`);
 
@@ -2414,7 +3166,11 @@ async function runJoinedLeg(browser, html, { role, name }) {
         return normalize(await locator.first().innerText());
       };
       const groupId = await field('[data-lf-group-id]');
-      const groupHost = await field('[data-lf-group-host]');
+      const groupAddress = await field('[data-lf-group-address]');
+      const addressLabel = await panel.evaluate((el) => {
+        const row = [...el.querySelectorAll('dl.lf-facts > div')].find((entry) => entry.querySelector('[data-lf-group-address]') !== null);
+        return row?.querySelector('dt')?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+      });
       const groupRole = await field('[data-lf-group-role]');
       const groupMembers = await field('[data-lf-group-members]');
       const mcpLocal = await field('[data-lf-mcp-local]');
@@ -2423,7 +3179,9 @@ async function runJoinedLeg(browser, html, { role, name }) {
       assert((await memberList.count()) >= 1, `${name}: group panel has no [data-lf-member-list]`);
       const memberListText = normalize(await memberList.first().innerText());
       assert(groupId.includes(GROUP_ID), `${name}: group panel id field: ${JSON.stringify(groupId)}`);
-      assert(groupHost.includes(GROUP_HOST), `${name}: group panel host field: ${JSON.stringify(groupHost)}`);
+      assert(groupAddress.includes(GROUP_ADDRESS), `${name}: group panel address field: ${JSON.stringify(groupAddress)}`);
+      assertEqual(addressLabel, 'Group address', `${name}: group panel address row label`);
+      assert(!/Host private address|private address/i.test(panelText), `${name}: group panel still asks for a private address`);
       assert(new RegExp(role, 'i').test(groupRole), `${name}: group panel role field: ${JSON.stringify(groupRole)}`);
       assert(/2 machines/i.test(groupMembers) && /1 online/i.test(groupMembers) && /1 offline/i.test(groupMembers), `${name}: group panel member summary: ${JSON.stringify(groupMembers)}`);
       assert(memberListText.includes(HOSTNAME), `${name}: group panel member list missing this machine: ${JSON.stringify(memberListText)}`);
@@ -2435,7 +3193,7 @@ async function runJoinedLeg(browser, html, { role, name }) {
       assert(!/console\.saisi\.online/i.test(panelText), `${name}: group panel names console.saisi.online`);
 
       const actions = {};
-      for (const action of ADMIN_PANEL_ACTIONS) {
+      for (const action of role === 'admin' ? ADMIN_PANEL_ACTIONS : MEMBER_PANEL_ACTIONS) {
         const button = panel.getByRole('button', { name: action, exact: true });
         const count = await button.count();
         assert(count >= 1, `${name}: group panel missing action "${action}"`);
@@ -2446,9 +3204,17 @@ async function runJoinedLeg(browser, html, { role, name }) {
           assert(actions[action].enabled, `${name}: admin action "${action}" is disabled for the admin`);
         }
       } else {
-        for (const action of ['Add machine', 'Admin pairing', 'Rename group']) {
+        for (const action of ['Add machine', 'Rename group']) {
           assert(actions[action].gated || !actions[action].enabled, `${name}: member can press admin action "${action}"`);
         }
+        // The member's pairing entry is the redeem form, reachable and enabled; code generation
+        // ("Admin pairing") is not offered at all to a member.
+        assert(actions['Redeem admin pairing code'].enabled, `${name}: member cannot open the admin pairing redemption entry`);
+        assertEqual(
+          await panel.getByRole('button', { name: 'Admin pairing', exact: true }).count(),
+          0,
+          `${name}: member sees the admin code-generation entry`
+        );
         assert(actions['Leave group'].enabled, `${name}: member cannot press Leave group`);
         const gatedNote = /admin\s*(only|can|required)|only\s+(an\s+)?admin|requires?\s+(an\s+)?admin|ask an admin/i.test(panelText);
         assert(gatedNote, `${name}: member group panel has no admin-gating note: ${JSON.stringify(panelText.slice(0, 400))}`);
@@ -2458,7 +3224,8 @@ async function runJoinedLeg(browser, html, { role, name }) {
       evidence.groupPanel = {
         ariaLabel: dialogInfo.ariaLabel,
         groupId,
-        groupHost,
+        groupAddress,
+        addressLabel,
         groupRole,
         members: groupMembers.slice(0, 200),
         memberList: memberListText.slice(0, 300),
@@ -2468,7 +3235,8 @@ async function runJoinedLeg(browser, html, { role, name }) {
         gatedNote: role === 'member' ? /admin/i.test(panelText) : null
       };
       if (role === 'admin') {
-        // The admin's Add machine flow: the panel asks the group host for a one-time join code.
+        // The admin's Add machine flow: the panel asks the group host for a one-time join code and
+        // shows the group address the new machine joins with.
         await panel.getByRole('button', { name: 'Add machine', exact: true }).click();
         const createCode = panel.getByRole('button', { name: 'Create join code', exact: true });
         await createCode.waitFor({ state: 'visible', timeout: wait(8_000) });
@@ -2476,13 +3244,34 @@ async function runJoinedLeg(browser, html, { role, name }) {
         const enrollBlock = panel.locator('[data-lf-enroll-code]');
         await enrollBlock.waitFor({ state: 'visible', timeout: wait(8_000) });
         const enrollText = normalize(await enrollBlock.innerText());
-        assert(enrollText.includes('home-join-4f2a'), `${name}: Add machine code block: ${JSON.stringify(enrollText)}`);
-        assert(enrollText.includes(GROUP_HOST), `${name}: Add machine code block lost the host: ${JSON.stringify(enrollText)}`);
+        assert(enrollText.includes(JOIN_CODE), `${name}: Add machine code block: ${JSON.stringify(enrollText)}`);
+        assert(enrollText.includes(GROUP_ADDRESS), `${name}: Add machine code block lost the group address: ${JSON.stringify(enrollText)}`);
+        assert(/Group address/i.test(enrollText), `${name}: Add machine code block does not label the group address: ${JSON.stringify(enrollText)}`);
         assert(state.group.actionCalls.includes('enroll'), `${name}: Add machine never posted /api/group/enroll`);
-        evidence.groupPanel.enroll = { host: GROUP_HOST, code: 'home-join-4f2a' };
+        evidence.groupPanel.enroll = { address: GROUP_ADDRESS, code: JOIN_CODE };
+        // Back to the panel's main page, then the admin pairing flow: the host answers with the
+        // pairing code and the group address the member needs.
+        await panel.locator('button.lf-back').click();
+        await panel.getByRole('button', { name: 'Admin pairing', exact: true }).waitFor({ state: 'visible', timeout: wait(8_000) });
+        await panel.getByRole('button', { name: 'Admin pairing', exact: true }).click();
+        const issueButton = panel.getByRole('button', { name: 'Issue pairing code', exact: true });
+        await issueButton.waitFor({ state: 'visible', timeout: wait(8_000) });
+        await issueButton.click();
+        const pairBlock = panel.locator('[data-lf-pair-code]');
+        await pairBlock.waitFor({ state: 'visible', timeout: wait(8_000) });
+        const pairText = normalize(await pairBlock.innerText());
+        const pairHost = normalize(await panel.locator('[data-lf-pair-host]').first().innerText());
+        const pairCode = normalize(await panel.locator('[data-lf-pair-code-value]').first().innerText());
+        assert(pairText.includes(PAIR_CODE), `${name}: admin pairing code block: ${JSON.stringify(pairText)}`);
+        assert(pairText.includes(GROUP_ADDRESS), `${name}: admin pairing code block lost the group address: ${JSON.stringify(pairText)}`);
+        assert(/Group address/i.test(pairText), `${name}: admin pairing code block does not label the group address: ${JSON.stringify(pairText)}`);
+        assertEqual(pairHost, GROUP_ADDRESS, `${name}: admin pairing group address field`);
+        assertEqual(pairCode, PAIR_CODE, `${name}: admin pairing code field`);
+        assert(state.group.actionCalls.includes('pair'), `${name}: Admin pairing never posted /api/group/pair`);
+        evidence.groupPanel.pairing = { address: pairHost, code: pairCode };
       }
       await closeDialog(page, `${name} group panel`);
-      step(`${name}: group panel — id/host/role/members, both MCP endpoints, actions${role === 'member' ? ' gated for member' : ''}`);
+      step(`${name}: group panel — id/group address/role/members, both MCP endpoints, actions${role === 'member' ? ' gated for member' : ' and admin pairing'}`);
 
       // --- Fleet pages, hydrated from /api/group/* only ------------------------------------------
       state.phase = `${name}:fleet-overview`;
@@ -2590,6 +3379,97 @@ async function runJoinedLeg(browser, html, { role, name }) {
       };
       step(`${name}: Fleet Access — mocked token ${TOKEN_NAME}, /mcp and /mcp/all, no console origin`);
 
+      if (role === 'member') {
+        // --- member admin pairing: reachable redeem entry, host refusal, role refresh --------------
+        state.phase = `${name}:pairing`;
+        await page.locator('[data-lf-group-chip]').click();
+        const pairDialog = page.locator('[role="dialog"]:visible').first();
+        await pairDialog.waitFor({ state: 'visible', timeout: wait(8_000) });
+        const pairPanel = pairDialog.locator('[data-lf-group-panel]');
+        await pairPanel.waitFor({ state: 'visible', timeout: wait(8_000) });
+        await pairPanel.getByRole('button', { name: 'Redeem admin pairing code', exact: true }).click();
+        await pairPanel
+          .getByRole('heading', { name: 'Redeem admin pairing code', exact: true })
+          .waitFor({ state: 'visible', timeout: wait(8_000) });
+        assertEqual(
+          await pairPanel.getByRole('button', { name: 'Issue pairing code', exact: true }).count(),
+          0,
+          `${name}: member pairing view offers admin code generation`
+        );
+        assert(
+          /Only a group admin can issue a pairing code/i.test(normalize(await pairPanel.innerText())),
+          `${name}: member pairing view has no admin-only note for code generation`
+        );
+        await page.screenshot({ path: path.join(OUT, `${name}-pairing-redeem.png`) });
+        evidence.screenshots.push(path.join(OUT, `${name}-pairing-redeem.png`));
+        const pairingInput = pairPanel.getByRole('textbox', { name: 'Pairing code', exact: true });
+        const redeemButton = pairPanel.getByRole('button', { name: 'Redeem pairing code', exact: true });
+        // A wrong code is refused by the host with its own sentence; nothing changes.
+        await pairingInput.fill(MEMBER_PAIRING_WRONG);
+        await redeemButton.click();
+        await waitForCondition(async () => /invalid or has expired/i.test(normalize(await pairPanel.innerText())), {
+          timeoutMs: wait(10_000),
+          interval: 150,
+          label: `${name}: pairing code refusal`
+        });
+        assertEqual(state.group.pairRedeemBodies.length, 1, `${name}: wrong pairing code did not post /api/group/pair/redeem`);
+        assertEqual(state.group.pairRedeemBodies[0].code, MEMBER_PAIRING_WRONG, `${name}: wrong pairing code body`);
+        assert(!state.group.actionCalls.includes('pair'), `${name}: member posted /api/group/pair`);
+        assertEqual(state.group.role, 'member', `${name}: a refused pairing code changed the role`);
+        // The admin's code makes this machine admin; the status refresh updates the cached role and
+        // the panel's admin-only actions unlock.
+        await pairingInput.fill(PAIR_CODE);
+        await redeemButton.click();
+        await waitForCondition(async () => /now a group admin/i.test(normalize(await pairPanel.innerText())), {
+          timeoutMs: wait(10_000),
+          interval: 150,
+          label: `${name}: pairing redemption confirmation`
+        });
+        assertEqual(state.group.pairRedeemBodies.length, 2, `${name}: valid pairing code did not post /api/group/pair/redeem`);
+        assertEqual(state.group.pairRedeemBodies[1].code, PAIR_CODE, `${name}: valid pairing code body`);
+        await waitForCondition(async () => {
+          const cached = await page.evaluate(() => {
+            try {
+              return JSON.parse(localStorage.getItem('summrise.local.group') ?? 'null')?.role ?? null;
+            } catch {
+              return null;
+            }
+          });
+          return cached === 'admin';
+        }, { timeoutMs: wait(8_000), interval: 150, label: `${name}: cached group role after pairing redemption` });
+        const cachedRole = await page.evaluate(() => {
+          try {
+            return JSON.parse(localStorage.getItem('summrise.local.group') ?? 'null')?.role ?? null;
+          } catch {
+            return null;
+          }
+        });
+        assertEqual(cachedRole, 'admin', `${name}: cached group role after pairing redemption`);
+        // Back on the panel's main page: the role is Admin and the admin-only actions are enabled.
+        await pairPanel.locator('button.lf-back').click();
+        await waitForCondition(async () => /Admin/.test(normalize(await pairPanel.locator('[data-lf-group-role]').first().innerText())), {
+          timeoutMs: wait(8_000),
+          interval: 150,
+          label: `${name}: panel role after pairing`
+        });
+        for (const action of ['Add machine', 'Admin pairing', 'Rename group']) {
+          assert(
+            await pairPanel.getByRole('button', { name: action, exact: true }).isEnabled(),
+            `${name}: admin action "${action}" stayed gated after pairing`
+          );
+        }
+        assert(state.group.statusCalls >= 2, `${name}: pairing redemption did not refresh /api/group/status`);
+        evidence.memberPairing = {
+          actions: state.group.actionCalls.filter((entry) => entry.startsWith('pair')),
+          wrongCodePosted: state.group.pairRedeemBodies[0].code,
+          redeemedCode: state.group.pairRedeemBodies[1].code,
+          cachedRole,
+          roleAfter: state.group.role
+        };
+        await closeDialog(page, `${name} pairing panel`);
+        step(`${name}: member pairing — redeem entry reachable, wrong code refused, valid code refreshed the role to admin`);
+      }
+
       // --- back to the local machine workspace, still joined -------------------------------------
       state.phase = `${name}:back-to-machine`;
       await clickRailTab(page, 'terminal');
@@ -2604,9 +3484,20 @@ async function runJoinedLeg(browser, html, { role, name }) {
       await assertNoReadingFleet(page);
       await assertNoOperatorCookie(page, context, listeners, state, name);
       await assertNoExternalRequests(page, listeners, state, fixture.base, name);
-      assertPageClean({ listeners, state, label: name, allowedRefusals: EXPECTED_BOOT_REFUSALS });
+      // The member leg deliberately submits one wrong pairing code: the host's 400 refusal is
+      // expected there and nowhere else.
+      assertPageClean({
+        listeners,
+        state,
+        label: name,
+        allowedRefusals:
+          role === 'member'
+            ? [...EXPECTED_BOOT_REFUSALS, { path: '/api/group/pair/redeem', status: 400 }]
+            : EXPECTED_BOOT_REFUSALS
+      });
       evidence.group = {
         role,
+        roleAfter: state.group.role,
         statusCalls: state.group.statusCalls,
         fleetCalls: state.group.fleetCalls,
         auditCalls: state.group.auditCalls,
@@ -2887,9 +3778,19 @@ async function main() {
       evidence.legs.local = result.evidence;
       if (!result.passed) failures.push(result.failure);
     }
+    if (wanted('join')) {
+      const result = await runJoinLeg(browser, html);
+      evidence.legs.join = result.evidence;
+      if (!result.passed) failures.push(result.failure);
+    }
     if (wanted('unreachable')) {
       const result = await runUnreachableLeg(browser, html);
       evidence.legs.unreachable = result.evidence;
+      if (!result.passed) failures.push(result.failure);
+    }
+    if (wanted('host-down')) {
+      const result = await runHostDownLeg(browser, html);
+      evidence.legs['host-down'] = result.evidence;
       if (!result.passed) failures.push(result.failure);
     }
     if (wanted('fleet-error')) {
@@ -2905,6 +3806,11 @@ async function main() {
     if (wanted('member')) {
       const result = await runJoinedLeg(browser, html, { role: 'member', name: 'member' });
       evidence.legs.member = result.evidence;
+      if (!result.passed) failures.push(result.failure);
+    }
+    if (wanted('group-remote')) {
+      const result = await runGroupRemoteLeg(browser, html);
+      evidence.legs['group-remote'] = result.evidence;
       if (!result.passed) failures.push(result.failure);
     }
     const realWanted = (wanted('real') || Boolean(options.deviceBin)) && !(options.only && !options.only.includes('real'));
@@ -2937,14 +3843,20 @@ async function main() {
   const fields = [];
   const local = evidence.legs.local;
   if (local?.passed) fields.push('onboarding=1', 'tabs=6', 'local=1', 'no_login=1', 'no_cookie=1', 'mcp=1', 'pty=1', 'marker=1', 'no_fleet=1', 'no_console_origin=1');
+  const join = evidence.legs.join;
+  if (join?.passed) fields.push('join=1', 'group_address=1');
   const unreachable = evidence.legs.unreachable;
   if (unreachable?.passed) fields.push('cached=1', 'unreachable_bound=1', 'retry=1');
+  const hostDown = evidence.legs['host-down'];
+  if (hostDown?.passed) fields.push('host_down=1', 'focus_refresh=1');
   const fleetError = evidence.legs['fleet-error'];
   if (fleetError?.passed) fields.push('fleet_error_bound=1', 'fleet_retry=1');
   const joined = evidence.legs.joined;
-  if (joined?.passed) fields.push('joined=1', 'fleet=4', 'group_panel=1', 'no_legacy_fleet=1');
+  if (joined?.passed) fields.push('joined=1', 'fleet=4', 'group_panel=1', 'admin_pairing=1', 'no_legacy_fleet=1');
   const member = evidence.legs.member;
-  if (member?.passed) fields.push('member_gate=1');
+  if (member?.passed) fields.push('member_gate=1', 'member_pairing=1');
+  const groupRemote = evidence.legs['group-remote'];
+  if (groupRemote?.passed) fields.push('group_remote=1', 'remote_mcp=1');
   if (evidence.legs.real?.passed) fields.push('real=1');
   console.log(`GATE:LOCAL OK ${fields.join(' ')}`);
   console.log(`${SCRIPT}: PASS — evidence ${path.join(OUT, 'evidence.json')} (${evidence.durationMs} ms)`);
