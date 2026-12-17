@@ -1,3 +1,4 @@
+use super::super::brokers::BrokerSet;
 use super::*;
 
 // ---- C2-1: endpoint sets ----------------------------------------------------------------
@@ -64,4 +65,23 @@ fn the_debug_shape_carries_no_seed() {
             && !debug.to_ascii_lowercase().contains("private"),
         "a debug shape never carries key material: {debug}"
     );
+}
+
+/// A pin that travels in the broker URL fragment must survive the session's URL rebuild.
+///
+/// `BrokerSet::origin` is what every registration/lookup/poll/relay request parses again; dropping
+/// the fragment there made a real HTTPS broker fail its very first join with "https without a
+/// pin", even though startup had accepted the same URL.
+#[test]
+fn a_url_pinned_broker_keeps_its_pin_when_the_session_renders_the_request_url() {
+    let pin = "ab".repeat(32);
+    let endpoint = BrokerEndpoint::parse(&format!("https://127.0.0.1:8443#pin={pin}"))
+        .expect("a pinned endpoint");
+    let rendered = endpoint.url();
+    assert!(rendered.ends_with(&format!("#pin={pin}")), "{rendered}");
+    let reparsed = BrokerEndpoint::parse_trusted(&rendered, &BrokerTrust::default())
+        .expect("the rendered endpoint is valid under an empty trust");
+    assert_eq!(reparsed.pin, endpoint.pin);
+    let brokers = BrokerSet::new(vec![endpoint]);
+    assert_eq!(brokers.origin(0), rendered);
 }

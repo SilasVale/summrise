@@ -91,7 +91,9 @@ impl BrokerSet {
     }
 
     pub(super) fn origin(&self, index: usize) -> String {
-        self.endpoints[index].origin.to_string()
+        // Keep the `#pin=` fragment: a request parses this URL again against the session trust,
+        // and an HTTPS broker whose pin arrived only in the URL must still carry it there.
+        self.endpoints[index].url()
     }
 
     /// The endpoints to try, in order: the healthy ones first, in configured

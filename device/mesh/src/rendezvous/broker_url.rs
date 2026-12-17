@@ -40,6 +40,19 @@ impl BrokerEndpoint {
         Self { origin, pin: None }
     }
 
+    /// The endpoint rendered in the URL grammar, including `#pin=<hex>` when pinned.
+    ///
+    /// A session stores parsed endpoints and later builds the URL each broker request is made
+    /// to. Building it from `origin` alone would drop a pin that arrived in the URL fragment and
+    /// make every HTTPS exchange refuse with "https without a pin"; this is the one place that
+    /// renders an endpoint back with the fragment its parser accepted.
+    pub fn url(&self) -> String {
+        match self.pin {
+            Some(pin) => format!("{}#pin={}", self.origin, crate::keys::hex_encode(&pin)),
+            None => self.origin.to_string(),
+        }
+    }
+
     /// Parse `<origin>[#pin=<64 lowercase hex>]`.
     ///
     /// The plaintext rule is the one the broker bind already uses
