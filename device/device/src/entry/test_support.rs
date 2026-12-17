@@ -29,6 +29,10 @@ pub(crate) fn temp_dir(name: &str) -> PathBuf {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("a temporary directory");
+    // A hub designate or role test writes role.json straight into this directory; on Windows it
+    // must inherit the SYSTEM/Administrators-only DACL the production writer installs.
+    #[cfg(windows)]
+    summrise_winsec::protect_dir(&dir).expect("the temporary directory is protected");
     dir
 }
 

@@ -831,14 +831,15 @@ async fn self_opener(
 #[tokio::test]
 async fn a_self_target_runs_one_target_admission_and_writes_one_row_and_one_pair() {
     let (door, server, opener, hub_id) = self_opener("s2-self-allow").await;
+    // The shell is only a holder for the pty; the marker is pushed through the test ring. `cat`
+    // ends on the EOF byte; Windows' `cmd.exe` ends on its `exit` line.
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/cat" };
     let session = server
         .terminal_registry()
         .create(
             holder(),
             None,
-            CreateTarget::Pty {
-                shell: Some("/bin/cat"),
-            },
+            CreateTarget::Pty { shell: Some(shell) },
             24,
             80,
         )
@@ -868,11 +869,16 @@ async fn a_self_target_runs_one_target_admission_and_writes_one_row_and_one_pair
         }
     }
     assert!(String::from_utf8_lossy(&collected).contains("event: output"));
-    // EOF on the pty's line discipline ends `cat` naturally: the producer sees a dead-but-present
-    // session, writes the terminal `end` event and closes the allow pair with `ok: true`.
+    // EOF on the pty's line discipline ends `cat` naturally (on Windows `cmd.exe` ends on its
+    // `exit` line): the producer sees a dead-but-present session, writes the terminal `end` event
+    // and closes the allow pair with `ok: true`.
+    #[cfg(windows)]
+    let end_input: &[u8] = b"exit\r\n";
+    #[cfg(not(windows))]
+    let end_input: &[u8] = &[0x04];
     server
         .terminal_registry()
-        .write(&session, &[0x04])
+        .write(&session, end_input)
         .await
         .expect("the EOF byte writes");
     loop {

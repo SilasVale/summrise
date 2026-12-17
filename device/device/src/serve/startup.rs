@@ -1078,11 +1078,13 @@ mod tests {
     /// `deliver_browser_pack` flag) fail the suite instead of leaving a green build with no proof.
     #[test]
     fn start_path_wires_the_post_swap_pack_audit() {
-        const STARTUP: &str = include_str!("startup.rs");
-        let begin = STARTUP
+        // Git on Windows checks this file out with CRLF; normalise so the source-reading
+        // assertions are about the statements, not the checkout's line endings.
+        let startup = include_str!("startup.rs").replace("\r\n", "\n");
+        let begin = startup
             .find("POST-SWAP PACK GUARANTEE")
             .expect("the start path documents its post-swap pack guarantee");
-        let after = &STARTUP[begin..];
+        let after = &startup[begin..];
         let end = after
             .find("THE ONE PROCESS A CHANNEL UPDATE REPLACES")
             .expect("the pack block ends before the repair-task step");
@@ -1108,15 +1110,17 @@ mod tests {
     /// stale floor.
     #[test]
     fn the_hub_boot_installs_the_persisted_floor_before_hub_open_and_any_entry() {
-        const STARTUP: &str = include_str!("startup.rs");
-        let boot_block = STARTUP
+        // Git on Windows checks this file out with CRLF; normalise so the source-reading
+        // assertions are about the statements, not the checkout's line endings.
+        let startup = include_str!("startup.rs").replace("\r\n", "\n");
+        let boot_block = startup
             .find("if hub_boot_pin {")
             .expect("the hub boot preloads the persisted floor");
-        let boot_pin = STARTUP[boot_block..]
+        let boot_pin = startup[boot_block..]
             .find("crate::node::boot_pin(")
             .expect("the hub boot installs the persisted floor through node::boot_pin")
             + boot_block;
-        let boot_pin_block = &STARTUP[boot_block..(boot_pin + 400).min(STARTUP.len())];
+        let boot_pin_block = &startup[boot_block..(boot_pin + 400).min(startup.len())];
         assert!(
             boot_pin_block.contains("None,\n            crate::http::now_ms().max(0) as u64,"),
             "the hub preloads the persisted floor only (no console credential): {boot_pin_block}"
@@ -1125,10 +1129,10 @@ mod tests {
             boot_pin_block.contains("HubError::refused(error.code()"),
             "a corrupt persisted pin refuses the hub boot with its closed code: {boot_pin_block}"
         );
-        let hub_open = STARTUP
+        let hub_open = startup
             .find("let hub = crate::hub::open(&config)?;")
             .expect("the start path opens the hub role");
-        let http_serve = STARTUP
+        let http_serve = startup
             .find("crate::http::serve(")
             .expect("the start path serves");
         assert!(
