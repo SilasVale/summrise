@@ -16,7 +16,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   deviceLocalPanelToken,
   fetchBootstrapPanelToken,
-  isDeviceLocalPath
+  isDeviceLocalPath,
+  isLocalScope
 } from "./deviceLocal";
 import { fetchWithTimeout } from "./net/timeouts";
 
@@ -131,6 +132,8 @@ export function FileDiffPane({
   fetchFn?: FetchFn;
 }) {
   const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
+  // Local-first entry: no panel token exists; the loopback page gate is the proof.
+  const localFirst = isLocalScope();
   const [session, setSession] = useState("machine");
   const [pane, setPane] = useState<PaneState>({ phase: "idle", sentence: "", diff: null });
   const generation = useRef(0);
@@ -139,7 +142,7 @@ export function FileDiffPane({
   // The boot fetch in main.tsx usually lands first; asking again here shares that one
   // mint+redeem through the cache, and outside the device-local mount it never asks.
   useEffect(() => {
-    if (token) return;
+    if (token || localFirst) return;
     const pathname = window.location.pathname;
     if (!isDeviceLocalPath(pathname)) return;
     let live = true;
@@ -149,9 +152,9 @@ export function FileDiffPane({
     return () => {
       live = false;
     };
-  }, [token, fetchFn]);
+  }, [token, fetchFn, localFirst]);
 
-  if (!token) return null;
+  if (!token && !localFirst) return null;
 
   const doFetch = fetchFn ?? loopbackRead;
 
@@ -172,7 +175,7 @@ export function FileDiffPane({
       const response = await doFetch(
         `/api/panel/files/diff?path=${encodeURIComponent(normalized)}&session=${encodeURIComponent(sid)}`,
         {
-          headers: { "x-summrise-panel": token, accept: "application/json" },
+          headers: { ...(token ? { "x-summrise-panel": token } : {}), accept: "application/json" },
           cache: "no-store"
         }
       );

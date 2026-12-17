@@ -41,8 +41,10 @@ import { downloadFile } from "./download";
 import {
   deviceLocalPanelToken,
   fetchBootstrapPanelToken,
-  isDeviceLocalPath
+  isDeviceLocalPath,
+  isLocalScope
 } from "./deviceLocal";
+import { isLocalMachine, transportFor } from "./localDoor";
 import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
@@ -411,6 +413,9 @@ function goalClaimTitle(
  */
 function SessionEndRecord({ sessionId }: { sessionId: string }) {
   const local = isDeviceLocalPath(window.location.pathname);
+  // The local-first entry's loopback page gate is the proof: the record can be ended with no
+  // panel token header. The legacy console-served page keeps its bootstrap requirement.
+  const localFirst = isLocalScope();
   const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
   const [armed, setArmed] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -418,7 +423,7 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
   const [refusal, setRefusal] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!local || token) return;
+    if (!local || token || localFirst) return;
     let live = true;
     void fetchBootstrapPanelToken(window.location.pathname).then((minted) => {
       if (live && minted) setToken(minted);
@@ -426,7 +431,7 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
     return () => {
       live = false;
     };
-  }, [local, token]);
+  }, [local, token, localFirst]);
 
   if (!local) return null;
   if (ended) {
@@ -439,7 +444,7 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
   }
 
   const endRecord = async () => {
-    if (!token || ending) return;
+    if ((!token && !localFirst) || ending) return;
     if (!armed) {
       setArmed(true);
       return;
@@ -449,7 +454,7 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
     try {
       const answer = await fetchWithTimeout(`/api/panel/session/${encodeURIComponent(sessionId)}/end`, {
         method: "POST",
-        headers: { accept: "application/json", "x-summrise-panel": token }
+        headers: { accept: "application/json", ...(token ? { "x-summrise-panel": token } : {}) }
       }, "write");
       if (answer.ok) {
         setEnded(true);
@@ -477,7 +482,7 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
       <button
         type="button"
         className={armed ? "danger" : undefined}
-        disabled={!token || ending}
+        disabled={(!token && !localFirst) || ending}
         onClick={() => void endRecord()}
       >
         {ending ? "Ending…" : armed ? "Press again to end this record" : "End record"}
@@ -1610,6 +1615,13 @@ export function TerminalWorkspace({
           startPolling();
           return;
         }
+        // The local entry has no `/terminal/<device>/<session>/stream` route: the machine's own
+        // local door answers `terminal.read`, so the polling loop below is the feed from byte 0
+        // rather than after two failed SSE attempts. The hub page keeps the stream unchanged.
+        if (isLocalMachine(grantRef.current.deviceId)) {
+          startPolling();
+          return;
+        }
         const from = cursors.current.get(tab.key) ?? 0;
         if (recovering) {
           // The connection has been asked for; the catch-up's first frame must not take forever.
@@ -1720,6 +1732,13 @@ export function TerminalWorkspace({
 
   // The presets belong to the device, so they are re-read when the grant's device changes.
   useEffect(() => {
+    // `/fleet/<id>/connections` is the hub's fleet route: the local-first page must not depend on
+    // it (design 2026-12-17 §5). The local and group doors have no presets endpoint yet, so the
+    // list starts empty there instead of issuing a read the page is meant to be free of.
+    if (transportFor(grant.deviceId) !== "hub") {
+      setPresets([]);
+      return;
+    }
     let live = true;
     void api
       .connections(grant.deviceId)

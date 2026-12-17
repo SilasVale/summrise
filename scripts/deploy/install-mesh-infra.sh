@@ -242,7 +242,7 @@ echo "install-mesh-infra: evidence $ev"
 
 cat <<EOF
 install-mesh-infra: OK (no STUN installed; 2.1.0 records the STUN/reflector absence as a known limit)
-next (see deploy/runbooks/m6-cutover.md Phase D):
+next (see the removed M6 cutover runbook (git history) Phase D):
   systemctl is-active summrise-broker summrise-relay
   ss -ltnp | grep -E ':8443|:8444'              # tailnet address only, never 0.0.0.0
   curl -k https://$BROKER_BIND/health

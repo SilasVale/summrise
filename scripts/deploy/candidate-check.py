@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only candidate-before-pointer gate for a 2.1.0 candidate asset directory.
+"""Read-only candidate-before-pointer gate for a 2.2.0 canary candidate asset directory.
 
 Checks a candidate bundle/draft asset directory **before** any pointer advance or S4 finalize:
 
@@ -7,8 +7,8 @@ Checks a candidate bundle/draft asset directory **before** any pointer advance o
     parameterizes the fallback shape, 6 roles / 18 assets = launch,device,setup,hub,broker,relay),
     with the canonical release names and sidecar convention: sidecar replaces the release
     extension (`.exe`/`.zip`/`.json`, i.e. `Path(artifact).with_suffix('.sidecar.json')`) and is
-    appended for the extensionless Linux names (e.g. `SummriseSetup-2.1.0-canary.sidecar.json`,
-    `inventory.sidecar.json`, `summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json`);
+    appended for the extensionless Linux names (e.g. `SummriseSetup-2.2.0-canary.sidecar.json`,
+    `inventory.sidecar.json`, `summrise-hub-2.2.0-canary-linux-x86_64.sidecar.json`);
   - `SHA256SUMS` covers every asset (except itself and READY) and every listed hash matches;
   - `READY` is present; `inventory.json` decodes and names the expected assets (or roles);
   - `release-<v>-<ch>.json` names the Windows device artifact, whose sha256 matches the file;
@@ -27,6 +27,9 @@ Checks a candidate bundle/draft asset directory **before** any pointer advance o
   - no `summrise-console*` / `summrise-shell*` asset exists anywhere;
   - the public pointer is still at the previous release (`--previous-version`, default 2.0.50) with
     the optional `--previous-pointer-sha`; the candidate is NOT the published pointer yet.
+    A 2.2.0 canary is side-loaded/private by default: point `--pointer-file` at the recorded
+    previous pointer snapshot (or pass `--pointer-url` against an approved private origin);
+    `--skip-pointer-check` is an offline-rehearsal escape hatch only, never acceptance.
 
 This is a deploy-side precondition/evidence gate. It does not replace the release lane's finalizer
 or verifier (`finalize-release.py` / `verify-release.py` / S4/S6); candidate mode and the role list
@@ -36,7 +39,7 @@ are the canonical `release-impl-taskbook.md` §1.2 table). No network mutation; 
 pointer URL (or `--pointer-file`).
 
 Usage:
-  candidate-check.py --candidate-dir DIR --version 2.1.0 [--channel canary]
+  candidate-check.py --candidate-dir DIR [--version 2.2.0] [--channel canary]
       [--expected-roles launch,device,helper,desktop,hub,broker,relay,setup]
       [--expected-count N]
       --launcher-public-key HEX --release-public-key HEX [--release-cmd summrise-release]
@@ -92,7 +95,7 @@ def sha256_file(path: Path) -> str:
 def sidecar_name(artifact: str) -> str:
     """Canonical sidecar name: replace release extension for `.exe`/`.zip`/`.json`; else append.
 
-    The extensionless Linux stems contain dots in the version (`...-2.1.0-canary-linux-x86_64`), so
+    The extensionless Linux stems contain dots in the version (`...-2.2.0-canary-linux-x86_64`), so
     `Path.suffix` cannot be used to decide; the release extension table is explicit.
     """
     for ext in (".exe", ".zip", ".json"):
@@ -207,7 +210,7 @@ def main(argv):
     ap = argparse.ArgumentParser(prog="candidate-check.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--candidate-dir", required=True)
-    ap.add_argument("--version", required=True)
+    ap.add_argument("--version", default="2.2.0", help="release version (default 2.2.0)")
     ap.add_argument("--channel", default="canary", choices=["canary", "stable"])
     ap.add_argument("--expected-roles", default=DEFAULT_ROLES,
                     help=f"comma-separated roles (default 8 roles/22 assets; fallback 6 roles/18 assets: {FALLBACK_ROLES})")

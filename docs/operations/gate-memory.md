@@ -82,9 +82,8 @@ bounded pass for children newly reparented to init.
 ## Local use
 
 ```bash
-# Run a browser gate through the guard (defaults are fine locally):
-scripts/gate-resource-guard.sh -- node scripts/device-ui-browser.mjs --acceptance \
-  --out .superpowers/sdd/acceptance.json
+# Run the current local-origin browser gate through the guard (from the repo root):
+scripts/gate-resource-guard.sh -- bash -c 'cd device/console-page/web && npm run gate:local'
 
 # A cold cargo build also uses the default shared lock:
 scripts/gate-resource-guard.sh --timeout 600 -- cargo test --workspace
@@ -106,8 +105,8 @@ CI wiring lives in `.github/workflows/` and is owned by a separate task. When
 that wiring lands, wrap each memory-heavy step rather than editing the gate:
 
 ```yaml
-- name: Device UI acceptance gate
-  run: scripts/gate-resource-guard.sh -- node scripts/device-ui-browser.mjs --acceptance --out out.json
+- name: Local-origin browser gate
+  run: scripts/gate-resource-guard.sh -- bash -c 'cd device/console-page/web && npm run gate:local'
 ```
 
 Run `scripts/kill-orphan-browsers.sh --dry-run` then `--force` at job start on a

@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_FIXTURE = fileURLToPath(
-  new URL("../.superpowers/sdd/round36-release/c6-contract-fixture.json", import.meta.url)
+  new URL("../docs/contracts/c6-contract-fixture.json", import.meta.url)
 );
 const SCRIPT = "scripts/check-c6-contract.mjs";
 

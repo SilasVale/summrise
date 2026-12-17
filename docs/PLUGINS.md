@@ -428,5 +428,5 @@ end-to-end script retired with the console crate in C5e.
   brake, and every plugin call is in the same record.
 - No approval queue. Installing is the trust decision; the token is what limits a call.
 
-These are v1 boundaries, not missing screens. The plan names them in
-[`docs/design/capability-hub-2026-11-02.md`](design/capability-hub-2026-11-02.md) §10.
+These are v1 boundaries, not missing screens. The superseded 2026-11-02 capability-hub plan
+(git history only) names them in §10; the current product statement is [PRODUCT.md](PRODUCT.md).

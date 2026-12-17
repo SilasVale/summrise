@@ -6,12 +6,14 @@ Turns the acceptance matrix in
 into one repeatable, idempotent check.
 
 WHAT IT CHECKS
-  A  public pointer  GET https://console.saisi.online/installers/release-canary.json
-                     200 / expected bytes / raw sha256 / version / sha256 / artifactUrl,
-                     and that the pointer advanced past --pointer-previous.
+  A  pointer         optional, only with --pointer-url: GET of the channel pointer
+                     (200 / expected bytes / raw sha256 / version / sha256 / artifactUrl,
+                     and that the pointer advanced past --pointer-previous). A 2.2.0
+                     canary is side-loaded from a private mirror and may have no public
+                     pointer yet; omit --pointer-url for that mode (recorded as skipped).
   B  all leaves       HEAD 200 + Content-Length, then GET (IPv4, bounded retries) and
                      verify byte count and sha256; cross-check SHA256SUMS and READY.
-                     Current default = 22 leaves for the 2.1.0 8-role set (launch, device,
+                     Current default = 22 leaves for the 2.2.0 8-role set (launch, device,
                      helper, desktop, hub, broker, relay, setup); --expected-count, or a
                      manifest `expected_count` / `roles` count, overrides it. Legacy P2
                      4-role = 14 and legacy 2.0.x = 16 stay explicit. --forbid-retired-roles
@@ -19,23 +21,24 @@ WHAT IT CHECKS
   C  git              ls-remote tag object + peeled v<version>^{} sha, annotated-tag
                      discrimination, peeled sha == expected source_sha, local
                      `git cat-file -t` for both objects.
-  D  console          https://console.saisi.online/health (200, version) and the
-                     console page `<meta name="console-version" ...>` (200, version);
-                     legacy 2.0.x mode (the "--console" URL is a legacy deployment
-                     origin; C5e retired the console service itself). With
-                     --hub-url/--origin-url (2.1.0 hub origin):
-                     /health must be status ok, version == release, role hub, scope hub,
-                     and the page meta must equal the release version.
+  D  origin           optional, only with --hub-url/--origin-url or --console-url.
+                     --hub-url (2.2.0 group host): /health must be status ok,
+                     version == release, role hub, scope hub, and `/` must be closed
+                     (404; no operator page or sign-in surface -- the local-first page
+                     lives on each machine's loopback origin). For a 2.1.0 hub the page
+                     meta is checked instead. --console-url remains the legacy 2.0.x
+                     deployment mode (C5e retired the console service itself). With
+                     neither flag the origin check is skipped (side-load/private mirror).
   F  rollback         optional --previous-version + --previous-sha256sums FILE: the
                      previous versioned directory still serves its exact SHA256SUMS,
                      every listed leaf hashes to it, and READY pins SHA256SUMS.
 
 INPUTS
-  --version VERSION       default 2.0.43. With 2.0.42 and no --manifest, the built-in
+  --version VERSION       default 2.2.0. With 2.0.42 and no --manifest, the built-in
                           2.0.42 expected values are used for self-testing the logic.
   --tag TAG               default v<version>.
   --manifest PATH         JSON for any other version (see MANIFEST below).
-  --expected-count N      expected asset count; default 22 for the 8-role 2.1.0 set
+  --expected-count N      expected asset count; default 22 for the 8-role 2.2.0 set
                           (14 for the legacy P2 4-role set, 16 for legacy 2.0.x).
   --forbid-retired-roles  fail if summrise-console* or summrise-shell* appears in assets.
   --source-sha SHA        override expected peeled commit sha.
@@ -43,19 +46,27 @@ INPUTS
   --pointer-bytes N       override expected pointer size (default 605).
   --pointer-previous SHA  record of the previous pointer's raw sha; current pointer
                           must differ (pointer actually advanced).
-  --base-url / --pointer-url / --console-url|--hub-url|--origin-url / --git-remote / --channel
+  --base-url URL          versioned mirror base to verify (required; e.g. a loopback or
+                          private canary mirror; the public console origin is retired).
+  --pointer-url URL       optional channel-pointer URL to check (omitted = side-load/private
+                          candidate with no pointer advance yet).
+  --console-url URL | --hub-url URL / --origin-url URL
+                          optional origin check; omitted = skipped for a private/side-load
+                          candidate. --hub-url/--origin-url and --console-url are exclusive.
+  --git-remote / --channel
   --previous-version V --previous-sha256sums FILE [--previous-base-url URL]
   --out PATH              evidence JSON (default verify-release-<version>-evidence.json).
   --retries N             bounded retries per HTTP request / ls-remote (default 3).
   --timeout N             per-request curl --max-time seconds (default 120).
 
-MANIFEST (all expected values for one release; 22 for the 8-role 2.1.0 set, 14 for the
+MANIFEST (all expected values for one release; 22 for the 8-role 2.2.0 set, 14 for the
 legacy P2 4-role set, 16 for the legacy 2.0.x set)
   {"version":"2.0.43","tag":"v2.0.43","channel":"canary",
    "source_sha":"<40-hex>","pointer_sha256":"<64-hex>","pointer_bytes":605,
    "device_asset":"summrise-device-2.0.43-canary.exe",
    "assets":[{"name":"...","bytes":123,"sha256":"..."}, ... 22 rows]}
   Optional: "expected_count":22 or "roles":[...] (count = 2*len(roles)+6).
+  In private/side-load mode (no --pointer-url) the three pointer fields are optional.
 
 READ-ONLY: only GET/HEAD and git ls-remote/cat-file are issued. No fetch, tag, push,
 config change, pointer/lock/file mutation. The single file written is --out.
@@ -78,10 +89,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-DEFAULT_POINTER_URL = "https://console.saisi.online/installers/release-canary.json"
-DEFAULT_CONSOLE_URL = "https://console.saisi.online"
-DEFAULT_ORIGIN_BASE = "https://console.saisi.online/installers/releases"
-# R1 final 2.1.0 set: 8 roles / 22 assets (launch, device, helper, desktop, hub, broker, relay,
+# 2.2.0 canary defaults to a side-load/private mirror: the public console origin is retired
+# (D1), so there is no implicit pointer or origin URL. Callers name --base-url and, when the
+# release is published or a private origin answers, --pointer-url and/or --hub-url /
+# --console-url. Publishing/promotion still needs the Lead's D1 distribution-origin ruling.
+# R1/2.2.0 set: 8 roles / 22 assets (launch, device, helper, desktop, hub, broker, relay,
 # setup). Shell and console are retired; legacy 14 (P2 interim) and 16 (2.0.x) stay explicit.
 DEFAULT_EXPECTED_COUNT = 22
 
@@ -267,7 +279,7 @@ class Report:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", default="2.0.43")
+    ap.add_argument("--version", default="2.2.0")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--manifest", default=None)
     ap.add_argument("--expected-count", type=int, default=None)
@@ -277,9 +289,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--pointer-bytes", type=int, default=None)
     ap.add_argument("--pointer-previous", default=None)
     ap.add_argument("--channel", default="canary")
-    ap.add_argument("--base-url", default=None)
-    ap.add_argument("--pointer-url", default=DEFAULT_POINTER_URL)
-    ap.add_argument("--console-url", default=DEFAULT_CONSOLE_URL)
+    ap.add_argument("--base-url", default=None,
+                    help="versioned mirror base (required; private/side-load or approved origin)")
+    ap.add_argument("--pointer-url", default=None,
+                    help="optional channel-pointer URL; omit for a side-load/private candidate")
+    ap.add_argument("--console-url", default=None,
+                    help="legacy 2.0.x console origin check (only when explicitly given)")
     ap.add_argument("--hub-url", "--origin-url", dest="hub_url", default=None)
     ap.add_argument("--previous-version", default=None)
     ap.add_argument("--previous-sha256sums", default=None)
@@ -289,6 +304,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--retries", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=120)
     return ap.parse_args(argv)
+
+
+def version_tuple(version: str) -> tuple[int, int, int]:
+    """Numeric X.Y.Z tuple for the 2.2.0 group-host shape checks; 0.0.0 when non-numeric."""
+    m = re.match(r"^(0|[1-9][0-9]*)\.([0-9]+)\.([0-9]+)", version or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else (0, 0, 0)
 
 
 def resolve_manifest(args: argparse.Namespace) -> dict:
@@ -356,8 +377,18 @@ def parse_sums(raw: bytes, path: str) -> dict[str, str]:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    if args.hub_url and args.console_url != DEFAULT_CONSOLE_URL:
+    if args.hub_url and args.console_url:
         raise SystemExit("--hub-url/--origin-url and --console-url are mutually exclusive")
+    if not args.base_url:
+        raise SystemExit(
+            "--base-url is required: the 2.2.0 canary is side-loaded from a private mirror; "
+            "the public console origin is retired (no implicit origin default)")
+    if args.pointer_previous and not args.pointer_url:
+        raise SystemExit("--pointer-previous needs --pointer-url")
+    if args.console_url and not args.hub_url and version_tuple(args.version) >= (2, 2, 0):
+        raise SystemExit(
+            "--console-url is the legacy 2.0.x console check; a 2.2.0 canary has no console "
+            "origin (use --hub-url for a group-host origin or omit origin checks for side-load)")
     previous_rows = None
     previous_raw = b""
     if args.previous_version or args.previous_sha256sums:
@@ -372,8 +403,7 @@ def main(argv: list[str]) -> int:
         previous_rows = parse_sums(previous_raw, str(sums_file))
     m = resolve_manifest(args)
     version, tag = m["version"], m["tag"]
-    base_url = args.base_url or "%s/%s/%s" % (
-        DEFAULT_ORIGIN_BASE, tag, m.get("channel", args.channel))
+    base_url = args.base_url.rstrip("/")
     out_path = args.out or ("verify-release-%s-evidence.json" % version)
     report = Report(version, tag, {
         "version": version, "tag": tag, "channel": m.get("channel", args.channel),
@@ -381,6 +411,10 @@ def main(argv: list[str]) -> int:
         "base_url": base_url,
         "console_url": None if args.hub_url else args.console_url,
         "hub_url": args.hub_url,
+        "pointer_check": "requested" if args.pointer_url else
+                         "skipped (no --pointer-url; side-load/private candidate)",
+        "origin_check": "hub" if args.hub_url else ("console-legacy" if args.console_url else
+                        "skipped (no --hub-url/--console-url; side-load/private mirror)"),
         "expected_count": m["expected_count"], "roles": m.get("roles"),
         "forbid_retired_roles": args.forbid_retired_roles,
         "previous_version": args.previous_version,
@@ -412,37 +446,40 @@ def main(argv: list[str]) -> int:
             report.check("assets.retired_roles_absent", "B-roles", not retired,
                          "no summrise-console* or summrise-shell*", retired)
 
-        # ---- A) public pointer -------------------------------------------------
-        p = fetch(args.pointer_url, "GET", "public-pointer")
-        report.check("pointer.status", "A-pointer", p["status"] == 200, 200, p["status"])
-        report.check("pointer.bytes", "A-pointer", p["bytes"] == m["pointer_bytes"],
-                     m["pointer_bytes"], p["bytes"])
-        report.check("pointer.sha256", "A-pointer",
-                     p["sha256"] == m["pointer_sha256"], m["pointer_sha256"], p["sha256"])
-        pj = None
-        try:
-            pj = json.loads(body_paths["public-pointer"].read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            report.check("pointer.json", "A-pointer", False, "parseable JSON", str(exc))
-        if pj is not None:
-            report.check("pointer.json", "A-pointer", True, "parseable JSON", "ok")
-            report.check("pointer.version", "A-pointer",
-                         pj.get("version") == version, version, pj.get("version"))
-            report.check("pointer.channel", "A-pointer",
-                         pj.get("channel") == m.get("channel", args.channel),
-                         m.get("channel", args.channel), pj.get("channel"))
-            device_sha = next((a["sha256"] for a in m["assets"]
-                               if a["name"] == m["device_asset"]), None)
-            report.check("pointer.sha256_field", "A-pointer",
-                         pj.get("sha256") == device_sha, device_sha, pj.get("sha256"))
-            expected_url = "%s/%s" % (base_url, m["device_asset"])
-            report.check("pointer.artifactUrl", "A-pointer",
-                         pj.get("artifactUrl") == expected_url, expected_url,
-                         pj.get("artifactUrl"))
-        if args.pointer_previous:
-            report.check("pointer.advanced", "A-pointer",
-                         p["sha256"] != args.pointer_previous,
-                         "current raw sha != pointer_previous", p["sha256"])
+        # ---- A) optional channel pointer --------------------------------------
+        # A 2.2.0 canary is side-loaded/private by default; the public pointer may still name
+        # the previous release (2.0.50). Only verify the pointer when --pointer-url is given.
+        if args.pointer_url:
+            p = fetch(args.pointer_url, "GET", "public-pointer")
+            report.check("pointer.status", "A-pointer", p["status"] == 200, 200, p["status"])
+            report.check("pointer.bytes", "A-pointer", p["bytes"] == m["pointer_bytes"],
+                         m["pointer_bytes"], p["bytes"])
+            report.check("pointer.sha256", "A-pointer",
+                         p["sha256"] == m["pointer_sha256"], m["pointer_sha256"], p["sha256"])
+            pj = None
+            try:
+                pj = json.loads(body_paths["public-pointer"].read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                report.check("pointer.json", "A-pointer", False, "parseable JSON", str(exc))
+            if pj is not None:
+                report.check("pointer.json", "A-pointer", True, "parseable JSON", "ok")
+                report.check("pointer.version", "A-pointer",
+                             pj.get("version") == version, version, pj.get("version"))
+                report.check("pointer.channel", "A-pointer",
+                             pj.get("channel") == m.get("channel", args.channel),
+                             m.get("channel", args.channel), pj.get("channel"))
+                device_sha = next((a["sha256"] for a in m["assets"]
+                                   if a["name"] == m["device_asset"]), None)
+                report.check("pointer.sha256_field", "A-pointer",
+                             pj.get("sha256") == device_sha, device_sha, pj.get("sha256"))
+                expected_url = "%s/%s" % (base_url, m["device_asset"])
+                report.check("pointer.artifactUrl", "A-pointer",
+                             pj.get("artifactUrl") == expected_url, expected_url,
+                             pj.get("artifactUrl"))
+            if args.pointer_previous:
+                report.check("pointer.advanced", "A-pointer",
+                             p["sha256"] != args.pointer_previous,
+                             "current raw sha != pointer_previous", p["sha256"])
 
         # ---- B) all leaves -----------------------------------------------------
         bodies: dict[str, Path] = {}
@@ -528,7 +565,11 @@ def main(argv: list[str]) -> int:
             t, terr = git_cat_file_type(peel_sha)
             report.check("git.cat_file.commit", "C-git", t == "commit", "commit", t, terr or "")
 
-        # ---- D) hub health/page (2.1.0) or legacy console health/page (2.0.x) ---
+        # ---- D) optional origin check -------------------------------------------
+        # 2.2.0 group host: /health is the hub role; "/" is closed (no operator page -- the
+        # local-first page is each machine's loopback page). A 2.1.0 hub still served an
+        # embedded page, so its legacy page meta is checked for versions below 2.2.0.
+        # Omit --hub-url/--console-url to verify a side-load/private mirror with no origin.
         if args.hub_url:
             hub_base = args.hub_url.rstrip("/")
             h = fetch("%s/health" % hub_base, "GET", "hub-health")
@@ -550,17 +591,21 @@ def main(argv: list[str]) -> int:
                 report.check("hub.health.ok", "D-hub",
                              hj.get("status") == "ok", "ok", hj.get("status"))
             page = fetch(hub_base + "/", "GET", "hub-page")
-            report.check("hub.page.status", "D-hub", page["status"] == 200, 200,
-                         page["status"])
-            meta = None
-            if page["status"] == 200:
-                html = body_paths["hub-page"].read_text(encoding="utf-8", errors="replace")
-                found = re.findall(r'<meta\s+name=["\']console-version["\']'
-                                   r'\s+content=["\']([^"\']+)["\']', html, re.I)
-                meta = found[0] if found else None
-            report.check("hub.page.meta_version", "D-hub", meta == version,
-                         version, meta)
-        else:
+            html = (body_paths["hub-page"].read_text(encoding="utf-8", errors="replace")
+                    if page["status"] == 200 else "")
+            found = re.findall(r'<meta\s+name=["\']console-version["\']'
+                               r'\s+content=["\']([^"\']+)["\']', html, re.I)
+            meta = found[0] if found else None
+            if version_tuple(version) >= (2, 2, 0):
+                closed = page["status"] == 404 and meta is None
+                report.check("hub.page.closed", "D-hub", closed, "404 (no operator page)",
+                             "status=%s meta=%r" % (page["status"], meta))
+            else:
+                report.check("hub.page.status", "D-hub", page["status"] == 200, 200,
+                             page["status"])
+                report.check("hub.page.meta_version", "D-hub", meta == version,
+                             version, meta)
+        elif args.console_url:
             h = fetch("%s/health" % args.console_url.rstrip("/"), "GET", "console-health")
             report.check("console.health.status", "D-console", h["status"] == 200, 200, h["status"])
             hj = None
@@ -586,8 +631,14 @@ def main(argv: list[str]) -> int:
 
         # ---- F) optional previous-release rollback availability ----------------
         if previous_rows is not None:
-            prev_base = args.previous_base_url or ("%s/v%s/%s" % (
-                DEFAULT_ORIGIN_BASE, args.previous_version, m.get("channel", args.channel)))
+            prev_base = args.previous_base_url
+            if not prev_base:
+                suffix = "/v%s/%s" % (version, m.get("channel", args.channel))
+                if not base_url.endswith(suffix):
+                    raise SystemExit(
+                        "--previous-base-url is required when --base-url does not end in %s" % suffix)
+                prev_base = base_url[:-len(suffix)] + "/v%s/%s" % (
+                    args.previous_version, m.get("channel", args.channel))
             prev_base = prev_base.rstrip("/")
             report.inputs["previous_base_url"] = prev_base
             report.inputs["previous_sha256sums"] = {
@@ -622,6 +673,10 @@ def main(argv: list[str]) -> int:
     print("Release acceptance verifier — version=%s tag=%s" % (version, tag))
     print("Generated (UTC): %s" % data["generated_at"])
     print("Base URL: %s" % base_url)
+    if not args.pointer_url:
+        print("Pointer: skipped (no --pointer-url; side-load/private candidate)")
+    if not (args.hub_url or args.console_url):
+        print("Origin:  skipped (no --hub-url/--console-url; side-load/private mirror)")
     print("-" * 100)
     print("%-52s %-6s %s" % ("CHECK", "RESULT", "DETAIL"))
     print("-" * 100)

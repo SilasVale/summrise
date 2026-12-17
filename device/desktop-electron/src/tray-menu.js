@@ -1,62 +1,53 @@
 "use strict";
-// The tray's rows as data, so their wording, order and the version row can be tested without
-// launching Electron. `main.ts` maps `action` to the one thing that row does; anything without an
-// action is a label the poll fills in (version, health).
+// THE TRAY'S ROWS AND TOOLTIP AS DATA, so their wording, order and action set can be tested without
+// launching Electron. `main.ts` maps each `action` to the one thing that row does.
 //
-// THE FOUR SESSION ROWS ARE THE DESKTOP'S (G8-A/G8-B): the top of the tray is a copy of the
-// desktop chrome's Session section (`src/app-menu.ts` is the shortcut table, in the order
-// new-pty/new-ssh/new-serial/new-browser), and each row delivers the session deep link to the main
-// window.
+// MINIMAL TRAY (local-first architecture, 2026-12-17 §7): the top-level rows are exactly
+//   Open Summrise · New ▸ (New Terminal, New SSH Connection…, New Serial Connection…, New Browser
+//   Session…) · Check for updates… · Quit Summrise
+// The tray icon's click and the Open Summrise row focus the local-page window; the four Session rows
+// are the desktop's shortcut table (the same ids/labels `src/app-menu.ts` installs) and each delivers
+// one session deep link to the main window.
 //
-// G7 REPLACED THE REMOTE-CONSOLE ROW WITH `hub`: "Open hub" ensures the main window targets the
-// configured hub if it answers, else the local entry (it never opens the system browser); "Open
-// local page (this machine)" forces the local loopback entry. There is no console window and no
-// remote-console probe. The two panes of the thin host window (Browser, Harness) stay. There is no
-// generic "Open" row: a row that means "focus whatever is already there" is the tray icon's own
-// click. The retired `/activity` (transcript) and `/panel` documents are gone from the menu with
-// the routes that served them.
+// THE OLD ROWS ARE GONE, NOT HIDDEN: "Open local page (this machine)" and "Open hub" named a
+// two-origin entry that no longer exists; the host window's "Browser"/"Harness" rows left the tray
+// (the hidden host window still opens from `--browser`/`--harness`); the version row, the health
+// line, "Copy shell diagnostics", "About Summrise" and "Open desktop data folder" live in the
+// application menu's Help section (About/version/diagnostics/data folder), not in the tray. There
+// is no generic "Open" row and no "Open console" row.
 //
-// DIAGNOSTICS ROWS (Copy shell diagnostics / About / desktop data folder): the text is composed
-// in `shell-diagnostics.js`, the copy is one clipboard write, and the data folder is opened, never
-// written by this host.
-//
-// THE VERSION ROW IS THE POINT: a tray that only says "Browser" and "Quit" makes the running build
-// invisible, and "is this the update I installed?" becomes a guessing game. The row is disabled on
-// purpose — it is a fact, not a button.
-function trayMenuRows(facts) {
-  const version = facts && typeof facts.version === "string" ? facts.version : "";
-  const health = facts && typeof facts.health === "string" ? facts.health : "";
-  const rows = [
-    { label: "New Terminal", action: "new-pty" },
-    { label: "New SSH Connection\u2026", action: "new-ssh" },
-    { label: "New Serial Connection\u2026", action: "new-serial" },
-    { label: "New Browser Session\u2026", action: "new-browser" },
+// THE TOOLTIP CARRIES THE FACTS THE TRAY NO LONGER SHOWS AS ROWS: `Summrise <version> · <Local or
+// Group state> · <state>`. For now the group state is `Local` (the shell has no group state yet);
+// `<state>` is the live observation computed by the policy crate (`refreshTrayHealth`).
+const TRAY_GROUP_LOCAL = "Local";
+
+function trayMenuRows() {
+  return [
+    { label: "Open Summrise", action: "open" },
     { type: "separator" },
-    { label: "Open local page (this machine)", action: "local" },
-    { label: "Open hub", action: "hub" },
-    { label: "Browser", action: "browser" },
-    { label: "Harness", action: "harness" },
+    {
+      label: "New",
+      submenu: [
+        { label: "New Terminal", action: "new-pty" },
+        { label: "New SSH Connection\u2026", action: "new-ssh" },
+        { label: "New Serial Connection\u2026", action: "new-serial" },
+        { label: "New Browser Session\u2026", action: "new-browser" },
+      ],
+    },
     { type: "separator" },
-    { label: version ? "Version " + version : "Version (not reported)", enabled: false },
     { label: "Check for updates\u2026", action: "update" },
-    { type: "separator" },
-    { label: health, enabled: false },
-    { type: "separator" },
-    { label: "Copy shell diagnostics", action: "diagnostics" },
-    { label: "About Summrise", action: "about" },
-    { label: "Open desktop data folder", action: "logs" },
     { type: "separator" },
     { label: "Quit Summrise", action: "quit" },
   ];
-  // An empty health line is a divider next to a divider; drop it and collapse the seam so the menu
-  // never shows two separators in a row (or one at an end).
-  const kept = rows.filter((row) => row.type === "separator" || row.label);
-  const out = [];
-  for (const row of kept) {
-    if (row.type === "separator" && (out.length === 0 || out[out.length - 1].type === "separator")) continue;
-    out.push(row);
-  }
-  while (out.length > 0 && out[out.length - 1].type === "separator") out.pop();
-  return out;
 }
-module.exports = { trayMenuRows };
+
+/** The tray's tooltip: `Summrise <version> · <Local or Group> · <state>`. Empty/missing facts keep
+ *  the separators and name the gap rather than hiding a field. */
+function trayTooltip(facts) {
+  const version = facts && typeof facts.version === "string" && facts.version ? facts.version : "unknown";
+  const group = facts && typeof facts.group === "string" && facts.group ? facts.group : TRAY_GROUP_LOCAL;
+  const state = facts && typeof facts.state === "string" && facts.state ? facts.state : "unknown";
+  return `Summrise ${version} \u00b7 ${group} \u00b7 ${state}`;
+}
+
+module.exports = { TRAY_GROUP_LOCAL, trayMenuRows, trayTooltip };

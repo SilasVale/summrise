@@ -244,6 +244,7 @@ export function RunForm({
             type="checkbox"
             checked={shell}
             onChange={(event) => setShell(event.target.checked)}
+            aria-label="Through the shell"
           />
           Through the shell
         </label>

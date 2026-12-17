@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { deviceLocalPanelToken, fetchBootstrapPanelToken, isDeviceLocalPath } from "./deviceLocal";
+import { deviceLocalPanelToken, fetchBootstrapPanelToken, isDeviceLocalPath, isLocalScope } from "./deviceLocal";
 import { fetchWithTimeout } from "./net/timeouts";
 import { ErrorLine } from "./ui/ErrorLine";
 import { parseOperationsView, type OperationsView } from "./localOpsView";
@@ -38,6 +38,9 @@ export function LocalOps({ enabled, fetchFn = panelRead, getToken = deviceLocalP
   const local =
     enabled ??
     (typeof window !== "undefined" && isDeviceLocalPath(window.location.pathname));
+  // The local-first entry's loopback page gate is the proof: `/api/panel/ops` is read with no
+  // header there. The legacy console-served page keeps its bootstrapped panel token.
+  const localFirst = isLocalScope();
   const [view, setView] = useState<OperationsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -50,20 +53,20 @@ export function LocalOps({ enabled, fetchFn = panelRead, getToken = deviceLocalP
       setError(null);
       try {
         let token = getToken();
-        if (token === null || token === "") {
+        if (!localFirst && (token === null || token === "")) {
           const pathname =
             typeof window !== "undefined" ? window.location.pathname : "";
           await fetchBootstrapPanelToken(pathname, fetchFn);
           token = getToken();
-        }
-        if (token === null || token === "") {
-          setError("The panel token is not available yet; reload the page to create one.");
-          setView(null);
-          return;
+          if (token === null || token === "") {
+            setError("The panel token is not available yet; reload the page to create one.");
+            setView(null);
+            return;
+          }
         }
         const query = forSession === "" ? "limit=50" : `session=${encodeURIComponent(forSession)}&limit=50`;
         const response = await fetchFn(`/api/panel/ops?${query}`, {
-          headers: { [PANEL_TOKEN_HEADER]: token, accept: "application/json" },
+          headers: { ...(token ? { [PANEL_TOKEN_HEADER]: token } : {}), accept: "application/json" },
         });
         if (!response.ok) {
           setError(`The device refused the operations read (HTTP ${response.status}). No operations are shown.`);
@@ -92,7 +95,7 @@ export function LocalOps({ enabled, fetchFn = panelRead, getToken = deviceLocalP
         setLoading(false);
       }
     },
-    [fetchFn, getToken]
+    [fetchFn, getToken, localFirst]
   );
 
   useEffect(() => {

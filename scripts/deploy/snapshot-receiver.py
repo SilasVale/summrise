@@ -5,7 +5,7 @@ Why: 9VH has no SSH server (`100.74.250.98:22` refused from vm2) and no Python, 
 snapshot cannot be pulled with scp. 9VH can reach vm2 on the tailnet, so the operator pushes the
 kit's snapshot files with PowerShell `Invoke-WebRequest -Method Put` into this receiver. Product
 origin: the m6-prep rehearsal receiver (`/mnt/build/lanes24/m6-snapshot-receiver.py`, self-tested);
-this is the reviewed repo copy, runbook: `deploy/runbooks/rollback.md` §2.2 / `m6-cutover.md` E3.
+this is the reviewed repo copy, runbook: `the removed M6 rollback runbook (git history)` §2.2 / `m6-cutover.md` E3.
 
 Security / behaviour:
   - binds ONE numeric address (`--bind 100.85.163.159` by default; never a wildcard); bind the tailnet
@@ -21,7 +21,7 @@ Security / behaviour:
     deadline. The operator then verifies `snapshot.sha256` and `backup.json` (and `verify-rollback-kit.py`
     on vm2 where Python exists; 9VH itself uses `backup-console-host.ps1 -VerifyOnly`).
 
-Usage (on vm2 as zss; see deploy/runbooks/rollback.md §2.2):
+Usage (on vm2 as zss; see the removed M6 rollback runbook (git history) §2.2):
   T=/var/lib/summrise-hub/import/console-2.0.50-$TS
   install -d -m 0700 "$T"; (umask 077; openssl rand -hex 16 > "$T.token"); chmod 600 "$T.token"
   python3 scripts/deploy/snapshot-receiver.py --dest "$T" --token-file "$T.token" &

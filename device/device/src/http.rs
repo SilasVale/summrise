@@ -42,6 +42,7 @@ mod events_local;
 mod gate;
 mod journal_read;
 mod local_entry;
+mod local_mcp;
 #[cfg(test)]
 mod loopback;
 mod panel_audit;
@@ -66,6 +67,7 @@ mod txn_facts;
 
 use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
+use local_mcp::local_mcp_call;
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
 pub(crate) use panel_audit::panel_call_end;

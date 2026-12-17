@@ -14,7 +14,7 @@
 // synchronous throw from `write` is swallowed and still exits with the code.
 //
 // WHAT IT IS NOT. Not Electron-aware, not a network/eval helper, no timer beyond the one fallback: a
-// hand-written CJS module with a `.d.ts` twin, the same pattern as `device-page.js`. Normal launch
+// hand-written CJS module with a `.d.ts` twin, the same pattern as `window-state.js`. Normal launch
 // and quit paths are untouched; only the CLI check's exits go through this.
 //
 // The Windows pipe-truncation proof is the installer CI capturing stdout (P1). A local host can only

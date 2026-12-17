@@ -4,6 +4,8 @@
 import { MCP_PATH, principalFetch } from "./api";
 import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure, type TerminalDelivery } from "./logic";
 import { runPageTxnCall } from "./terminalTxn";
+import { fetchWithTimeout } from "./net/timeouts";
+import { GROUP_MCP_PATH, LOCAL_MCP_PATH, transportFor } from "./localDoor";
 
 /**
  * What a page needs to call a device.
@@ -96,26 +98,54 @@ export async function sendToolCall(
   args: Record<string, unknown>,
   options: SendOptions = {}
 ): Promise<string> {
+  const transport = transportFor(grant.deviceId);
+  const request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+  const json = JSON.stringify(request);
   let response: Response;
   try {
     // A tool call is `long`, not `read`: its work IS the wait (a run may execute for its own
     // 10-minute ceiling), and a deadline shorter than that would abort a healthy call.
-    //
-    // O18: the console's `/mcp` door takes the page principal only in the
-    // `x-summrise-principal-credential` header. `principalFetch` is the one place the page attaches
-    // it (and wipes a refused principal on 401); the session cookie still rides along by itself.
-    response = await principalFetch(MCP_PATH, {
-      method: "POST",
-      ...(options.keepalive ? { keepalive: true } : {}),
-      body: JSON.stringify({
-        device_id: grant.deviceId,
-        // Omit the field entirely for a session grant: `/mcp` distinguishes absent (operator
-        // authority) from present (a legacy grant it must verify).
-        ...(grant.envelope === null ? {} : { grant: grant.envelope }),
-        ...(options.poll ? { poll: true } : {}),
-        request: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }
-      })
-    }, "long");
+    if (transport === "local") {
+      // The local-first page's same-origin door (design §4): RAW JSON-RPC, no hub envelope, no
+      // device_id wrapper, no principal. `POST /api/local/mcp` is the device's own `Caller::Owner`
+      // door behind the loopback page gate, so the body is exactly the request an MCP client sends.
+      response = await fetchWithTimeout(LOCAL_MCP_PATH, {
+        method: "POST",
+        ...(options.keepalive ? { keepalive: true } : {}),
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: json
+      }, "long");
+    } else if (transport === "group") {
+      // A group machine is reached through this device's group proxy: the proxy authenticates as
+      // this machine over the mesh and the host selects the target from `device_id`. The request
+      // is the same page envelope the hub `/mcp` door takes, without any operator credential.
+      response = await fetchWithTimeout(GROUP_MCP_PATH, {
+        method: "POST",
+        ...(options.keepalive ? { keepalive: true } : {}),
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          device_id: grant.deviceId,
+          ...(options.poll ? { poll: true } : {}),
+          request
+        })
+      }, "long");
+    } else {
+      // O18: the console's `/mcp` door takes the page principal only in the
+      // `x-summrise-principal-credential` header. `principalFetch` is the one place the page attaches
+      // it (and wipes a refused principal on 401); the session cookie still rides along by itself.
+      response = await principalFetch(MCP_PATH, {
+        method: "POST",
+        ...(options.keepalive ? { keepalive: true } : {}),
+        body: JSON.stringify({
+          device_id: grant.deviceId,
+          // Omit the field entirely for a session grant: `/mcp` distinguishes absent (operator
+          // authority) from present (a legacy grant it must verify).
+          ...(grant.envelope === null ? {} : { grant: grant.envelope }),
+          ...(options.poll ? { poll: true } : {}),
+          request
+        })
+      }, "long");
+    }
   } catch (cause) {
     // Losing the response does not prove that the request failed to reach the device.
     throw new ToolError(cause instanceof Error ? cause.message : String(cause), 0);

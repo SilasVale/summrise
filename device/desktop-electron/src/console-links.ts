@@ -6,8 +6,9 @@
 //
 // WHERE A LINK GOES:
 //   * the target is the MAIN window. There is NO console window in this host and no separate console
-//     window code path: the tray's "Open hub"/"Open local page (this machine)" rows choose what the
-//     main window loads, and never open the system browser.
+//     window code path. The tray's New ▸ submenu and the application menu's Session section deliver
+//     the four links; the main window loads this machine's local entry (or the offline page) and
+//     never opens the system browser.
 //   * on an admitted device page the fragment is delivered with `window.location.hash = <JSON string>`
 //     through `executeJavaScript` — the fragment is a JSON literal (data), never interpolated into script.
 //   * when the main window is offline, foreign or not loaded yet, the intended entry URL is loaded with
@@ -16,7 +17,7 @@
 //     the hash) is the page's job, so a second click of the same row triggers the form again.
 //
 // This module imports no Electron runtime and no Node builtin. `main.ts` supplies the window state
-// (`mainPageAdmitted`, `offline`) and the URL (the hub/local selected entry).
+// (`mainPageAdmitted`, `offline`) and the URL (the local entry).
 // `test/console-links.test.mjs` runs it under plain Node.
 import type { SessionAction } from "./app-menu";
 

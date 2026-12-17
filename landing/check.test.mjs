@@ -58,3 +58,25 @@ test("placeholder words are rejected in any letter case", () => {
     });
   }
 });
+
+test("a retired console link is rejected", () => {
+  withLandingCopy('<a href="https://console.saisi.online">Open the console</a>', (checkPath) => {
+    const result = runCheck(checkPath);
+    assert.notEqual(result.status, 0);
+    assert.ok(
+      result.stderr.includes("retired console reference in the page: console.saisi.online"),
+      result.stderr,
+    );
+  });
+});
+
+test("a dark brand tile is rejected", () => {
+  withLandingCopy(
+    '<svg viewBox="0 0 48 48"><rect x="1" y="1" width="46" height="46" rx="10" fill="#121214" stroke="#FFFFFF" stroke-width="2"/></svg>',
+    (checkPath) => {
+      const result = runCheck(checkPath);
+      assert.notEqual(result.status, 0);
+      assert.ok(result.stderr.includes("dark brand tile in the page"), result.stderr);
+    },
+  );
+});

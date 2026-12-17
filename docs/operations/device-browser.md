@@ -53,7 +53,7 @@ The real makensis call passes the extracted directory as `-DBROWSER_SOURCE`.
 
 **Size consequence:** **historical (0.3.254)** figures: 100,152,244 B with the pack versus ~6.8 MB
 without; about 326 MB installed. **Current (2.0.42)** figures, from the
-[2.0.42 release notes](../release-notes-2026-12-05-2.0.42.md) and the published asset list: pack zip
+the 2.0.42 release notes (git history only) and the published asset list: pack zip
 **129,166,143 B**, setup `SummriseSetup-2.0.42-canary.exe` **187,174,165 B**, pack executable
 **224,965,632 B** (~225 MB). Budget roughly +129 MB of zip / +225 MB of exe over a packless build.
 Chrome for Testing is Chrome-branded and used for the internal canary; a public distribution should
@@ -61,9 +61,8 @@ substitute a redistributable Chromium build. The runtime contract does not chang
 Chromium with CDP under `browser/current`.
 
 The P0 pack pipeline landed on `main` as `2094257e` (`build(installer): always carry the pinned
-headless-shell browser pack`); the local build/hash/unzip dry run and the fail-closed check are recorded
-in `.superpowers/sdd/round36-release/browser-pack-pipeline.md` and
-`integrate-browser-pack.md` in the working tree.
+headless-shell browser pack`); the local build/hash/unzip dry run and the fail-closed check were
+recorded in the removed local scratch notes (deleted 2026-12-17).
 
 **Pre-release rehearsal:** run [`scripts/rehearse-browser-pack.sh`](../../scripts/rehearse-browser-pack.sh)
 on the build host before cutting a release. It re-checks the three `BROWSER_PACK_*` pins against
@@ -320,6 +319,6 @@ this document does not claim operational support for it:
 * Layered routing (`browse.fetch` / `browse.read` / session tools / `browse.attach`) with a11y snapshots
   as the default response.
 
-The design is in `.superpowers/sdd/round36-release/browse-design-v2.md`; the adapter implementation
-exists in an isolated worktree (`0fa009f`, flag default `off`, not on `main`). Until it lands, the
-shipped behavior is the one described in §1–§6.
+The design note lived in the removed local scratch tree (deleted 2026-12-17); the layered-routing
+adapter was never merged (it sat in an isolated worktree, flag default `off`). The shipped
+behaviour is the one described in §1–§6.

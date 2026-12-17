@@ -1,15 +1,32 @@
 # Summrise
 
-`device/` is the runtime; `docs/superpowers/specs/` is the design record; the operator page,
-landing page, gates and tools live beside them (`device/console-page/web`, `landing/`, `scripts/`,
-`tools/`) — see `device/README.md` for the runtime map.
+`device/` is the runtime; the approved design record is `docs/design/` and the old dated loop
+records were removed in the 2026-12-17 cleanup (git history only); the local page, landing page,
+gates and tools live beside them
+(`device/console-page/web`, `landing/`, `scripts/`, `tools/`) — see `device/README.md` for the
+runtime map.
 
 **THE PRODUCT STATEMENT IS `docs/PRODUCT.md`** — the one sentence, the model (Capability, Device,
-Session, Record, Reachability), the five surfaces and the fourteen design rules. A UI change that has
-not read it is a guess. The plan of record is `docs/design/capability-hub-2026-11-02.md` (named in
-the `docs/PRODUCT.md` header); the build/run map is `docs/OPERATIONS.md`, not the README (the README
-is the product front page). This file carries only the rules that are not reliably discoverable from
-the tree, plus one-line pointers to the files that now own the rest.
+Session, Record, Reachability), the page shape (one local page: Machine's six tabs, Fleet only
+when joined) and the design rules. A UI change that has not read it is a guess. The approved
+architecture for the page and the self-hosted group is
+`docs/design/2026-12-17-local-first-group-architecture.md`; it supersedes the hub-entry and
+public-console operator surface of the earlier capability-hub plan (removed from the tree; git
+history only). The build/run map is
+`docs/OPERATIONS.md`, not the README (the README is the product front page). This file carries only
+the rules that are not reliably discoverable from the tree, plus one-line pointers to the files that
+now own the rest.
+
+**READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
+is the living handoff: what is landed on `main`, what is preserved WIP (slice 2), known defects,
+the confirmed 2.2.0 canary boundaries and the next steps. [docs/README.md](docs/README.md) is the
+document index: it lists the current documents; the old dated designs, superpowers
+plans/specs/reviews, per-release notes, the 2.1.0 release procedures and the M6 `deploy/` runbooks
+were removed from the tree in the 2026-12-17 cleanup and survive only in git history — they are not
+current instructions. In particular: the public console / hub-entry sign-in, the 2.1.0 draft
+(`486080015`, tag `v2.1.0`, held and obsolete), and the M6 nginx/private-HTTP cutover are retired or
+held; do not follow old docs or old code paths for them. `console.saisi.online` stays only as
+transitional legacy until the 2.2.0 canary proves; it is not part of the product.
 
 **THE REPOSITORY IS WRITTEN IN ENGLISH** — commits, comments, docs. **TALKING TO THE OPERATOR IS IN CHINESE.**
 
@@ -20,14 +37,17 @@ like a suite that passed silently. `.github/workflows/ci.yml` (header, lines 2�
 because a vitest summary can print pass counts and still exit 1.
 
 **RUN THE COMMAND THE OTHER END RUNS.** A local check that is not CI's check is not the same check.
-`scripts/check.sh` reads the `device` job's single-line cargo steps and its `./scripts/*` shell steps
-(plus `check-architecture`) out of `ci.yml` instead of copying them, so those cannot drift behind CI
-(multi-line `run: |` blocks are not replayed); for
-the console page the other end is the `console-web` job, including its real-browser gate
-(`npm run gate:browser`), not a jsdom run alone.
+`scripts/check.sh` reads the `device` job's single-line steps — cargo, `./scripts/*`, and the node
+gates including `node scripts/check-no-console.mjs` and `node scripts/check-brand-assets.mjs` — out
+of `ci.yml` instead of copying them, so those cannot drift behind CI (multi-line `run: |` blocks are
+not replayed); for
+the local page the other end is the `console-web` job including its real-browser gate
+(`npm run gate:local`, wired into CI's `console-web` job), not a jsdom run alone. The old
+`gate:browser` / `gate:device` / `gate:destructive` scripts were removed in the 2026-12-17 cleanup;
+they targeted the retired sign-in or the pre-local-first page and are not current proof.
 
 **PREFER RUST.** The runtime is Rust (`device/` workspace); a change that adds another language needs
-a reason, not a habit. The deliberate exceptions are the console page (`device/console-page/web`, React/TypeScript),
+a reason, not a habit. The deliberate exceptions are the local page (`device/console-page/web`, React/TypeScript),
 the landing checks (`landing/`) and the gate/tooling scripts (`scripts/*.mjs`, `tools/playwright`).
 
 **WINDOWS IS THE TARGET.** The lifecycle suite runs on `windows-latest` only (the `device-windows` job
@@ -40,50 +60,70 @@ without blocking a merge.
 **THE DISK IS THE CONSTRAINT, NOT THE CPU.** `device/target` grows after a full run; clean it. Owned
 by the `.github/workflows/ci.yml` header.
 
-**THE CONSOLE PAGE IS REACT 19, BUILT INTO ONE HTML FILE.** `device/console-page/web` is the operator's page
+**LANES AND PROCESS ARE LEAN.** No fixed subagent count and no mandatory autonomous-loop ceremony:
+use only the lanes the work needs, read the current tree before editing, run the relevant gates and
+read exit codes, and commit only logically complete states. Never commit a broken tree.
+
+**THE LOCAL PAGE IS REACT 19, BUILT INTO ONE HTML FILE.** `device/console-page/web` is the operator's page
 (`device/console-page/web/package.json`); Vite builds `dist/index.html`, the `console-page` crate embeds it
 with `include_str!` (`device/console-page/src/stamp.rs`, `REACT_PAGE`) as its embedded static page role,
-the device entry serves it, and there
-is no Node at runtime. A page change is a change in that tree followed by `scripts/build-web.sh --check`
-— CI's `console-web` job runs the same freshness check and fails on a stale committed bundle. The
-entry is the page origin at `/` and `/app`; `/next` is the entry's login-code route (a `?code=` query
-on `/` is forwarded to it). The maud pages
-behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
-server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
-React page became the only operator surface. The device's own local page at `/` is separate from
-the entry page.
+the device runtime serves it on this machine's local origin
+`http://127.0.0.1:<device-port>/`, and there is no Node at runtime. A page change is a change in that
+tree followed by `scripts/build-web.sh --check` — CI's `console-web` job runs the same freshness check
+and fails on a stale committed bundle. There is no login route (`/next`, `/auth`, `/logout`), no
+operator token or session cookie, and no public console origin; the loopback listener and the
+same-origin gate are the local proof. The maud pages behind the old console shim were deleted on
+2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated server-rendered shell that
+briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the React page became the only
+operator surface. The local-first page is landed on `main` (`device/console-page/web/src/local/` +
+`device/console-page/web/src/local/local.css` + `device/console-page/web/src/localApi.ts`,
+`device/console-page/web/src/localDoor.ts`, `device/console-page/web/src/localRoutes.ts`), and the
+legacy hub-entry page in the same tree is retained only for old-mode tests until the group slice
+retires it.
+
+**BRAND: ONE LIGHT MARK.** The approved brand mark is the **light** variant — white rounded tile
+`#FFFFFF`, ink border and squared S `#121214`, orange sun arc `#e8590c` (canonical
+`device/console-page/web/src/logo.svg`). Landing favicon/header/footer/OG, desktop tray/taskbar/
+window/package icons, the installer icon and the embedded page icons all use this light mark; do
+not reintroduce the dark ink tile or the old orange sunrise. Landing assets are content-addressed:
+change an asset only through the fingerprint flow, and never deploy while the fingerprint/OG/check
+state is pending (see the status doc). The cross-tree brand gate is
+`node scripts/check-brand-assets.mjs` (regressions:
+`node --test scripts/check-brand-assets.test.mjs`): it decodes the desktop/installer/page icons for
+the light tile, ink S and orange arc plus byte identity, verifies the landing favicon/OG content
+hashes against their names, `landing/public/assets/manifest.json` and the index references, and
+rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's `device` job and
+`scripts/pre-push-gates.sh`.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 
 - `cd device/console-page/web && npm ci && npm run typecheck && npm test && npm run build` — CI's
   `console-web` job gates the typecheck, the jsdom suite (a blocking gate, guarded by the test-guard
   classification test), the freshness check and the browser gate. jsdom alone is not a browser proof.
-- `npm run gate:browser` (in `device/console-page/web`) — the Playwright browser gate CI runs: sign in,
-  open a pty in a real Chromium, read the marker back, count the token rows. The page's `npm ci`
-  installs no browser: install the locked tooling and a Chromium first, as CI does
-  (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
-- `npm run gate:device` (in `device/console-page/web`) — the device-origin browser gate: boots a
-  throwaway hub-role `summrise-device` fixture, signs in through a real one-time login code on the
-  entry, drives the embedded page in real Chromium to open a pty and read a typed marker back, joins
-  every `/mcp` call to its audit ingress + allow begin/end rows (no console binary), then drives the
-  Files work-txn flow: the hidden work pty and persistent work transaction (`files.write` upload
-  with `files.list` refresh riding the same top-level `txn`), proves the uploaded bytes on disk and
-  the hidden session absent from the page's tabs/cards, and re-reads the work audit one-to-one. It
-  also asserts the console is gone from the path (no console process/args, no session store,
-  one hash-only entry-session row, spent login code, no console/entry-token stores) and proves the
-  local-entry leg (no Access, zero hub reads, closed hub routes 404 `not_found`, `/mcp` 401, no
-  session/token/control/audit store). It needs a `summrise-device` built with the public test root
-  pin (`GATE_DEVICE_BIN` + `SUMMRISE_CONSOLE_GRANT_KEY`), the page's `npm ci` and a Chromium; CI's
-  `device` job runs it with the preinstalled Chrome. It is not a substitute for `gate:browser`: the
-  two drive the same page through different origins (real hub entry vs. loopback console fixture).
-- `npm run gate:destructive` (in `device/console-page/web`) — the six destructive operator journeys (end a process, remove a machine,
-  save a file, the plugin lifecycle, the workspace policy and its device grant, restart the app) through the built page in a
-  real Chromium against a loopback fixture; local only for now (no CI step runs it), needing the same built page and Chromium as `gate:browser` above.
-- `node device/console-page/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
-  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in two passes
-  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The harness asks for a light and a
-  dark pass, but the page has one light palette, so both render the same theme. Look at it; a
-  change that moves a page nobody meant to touch is the finding.
+  The page's `npm ci` installs no browser: install the locked tooling and a Chromium first, as CI
+  does (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
+- `npm run gate:local` in `device/console-page/web` (the script is
+  `device/console-page/web/scripts/gate-local.mjs`) — the **local-origin real-browser gate** for the
+  landed local-first page:
+  onboarding → Use this machine only → six Machine tabs →
+  Terminal pty through `POST /api/local/mcp` → MCP access card → not-joined group panel → joined
+  member and joined admin → host unreachable/Retry → narrow window, with no login, cookie, public
+  origin or `/fleet*` reads on the local leg. It needs the built `dist/index.html` and a Chromium,
+  runs against a fixture backend; CI's `console-web` job runs it after the page build. The optional
+  `--device-bin <summrise-device>` real-device leg boots a real local-role device and drives the
+  same page against it (run on Linux in slice 1; not part of the CI command); a real joined-group
+  fixture e2e is a slice-2 gate. Evidence from the last runs is in
+  `/mnt/build/lanes24/lf-evidence/slice1-final/` and `lf-evidence/local-gate/`.
+- **Old page gates and screenshot tooling were removed** in the 2026-12-17 cleanup — the old
+  browser/device/destructive/flow/motion/a11y/keyboard/perf/reading-order scripts and the old
+  screenshot gallery under `device/console-page/web/scripts/` are in git history only. They targeted
+  the retired sign-in page or the old five-surface page; do not resurrect them. The current visual
+  evidence is the fixture capture (20 PNGs at 1200×800 white + 760 narrow, covering onboarding, the
+  six Machine tabs and the four Fleet pages, under
+  `/mnt/build/lanes24/lf-evidence/slice1-final/fixture/`) and `gate-local`'s screenshots (fixture +
+  real-device legs); there is no in-repo screenshot tool yet, and the capture script lives outside
+  the repo. Look at the rendered page; a change that moves a page nobody meant to touch is the
+  finding.
 - `scripts/build-web.sh --check` — the committed page is the source; the binary cannot ship
   yesterday's UI silently. It *verifies* the committed wasm through the Rust xtask first (a stale
   `LOGIC_SOURCE.sha256` fails the check); rebuilding it is `./device/console-logic/build.sh`.
@@ -91,6 +131,12 @@ the entry page.
   (`device/console-page/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type
   sizes, spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG
   AA in both themes. The test is the source of truth for the counts — do not restate them here.
+  The new local-page palette (`device/console-page/web/src/local/local.css`) is still exempted in
+  `device/console-page/web/src/layoutContract.test.ts`; extending `device/ui` and this token
+  contract to cover it is a pending follow-up, so a passing old token test does not yet prove the
+  local page's contrast. The independent audit measures the drawn pairs directly: the earlier
+  `.page-kicker` contrast miss is fixed (local text accent `#b84307`, 5.46:1) and the final audit
+  reports 0 contrast failures across its 18 states; see the status doc for the remaining follow-ups.
 - `cargo test --manifest-path device/console-logic/Cargo.toml` and
   `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` — the page's pure
   decisions are Rust/wasm, the artifact is committed, and the check fails when a source edit was not
@@ -100,21 +146,41 @@ the entry page.
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
 
-**THE PAGE'S SHAPE IS FIVE SURFACES — Overview · Machines · Activity · Access · Device**
-(`docs/PRODUCT.md`, "The five surfaces"; labels in `device/console-page/web/src/Rail.tsx`). There is no
-status strip on the hub shell and no sixth destination without a deletion in the same change. The
-rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a bottom tab bar below
-640 px carrying the five primary destinations (Overview · Machines · Activity · Access · Device),
-with the sidebar as a labelled drawer. The exact widths and breakpoints live in
-`device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
-numbers here. Device holds six tabs as one tab bar: Terminal, Screen, Files, Runs, Tools and Machine
-(Overview and Memory retired); the rail door lands on Terminal, a fleet row opens Device → Terminal,
-and the attention row opens the Machine tab. The selected machine is its
-own rail group beside the workspace destinations, so a destination click never loses the machine,
-and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
-rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail
-labels the fifth destination **Device**, as the product statement calls it; the **Machine** tab
-inside it keeps its own name. The gated Ops workspace that was an alternate shell with its own
-status bar retired on 2026-12-14; its browser takeover card retired with the Ops surface in S5 P2
-(Device > Screen keeps screen capture and the MCP browser controls), and no Ops tree may be mounted
-beside the hub shell again.
+**THE PAGE'S SHAPE IS ONE LOCAL PAGE — MACHINE + FLEET (WHEN JOINED).** One left rail, one page:
+the rail carries the brand, the machine selector, **Machine** with six tabs — Terminal, Screen,
+Files, Runs, Tools and Machine — then **Fleet** with Overview, Machines, Activity and Access only
+while this machine belongs to a group, and a group footer. Group facts live on the page: the topbar
+group chip opens the group panel, the rail footer names group/host/role/member count, and Fleet
+Access carries the AI-client tokens and MCP endpoints. Onboarding is one card with three choices —
+`Use this machine only`, `Create a group`, `Join a group`. There is no sign-in page, no operator
+token input or session cookie, no public console origin, no second navigation rail, no mobile bottom
+bar and no separate Ops tree. The exact widths and breakpoints live in
+`device/console-page/web/src/local/local.css` and the components under
+`device/console-page/web/src/local/` (the retained hub-mode/legacy styling lives in
+`device/console-page/web/src/app.css` and `device/console-page/web/src/Rail.tsx`) — do not restate
+the numbers here; re-read the local files before relying on
+this paragraph. Each navigation group carries exactly one `aria-current="page"`: the rail Machine
+nav and the workspace tab strip each mark the active tab, and the Fleet nav marks the active Fleet
+page (the strip is absent there); `gate:local` asserts this strictly.
+
+**GROUP BACKEND IS SLICE 2.** The approved group transport is mesh RPC + a loopback-only group host
+(no private HTTP group API, no nginx change in the 2.2.0 canary); the detailed v1 canary boundaries,
+the preserved WIP state and the open must-fix review findings are in
+[docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md). None of
+the group code is green or on `main`; it is preserved only on the `wip/lf-snapshot-20261217` branch
+(`4582a3bc`), so do not treat `group/` files or the old `lf-group-*` contract as landed behaviour.
+In particular, control-fact auto-learn of `host_peer_id` is known replayable and must stay disabled
+for 2.2.0 (explicit group address or upgrade-seeded config instead).
+
+**NO LOGIN, NO OPERATOR TOKEN, NO COOKIE, NO PUBLIC CONSOLE.** The page is served only on this
+machine's loopback origin behind the loopback/same-origin gate; the local OS account is the operator
+boundary. Never reintroduce an operator-token input, login route, operator session cookie or
+`console.saisi.online` runtime reference. AI tokens are AI-client credentials (the install token for
+local `/mcp`, a fleet token for group `/mcp/all`) and never grant page admin rights; group admin is a
+per-device role at the group host, and admin pairing is local-machine pairing. The static gate is
+`node scripts/check-no-console.mjs` (regressions: `node --test scripts/check-no-console.test.mjs`):
+five rules scan the active runtime, page, desktop, landing and CI surfaces for the retired public
+console origin, console service, operator login routes, token/cookie/login-link stores and sign-in
+UI. Its allowlist is scoped to the retained legacy hub-entry code (and the committed bundle that
+still includes it) and is retired with slice 2; an exemption that matches nothing fails the gate. It
+runs in CI's `device` job and `scripts/pre-push-gates.sh`.

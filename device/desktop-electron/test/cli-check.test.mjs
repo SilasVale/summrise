@@ -27,9 +27,6 @@ const goodFacts = () => ({
   agentBase: "http://127.0.0.1:7737",
   devicePage: "http://127.0.0.1:7737/",
   devicePageIsBaseOrigin: true,
-  hubOrigin: "https://console.saisi.online/",
-  hubOriginSource: "default",
-  hubOriginError: "",
   localEntry: "http://127.0.0.1:7737/",
   policyConstantsOk: true,
   agentPort: 7737,
@@ -74,55 +71,33 @@ test("self_check_passes_a_healthy_install_and_reports_every_decision", () => {
     "agent-port", "dsh-port", "default-page", "tripwire-admits-default-page",
     "tripwire-rejects-foreign-page", "tripwire-rejects-lookalike-host",
     "tripwire-rejects-userinfo", "hub-origin", "local-entry", "entry-target",
-    "hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike",
-    "hub-tripwire-rejects-foreign", "helper-payload", "session",
+    "helper-payload", "session",
   ]) {
     assert.ok(byName(items, name), `missing item ${name}`);
   }
   assert.equal(byName(items, "shell-payload"), undefined, "P2 retired the shell payload item");
+  for (const gone of ["hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
+    assert.equal(byName(items, gone), undefined, `${gone} retired with the hub origin`);
+  }
   // The lookalike really is a different origin: a prefix match would have admitted it.
   assert.match(byName(items, "tripwire-rejects-lookalike-host").detail, /evil\.example/);
   assert.match(byName(items, "tripwire-rejects-userinfo").detail, /evil/);
   assert.equal(byName(items, "hub-origin").ok, true);
-  assert.match(byName(items, "hub-origin").detail, /source: default/);
+  assert.equal(byName(items, "hub-origin").required, false);
+  assert.match(byName(items, "hub-origin").detail, /not configured \(local-first; the hub entry is retired\)/);
   assert.equal(byName(items, "local-entry").ok, true);
   assert.equal(byName(items, "local-entry").required, true);
-  assert.equal(byName(items, "hub-tripwire-admits-hub-origin").required, true);
-  assert.equal(byName(items, "hub-tripwire-rejects-lookalike").required, true);
-  assert.equal(byName(items, "hub-tripwire-rejects-foreign").required, true);
-  assert.match(byName(items, "entry-target").detail, /hub https:\/\/console\.saisi\.online\/ preferred; local http:\/\/127\.0\.0\.1:7737\/ fallback/);
+  assert.match(byName(items, "entry-target").detail, /local http:\/\/127\.0\.0\.1:7737\/ when it answers; offline page otherwise/);
 });
 
-test("self_check reports an unconfigured hub without requiring the hub tripwire items", () => {
-  const items = selfCheckItems({
-    ...goodFacts(),
-    hubOrigin: null,
-    hubOriginSource: "env",
-    hubOriginError: "SUMMRISE_HUB_ORIGIN is present but empty: hub entry disabled",
-  });
-  assert.equal(exitCodeFor(items), 0);
+test("self_check keeps the installer's hub-origin item name as a local-first report", () => {
+  // The installer probe does `Get-CheckItem 'hub-origin'`; the item name stays, the hub origin does
+  // not. It is informational (required:false) and always ok under local-first.
+  const items = selfCheckItems(goodFacts());
   assert.equal(byName(items, "hub-origin").ok, true);
   assert.equal(byName(items, "hub-origin").required, false);
-  assert.match(byName(items, "hub-origin").detail, /not configured \(source: env: SUMMRISE_HUB_ORIGIN is present but empty/);
-  for (const name of ["hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
-    assert.equal(byName(items, name).required, false, name);
-    assert.equal(byName(items, name).ok, true, name);
-  }
-  assert.match(byName(items, "entry-target").detail, /local http:\/\/127\.0\.0\.1:7737\/ \(no hub configured\)/);
-});
-
-test("a configured hub's broken tripwire is a required self-check failure", () => {
-  // The hub-origin item itself is informational, but a configured hub's allowlist predicates are
-  // required: a bad allowlist cannot pass the self-check silently.
-  const items = selfCheckItems({ ...goodFacts(), hubOrigin: "https://console.saisi.online/" });
-  for (const name of ["hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
-    assert.equal(byName(items, name).required, true, name);
-  }
-  // An invalid non-canonical hub string is reported (and not admitted): hub-origin ok=false is
-  // information only, so the exit code still comes from required items.
-  const invalid = selfCheckItems({ ...goodFacts(), hubOrigin: "https://console.saisi.online/app" });
-  assert.equal(byName(invalid, "hub-origin").ok, false);
-  assert.equal(byName(invalid, "hub-origin").required, false);
+  assert.match(byName(items, "hub-origin").detail, /local-first/);
+  assert.equal(exitCodeFor(items), 0);
 });
 
 test("self_check_fails_only_required_items", () => {

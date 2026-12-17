@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,15 +214,17 @@ test("self_check_prints_one_document_without_building_any_surface", async t => {
   assert.equal(doc.exit_code, 0);
   for (const name of ["default-page", "tripwire-admits-default-page", "tripwire-rejects-foreign-page",
     "tripwire-rejects-lookalike-host", "tripwire-rejects-userinfo", "agent-port", "dsh-port",
-    "shell-policy", "url-policy", "hub-origin", "local-entry", "entry-target",
-    "hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
+    "shell-policy", "url-policy", "hub-origin", "local-entry", "entry-target"]) {
     assert.equal(doc.checks.find(c => c.name === name)?.ok, true, name);
   }
+  for (const gone of ["hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
+    assert.equal(doc.checks.find(c => c.name === gone), undefined, `${gone} retired with the hub origin`);
+  }
   assert.equal(doc.checks.find(c => c.name === "local-entry").detail, "http://127.0.0.1:7737/");
-  assert.match(doc.checks.find(c => c.name === "hub-origin").detail, /source: default/);
-  assert.equal(f.events.some(e => e.kind === "fetch" && e.url.endsWith("/health")), false,
-    "self-check must not fetch the hub; it only reads the local /session for the recorded origin");
-  assert.ok(f.events.some(e => e.kind === "fetch" && /\/session$/.test(e.url)), "the local /session supplied the report");
+  assert.match(doc.checks.find(c => c.name === "hub-origin").detail, /not configured \(local-first; the hub entry is retired\)/);
+  assert.match(doc.checks.find(c => c.name === "entry-target").detail, /local http:\/\/127\.0\.0\.1:7737\/ when it answers; offline page otherwise/);
+  assert.equal(f.events.some(e => e.kind === "fetch"), false,
+    "self-check probes nothing: no hub /health and no local /session (the hub origin is retired)");
   assert.equal(f.events.some(e => ["window", "tray", "helper", "listen"].includes(e.kind)), false);
 });
 
@@ -391,7 +393,8 @@ test("the_window_state_kill_switch_writes_nothing", async t => {
 });
 
 // ── THE SHORTCUT MENU AND SESSION DEEP LINKS (G8-A + G8-B) ──────────────────────────────────────
-// The application menu is the desktop host's ten-row table. Accelerators are application-level (not
+// The application menu is the desktop host's shortcut table plus Help (About/version, diagnostics,
+// data folder — the rows the minimal tray no longer lists). Accelerators are application-level (not
 // `globalShortcut`), so these tests click the installed template's rows in the forked main process and
 // assert what each one dispatches. Session rows deliver the Session fragments to the MAIN window
 // (no console window); `close-window` hides the focused desktop window and never quits; a focused
@@ -403,8 +406,8 @@ test("the shortcut menu is installed once and every row reaches its dispatch", a
   const installed = f.events.filter(e => e.kind === "application-menu");
   assert.equal(installed.length, 1, "the application menu is installed exactly once");
   const template = installed[0].template;
-  assert.deepEqual(template.map(section => section.label), ["Session", "Window"], "the installed menu is the two-section shortcut table");
-  assert.equal(template.reduce((n, section) => n + section.submenu.length, 0), 10, "all ten rows are installed");
+  assert.deepEqual(template.map(section => section.label), ["Session", "Window", "Help"], "the installed menu is the shortcut table plus Help");
+  assert.equal(template.reduce((n, section) => n + section.submenu.length, 0), 13, "all ten shortcut rows plus three Help rows are installed");
   const main = windowOptions(f, "Summrise");
   assert.ok(main, "the main window is created");
   await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
@@ -441,6 +444,27 @@ test("the shortcut menu is installed once and every row reaches its dispatch", a
   f.send("menu-click", { id: "close-window" });
   await f.until(es => es.some(e => e.kind === "hide" && e.id === main.id));
   assert.equal(f.events.some(e => e.kind === "quit"), false, "close-window on the main window hides it and never quits");
+
+  // HELP: About/version opens the About dialog; diagnostics copies the desktop facts; the data
+  // folder is opened (never written by this host). These moved out of the tray into Help.
+  const dialogsBefore = f.events.filter(e => e.kind === "dialog").length;
+  f.send("menu-click", { id: "about" });
+  await f.until(es => es.filter(e => e.kind === "dialog").length > dialogsBefore);
+  assert.equal(f.events.filter(e => e.kind === "dialog").length, dialogsBefore + 1, "About is one info dialog");
+  const about = f.events.filter(e => e.kind === "dialog").at(-1);
+  assert.equal(about.title, "About Summrise");
+  assert.match(about.message, /^Summrise fixture/);
+  assert.match(about.message, /Local entry on this machine: http:\/\/127\.0\.0\.1:7737\//);
+  assert.doesNotMatch(about.message, /hub|console\.saisi\.online/i, "About names no hub origin");
+  f.send("menu-click", { id: "diagnostics" });
+  await f.until(es => es.some(e => e.kind === "clipboard"));
+  const copied = f.events.find(e => e.kind === "clipboard").text;
+  assert.match(copied, /^Summrise desktop fixture/);
+  assert.match(copied, /Local entry: http:\/\/127\.0\.0\.1:7737\//);
+  assert.doesNotMatch(copied, /hub|console\.saisi\.online/i, "diagnostics names no hub origin");
+  f.send("menu-click", { id: "logs" });
+  await f.until(es => es.some(e => e.kind === "open-path"));
+  assert.match(f.events.find(e => e.kind === "open-path").path, /Summrise$/, "Help opens the desktop data folder");
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
@@ -659,158 +683,116 @@ test("a_flush_records_the_current_origins_zoom_and_keeps_the_other_origins", asy
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-// ── G7: HUB ENTRY, LOCAL FALLBACK, OFFLINE, TRIPWIRE, TRAY DOORS ────────────────────────────────
-// The main window loads the configured hub origin first (GET <origin>/health, 2xx JSON), falls
-// back to the local entry (`http://127.0.0.1:<device port>/`, 7737 by default), and finally to the
-// static offline page. The local entry is local scope everywhere; the hub is never fetched by
-// --self-check/--check-window; a foreign/lookalike/userinfo main-frame navigation snaps back to
-// the selected entry. No window beyond main + host and no system-browser door.
+// ── LOCAL-FIRST ENTRY, OFFLINE, TRIPWIRE, TRAY AND ICONS ───────────────────────────────────────
+// The main window loads THIS machine's local entry (`http://127.0.0.1:<device port>/`, 7737 by
+// default) whenever it answers, and the static offline page when it does not. There is no hub
+// origin, no console.saisi.online load, no login page and no hub probe — even when hub-shaped env
+// is present. A foreign/lookalike/userinfo main-frame navigation snaps back to the local entry; the
+// tray is minimal and its tooltip carries version · Local · state.
 
-test("hub_entry_loads_hub_first_and_falls_back_to_the_local_entry", async t => {
-  const hub = await start(t, { hubReachable: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
-  hub.send("ready");
-  await hub.until(es => es.some(e => e.kind === "tray"));
-  const hubMain = windowOptions(hub, "Summrise");
-  await hub.until(es => es.some(e => e.kind === "load" && e.id === hubMain.id && e.url === "https://hub.example/"));
-  assert.ok(hub.events.some(e => e.kind === "fetch" && e.url === "https://hub.example/health"), "the hub is probed at /health, not /api/health");
-  assert.equal(
-    hub.events.filter(e => e.kind === "fetch" && e.url.endsWith("/health")).every(e => e.credentials === "omit"),
-    true,
-    "the hub probe sends no credentials",
-  );
-  await hub.untilOutput(/\[summrise\] entry: hub https:\/\/hub\.example\//);
-  assert.equal(hub.events.some(e => e.kind === "external"), false, "the hub loads in the main window, never the system browser");
-  assert.equal(hub.events.filter(e => e.kind === "window").length, 2, "no console window: main + host only");
-  assert.equal(hub.events.some(e => e.kind === "fetch" && /\/session$/.test(e.url)), false,
-    "the explicit env origin decides without reading the local /session");
-  hub.send("quit");
-  await hub.until(es => es.some(e => e.kind === "allowed-exit"));
-
-  const local = await start(t, { hubReachable: false, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
-  local.send("ready");
-  await local.until(es => es.some(e => e.kind === "tray"));
-  const localMain = windowOptions(local, "Summrise");
-  await local.until(es => es.some(e => e.kind === "load" && e.id === localMain.id && e.url === "http://127.0.0.1:7737/"));
-  assert.ok(local.events.some(e => e.kind === "fetch" && e.url === "https://hub.example/health"), "the hub was tried first");
-  await local.untilOutput(/\[summrise\] entry: local http:\/\/127\.0\.0\.1:7737\//);
-  assert.equal(local.events.some(e => e.kind === "external"), false);
-  local.send("quit");
-  await local.until(es => es.some(e => e.kind === "allowed-exit"));
-
-  // The local entry's /session value is authoritative when no explicit argv/env value decides:
-  // a staging origin recorded at enrollment is used even before any file/default is consulted.
-  const session = await start(t, { hubReachable: true, sessionHubOrigin: "https://staging.example" });
-  session.send("ready");
-  await session.until(es => es.some(e => e.kind === "tray"));
-  const sessionMain = windowOptions(session, "Summrise");
-  await session.until(es => es.some(e => e.kind === "load" && e.id === sessionMain.id && e.url === "https://staging.example/"));
-  assert.ok(session.events.some(e => e.kind === "fetch" && e.url === "https://staging.example/health"), "the hub from /session was probed");
-  assert.ok(
-    session.events.filter(e => e.kind === "fetch" && /\/session$/.test(e.url)).every(e => e.credentials === "omit"),
-    "the local /session read sends no credentials",
-  );
-  session.send("quit");
-  await session.until(es => es.some(e => e.kind === "allowed-exit"));
+test("local_first_loads_the_local_entry_and_ignores_hub_shaped_env", async t => {
+  const f = await start(t, {
+    hubReachable: true,
+    sessionHubOrigin: "https://staging.example",
+    env: { SUMMRISE_HUB_ORIGIN: "https://hub.example", SUMMRISE_CUSTOM_CAPTION: "1" },
+  });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
+  await f.untilOutput(/\[summrise\] entry: local http:\/\/127\.0\.0\.1:7737\//);
+  assert.equal(f.events.some(e => e.kind === "fetch" && /\/health$/.test(e.url)), false, "no hub /health probe");
+  assert.equal(f.events.some(e => e.kind === "fetch" && /\/session$/.test(e.url)), false, "no local /session read for a hub origin");
+  assert.equal(f.events.some(e => e.kind === "load" && /hub\.example|staging\.example|console\.saisi/.test(e.url)), false,
+    "no hub or public-console origin is ever loaded");
+  assert.equal(f.events.some(e => e.kind === "load" && e.url !== "http://127.0.0.1:7737/"), false,
+    "the main window loads only the local entry");
+  assert.equal(f.events.some(e => e.kind === "external"), false, "the local page loads in the main window, never the system browser");
+  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "no console window: main + host only");
+  assert.doesNotMatch(f.output(), /hub origin/i, "no hub-origin boot log");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-test("both_unreachable_shows_the_offline_page_naming_hub_and_local", async t => {
+test("local_entry_unreachable_shows_the_offline_page_naming_the_local_entry", async t => {
   const f = await start(t, { offline: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
   f.send("ready");
   await f.until(es => es.some(e => e.kind === "tray"));
   const main = windowOptions(f, "Summrise");
   await f.until(es => es.some(e => e.kind === "file" && e.id === main.id && /offline\.html$/.test(e.file)));
   const offline = f.events.find(e => e.kind === "file" && e.id === main.id && /offline\.html$/.test(e.file));
-  assert.equal(offline.options.query.hub, "https://hub.example/");
-  assert.equal(offline.options.query.local, "http://127.0.0.1:7737/");
-  assert.equal(offline.options.query.address, "hub.example");
-  assert.equal(offline.options.query.page, "local");
-  await f.untilOutput(/\[summrise\] entry: offline \(hub https:\/\/hub\.example\/ unreachable; local entry http:\/\/127\.0\.0\.1:7737\//);
+  assert.deepEqual(offline.options.query, {
+    address: "127.0.0.1:7737/",
+    local: "http://127.0.0.1:7737/",
+    page: "local",
+  }, "the offline page names this machine's local entry and no hub origin");
+  assert.equal("hub" in offline.options.query, false, "no hub origin is passed to the offline page");
+  await f.untilOutput(/\[summrise\] entry: offline \(local entry http:\/\/127\.0\.0\.1:7737\/ is not answering\)/);
+  assert.equal(f.events.some(e => e.kind === "fetch" && /\/(health|session)$/.test(e.url)), false,
+    "no hub probe or /session read while offline");
+  assert.equal(f.events.some(e => e.kind === "load"), false, "the offline page is a file load; no remote origin is loaded");
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-test("hub_recovery_moves_the_window_from_local_and_offline_to_the_hub", async t => {
-  // Local fallback, hub recovers: the retry tick re-evaluates the hub first and navigates to it.
-  const local = await start(t, { hubReachable: false, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
-  local.send("ready");
-  await local.until(es => es.some(e => e.kind === "tray"));
-  const localMain = windowOptions(local, "Summrise");
-  await local.until(es => es.some(e => e.kind === "load" && e.id === localMain.id && e.url === "http://127.0.0.1:7737/"));
-  local.send("hub", { reachable: true });
-  await local.until(es => es.some(e => e.kind === "load" && e.id === localMain.id && e.url === "https://hub.example/"));
-  await local.untilOutput(/\[summrise\] entry: hub https:\/\/hub\.example\//);
-  local.send("quit");
-  await local.until(es => es.some(e => e.kind === "allowed-exit"));
-
-  // Offline, hub recovers (local still down): the automatic retry still tries the hub first.
-  const offline = await start(t, { offline: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
-  offline.send("ready");
-  await offline.until(es => es.some(e => e.kind === "tray"));
-  const offMain = windowOptions(offline, "Summrise");
-  await offline.until(es => es.some(e => e.kind === "file" && e.id === offMain.id && /offline\.html$/.test(e.file)));
-  offline.send("hub", { reachable: true });
-  await offline.until(es => es.some(e => e.kind === "load" && e.id === offMain.id && e.url === "https://hub.example/"));
-  offline.send("quit");
-  await offline.until(es => es.some(e => e.kind === "allowed-exit"));
-});
-
-test("hub_fails_mid_load_falls_back_to_the_local_entry_once", async t => {
-  const f = await start(t, { hubReachable: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
+test("local_entry_recovery_moves_the_window_from_offline_to_the_local_page", async t => {
+  const f = await start(t, { offline: true });
   f.send("ready");
   await f.until(es => es.some(e => e.kind === "tray"));
   const main = windowOptions(f, "Summrise");
-  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/"));
-  f.send("fail-load", { url: "https://hub.example/" });
+  await f.until(es => es.some(e => e.kind === "file" && e.id === main.id && /offline\.html$/.test(e.file)));
+  // The device starts answering; the automatic retry re-probes the local entry and loads it.
+  f.send("device", { reachable: true });
   await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
   await f.untilOutput(/\[summrise\] entry: local http:\/\/127\.0\.0\.1:7737\//);
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-test("foreign_lookalike_and_userinfo_navigations_snap_back_to_the_selected_entry", async t => {
+test("local_page_fails_mid_load_falls_back_to_the_offline_page_once", async t => {
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
+  f.send("fail-load", { url: "http://127.0.0.1:7737/" });
+  await f.until(es => es.some(e => e.kind === "file" && e.id === main.id && /offline\.html$/.test(e.file)));
+  await f.untilOutput(/\[summrise\] entry: offline \(local entry http:\/\/127\.0\.0\.1:7737\/ is not answering\)/);
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("foreign_lookalike_and_userinfo_navigations_snap_back_to_the_local_entry", async t => {
   const cases = [
-    ["https://hub.example.evil.example/", /blocked stray navigation to https:\/\/hub\.example\.evil\.example\//],
-    ["https://user@hub.example/", /blocked stray navigation to https:\/\/user@hub\.example\//],
-    ["https://example.com/", /blocked stray navigation to https:\/\/example\.com\//],
+    ["https://console.saisi.online/", /blocked stray navigation to https:\/\/console\.saisi\.online\//],
+    ["https://hub.example/", /blocked stray navigation to https:\/\/hub\.example\//],
+    ["https://user@127.0.0.1:7737/", /blocked stray navigation to https:\/\/user@127\.0\.0\.1:7737\//],
+    ["http://127.0.0.1.evil.example:7737/", /blocked stray navigation to http:\/\/127\.0\.0\.1\.evil\.example:7737\//],
   ];
   for (const [stray, line] of cases) {
-    const f = await start(t, { hubReachable: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
+    const f = await start(t);
     f.send("ready");
     await f.until(es => es.some(e => e.kind === "tray"));
     const main = windowOptions(f, "Summrise");
-    await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/"));
-    const hubLoads = () => f.events.filter(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/").length;
-    const before = hubLoads();
+    await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
+    const localLoads = () => f.events.filter(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/").length;
+    const before = localLoads();
     f.send("navigate", { url: stray });
-    await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/") && hubLoads() > before);
+    await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/") && localLoads() > before);
     await f.untilOutput(line);
     f.send("quit");
     await f.until(es => es.some(e => e.kind === "allowed-exit"));
   }
-
-  // With the local entry selected, the same stray navigation snaps back to the local entry.
-  const local = await start(t);
-  local.send("ready");
-  await local.until(es => es.some(e => e.kind === "tray"));
-  const localMain = windowOptions(local, "Summrise");
-  await local.until(es => es.some(e => e.kind === "load" && e.id === localMain.id && e.url === "http://127.0.0.1:7737/"));
-  const localLoads = () => local.events.filter(e => e.kind === "load" && e.id === localMain.id && e.url === "http://127.0.0.1:7737/").length;
-  const before = localLoads();
-  local.send("navigate", { url: "https://user@127.0.0.1:7737/" });
-  await local.until(es => es.some(e => e.kind === "load" && e.id === localMain.id && e.url === "http://127.0.0.1:7737/") && localLoads() > before);
-  await local.untilOutput(/blocked stray navigation to https:\/\/user@127\.0\.0\.1:7737\//);
-  local.send("quit");
-  await local.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-test("check_window_stays_local_and_never_probes_the_hub_or_reads_window_state", async t => {
+test("check_window_loads_only_the_local_entry_and_probes_nothing", async t => {
   const f = await start(t, { argv: ["--check-window"], sessionName: "Console", hubReachable: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
   // Seed a recognisable saved state: a check that restored it would create the window at x=40.
   seedState(f.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1 } });
   f.send("ready");
   assert.equal(await exitOf(f), 0);
   assert.equal(f.events.some(e => e.kind === "load" && e.url === "http://127.0.0.1:7737/"), true, "the smoke loads the local entry");
-  assert.equal(f.events.some(e => e.kind === "fetch"), false, "check-window never probes the hub or the local /session");
+  assert.equal(f.events.some(e => e.kind === "fetch"), false, "check-window probes nothing (no hub, no local /session)");
   const main = f.events.find(e => e.kind === "window");
   assert.notEqual(main.options.x, 40, "check-window does not restore the saved window state");
   assert.match(f.output(), /check-window: opening http:\/\/127\.0\.0\.1:7737\//);
@@ -818,31 +800,63 @@ test("check_window_stays_local_and_never_probes_the_hub_or_reads_window_state", 
   assert.equal(f.events.some(e => e.kind === "tray"), false, "a check owns no surface");
 });
 
-test("tray_hub_and_local_rows_force_their_targets_without_open_external", async t => {
-  const f = await start(t, { hubReachable: true, env: { SUMMRISE_HUB_ORIGIN: "https://hub.example" } });
+test("tray_is_minimal_uses_the_new_icon_and_carries_version_Local_state_in_its_tooltip", async t => {
+  const f = await start(t);
   f.send("ready");
   await f.until(es => es.some(e => e.kind === "tray"));
   await f.until(es => es.some(e => e.kind === "tray-menu"));
+  await f.until(es => es.some(e => e.kind === "tray-tooltip" && /^Summrise fixture \u00b7 Local \u00b7 /.test(e.tip)));
+  const trayEvent = f.events.find(e => e.kind === "tray");
+  assert.match(String(trayEvent.icon), /icon\.ico$/, "Windows tray uses the multi-size icon.ico");
   const main = windowOptions(f, "Summrise");
-  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/"));
-  const hubLoads = () => f.events.filter(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/").length;
-  const localLoads = () => f.events.filter(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/").length;
-
-  // Explicit local choice: local entry opens even while the hub is reachable; the auto hub retry
-  // must not override it.
-  f.send("tray-click", { label: "Open local page (this machine)" });
-  await f.until(es => es.some(e => e.kind === "tray-clicked" && e.label === "Open local page (this machine)"));
-  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
-  const hubBeforeWait = hubLoads();
-  await delay(2500);
-  assert.equal(hubLoads(), hubBeforeWait, "the explicit local choice is not overridden by the automatic hub retry");
-
-  // Explicit hub choice returns to the hub.
-  f.send("tray-click", { label: "Open hub" });
-  await f.until(es => es.some(e => e.kind === "tray-clicked" && e.label === "Open hub"));
-  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "https://hub.example/"));
-  assert.equal(f.events.some(e => e.kind === "external"), false, "neither tray door opens the system browser");
-  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "no extra window: main + host only");
+  assert.match(String(main.options.icon), /icon\.png$/, "the main window icon is icon.png");
+  const host = windowOptions(f, "Summrise Browser");
+  assert.match(String(host.options.icon), /icon\.png$/, "the host window icon is icon.png");
+  // Tray rows: Open Summrise · New ▸ · Check for updates… · Quit Summrise (nothing else).
+  const menu = f.events.filter(e => e.kind === "tray-menu").at(-1).menu;
+  const top = menu.filter(row => row.type !== "separator");
+  assert.deepEqual(top.map(row => row.label), ["Open Summrise", "New", "Check for updates\u2026", "Quit Summrise"]);
+  assert.deepEqual(top.find(row => row.label === "New").submenu.map(row => row.label),
+    ["New Terminal", "New SSH Connection\u2026", "New Serial Connection\u2026", "New Browser Session\u2026"]);
+  // The tooltip carries version · Local · state; the old status row is gone from the menu.
+  const tip = f.events.filter(e => e.kind === "tray-tooltip").at(-1).tip;
+  assert.match(tip, /^Summrise fixture \u00b7 Local \u00b7 /, "tooltip: Summrise <version> · Local · <state>");
+  assert.equal(menu.some(row => /^Version/.test(String(row.label || ""))), false, "no version row in the tray");
+  // Open Summrise focuses the main window; Check for updates… opens the version dialog.
+  f.send("tray-click", { label: "Open Summrise" });
+  await f.until(es => es.some(e => e.kind === "tray-clicked" && e.label === "Open Summrise"));
+  await f.until(es => es.some(e => e.kind === "focus" && e.id === main.id));
+  const dialogsBefore = f.events.filter(e => e.kind === "dialog").length;
+  f.send("tray-click", { label: "Check for updates\u2026" });
+  await f.until(es => es.filter(e => e.kind === "dialog").length > dialogsBefore);
+  const update = f.events.filter(e => e.kind === "dialog").at(-1);
+  assert.equal(update.title, "Summrise");
+  assert.match(update.message, /^Version fixture$/);
+  // /api/shell/icon-status reports both resolved icons as used and natively decodable.
+  f.send("http", { url: "/api/shell/icon-status", method: "GET" });
+  await f.until(es => es.some(e => e.kind === "http" && e.url === "/api/shell/icon-status"));
+  const icons = JSON.parse(f.events.find(e => e.kind === "http" && e.url === "/api/shell/icon-status").body).icons;
+  assert.equal(icons.tray.used, true);
+  assert.match(icons.tray.path, /icon\.ico$/);
+  assert.equal(icons.window.used, true);
+  assert.match(icons.window.path, /icon\.png$/);
+  assert.equal(f.events.some(e => e.kind === "external"), false, "the tray never opens the system browser");
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("the_desktop_runtime_carries_no_public_console_origin_or_hub_entry_precedence", () => {
+  const src = new URL("../src/", import.meta.url);
+  const files = readdirSync(src).filter(name => /\.(ts|js|html|css)$/.test(name) && !/^summrise_(shell|url)_policy/.test(name));
+  assert.ok(files.length > 15, `${files.length} runtime sources scanned`);
+  const forbidden = [
+    "console.saisi.online", "SUMMRISE_HUB_ORIGIN", "--hub-origin", "hub-origin.txt",
+    "DEFAULT_HUB_ORIGIN", "probeHub", "resolveHubOrigin", "readLocalSessionHubOrigin",
+  ];
+  for (const name of files) {
+    const source = readFileSync(new URL(name, src), "utf8");
+    for (const needle of forbidden) {
+      assert.equal(source.includes(needle), false, `${name} must not carry ${needle}`);
+    }
+  }
 });

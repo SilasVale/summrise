@@ -146,11 +146,11 @@ else:
           else f"scripts/verify-release.py: DEFAULT_EXPECTED_COUNT={match.group(1)} != {EXPECTED_COUNT}")
 
 # 10. Docs state the same asset count.
-docs = read("docs/RELEASE-FINALIZE.md")
+docs = read("docs/RELEASE.md")
 needle = f"{EXPECTED_COUNT}-asset"
 check(needle in docs,
-      f"docs/RELEASE-FINALIZE.md: names the {needle} set"
-      if needle in docs else f"docs/RELEASE-FINALIZE.md: no '{needle}' asset-count reference")
+      f"docs/RELEASE.md: names the {needle} set"
+      if needle in docs else f"docs/RELEASE.md: no '{needle}' asset-count reference")
 
 # 11. Structural count: 2 assets per role + 6 fixed (release json+sidecar, inventory+sidecar,
 # SHA256SUMS, READY).

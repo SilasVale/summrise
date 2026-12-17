@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Read-only mirror / static release pointer check for the hub cutover and rollback window.
 
-The static mirror on `vm2` (`/var/lib/summrise`) is served by nginx (`/installers/...`). This tool
-inspects the **local** mirror tree and, optionally, the **public origin**:
+The mirror on `vm2` (`/var/lib/summrise`) is served by nginx (`/installers/...`). A 2.2.0 canary is
+side-loaded/private by default, so the local mirror tree is the primary object; `--origin` is only
+for an approved private/public distribution origin (D1):
 
   - the pointer `channels/release-<ch>.json` (version, channel, device sha256, artifactUrl) points
-    at the expected version (`--version`, default 2.1.0) and is internally consistent with the
+    at the expected version (`--version`, default 2.2.0) and is internally consistent with the
     release document, `SHA256SUMS` and the device artifact;
   - the version directory `releases/v<v>/<ch>/` holds exactly the expected asset set for the role
     list (default 8 roles / 22 assets; parameterize for the C5e interim 3 roles / 12 assets or the
@@ -14,19 +15,20 @@ inspects the **local** mirror tree and, optionally, the **public origin**:
   - no console/shell leaf exists in the current version (C5e/final architecture), while the
     previous release directory (default `2.0.50`, 16 assets = 5 roles + 6 fixed) is still intact
     for rollback (`--previous-version ""` skips this once the rollback window closes);
-  - with `--origin URL`, the origin serves the pointer as `no-store`, the leaves as `immutable`,
-    the previous `SHA256SUMS`, and answers 404 for an unknown version leaf and for a retiring
-    console leaf in the current version.
+  - with `--origin URL`, the approved origin serves the pointer as `no-store`, the leaves as
+    `immutable`, the previous `SHA256SUMS`, and answers 404 for an unknown version leaf and for a
+    retiring console leaf in the current version. Omit `--origin` for a private/side-loaded
+    candidate with no served mirror.
 
 It never edits the pointer, the mirror, the nginx config or DNS; it only reads files and does GET
 requests. Release-lane `verify-release.py` remains the post-publish verifier; `candidate-check.py`
 is the pre-publish candidate gate.
 
 Usage:
-  mirror-pointer.py [--mirror-root /var/lib/summrise] [--channel canary] [--version 2.1.0]
+  mirror-pointer.py [--mirror-root /var/lib/summrise] [--channel canary] [--version 2.2.0]
       [--pointer-version V] [--previous-version 2.0.50] [--previous-assets 16]
       [--roles launch,device,helper,desktop,hub,broker,relay,setup] [--expect-assets 22]
-      [--origin https://console.saisi.online] [--out FILE]
+      [--origin https://<approved-mirror-origin>] [--out FILE]
 
 Exit codes: 0 all checks pass, 1 any FAIL, 2 usage/IO error.
 """
@@ -200,14 +202,15 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--mirror-root", default="/var/lib/summrise")
     ap.add_argument("--channel", default="canary")
-    ap.add_argument("--version", default="2.1.0", help="release whose leaves must be complete")
+    ap.add_argument("--version", default="2.2.0", help="release whose leaves must be complete")
     ap.add_argument("--pointer-version", default=None,
                     help="version the pointer must name (default: --version; pass the previous version pre-publish)")
     ap.add_argument("--previous-version", default="2.0.50", help="rollback release that must stay servable (empty to skip)")
     ap.add_argument("--previous-assets", type=int, default=16, help="expected asset count in the previous version dir (0 to skip count)")
     ap.add_argument("--roles", default=DEFAULT_ROLES)
     ap.add_argument("--expect-assets", type=int, default=22)
-    ap.add_argument("--origin", default="", help="optional public origin URL to probe over HTTP(S)")
+    ap.add_argument("--origin", default="",
+                    help="optional approved origin URL to probe over HTTP(S); omit for a side-load/private candidate")
     ap.add_argument("--timeout", type=float, default=10.0)
     ap.add_argument("--out", default="")
     args = ap.parse_args(argv)

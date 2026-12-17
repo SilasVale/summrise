@@ -47,5 +47,7 @@ pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/api/state",
     "/api/authorize",
     "/helper",
+    // The local page's own MCP door: served under the local browser gate and never at the entry.
+    "/api/local/mcp",
     "/mcp",
 ];

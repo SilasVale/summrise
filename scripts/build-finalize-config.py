@@ -2,7 +2,7 @@
 """Build the config JSON consumed by finalize-release.py, deterministically.
 
 This is the checked-in replacement for the release lane's offline
-``build-finalize-config.py`` described in ``docs/RELEASE-FINALIZE.md`` section S2.
+``build-finalize-config.py`` from the removed 2.1.0 finalize procedure (git history).
 The finalizer's pins are never changed here: trusted helper/signer paths and
 pins are read from the finalizer module given by ``--finalizer`` (default: the
 sibling ``finalize-release.py``), live-checked against the files on disk, and
@@ -513,7 +513,7 @@ def write_bytes(path, raw, label):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description='Build a finalize-release.py config JSON from explicit inputs '
-                    '(docs/RELEASE-FINALIZE.md S2). Deterministic output; missing or '
+                    '(the removed 2.1.0 finalize procedure, git history). Deterministic output; missing or '
                     'inconsistent inputs are explicit errors, never invented. '
                     'Default HOLD (go=false) unless --go is passed.')
     parser.add_argument('--finalizer', type=Path,

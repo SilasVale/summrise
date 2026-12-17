@@ -18,7 +18,7 @@ import type { Device } from "./api";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const contractPath = path.join(repo, "docs/superpowers/specs/layout-contract.json");
+const contractPath = path.join(repo, "docs/contracts/layout-contract.json");
 const readRepo = (name: string) => readFileSync(path.join(repo, name), "utf8");
 const readSource = (name: string) => readFileSync(path.join(here, name), "utf8");
 const css = () => readSource("app.css");
@@ -850,7 +850,7 @@ describe("S5 light layout contract", () => {
   });
 });
 
-// The destination contract: `navigation` in docs/superpowers/specs/layout-contract.json is the one
+// The destination contract: `navigation` in docs/contracts/layout-contract.json is the one
 // inventory, and A1-A6 keep the code, the document and the rendered navigation from drifting apart.
 // "One current marker" is per navigation landmark (rail, phone bar, Device tab strip, breadcrumb),
 // not per document: the rail and the Device tab strip both name a location, each its own.
@@ -998,7 +998,14 @@ describe("the page draws through tokens", () => {
     // app.css is composition only: a color is a token or a mix of tokens. The one allowed copy is
     // the terminal's jsdom fallback, and terminalWorkspaceHelpers.test.ts holds it equal to
     // tokens.css. Test files are fixtures, and tokens.css is the palette itself (generated).
-    const allowed = new Set(["terminalWorkspaceHelpers.ts"]);
+    //
+    // local/local.css is the one other palette declaration: the operator-approved local-first page
+    // palette (design 2026-12-17 §7 — white ground, ink #121214, orange accent #e8590c, #fafafa
+    // surfaces) stated once and scoped to the local shell and its dialogs. The S5 generator in
+    // `device/ui` does not carry those values yet (Rust slice, outside this page lane); when it
+    // does, this file's variables become aliases of the generated tokens and the allowance goes.
+    // Every other local file composes with those variables.
+    const allowed = new Set(["terminalWorkspaceHelpers.ts", "local.css"]);
     const offenders: string[] = [];
     for (const file of walk(here)) {
       const ext = path.extname(file);

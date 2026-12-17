@@ -1,53 +1,54 @@
 # Documentation
 
-Every living document, one line each. Records are listed separately at the end: they are kept as
-written and are not updated.
+This index lists the documents that describe the product **now**. The 2026-12-17 docs cleanup
+removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records from the working tree;
+they remain in **git history** only. When a sentence in an old commit or an external note disagrees
+with these documents, these documents win.
 
-## Start here
+## Start here — current truth
 
 | Document | What it answers |
 |---|---|
 | [../README.md](../README.md) | What Summrise is, in one page. |
-| [PRODUCT.md](PRODUCT.md) | The canonical product statement: the model, the pillars, the surfaces, the design rules. |
+| [PRODUCT.md](PRODUCT.md) | The canonical product statement: the one sentence, the model, the pillars, the page shape and the design rules. |
+| [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) | **Current implementation status and handoff**: what is landed in the working tree, what is paused WIP, known defects, confirmed 2.2.0 canary boundaries, next steps. |
+| [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md) | The approved local-first page + self-hosted group architecture. |
+| [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) | The 2.2.0 acceptance checklist (not executed yet). |
 | [QUICKSTART.md](QUICKSTART.md) | From an installed device to a first MCP call and a first plugin. |
-| [CONNECT-MCP.md](CONNECT-MCP.md) | Connecting an AI client: the endpoint, tokens, grants and the protocol lifecycle. |
+| [CONNECT-MCP.md](CONNECT-MCP.md) | Connecting an AI client: local `/mcp`, the page's `/api/local/mcp` bridge, the local `/mcp/all` gateway, tokens and the group door status. |
 | [PLUGINS.md](PLUGINS.md) | Writing, installing and debugging a plugin; the manifest, protocol and errors. |
+| [contracts/](contracts/) | Live machine-read fixtures: `audit-buckets.json`, `layout-contract.json`, `c6-contract-fixture.json`. |
 
-## Operate and release
+## Operate, build and release
 
 | Document | What it answers |
 |---|---|
-| [OPERATIONS.md](OPERATIONS.md) | Build, test, install, update, onboard and cut a release. |
-| [RELEASE.md](RELEASE.md) | How a release is published, deployed and verified against the world; the release ledger. |
-| [release-notes-p1-electron-canary.md](release-notes-p1-electron-canary.md) | Draft release notes for the next internal canary (the P1 Electron desktop surface). |
+| [OPERATIONS.md](OPERATIONS.md) | Build, test, install, update, onboard and cut a release; the runbook index. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The current engineering map: device runtime, local page, group host, mesh, MCP doors and repository layout. |
+| [mcp-endpoint.md](mcp-endpoint.md) | The MCP doors today: local `/mcp`, local `/mcp/all`, the retired `mcp.saisi.online` public door. |
+| [../device/README.md](../device/README.md) | The device runtime: workspace members, supervision, local page, group client, updates and keys. |
+| [../device/desktop-electron/README.md](../device/desktop-electron/README.md) | The Electron desktop shell: local entry, native window, tray, icons, diagnostics. |
+| [../landing/README.md](../landing/README.md) | The public landing page: local-first assets, light brand, checks, fingerprint and deploy. |
+| [../device/console-logic/README.md](../device/console-logic/README.md) | The console page's decisions, in Rust (`summrise-console-page` pure logic). |
+| [../device/activity-contract/README.md](../device/activity-contract/README.md) | Activity Contract V1: schemas, fixtures and compatibility. |
+| [MAINTENANCE.md](MAINTENANCE.md) | Maintenance runbook for the build host (`vm2`). |
+| [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) | The versioned wire shapes (`device/protocol`). |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |
-| [mcp-endpoint.md](mcp-endpoint.md) | The public MCP door at `mcp.saisi.online`. |
-| [ux-quality-bar.md](ux-quality-bar.md) | The UX standard every UI lane and gate is held to. |
-
-## Engineering
-
-| Document | What it answers |
-|---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The hub's parts, the page destinations, the repository layout and the page URLs. |
-| [../device/README.md](../device/README.md) | The device runtime: workspace members, supervision, enrolment, updates and keys. |
-| [../device/console-logic/README.md](../device/console-logic/README.md) | The console page's decisions, in Rust. |
-| [../device/activity-contract/README.md](../device/activity-contract/README.md) | Activity Contract V1: schemas, fixtures and compatibility. |
-| [../landing/README.md](../landing/README.md) | The public landing page: assets, checks, capture, deploy. |
+| [RELEASE.md](RELEASE.md) | Current release status: 2.2.0 canary pending, 2.1.0 held/obsolete; the old 2.1.0 finalize/deploy procedures are in git history only. |
 | [../examples/plugins/hello/README.md](../examples/plugins/hello/README.md) | The reference plugin. |
-| [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | The optional Kiln plugin example. |
+| [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | Optional Kiln plugin example. |
 
-## Records (kept as written)
+## Removed in the 2026-12-17 cleanup
 
-These are the historical record. They are not rewritten when the product moves on; the living
-state is in the documents above, and the current release is the top of [RELEASE.md](RELEASE.md).
+These are no longer in the working tree (use `git log --all -- <path>` / an earlier commit to read
+them; they are not current instructions): the dated `docs/design/` records other than the
+2026-12-17 three, `docs/superpowers/` (specs, plans, reviews, archive), the per-release notes
+`docs/release-notes-*`, `docs/RELEASE-FINALIZE.md`, `docs/ENVIRONMENT.md`, `docs/ux-quality-bar.md`,
+`console-runs-t9-report.md`, `round18/`, `.superpowers/`, the old M6 `deploy/` docs/runbooks and
+`docs/verification/`. Old page gate/screenshot scripts, one-off perf/proof tools, and old ignored
+installer EXEs were also removed; the live `c6-contract-fixture.json` moved to `docs/contracts/`.
 
-- [design/](design/) - the design record: capability hub, console reviews, architecture, parity,
-  backlog and the program ledger.
-- [superpowers/specs/](superpowers/specs/) and [superpowers/plans/](superpowers/plans/) - the specs
-  and the daily plans of the autonomous loop.
-- `release-notes-*.md` in this directory - the bilingual notes for each release, named by date and
-  version.
-- [docs-addendum-2.0.40-deploy-pass.md](docs-addendum-2.0.40-deploy-pass.md) - the 2.0.40 deployment
-  recovery.
-- [../console-runs-t9-report.md](../console-runs-t9-report.md) - the console runs T9 report.
+**Rule for new docs:** put current truth in a living document and link it here. If a dated record is
+needed, keep it short and label its status; do not reintroduce the retired console/hub-entry or
+2.1.0 procedures as if they were current.

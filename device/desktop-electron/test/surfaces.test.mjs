@@ -63,10 +63,11 @@ test("the_shell_paints_paper_before_the_page", () => {
     const shell = read(source);
     assert.doesNotMatch(shell, /#111/, `${source} paints no ink-black first frame`);
     assert.equal(
-      shell.match(/backgroundColor:\s*"#f3f0e8"/g)?.length,
+      shell.match(/backgroundColor:\s*"#ffffff"/g)?.length,
       3,
-      `${source} paints EVERY window (device, host, CLI check) in the sheet's canvas`,
+      `${source} paints EVERY window (device, host, CLI check) in the local page's white ground`,
     );
+    assert.doesNotMatch(shell, /#f3f0e8/, `${source} carries no beige first-frame paper`);
   }
 
   for (const file of ["src/host.css", "src/offline.html"]) {

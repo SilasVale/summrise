@@ -5,17 +5,19 @@
 // holds no page server, no SPA, no shim and no page translation.
 //
 // TWO WINDOWS, ONE PRIVILEGED FRAME:
-//   * the MAIN window loads the product HUB origin first (`https://console.saisi.online/` by
-//     deployment record; `--hub-origin`/`SUMMRISE_HUB_ORIGIN`/local `/session`/`hub-origin.txt`
-//     can name another) and falls back to this machine's LOCAL entry
-//     (`http://127.0.0.1:<SUMMRISE_PORT>/`, 7737 by default) or the static `offline.html` when
-//     neither answers. The local entry is local scope on every machine, including the hub host.
-//     The main window has NO preload, so a hub page, a local page — or anything either navigates
-//     to — cannot reach IPC at all. There is no remote-console probe and no console window.
+//   * the MAIN window is LOCAL-FIRST (2026-12-17 architecture): it loads THIS machine's local entry
+//     (`http://127.0.0.1:<SUMMRISE_PORT>/`, 7737 by default) whenever it answers, and the static
+//     `offline.html` when it does not. There is no hub/public-console origin, no login page and no
+//     hub-origin precedence in the runtime. The main window has NO preload, so the local page — or
+//     anything it navigates to — cannot reach IPC at all. There is no console window.
 //   * the HOST window (`hostWin`) is hidden at boot and loads `src/host.html`. It is the ONLY frame
 //     with `preload.js`, and it hosts the two native `WebContentsView`s: the browser an AI also
-//     drives over CDP :9333, and the harness on this machine's loopback. The tray's "Browser" and
-//     "Harness" rows (and the `--browser`/`--harness` launch args) open it.
+//     drives over CDP :9333, and the harness on this machine's loopback. The `--browser`/`--harness`
+//     launch args (and a second instance carrying them) open it; the tray is minimal.
+//
+// EVERY SHELL WINDOW USES THE PLATFORM'S NATIVE FRAME (`window-chrome.ts`): the OS draws the title
+// bar, drag region, caption buttons and resize edges, and page content begins below the caption. No
+// hidden titlebar overlay, no frameless fallback and no page-drawn caption buttons.
 //
 // THE ONE IPC DOOR is `ipcHandle` below: `ipcMain.handle` is called there and nowhere else, and
 // `frameOk` admits only the host window's own `webContents` (plus the URL policy's second half). The
@@ -35,10 +37,11 @@ import * as path from "path";
 import * as fs from "fs";
 import * as http from "http";
 import { startHelperHost, HelperHost } from "./helper-host";
-import { windowChrome, chromeMode } from "./window-chrome";
+import { windowChrome } from "./window-chrome";
 // THE SHORTCUT MENU (G8-A): the desktop's ten Session/Window rows as one table, consumed by the
-// application menu below and (for the four Session rows) the tray. Application accelerators only —
-// no system-wide hotkey; see `app-menu.ts` for why and for the window zoom clamp.
+// application menu below and (for the four Session rows) the tray's New ▸ submenu. The Help section
+// carries About/version, diagnostics and the data folder that the tray no longer lists. Application
+// accelerators only — no system-wide hotkey; see `app-menu.ts` for why and for the window zoom clamp.
 import { buildAppMenu, steppedZoom, ZOOM_STEP, type MenuAction, type SessionAction } from "./app-menu";
 // THE SESSION DEEP LINKS (G8-B): the four Session fragments, the JSON-escaped hash script and the
 // hash-vs-load decision. The target is the MAIN window; this host has no console window.
@@ -137,15 +140,13 @@ function authHeaders(): Record<string, string> {
 // written device.port, then the pre-first-run config.yaml server.port, else 7737. Resolved once at
 // boot before any probe/window; the Rust URL policy's predicates follow via setAgentPort.
 import { readDevicePort } from "./device-port";
-// THE ENTRY DECISIONS (G7): hub-origin precedence + validation, the local-entry port, the hub
-// `/health` probe, the three-way target choice and the document tripwire. Pure CJS, no Electron,
-// pinned by `test/hub-entry.test.mjs`; this file owns WHEN they run.
+// THE ENTRY DECISIONS: the local-entry port, the local-or-offline target choice and the local
+// document tripwire. Local-first (2026-12-17): the hub/public-console origin is retired, so there is
+// no second origin to probe or prefer. Pure CJS, no Electron, pinned by `test/hub-entry.test.mjs`;
+// this file owns WHEN they run.
 import {
-  parseHubOriginArg, readHubOriginFile, readLocalSessionHubOrigin, resolveHubOrigin,
-  localEntryBase, chooseEntryTarget, probeHub,
-  isHubEntryPage, isLocalEntryPage, isAdmittedEntryPage,
-  DEFAULT_HUB_ORIGIN, DEFAULT_LOCAL_PORT,
-  type HubOriginFileState, type LocalSessionHubOrigin, type EntryTarget,
+  localEntryBase, chooseEntryTarget, isLocalEntryPage, isAdmittedEntryPage,
+  DEFAULT_LOCAL_PORT, type EntryTarget,
 } from "./hub-entry";
 // START-VISIBLE BY DEFAULT (operator route-A decision, 2026-12-15): the window shows at launch.
 // `SUMMRISE_START_VISIBLE=0` restores the old tray-first start; `--show` is still accepted and is
@@ -153,8 +154,7 @@ import {
 const START_VISIBLE = process.env.SUMMRISE_START_VISIBLE !== "0";
 /** `--browser`/`--harness` open the thin host window on that tab (the tray is hidden by Windows 11 by
  *  default and the deploy needs to photograph the panes). A SECOND instance routes them too. The
- *  default page is the hub entry when configured and reachable, else this machine's local entry;
- *  the tray's "Open hub" and "Open local page (this machine)" rows are the two doors. */
+ *  main window always targets this machine's local entry when it answers, else the offline page. */
 type DesktopPhase = "waiting" | "running" | "closing" | "quit-ready";
 type StartupIntent = "main" | "browser" | "harness";
 let phase: DesktopPhase = "waiting";
@@ -174,9 +174,13 @@ function requestIntent(intent: StartupIntent): void {
   else dispatchIntent(intent);
 }
 // THE DIAGNOSTICS TRIO ARE THEIR OWN MODULE (hand-written JS): the diagnostics/About texts and the
-// desktop data folder, naming the configured hub origin and the local entry. This file owns only WHEN they
-// run (tray rows) and what copying/opening does (clipboard / dialog / folder).
+// desktop data folder, naming the local entry. This file owns only WHEN they run (the application
+// menu's Help rows) and what copying/opening does (clipboard / dialog / folder).
 import { desktopDataFolder, diagnosticsText, aboutText } from "./shell-diagnostics";
+// THE TRAY'S ROWS AND TOOLTIP ARE DATA (`tray-menu.js`): the minimal top-level rows, the New ▸
+// Session submenu and the version · Local/Group · state tooltip. This file maps each action to its
+// one effect.
+import { TRAY_GROUP_LOCAL, trayMenuRows, trayTooltip, type TrayRow } from "./tray-menu";
 // THE INSTALLER'S CLI CHECKS: the argument decision, the session refusal, the check items and the
 // exit code they imply live in `cli-check.ts` so they are testable without Electron. This file
 // supplies the facts and creates the one window the window smoke needs.
@@ -212,73 +216,14 @@ function bootAgentPort(): number {
   const parsed = new URL(resolveLocalEntry());
   return Number.parseInt(parsed.port || (parsed.protocol === "https:" ? "443" : "80"), 10);
 }
-/** The boot-selected entry configuration. `hubOrigin` null means no hub: local entry only. */
+/** The entry configuration: local-first, so the only local fact the shell needs is the local entry
+ *  base (`http://127.0.0.1:<device port>/`). The offline page is the fallback, never a second origin. */
 interface EntryConfig {
-  hubOrigin: string | null;
-  hubSource: string;
-  hubError: string;
   localEntry: string;
 }
-let entryConfig: EntryConfig = {
-  hubOrigin: null,
-  hubSource: "default",
-  hubError: "",
-  localEntry: resolveLocalEntry(),
-};
-let lastEntryConfigLog = "";
-function logEntryConfig(config: EntryConfig): void {
-  const key = `${config.hubOrigin ?? "none"}|${config.hubSource}|${config.hubError}|${config.localEntry}`;
-  if (key === lastEntryConfigLog) return;
-  lastEntryConfigLog = key;
-  if (config.hubOrigin) {
-    console.log(`[summrise] hub origin: ${config.hubOrigin} (source: ${config.hubSource})`);
-  } else {
-    const why = config.hubError ? `: ${config.hubError}` : "";
-    console.log(`[summrise] hub origin: not configured (source: ${config.hubSource}${why}); local entry only`);
-  }
-}
-/**
- * Resolve the hub origin by the documented precedence WITHOUT fetching the hub.
- *
- * `allowSession` is false for the window smoke: it must stay deterministic and local, so it reads
- * only argv/env/file. Boot and self-check read the local entry's `GET /session` (no hub fetch):
- * the session answer is authoritative once the local entry answers, and a boot before that falls
- * through to `etc\hub-origin.txt` and then the product default. `--hub-origin`/env decide without
- * any network or file read.
- */
-async function resolveEntryConfig(allowSession: boolean): Promise<EntryConfig> {
-  const localEntry = resolveLocalEntry();
-  const arg = parseHubOriginArg(process.argv);
-  const envPresent = Object.prototype.hasOwnProperty.call(process.env, "SUMMRISE_HUB_ORIGIN")
-    && process.env.SUMMRISE_HUB_ORIGIN !== undefined;
-  let sessionHubOrigin: LocalSessionHubOrigin | undefined;
-  let fileState: HubOriginFileState | undefined;
-  if (!arg.present && !envPresent) {
-    if (allowSession) {
-      sessionHubOrigin = await readLocalSessionHubOrigin(localEntry);
-      if (sessionHubOrigin.state !== "named" && sessionHubOrigin.state !== "invalid") {
-        fileState = readHubOriginFile(process.env, INSTALL_ROOT);
-      }
-    } else {
-      fileState = readHubOriginFile(process.env, INSTALL_ROOT);
-    }
-  }
-  const resolved = resolveHubOrigin({
-    argv: process.argv,
-    env: process.env,
-    sessionHubOrigin,
-    fileState,
-    productDefault: DEFAULT_HUB_ORIGIN,
-  });
-  return {
-    hubOrigin: resolved.origin,
-    hubSource: resolved.source,
-    hubError: resolved.error ?? "",
-    localEntry,
-  };
-}
+let entryConfig: EntryConfig = { localEntry: resolveLocalEntry() };
 // Remote-verifiable icon facts (GET /api/shell/icon-status on the 9444 control server): every surface
-// records what it resolved so the console can read it back.
+// records what it resolved so local tooling can read it back.
 const iconReport: Record<string, unknown> = { platform: process.platform };
 function statSize(p: string): number {
   try {
@@ -333,41 +278,70 @@ let hostTab: "browser" | "harness" = "browser";
  *  never fire again. */
 let hostReady = false;
 /** The main window's requested device page. The device serves ONE local page now (at `/`), so
- *  this is a single-value type kept for the load loop's shape: the tray's local-page row sets it,
- *  the offline page carries it in its query, and the eventual load uses it. */
+ *  this is a single-value type kept for the load loop's shape: the offline page carries it in its
+ *  query, and the eventual load uses it. */
 type DevicePage = "local";
 let desiredPage: DevicePage = "local";
 /** The entry the load loop last chose; `selectedEntryUrl()` is the tripwire's snap-back target. */
 let selectedEntry: EntryTarget = { kind: "offline" };
-/** `auto` = hub first then local (the boot loop); `local` = the operator's explicit local choice
- *  (the tray row), which the automatic hub retry must not override. */
-let entryPreference: "auto" | "local" = "auto";
-/** Generation token: a slow probe from an old tick must not hijack a newer explicit tray choice. */
+/** Generation token: a slow probe from an old tick must not overwrite a newer evaluation's answer. */
 let entryGeneration = 0;
 let lastEntrySelectionLog = "";
 const hostPageFile = path.join(__dirname, "host.html");
 const offlinePageFile = path.join(__dirname, "offline.html");
 const offlinePageName = path.basename(offlinePageFile);
 
-/** The local entry (this machine, local scope) — the fallback and the window smoke's page. */
-function localEntryUrl(): string {
-  return entryConfig.localEntry;
+/** WHAT THE TRAY KNOWS, carried between polls. Module scope so the application menu's Help rows and
+ *  the tray tooltip quote the same latest observation. */
+let trayFacts: { version: string; uptime: string; sessions: number; cpu: number | null; mem: number | null } =
+  { version: "", uptime: "", sessions: 0, cpu: null, mem: null };
+/** The last health line the poll computed; diagnostics/About quote the latest observation. */
+let trayHealthLabel = "";
+/** WHEN /api/status last ANSWERED (null = it never has since launch). */
+let trayLastAnsweredAt: number | null = null;
+
+/** The facts every diagnostics/About surface quotes, resolved fresh at the click: the build, the last
+ *  health answer, the local entry and the desktop data folder. No credential. */
+function desktopFacts() {
+  return {
+    version: (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown",
+    electronVersion: process.versions.electron || "",
+    health: trayHealthLabel || "unknown",
+    localEntry: entryConfig.localEntry,
+    dataFolder: desktopDataFolder(process.env, app.getPath("userData")),
+  };
 }
-/** The tripwire's snap-back target: the selected hub entry, else the local entry. */
+
+/** The "Check for updates…" dialog the tray row opens (updates are installed by the setup, never
+ *  downloaded by the app; the dialog states the running version). */
+function showUpdateDialog(): void {
+  if (phase !== "running") return;
+  void win?.focus();
+  const version = (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version;
+  dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
+    type: "info",
+    title: "Summrise",
+    message: version ? `Version ${version}` : "Version not reported",
+    detail: "Updates are installed by the Summrise setup, not downloaded by the app. "
+      + "Running the setup again upgrades this install and keeps it serving.",
+    buttons: ["OK"],
+  });
+}
+
+/** The tripwire's snap-back target: the selected entry when it is the local entry, else the local
+ *  entry (the offline page is never a snap-back target). */
 function selectedEntryUrl(): string {
-  return selectedEntry.kind === "hub" && selectedEntry.url ? selectedEntry.url : entryConfig.localEntry;
+  return selectedEntry.kind === "local" && selectedEntry.url ? selectedEntry.url : entryConfig.localEntry;
 }
 /** Log the chosen entry only when it changes (retry ticks re-evaluate without spamming). */
-function logEntrySelection(target: EntryTarget, hubOrigin: string | null, localEntry: string): void {
+function logEntrySelection(target: EntryTarget, localEntry: string): void {
   const key = target.kind === "offline" ? "offline" : `${target.kind} ${target.url}`;
   if (key === lastEntrySelectionLog) return;
   lastEntrySelectionLog = key;
-  if (target.kind === "hub") {
-    console.log(`[summrise] entry: hub ${target.url}`);
-  } else if (target.kind === "local") {
+  if (target.kind === "local") {
     console.log(`[summrise] entry: local ${target.url}`);
   } else {
-    console.log(`[summrise] entry: offline (hub ${hubOrigin ?? "not configured"} unreachable; local entry ${localEntry})`);
+    console.log(`[summrise] entry: offline (local entry ${localEntry} is not answering)`);
   }
 }
 /** Whether a URL is the static offline file (with or without its `?address=` query). Matched by the
@@ -507,8 +481,8 @@ function createHostWindow(): BrowserWindow {
     ...minWindowSize(saved.bounds),
     title: "Summrise Browser",
     show: false,
-    backgroundColor: "#f3f0e8",
-    ...windowChrome("host"),
+    backgroundColor: "#ffffff",
+    ...windowChrome(),
     ...(windowIcon() ? { icon: windowIcon() } : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -609,10 +583,7 @@ function deliverSessionLink(action: SessionAction): void {
   }
   const currentUrl = win.webContents.getURL();
   const target = deepLinkTarget({
-    mainPageAdmitted: isAdmittedEntryPage(currentUrl, {
-      hubOrigin: entryConfig.hubOrigin,
-      agentBase: entryConfig.localEntry,
-    }),
+    mainPageAdmitted: isAdmittedEntryPage(currentUrl, { agentBase: entryConfig.localEntry }),
     offline: isOfflinePage(currentUrl),
   });
   if (target === "hash") {
@@ -621,18 +592,19 @@ function deliverSessionLink(action: SessionAction): void {
     console.log(`[summrise] session link: ${fragment} -> main-page`);
     return;
   }
-  // Offline, foreign or unloaded: load the intended entry URL WITH the fragment, then focus. The
-  // intended entry is the selected hub entry when one was chosen, else the local entry.
+  // Offline, foreign or unloaded: load the local entry URL WITH the fragment, then focus.
   void win.loadURL(selectedEntryUrl() + fragment).catch(() => { /* the load loop retries */ });
   focusMain();
   console.log(`[summrise] session link: ${fragment} -> load`);
 }
 
-/** Do what an application-menu row (or its accelerator) says (G8-A). The target is the FOCUSED shell
- *  window (the main window or the host window); a focused browser-session window is NEVER a shortcut
- *  target — those are AI-driven arbitrary web pages, not an operator surface, so `Ctrl+W` there must
- *  not destroy the AI's window and it must not fall back to the main window. With no shell window
- *  focused the main window is the default; with no shell window alive the press is only logged.
+/** Do what an application-menu row (or its accelerator) says (G8-A). Help rows (About/version,
+ *  diagnostics, data folder) are handled first: they moved out of the tray into the application menu
+ *  and never need a target window. The remaining rows target the FOCUSED shell window (the main
+ *  window or the host window); a focused browser-session window is NEVER a shortcut target — those
+ *  are AI-driven arbitrary web pages, not an operator surface, so `Ctrl+W` there must not destroy
+ *  the AI's window and it must not fall back to the main window. With no shell window focused the
+ *  main window is the default; with no shell window alive the press is only logged.
  *
  *  `close-window` calls `close()` on the target: the main window and the host window both prevent
  *  the close and hide to the tray while the app is not quitting, so a shortcut can never quit the
@@ -640,6 +612,25 @@ function deliverSessionLink(action: SessionAction): void {
  *  views' policy wasm range. */
 function dispatchMenu(action: MenuAction): void {
   if (phase !== "running") return;
+  if (action === "about") {
+    void win?.focus();
+    dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
+      type: "info",
+      title: "About Summrise",
+      message: aboutText(desktopFacts()),
+      buttons: ["OK"],
+    });
+    return;
+  }
+  if (action === "diagnostics") {
+    clipboard.writeText(diagnosticsText(desktopFacts()));
+    console.log("[summrise] shell diagnostics copied to the clipboard");
+    return;
+  }
+  if (action === "logs") {
+    void openDesktopDataFolder();
+    return;
+  }
   const focused = BrowserWindow.getFocusedWindow();
   if (focused && focused !== win && focused !== hostWin) {
     console.log("[summrise] shortcut ignored: focused window is a browser session");
@@ -733,11 +724,10 @@ async function runSelfCheck(agentPort: number, dshPort: number): Promise<void> {
     JSON.parse(shellConstants());
     policyConstantsOk = true;
   } catch { /* the wasm table did not load */ }
-  // Resolve the hub origin and local entry without fetching the hub: argv/env decide without
-  // network or file reads; otherwise the local entry's /session (authoritative) or the recorded
-  // file decides, then the product default. The local entry is 7737 (or the custom device port).
-  const entry = await resolveEntryConfig(true);
-  const localEntry = entry.localEntry;
+  // Local-first: the one entry decision is the local entry base (7737, or the custom device port).
+  // No hub probe and no `/session` read happens here.
+  const localEntry = resolveLocalEntry();
+  entryConfig = { localEntry };
   const devicePage = localEntry;
   const items = selfCheckItems({
     platform: process.platform,
@@ -753,9 +743,6 @@ async function runSelfCheck(agentPort: number, dshPort: number): Promise<void> {
     agentBase: agentBase(),
     devicePage,
     devicePageIsBaseOrigin: isBaseOrigin(devicePage),
-    hubOrigin: entry.hubOrigin,
-    hubOriginSource: entry.hubSource,
-    hubOriginError: entry.hubError,
     localEntry,
     policyConstantsOk,
     agentPort,
@@ -791,8 +778,8 @@ function runCheckWindow(): void {
         // The window smoke builds a VISIBLE window: the point is the real window station, and a
         // hidden one would prove less. Session 0 was refused above.
         show: true,
-        backgroundColor: "#f3f0e8",
-        ...windowChrome("device"),
+        backgroundColor: "#ffffff",
+        ...windowChrome(),
         ...(windowIcon() ? { icon: windowIcon() } : {}),
         // The same no-preload sandbox the main window has: the smoke must exercise the frame the
         // operator gets, and a preload would give the page a reach it must not have.
@@ -1029,18 +1016,6 @@ ipcHandle("embedded-dsh:recover", () => dshSlot.recover());
 // route, so this is the whole table — never a list this shell keeps a second copy of.
 ipcHandle("embedded-dsh:targets", () => ({ ok: true, targets: dshOrigins() }));
 
-// ── Window caption controls (the Win10 / forced frameless HOST window only) ──────────────────────
-// Same ONE door as every other channel: a device page has no preload and cannot invoke these. The
-// renderer asks `mode()` before drawing any button; on macOS/Win11 the OS draws the controls instead.
-ipcHandle("window-controls:mode", () => chromeMode("host"));
-ipcHandle("window-controls:minimize", () => { hostWin?.minimize(); return { ok: true }; });
-ipcHandle("window-controls:toggle-maximize", () => {
-  if (!hostWin || hostWin.isDestroyed()) return { ok: false };
-  if (hostWin.isMaximized()) hostWin.unmaximize(); else hostWin.maximize();
-  return { ok: true, maximized: hostWin.isMaximized() };
-});
-ipcHandle("window-controls:close", () => { hostWin?.close(); return { ok: true }; });
-
 // --- Agent lifecycle (stage-m: the device owns it; this host only probes) ---
 // review #2 (HIGH): a raw TCP connect only proves the PORT is held — an agent that is wedged but
 // still listening keeps the connect succeeding. Liveness = GET /api/health answers within the budget.
@@ -1164,10 +1139,9 @@ if (gotTheLock) {
     // The harness view's door, pinned the same way and for the same reason: a predicate that ran
     // before this line would check a port nothing is listening on.
     setDshPort(bootDshPort());
-    // Resolve the hub origin + local entry while helper admission runs. This reads the local
-    // entry's /session (not the hub), then the recorded file and the product default; argv/env
-    // decide without a request. It is needed before the main window's tripwire is installed.
-    const bootEntry = resolveEntryConfig(true);
+    // Resolve the local entry while helper admission runs: the one origin the main window may load.
+    // There is no hub origin, no `/session` read and no recorded-origin file.
+    const bootLocalEntry = resolveLocalEntry();
 
     helperHost = startHelperHost({ execPath: process.execPath });
     const admission = await helperHost.ready;
@@ -1181,14 +1155,13 @@ if (gotTheLock) {
       app.quit();
       return;
     }
-    entryConfig = await bootEntry;
-    logEntryConfig(entryConfig);
+    entryConfig = { localEntry: bootLocalEntry };
     phase = "running";
 
     // ── THE HOST WINDOW: created ONCE, after the ports are pinned and BEFORE the browser slot's
     // eager `ensure()` (the slot's window getter is this window, and a view created before it would
-    // have nothing to attach to). It stays hidden until the tray's Browser/Harness rows, a second
-    // instance, or `--browser`/`--harness` ask for it. The null check is not decoration: a
+    // have nothing to attach to). It stays hidden until a second instance or `--browser`/`--harness`
+    // asks for it. The null check is not decoration: a
     // `second-instance` that lands in the same tick as `ready` can call `openHost` first, and the
     // boot must adopt that window rather than orphan it under a second one.
     if (!hostWin || hostWin.isDestroyed()) {
@@ -1196,9 +1169,9 @@ if (gotTheLock) {
       void hostWin.loadFile(hostPageFile, { query: { tab: hostTab } }).catch(() => { /* the local host page */ });
     }
 
-    // THE APPLICATION MENU IS THE SHORTCUT TABLE (G8-A), installed ONCE after admission. Removing the
-    // old menu template alone would leave Electron's default File/Edit/View/Window/Help menu; this
-    // replaces it with the Session/Window rows, and `autoHideMenuBar` (window-chrome.ts)
+    // THE APPLICATION MENU IS THE SHORTCUT TABLE (G8-A) PLUS HELP, installed ONCE after admission.
+    // Removing the old menu template alone would leave Electron's default File/Edit/View/Window/Help
+    // menu; this replaces it with the Session/Window/Help rows, and `autoHideMenuBar` (window-chrome.ts)
     // keeps the bar out of the way until Alt asks for it. The tray's context menu is separate.
     Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenu(dispatchMenu)));
 
@@ -1211,18 +1184,20 @@ if (gotTheLock) {
     httpServer.listen(K.CTRL_PORT, "127.0.0.1");
     console.log(`[summrise] browser-session control: http://127.0.0.1:${K.CTRL_PORT}`);
 
-    // ── THE MAIN WINDOW: a DEVICE PAGE, and NO PRELOAD. This is the B1 review item: the main window
-    // loads the Rust page, so if it carried the preload that page could drive the host. It does not.
+    // ── THE MAIN WINDOW: THIS MACHINE'S LOCAL PAGE, NO PRELOAD, NATIVE FRAME. This is the B1 review
+    // item: the main window loads the Rust page, so if it carried the preload that page could drive
+    // the host. It does not.
     const saved = restoredWindow("main");
     win = new BrowserWindow({
       ...saved.bounds,
       ...minWindowSize(saved.bounds),
       title: "Summrise",
       // NO WHITE FLASH: created hidden, shown on the first paint. backgroundColor paints that first
-      // frame in the page's own paper instead of Chromium's white.
+      // frame in the local page's white ground (#ffffff), so no beige or default grey shows
+      // through before the page's own paint.
       show: false,
-      backgroundColor: "#f3f0e8",
-      ...windowChrome("device"),
+      backgroundColor: "#ffffff",
+      ...windowChrome(),
       // Taskbar + title-bar icon: without this Windows shows the stock electron.exe icon. PNG —
       // Chromium's ICO parser has choked on PNG-compressed 256px entries.
       ...(windowIcon() ? { icon: windowIcon() } : {}),
@@ -1249,31 +1224,24 @@ if (gotTheLock) {
     // the constructor, before any load can happen, so there is no window in which the event is missed.
     win.once("ready-to-show", () => { if (phase === "running" && START_VISIBLE) win?.show(); });
     win.on("focus", () => { showTrayHintIfPending(); });
-    // A hub page may link within the hub origin and a local page within the local origin (the
-    // offline file is the other admitted document); anything else — foreign, lookalike, userinfo,
-    // another port, a retired `/console-app` path or a non-document route — is refused. The main
-    // window has no bridge, so this is defense in depth; the tripwire below catches CDP-driven
-    // navigation, which bypasses will-navigate.
+    // A local page may link within this machine's local origin (the offline file is the other
+    // admitted document); anything else — foreign, lookalike, userinfo, another port, a retired
+    // `/console-app` path or a non-document route — is refused. The main window has no bridge, so
+    // this is defense in depth; the tripwire below catches CDP-driven navigation, which bypasses
+    // will-navigate.
+    const entryAdmitted = (url: string): boolean =>
+      isAdmittedEntryPage(url, { agentBase: entryConfig.localEntry });
     win.webContents.on("will-navigate", (e, url) => {
-      const admitted = isAdmittedEntryPage(url, {
-        hubOrigin: entryConfig.hubOrigin,
-        agentBase: entryConfig.localEntry,
-      });
-      if (!admitted && !isOfflinePage(url)) e.preventDefault();
+      if (!entryAdmitted(url) && !isOfflinePage(url)) e.preventDefault();
     });
     // round-258 (device-caught): CDP-driven navigation (an attached playwright/AI) BYPASSES
     // will-navigate — a browser_navigate call hijacked the main window and the panel vanished.
-    // Tripwire: the moment the MAIN window lands anywhere that is not an admitted hub/local entry
-    // document, the offline page or about:blank, snap it straight back to the SELECTED entry (hub
-    // when the hub was chosen, else the local entry).
+    // Tripwire: the moment the MAIN window lands anywhere that is not an admitted local-entry
+    // document, the offline page or about:blank, snap it straight back to the selected local entry.
     let snappingBack = false;
     win.webContents.on("did-navigate", (_e, url) => {
       if (phase !== "running" || snappingBack) return;
-      const admitted = isAdmittedEntryPage(url, {
-        hubOrigin: entryConfig.hubOrigin,
-        agentBase: entryConfig.localEntry,
-      });
-      if (admitted || isOfflinePage(url) || url === K.ABOUT_BLANK) return;
+      if (entryAdmitted(url) || isOfflinePage(url) || url === K.ABOUT_BLANK) return;
       console.log(tripwireLog(url));
       snappingBack = true;
       win?.loadURL(selectedEntryUrl()).catch(() => { /* retry below */ }).finally(() => {
@@ -1288,14 +1256,12 @@ if (gotTheLock) {
       return { action: "deny" };
     });
 
-    // ── THE ENTRY LOAD LOOP: HUB FIRST, THEN LOCAL, THEN OFFLINE ─────────────────────────────────
-    // `loadEntry` resolves the hub origin + local entry fresh (the local /session value is
-    // authoritative once the local entry answers), probes the hub when configured (GET /health) and
-    // the local agent (HTTP /api/health), then chooses hub -> local -> offline. The hub is never
-    // allowed to hang the local entry: a failed probe only means the local fallback is chosen. On a
-    // fallback/offline state a policy-owned backoff (`nextRetryMs`, capped) re-evaluates the hub
-    // first; on the hub itself there is no periodic navigation watchdog. The operator's explicit
-    // "local" tray choice turns off the automatic hub re-try until "Open hub" or a fresh boot.
+    // ── THE LOCAL-FIRST ENTRY LOAD LOOP: LOCAL ENTRY WHEN IT ANSWERS, ELSE OFFLINE ───────────────
+    // `loadEntry` resolves the local entry base fresh, probes the device (HTTP /api/health via
+    // `agentResponds`) and chooses local -> offline. There is no hub probe: the local entry is the
+    // only runtime origin. On a local or offline state a policy-owned backoff (`nextRetryMs`, capped)
+    // re-evaluates, so the window leaves the offline page as soon as the device answers and returns
+    // to it if the device stops answering. The tray's "Open Summrise" row re-enters the same loop.
     let retryMs = RETRY_START_MS;
     let retryTimer: NodeJS.Timeout | null = null;
     let failureFallbackUsed = false;
@@ -1305,22 +1271,18 @@ if (gotTheLock) {
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     };
     stopUi.push(cancelRetry);
-    const offlineQuery = (config: EntryConfig): { address: string; page: DevicePage; hub: string; local: string } => {
-      let address = "";
-      if (config.hubOrigin) {
-        try { address = new URL(config.hubOrigin).host; } catch { address = config.hubOrigin; }
-      } else {
-        address = agentHostLabel(config.localEntry);
-      }
-      return { address, page: desiredPage, hub: config.hubOrigin || "", local: config.localEntry };
-    };
+    const offlineQuery = (config: EntryConfig): { address: string; page: DevicePage; local: string } => ({
+      address: agentHostLabel(config.localEntry),
+      page: desiredPage,
+      local: config.localEntry,
+    });
     const loadOfflinePage = (force = false, config: EntryConfig = entryConfig): void => {
       if (phase !== "running") return;
       // DO NOT RE-LOAD A PAGE THAT IS ALREADY SHOWING: the automatic retry is the backoff above and
       // the Retry button is the manual reload. A reload every 2-30 s would flicker and wipe what the
       // page says it observed (the old wait page carried the same guard). `force` is for the ONE case
-      // where the page is stale rather than being retried: an explicit tray choice changed what the
-      // page should name. The query keeps `address`/`page` and adds the hub origin and local entry.
+      // where the page is stale rather than being retried. The query carries `address`/`page` and the
+      // local entry the page is waiting for.
       if (!force && isOfflinePage(win?.webContents.getURL() ?? "")) return;
       void win?.loadFile(offlinePageFile, { query: offlineQuery(config) })
         .catch(() => { /* the retry loop below is the recovery */ });
@@ -1334,102 +1296,51 @@ if (gotTheLock) {
         void loadEntry();
       }, nextRetry());
     };
-    /** Re-evaluate the entry target and navigate only when the window is not already on it.
+    /** Re-evaluate the local entry and navigate only when the window is not already on it.
      *  `afterFailureUrl` excludes the page that just failed from this one evaluation, so a
-     *  mid-load hub failure falls back to the local entry (or offline) instead of retrying the
-     *  same hub immediately; the next backoff tick probes the hub again. */
-    const loadEntry = async (options: { afterFailureUrl?: string; preference?: "auto" | "local" } = {}): Promise<void> => {
+     *  mid-load local-page failure falls to the offline page instead of reloading the same page
+     *  immediately; the next backoff tick probes the device again. */
+    const loadEntry = async (options: { afterFailureUrl?: string } = {}): Promise<void> => {
       if (phase !== "running") return;
       const generation = ++entryGeneration;
       cancelRetry();
-      if (options.preference) entryPreference = options.preference;
-      const config = await resolveEntryConfig(true);
-      if (phase !== "running" || generation !== entryGeneration) return;
-      entryConfig = config;
-      logEntryConfig(config);
-      const localBase = config.localEntry;
-      const failedHub = !!(options.afterFailureUrl && config.hubOrigin
-        && isHubEntryPage(options.afterFailureUrl, config.hubOrigin));
+      const localBase = resolveLocalEntry();
+      entryConfig = { localEntry: localBase };
       const failedLocal = !!(options.afterFailureUrl && isLocalEntryPage(options.afterFailureUrl, localBase));
-      const hubProbe = entryPreference !== "local" && config.hubOrigin && !failedHub
-        ? probeHub(config.hubOrigin)
-        : Promise.resolve(false);
-      const [hubReachable, localReachableRaw] = await Promise.all([
-        hubProbe,
-        agentResponds(AGENT_PROBE_BOOT_MS),
-      ]);
+      const localReachable = failedLocal ? false : await agentResponds(AGENT_PROBE_BOOT_MS);
       if (phase !== "running" || generation !== entryGeneration) return;
-      const localReachable = failedLocal ? false : localReachableRaw;
-      let target: EntryTarget;
-      if (entryPreference === "local") {
-        target = localReachable ? { kind: "local", url: localBase } : { kind: "offline" };
-      } else {
-        target = chooseEntryTarget({ hubOrigin: config.hubOrigin, hubReachable, localReachable, localBase });
-      }
+      const target = chooseEntryTarget({ localReachable, localBase });
       selectedEntry = target;
-      logEntrySelection(target, config.hubOrigin, localBase);
+      logEntrySelection(target, localBase);
       const current = win?.webContents.getURL() ?? "";
-      if (target.kind === "hub") {
-        resetRetry();
-        // Already on an admitted hub document: keep the operator's page/tab (no reload).
-        if (!isHubEntryPage(current, target.url)) {
-          void win?.loadURL(target.url).catch(() => { /* did-fail-load re-evaluates once */ });
-        }
-        return;
-      }
       if (target.kind === "local") {
-        if (entryPreference === "auto") scheduleRetry(); else cancelRetry();
+        resetRetry();
+        scheduleRetry();
         if (!isLocalEntryPage(current, localBase)) {
           void win?.loadURL(target.url).catch(() => { /* did-fail-load re-evaluates once */ });
         }
         return;
       }
       scheduleRetry();
-      loadOfflinePage(false, config);
+      loadOfflinePage(false, entryConfig);
     };
-    /** The tray's "Open local page (this machine)" row: force the local loopback entry (local
-     *  scope) and focus the window. This explicit choice is not overridden by the automatic hub
-     *  retry; "Open hub" or a fresh boot returns to hub-first. */
-    const openLocalEntry = (): void => {
+    /** The tray's "Open Summrise" row: ensure the main window targets this machine's local entry
+     *  when it answers (else the offline page) and focus the window. Never opens the system browser. */
+    const openSummrise = (): void => {
       if (phase !== "running") return;
       desiredPage = "local";
-      entryPreference = "local";
       focusMain();
-      void loadEntry({ preference: "local" });
+      void loadEntry();
     };
-    /** The tray's "Open hub" row: ensure the main window targets the configured hub when it
-     *  answers, else the local entry; focus. Never opens the system browser. */
-    const openHubEntry = async (): Promise<void> => {
-      if (phase !== "running") return;
-      entryPreference = "auto";
-      focusMain();
-      await loadEntry({ preference: "auto" });
-      if (phase === "running") focusMain();
-    };
-    /** The facts every diagnostics surface quotes, resolved fresh at the click: the build, last
-     *  health answer, the configured hub origin (or "not configured"), the local entry and the
-     *  desktop data folder. No credential. */
-    const desktopFacts = () => ({
-      version: (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown",
-      electronVersion: process.versions.electron || "",
-      health: trayHealthLabel || "unknown",
-      hubOrigin: entryConfig.hubOrigin,
-      hubSource: entryConfig.hubSource,
-      localEntry: entryConfig.localEntry,
-      dataFolder: desktopDataFolder(process.env, app.getPath("userData")),
-    });
-    // A main-frame load failure of a hub/local entry re-evaluates ONCE with that page excluded
-    // (hub fails mid-load → local/offline; local fails → offline). A second failure in the same
-    // chain goes through the policy backoff instead of looping; a successful page resets the flag.
-    // `shouldRetryLoad` excludes ERR_ABORTED and subframe failures (a same-URL reload dispatches
-    // did-fail-load(-3) on the main frame; subframe failures fired too).
+    // A main-frame load failure of the local entry re-evaluates ONCE with that page excluded
+    // (local fails mid-load → offline). A second failure in the same chain goes through the policy
+    // backoff instead of looping; a successful page resets the flag. `shouldRetryLoad` excludes
+    // ERR_ABORTED and subframe failures (a same-URL reload dispatches did-fail-load(-3) on the main
+    // frame; subframe failures fired too).
     win.webContents.on("did-fail-load", (_e, errorCode, _desc, url, isMainFrame) => {
       if (!shouldRetryLoad(!!isMainFrame, errorCode)) return;
       const failedUrl = typeof url === "string" ? url : "";
-      const wasEntry = isAdmittedEntryPage(failedUrl, {
-        hubOrigin: entryConfig.hubOrigin,
-        agentBase: entryConfig.localEntry,
-      });
+      const wasEntry = isAdmittedEntryPage(failedUrl, { agentBase: entryConfig.localEntry });
       if (!failureFallbackUsed && wasEntry) {
         failureFallbackUsed = true;
         void loadEntry({ afterFailureUrl: failedUrl });
@@ -1438,8 +1349,8 @@ if (gotTheLock) {
       scheduleRetry();
     });
     // The offline page's own load is one more evaluation (the Retry button reloads it, and the
-    // automatic backoff is already running): evaluate hub first, then local, without reloading the
-    // offline file in place. A successful hub/local document clears the one-shot failure flag.
+    // automatic backoff is already running): probe the local entry without reloading the offline
+    // file in place. A successful local document clears the one-shot failure flag.
     win.webContents.on("did-finish-load", () => {
       if (phase !== "running") return;
       const current = win?.webContents.getURL() ?? "";
@@ -1500,29 +1411,23 @@ if (gotTheLock) {
         }
       }
     });
-    // Windows requires .ico for tray; macOS/Linux accept .png.
+    // Windows requires .ico for tray; macOS/Linux accept .png. Both files carry the approved brand
+    // mark (multi-size icon.ico, 256px icon.png) and are the same assets the window icon and the
+    // packaged executable use.
     const iconPath = appIcon();
     tray = new Tray(iconPath ? iconPath : nativeImage.createEmpty());
-    tray.setToolTip("Summrise");
+    // THE TOOLTIP CARRIES WHAT THE MINIMAL TRAY NO LONGER SHOWS AS ROWS: version · Local/Group · state.
+    // Group state is `Local` for now (the shell has no group state in this slice); `<state>` is the
+    // policy crate's live observation, refreshed on the poll below.
+    const trayVersion = (): string =>
+      (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown";
+    tray.setToolTip(trayTooltip({ version: trayVersion(), group: TRAY_GROUP_LOCAL, state: "starting" }));
     console.log(`[summrise] icons ${JSON.stringify(iconReport)}`);
     offerTraySettingsOnce();
     tray.on("click", () => focusMain());
-    // stage-n: tray reflects live agent state — tooltip + a status line in the menu, refreshed on a
-    // 30s poll and on demand.
+    // stage-n: tray reflects live agent state — tooltip refreshed on a 30 s poll and on demand.
     // stage-n: guards the single loadEntry re-entry loop (see tray hook).
     let agentWatchActive = false;
-    /** WHAT THE TRAY KNOWS, carried between polls: the facts the last `/api/status` answer left
-     *  behind. The RULE — a poll that fails, or an answer that omits a field, KEEPS what the last one
-     *  said — is the policy crate's; the STATE is this file's, because a poll is the only thing that
-     *  observes it. */
-    let trayFacts: { version: string; uptime: string; sessions: number; cpu: number | null; mem: number | null } =
-      { version: "", uptime: "", sessions: 0, cpu: null, mem: null };
-    /** The last health line the poll computed, kept for the diagnostics copy (the menu rebuild
-     *  already closes over it per poll; the copy row quotes the latest, not a stale poll's). */
-    let trayHealthLabel = "";
-    /** WHEN /api/status last ANSWERED (null = it never has since launch) — the tray's tooltip reports
-     *  this instead of asserting a state it cannot date. */
-    let trayLastAnsweredAt: number | null = null;
     const refreshTray = async (): Promise<void> => {
       if (phase !== "running") return;
       // HTTP liveness, not the TCP probe (see agentResponds above): a wedged-but-listening agent must
@@ -1564,11 +1469,11 @@ if (gotTheLock) {
       trayLastAnsweredAt = next.lastAnsweredAt;
       const health = next.health;
       trayHealthLabel = health;
-      // The agent died WHILE the main window was showing the LOCAL entry: re-enter the load loop so
-      // the window swaps to the offline page (and the automatic retry takes over). On the hub page
-      // the hub keeps serving; a hub load failure is handled by did-fail-load instead. One loop
-      // guard so repeated tray polls cannot stack retries. The CONJUNCTION is the policy crate's;
-      // the ORIGIN half is this file's `isLocalEntryPage`, evaluated only when the window is live.
+      // The agent died WHILE the main window was showing the local entry: re-enter the load loop so
+      // the window swaps to the offline page (and the automatic retry takes over). A mid-load failure
+      // is handled by did-fail-load instead. One loop guard so repeated tray polls cannot stack
+      // retries. The CONJUNCTION is the policy crate's; the ORIGIN half is this file's
+      // `isLocalEntryPage`, evaluated only when the window is live.
       const liveWindow = win && !win.isDestroyed() ? win : null;
       if (trayShouldWatch(running, agentWatchActive, liveWindow !== null,
           liveWindow ? isLocalEntryPage(liveWindow.webContents.getURL(), entryConfig.localEntry) : false)) {
@@ -1578,64 +1483,27 @@ if (gotTheLock) {
       if (running && agentWatchActive) agentWatchActive = false;
       // THE TOOLTIP NAMES THE OBSERVATION, NOT A VERDICT: the crate computes it from one poll with the
       // instant it was observed, because a relative age would freeze for the next 30 s.
-      tray!.setToolTip(`Summrise — ${health}`);
-      // THE MENU'S ROWS ARE DATA (`tray-menu.js`), so the wording, order, version row and the exact
-      // action set are tested without Electron. This file owns only what each action DOES.
-      const rows = require("./tray-menu").trayMenuRows({ version: trayFacts.version, health }) as Array<{
-        label?: string; action?: string; type?: string; enabled?: boolean;
-      }>;
-      tray!.setContextMenu(Menu.buildFromTemplate(rows.map((row) => {
-        if (row.type === "separator") return { type: "separator" as const };
+      tray!.setToolTip(trayTooltip({ version: trayVersion(), group: TRAY_GROUP_LOCAL, state: health }));
+      // THE MENU'S ROWS ARE DATA (`tray-menu.js`), so the wording, order and exact action set are
+      // tested without Electron. This file owns only what each action DOES. The New ▸ submenu carries
+      // the four Session rows; About/version, diagnostics and the data folder live in the application
+      // menu's Help section, not the tray.
+      const rows = trayMenuRows();
+      const trayItem = (row: TrayRow): Electron.MenuItemConstructorOptions => {
+        if (row.type === "separator") return { type: "separator" };
+        if (row.submenu) return { label: row.label, submenu: row.submenu.map(trayItem) };
         switch (row.action) {
+          case "open": return { label: row.label, click: () => openSummrise() };
           case "new-pty": return { label: row.label, click: () => deliverSessionLink("new-pty") };
           case "new-ssh": return { label: row.label, click: () => deliverSessionLink("new-ssh") };
           case "new-serial": return { label: row.label, click: () => deliverSessionLink("new-serial") };
           case "new-browser": return { label: row.label, click: () => deliverSessionLink("new-browser") };
-          case "local": return { label: row.label, click: () => openLocalEntry() };
-          case "hub": return { label: row.label, click: () => { void openHubEntry(); } };
-          case "browser": return { label: row.label, click: () => openHost("browser") };
-          case "harness": return { label: row.label, click: () => openHost("harness") };
-          case "diagnostics": return {
-            label: row.label,
-            click: () => {
-              if (phase !== "running") return;
-              clipboard.writeText(diagnosticsText(desktopFacts()));
-              console.log("[summrise] shell diagnostics copied to the clipboard");
-            },
-          };
-          case "about": return {
-            label: row.label,
-            click: () => {
-              if (phase !== "running") return;
-              void win?.focus();
-              dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
-                type: "info",
-                title: "About Summrise",
-                message: aboutText(desktopFacts()),
-                buttons: ["OK"],
-              });
-            },
-          };
-          case "logs": return { label: row.label, click: () => { void openDesktopDataFolder(); } };
-          case "update": return {
-            label: row.label,
-            click: () => {
-              if (phase !== "running") return;
-              void win?.focus();
-              dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
-                type: "info",
-                title: "Summrise",
-                message: trayFacts.version ? `Version ${trayFacts.version}` : "Version not reported",
-                detail: "Updates are installed by the Summrise setup, not downloaded by the app. "
-                  + "Running the setup again upgrades this install and keeps it serving.",
-                buttons: ["OK"],
-              });
-            },
-          };
+          case "update": return { label: row.label, click: () => showUpdateDialog() };
           case "quit": return { label: row.label, click: () => { (app as any).isQuitting = true; app.quit(); } };
           default: return { label: row.label, enabled: false };
         }
-      })));
+      };
+      tray!.setContextMenu(Menu.buildFromTemplate(rows.map(trayItem)));
     };
     refreshTray();
     const trayTimer = setInterval(() => { void refreshTray(); }, TRAY_POLL_MS);

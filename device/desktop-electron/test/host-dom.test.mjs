@@ -16,11 +16,9 @@ const HOST_JS = read("../src/host.js");
 const CSS = read("../src/host.css");
 
 /** The preload surface host.js insists on, faked with resolved promises. */
-function completeBridges({ frameless = false } = {}) {
+function completeBridges() {
   const state = async () => ({ url: "", title: "", visible: false, canBack: false, canFwd: false, load: null });
-  const calls = { close: 0, minimize: 0, toggleMaximize: 0 };
   return {
-    calls,
     bridges: {
       summriseBrowser: {
         navigate: async (url) => ({ url }),
@@ -31,12 +29,6 @@ function completeBridges({ frameless = false } = {}) {
         targets: async () => ({ targets: [] }),
         open: async () => {}, go: async () => {}, place: async () => {}, state,
         reload: async () => {}, recover: async () => {}, onGone() {},
-      },
-      summriseWindowControls: {
-        mode: async () => ({ platform: frameless ? "win32" : "linux", frameless }),
-        minimize: async () => { calls.minimize += 1; },
-        toggleMaximize: async () => { calls.toggleMaximize += 1; },
-        close: async () => { calls.close += 1; },
       },
     },
   };
@@ -50,14 +42,12 @@ test("host.html parses into the document host.js expects", () => {
 
   // Every id host.js reaches for is in the document it is loaded with.
   const ids = new Set([...HOST_JS.matchAll(/\$\("([^"]+)"\)|getElementById\("([^"]+)"\)/g)].map((m) => m[1] ?? m[2]));
-  assert.ok(ids.size >= 35, `host.js asks for ${ids.size} ids`);
+  assert.ok(ids.size >= 30, `host.js asks for ${ids.size} ids`);
   for (const id of ids) assert.ok(document.getElementById(id), `host.html has #${id}`);
 
-  // The structure the window chrome and the tabs rely on.
-  const titlebar = document.getElementById("window-titlebar");
-  assert.equal(titlebar.getAttribute("role"), "toolbar");
-  assert.equal(titlebar.getAttribute("aria-label"), "Window controls");
-  assert.equal(document.querySelectorAll('[data-win-action]').length, 3);
+  // NATIVE FRAME: no in-page title bar or caption buttons; the page's own landmarks remain.
+  assert.equal(document.getElementById("window-titlebar"), null);
+  assert.equal(document.querySelectorAll('[data-win-action]').length, 0, "no page-drawn caption buttons");
   for (const tab of ["browser", "harness"]) {
     const button = document.getElementById(`tab-${tab}`);
     assert.equal(button.getAttribute("role"), "tab");
@@ -82,6 +72,28 @@ test("host.html references only assets that exist next to it", () => {
     assert.doesNotMatch(target, /^(https?:|data:)/, `${target} is a local asset`);
     assert.ok(existsSync(new URL("../src/" + target, import.meta.url)), `src/${target} exists`);
   }
+});
+
+test("the sidebar identity carries the light inline SVG brand mark beside the Summrise wordmark", () => {
+  const { document } = createDom(HTML);
+  const mark = document.querySelector(".identity .brand-mark");
+  assert.ok(mark, "the brand mark sits in the sidebar identity");
+  assert.equal(mark.localName, "svg");
+  assert.equal(mark.getAttribute("viewBox"), "0 0 48 48");
+  assert.equal(mark.getAttribute("aria-hidden"), "true");
+  assert.equal(document.querySelectorAll(".brand-mark").length, 1, "one brand mark");
+  assert.equal(document.querySelector("span.brand-mark"), null, "no old text monogram");
+  const rect = mark.querySelector("rect");
+  assert.equal(rect.getAttribute("fill"), "#FFFFFF", "white tile ground");
+  assert.equal(rect.getAttribute("stroke"), "#121214", "ink tile border");
+  const paths = mark.querySelectorAll("path");
+  assert.equal(paths.length, 2);
+  assert.equal(paths[0].getAttribute("stroke"), "#121214", "ink squared S");
+  assert.equal(paths[1].getAttribute("stroke"), "#e8590c", "orange sun arc");
+  const word = document.querySelector(".identity-word");
+  assert.match(word.textContent, /Summrise/);
+  assert.match(word.textContent, /Desktop workspace/);
+  assert.doesNotMatch(HTML, /#b4451f|terracotta/i, "no terracotta brand mark remains");
 });
 
 test("without the preload bridge the page says so and disables every control", () => {
@@ -111,7 +123,6 @@ test("with a complete bridge the page boots, paints and leaves the notice hidden
   assert.equal(dom.document.getElementById("browser-go").disabled, false);
   assert.equal(dom.document.getElementById("harness-go").disabled, true, "no harness door was advertised");
   assert.equal(dom.document.getElementById("harness-target").textContent, "no harness door");
-  assert.equal(dom.document.getElementById("window-title").textContent, "Summrise Browser — Browser");
 });
 
 test("clicking the Harness tab shows its pane and hides the Browser pane", async () => {
@@ -126,24 +137,9 @@ test("clicking the Harness tab shows its pane and hides the Browser pane", async
   assert.equal(dom.document.getElementById("browser-pane").hidden, true);
   assert.equal(dom.document.getElementById("tab-harness").getAttribute("aria-selected"), "true");
   assert.equal(dom.document.getElementById("tab-browser").getAttribute("aria-selected"), "false");
-  assert.equal(dom.document.getElementById("window-title").textContent, "Summrise Browser — Harness");
 
   dom.document.getElementById("tab-browser").click();
   await dom.flush();
   assert.equal(dom.document.getElementById("browser-pane").hidden, false);
   assert.equal(dom.document.getElementById("harness-pane").hidden, true);
-});
-
-test("caption buttons ride the window-controls bridge only on a frameless window", async () => {
-  const { bridges, calls } = completeBridges({ frameless: true });
-  const dom = createDom(HTML, { window: bridges });
-  dom.run(HOST_JS);
-  await dom.flush();
-  assert.equal(dom.document.documentElement.classList.contains("frameless"), true, "the mode answer is painted");
-
-  dom.document.querySelector('[data-win-action="close"]').click();
-  dom.document.querySelector('[data-win-action="minimize"]').click();
-  await dom.flush();
-  assert.equal(calls.close, 1);
-  assert.equal(calls.minimize, 1);
 });

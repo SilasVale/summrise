@@ -1,6 +1,10 @@
-// The 36px title bar: DOM placement, drag regions, responsive/RTL/high-contrast CSS and the caption
-// IPC. Source checks, like the shell's other structural pins — `host.html` is the document Electron
-// loads and `host.css` is the sheet it uses, so the properties are asserted where they are declared.
+// NATIVE TITLE BAR (local-first architecture, 2026-12-17 §7): the OS owns the title bar on every
+// shell window. There is no page-drawn drag strip, no caption cluster, no hidden overlay and no
+// caption IPC; the host page's content begins below the native frame.
+//
+// Source checks, like the shell's other structural pins — `host.html` is the document Electron loads
+// and `host.css` is the sheet it uses, so the absent custom-caption machinery is asserted where it
+// would otherwise be declared.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -9,74 +13,75 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const html = read("../src/host.html");
 const css = read("../src/host.css");
 const hostJs = read("../src/host.js");
-const CHANNELS = ["mode", "minimize", "toggle-maximize", "close"];
+const mainTs = read("../src/main.ts");
+const mainJs = read("../src/main.js");
+const preloadTs = read("../src/preload.ts");
+const preloadJs = read("../src/preload.js");
 
-test("the titlebar is inside the workspace shell, before the utility header, outside panes/sidebar", () => {
-  const header = html.indexOf('id="window-titlebar"');
-  const shell = html.indexOf('class="workspace-shell"');
-  const utility = html.indexOf('class="utility-header"');
-  const sidebarEnd = html.indexOf("</aside>");
-  const firstPane = html.indexOf('id="browser-pane"');
-  assert.ok(header > shell && header < utility, "titlebar must be the first child of .workspace-shell");
-  assert.ok(header > sidebarEnd, "titlebar is not inside .host-sidebar");
-  assert.ok(header < firstPane, "titlebar is not inside a pane");
-  assert.match(html, /<header id="window-titlebar"[^>]*role="toolbar"[^>]*aria-label="Window controls">/);
-  assert.match(html, /<span id="window-title" class="window-title">/);
+const CAPTION_CHANNELS = ["mode", "minimize", "toggle-maximize", "close"];
+
+test("the host page draws no title bar and no caption buttons: the OS frame is the title bar", () => {
+  assert.doesNotMatch(html, /id="window-titlebar"/, "no in-page title strip");
+  assert.doesNotMatch(html, /data-win-action=/, "no page-drawn caption buttons");
+  assert.doesNotMatch(html, /window-title/, "no in-page window title (the OS title bar carries it)");
+  assert.doesNotMatch(html, /caption-buttons|caption-button/, "no caption cluster");
+  assert.equal(html.split('<svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">').length - 1, 1,
+    "the inline light brand mark appears once, in the sidebar identity");
+  // The page's own landmarks are still there, in order.
+  assert.ok(html.indexOf('class="workspace-shell"') < html.indexOf('class="utility-header"'));
+  assert.ok(html.indexOf('class="utility-header"') < html.indexOf('id="browser-pane"'));
 });
 
-test("the brand mark is verbatim, and no caption button steals a pinned control ID", () => {
-  const brand = '<span class="brand-mark" aria-hidden="true">S</span>';
-  assert.equal(html.split(brand).length - 1, 2, "titlebar reuses the EXACT sidebar brand mark, unchanged");
-  const buttons = [...html.matchAll(/<button[^>]*data-win-action="([^"]+)"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(buttons.length, 3, "minimize / maximize / close");
-  for (const action of ["minimize", "maximize", "close"]) {
-    const button = buttons.find((b) => b.includes(`data-win-action="${action}"`));
-    assert.ok(button, `${action} button exists`);
-    assert.doesNotMatch(button, /\sid=/, `${action} button adds no id (gate's exact control-ID assertion)`);
+test("host.css carries no drag region, caption cluster or overlay-era classes", () => {
+  for (const gone of [
+    ".window-titlebar", ".window-title", ".window-drag-space", ".caption-buttons", ".caption-button",
+    "-webkit-app-region", ".frameless", ".native-darwin", "--titlebar-h",
+  ]) {
+    assert.equal(css.includes(gone), false, `host.css must not carry ${gone}`);
+  }
+  assert.doesNotMatch(css, /app-region/, "no page region is a drag region");
+});
+
+test("host.js drives its two view bridges only: no caption logic and no raw IPC", () => {
+  for (const gone of [
+    "summriseWindowControls", "[data-win-action]", "toggleMaximize", "dblclick",
+    "window-title", "window-titlebar", "frameless", "native-darwin", "ipcRenderer",
+  ]) {
+    assert.equal(hostJs.includes(gone), false, `host.js must not carry ${gone}`);
+  }
+  assert.match(hostJs, /window\.summriseBrowser/, "the browser bridge is still driven");
+  assert.match(hostJs, /window\.summriseHarness/, "the harness bridge is still driven");
+});
+
+test("preload exposes two bridges and no window-controls commands", () => {
+  for (const [file, source] of [["preload.ts", preloadTs], ["preload.js", preloadJs]]) {
+    assert.doesNotMatch(source, /summriseWindowControls/, `${file} exposes no caption bridge`);
+    for (const channel of CAPTION_CHANNELS) {
+      assert.doesNotMatch(source, new RegExp(`window-controls:${channel}`), `${file} invokes no window-controls:${channel}`);
+    }
+    assert.match(source, /exposeInMainWorld\("summriseBrowser"/, `${file} still exposes the browser bridge`);
+    assert.match(source, /exposeInMainWorld\("summriseHarness"/, `${file} still exposes the harness bridge`);
   }
 });
 
-test("the strip is a drag region and ONLY its buttons opt out; slots are never app-regions", () => {
-  const titlebarCss = css.slice(css.indexOf(".window-titlebar {"), css.indexOf(".notice {"));
-  assert.match(css, /--titlebar-h:\s*36px/);
-  assert.match(titlebarCss, /\.window-titlebar\s*\{[^}]*min-height:\s*var\(--titlebar-h\)/);
-  assert.match(titlebarCss, /\.window-titlebar\s*\{[^}]*-webkit-app-region:\s*drag/);
-  assert.match(titlebarCss, /\.window-titlebar button\s*\{[^}]*-webkit-app-region:\s*no-drag/);
-  assert.doesNotMatch(titlebarCss, /#[0-9a-fA-F]{3,8}/, "no new colour literal in the titlebar rules");
-  assert.doesNotMatch(css, /\.slot\s*\{[^}]*app-region/, "native views are separate renderers, never drag regions");
-  assert.match(titlebarCss, /text-overflow:\s*ellipsis/, "the title truncates instead of overflowing");
-});
-
-test("RTL, high contrast and 390px are safe", () => {
-  assert.match(css, /\[dir="rtl"\]\s*\.caption-buttons\s*\{\s*flex-direction:\s*row-reverse/);
-  assert.match(hostJs, /document\.documentElement\.dir\s*=\s*"rtl"/, "locale sets RTL direction");
-  const narrow = css.slice(css.indexOf("@media (max-width: 760px)"), css.indexOf("@media (max-width: 760px) and"));
-  assert.match(narrow, /\.window-titlebar\s*\{[^}]*min-height:\s*40px/, "390px gets 40px titlebar targets");
-  assert.match(narrow, /\.caption-button\s*\{[^}]*min-width:\s*40px/);
-  assert.match(narrow, /\.utility-note\s*\{\s*display:\s*none/);
-  const hc = css.slice(css.indexOf("@media (forced-colors: active)"));
-  assert.match(hc, /\.window-titlebar\s*\{[^}]*Canvas/, "titlebar follows system colours");
-  assert.match(hc, /\.caption-button\s*\{[^}]*ButtonFace/, "caption buttons follow system colours");
-});
-
-test("caption commands ride the one IPC door through a third, host-only bridge", () => {
-  for (const file of ["src/main.ts", "src/main.js"]) {
-    const source = read(`../${file}`);
-    for (const channel of CHANNELS) {
-      assert.match(source, new RegExp(`ipcHandle\\("window-controls:${channel}"`), `${file} registers ${channel} behind the door`);
+test("the shell registers no caption channels and no overlay-mode handshake", () => {
+  for (const [file, source] of [["main.ts", mainTs], ["main.js", mainJs]]) {
+    for (const channel of CAPTION_CHANNELS) {
+      assert.doesNotMatch(source, new RegExp(`ipcHandle\\("window-controls:${channel}"`), `${file} registers no window-controls:${channel}`);
     }
+    assert.doesNotMatch(source, /window-controls:/, `${file} carries no window-controls channel`);
+    assert.doesNotMatch(source, /chromeMode|customCaption/, `${file} asks no custom-caption decision`);
     assert.equal((source.match(/ipcMain\.handle\s*\(/g) || []).length, 1, `${file} still has ONE raw handler site`);
   }
-  for (const file of ["src/preload.ts", "src/preload.js"]) {
-    const source = read(`../${file}`);
-    assert.match(source, /exposeInMainWorld\("summriseWindowControls"/, `${file} exposes a THIRD narrow bridge`);
-    for (const channel of CHANNELS) {
-      assert.match(source, new RegExp(`ipcRenderer\\.invoke\\("window-controls:${channel}"`), `${file} exposes ${channel}`);
-    }
-    assert.match(source, /THREE host-only bridges/);
+});
+
+test("native frames are the only chrome: no hidden titlebar overlay or frameless fallback", () => {
+  for (const [file, source] of [
+    ["src/main.ts", mainTs], ["src/window-chrome.ts", read("../src/window-chrome.ts")],
+    ["src/window-chrome.js", read("../src/window-chrome.js")],
+    ["src/browser-sessions.ts", read("../src/browser-sessions.ts")],
+  ]) {
+    assert.doesNotMatch(source, /titleBarStyle|titleBarOverlay|titleBarHeight|frame\s*:\s*false/, `${file} has no hidden overlay or frameless window`);
+    assert.doesNotMatch(source, /trafficLightPosition|hiddenInset/, `${file} has no inset traffic-light overlay`);
   }
-  assert.match(hostJs, /controls\.mode\(\)/, "the renderer asks the main process before drawing buttons");
-  assert.match(hostJs, /dblclick/, "double-click toggles maximize on the frameless fallback");
-  assert.match(hostJs, /querySelectorAll\("\[data-win-action\]"\)/);
-  assert.doesNotMatch(hostJs, /ipcRenderer/, "the host page itself never touches raw IPC");
 });

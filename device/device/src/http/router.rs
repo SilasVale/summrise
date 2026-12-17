@@ -271,10 +271,28 @@ pub(super) fn router_with_browser(
         .route("/api/terminal/:id/read", get(panel_terminal_read))
         .route("/api/terminal/:id/close", post(panel_terminal_close))
         .route("/api/terminal/:id/resize", post(panel_terminal_resize));
-    let browser_routes = browser_routes.route_layer(middleware::from_fn_with_state(
-        state.clone(),
-        super::gate::local_browser_gate,
-    ));
+    // The local page's raw JSON-RPC door: the same frame router `/mcp` speaks to, mounted under
+    // the page's same-origin browser gate instead of the install token. The body limit is inside
+    // the browser gate (as `/mcp`'s is inside its token gate), so a cross-origin or remote caller
+    // is refused before its body is collected.
+    let local_mcp_server = Arc::clone(&server);
+    let local_mcp = Router::new()
+        .route(
+            "/api/local/mcp",
+            post(move |body: axum::body::Bytes| {
+                let server = Arc::clone(&local_mcp_server);
+                async move { local_mcp_call(server, body).await }
+            }),
+        )
+        .route_layer(middleware::from_fn(crate::mcp::limit_request_body))
+        .route_layer(axum::extract::DefaultBodyLimit::disable());
+    let browser_routes =
+        browser_routes
+            .merge(local_mcp)
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                super::gate::local_browser_gate,
+            ));
 
     // Probes and programmatic doors. The outer loopback/Host layer covers them all; the
     // state-changing programmatic doors keep their own install-token gates (`/mcp`, `/api/state`,

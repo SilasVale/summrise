@@ -4,7 +4,7 @@
 
 //! Minimal `LiveResourceHost` pure logic (Rune architecture Phase 3, first slice).
 //!
-//! Spec: `docs/superpowers/specs/2026-11-29-rune-inspired-architecture-assessment.md`,
+//! Spec: the 2026-11-29 rune-inspired architecture assessment (historical; git history),
 //! "LiveResourceHost boundary". This module owns only the live-resource
 //! registry invariants: registration, liveness probing, heartbeat renewal,
 //! and expiration reclamation. Time is always injected as millisecond

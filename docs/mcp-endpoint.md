@@ -1,99 +1,114 @@
-# `mcp.saisi.online`: a public MCP door, and nothing else
+# MCP doors: local `/mcp`, local `/mcp/all`, and the retired `mcp.saisi.online`
 
-> **Status: live, 2026-11-04; door owner changed in S5 P3 (2026-12-16).** One hostname for MCP
-> clients, reachable from anywhere, while the operator page stays on the tailnet at
-> `console.saisi.online`. The three `/mcp*` doors are the **hub entry's**
-> (`device/device/src/entry/mcp/`: `/mcp`, `/mcp/:device`, `/mcp/all`); the console mounted no
-> `/mcp*` row since S5 P3 and its crate retired in C5e. The origin below is the pre-cutover
-> deployment record; moving the public edge to the hub entry is the M6 deploy handoff.
+> **Status at the 2026-12-17 pause.** The local door `POST /mcp` with the install token and the
+> page bridge `POST /api/local/mcp` are current and in the working tree (uncommitted). The local
+> `/mcp/all` gateway is a **2.2.0 canary target** and paused WIP — not usable at the pause. The
+> public `mcp.saisi.online` door is **retired** and kept only as transitional legacy until the
+> canary proves. The same holds for `console.saisi.online`. Current state:
+> [the status document](design/2026-12-17-local-first-status.md); client configuration:
+> [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
-A client configures it exactly as the page's Connect sheet prints:
+The local-first architecture has **no public MCP origin**. A client on a Summrise machine calls a
+localhost endpoint on that machine; a client elsewhere may later reach the group host over the
+operator's own private network. `mcp.saisi.online` is not part of either path.
 
-```yaml
-- id: mcp-summrise
-  name: '@deepseek-ai/dsh-mcp-client'
-  config:
-    serverName: summrise
-    transport: streamable-http
-    url: https://mcp.saisi.online/mcp/<device_id>   # or /mcp/all for the fleet
-    headers:
-      Authorization: Bearer <secret>
-```
+## The doors today
 
-The token is a workspace MCP token minted by the control role; moving the endpoint does not change it.
+| Path | Where | Credential | Status |
+|---|---|---|---|
+| `POST /mcp` | local device `http://127.0.0.1:<port>/mcp` | device install token (`<data>/token`) | **current** |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | **current**; the page's six Machine tabs |
+| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | **canary target**; paused WIP, not usable |
+| `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | **deferred** for the canary; private listener loopback-only |
+| `POST https://mcp.saisi.online/mcp/<device_id>`, `/mcp/all` | old public edge → hub entry | old hub-entry grant or `srm_…` token | **retired**; transitional legacy hostname only |
+| `POST https://console.saisi.online/mcp/...` | old public console/hub-entry origin | old hub-entry grant or token | **retired**; transitional legacy origin only |
 
-## What carries it
+No public MCP origin is promised or required, and the 2.2.0 canary makes no nginx vhost change for
+MCP. The host-private `/mcp/all` is deferred; the default is the localhost gateway on a Summrise
+machine.
 
-| piece | value |
-|---|---|
-| DNS | `CNAME mcp.saisi.online → f27ca571-….cfargotunnel.com`, **proxied** (Cloudflare terminates TLS) |
-| tunnel ingress | `mcp.saisi.online → https://100.85.163.159` with `noTLSVerify: true` (self-signed origin) |
-| origin (pre-P3 record) | nginx `mcp-saisi.conf` on 100.85.163.159:443 → `http://100.74.250.98:19000` (the pre-cutover console; `/mcp*` now belongs to the hub entry) |
-| exposed paths | `^~ /mcp` only; everything else is `404` |
+## Local `/mcp` — the current door
 
-A proxied A record to the tailnet address is refused by Cloudflare (`9003: Target 100.85.163.159 is
-not allowed for a proxied record`), which is also what a proxied record to any private IP produces at
-the edge — the 1002 the operator saw. The CNAME-to-tunnel form is the supported one.
+`POST http://127.0.0.1:<port>/mcp` on the machine itself, with
+`Authorization: Bearer <the 64 hex characters in <data>/token>`:
 
-## Why the origin is nginx and not the hub entry directly
+- It is the device's own MCP surface: 57 built-in tools plus every running plugin's tools, MCP
+  `2025-06-18`, JSON answers (no SSE), no `Mcp-Session-Id`.
+- The listener is loopback-only. A request without the install token is `401`; the body cap is
+  8 MiB. The token is the machine owner's credential, not a page login, and is never printed by
+  the page, audit or logs.
+- The page's **MCP access** card shows the endpoint, the install-token path and a client
+  configuration. The full client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
-The retired console resolved an operator only from a console session (an explicit `/auth` or
-`/join` exchange) or from an entry principal the entry verified. A request header never becomes an
-identity: `Cf-Access-Jwt-Assertion`, `x-forwarded-user` and the other edge headers are inert, so a
-request that names itself is anonymous (`401`) wherever it arrives from. The nginx front still
-terminates TLS and exposes only `/mcp`; the hub entry's MCP doors are the same `/mcp*` paths and
-bearer checks. A tunnel pointed straight at the hub entry would expose every hub-entry route on
-that name.
-
-## The checks that define "working"
-
-```
-GET  https://mcp.saisi.online/               -> 404   (no operator UI on this name)
-GET  https://mcp.saisi.online/fleet          -> 404
-POST https://mcp.saisi.online/mcp/<id>       -> 401   {"error":"unauthorized"}
-POST https://mcp.saisi.online/mcp/all        -> 401
-GET  https://console.saisi.online/           -> 200   (unchanged)
-```
-
-`401` is the door's own JSON: it proves the path reaches the MCP door and that a credential is
-required. The retired console answered those two `POST` paths with `404`; the checks above are
-against the hub entry that owns `/mcp*` (the edge cutover is the M6 deploy handoff).
-
-## What a client sees behind the door
-
-The door is transport only; the interface is `docs/CONNECT-MCP.md`. Three behaviors are worth knowing
-from here, all answered by the hub-entry MCP door around the device's own MCP server:
-
-- On `/mcp/all`, `device` may be omitted when the token reaches exactly one machine; zero or several
-  refuse with HTTP 400 / `-32602` naming the candidates.
-- `tools/list` accepts `params.capability` or `params.capabilities` to trim the list by capability
-  group; an unknown group is a `-32602` naming the groups the endpoint advertises.
-- A bare `runs.exec` (no `session`, no `txn`) rides a one-shot transaction and its answer carries
-  `txn`, `session` and `auto: true`; a `txn_ended` refusal carries `next` naming `txn.begin`.
-
-For example, a token that reaches one machine needs no `device` argument at all:
+A minimal check from the machine:
 
 ```bash
-curl -sS -X POST "https://mcp.saisi.online/mcp/all" \
-  -H "authorization: Bearer srm_…" \
+TOKEN="$(cat <data>/token)"
+curl -sS -X POST http://127.0.0.1:<port>/mcp \
+  -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"host.facts","arguments":{}}}'
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-and a trimmed list is one extra param:
+`<port>` is the value in `<data>\device.port` (`18090` on the published 2.0.50 canary builds;
+compiled default `7737`).
+
+## Local `/mcp/all` — canary target, paused WIP
+
+The target is one endpoint per joined machine: `POST http://127.0.0.1:<port>/mcp/all` with a
+fleet token, forwarding over the device's mesh session to the group host's MCP router; the target
+is chosen by the required `device` argument and the host routes the call to that machine. This is
+**not usable at the pause**:
+
+- the group backend is uncommitted WIP, was not compiling at the pause, and no group suite is
+  green;
+- the group MCP hook (`entry/mcp/group.rs`) is absent and the host answers `mcp_unavailable`;
+- the gateway sends aggregate calls without `device` while the host requires it, so real calls
+  fail `400 invalid_request` before the hook;
+- the 1 MiB mesh frame limit is not yet mapped to `413`, and page remote MCP through the host's
+  loopback `/mcp/:device` (a host-minted short-lived grant) is not wired or proven.
+
+Do not configure `/mcp/all` in a client, and do not treat the group page's token controls as
+working, until the group backend lands and is verified. The target contract and the preserved
+`/mcp/all` behavior are in [`CONNECT-MCP.md`](CONNECT-MCP.md#the-group-doors-paused-wip-canary-target);
+the open must-fixes are in the status document.
+
+## Retired: the public door (`mcp.saisi.online`)
+
+`mcp.saisi.online` used to be a public MCP hostname: Cloudflare tunnel → nginx → the hub entry's
+`/mcp*` doors, while the operator page lived at `console.saisi.online`. Both are retired by the
+2026-12-17 local-first design. At the pause the DNS records and vhosts remain only as
+**transitional legacy** until the 2.2.0 canary proves; teardown follows the canary (with the
+`:443` default-deny guard first). They are not part of the product, no new configuration should
+point at them, and no client should be configured with their old URLs, grants or hub-entry tokens.
+
+The old public-door mechanics — Cloudflare tunnel/CNAME, the self-signed origin certificate, the
+noTLSVerify ingress, the `/mcp*`-only nginx vhost, the `401`/`404` probe matrix, the hub-entry
+grant and token model — are historical (git history). [`CONNECT-MCP.md`](CONNECT-MCP.md#legacy-and-retired)
+summarizes what retired; the old public edge is not a runbook for the current system.
+
+## Checks that define "working"
+
+For the current local door, on the machine:
 
 ```bash
-curl -sS -X POST "https://mcp.saisi.online/mcp/all" \
-  -H "authorization: Bearer srm_…" \
-  -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"capability":"memory"}}'
+# no bearer -> 401 before the body is read
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:<port>/mcp \
+  -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# with the install token -> tools/list answers the live catalogue
+TOKEN="$(cat <data>/token)"
+curl -sS -X POST http://127.0.0.1:<port>/mcp \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-## Renewal and residual risk
-
-- The origin certificate is **self-signed** (`~/.config/dsh-tls-mcp`, expires 2029-02-06) and is only
-  ever seen by cloudflared, which ignores it (`noTLSVerify`). The browser sees Cloudflare's.
-- Since C5c-4 the hub entry no longer trusts `X-Forwarded-User` from any peer (and no longer reads
-  Access/trusted-proxy headers); an operator identity comes only from an explicit session or the
-  entry's verified principal. The public door still terminates TLS at the edge; the hub entry's
-  own host/hygiene/security layers are the origin's defense.
+The local page must load on `http://127.0.0.1:<port>/` with no `console.saisi.online` request and
+no sign-in; the page bridge is exercised by `npm run gate:local` in `device/console-page/web`
+(5 fixture legs pass on the 19:35 dist; wired into `package.json` and CI's `console-web` job; the
+real-device leg and a joined-group fixture are pending). Group checks — local `/mcp/all` with a
+fleet token reaching a selected machine, host
+and target audit rows, stale-epoch refusal, and the private host door — are pending the group
+backend; the acceptance items are in
+[`design/2026-12-17-local-first-acceptance.md`](design/2026-12-17-local-first-acceptance.md).

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Rehearse one 2.1.0 canary candidate entirely on loopback: build the signer and a real Linux
+# Rehearse one 2.2.0 canary candidate entirely on loopback: build the signer and a real Linux
 # verifier, use a clearly-labelled FAKE desktop/helper payload, publish the complete 8-role /
 # 22-asset bundle with the revision-9 helper, serve it from a loopback mirror/hub-origin fixture,
 # and prove it with verify-release.sh --hub, verify-release.py --manifest, candidate-check (8/22
 # and the D3 6/18 fallback; pointer SKIP) and mirror-pointer (8/22 and 6/18, rollback 2.0.50).
 #
-#   scripts/rehearse-release.sh [--version 2.1.0] [--keys DIR] [--out DIR] [--port 18099]
+#   scripts/rehearse-release.sh [--version 2.2.0] [--keys DIR] [--out DIR] [--port 18099]
 #
 # Runs on the Linux build host: cargo-xwin cross-builds launch/device, native cargo builds
 # hub/broker/relay, and the local NSIS builds SummriseSetup from the fake payloads. Nothing is
 # published: no GitHub release, no tag, no channel pointer, no host action. The fixture names the
 # fake payloads in their bytes and on stdout; it is evidence only, never a release.
+# The 2.2.0 canary default is side-load/private; the loopback mirror simulates that private
+# distribution and the loopback origin fixture is a 2.2.0 group host (/health + closed `/`).
 set -euo pipefail
 
-version="2.1.0"
+version="2.2.0"
 keys="${SUMMRISE_KEYS_DIR:-$HOME/canary-kit-archive-2026-10-22/keys}"
 out=""
 device_port="18099"
@@ -174,7 +176,9 @@ sums = "".join(f"{hashlib.sha256((root / n).read_bytes()).hexdigest()}  {n}\n" f
 (root / "READY").write_text(hashlib.sha256(sums.encode()).hexdigest() + "\n", encoding="utf-8")
 PY
 
-# Serve the mirror layout and a loopback hub-origin fixture (health + page meta) on one origin.
+# Serve the mirror layout and a loopback 2.2.0 group-host fixture (health + closed `/`) on one
+# origin. There is no operator page: the local-first page is served by each machine's loopback
+# entry, and the hub entry answers 404 for `/` (see lf-release-plan H4/N4).
 python3 - "$serve" "$version" "$mport" >"$work/http.log" 2>&1 <<'PY' &
 import http.server
 import json
@@ -203,8 +207,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(json.dumps({"status": "ok", "version": version,
                                      "role": "hub", "scope": "hub"}).encode(), "application/json")
             return
-        if path in ("/", "/index.html"):
-            self.respond(f'<html><head><meta name="console-version" content="{version}" /></head></html>'.encode(), "text/html")
+        if path in ("/", "/index.html", "/app", "/auth", "/next", "/logout", "/session"):
+            body = b'{"error":"entry_route_unknown"}\n'
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
             return
         rel = os.path.normpath(urllib.parse.unquote(path).lstrip("/"))
         full = os.path.join(root, rel)
@@ -364,11 +374,15 @@ python3 scripts/deploy/mirror-pointer.py --mirror-root "$serve18" --channel cana
     --roles launch,device,setup,hub,broker,relay --expect-assets 18 --previous-version "" \
     --out "$work/mirror-pointer-6-18.json"
 
-# The finalizer validates the production origin and base (https://console.saisi.online/installers/
-# releases/<tag>/<channel>), while this loopback candidate records the loopback mirror. Build the
-# offline config from a production-origin COPY: the inventory's mirror field is the only change, its
-# sidecar is re-signed with the real release key, and SHA256SUMS/READY are recomputed over the new
-# bytes. The staged loopback bundle above is not modified, and no finalize phase is executed.
+# The finalizer currently pins the legacy production origin/base
+# (https://console.saisi.online/installers/releases/<tag>/<channel>; scripts/finalize-release.py and
+# device/release/src/finalize_validate.rs) while this loopback candidate records the loopback
+# mirror. 2.2.0 canary is side-loaded/private and the public console origin is retired; the
+# distribution origin is Lead decision D1 (lf-release-plan §13). This offline proof therefore
+# keeps validating against the current pin from a production-origin COPY: the inventory's mirror
+# field is the only change, its sidecar is re-signed with the real release key, and SHA256SUMS/READY
+# are recomputed over the new bytes. The staged loopback bundle above is not modified, and no
+# finalize phase is executed. Do not run S4/S6 until D1 is ruled and the pin is updated.
 echo "== finalize-config offline proof from a production-origin copy of the staged 22"
 prod="$work/finalize-prod"
 rm -rf "$prod"

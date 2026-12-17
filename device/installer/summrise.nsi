@@ -121,7 +121,7 @@ BrandingText "${COMPANY}"
 !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "Review the details below. Setup log: $TEMP\summrise-setup.log"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Summrise is installed"
-!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: open your hub entry -> Machines -> Add a machine.$\r$\nOn this PC: tray Summrise -> Open local page (this machine) -> Enroll this machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
+!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: Summrise opens on this machine's local page. Choose Use this machine only, Create a group, or Join a group.$\r$\nReopen it any time from the tray: Summrise -> Open Summrise.$\r$\nTo add another machine: open Add machine in the group for a join address and one-time code, then choose Join a group on that machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Remove Summrise from this machine.$\r$\nThe device service and program files will be removed. A separate prompt lets you choose whether to delete device data."
 !define MUI_UNCONFIRMPAGE_TEXT_LOCATION "Program folder"
@@ -316,7 +316,8 @@ Function RelaySupervisedSetup
   FileWrite $6 "relay: this setup is inside the supervisor's job (SUMMRISE_SUPERVISED=1); handing the stop-based install to ${RELAY_TASK}$\r$\n"
   ; The same command line the operator gave: silent and the marker. There is no `/D=`: the install
   ; root comes from the uninstall entry's `InstallLocation`, which CheckInstallRoot has already
-  ; proven equal. C5e retired installer auto-enrolment (the hub entry's onboarding is the path).
+  ; proven equal. C5e retired installer auto-enrolment; onboarding is the local page's
+  ; (Use this machine only / Create a group / Join a group).
   StrCpy $R1 " /S /RELAYED"
   ; **THE `/tr` VALUE NEEDS A LITERAL `\"` AROUND THE EXECUTABLE, AND NSIS NEEDS `\$\"` TO EMIT
   ; IT.** schtasks splits the task's command at the first space unless the executable part is
@@ -902,12 +903,11 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
   FileWrite $6 "health: ok on port ${PORT}$\r$\n"
-  ; **THE PRODUCT'S OWN COMMAND IS A BARE NAME, SO THE MACHINE PATH MUST CARRY THE ROOT.** The
-  ; page's enrollment sentence names the install folder, but a prompt opened anywhere else finds
-  ; `summrise-device.exe` only when its directory is on the machine Path. This runs after the health
-  ; check: a setup that could not prove a working device has no business putting its directory on
-  ; the machine's Path. An entry already present is left untouched; otherwise it is appended once,
-  ; delimited by `;`.
+  ; **THE PRODUCT'S OWN COMMAND IS A BARE NAME, SO THE MACHINE PATH MUST CARRY THE ROOT.** A prompt
+  ; opened anywhere else finds `summrise-device.exe` only when its directory is on the machine Path.
+  ; This runs after the health check: a setup that could not prove a working device has no business
+  ; putting its directory on the machine's Path. An entry already present is left untouched;
+  ; otherwise it is appended once, delimited by `;`.
   ;
   ; `ReadRegStr` returns the stored REG_EXPAND_SZ text without expanding it, so other entries'
   ; `%SystemRoot%` spellings survive the write below. It sets the error flag and leaves the variable
@@ -944,7 +944,7 @@ Section "Summrise runtime" SecRuntime
       ; 2000 is the ceiling this entry may cost the machine Path. 1023 is the real ceiling of the
       ; setup's own string buffer: `WriteRegExpandStr` writes that buffer, and a longer value would
       ; be silently cut mid-entry. Either way the Path is left alone and the install still succeeds;
-      ; the page's enrollment sentence still tells the operator the folder.
+      ; a prompt then needs the full path to `summrise-device.exe`.
       ${If} $R0 > 2000
         FileWrite $6 "path: not written; the machine Path would be $R0 characters (over 2000)$\r$\n"
       ${ElseIf} $R0 > 1023

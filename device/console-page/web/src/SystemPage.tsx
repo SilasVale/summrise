@@ -31,7 +31,8 @@ import { LocalOps } from "./LocalOps";
 import {
   deviceLocalPanelToken,
   fetchBootstrapPanelToken,
-  isDeviceLocalPath
+  isDeviceLocalPath,
+  isLocalScope
 } from "./deviceLocal";
 import { updateRows } from "./updateCard";
 import { useInstaller } from "./useInstaller";
@@ -238,6 +239,10 @@ function UpdateCard({
  */
 function ConsoleLinkLine({ device }: { device?: Device | null }) {
   if (!device) return null;
+  // The local-first page has no console and keeps no console channel history: the retry note and
+  // the audit's join/leave tally are hub facts, so the line is not drawn there (retired console
+  // vocabulary on a local-only page was the M3 a11y finding).
+  if (isLocalScope()) return null;
   const attempt = device.last_attempt;
   const attempts = attempt?.attempts ?? 0;
   const reason = attempt?.reason?.trim() ?? "";
@@ -294,13 +299,16 @@ function ConsoleLinkLine({ device }: { device?: Device | null }) {
  */
 function UpdateCheckLine() {
   const local = isDeviceLocalPath(window.location.pathname);
+  // The local-first entry has no panel token: the local gate is the proof, so the button is live
+  // without one (the legacy bootstrap door stays for the console-served page and its tests).
+  const localFirst = isLocalScope();
   const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
   const [checking, setChecking] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!local || token) return;
+    if (!local || token || localFirst) return;
     let live = true;
     void fetchBootstrapPanelToken(window.location.pathname).then((minted) => {
       if (live && minted) setToken(minted);
@@ -308,7 +316,7 @@ function UpdateCheckLine() {
     return () => {
       live = false;
     };
-  }, [local, token]);
+  }, [local, token, localFirst]);
 
   if (!local) {
     return (
@@ -320,14 +328,14 @@ function UpdateCheckLine() {
   }
 
   const checkNow = async () => {
-    if (!token || checking) return;
+    if ((!token && !localFirst) || checking) return;
     setChecking(true);
     setOutcome(null);
     setRefusal(null);
     try {
       const answer = await fetchWithTimeout("/api/panel/update", {
         method: "POST",
-        body: new URLSearchParams({ panel_token: token })
+        body: new URLSearchParams(token ? { panel_token: token } : {})
       }, "write");
       if (answer.ok) {
         setOutcome(
@@ -349,7 +357,7 @@ function UpdateCheckLine() {
 
   return (
     <div className="system-check">
-      <button type="button" disabled={!token || checking} onClick={() => void checkNow()}>
+      <button type="button" disabled={(!token && !localFirst) || checking} onClick={() => void checkNow()}>
         {checking ? "Checking…" : "Check for updates now"}
       </button>
       {outcome && <p className="hint">{outcome}</p>}
@@ -394,6 +402,7 @@ function localMcpConfig(facts: LocalMcpFactsData): string {
 
 function LocalMcpFacts() {
   const local = isDeviceLocalPath(window.location.pathname);
+  const localFirst = isLocalScope();
   const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
   const [facts, setFacts] = useState<LocalMcpFactsData | null>(null);
   const [failed, setFailed] = useState(false);
@@ -402,13 +411,10 @@ function LocalMcpFacts() {
   useEffect(() => {
     if (!local) return;
     let live = true;
-    // **THE SNAPSHOT NEEDS THIS BOOT'S PANEL TOKEN** (G7). `/api/panel` re-authorizes every
-    // request through the device's panel gate (`x-summrise-panel`, loopback peer), and a
-    // request without the header is a 403 — the state that left this block permanently
-    // saying "could not be read" while the token sat one call away. The token is fetched
-    // once at boot (S3.5); bootstrap it here only if it has not landed, and keep the
-    // existing unreadable path when the mint refuses, rather than sending a doomed read.
-    if (!token) {
+    // The local-first entry has no panel token: `/api/panel` is behind the loopback page gate
+    // alone, so the snapshot is read with no header. The console-served legacy page keeps the
+    // bootstrap gate it was built against (and the tests that pin it).
+    if (!token && !localFirst) {
       void fetchBootstrapPanelToken(window.location.pathname)
         .then((minted) => {
           if (!live) return;
@@ -422,9 +428,15 @@ function LocalMcpFacts() {
         live = false;
       };
     }
+    // **THE SNAPSHOT NEEDS THIS BOOT'S PANEL TOKEN** (G7). `/api/panel` re-authorizes every
+    // request through the device's panel gate (`x-summrise-panel`, loopback peer), and a
+    // request without the header is a 403 — the state that left this block permanently
+    // saying "could not be read" while the token sat one call away. The token is fetched
+    // once at boot (S3.5); bootstrap it here only if it has not landed, and keep the
+    // existing unreadable path when the mint refuses, rather than sending a doomed read.
     void fetchWithTimeout("/api/panel", {
       // The same header `LocalOps` and `TerminalWorkspace` send to the retained panel reads.
-      headers: { accept: "application/json", "x-summrise-panel": token }
+      headers: { accept: "application/json", ...(token ? { "x-summrise-panel": token } : {}) }
     }, "read")
       .then(async (answer) => {
         if (!answer.ok) throw new Error("snapshot refused");
@@ -447,7 +459,7 @@ function LocalMcpFacts() {
     return () => {
       live = false;
     };
-  }, [local, token]);
+  }, [local, token, localFirst]);
 
   if (!local) return null;
 
@@ -516,6 +528,19 @@ function missingFactsSentence(
   device: Device | null | undefined,
   consoleStartedAt: number | null | undefined
 ): string {
+  if (isLocalScope()) {
+    // No console and no fleet read feeds this page: there is no frame to show, and the facts are
+    // read on demand through the same grant the other tabs use (`host.facts`).
+    const heard = device ? lastHeardMs(device) : null;
+    if (device && !device.online) {
+      return (
+        `This page has no machine facts from this machine: it is offline` +
+        (heard != null ? ` and was last seen ${seenAgo(heard)}` : "") +
+        ". Facts can be read on demand with Read the machine now when it is back."
+      );
+    }
+    return "This page has not read this machine's facts yet. They are read on demand: choose Read the machine now.";
+  }
   const started =
     consoleStartedAt != null
       ? ` at ${isoDate(consoleStartedAt)} ${clockTime(consoleStartedAt)}`

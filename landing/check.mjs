@@ -2,7 +2,7 @@
 // Summrise landing page — the checks that keep two languages and one page honest.
 //
 // No dependencies: this static gate runs on a checkout with no npm install.
-// Browser/state fixtures in browser-gate.mjs reuse the Console's installed test tools.
+// The real-browser local-page proof is device/console-page/web/scripts/gate-local.mjs.
 //
 //   node check.mjs
 //
@@ -11,12 +11,14 @@
 //      (an unused translation is a string nobody can see; a missing one is English leaking out);
 //   2. ids are unique and every in-page anchor resolves;
 //   3. local assets referenced by the page exist (fingerprinted or plain names both resolve);
-//   4. the page has its one language switch, its title and its description;
+//   4. the page has its one language switch, its title, its description and the LIGHT N3b brand
+//      mark (white tile, ink border/S, orange arc) in the header, footer and SVG favicon;
 //   5. no placeholder text survived into the deliverable;
 //   6. every text/surface contrast pair in BOTH light and dark tokens clears WCAG AA 4.5:1,
 //      and every control boundary clears WCAG 1.4.11 non-text 3:1;
-//   7. the download rows, the lazy console image and the no-JS state are present;
-//   8. the social card is a 1200x630 PNG.
+//   7. the download rows, the hero preview image and the no-JS state are present;
+//   8. the social card is a 1200x630 PNG and both social URLs point at it;
+//   9. the page carries no reference to the retired console.saisi.online operator view.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,7 +51,7 @@ function readAsset(base, ext) {
 const sandbox = { window: {} };
 vm.runInNewContext(readAsset("lang-zh", "js"), sandbox);
 const zh = sandbox.window.SUMMRISE_ZH;
-if (!zh || typeof zh !== "object") fail("assets/lang-zh.6cdb5127c3.js did not define window.SUMMRISE_ZH");
+if (!zh || typeof zh !== "object") fail("assets/lang-zh.46a4ad7f03.js did not define window.SUMMRISE_ZH");
 
 const used = new Set();
 for (const m of html.matchAll(/data-i18n(?:-(?:alt|aria-label))?="([^"]+)"/g)) {
@@ -90,10 +92,36 @@ if (!/<html lang="en"/.test(html)) fail('the page must default to lang="en"');
 if (!html.includes('id="lang-toggle"')) fail("no language switch (#lang-toggle)");
 if (!/<title>[^<]{10,}<\/title>/.test(html)) fail("missing or too-short <title>");
 if (!/<meta name="description" content="[^"]{40,}"/.test(html)) fail("missing or too-short meta description");
-if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.6cdb5127c3.js is not loaded");
-if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.25b34c2b05.js is not loaded");
+if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.46a4ad7f03.js is not loaded");
+if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.610df8d232.js is not loaded");
 if (!html.includes('class="skip"')) fail("no skip link");
 if (!/<meta name="color-scheme" content="light dark">/.test(html)) fail("no light/dark color-scheme declaration");
+
+// The landing carries the LIGHT N3b mark everywhere: white tile #FFFFFF, ink border and S
+// #121214, orange arc #e8590c (canonical: device/console-page/web/src/logo.svg). The dark tile
+// belongs to other surfaces, not this page.
+const lightTile = '<rect x="1" y="1" width="46" height="46" rx="10" fill="#FFFFFF" stroke="#121214" stroke-width="2"/>';
+const inkS = /<path d="M32\.5 17[^"]*" fill="none" stroke="#121214"/;
+const orangeArc = /<path d="M27\.5 7\.65[^"]*" fill="none" stroke="#e8590c"/;
+const darkTile = /<rect\b[^>]*fill="#121214"[^>]*stroke="#FFFFFF"/;
+const brandMarkCount = html.split(lightTile).length - 1;
+if (brandMarkCount < 2) fail(`header and footer must carry the light brand tile (found ${brandMarkCount})`);
+if (darkTile.test(html)) fail("dark brand tile in the page; the landing uses the light N3b mark");
+
+const faviconRef = html.match(/<link rel="icon" href="(assets\/favicon(?:\.[a-f0-9]{10})?\.svg)" type="image\/svg\+xml">/);
+if (!faviconRef) fail("missing SVG favicon link");
+else {
+  const faviconPath = resolve(publicDir, faviconRef[1]);
+  if (!existsSync(faviconPath)) fail(`local asset missing: ${faviconRef[1]}`);
+  else {
+    const favicon = readFileSync(faviconPath, "utf8");
+    if (!/^<svg[\s>]/.test(favicon) || !favicon.includes('viewBox="0 0 48 48"')) fail("favicon is not the 48-square brand SVG");
+    if (!favicon.includes(lightTile)) fail("favicon is not the light N3b mark: missing white tile with ink border");
+    if (!inkS.test(favicon)) fail("favicon is not the light N3b mark: missing ink S path");
+    if (!orangeArc.test(favicon)) fail("favicon is not the light N3b mark: missing orange sun arc");
+    if (darkTile.test(favicon)) fail("favicon is the dark tile; the landing uses the light N3b mark");
+  }
+}
 
 /* ---------- 5. no placeholders ---------- */
 
@@ -104,14 +132,20 @@ for (const bad of ["Lorem ipsum", "TODO", "FIXME", "xxx", "PLACEHOLDER", "<versi
 
 /* ---------- 5b. the measured interactions and states ---------- */
 
-for (const id of ["art-installer", "art-doc", "art-sums", "console-shot", "dl-installer-meta", "release-status"]) {
+for (const id of ["art-installer", "art-doc", "art-sums", "hero-shot", "dl-installer-meta", "release-status"]) {
   if (!html.includes(`id="${id}"`)) fail(`missing measured node: #${id}`);
 }
-if (!/id="console-shot"[^>]*\bloading="lazy"/.test(html)) fail("the console capture must be lazy-loaded");
-if (!/srcset="assets\/console-home-720(?:\.[a-f0-9]{10})?\.webp/.test(html)) fail("no small-screen WebP srcset for the console capture");
+if (!/id="hero-shot"[^>]*\balt="[^"]{20,}"/.test(html)) fail("the hero preview must carry a descriptive alt");
+if (!/id="activity-shot"[^>]*\bloading="lazy"/.test(html)) fail("the activity capture must be lazy-loaded");
 if (!/id="release-status"[^>]*data-state="pending"/.test(html)) fail("the no-JS status must use the pending state");
 
-/* ---------- 6. contrast, measured the way the console measures it ---------- */
+/* ---------- 5c. the retired public console ---------- */
+
+// console.saisi.online and its operator page are retired; the landing is distribution and
+// product copy only, so it must never send a reader to a console or promise one.
+if (htmlLower.includes("console.saisi.online")) fail("retired console reference in the page: console.saisi.online");
+
+/* ---------- 6. contrast, measured the way the page's tokens define it ---------- */
 
 const css = readAsset("site", "css");
 function varsFrom(block) {
@@ -205,16 +239,23 @@ for (const [fg, bg, where, theme] of nonTextPairs) {
 
 /* ---------- 7. the social card ---------- */
 
-for (const prop of ["og:title", "og:description", "og:url", "og:image"]) {
+for (const prop of ["og:title", "og:description", "og:url"]) {
   if (!html.includes(`property="${prop}"`)) fail(`missing ${prop}`);
 }
 const ogPath = pickAsset("og", "png");
 if (ogPath) {
+  const ogName = ogPath.split("/").pop();
+  const ogImage = html.match(/property="og:image" content="([^"]+)"/);
+  if (!ogImage) fail("missing og:image");
+  else if (!ogImage[1].endsWith(`/assets/${ogName}`)) fail(`og:image does not point at the current social card assets/${ogName}`);
+  const twitter = html.match(/name="twitter:image" content="([^"]+)"/);
+  if (!twitter) fail("missing twitter:image");
+  else if (!twitter[1].endsWith(`/assets/${ogName}`)) fail(`twitter:image does not point at the current social card assets/${ogName}`);
   const png = readFileSync(ogPath);
   const isPng = png.length > 24 && png.toString("ascii", 1, 4) === "PNG";
   const w = png.readUInt32BE(16), h = png.readUInt32BE(20);
-  if (!isPng) fail("assets/og.66f45358aa.png is not a PNG");
-  else if (w !== 1200 || h !== 630) fail(`assets/og.66f45358aa.png is ${w}x${h}, expected 1200x630`);
+  if (!isPng) fail(`assets/${ogName} is not a PNG`);
+  else if (w !== 1200 || h !== 630) fail(`assets/${ogName} is ${w}x${h}, expected 1200x630`);
 }
 
 /* ---------- report ---------- */

@@ -605,7 +605,7 @@ pub fn format_span_text(span_ms: f64) -> String {
 // sentences; `auditFilter.ts` keeps its filter. Both delegate the shared predicates here.
 //
 // The console's own `audit.rs` states the same rule for the same rows; the shared table
-// (`docs/superpowers/specs/audit-buckets.json`) is what keeps the two sides honest.
+// (`docs/contracts/audit-buckets.json`) is what keeps the two sides honest.
 
 /// The two tool names the console writes when a device's channel closes and opens.
 const CHANNEL_BOUNDARIES: [&str; 2] = ["device.left", "device.joined"];

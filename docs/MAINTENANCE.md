@@ -9,27 +9,28 @@ directory (that tree has since been pruned on this host; §8 restates its normat
 It decides what may be deleted, moved or kept. When this runbook and the policy disagree, the
 policy wins.
 
-**Local-only paths.** Round-18 evidence lived under
-`.superpowers/sdd/round36-release/round18/` on this host; the tree was pruned under the
-retention policy (on 2026-12-15 only `svc-directory-slice.md` remained), with archived material
-in `/home/zss/round18-archive-*.tar.zst` and its manifests. `.superpowers/` is gitignored, so
-none of it is part of the repository: paths starting with `.superpowers/` (or `round18/`,
-relative to that directory) are marked **local-only** wherever they appear below, and a path
-that no longer resolves is historical evidence, not a step that still exists.
+**Local-only paths (removed 2026-12-17).** Round-18 evidence and scratch tools used to live under
+`.superpowers/sdd/round36-release/round18/` and `round18/`; the scratch tree was pruned on
+2026-12-15 (archived material remains in `/home/zss/round18-archive-*.tar.zst` and its manifests)
+and the remaining `.superpowers/` directory was deleted in the 2026-12-17 cleanup. The paths
+starting with `.superpowers/` or `round18/` below are therefore **historical references, not
+steps that still exist**; in particular the session-archive and unarchive-restore tools in §1–§2
+are no longer on this host. Only the host cron tools in the tool summary and §3 onward are
+current.
 
 ## Tool summary
 
 | Tool | Path | Schedule | Destructive? | Rollback |
 |---|---|---|---|---|
-| Session archive | `.superpowers/sdd/round36-release/round18/scripts/session-archive.sh` (local-only) | manual window | moves sessions to archive | `restore --manifest FILE --apply` |
-| Unarchive-restore plugin | `round18/staged-plugins/session-unarchive-restore` (local-only) | not installed | no (renames back) | remove config block + dir, restart |
+| Session archive (removed 2026-12-17) | `.superpowers/sdd/round36-release/round18/scripts/session-archive.sh` (local-only) | manual window | moves sessions to archive | `restore --manifest FILE --apply` |
+| Unarchive-restore plugin (removed 2026-12-17) | `round18/staged-plugins/session-unarchive-restore` (local-only) | not installed | no (renames back) | remove config block + dir, restart |
 | Projection-cache GC | `/home/zss/bin/projcache-gc.sh` → `projcache-gc.mjs` | cron Sun 04:30 | no: quarantine only | `rollback.mjs [manifest] [--apply]` |
 | relay-tee prune | `/home/zss/bin/relay-tee-prune.sh` | cron every 10 min | deletes old capture files | remove cron line (data is gone) |
 | Disk alert | `/home/zss/bin/disk-alert.sh` | cron every 30 min | no: logs and markers only | restore crontab backup |
 | Log rotation | `/etc/logrotate.d/dsh-home-logs`, `dsh-opencode-session-header`; pm2-logrotate | daily / weekly | deletes rotated logs | remove configs, restore archives |
 | Supervision | pm2 app `dsh` | always-on | restart drops every session | do **not** restart for cleanup |
 
-## 1. Session archive
+## 1. Session archive (historical; tool removed 2026-12-17)
 
 **What.** Moves session directories that the product already treats as archived
 (`archivedSessionIds`) out of the hot scan root into the archive root, with a verifiable
@@ -66,7 +67,7 @@ reported 1,087 ok / 0 mismatch / 0 missing and the restore dry run listed 1,087 
 **Safety.** Never delete the archive: it is on the same filesystem as `sessions/`, so it is a
 cold copy, not a backup. Delete archive runs only after a restore drill and an off-box copy.
 
-## 2. Unarchive-restore plugin
+## 2. Unarchive-restore plugin (historical; tree removed 2026-12-17)
 
 **What.** A `workspace/session-unarchiving` listener that restores the session directory from
 the archive before the unarchive write proceeds; if the restore or verification fails, the
@@ -168,7 +169,7 @@ the script and artifacts aside. No DSH restart is needed.
 **Current state.** DSH runs under pm2, app `dsh` (`/home/zss/dsh-wrapper.sh --profile ssh-ws
 --host 127.0.0.1 --port 18081 --no-open`). There is no systemd unit (`systemctl is-active dsh`
 → `inactive`, `is-enabled` → `not-found`); the systemd plan in `round18/supervision-prep.md`
-was not executed.
+was not executed (the plan note lived in the removed scratch tree).
 
 ```bash
 PM2=/home/zss/.nvm/versions/node/v24.21.0/bin/pm2
@@ -182,7 +183,8 @@ session (including this GUI) drops. `pm2 restart dsh` is not a rollback.
 
 **Port guard / health check.** `/tmp/dsh-port-guard.sh [port]` (exit 1 when the port is in use)
 and `/tmp/dsh-health-check.sh [url]` (HTTP 200 within 2 s). They are **ephemeral**: `/tmp` is
-lost on reboot and the content is recorded in `round18/supervision-prep.md` §4.
+lost on reboot; their content was recorded in the removed scratch note `round18/supervision-prep.md` §4
+(not in the repository — recreate them from this paragraph if needed).
 
 ## 7. Log rotation
 
@@ -216,12 +218,16 @@ repository. Its normative short form, the never-delete list:
 any log younger than 24 h; the newest backup set
 ```
 
-## 9. Summrise hub on vm2 (final console-free deployment)
+## 9. Summrise hub on vm2 (2.1.0 installed; 2.2.0 group-host migration pending)
 
-The hub runs as `summrise-hub.service` from `/opt/summrise-hub/summrise-device` with data
-`/var/lib/summrise-hub`; the static mirror `/var/lib/summrise` stays a separate tree and nginx
-serves the origin from loopback `127.0.0.1:7736`. Procedures: `docs/OPERATIONS.md` →
-"Deploying the 2.1.0 hub (final, console-free architecture)" and `deploy/runbooks/m6-cutover.md`.
+The host currently runs the 2.1.0-era hub as `summrise-hub.service` from
+`/opt/summrise-hub/summrise-device` with data `/var/lib/summrise-hub`; the static mirror
+`/var/lib/summrise` stays a separate tree and nginx serves the origin from loopback
+`127.0.0.1:7736`. The 2.2.0 plan converts vm2 to the loopback-only group host (group control over
+mesh RPC; no new nginx vhost in the canary) — see
+[design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) and
+[RELEASE.md](RELEASE.md). The 2.1.0/M6 procedures were removed from the tree on 2026-12-17 (git
+history only); do not run them as the 2.2.0 procedure.
 
 | Task | Tool | Notes |
 |---|---|---|
@@ -232,7 +238,7 @@ serves the origin from loopback `127.0.0.1:7736`. Procedures: `docs/OPERATIONS.m
 | Hub state backup / restore | `scripts/deploy/hub-state.py backup|verify|restore` | backup refuses a running hub (`control.lock`), root seed, unknown custody files, stale cert; restore is dry-run unless `--apply`, `--force` archives replaced state to a sibling dir; kit is secret 0700/0600 |
 | Deploy / roll back binary + unit | `scripts/deploy/deploy-hub.sh --deploy` / `--rollback --previous` | backs up binary + unit, updates release facts, polls `/health`, auto-rolls back on failure |
 | Origin switch / rollback | `scripts/deploy/hub-nginx-switch.sh --to hub|console` | one active `proxy_pass` line, exact backup, `nginx -t`, reload, probe; `--restore <backup>` |
-| Mirror/pointer check | `scripts/deploy/mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` | read-only; previous 2.0.50 retention; `--previous-version ""` after pruning |
+| Mirror/pointer check (historical 2.1.0) | `scripts/deploy/mirror-pointer.py --version 2.1.0 --origin https://console.saisi.online` | 2.1.0-only; do not run for the 2.2.0 canary; previous 2.0.50 retention; `--previous-version ""` after pruning |
 | Acceptance / exposure | `hub-acceptance.sh` / `exposure-audit.sh` (deployment mode) | `--fixture` is test-only, never evidence; 9VH kit tools remain for rollback |
 | Release shape (R1) | `device/release` `ROLES`: 8 roles / 22 assets (`launch,device,helper,desktop,hub,broker,relay,setup`); helper revision-9 (`49479614…`, 19,615 B); Linux `hub`/`broker`/`relay` from the `linux-artifacts` CI job | C5e's 3-role/12-asset interim and P2's 4-role/14-asset set are historical; D3 6/18 fallback only with recorded Lead approval; `candidate-check.py` 8/22 + 6/18; rollback keeps 2.0.50 16/16; release lane runs `scripts/rehearse-release.sh` / `scripts/publish-canary.bash` |
 | Retire old 9VH console (Phase K) | `console-retire.ps1 -DryRun` / `-VerifyOnly` then `-ConfirmRetire` | only after S6 + soak; deletes the `SummriseConsole` task, moves `C:\SummriseConsole` to `C:\SummriseRollback\retired-<TS>\`, writes `retire.json`; prune `console|shell` mirror leaves and v2.0.50/v2.0.49 dirs only after the rollback window (kit held offline), verify no `summrise-console-staging` unit, then `mirror-pointer.py --previous-version ""`; C5e removed the console crate/scripts from the repo — rollback uses the 9VH kit and the retained 2.0.50 mirror, never a repo rebuild |
@@ -262,11 +268,11 @@ hub smokes (no TLS entry).
 7. **Never restart DSH to clean up.** All readers tolerate missing files.
 8. **No secrets in logs.** Do not print tokens or credentials when investigating.
 
-## Release and restart window (2.0.47, 2026-12-06)
+## Release and restart window (2.0.47, 2026-12-06) — historical
 
-Lessons from the 2.0.47 canary release and the DSH restart window. Sources are round-18
-evidence, local-only under `.superpowers/sdd/round36-release/round18/` unless a path says
-otherwise.
+Lessons from the 2.0.47 canary release and the DSH restart window. They are kept as host history,
+not as the 2.2.0 procedure; the round-18 evidence tree they cite was removed in the 2026-12-17
+cleanup (archive: `/home/zss/round18-archive-*.tar.zst`; git history for repository records).
 
 - **Keep `main == tag` from tagging to finalize.** `scripts/finalize-release.py:119` requires
   `main == tag == source == draft_target` from a live GitHub snapshot. v2.0.47 was tagged at

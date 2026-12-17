@@ -1,0 +1,587 @@
+/**
+ * The local-first page's data layer: local session facts, the group proxy client, and the local
+ * MCP reads the shell itself needs.
+ *
+ * **GROUP ENDPOINTS ARE TOLERATED, NOT ASSUMED (slice 1).** The self-hosted group backend lands in
+ * a later slice; the page still builds the whole join/create/group surface against the proxy
+ * contract in design 2026-12-17 §5.3, so the day the backend answers the same page works. Until
+ * then:
+ *   - `GET /api/group/status` 404/405/501 (or `{joined:false}`) is **not joined**: no Fleet nav,
+ *     no error banner, nothing stuck on "Reading…".
+ *   - any other refusal/timeout on a read is **failed**: named reason + Retry, bounded by
+ *     {@link GROUP_REQUEST_MS} so a silent host can never hold a pill or a page in loading.
+ *   - an action's 404/405/501 is **unavailable**: the panel says the group service is not on this
+ *     machine yet, explicitly.
+ *
+ * Every parser here is deliberately tolerant of nesting and field spelling: the page is the
+ * consumer of a proxy that does not exist yet, and refusing a reasonable payload would turn a
+ * future backend mismatch into a blank page. Fields the page cannot read are null / empty, never
+ * invented.
+ */
+import type { Session } from "./api";
+import { exactMoment } from "./format";
+import { shortId } from "./logic";
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+const defaultFetch: FetchLike = (input, init) => fetch(input, init);
+
+/** How long a group read or action may stay silent before it becomes a named failure. */
+export const GROUP_REQUEST_MS = import.meta.env.MODE === "test" ? 400 : 5_000;
+/** Bound on the local `/api/panel` snapshot read (Access card facts). */
+const SNAPSHOT_REQUEST_MS = import.meta.env.MODE === "test" ? 400 : 8_000;
+/** Bound on the local `tools/list` read (Tools tab catalogue). */
+const LOCAL_TOOLS_REQUEST_MS = import.meta.env.MODE === "test" ? 400 : 10_000;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function trimmed(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function bool(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function describeError(cause: unknown): string {
+  if (cause instanceof Error && cause.message) return cause.message;
+  return String(cause);
+}
+
+/** One request bounded by `timeoutMs`; a silent endpoint becomes a rejected promise, never a hang. */
+async function bounded(
+  fetchFn: FetchLike,
+  input: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(Object.assign(new Error("the request did not answer in time"), { name: "TimeoutError" }));
+  }, timeoutMs);
+  try {
+    return await fetchFn(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A failed group request: unavailable (no group service on this build), or a named failure. */
+export type GroupAnswer<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "unavailable"; status: number }
+  | { kind: "failed"; status: number; reason: string };
+
+function messageOf(body: unknown): string | null {
+  if (!isObject(body)) return null;
+  const message = trimmed(body.message);
+  if (message !== "") return message;
+  const error = trimmed(body.error);
+  return error !== "" ? error : null;
+}
+
+async function groupRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  fetchFn: FetchLike = defaultFetch
+): Promise<GroupAnswer<T>> {
+  let response: Response;
+  try {
+    response = await bounded(
+      fetchFn,
+      path,
+      {
+        ...init,
+        headers: {
+          accept: "application/json",
+          ...(init.body !== undefined && init.body !== null ? { "content-type": "application/json" } : {}),
+          ...((init.headers as Record<string, string> | undefined) ?? {})
+        }
+      },
+      GROUP_REQUEST_MS
+    );
+  } catch (cause) {
+    return { kind: "failed", status: 0, reason: describeError(cause) };
+  }
+  // The group backend is a later slice: a missing route is "not here yet", not a page error.
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    return { kind: "unavailable", status: response.status };
+  }
+  let raw = "";
+  try {
+    raw = await response.text();
+  } catch {
+    raw = "";
+  }
+  let body: unknown = null;
+  if (raw !== "") {
+    try {
+      body = JSON.parse(raw) as unknown;
+    } catch {
+      body = null;
+    }
+  }
+  if (!response.ok) {
+    return {
+      kind: "failed",
+      status: response.status,
+      reason: messageOf(body) ?? `HTTP ${response.status} ${response.statusText}`.trim()
+    };
+  }
+  return { kind: "ok", value: body as T };
+}
+
+// ── Local session facts and snapshot ──────────────────────────────────────────────────────────
+
+export type LocalMachineFacts = {
+  /** This machine's node id; a stable stand-in when an older `/session` carries none. */
+  id: string;
+  name: string;
+  version: string | null;
+  hubOrigin: string | null;
+  /** True when `/session` did not carry a real device id (older local binary). */
+  syntheticId: boolean;
+};
+
+export function localMachineFacts(session: Session): LocalMachineFacts {
+  const rawSession = session as Session & { hostname?: unknown };
+  const id = trimmed(session.device_id);
+  const name = trimmed(session.name) !== "" ? trimmed(session.name) : trimmed(rawSession.hostname);
+  const version = trimmed(session.version);
+  const hubOrigin = typeof session.hub_origin === "string" && session.hub_origin !== "" ? session.hub_origin : null;
+  return {
+    id: id !== "" ? id : "this-machine",
+    name: name !== "" ? name : "This machine",
+    version: version !== "" ? version : null,
+    hubOrigin,
+    syntheticId: id === ""
+  };
+}
+
+export type LocalSnapshot = {
+  version: string | null;
+  mcpEndpoint: string | null;
+  tokenFile: string | null;
+  tokenCommand: string | null;
+  dataDir: string | null;
+};
+
+/**
+ * Read the loopback snapshot (`GET /api/panel`): the Access card's endpoint, token file path and
+ * read command. It never carries the token itself. A failed read is `null`; the Access card then
+ * derives the endpoint from the origin and says the token file could not be read.
+ */
+export async function readLocalSnapshot(fetchFn: FetchLike = defaultFetch): Promise<LocalSnapshot | null> {
+  try {
+    const response = await bounded(
+      fetchFn,
+      "/api/panel",
+      { headers: { accept: "application/json" } },
+      SNAPSHOT_REQUEST_MS
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as unknown;
+    if (!isObject(body)) return null;
+    return {
+      version: trimmed(body.version) || null,
+      mcpEndpoint: trimmed(body.mcp_endpoint) || null,
+      tokenFile: trimmed(body.token_file) || null,
+      tokenCommand: trimmed(body.token_command) || null,
+      dataDir: trimmed(body.data_dir) || null
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ── Group facts ───────────────────────────────────────────────────────────────────────────────
+
+export type GroupMember = {
+  id: string;
+  name: string;
+  online: boolean;
+  role: string;
+  lastSeenMs: number | null;
+};
+
+export type GroupInfo = {
+  id: string;
+  name: string;
+  host: string;
+  role: string;
+  thisDeviceId: string | null;
+  members: GroupMember[];
+  mcpLocal: string | null;
+  mcpGroup: string | null;
+};
+
+export function parseGroupMember(value: unknown): GroupMember | null {
+  if (!isObject(value)) return null;
+  const id = trimmed(value.id) || trimmed(value.device_id) || trimmed(value.machine_id);
+  const name = trimmed(value.name) || trimmed(value.hostname) || (id !== "" ? shortId(id) : "");
+  if (id === "" && name === "") return null;
+  const state = trimmed(value.state);
+  const online = bool(value.online) ?? (state === "online" || state === "connected");
+  const lastSeenMs =
+    finite(value.last_seen_ms) ?? finite(value.lastSeenMs) ?? finite(value.last_frame_ms) ?? null;
+  return {
+    id: id !== "" ? id : name,
+    name: name !== "" ? name : id,
+    online,
+    role: trimmed(value.role) || "member",
+    lastSeenMs
+  };
+}
+
+/** Parse the group membership document from `/api/group/status` (or a cached copy). */
+export function parseGroupInfo(value: unknown): GroupInfo | null {
+  if (!isObject(value)) return null;
+  if (value.joined === false) return null;
+  const nested = isObject(value.group) ? value.group : null;
+  const raw = nested ?? (isObject(value.group_info) ? value.group_info : value);
+  const membersRaw = Array.isArray(raw.members)
+    ? raw.members
+    : Array.isArray(raw.machines)
+      ? raw.machines
+      : Array.isArray(value.members)
+        ? value.members
+        : [];
+  const members = membersRaw.map(parseGroupMember).filter((entry): entry is GroupMember => entry !== null);
+  const id = trimmed(raw.id) || trimmed(raw.group_id) || trimmed(value.group_id);
+  const name = trimmed(raw.name) || trimmed(raw.group_name) || trimmed(value.group_name) || trimmed(value.name);
+  const host = trimmed(raw.host) || trimmed(raw.host_address) || trimmed(raw.private_address) || trimmed(raw.host_private_address);
+  const role = trimmed(raw.role) || trimmed(raw.your_role) || trimmed(value.role);
+  const thisDeviceId =
+    trimmed(raw.this_device_id) ||
+    trimmed(raw.this_machine_id) ||
+    trimmed(raw.thisDeviceId) ||
+    trimmed(value.this_device_id) ||
+    trimmed(value.thisDeviceId);
+  const mcpRaw = isObject(raw.mcp) ? raw.mcp : isObject(value.mcp) ? value.mcp : null;
+  const mcpLocal = (mcpRaw && trimmed(mcpRaw.local)) || trimmed(raw.mcp_local) || trimmed(raw.mcpLocal) || null;
+  const mcpGroup = (mcpRaw && trimmed(mcpRaw.group)) || trimmed(raw.mcp_group) || trimmed(raw.mcpGroup) || null;
+  const hasFacts = value.joined === true || id !== "" || name !== "" || host !== "" || members.length > 0;
+  if (!hasFacts) return null;
+  return {
+    id: id !== "" ? id : "—",
+    name: name !== "" ? name : "group",
+    host: host !== "" ? host : "—",
+    role: role !== "" ? role : "member",
+    thisDeviceId: thisDeviceId !== "" ? thisDeviceId : null,
+    members,
+    mcpLocal,
+    mcpGroup
+  };
+}
+
+export type GroupStatusRead =
+  | { kind: "joined"; group: GroupInfo }
+  | { kind: "not_joined" }
+  | { kind: "failed"; reason: string };
+
+/**
+ * Read this machine's membership. 404/405/501 and `{joined:false}` are not joined; a slow,
+ * unreachable or refusing service is `failed` with a sentence the page can name and retry.
+ */
+export async function readGroupStatus(fetchFn: FetchLike = defaultFetch): Promise<GroupStatusRead> {
+  const answer = await groupRequest<unknown>("/api/group/status", { method: "GET" }, fetchFn);
+  if (answer.kind === "unavailable") return { kind: "not_joined" };
+  if (answer.kind === "failed") return { kind: "failed", reason: answer.reason };
+  const info = parseGroupInfo(answer.value);
+  return info === null ? { kind: "not_joined" } : { kind: "joined", group: info };
+}
+
+export type GroupMachine = {
+  id: string;
+  name: string;
+  online: boolean;
+  version: string | null;
+  lastSeenMs: number | null;
+  role: string | null;
+};
+
+function parseGroupMachine(value: unknown): GroupMachine | null {
+  const member = parseGroupMember(value);
+  if (member === null || !isObject(value)) return null;
+  return {
+    id: member.id,
+    name: member.name,
+    online: member.online,
+    version: trimmed(value.version) || null,
+    lastSeenMs: member.lastSeenMs,
+    role: trimmed(value.role) || null
+  };
+}
+
+export type GroupMachinesRead =
+  | { kind: "ok"; machines: GroupMachine[] }
+  | { kind: "unavailable" }
+  | { kind: "failed"; reason: string };
+
+/** Read the group's machines (`GET /api/group/fleet`). */
+export async function readGroupFleet(fetchFn: FetchLike = defaultFetch): Promise<GroupMachinesRead> {
+  const answer = await groupRequest<unknown>("/api/group/fleet", { method: "GET" }, fetchFn);
+  if (answer.kind === "unavailable") return { kind: "unavailable" };
+  if (answer.kind === "failed") return { kind: "failed", reason: answer.reason };
+  const body = answer.value;
+  const raw = Array.isArray(body)
+    ? body
+    : isObject(body)
+      ? Array.isArray(body.machines)
+        ? body.machines
+        : Array.isArray(body.devices)
+          ? body.devices
+          : Array.isArray(body.members)
+            ? body.members
+            : []
+      : [];
+  return { kind: "ok", machines: raw.map(parseGroupMachine).filter((entry): entry is GroupMachine => entry !== null) };
+}
+
+export type GroupAuditLine = {
+  tsMs: number;
+  kind: string;
+  deviceId: string;
+  tool: string;
+  status: number | null;
+  sentence: string;
+  caller: string;
+  tokenId: string;
+};
+
+function parseAuditLine(value: unknown): GroupAuditLine | null {
+  if (!isObject(value)) return null;
+  const tsMs = finite(value.ts_ms) ?? finite(value.tsMs) ?? finite(value.ts) ?? null;
+  if (tsMs === null) return null;
+  const statusRaw = value.status;
+  const status =
+    typeof statusRaw === "number" && Number.isFinite(statusRaw)
+      ? statusRaw
+      : typeof statusRaw === "string" && /^\d+$/.test(statusRaw)
+        ? Number(statusRaw)
+        : null;
+  return {
+    tsMs,
+    kind: trimmed(value.kind) || "call",
+    deviceId: trimmed(value.device_id) || trimmed(value.deviceId),
+    tool: trimmed(value.tool),
+    status,
+    sentence: trimmed(value.sentence) || trimmed(value.detail) || trimmed(value.message),
+    caller: trimmed(value.caller) || "group",
+    tokenId: trimmed(value.token_id) || trimmed(value.tokenId)
+  };
+}
+
+export type GroupAuditRead =
+  | { kind: "ok"; lines: GroupAuditLine[] }
+  | { kind: "unavailable" }
+  | { kind: "failed"; reason: string };
+
+/** Read the group audit window (`GET /api/group/audit?limit=`). */
+export async function readGroupAudit(
+  limit = 50,
+  fetchFn: FetchLike = defaultFetch
+): Promise<GroupAuditRead> {
+  const answer = await groupRequest<unknown>(
+    `/api/group/audit?limit=${encodeURIComponent(String(limit))}`,
+    { method: "GET" },
+    fetchFn
+  );
+  if (answer.kind === "unavailable") return { kind: "unavailable" };
+  if (answer.kind === "failed") return { kind: "failed", reason: answer.reason };
+  const body = answer.value;
+  const raw = Array.isArray(body)
+    ? body
+    : isObject(body)
+      ? Array.isArray(body.lines)
+        ? body.lines
+        : Array.isArray(body.audit)
+          ? body.audit
+          : Array.isArray(body.rows)
+            ? body.rows
+            : []
+      : [];
+  return { kind: "ok", lines: raw.map(parseAuditLine).filter((entry): entry is GroupAuditLine => entry !== null) };
+}
+
+export type GroupToken = {
+  id: string;
+  name: string;
+  kind: string;
+  deviceIds: string[];
+  allowDestructive: boolean | null;
+  createdAtMs: number | null;
+  lastUsedMs: number | null;
+};
+
+function parseToken(value: unknown): GroupToken | null {
+  if (!isObject(value)) return null;
+  const id = trimmed(value.id);
+  if (id === "") return null;
+  const deviceIds = Array.isArray(value.device_ids)
+    ? value.device_ids.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  return {
+    id,
+    name: trimmed(value.name) || id,
+    kind: trimmed(value.kind) || (deviceIds.length > 0 ? "fleet" : "fleet"),
+    deviceIds,
+    allowDestructive: bool(value.allow_destructive),
+    createdAtMs: finite(value.created_at_ms) ?? finite(value.createdAtMs),
+    lastUsedMs: finite(value.last_used_ms) ?? finite(value.lastUsedMs)
+  };
+}
+
+export type GroupTokensRead =
+  | { kind: "ok"; tokens: GroupToken[] }
+  | { kind: "unavailable" }
+  | { kind: "failed"; status: number; reason: string };
+
+/** Read the group's AI-client tokens (`GET /api/group/tokens`). Admin-only at the host. */
+export async function readGroupTokens(fetchFn: FetchLike = defaultFetch): Promise<GroupTokensRead> {
+  const answer = await groupRequest<unknown>("/api/group/tokens", { method: "GET" }, fetchFn);
+  if (answer.kind === "unavailable") return { kind: "unavailable" };
+  if (answer.kind === "failed") return { kind: "failed", status: answer.status, reason: answer.reason };
+  const body = answer.value;
+  const raw = Array.isArray(body)
+    ? body
+    : isObject(body)
+      ? Array.isArray(body.tokens)
+        ? body.tokens
+        : Array.isArray(body.items)
+          ? body.items
+          : []
+      : [];
+  return { kind: "ok", tokens: raw.map(parseToken).filter((entry): entry is GroupToken => entry !== null) };
+}
+
+export type GroupEpoch =
+  | { kind: "ok"; fields: { label: string; value: string }[] }
+  | { kind: "unavailable" }
+  | { kind: "failed"; reason: string };
+
+/** Read the group's epoch / custody facts (`GET /api/group/epoch`). */
+export async function readGroupEpoch(fetchFn: FetchLike = defaultFetch): Promise<GroupEpoch> {
+  const answer = await groupRequest<unknown>("/api/group/epoch", { method: "GET" }, fetchFn);
+  if (answer.kind === "unavailable") return { kind: "unavailable" };
+  if (answer.kind === "failed") return { kind: "failed", reason: answer.reason };
+  const body = answer.value;
+  if (!isObject(body)) return { kind: "ok", fields: [] };
+  const fields: { label: string; value: string }[] = [];
+  const add = (label: string, value: unknown) => {
+    if (typeof value === "string" && value.trim() !== "") fields.push({ label, value: value.trim() });
+    else if (typeof value === "number" && Number.isFinite(value)) fields.push({ label, value: String(value) });
+    else if (typeof value === "boolean") fields.push({ label, value: value ? "yes" : "no" });
+  };
+  add("Epoch", body.epoch);
+  add("State", body.state);
+  add("Custody", body.custody ?? body.custody_state);
+  // `updated_at_ms` is Unix milliseconds: print the readable moment, never the raw 13-digit
+  // number. A string `updated_at` (or a malformed value) keeps the tolerant string spelling.
+  const updatedMs =
+    typeof body.updated_at_ms === "number" && Number.isFinite(body.updated_at_ms) ? body.updated_at_ms : null;
+  if (updatedMs !== null) fields.push({ label: "Updated", value: exactMoment(updatedMs) });
+  else add("Updated", body.updated_at_ms ?? body.updated_at);
+  return { kind: "ok", fields };
+}
+
+export type GroupActionResult =
+  | { kind: "ok"; value: unknown }
+  | { kind: "unavailable" }
+  | { kind: "failed"; status: number; reason: string };
+
+/** POST a group action and name the three outcomes the page draws differently. */
+export async function groupAction(
+  path: string,
+  body: unknown = {},
+  fetchFn: FetchLike = defaultFetch,
+  method = "POST"
+): Promise<GroupActionResult> {
+  const answer = await groupRequest<unknown>(
+    path,
+    {
+      method,
+      ...(method === "DELETE" ? {} : { body: JSON.stringify(body ?? {}) })
+    },
+    fetchFn
+  );
+  if (answer.kind === "unavailable") return { kind: "unavailable" };
+  if (answer.kind === "failed") return { kind: "failed", status: answer.status, reason: answer.reason };
+  return { kind: "ok", value: answer.value };
+}
+
+// ── Local MCP reads the shell itself needs ───────────────────────────────────────────────────
+
+export type LocalToolEntry = {
+  name: string;
+  description?: string;
+  destructive: boolean | null;
+};
+
+/**
+ * Read this machine's tools over the local page door (`POST /api/local/mcp` `tools/list`).
+ *
+ * The group/hub `/tools` registry route does not exist on the local entry, and the embedded
+ * fallback list has no destructive flags; `tools/list` is the device's own catalogue with
+ * `annotations.destructiveHint`, so the Tools tab draws the real machine surface on local scope.
+ */
+export async function readLocalToolList(fetchFn: FetchLike = defaultFetch): Promise<LocalToolEntry[]> {
+  let response: Response;
+  try {
+    response = await bounded(
+      fetchFn,
+      "/api/local/mcp",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+      },
+      LOCAL_TOOLS_REQUEST_MS
+    );
+  } catch (cause) {
+    throw new Error(`the local MCP door did not answer (${describeError(cause)})`);
+  }
+  let raw = "";
+  try {
+    raw = await response.text();
+  } catch {
+    raw = "";
+  }
+  let body: unknown = null;
+  try {
+    body = raw === "" ? null : (JSON.parse(raw) as unknown);
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    throw new Error(messageOf(body) ?? `the local MCP door answered HTTP ${response.status}`);
+  }
+  if (!isObject(body)) throw new Error("the local MCP door answered without a JSON-RPC body");
+  const rpcError = isObject(body.error) ? body.error : null;
+  if (rpcError !== null) throw new Error(trimmed(rpcError.message) || "the local MCP door refused tools/list");
+  const result = isObject(body.result) ? body.result : null;
+  const tools = result !== null && Array.isArray(result.tools) ? result.tools : null;
+  if (tools === null) throw new Error("the local MCP door answered without a tool list");
+  const entries: LocalToolEntry[] = [];
+  for (const value of tools) {
+    if (!isObject(value)) continue;
+    const name = trimmed(value.name);
+    if (name === "") continue;
+    const annotations = isObject(value.annotations) ? value.annotations : null;
+    const destructiveHint = annotations !== null ? bool(annotations.destructiveHint) : null;
+    const readOnlyHint = annotations !== null ? bool(annotations.readOnlyHint) : null;
+    const destructive =
+      destructiveHint !== null ? destructiveHint : readOnlyHint !== null ? !readOnlyHint : null;
+    const entry: LocalToolEntry = { name, destructive };
+    const description = trimmed(value.description);
+    if (description !== "") entry.description = description;
+    entries.push(entry);
+  }
+  return entries;
+}

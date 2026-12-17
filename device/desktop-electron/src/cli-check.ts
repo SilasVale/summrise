@@ -10,7 +10,7 @@
 // code they imply. WHAT IT DOES NOT: Electron. `main.ts` supplies the facts and creates the
 // window; every decision here is a pure function so `node --test` can pin it without a display.
 import * as path from "path";
-import { isHubEntryPage, isLocalEntryPage, validateOrigin } from "./hub-entry";
+import { isLocalEntryPage, validateOrigin } from "./hub-entry";
 
 /** The two one-shot checks this host answers. */
 export type CheckMode = "self-check" | "check-window";
@@ -107,12 +107,6 @@ export interface SelfCheckFacts {
   agentBase: string;
   devicePage: string;
   devicePageIsBaseOrigin: boolean;
-  /** The resolved hub origin (canonical, trailing slash) or null when none is configured. */
-  hubOrigin: string | null;
-  /** Which source decided the hub origin (`argv`/`env`/`session`/`file`/`default`). */
-  hubOriginSource: string;
-  /** A named reason when an explicit/recorded value was invalid or explicitly empty. */
-  hubOriginError?: string;
   /** The local entry base (`http://127.0.0.1:<device port>/`); `devicePage` is `<localEntry>`. */
   localEntry: string;
   policyConstantsOk: boolean;
@@ -155,17 +149,6 @@ function withUserinfo(url: string): string {
     return u.toString();
   } catch {
     return url;
-  }
-}
-
-/** A lookalike of the configured hub host: a prefix match would admit it, the parsed-origin
- *  tripwire must not. */
-function lookalikeHubOrigin(hubOrigin: string): string {
-  try {
-    const u = new URL(hubOrigin);
-    return `${u.protocol}//${u.hostname}.evil.example${u.port ? `:${u.port}` : ""}/`;
-  } catch {
-    return "https://console.saisi.online.evil.example/";
   }
 }
 
@@ -223,42 +206,17 @@ export function selfCheckItems(f: SelfCheckFacts): CheckItem[] {
   const userinfo = withUserinfo(f.devicePage);
   add("tripwire-rejects-userinfo", !isLocalEntryPage(userinfo, f.agentBase), true, userinfo);
 
-  // G7: THE HUB ORIGIN, THE LOCAL ENTRY AND THE HUB-SIDE TRIPWIRE. `hub-origin` and `entry-target`
-  // are reported, not failed; a configured hub whose tripwire predicate is broken IS required, so
-  // a bad allowlist cannot pass self-check silently. No hub fetch happens here.
-  const hub = typeof f.hubOrigin === "string" ? validateOrigin(f.hubOrigin) : null;
-  const hubConfigured = hub !== null;
-  const hubDetail = hubConfigured
-    ? `${hub} (source: ${f.hubOriginSource})`
-    : `not configured (source: ${f.hubOriginSource}${f.hubOriginError ? `: ${f.hubOriginError}` : ""})`;
-  add("hub-origin", !f.hubOrigin || hubConfigured, false, hubDetail);
+  // LOCAL-FIRST ENTRY: the main window loads this machine's local entry and falls back to the
+  // offline page. There is no hub/public-console origin in the desktop runtime, so no origin is
+  // preferred and no hub tripwire exists. The informational `hub-origin` item name stays because
+  // the installer probe reads it (`Get-CheckItem 'hub-origin'`); it reports the retired state.
+  add("hub-origin", true, false, "not configured (local-first; the hub entry is retired)");
   add("local-entry", localEntryShapeOk(f.localEntry), true, f.localEntry);
   add(
     "entry-target",
     true,
     false,
-    hubConfigured
-      ? `hub ${hub} preferred; local ${f.localEntry} fallback`
-      : `local ${f.localEntry} (no hub configured)`,
-  );
-  const hubLookalike = hubConfigured ? lookalikeHubOrigin(hub) : "(not configured)";
-  add(
-    "hub-tripwire-admits-hub-origin",
-    hubConfigured ? isHubEntryPage(hub, hub) : true,
-    hubConfigured,
-    hubConfigured ? hub : "hub origin not configured",
-  );
-  add(
-    "hub-tripwire-rejects-lookalike",
-    hubConfigured ? !isHubEntryPage(hubLookalike, hub) : true,
-    hubConfigured,
-    hubLookalike,
-  );
-  add(
-    "hub-tripwire-rejects-foreign",
-    hubConfigured ? !isHubEntryPage("https://example.com/", hub) : true,
-    hubConfigured,
-    "https://example.com/",
+    `local ${f.localEntry} when it answers; offline page otherwise`,
   );
 
   // TRANSITION PAYLOAD: the helper is the Electron host's native child. It is reported; it does

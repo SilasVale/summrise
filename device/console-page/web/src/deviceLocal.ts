@@ -18,6 +18,7 @@
  * still re-authorizes per request.
  */
 
+import type { Session } from "./api";
 import { fetchWithTimeout } from "./net/timeouts";
 
 export const DEVICE_LOCAL_PREFIX = "/console-app";
@@ -47,6 +48,7 @@ export function isDeviceLocalEntry(pathname: string): boolean {
  * answers. A console-served copy never receives the token and stays non-local.
  */
 export function isDeviceLocalPath(pathname: string): boolean {
+  if (localScopeConfirmed) return true;
   if (cachedPanelToken !== null) return true;
   return onLegacyMount(pathname);
 }
@@ -55,6 +57,46 @@ type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 let cachedPanelToken: string | null = null;
 let inflight: Promise<string | null> | null = null;
+/**
+ * The local-first entry's one scope signal, set from `/session`'s `scope: "local"` by the page
+ * shell. It is not a credential: every local route still re-authorizes by loopback peer + Host +
+ * same-origin. It exists so the device-local sub-features of the reused tabs recognise the local
+ * origin even though the retired panel bootstrap answers 404 there.
+ */
+let localScopeConfirmed = false;
+
+/** Record what `/session` said this origin is. The hub entry passes `false` (or nothing). */
+export function noteLocalScope(scope: "local" | "hub" | undefined): void {
+  localScopeConfirmed = scope === "local";
+}
+
+/** True once `/session` confirmed the local-first scope on this origin. */
+export function isLocalScope(): boolean {
+  return localScopeConfirmed;
+}
+
+/**
+ * Whether this boot is the local-first entry, from the `/session` answer alone.
+ *
+ * The local-first page serves `/session` with `scope: "local"` on this machine's own loopback
+ * origin; the legacy hub page and any console-served page answer without that scope. The boot
+ * reads this before the retired entry-identity / panel-bootstrap probes: a local-first origin has
+ * neither route, so asking for them was two 404s on every load. A refusal, timeout or malformed
+ * answer is `null` and the boot keeps the hub reads; the page's own `/session` read still names
+ * the failure.
+ */
+export async function probeLocalFirstSession(
+  fetchFn: FetchFn = (input, init) => fetchWithTimeout(input, init, "bootstrap"),
+): Promise<Session | null> {
+  try {
+    const response = await fetchFn("/session", { headers: { accept: "application/json" } });
+    if (!response.ok) return null;
+    const body = (await response.json()) as Partial<Session>;
+    return body.scope === "local" ? (body as Session) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The bootstrapped panel token, once fetched; null until then or when refused. */
 export function deviceLocalPanelToken(): string | null {
@@ -113,4 +155,5 @@ async function bootstrapOnce(fetchFn: FetchFn): Promise<string | null> {
 export function resetDeviceLocalBootstrapForTest(): void {
   cachedPanelToken = null;
   inflight = null;
+  localScopeConfirmed = false;
 }

@@ -90,11 +90,17 @@ export function useDialogIsolation(ref: RefObject<HTMLElement | null>, top: bool
 export function Modal({
   title,
   children,
-  onClose
+  onClose,
+  initialFocus
 }: {
   title: string;
   children: React.ReactNode;
   onClose: () => void;
+  /**
+   * Optional element to focus when the dialog opens. Default is the first focusable control; a
+   * dialog whose first action is destructive or consequential passes its neutral Close instead.
+   */
+  initialFocus?: RefObject<HTMLElement | null>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // The caller's `onClose` is usually an inline arrow with a new identity every render, so the
@@ -117,7 +123,7 @@ export function Modal({
     lastFocused.current ??= document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = ref.current;
     const focusable = () => getSequentialFocusable(dialog);
-    (focusable()[0] ?? dialog)?.focus();
+    (initialFocus?.current ?? focusable()[0] ?? dialog)?.focus();
 
     const onKey = (event: KeyboardEvent) => {
       if (!topRef.current) return;

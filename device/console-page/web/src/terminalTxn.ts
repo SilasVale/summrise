@@ -30,6 +30,7 @@
 // and transaction reaper (24 h); the next page creates a fresh hidden session rather than riding a
 // listed one.
 import { sendToolCall, ToolError, type CallOptions, type Grant } from "./terminal";
+import { transportFor } from "./localDoor";
 
 /** The purpose the device records for the page's hidden work transaction. */
 export const PAGE_TXN_PURPOSE = "the operator's page work on this machine";
@@ -103,7 +104,7 @@ export function pageTxnNeeded(name: string, args: Record<string, unknown>): bool
   return true;
 }
 
-type Opened = { sessionId: string; txnId: string };
+type Opened = { sessionId: string | null; txnId: string };
 
 type ReleaseOptions = { keepalive?: boolean; reason?: string };
 
@@ -186,7 +187,7 @@ function clearIdle(entry: UmbrellaEntry): void {
 
 function scheduleIdle(entry: UmbrellaEntry): void {
   clearIdle(entry);
-  if (entry.released || entry.busy > 0 || entry.sessionId === null || entry.txnId === null) return;
+  if (entry.released || entry.busy > 0 || entry.txnId === null) return;
   entry.idleTimer = setTimeout(() => {
     entry.idleTimer = null;
     void releasePageTxn(entry.deviceId, { reason: "idle" });
@@ -311,6 +312,59 @@ async function beginOn(entry: UmbrellaEntry): Promise<BeginOutcome> {
 }
 
 /**
+ * The local-first page's work transaction: one device-scope record on this machine.
+ *
+ * `POST /api/local/mcp` is the device's `Caller::Owner` door, so a Required no-session call
+ * (`files.*`, `runs.exec`, `browser.*`, `memory.*`, `plugins.*`, `monitor.*`, `system.*`) rides a
+ * device-scope `txn.begin {purpose}` — no hidden shell and no session-bound record, which is the
+ * shape the install door admits. The purpose is the page's own so a lost begin can be adopted and
+ * another actor's record is never ridden.
+ */
+async function openLocalUmbrella(entry: UmbrellaEntry): Promise<Opened> {
+  try {
+    const raw = await sendToolCall(entry.grant, "txn.begin", { purpose: PAGE_TXN_PURPOSE });
+    const answer = parseAnswer(raw) as { txn?: unknown } | undefined;
+    if (answer === undefined || answer === null || typeof answer.txn !== "string" || answer.txn === "") {
+      throw new Error("The machine did not return a transaction for the page's work.");
+    }
+    entry.txnId = answer.txn;
+    return { sessionId: null, txnId: answer.txn };
+  } catch (cause) {
+    if (isTxnAlreadyOpen(cause)) {
+      const data =
+        cause instanceof ToolError
+          ? (cause.resultData as { txn?: unknown; purpose?: unknown } | undefined)
+          : undefined;
+      if (
+        data !== undefined &&
+        data !== null &&
+        typeof data.txn === "string" &&
+        data.txn !== "" &&
+        data.purpose === PAGE_TXN_PURPOSE
+      ) {
+        entry.txnId = data.txn;
+        return { sessionId: null, txnId: data.txn };
+      }
+    }
+    throw cause;
+  }
+}
+
+async function ensureLocalUmbrella(entry: UmbrellaEntry): Promise<Opened> {
+  if (entry.txnId !== null && entry.opening === null) {
+    return { sessionId: null, txnId: entry.txnId };
+  }
+  if (entry.opening !== null) return entry.opening;
+  const target = entry;
+  const opening = openLocalUmbrella(target).finally(() => {
+    if (target.opening === opening) target.opening = null;
+    if (target.released && target.busy === 0) void finishRelease(target);
+  });
+  target.opening = opening;
+  return opening;
+}
+
+/**
  * Establish the entry's session + working transaction.
  *
  * A session we already own is re-used first (after an idle/txn failure cleanup, or a lost begin):
@@ -350,6 +404,7 @@ async function openUmbrella(entry: UmbrellaEntry): Promise<Opened> {
 
 async function ensureUmbrella(grant: Grant): Promise<Opened> {
   const entry = entryFor(grant);
+  if (transportFor(grant.deviceId) === "local") return ensureLocalUmbrella(entry);
   if (entry.sessionId !== null && entry.txnId !== null && entry.opening === null) {
     return { sessionId: entry.sessionId, txnId: entry.txnId };
   }
@@ -369,6 +424,20 @@ async function ensureUmbrella(grant: Grant): Promise<Opened> {
  * one is returned without another begin.
  */
 async function recoverUmbrella(entry: UmbrellaEntry, staleTxnId: string): Promise<Opened> {
+  if (transportFor(entry.deviceId) === "local") {
+    if (entry.txnId !== null && entry.txnId !== staleTxnId) {
+      return { sessionId: null, txnId: entry.txnId };
+    }
+    if (entry.txnId === staleTxnId) entry.txnId = null;
+    if (entry.opening !== null) return entry.opening;
+    const target = entry;
+    const opening = openLocalUmbrella(target).finally(() => {
+      if (target.opening === opening) target.opening = null;
+      if (target.released && target.busy === 0) void finishRelease(target);
+    });
+    target.opening = opening;
+    return opening;
+  }
   if (entry.txnId !== null && entry.txnId !== staleTxnId && entry.sessionId !== null) {
     return { sessionId: entry.sessionId, txnId: entry.txnId };
   }
@@ -386,11 +455,34 @@ async function recoverUmbrella(entry: UmbrellaEntry, staleTxnId: string): Promis
 async function finishRelease(entry: UmbrellaEntry): Promise<void> {
   clearIdle(entry);
   const sessionId = entry.sessionId;
+  const txnId = entry.txnId;
   entry.sessionId = null;
   entry.txnId = null;
-  if (sessionId === null) return;
-  forgetHiddenSession(entry.deviceId, sessionId);
-  await closeHiddenSession(entry.grant, sessionId, entry.releaseKeepalive);
+  if (sessionId !== null) {
+    forgetHiddenSession(entry.deviceId, sessionId);
+    await closeHiddenSession(entry.grant, sessionId, entry.releaseKeepalive);
+    return;
+  }
+  // The local page's device-scope record has no hidden session to close; the owner's cleanup is
+  // its own abort, which ends the working record without reverting anything it did.
+  if (txnId !== null && transportFor(entry.deviceId) === "local") {
+    try {
+      await sendToolCall(
+        entry.grant,
+        "txn.abort",
+        {
+          txn: txnId,
+          reason:
+            entry.releaseReason === "idle"
+              ? "the operator page's work transaction was idle"
+              : "the operator page released its work transaction"
+        },
+        { keepalive: entry.releaseKeepalive }
+      );
+    } catch {
+      /* best effort: the device's own transaction reaper ends an unreachable record */
+    }
+  }
 }
 
 function finishAction(entry: UmbrellaEntry): void {

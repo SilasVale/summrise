@@ -78,13 +78,12 @@ test("wiring matches text signatures and package regexes, and rejects a real mis
   assert.equal(isWired([{ kind: "text", value: "summrise-console-page" }], commands), true);
   assert.equal(isWired([{ kind: "regex", value: "(^|\\s)-p\\s+summrise-console-page(\\s|$)" }], commands), true);
   assert.equal(isWired([{ kind: "regex", value: "(^|\\s)-p\\s+summrise-console(\\s|$)" }], commands), false);
-  assert.equal(isWired([{ kind: "text", value: "screenshot.mjs" }], commands), false);
+  assert.equal(isWired([{ kind: "text", value: "old-screenshot.mjs" }], commands), false);
 });
 
 test("gate signatures are derived from the command's own words", () => {
-  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:browser")), "run: npm run gate:browser"), true);
-  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:device")), "run: npm run gate:device"), true);
-  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:device")), "run: npm run gate:browser"), false);
+  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:local")), "run: npm run gate:local"), true);
+  assert.equal(isWired(gateSignatures(parseCommand("npm run gate:local")), "run: npm run gate:old"), false);
   assert.equal(isWired(gateSignatures(parseCommand("npm test")), "run: npm test"), true);
   assert.equal(
     isWired(gateSignatures(parseCommand("cargo test -p summrise-console-page")), "cargo test -p summrise-console-page"),
@@ -105,6 +104,31 @@ test("the map holds on the real docs, and a synthetic miss is a failure", () => 
   assert.equal(layout.gate, true);
   assert.equal(layout.wired, true);
   assert.equal(missing.exists, false);
+});
+
+test("the new static gates must be wired whenever a doc names them", () => {
+  const sources = [
+    {
+      doc: "AGENTS.md",
+      text:
+        "`node scripts/check-no-console.mjs`, `node scripts/check-brand-assets.mjs` and " +
+        "`node --test scripts/check-no-console.test.mjs`, plus `node --test landing/check.test.mjs`"
+    }
+  ];
+  const unwired = buildMap({ sources, wiring: "run: node scripts/other.mjs" });
+  assert.equal(unwired.rows.filter((row) => row.gate).length, 4);
+  assert.equal(unwired.rows.filter((row) => row.gate && !row.wired).length, 4);
+
+  const wired = buildMap({
+    sources,
+    wiring: [
+      "run: node scripts/check-no-console.mjs",
+      "run: node --test scripts/check-no-console.test.mjs",
+      "run: node scripts/check-brand-assets.mjs",
+      "run: node --test landing/check.test.mjs"
+    ].join("\n")
+  });
+  assert.equal(wired.rows.filter((row) => row.wired).length, 4);
 });
 
 test("pathExists is rooted at the repository root", () => {

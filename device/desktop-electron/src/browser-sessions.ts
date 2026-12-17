@@ -98,7 +98,7 @@ export function browserOpen(url?: string): { ok: true; id: string; url: string; 
   const id = browserId(Date.now());
   const bw = new BrowserWindow({
     width: 1100, height: 750, title: `Summrise Browser — ${target}`,
-    ...windowChrome("session"),
+    ...windowChrome(),
     ...(deps().windowIcon() ? { icon: deps().windowIcon() } : {}),
     // review #6/#7: these windows load ARBITRARY internet pages. contextIsolation
     // on + nodeIntegration off + NO preload = zero Node/bridge surface (the

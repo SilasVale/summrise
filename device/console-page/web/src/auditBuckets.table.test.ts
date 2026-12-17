@@ -9,7 +9,7 @@ import type { AuditLine } from "./api";
  * **ONE TABLE OF CASES, BOTH SIDES RUN IT (the forty-fifth list, item 2).**
  *
  * `is_client_call` lives in `device/console/src/audit.rs` and is re-implemented here; the two agree
- * today only because nobody has changed one alone. `docs/superpowers/specs/audit-buckets.json` is the
+ * today only because nobody has changed one alone. `docs/contracts/audit-buckets.json` is the
  * rule as CASES, and the Rust test `the_bucketing_rule_is_the_shared_table` reads the same file. A
  * case one side answers differently is drift, and it fails in whichever repo changed.
  *
@@ -20,7 +20,7 @@ import type { AuditLine } from "./api";
 // directory — the same hop the layout contract's test uses to reach the repo's specs.
 const TABLE = JSON.parse(
   readFileSync(
-    path.join(__dirname, "..", "..", "..", "..", "docs", "superpowers", "specs", "audit-buckets.json"),
+    path.join(__dirname, "..", "..", "..", "..", "docs", "contracts", "audit-buckets.json"),
     "utf8"
   )
 ) as {

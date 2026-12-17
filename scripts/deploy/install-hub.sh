@@ -6,7 +6,7 @@
 # role.json, enables (but NEVER starts) summrise-hub.service. The unit is rendered from the
 # packaging template with the release facts (`--release-version`, `--release-sha`,
 # `--release-channel`) so `/health.version` reports `$VERSION`; the hub must not start before the
-# control store is migrated and designated (deploy/runbooks/control-store-migration.md).
+# control store is migrated and designated (the removed M6 migration runbook (git history)).
 #
 # It deliberately does not: create or edit `/var/lib/summrise` (the static mirror root), touch
 # custody contents or the operator token, start the service, install broker/relay, or edit nginx.
@@ -431,7 +431,7 @@ fi
 
 cat <<EOF
 install-hub: OK
-next steps (see deploy/runbooks/control-store-migration.md):
+next steps (see the removed M6 migration runbook (git history)):
   1. place custody files under $DATA_DIR/secrets (0600, owner $SERVICE_USER): epoch-$MIN_EPOCH.seed/.cert.json
      and the public root anchor at ${ANCHOR_TARGET:-$DATA_DIR/secrets/root.pub} unless --no-root-anchor
   2. copy the 7 console state files into $DATA_DIR/$STORE_DIR with scripts/deploy/migrate-control-state.py

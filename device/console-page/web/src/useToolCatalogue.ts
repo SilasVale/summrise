@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, HttpError, type ToolInfo } from "./api";
+import { readLocalToolList } from "./localApi";
+import { localDoorActive } from "./localDoor";
 
 // The page's one tool catalogue: the console's static registry at `GET /tools` (D1/O21). No
 // per-machine read exists any more — the embedded copy below is the fallback that keeps the forms
@@ -98,10 +100,24 @@ function failureSentence(cause: unknown): string {
 function readRegistry(): Promise<CatalogueTool[]> {
   if (inFlight) return inFlight;
   const mine = generation;
-  const pending = api
-    .tools()
-    .then((served) => {
-      const tools = mapServed(served);
+  // The local-first page has no `/tools` registry route: the machine's own MCP `tools/list` is the
+  // catalogue, and it carries the destructive hint in `annotations` (the fallback list cannot).
+  const source: Promise<CatalogueTool[]> = localDoorActive()
+    ? readLocalToolList().then((served) =>
+        served.map((entry) => {
+          const tool: CatalogueTool = {
+            name: entry.name,
+            destructive: entry.destructive,
+            capability: capabilityOf(entry.name),
+            source: "builtin"
+          };
+          if (typeof entry.description === "string") tool.description = entry.description;
+          return tool;
+        })
+      )
+    : api.tools().then(mapServed);
+  const pending = source
+    .then((tools) => {
       if (mine === generation && tools.length > 0) cached = tools;
       return tools;
     })

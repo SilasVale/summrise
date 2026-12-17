@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isLocalScope } from "./deviceLocal";
 import { addWatch, monitorFailure, probeNow, readMonitors, removeWatch, type MonitorTarget } from "./monitorApi";
 import type { Grant } from "./terminal";
 import { Notice } from "./ui/Notice";
@@ -15,6 +16,8 @@ import { Notice } from "./ui/Notice";
  * The page names those consequences before the operator acts.
  */
 export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
+  // The local-first page has no console: say "this page" where the hub card says "the console".
+  const local = isLocalScope();
   const [targets, setTargets] = useState<MonitorTarget[] | null>(null);
   const [interval, setInterval] = useState<number | null>(null);
   // The page's sentence, and the route's own answer kept as the notice's title.
@@ -185,7 +188,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
               {writing ? "Saving…" : "Start watching"}
             </button>
             <p className="hint">
-              The watch lives on the machine and survives a restart. The console only asks it to be made.
+              {local
+                ? "The watch lives on the machine and survives a restart. This page only asks for it to be made."
+                : "The watch lives on the machine and survives a restart. The console only asks it to be made."}
             </p>
           </form>
         </details>
@@ -309,7 +314,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       )}
       {props.online === false && targets !== null && (
         <p className="hint">
-          The machine is offline — this is the last watch list the console could read.
+          {local
+            ? "The machine is offline — this is the last watch list this page could read."
+            : "The machine is offline — this is the last watch list the console could read."}
         </p>
       )}
         </div>

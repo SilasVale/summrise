@@ -3,84 +3,137 @@
 The public face of the product: `public/` is the whole site, deployed as static assets on
 Cloudflare Workers at **https://summrise.saisi.online**.
 
+> **State at the 2026-12-17 slice-1 pass.** The local-first copy, the light N3b brand marks and the
+> fingerprinted assets are final in the working tree: the favicon is the light mark under its
+> content hash, the social card was re-rendered from `og.html` with the light mark, and the page
+> checks, the negative suite, the layout gate and fingerprint idempotence pass on this tree.
+> **The tree is not deployed yet.** Live `summrise.saisi.online` is the earlier local-first deploy
+> (Cloudflare worker version `c88104a1…`), whose index still serves the pre-light favicon
+> (`ecac70f931`) and pre-light OG (`66f45358aa`). Do not call the light-brand landing live until
+> the Lead deploys and the live index, favicon and OG bytes match this tree; deploy is the Lead's
+> or operator's action.
+
 ## Why this is not Rust
 
-The repository's rule is "prefer Rust", and the console's pages are Rust because they are rendered
-from the product's own state. This page is the opposite: it has no state, no session and no
-authentication, and its whole job is to be a document a CDN can serve without a process. A Rust
-server here would add a runtime, a deploy and a failure mode to buy nothing. What the rule buys —
-a check that runs where the other end runs — is `check.mjs`, wired into `ci.yml`'s `landing` job.
+The repository's rule is "prefer Rust": the local page's pure decisions are Rust/wasm because the
+page is rendered from the product's own state. This page is the opposite: it has no state, no
+session and no authentication, and its whole job is to be a document a CDN can serve without a
+process. A Rust server here would add a runtime, a deploy and a failure mode to buy nothing. What
+the rule buys — a check that runs where the other end runs — is `check.mjs`, wired into
+`ci.yml`'s `landing` job and the `landing-deploy` workflow.
 
 ## What is here
+
+The names below are the current tree (2026-12-17). `fingerprint.mjs` rewrites the hashed infix of
+every asset and every reference in the page, `og.html`, this README, `check.mjs` and
+`render-og.sh`.
 
 ```
 public/
   index.html          the page: English in the markup, so it renders without JavaScript
-  assets/site.41830c2efc.css     the stylesheet; light and dark tokens match device/ui
-  assets/site.25b34c2b05.js      language switch, newest-release lookup, per-file size/version, sticky nav
-  assets/lang-zh.6cdb5127c3.js   the Chinese strings, one dictionary
-  assets/console-home.47f21fcaba.png       the console's Home, captured from the live console, labelled sample data
-  assets/console-home-720.6f6c3876b7.webp  small-screen variant (srcset; loading="lazy")
-  assets/panel-hero-redacted.7e1c26301f.png  the hero's real active panel render, redacted (capture-hero.sh)
-  assets/activity-redacted.b8776750c3.png  a real AI-activity crop, redacted (capture-activity.mjs)
-  assets/og.66f45358aa.png       1200x630 social card, rendered from og.html
+  assets/site.c824bea66e.css     the stylesheet; light and dark tokens match device/ui
+  assets/site.610df8d232.js      language switch, newest-release lookup, per-file size/version, sticky nav
+  assets/lang-zh.46a4ad7f03.js   the Chinese strings, one dictionary
+  assets/favicon.f14f542bed.svg  the light N3b brand mark, 48-square SVG; content hash matches the name
+  assets/local-page-preview.a9708f405f.png  design preview of the local-first page (hero, #local group panel)
+  assets/activity-redacted.b8776750c3.png   real AI-activity crop, redacted; pre-local-first panel render
+  assets/og.3d3c9fb2a7.png       1200x630 social card, rendered from og.html
   assets/manifest.json  content-addressed name map (written by fingerprint.mjs)
   _headers            cache policy: the page revalidates, assets are immutable
-check.mjs             the gate: translations, anchors, assets, contrast (light+dark), social card
+og.html               the social card: page tokens, hero copy, light N3b mark, miniature local page
+render-og.sh          re-renders the social card from og.html, then runs fingerprint.mjs
+check.mjs             the gate: translations, anchors, assets, light brand marks, contrast, social card
+check.test.mjs        the gate's negative tests (unmodified page, placeholders, retired console link, dark brand tile)
 fingerprint.mjs       content-addresses the assets and rewrites every reference
-render-og.sh          re-renders public/assets/og.66f45358aa.png from og.html
-capture-hero.sh       regenerates the hero image from the real panel, offline
-capture-activity.mjs  regenerates the activity crop from the same real panel, offline
-redact-panel.mjs      redaction + S5 skin; refuses to emit a credential-shaped capture
 wrangler.jsonc        the Worker: static assets only, plus the custom domain
 ```
 
-The filenames shown here are the source names. After `node fingerprint.mjs` they carry a
-`<sha256:10>` infix; `manifest.json` records the mapping.
+`local-page-preview.a9708f405f.png` is a **labelled design preview** of the approved local-first
+page, not a screenshot of a running build: sample machine `DESKTOP-STUDIO`, sample group “home”,
+no real hostnames or IPs. `activity-redacted.b8776750c3.png` is a real redacted crop from the
+pre-local-first server-rendered panel; it is retained until the new local page gets a captured
+activity crop, and the page labels it as a local panel render with a fixture session.
 
 ## Preview it
 
 ```bash
-python3 -m http.server 8080 --directory public --bind 127.0.0.1
-# http://127.0.0.1:8080/          English (the default)
-# http://127.0.0.1:8080/?lang=zh  Chinese
+python3 -m http.server 8080 --directory landing/public --bind 127.0.0.1
+# http://127.0.0.1:8080/           English (the default)
+# http://127.0.0.1:8080/?lang=zh   Chinese
 ```
 
 Loopback only, deliberately: no process in this repository listens on a non-loopback socket.
 
 ## Check it
 
+Run from the repository root:
+
 ```bash
-node check.mjs
+node landing/check.mjs
+node --test landing/check.test.mjs
+CHROME=/path/to/chrome node scripts/layout-gate.mjs landing/public 390 768 1280
+node landing/fingerprint.mjs          # twice; the second run must say 0 renamed
 ```
 
-It fails on: a string that exists in only one language (either direction), a duplicate id, an anchor
-that points at nothing, a referenced file that is missing, a missing title or description, a
-placeholder left in the page, a text colour under WCAG AA 4.5:1 on the surface it is actually drawn
-on (in **both** light and dark tokens), a missing download row / lazy console image / no-JS pending
-state, or a social card that is not 1200x630.
+`layout-gate.mjs` needs Chrome/Chromium: CI installs Chromium, and a local run without a system
+browser sets `CHROME` (the Playwright Chromium under `~/.cache/ms-playwright` works).
 
-The contrast list is not decoration. Before it existed, `--faint` measured **3.31:1** on the paper —
-the meta line, the kickers and the captions, all of them small text. The measurement is what moved it
-to `#6f6a60` (4.90:1), and re-introducing `#8a867d` fails the gate with that number in the message.
+`check.mjs` (CI `landing` job, `landing-deploy`, and `scripts/pre-push-gates.sh`) fails on: a
+string that exists in only one language (either direction), a duplicate id, an anchor that points
+at nothing, a referenced file that is missing, a missing title or description, the wrong brand
+mark (the header and footer must carry the light N3b tile, the SVG favicon must be the light
+48-square mark, and a dark tile is rejected), placeholder text, a missing download row / hero
+preview image / lazy activity image / no-JS pending state, a text colour under WCAG AA 4.5:1 on
+the surface it is actually drawn on (in **both** light and dark tokens; the current count is 26
+text pairs and 4 non-text pairs), a social card that is not 1200x630 with `og:image` and
+`twitter:image` pointing at the current card, or any `console.saisi.online` reference. On the
+current tree it reports: 127 strings in two languages, 34 ids, 26 contrast pairs >= 4.5:1 in light
+and dark, 4 non-text pairs >= 3:1.
+
+`check.test.mjs` is the gate's own negative suite: the unmodified page passes, placeholder words
+are rejected in any letter case, a retired console link is rejected and a dark brand tile is
+rejected (4 tests). It is **not wired** into `ci.yml` or `landing-deploy` at this pass (check the
+workflow before relying on CI to run it); run it manually until the landing-gate wiring adds it.
+`layout-gate.mjs` is the CI landing job's phone/tablet/desktop check (390/768/1280): a page that
+scrolls sideways fails (3 cells, 0 failures on the current tree). `fingerprint.mjs` is
+idempotent: two runs must print the same line and the second must say `0 renamed` (the local
+pre-push guard checks both); on the current tree both runs say `7 assets, 0 renamed`.
+
+The contrast list is not decoration. Before it existed, `--faint` measured **3.31:1** on the paper
+— the meta line, the kickers and the captions, all of them small text. The measurement is what
+moved it to `#6f6a60` (4.90:1), and re-introducing `#8a867d` fails the gate with that number in
+the message.
 
 ## Change the copy
 
-English is the default and lives in `index.html`; Chinese lives in `assets/lang-zh.6cdb5127c3.js`. A translatable
-element carries `data-i18n="key"`, and the gate refuses a key on only one side:
+English is the default and lives in `index.html`; Chinese lives in
+`assets/lang-zh.46a4ad7f03.js`. A translatable element carries `data-i18n="key"`, and the gate
+refuses a key on only one side:
 
 1. add `data-i18n="section.thing"` to the element in `index.html`, with its English text as content;
-2. add `"section.thing": "……"` to `lang-zh.6cdb5127c3.js`.
+2. add `"section.thing": "……"` to `assets/lang-zh.46a4ad7f03.js`.
 
-HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's
-`<span class="sun">` survive translation. The document title and meta description are the two
-strings the switch cannot reach through the markup; they live in `lang-zh.6cdb5127c3.js` as `meta.title` and
-`meta.description` and `site.25b34c2b05.js` applies them.
+HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's inline
+`<svg>` survive translation. The document title and meta description are the two strings the
+switch cannot reach through the markup; they live in `assets/lang-zh.46a4ad7f03.js` as
+`meta.title` and `meta.description` and `assets/site.610df8d232.js` applies them.
 
-The page's story is deliberately **what ships today**: signed published releases, a local-first
-device with one MCP endpoint, terminal/files/browser tools, a call record and takeover, and a
-separate console operator view. It does not advertise features gated behind `SUMMRISE_OPS_STREAM`
-(off by default), nor claim the managed-pack-on-update defect is fixed.
+The page's story is the approved **local-first** product: one local page on `127.0.0.1` with six
+Machine tabs and Fleet only when joined; a private, self-hosted group; one MCP door (`/mcp` this
+machine, `/mcp/all` the group); a record of every call and takeover on the same terminal or
+screen; no account, no vendor cloud and no public console. It does not advertise features gated
+behind `SUMMRISE_OPS_STREAM` (off by default), and it carries no console operator view or
+`console.saisi.online` link — `check.mjs` refuses the retired origin.
+
+**Deploy timing.** The copy describes the approved local-first product, which is ahead of the
+published releases: at the 2026-12-17 audit the newest non-draft GitHub release was still
+**v2.0.50** (published 2026-12-14, pre-local-first), 2.1.0 is held and obsolete, and 2.2.0 is the
+canary target. The 2.2.0 canary v1 boundaries are narrower than the product copy: `vm2` is the
+group host, existing devices join, Create a group is deferred (`409 group_host_required`),
+fresh-device enrolment is deferred, host-private `/mcp/all` is deferred (the local `/mcp/all`
+gateway stays), and console teardown follows the canary. Deploy the page only with a release that
+backs the copy; deploy timing is the Lead's / operator's call. See
+[`docs/design/2026-12-17-local-first-status.md`](../docs/design/2026-12-17-local-first-status.md).
 
 ## Nothing is a hardcoded number that can be fetched
 
@@ -89,58 +142,83 @@ the exact asset names, their sizes and their links from it. The fetch is bounded
 is unreachable, every link still points at the releases page and the status says so — a page that
 prints a version somebody typed would lie after the next release.
 
-Measured 2026-12-05 (a snapshot, not a current claim: newer canaries have shipped since): the newest
-non-draft release was **v2.0.42** (canary, published 2026-12-04), whose setup asset was
-`SummriseSetup-2.0.42-canary.exe` (187,174,165 B ≈ 178.5 MB). The page never hardcodes either
-number; the screenshot fixture used for review mirrors these API facts.
+At the 2026-12-17 audit the newest non-draft release was **v2.0.50**, whose setup asset was
+`SummriseSetup-2.0.50-canary.exe` (109,185,187 B ≈ 104.1 MiB). That is a snapshot, not a current
+claim: newer releases may have shipped since, and the page never hardcodes either number.
 
 ## Fingerprint and cache
 
 ```bash
-node fingerprint.mjs     # hashes asset bytes, renames files, rewrites references, writes manifest.json
+node landing/fingerprint.mjs
 ```
 
-Run it **after any CSS/JS/image edit** and commit the rewritten references together with the new
-asset names. `_headers` gives `/assets/*` a year of immutable caching and keeps `/index.html` on
-`must-revalidate`; without the hash, an immutable cache would pin an old stylesheet forever.
-Re-running with unchanged bytes is a no-op.
+Run it **after any CSS/JS/image/favicon/OG edit** and commit the rewritten references together
+with the new asset names. `_headers` gives `/assets/*` a year of immutable caching and keeps
+`/index.html` on `must-revalidate`; without the hash, an immutable cache would pin an old
+stylesheet forever. Re-running with unchanged bytes is a no-op.
+
+`fingerprint.mjs` rewrites every reference in `public/index.html`, `og.html`, `check.mjs`,
+`render-og.sh` and this README. It does **not** rewrite the repository-root `README.md`, whose
+hero image points at `landing/public/assets/local-page-preview.a9708f405f.png`; if a preview
+replacement or asset pass renames that file, update the root README by hand. The preview file's
+current hash (`a9708f405f`) already matches both the root README and this tree.
 
 ## Render the social card
 
 ```bash
-./render-og.sh          # needs Chrome/Chromium; writes public/assets/og.66f45358aa.png
+./landing/render-og.sh          # needs Chrome/Chromium; writes the current OG asset, then fingerprints
+CHROME=/path/to/chrome ./landing/render-og.sh
 ```
 
-`og.html` carries the page's S5 tokens and the current hero copy, with the logo unchanged. The
-meta block in `index.html` points at `/assets/og.66f45358aa.png` and declares 1200x630 plus an image alt.
-Re-run `fingerprint.mjs` after regenerating it.
+`og.html` is the 1200x630 card: the page's light tokens and hero copy, the light N3b mark, and a
+miniature of the local-first page (six Machine tabs, Fleet group “home” when joined, the record
+row and `/mcp` + `/mcp/all`). It is a hand-built miniature, not a screenshot. `render-og.sh` writes
+the PNG the manifest currently names and then runs `fingerprint.mjs`, so new bytes replace the old
+hash instead of leaving two cards; `check.mjs` pins `og:image`/`twitter:image` to the current card
+and requires 1200x630. `CHROME` wins when set; otherwise the script prefers the locked Playwright
+headless shell (the full Chrome `--screenshot` CLI can hang in a headless container), then a
+system Chrome/Chromium. The card is deterministic: with an unchanged `og.html` a re-run rewrites
+the same bytes and fingerprints to `0 renamed`. The current card is `assets/og.3d3c9fb2a7.png`
+(1200x630, 111,948 B), rendered from the light-mark `og.html`.
 
-## Capture the images
+## Brand: one light mark
 
-```bash
-./capture-hero.sh       # writes public/assets/panel-hero-redacted.7e1c26301f.png
-node capture-activity.mjs     # writes public/assets/activity-redacted.b8776750c3.png
-```
+The unified brand mark is the **light** N3b symbol — white rounded tile `#FFFFFF`, ink border and
+squared S `#121214`, orange sun arc `#e8590c` — canonical at
+`device/console-page/web/src/logo.svg`. The landing uses it in the header and footer brand links,
+the favicon (`width/height 48`, `viewBox="0 0 48 48"`), the `og.html` card brand and the card's
+miniature rail. The old orange sunrise and the dark ink tile are not part of this page; `check.mjs`
+asserts the header and footer tiles and the light favicon, and rejects any dark tile.
 
-The hero no longer uses an illustrative mock, and it no longer shows an empty overview. The
-hero script renders the **`working` variant** of the product's own `render_panel_for_review` test —
-an attached pty session with a recorded call — using the same renderer as `scripts/panel-preview.sh`.
-It needs no device, console login or network beyond loopback; it needs the Rust toolchain (found
-under `~/.cargo/bin` too), Node, Python and Chrome/Chromium (`CHROME=/path/to/chrome` overrides
-discovery). `redact-panel.mjs --static` removes the fixture console token, binary digest, loopback
-port, token file path and bearer placeholder, injects the S5 preview skin, and removes the
-workspace poller so the screenshot cannot flip the rendered "Live" chip to "Live updates
-disconnected". It **fails closed** on any credential-shaped survivor, and `capture-hero.sh`
-additionally refuses an empty call record.
+The favicon's content is the light 48-square mark under its content hash,
+`assets/favicon.f14f542bed.svg`; the old dark favicon hash (`ecac70f931`) and old OG hash
+(`66f45358aa`) are no longer in `public/assets`, and `og.3d3c9fb2a7.png` replaced the previous
+render. The previous live deploy (`c88104a1…`) still serves those old URLs from its own build;
+once the Lead deploys this tree, the new index references the new hashes and the old
+immutable-cache entries may keep answering until purged or expired. Do not claim a light-brand
+deployment until the live favicon and OG bytes match the tree.
 
-The record section uses a real crop of that same panel's AI-activity section, taken at 2x so the
-small text is readable. Both in-page captures are labelled as redacted local panel renders with a
-fixture session — never as a live fleet or with invented machine names.
+The cross-tree brand gate (`node scripts/check-brand-assets.mjs`) checks the landing favicon and
+OG content hashes against these names and the manifest alongside the desktop, installer and
+embedded-page icons; it passes on the current tree (9 assets verified).
 
-`assets/console-home.47f21fcaba.png` is different: it is captured from the current public console's Workspace
-overview and explicitly labelled **example data** in both the image and its caption. Its 720 px WebP
-sibling is the mobile `srcset` choice; the 1440 px PNG is `loading="lazy"` and only fetched when the
-section is near the viewport.
+## Images
+
+The hero is a **design preview**, not a capture: `local-page-preview.a9708f405f.png` (sample
+machine and group, no real hostnames or IPs).
+
+The record section still uses `activity-redacted.b8776750c3.png`, a real 2x crop of the
+pre-local-first server-rendered panel's AI-activity section with a recorded terminal call. Its old
+capture/redaction tools (`capture-hero.sh`, `capture-activity.mjs`, `redact-panel.mjs` and the
+console-era `browser-gate.mjs`) were removed from the tree on 2026-12-17; they remain in git
+history only. The retained crop is static; both the page and this README label it as a local panel
+render with a fixture session, not live data. Recapturing it from the new local page is a
+follow-up. The landing checks are `check.mjs`, `check.test.mjs` and `layout-gate.mjs`; the real
+browser proof for the local page is `device/console-page/web/scripts/gate-local.mjs`.
+
+The console-era screenshots and the old sunrise hero image were removed from `public/assets` on
+2026-12-17 (they carried the retired console UI and real machine hostnames); they remain in git
+history only.
 
 ## Deploy
 
@@ -153,3 +231,11 @@ wrangler deploy
 `wrangler.jsonc` carries the custom domain (`summrise.saisi.online`, `custom_domain: true`), so the
 DNS record and the certificate are created by the deploy. The `workers.dev` URL also exists; on a
 network that poisons `workers.dev` it is not reachable, which is why the page has its own name.
+
+**Current state (2026-12-17).** The tree is **not deployed**: live is the earlier local-first
+deploy (Cloudflare version `c88104a1…`), not this light-brand tree. Before deploying, run the
+checks in "Check it" on the final tree; then verify the live index, the favicon hash
+(`favicon.f14f542bed.svg`) and the OG hash (`og.3d3c9fb2a7.png`) after deploy. CI's `landing` job
+and the dry-run `landing-deploy` workflow run `node landing/check.mjs`; the layout gate runs in
+CI's `landing` job. Deploy is the Lead's / operator's action, not something the landing pass does
+itself.

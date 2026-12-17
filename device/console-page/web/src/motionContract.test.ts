@@ -1,6 +1,6 @@
 // Design rule 6: motion explains a change, in 120-180 ms, and reduced motion keeps the page
 // complete. This reads the stylesheets (the durations and the animation names), not the rendered
-// page: motion-gate.mjs owns "nothing moves under reduce" in a real browser, and this owns "every
+// page: the real-browser gates own "nothing moves under reduce", and this owns "every
 // duration is the interaction token or inside the band, and every named animation is accounted
 // for". Measured at 718fe1a2: --dur-interaction 120ms; sheet-in 180ms and live-in 160ms (both
 // normalized to the token by this change); live-pulse 1.8s twice (whitelisted below); 0.01ms caps
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
 const read = (name: string) => readFileSync(path.join(here, name), "utf8");
-const contract = JSON.parse(readFileSync(path.join(repo, "docs/superpowers/specs/layout-contract.json"), "utf8")) as {
+const contract = JSON.parse(readFileSync(path.join(repo, "docs/contracts/layout-contract.json"), "utf8")) as {
   motion: { interactionMs: number; cap: string; reducedMotion: string; namedAnimationsStop: boolean };
 };
 

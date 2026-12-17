@@ -1,23 +1,22 @@
 /* Owned desktop frame. Website and harness content stay inside their native slot views. */
 :root {
   color-scheme: light;
-  --bg: #f3f0e8;
-  --surface: #fbf9f4;
+  --bg: #ffffff;
+  --surface: #ffffff;
   --ink: #1d1c1a;
   --secondary: #6f6a61;
   --helper: #6b6252;
-  --accent: #b4451f;
+  --accent: #1d1d1f;
   --line: #ddd6c9;
   --control-line: #8b8070;
   --sidebar: #fbf9f4;
   --sidebar-ink: #1d1c1a;
   --sidebar-secondary: #6f6a61;
   --sidebar-selected: #f6e5d8;
-  --sidebar-focus: #b4451f;
+  --sidebar-focus: #1d1d1f;
   --danger: #934f3b;
   --warning: #765b25;
   --accent-wash: #f6e5d8;
-  --titlebar-h: 36px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -26,7 +25,9 @@ body { background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -appl
 .desktop-frame { display: grid; grid-template-columns: 232px minmax(0, 1fr); height: 100%; }
 .host-sidebar { display: flex; flex-direction: column; min-width: 0; gap: 32px; padding: 28px 16px; border-right: 1px solid var(--line); background: var(--sidebar); color: var(--sidebar-ink); overflow: auto; }
 .identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.brand-mark { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 8px; background: var(--accent); color: #ffffff; font-size: 20px; font-weight: 700; }
+/* The approved LIGHT N3b mark is inlined in host.html (white tile, ink border/S, orange arc);
+   the sheet only sizes it. */
+.brand-mark { display: block; flex: none; width: 32px; height: 32px; }
 .identity-word { display: flex; flex-direction: column; min-width: 0; }
 .identity strong { font-size: 19px; font-weight: 650; }
 .identity small { color: var(--sidebar-secondary); font-size: 12px; line-height: 18px; }
@@ -43,19 +44,6 @@ body { background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -appl
 .breadcrumb-separator { margin: 0 10px; color: var(--helper); }
 .utility-header strong { color: var(--ink); font-weight: 600; }
 .utility-note { color: var(--helper); font-size: 12px; }
-/* Custom title bar. The whole strip is a drag region; only its buttons opt out of dragging, so a
- * click on a caption control never moves the window. No new colours: paper canvas, ink text, hairline
- * rule. The native slot views are separate renderers and are NEVER given app-region. */
-.window-titlebar { display: flex; flex: none; align-items: center; gap: 10px; min-height: var(--titlebar-h); padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink); -webkit-app-region: drag; user-select: none; }
-.window-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
-.window-drag-space { flex: 1 1 auto; min-width: 8px; height: 100%; }
-.caption-buttons { display: none; align-items: center; gap: 2px; }
-.window-titlebar button { -webkit-app-region: no-drag; }
-.frameless .caption-buttons { display: flex; }
-.caption-button { min-width: 32px; min-height: 32px; background: var(--surface); color: var(--ink); }
-/* macOS traffic lights are inset at x:16 — keep the brand/title clear of them. */
-.native-darwin .window-titlebar { padding-inline-start: 84px; }
-[dir="rtl"] .caption-buttons { flex-direction: row-reverse; }
 .notice { flex: none; max-height: 20%; margin: 0; padding: 12px 32px; overflow: auto; border-bottom: 1px solid var(--danger); background: #fff4ef; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
 main { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .pane { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; padding: 28px 32px 32px; gap: 24px; overflow: hidden; }
@@ -81,7 +69,7 @@ button:disabled, select:disabled, input:disabled { opacity: 1; cursor: default; 
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #browser-url { user-select: text; }
 .primary { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600; }
-.primary:hover:not(:disabled) { background: #9a3716; }
+.primary:hover:not(:disabled) { background: #3a3a3c; }
 .primary:disabled { background: var(--bg); color: var(--helper); border-color: var(--line); }
 .stage-heading { display: flex; flex: 0 1 auto; min-height: 0; align-items: center; padding: 10px 16px; overflow: hidden; }
 .stage-heading h2 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
@@ -108,11 +96,12 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
  * Scoped override, the same shape as the device panel's FINAL_S5 light layer:
  * the A3 declarations above stay in place and this block wins the cascade.
  * S5 = pure white ground, ink primary, 1px hairline, 20px cards with the soft
- * ambient card shadow (design-system-s5.md §0, §5, §6.1). The brand mark keeps
- * its terracotta verbatim (§0.3: the only colour allowed besides status dots
- * and terminal ANSI). No dark layer is added: this shell has always declared
- * one light scheme (`color-scheme: light`) and no system-theme block, and the
- * console's shipped S5 overlay makes the same choice. */
+ * ambient card shadow (design-system-s5.md §0, §5, §6.1). The brand mark is the
+ * approved light inline SVG (white tile #FFFFFF, ink border/S #121214, orange
+ * arc #e8590c) — the one illustration allowed besides status dots and terminal
+ * ANSI. No dark layer is added: this shell has always declared one light scheme
+ * (`color-scheme: light`) and no system-theme block, and the console's shipped
+ * S5 overlay makes the same choice. */
 :root {
   --bg: #ffffff;
   --surface: #ffffff;
@@ -133,7 +122,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   --radius-card: 20px;
   --shadow: 0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9);
 }
-.brand-mark { background: #b4451f; } /* the logo colour is verbatim, never the ink primary */
 .viewport-column { border-radius: var(--radius-card); box-shadow: var(--shadow); }
 .notice { background: var(--surface); }
 .primary:hover:not(:disabled) { background: #3a3a3c; }
@@ -156,10 +144,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   .tab-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
   .utility-header { min-height: 44px; padding: 8px 16px; }
   .utility-note { display: none; }
-  /* 390px safe: taller touch targets, title still truncates, drag space still absorbs the row. */
-  .window-titlebar { min-height: 40px; padding: 0 12px; gap: 8px; }
-  .caption-button { min-width: 40px; min-height: 40px; }
-  .native-darwin .window-titlebar { padding-inline-start: 76px; }
+  /* 390px safe: taller touch targets on the page's own controls. */
   .pane { padding: 16px; gap: 16px; }
   .work-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(96px, 30%); gap: 16px; }
   .recovery-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -181,11 +166,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
 @media (forced-colors: active) {
   :root { --bg: Canvas; --surface: Canvas; --ink: CanvasText; --secondary: CanvasText; --helper: GrayText; --accent: Highlight; --line: ButtonText; --control-line: ButtonText; --sidebar: Canvas; --sidebar-ink: CanvasText; --sidebar-secondary: CanvasText; --sidebar-selected: Canvas; --sidebar-focus: Highlight; --danger: CanvasText; --warning: CanvasText; --accent-wash: Canvas; }
-  .brand-mark, .primary, .primary:hover:not(:disabled) { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  .primary, .primary:hover:not(:disabled) { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   .tab[aria-selected="true"] { border-color: Highlight; }
   .status[data-state="ready"] .state { color: CanvasText; }
-  /* WCO colours are main-process values and cannot follow forced-colors; the DOM titlebar can. */
-  .window-titlebar { background: Canvas; color: CanvasText; border-bottom-color: ButtonText; }
-  .caption-button { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   button:focus-visible, input:focus-visible, select:focus-visible { outline-color: Highlight; }
 }

@@ -9,7 +9,9 @@
 <body>
 <div class="desktop-frame">
   <aside class="host-sidebar" aria-label="Desktop tools">
-    <div class="identity"><span class="brand-mark" aria-hidden="true">S</span><span class="identity-word"><strong>Summrise</strong><small>Desktop workspace</small></span></div>
+    <!-- Brand mark: the approved LIGHT N3b mark, inlined from device/console-page/web/src/logo.svg
+         (white tile, ink border + squared S, orange sun arc). Decorative beside the wordmark. -->
+    <div class="identity"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect x="1" y="1" width="46" height="46" rx="10" fill="#FFFFFF" stroke="#121214" stroke-width="2"/><g transform="translate(24 24) scale(0.9) translate(-24 -24)"><path d="M32.5 17 H20 C16.9 17 15.5 19.2 15.5 22.5 C15.5 25.8 18 28 21.5 28 H26.5 C30 28 32.5 30.2 32.5 33.5 C32.5 36.8 31.1 39 28 39 H15.5" fill="none" stroke="#121214" stroke-width="7" stroke-linecap="square" stroke-linejoin="round"/><path d="M27.5 7.65 A5 5 0 0 1 37.5 7.65" fill="none" stroke="#e8590c" stroke-width="4.5" stroke-linecap="round"/></g></svg><span class="identity-word"><strong>Summrise</strong><small>Desktop workspace</small></span></div>
     <div class="tool-navigation">
       <p class="nav-label">Workspace tools</p>
       <div class="tabs" role="tablist" aria-label="Panes" aria-orientation="vertical">
@@ -20,19 +22,8 @@
     <p class="sidebar-foot">Choose a tool to work with its page in this desktop window.</p>
   </aside>
   <div class="workspace-shell">
-    <!-- 36px custom title bar: OUTSIDE the sidebar and both panes, so the native slot views and the
-         gate's exact control-ID assertion are untouched. The brand mark is copied VERBATIM from the
-         sidebar identity above — no new asset, colour or theme. -->
-    <header id="window-titlebar" class="window-titlebar" role="toolbar" aria-label="Window controls">
-      <span class="brand-mark" aria-hidden="true">S</span>
-      <span id="window-title" class="window-title">Summrise Browser — Browser</span>
-      <span class="window-drag-space" aria-hidden="true"></span>
-      <span class="caption-buttons" role="group" aria-label="Window caption controls">
-        <button type="button" class="caption-button" data-win-action="minimize" aria-label="Minimize" title="Minimize">&#8722;</button>
-        <button type="button" class="caption-button" data-win-action="maximize" aria-label="Maximize" title="Maximize">&#9633;</button>
-        <button type="button" class="caption-button" data-win-action="close" aria-label="Close" title="Close">&#215;</button>
-      </span>
-    </header>
+    <!-- NATIVE FRAME: the OS title bar sits above this page (drag, minimise, maximise, close, resize
+         and the system menu are the platform's). No page-drawn title bar or caption buttons. -->
     <header class="utility-header"><span>Desktop workspace <span class="breadcrumb-separator" aria-hidden="true">/</span> <strong>Tools</strong></span><span class="utility-note">Summrise</span></header>
     <p id="bridge-missing" class="notice" role="alert" hidden></p>
     <main>

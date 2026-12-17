@@ -1,9 +1,10 @@
 # The device runtime
 
-The two-runtime architecture
-(`docs/superpowers/specs/2026-10-20-the-two-runtime-architecture-design.md`) is implemented here
-through the phase-5 cutover: the supervisor, the app, the capability layer, the control role and
-the update path. The legacy `agent/` tree is gone.
+The two-runtime architecture is implemented here through the phase-5 cutover: the supervisor, the
+app, the capability layer, the control role and the update path. The legacy `agent/` tree is gone.
+The current product architecture is the 2026-12-17 local-first page and self-hosted group
+([design](../docs/design/2026-12-17-local-first-group-architecture.md)); what is landed, paused or
+broken is in the [status document](../docs/design/2026-12-17-local-first-status.md).
 
 The workspace has twenty members (`device/Cargo.toml`), six of which own decisions and files:
 
@@ -12,26 +13,28 @@ The workspace has twenty members (`device/Cargo.toml`), six of which own decisio
 | `core` | every decision that is a value (state schema, `authorize`, session transitions, grants, the registry) | nothing — no I/O |
 | `release` | the signed release document and its channels; **the one update decision** (`select`); the offline `summrise-release sign` tool | nothing at runtime |
 | `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (the deployment link: mesh facts and shared root; legacy name), `<data>/launcher.pid`, `<data>/app.pid` |
-| `device` | the running app: sessions, HTTP/MCP, the mesh transport, the hub entry's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json` (boot credential; legacy filename kept), `<data>/console.json` (deployment link: hub origin and mesh facts; legacy name), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the hub entry's audit index when this device is the hub; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
+| `device` | the running app: sessions, HTTP/MCP, the mesh transport, the group host's audit index (S4b), update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json` (boot credential; legacy filename kept), `<data>/console.json` (deployment link: legacy name; mesh facts), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/audit.db` (the group host's audit index when this device is the group host; 8 MiB record, no import), `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
 | `control` | the hub role's control stores and in-process router: workspace, devices, tokens, grants and pre-auth enrollment (the console service and its crate retired in C5e) | `<data>/control/` (`workspace.json`, `devices.json`, `tokens.json`, `codes.json`, `join-codes.json`, `connections.json`, `peer-revocations.json`) |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
 and its change feed), `console-page` (the embedded static page role), `plugin-host` and `plugin-sdk` (the plugin
 subsystem), `kiln` (remote compile), `helper` (`summrise-helper.exe`, the Electron-owned native
-child), `desktop-electron` (the Electron desktop shell: tray, hub/local window, helper host,
-browser sessions), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform),
+child), `desktop-electron` (the Electron desktop shell: local-page window, native Windows titlebar,
+minimal tray, helper host, browser sessions), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform),
 `summrise-shell-policy` and `summrise-url-policy` (Rust decisions compiled to committed wasm and
 consumed by `device/desktop-electron`; their Rust tests are the decisions' record), and `xtask`
 (the build and contract commands).
 
 `console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
-holds the operator page's pure decisions, built to wasm for `device/console-page/web`.
+holds the local page's pure decisions, built to wasm for `device/console-page/web`.
 
-The 2.1.0 release shape is **8 roles / 22 assets** (`launch`, `device`, `helper`, `desktop`, `hub`,
-`broker`, `relay`, `setup` plus the six fixed documents); the `release` crate owns the role model
-and signed document, and `docs/RELEASE.md` / `docs/RELEASE-FINALIZE.md` own the build and finalize
-procedures.
+The 2.1.0 draft/tag is held and obsolete (never published; do not reuse); the local-first/group
+architecture ships as **2.2.0** (canary first; 2.0.50 is the last published release). Current
+release status and tooling state are in [docs/RELEASE.md](../docs/RELEASE.md); the 2.2.0 release
+shape and the build/finalize procedures are pending the 2.2.0 release plan, and the old 2.1.0
+release/M6 procedures are historical (git history). The `release` crate owns the role model and
+signed document.
 
 **The two one-writer rules are the design.** Only the serving `device` app writes the state document
 (the stager writes files, never the document); only `launch` writes the app binary. If a change needs
@@ -113,61 +116,47 @@ release facts from the booted baseline sidecar: `--release-version`, `--release-
 `--release-channel`. The app records those facts in `state.json` and `/api/health` instead of
 re-deriving a version (or a constant channel) from its own compile time.
 
-## Enrolment (`--enroll`)
+## Joining a group (group backend paused WIP)
 
-A device registers itself through the hub entry before the supervised install:
+**Retired by the 2026-12-17 local-first design:** the `--enroll <hub-entry-url>` path registered a
+device through the retired public hub entry (`POST <entry>/devices`) and persisted the hub entry
+origin in `<data>/console.json`. There is no public hub entry or operator page any more, so no
+`<hub-entry-url>` enrollment is current.
 
-```bash
-summrise-device --enroll <hub-entry-url> <code> [--data <data>] [--install <install>] [--force]
-```
+**State and confirmed 2.2.0 canary scope (2026-12-17 pause):** the group backend
+(`device/device/src/group/**`, `http/src/group.rs`, `http/src/group_client.rs`, the mesh group
+frames) is uncommitted WIP, was not compiling at the pause, and no group suite is green — no real
+join works yet. For the canary the host is `vm2`, migrated from the 2.1.0 hub to the private group
+host with a loopback-only listener; the existing `DESKTOP-9VH92BJ` (9VH) and
+`DESKTOP-84T3LIN` (84T) join as existing workspace devices with their existing identity
+(`DESKTOP-CPH4KB2` stays untouched; 84T's `work.saisi.online` bridge is not touched); a fresh
+device cannot enrol yet (`not_enrolled`); desktop **Create a group** is deferred and a plain
+install answers `409 group_host_required`; the group address is explicit (an upgrade-seeded host
+peer id or the operator-entered address), not auto-learned — control-fact auto-learn of
+`host_peer_id` is replayable and must stay disabled for 2.2.0; host-private `/mcp/all` is
+deferred. The join runs over the operator's private network and enrols the device with the group
+host; the local page's `Join a group` is the entry. The exact CLI, request path, credential files
+(the WIP writes `group-client.json` and migrates the legacy deployment link), labels and restart
+behaviour are unsettled — no flag is invented here, and do not invent an `--enroll`.
 
-`<code>` is the one-time enrollment code the hub control role mints (15 minutes, one use). The mode
-loads or mints `<data>/identity.key` — the same key the mesh names — signs
-`register\n{id}\n{code}\n{ts_ms}`, and posts the body to `<hub-entry-url>/devices`. On a 200 it writes
-two files:
-
-- `<data>/console-token.json` — the boot credential (`{"id":"…","token":"…"}` plus any
-  verified `enrollment`/`subkey` members), owner-only (0600 on Unix; on Windows a protected DACL for
-  `SYSTEM` and `BUILTIN\Administrators` only, read back and refused if it is looser). The mode
-  protects `<data>` before it writes either credential, so files created later inherit the same
-  DACL; `--install-service` hardens the directory as well, for installs that ran the installer
-  first. At start the device reads this file directly (no console link, no flag): when present it
-  verifies the credential and checks that its `id` names the node's own `identity.key`. The legacy
-  file name stays (C5e kept the on-disk contract);
-- `<data>/console.json` — the deployment link: merges `url` (the hub entry origin, read as
-  `hub_origin`) and the mesh facts the answer names, and removes the retired `token_file`/
-  `allow_plaintext` members from any existing link.
-
-Both are written atomically through a random temporary sibling and a rename. `<data>` defaults to
-`<install>/data`, with `<install>` from `--install`, `SUMMRISE_INSTALL`, or the directory the binary
-lives in, so an installed `summrise-device --enroll <url> <code>` needs no path flags.
-
-The hub entry URL is `https` unless the host is loopback (`127.0.0.1`, `::1` or `localhost`): the
-registration carries the one-time code and the answer carries the long-lived credential, so plain
-`http` to a remote entry is refused as a usage error. A userinfo component is refused too — the base
-is persisted in `console.json` and printed. Redirects are not followed at all, so an entry that
-answers one is reported as a status, never forwarded the code.
-
-Exit codes are the mode's contract: **0** enrolled, **2** usage (a missing argument, a non-https
-non-loopback URL, or a URL with userinfo/query/fragment), **1** every refusal — a spent code, an
-absent or unreadable hub entry, a signature the entry refuses, or an existing token file without
-`--force`. The token-file
-check runs **before** the request: a registration rotates the token and spends the code, so a second
-enrolment without `--force` is refused while both are still untouched.
+The legacy on-disk names (`<data>/console.json`, `<data>/console-token.json`) remain part of the
+existing on-disk contract for now; `<data>/identity.key` is still the device's mesh identity (see
+"Not here yet").
 
 ## The deployment link (`console.json`)
 
 A supervised app cannot be given its remote flags on its command line: the SCM starts a fixed argv.
 The launcher therefore persists them as `<data>/console.json` (mode 0600 on Unix, written
-atomically), and `--enroll` merges the hub origin and mesh facts into the same file rather than
+atomically), and the join/enrollment merge writes the mesh facts into the same file rather than
 replacing it. S5 P4 retired the device→console link and its flags, and C5e deleted the console
 crate while keeping the on-disk names (`console.json`, `console-token.json`) for the
-deploy/backup/runbook contract: the file keeps its legacy name and carries the mesh facts plus,
-when enrolled, the hub entry origin:
+legacy backup and rollback contract. **Group backend (paused WIP):** the file keeps its legacy
+name and carries the mesh facts; the group's own facts are added by the join flow when it lands. The old
+hub-origin `url` member (and the retired console members `token_file`/`allow_plaintext`) is not part
+of the local-first link; the example below shows the mesh facts only:
 
 ```json
 {
-  "url": "https://hub.example.test",
   "mesh_broker": "https://broker.example.test:8443",
   "mesh_broker_pin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "mesh_relay": "127.0.0.1:9000",
@@ -175,17 +164,17 @@ when enrolled, the hub entry origin:
 }
 ```
 
-Every field is optional, and an absent one is **omitted**, never written as `null`: an enrolled
-install writes `url`, a mesh-only install writes `mesh_broker` and `mesh_relay`, and an install
-with neither writes no file at all. The retired console members (`token_file`, `allow_plaintext`)
-are not written by `--enroll` or the launcher, and an old link that carries them still loads (they
-are ignored; the deployment link's `url` is read as `hub_origin`). A relay or a STUN reflector
+Every field is optional, and an absent one is **omitted**, never written as `null`: a mesh-only
+install writes `mesh_broker` and `mesh_relay`, and an install with neither writes no file at all.
+The retired console members (`token_file`, `allow_plaintext`) and the old hub-origin `url` are not
+written by the join/enrollment flow or the launcher; an old link that carries them still loads (they
+are ignored). A relay or a STUN reflector
 without a broker is refused: the relay is the floor a rendezvous leads to, and a reflection is an
 address the rendezvous publishes. The launcher checks the broker is an `http://` or `https://`
 `host:port` origin, the relay and STUN reflector are `host:port` addresses, and the pin facts agree
 with the scheme (`https` needs a pin, a plaintext broker refuses one, a next pin needs a current
 one) before writing them, so a supervised install does not register a service that can only fail at
-startup. It passes none of those facts to the child. `--enroll` preserves `mesh_stun` when it
+startup. It passes none of those facts to the child. The enrollment merge preserves `mesh_stun` when it
 merges the deployment link, and a launcher rewrite that names the mesh but not a reflector, pin or
 next pin carries the installed one forward, so a broker/relay update cannot silently disable the
 direct path or lock a TLS client out.
@@ -227,8 +216,8 @@ Resolution is per feature, and the order is **flag → environment → file**:
 | mesh | `--mesh-broker` + `--mesh-relay` (optional `--mesh-stun`), or the sets `--mesh-brokers` + `--mesh-relays` | `SUMMRISE_MESH_BROKER` + `SUMMRISE_MESH_RELAY` (optional `SUMMRISE_MESH_STUN`), or `SUMMRISE_MESH_BROKERS` + `SUMMRISE_MESH_RELAYS` |
 
 The retired console link flags (`--console-url`, `--console-token-file`) and environment variables
-(`SUMMRISE_CONSOLE_URL`, `SUMMRISE_CONSOLE_TOKEN_FILE`) are unknown arguments/variables now; a
-deployment link's `url` is the only persisted hub origin, and the enrollment credential is read
+(`SUMMRISE_CONSOLE_URL`, `SUMMRISE_CONSOLE_TOKEN_FILE`) are unknown arguments/variables now; the
+deployment link's old hub-origin `url` is not a runtime origin, and the enrollment credential is read
 from `<data>/console-token.json` directly at boot (no flag, no env, no `SUMMRISE_NODE`).
 
 `--mesh-stun <addr>` makes the join ask a STUN reflector on the same UDP socket QUIC will own, before
@@ -245,8 +234,9 @@ elsewhere uses the relay floor.
 The app reads the file at start **only** for a feature whose own flag and environment are both
 absent: a mesh flag never grafts the file's relay, reflector or pins onto the broker the operator
 named. The link's `url` is read as the hub origin (never dialed); the legacy console link flags
-and environment variables are unknown arguments now. When the file is absent, the mesh stays off
-and the hub origin is empty.
+named. The link's old hub-origin `url` is not a runtime origin (never dialed); the legacy console
+link flags and environment variables are unknown arguments now. When the file is absent, the mesh
+stays off and no origin is recorded.
 An unreadable link, one that is group/world-readable (it names mesh trust facts), one that names a
 relay/reflector with no broker, and one that names no fact at all are each a startup error naming
 the file — not a device that quietly serves without a mesh. Re-running `--install-service` without
@@ -273,7 +263,7 @@ the control plane is no longer plaintext. `--init-identity <path>` mints an iden
 overwriting an existing file) and prints its pin; `--print-pin --tls-identity <path>` prints an
 existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 lowercase hex), and
 a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
-exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. The hub entry's
+exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. The group host's
 control role and the mesh client both accept a pinned `https://` broker and dial it over TLS; the plaintext
 loopback/tailnet broker stays the default and the rollback. A client of a pinned `https://` broker
 uses no CA store and no hostname check: a certificate that does not carry the pin fails the
@@ -283,13 +273,15 @@ The mesh broker hop is the one TLS boundary phase 2b adds. What each hop trusts:
 
 | Hop | Terminates at | Observer sees | Protected by |
 |---|---|---|---|
-| operator -> hub entry | hub entry (or its proxy) | everything | entry TLS / Access / operator token |
-| hub entry -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
+| operator -> local page | local device loopback | page and local APIs | loopback + same-origin gate (no operator token; the local OS account is the operator) |
+| group device -> group host | group host private listener | group control and group MCP | paused WIP: target is mesh RPC + device credential over the operator's private network; loopback-only host listener |
+| group host -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
 | device -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
 | peer -> peer | each peer | frames | self-signed cert pinned to peer id + challenge/exporter hello |
 | peer -> relay | relay process | session id, ciphertext lengths | peer TLS pinned end-to-end inside the splice |
 | device -> STUN | reflector | source address | none (spoofable = DoS only) |
-| operator -> device MCP | device loopback | calls | install token |
+| AI client -> local `/mcp` | device loopback | calls | install token (current) |
+| AI client -> local `/mcp/all` | device loopback, gateway to the group host | group tool calls | fleet token; canary target, paused WIP — not usable |
 
 The pin authenticates the broker only. It does not authenticate clients, hide metadata from the
 broker host, or rate-limit `/lookup`; the relay and the STUN reflector stay untrusted/public.
@@ -308,19 +300,29 @@ The app's own watchdog and the launcher's two swap probes require a 200 whose bo
 the supervisor restarts it. A device that cannot read its own state document is therefore not healthy,
 and it recovers without a restart the moment the document is replaced.
 
-## The operator page (`GET /`)
+## The local page (`GET /`)
 
-The device entry serves the React page: `device/console-page/web` is built by Vite into one
-self-contained `dist/index.html`, the `console-page` crate embeds it as its static page role, and
-the entry serves it at `/` and `/app` (the retired console never served it); `/next` is the entry's
-login-code route, and a `?code=` query on `/` is forwarded to it. The page asks for the operator
-token, exchanges it at `POST /auth`, and keeps the session token in memory, not in browser storage.
+The device runtime serves the React page on this machine's local origin
+`http://127.0.0.1:<device-port>/`; the Electron main window loads only that origin. There is no
+login, no operator token entry, no `/auth`, `/next` or `/logout`, and no operator session cookie:
+the loopback listener and the same-origin gate are the operator proof, and the local OS account is
+the operator boundary. The page's six Machine tabs call `POST /api/local/mcp` with a raw JSON-RPC
+body on loopback (no token); when the machine has joined a group, group data and remote machine
+calls go through the local group proxy (`/api/group/*`), and fleet reads exist only then. The
+local-first page is landed in the working tree (uncommitted at the 2026-12-17 pause); its group
+views render from the proxy contract against fixtures, and the real group backend — including the
+`/api/group/*` routes — is paused WIP and not live.
 
-A token can name several devices (`POST /tokens` with `device_ids`), and the hub entry's
-`POST /mcp/all` is the one standard MCP endpoint those tokens use: every tool takes a required `device` argument and every call
-still becomes an ordinary per-device sixty-second grant. Mint, list and revoke these tokens in one
-place, the **Connect a client** sheet's **Clients and tokens** tab, choosing **this machine** or
-**all machines** as the scope; there is no separate fleet-token page.
+The current AI-client door is the local `POST /mcp` with the install token (`<data>/token`, this
+machine). The group `POST /mcp/all` with a fleet token — each tool call naming its `device` — is a
+**2.2.0 canary target and paused WIP, not usable at the pause**: the local gateway and the host
+contract disagree and the group MCP hook (`entry/mcp/group.rs`) is absent, so the host answers
+`mcp_unavailable`. Group tokens are AI-client credentials, never an operator sign-in; they are
+intended to be minted and revoked in Fleet → Access (admin) once the group backend lands. The
+local page's **MCP access** card (in the avatar menu; also Fleet → Access when joined) shows this
+machine's `/mcp` endpoint, install-token path and copyable client configuration. The old
+Connect-a-client / Clients-and-tokens sheet, the hub-entry `/mcp/<device-id>` door and the public
+`/mcp/all` are retired. [`docs/CONNECT-MCP.md`](../docs/CONNECT-MCP.md) is the client contract.
 
 ### Historical (before 2026-11-04): the maud page at `/`
 
@@ -343,24 +345,37 @@ newest 20 lines of `GET /audit?limit=20`. The page's tool list was compared with
 `summrise_core::registry` by a test, and every path in its route table was probed against the router,
 so a renamed tool or a missing route failed CI rather than a browser.
 
+The hub-entry page described above was itself retired by the 2026-12-17 local-first architecture;
+the local page at the device's own origin is the only operator surface.
+
 ### Looking at it without a release
 
-`screenshot.mjs` photographs the page against fixtures; the page's real-browser gates are
-`npm run gate:browser` and `npm run gate:device` in `device/console-page/web`. The old live-check
-old live-check script (which built a console binary and drove it in Chromium) retired with the console
-crate in C5e. Screenshots land in a work directory the harness prints
-and removes unless `--keep`.
+The current local-origin real-browser gate is `npm run gate:local` in
+`device/console-page/web` (`scripts/gate-local.mjs`, wired into `package.json` and CI's
+`console-web` job). Its five fixture legs pass on the 19:35 dist; its `real` leg (`--device-bin`,
+a real local-role device) and a joined-group fixture are pending. It drives the committed
+`dist/index.html` in real Chromium behind a gate-owned loopback fixture and writes screenshots
+plus `evidence.json` to `LOCAL_GATE_ROOT` (default
+`/mnt/build/lanes24/lf-evidence/local-gate/` on the build host). The old page gates
+(the sign-in/old-page gates, the a11y/keyboard scripts and the old screenshot tooling) were
+removed from `device/console-page/web/scripts/` in the 2026-12-17 cleanup; they are in git history
+only, targeted the retired sign-in or the old five-surface page, and must not be resurrected. The
+current visual evidence is the fixture capture (20 PNGs at
+1200×800 and 760 narrow, under `/mnt/build/lanes24/lf-evidence/fixture/`) and the `gate-local`
+screenshots; the destination set and widths, and a replacement screenshot tool, are still to be
+wired into `docs/PRODUCT.md` rule 11.
 
 ## Reading a device's state
 
-The hub entry has no state route of its own, by design: the operator page at `/` reads a device by
-calling the hub entry's `/mcp` door with a grant naming `state.get`. That tool (capability `state`, non-destructive)
-returns the same document `/api/state` would answer plus `health` — `status` (`ok` or `degraded`),
-the release `version`, the serving `pid`, and `poisoned`, which is `true` when `state.json` cannot be
-read. A poisoned document is a successful call with `state: null`, `health.status: "degraded"`,
-`health.poisoned: true` and a `reason` naming the parse error, so the page can show the failure
-instead of rendering the device as offline. The call goes through the hub entry's grant check and
-lands in its audit index like every other tool.
+The local page reads a device's state through the local page MCP (`POST /api/local/mcp`) with the
+`state.get` tool; there is no grant or operator token on that loopback path. The `state.get` tool
+(capability `state`, non-destructive) returns the same document `/api/state` would answer plus
+`health` — `status` (`ok` or `degraded`), the release `version`, the serving `pid`, and `poisoned`,
+which is `true` when `state.json` cannot be read. A poisoned document is a successful call with
+`state: null`, `health.status: "degraded"`, `health.poisoned: true` and a `reason` naming the parse
+error, so the page can show the failure instead of rendering the device as offline. Local calls
+audit at the local device; group reads go through the group host and the target device (group
+backend paused WIP).
 
 ## Updates
 
@@ -429,20 +444,25 @@ with it (`root_anchor_mismatch`); a placeholder build plus a configured anchor i
 A release document signed with the release key cannot seed the baseline, and a sidecar signed with
 the launcher key cannot be applied as an update. That split is the point of the first two keys.
 
-## Hub role and custody (M4a)
+## Hub role and custody
 
-A device with `<data>/role.json` `"role": "hub"` is its workspace's control authority: it opens
-the hosted control store under `<data>/control` (epoch subkey only), serves the hub entry, and
-keeps no root seed. `device/device/src/hub.rs` opens the role before anything binds; `ceremony.rs`
-is the one-shot CLI (`--subkey-init`, `--sign-subkey`, `--control-bump-epoch`); `control_broadcast.rs`
-delivers signed epoch facts over the mesh to registered nodes (M5 P7) where the node's admission
-confirms the pin as `Admitted::Control` without an answer or refusal audit row. The
-`entry/browser/door.rs` browser call door pins the resolved root anchor the hub boot opened with.
+A device with `<data>/role.json` `"role": "hub"` is its group's control authority: it opens the
+hosted control store under `<data>/control` (epoch subkey only), serves the **private group host**
+(group registry, membership, roles, tokens, grants, audit, epoch custody, presence, the MCP router
+and the broker/relay roles; no operator page and no public listener), and keeps no root seed. The
+private listener is loopback-only; the group control/MCP doors are paused WIP and not live (no
+`entry/mcp/group.rs` hook; the host answers `mcp_unavailable`; the group backend was not compiling
+at the pause). The public `console.saisi.online` entry is retired. `device/device/src/hub.rs` opens the role before
+anything binds; `ceremony.rs` is the one-shot CLI (`--subkey-init`, `--sign-subkey`,
+`--control-bump-epoch`); `control_broadcast.rs` delivers signed epoch facts over the mesh to
+registered nodes (M5 P7) where the node's admission confirms the pin as `Admitted::Control` without
+an answer or refusal audit row. The old `entry/browser/door.rs` browser call door retired with the
+hub-entry page.
 
 The operator procedure — root-anchor precedence, custody files (`secrets/epoch-N.seed` +
 `epoch-N.cert.json`, 7-day certificates), rotation (`restart, not hot reload`), the rollback
 boundary and T0/M4b semantics (root-signed subkey certificates do not move T0) — is
-[docs/OPERATIONS.md](../docs/OPERATIONS.md#the-hub-role-and-key-custody-m4a).
+[docs/OPERATIONS.md](../docs/OPERATIONS.md#the-hub-role-and-key-custody).
 
 ## Not here yet
 
@@ -451,22 +471,25 @@ boundary and T0/M4b semantics (root-signed subkey certificates do not move T0) �
   loopback/private/link-local/unique-local/tailnet needs `--allow-public-bind` and a TLS
   terminator. With `--tls-identity` the broker serves TLS 1.3 and a public bind needs no
   override; clients pin its key and dial `https://` with no CA fallback. The pinned TLS client is
-  wired: the hub entry's control role and the mesh client accept `https://` broker URLs that name the
+  wired: the group host's control role and the mesh client accept `https://` broker URLs that name the
   broker's key, and refuse one that does not.
 - **The mesh has no separate operator surface.** A device joins the mesh when `--mesh-broker` is
-  configured, serves the same MCP frame the hub entry sends, and writes `<data>/identity.key` as its
-  peer id. The hub entry reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) and dials peers over
-  the mesh for its reads (events, journal, fleet); there is no console WebSocket.
+  configured, serves the same MCP frame the group host routes, and writes `<data>/identity.key` as
+  its peer id. Mesh readiness reporting and peer dials for group reads (events, journal, fleet) move
+  to the private group host; their routes are pending the group backend (paused WIP). There is no
+  console WebSocket.
 - **A reflection is a hypothesis, not a guaranteed path.** `--mesh-stun` publishes the address the
   reflector saw on the socket QUIC owns; whether a direct path opens still depends on both peers'
   NATs (a per-destination NAT only forwards an inbound datagram from a source it has a mapping for),
   and the relay floor remains the fallback. The STUN exchange is one request with a two-second
   deadline at join time, never a per-connection cost.
-- The hub entry has no state route: the page at `/` reads a device through the `state.get` tool over
-  `/mcp` (see “Reading a device's state”), and adding a hub state route would be a second data
-  path and a second thing to authorize. The hub entry's route table is
-  `device/device/src/entry/routes/matrix.rs`; the console route table retired with the crate (C5e).
-- The hub entry does not generate the device's identity: `--enroll` uses `<data>/identity.key`, which
-  is also the device's mesh peer id. A hand registration can use any key (the registration
-  authenticates with the returned token), but only `identity.key` is the mesh name.
+- The local page reads this machine's state through the local page MCP (`POST /api/local/mcp`) with
+  the `state.get` tool (see “Reading a device's state”); adding a separate hub state route would be
+  a second data path and a second thing to authorize. Group reads go through the group host and the
+  local `/api/group/*` proxy (group backend paused WIP). The old hub-entry route table
+  `device/device/src/entry/routes/matrix.rs` and its page/login routes retired with the hub entry
+  (git history); the group host's device-authenticated reads are pending the group backend.
+- The group host does not generate the device's identity: the device still loads or mints
+  `<data>/identity.key`, which is also its mesh peer id. The retired `--enroll` path and its
+  hand-registration rule are replaced by the group join flow (group backend paused WIP).
 - ~~`agent/` is untouched.~~ The legacy `agent/` tree was deleted at the phase-5 cutover.

@@ -711,8 +711,8 @@ fn local_midnight_is_the_local_day_start() {
 
 /// The shared table, read from the repo's specs — the same file the page's test reads.
 fn shared_table() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/superpowers/specs/audit-buckets.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/contracts/audit-buckets.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|cause| panic!("the shared table at {}: {cause}", path.display()));
     serde_json::from_str(&text).expect("the shared table is JSON")

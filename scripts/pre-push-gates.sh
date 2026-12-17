@@ -7,11 +7,15 @@
 # cargo test/fmt/clippy but skipped CI's step 8 (the JS behavior tests) and the
 # unmigrated `http::tests` IA assertions. Every gate below is the CI command itself,
 # with `--manifest-path device/Cargo.toml` and `--offline` so a pasted line and a
-# local line cannot drift apart. See .superpowers/sdd/round36-release/pre-push-gates.md.
-# The landing gates mirror the CI landing job (check + phone layout) and add a
+# local line cannot drift apart. The old round-36 note was removed with the scratch tree on
+# 2026-12-17; this script and `.github/workflows/ci.yml` are the source of truth.
+# The landing gates mirror the CI landing job (check + its negative suite + phone layout) and add a
 # fingerprint idempotence guard: a landing-only change must never PASS with zero gates.
 # The Electron shell's optional `electron-npm` gate mirrors ci.yml's `desktop-electron` job;
 # it is dropped with a named SKIP when the tree's node_modules are not installed.
+# The static no-console and brand-asset gates mirror ci.yml's `device` job steps, each with its
+# node:test regressions: no-console follows runtime/page/desktop/landing/workflow/packaging
+# changes, brand-assets follows landing, installer, desktop and page-asset changes.
 #
 # Exit status is 0 only when every gate that actually ran passed. A gate that was
 # skipped by --fast/--changed/optionality is reported as SKIP, never as a pass.
@@ -36,7 +40,7 @@ CRATES=(
   summrise-console-page summrise-device summrise-control summrise-launch summrise-mesh summrise-release
   summrise-ui summrise-winsec summrise-winsys summrise-helper summrise-xtask
 )
-GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)
+GATE_IDS=(js-syntax js-behavior no-console brand-assets fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)
 
 FAST=0
 CHANGED=0
@@ -56,13 +60,16 @@ Options:
   --changed [FILE ...]
               Select gates from files changed vs BASE (default: origin/main, then HEAD),
               or from FILE arguments listed after --changed (no git state needed).
-              landing/** selects the CI landing gates (check, phone layout) plus a
+              landing/** selects the CI landing gates (check + its negative suite, phone layout) plus a
               fingerprint idempotence guard; scripts/**, device/device/**, the device
               crate dirs and Cargo files select their matching CI gates; Rust changes
               select fmt/clippy/both cargo filters; device/console-page/web also selects the
               optional npm test gate, and device/desktop-electron/** its typecheck + suite
-              gate. A changed path in a gated area with no selected gate is a FAIL, never a
-              silent PASS. docs/** has no CI gate and is noted.
+              gate. The no-console gate follows runtime, page, desktop, landing, packaging,
+              workflow and gate-script changes; the brand-asset gate follows landing,
+              installer, desktop, page-asset and gate-script changes. A changed path in a
+              gated area with no selected gate is a FAIL, never a silent PASS. docs/** has
+              no CI gate and is noted.
   --console   Include the optional console suite: npm test -- --maxWorkers=1.
   --list      Print the gates and their exact commands; run nothing.
   --help      Print this help.
@@ -111,6 +118,12 @@ cmd_for() {
     js-behavior)
       printf 'CHROME=%q node --test %s' "$CHROME" "${JS_TESTS[*]}"
       ;;
+    no-console)
+      printf 'node scripts/check-no-console.mjs && node --test scripts/check-no-console.test.mjs'
+      ;;
+    brand-assets)
+      printf 'node scripts/check-brand-assets.mjs && node --test scripts/check-brand-assets.test.mjs'
+      ;;
     fmt)
       printf 'cargo fmt --manifest-path device/Cargo.toml --all -- --check'
       ;;
@@ -131,7 +144,7 @@ cmd_for() {
       printf 'cd device/desktop-electron && npm run typecheck && npm test'
       ;;
     landing-check)
-      printf 'node landing/check.mjs'
+      printf 'node landing/check.mjs && node --test landing/check.test.mjs'
       ;;
     landing-layout)
       printf 'node scripts/layout-gate.mjs landing/public 390 768 1280'
@@ -148,12 +161,14 @@ desc_for() {
   case "$1" in
     js-syntax) printf 'node --check on the CI gate scripts + chromium-rev literal guard' ;;
     js-behavior) printf 'CI: the extended device UI a11y gate' ;;
+    no-console) printf 'CI device job: no retired console/sign-in signals + regressions' ;;
+    brand-assets) printf 'CI device job: one light brand mark, asset hashes/references + regressions' ;;
     fmt) printf 'CI step: device workspace formats' ;;
     clippy) printf 'CI step: 15-crate clippy -D warnings (offline)' ;;
     http-tests) printf 'cargo test filter: %s' "$HTTP_TESTS_FILTER" ;;
     console-npm) printf 'optional console suite (npm test, single worker)' ;;
     electron-npm) printf 'CI desktop-electron job: shell typecheck + suite' ;;
-    landing-check) printf 'CI landing job: page, i18n, contrast, social card' ;;
+    landing-check) printf 'CI landing job: page, i18n, contrast, social card + negative suite' ;;
     landing-layout) printf 'CI landing job: no sideways scroll at 390/768/1280' ;;
     landing-fingerprint) printf 'local guard: fingerprint idempotent, 0 renamed twice' ;;
   esac
@@ -201,6 +216,15 @@ if [ "$CHANGED" -eq 1 ]; then
     # landing/** runs the CI landing job (check + phone layout) and the local
     # fingerprint idempotence guard; this was the false-green gap (review finding 1).
     printf '%s\n' "$changed" | grep -qE '^landing/' && { add landing-check; add landing-layout; add landing-fingerprint; }
+    # The static no-console gate covers every surface it scans (runtime, page, desktop,
+    # landing, workflows, packaging, the cargo workspace manifest) and its own script/tests.
+    if printf '%s\n' "$changed" | grep -qE '^device/(device|control|launch)/src/|^device/console-page/|^device/desktop-electron/|^landing/|^packaging/|^\.github/workflows/|^device/Cargo\.toml$|^scripts/check-no-console'; then
+      add no-console
+    fi
+    # The brand-asset gate covers the shipped icon/favicon/OG trees and the fingerprint flow.
+    if printf '%s\n' "$changed" | grep -qE '^landing/|^device/desktop-electron/|^device/installer/|^device/console-page/assets/|^device/console-page/web/src/logo\.svg$|^scripts/check-brand-assets'; then
+      add brand-assets
+    fi
     # Rust sources, device/workspace manifests and the toolchain file.
     printf '%s\n' "$changed" | grep -qE '^device/.*\.rs$|^device/Cargo\.(toml|lock)$|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$' && {
       add fmt; add clippy; add http-tests
@@ -228,11 +252,11 @@ if [ "$CHANGED" -eq 1 ]; then
         landing/*)
           is_selected landing-check || is_selected landing-layout || is_selected landing-fingerprint || ungated+=("$f") ;;
         scripts/*|device/device/src/*)
-          is_selected js-syntax || is_selected js-behavior || is_selected console-npm || ungated+=("$f") ;;
+          is_selected js-syntax || is_selected js-behavior || is_selected console-npm || is_selected no-console || is_selected brand-assets || ungated+=("$f") ;;
         device/bus/*|device/record/*|device/launch/*|device/helper/*|device/installer/*)
-          is_selected fmt || is_selected clippy || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || ungated+=("$f") ;;
+          is_selected fmt || is_selected clippy || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || is_selected brand-assets || ungated+=("$f") ;;
         device/desktop-electron/*)
-          is_selected electron-npm || ungated+=("$f") ;;
+          is_selected electron-npm || is_selected brand-assets || is_selected no-console || ungated+=("$f") ;;
         Cargo.toml|Cargo.lock|rust-toolchain.toml)
           is_selected fmt || is_selected clippy || is_selected http-tests || ungated+=("$f") ;;
         docs/*)

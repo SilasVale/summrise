@@ -6,6 +6,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { Notice } from "./ui/Notice";
 import type { ToolCatalogueState } from "./useToolCatalogue";
 import { Skeleton } from "./ui/Skeleton";
+import { localDoorActive } from "./localDoor";
 
 /**
  * Every tool in the console's built-in registry, grouped by capability, read once from `/tools`
@@ -82,7 +83,9 @@ export function ToolCatalogue({
               title={catalogue.error}
               action={<button type="button" onClick={() => catalogue.retry()}>Retry</button>}
             >
-              The console could not read its tool registry; this is the built-in fallback list.
+              {localDoorActive()
+                ? "This machine could not list its tools over the local MCP door; this is the built-in fallback list."
+                : "The console could not read its tool registry; this is the built-in fallback list."}
             </Notice>
           )}
           {missingTool && (

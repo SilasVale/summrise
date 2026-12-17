@@ -18,7 +18,7 @@ import {
   matchClauseDecision,
   type LocalFieldsData
 } from "./logic";
-import { isoDate } from "./format";
+import { clockTime, isoDate } from "./format";
 
 /** A half-open local interval, `[from, to)`, in Unix milliseconds. */
 export type AuditRange = { from: number; to: number };
@@ -96,6 +96,18 @@ export function dayLabel(ms: number, now: number, cutMs: number): string {
   // One date shape: `Sunday, 2026-12-06`. `12/6` and a year that appears only when it differs
   // made two older days look unlike each other and the month/day order a guess.
   return `${DAY_NAMES[new Date(ms).getDay()]}, ${isoDate(ms)}`;
+}
+
+/**
+ * One row's visible time: the clock alone for today, the day named in front of it otherwise.
+ *
+ * The group Activity table has one Time column; an older row that showed only `16:30` read as
+ * the same day as today's rows (one 26-hour-old row looked like today's). Today keeps the short
+ * clock; yesterday reads `Yesterday 16:30`, and an older day carries `dayLabel`'s date.
+ */
+export function lineTimeLabel(ms: number, now: number, cutMs: number = startOfLocalDay(now)): string {
+  const day = dayLabel(ms, now, cutMs);
+  return day === "Today" ? clockTime(ms) : `${day} ${clockTime(ms)}`;
 }
 
 /**

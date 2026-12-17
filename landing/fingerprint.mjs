@@ -4,8 +4,8 @@
 //   node fingerprint.mjs
 //
 // Runs from any cwd. Hashes the bytes of each CSS/JS/image asset, renames it to
-// `name.<sha256:10>.ext`, and rewrites every reference in the page, the gate, the
-// capture scripts and the README. Re-running is a no-op when nothing changed: the
+// `name.<sha256:10>.ext`, and rewrites every reference in the page, the card, the gate,
+// render-og.sh and the landing README. Re-running is a no-op when nothing changed: the
 // hash is of the content, not of the current filename.
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -40,10 +40,6 @@ const textFiles = [
   "public/index.html",
   "og.html",
   "check.mjs",
-  "browser-gate.mjs",
-  "capture-hero.sh",
-  "capture-activity.mjs",
-  "redact-panel.mjs",
   "render-og.sh",
   "README.md"
 ];

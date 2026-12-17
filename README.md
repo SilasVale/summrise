@@ -2,13 +2,17 @@
 
 <p align="center">
   <img src="device/console-page/web/src/logo.svg" width="88" height="88" alt="Summrise"><br>
-  <strong>The capability hub for AI on a real machine.</strong><br>
-  One MCP endpoint with hands that work on install, plugins when one is missing, and a console that shows every call and lets its owner take the keyboard back.
+  <strong>The local-first capability hub for AI on a real machine.</strong><br>
+  One MCP endpoint with hands that work on install, plugins when one is missing, and a local page that shows every call and lets its owner take the keyboard back.
 </p>
 
 <p align="center"><a href="https://github.com/SilasVale/summrise/releases"><img src="https://img.shields.io/github/v/release/SilasVale/summrise?include_prereleases&label=release&color=6f6a60" alt="Release"></a> <a href="https://github.com/SilasVale/summrise/actions/workflows/ci.yml"><img src="https://github.com/SilasVale/summrise/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="docs/QUICKSTART.md"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-6f6a60" alt="Windows 10 and 11"></a></p>
 
-<p align="center"><img src="landing/public/assets/console-home.47f21fcaba.png" width="860" alt="The Summrise console, with example data"></p>
+<!-- Hero: the landing's labelled design preview, sample data only. The file is content-addressed
+     (landing/public/assets/local-page-preview.a9708f405f.png); landing/fingerprint.mjs rewrites the
+     landing page and its README, not this root README, so update this src by hand if a preview
+     replacement renames the file. See landing/README.md. -->
+<p align="center"><img src="landing/public/assets/local-page-preview.a9708f405f.png" width="860" alt="Design preview of the Summrise local-first page, with sample data"></p>
 
 An AI client can already talk. Summrise is what lets it **work**: a real Windows machine behind one
 MCP endpoint, a record of everything it did there, and a person who can watch and reverse it.
@@ -18,7 +22,7 @@ MCP endpoint, a record of everything it did there, and a person who can watch an
 - **One door.** Built-in and plugin tools behind the same endpoint, the same token and the same
   record; a missing capability is a plugin away.
 - **The brake stays yours.** Every call is an auditable row, a token names the tools and whether
-  destructive calls are allowed, and the console is where you take the keyboard back.
+  destructive calls are allowed, and the page is where you take the keyboard back.
 - **It maintains itself.** The launcher verifies, repairs and swaps the app only against a signed
   release document, so a bad network or a bad build is a recoverable state.
 
@@ -41,13 +45,13 @@ A plugin is an MCP server installed from a directory; its tools appear as `<name
 <td width="50%" valign="top">
 
 **Watch and reverse**<br>
-The console shows the fleet, every call and its evidence, and opens the same machine's terminal or screen when a person needs to take over.
+The page shows this machine, and the fleet when you join a group: every call and its evidence, and the same machine's terminal or screen when a person needs to take over.
 
 </td>
 <td width="50%" valign="top">
 
 **Reach it anywhere**<br>
-The device dials out - nothing listens inbound by default - and the device's local page at `127.0.0.1` still works when the hub entry does not.
+The device dials out; the group host listens on loopback or the operator's private network only, never a public listener. The page is this machine's own at `127.0.0.1`, and its six machine tabs keep working when the group host is unreachable.
 
 </td>
 </tr>
@@ -58,21 +62,24 @@ The device dials out - nothing listens inbound by default - and the device's loc
 ```bat
 :: 1. install (Windows 10/11; the current installer is on the releases page)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
-:: 2. open the hub page and enrol this machine
-::    https://console.saisi.online  ->  Machines -> Add a machine
+:: 2. open Summrise on this machine's local page: use it alone, or create/join a group
+::    (no browser console and no public console origin; a join uses the host's private
+::    address and a one-time code)
 :: 3. connect a client and make the first call
-::    Access -> Endpoint, then paste the endpoint and token into your MCP client
+::    MCP access on the page (avatar menu; Fleet -> Access when joined): this machine's
+::    http://127.0.0.1:<port>/mcp with its install token, or the group's /mcp/all with
+::    a fleet token and the target device
 ```
 
 ## Docs
 
-- **[Quick start](docs/QUICKSTART.md)** - install, enrol, first call, first plugin.
+- **[Quick start](docs/QUICKSTART.md)** - install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** - what it is, the model, the pillars and the design rules.
-- **[Architecture](docs/ARCHITECTURE.md)** - the hub's parts, the page and the repository layout.
+- **[Architecture](docs/ARCHITECTURE.md)** - the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** - build, test, install, update, onboard, release.
 - **[Release](docs/RELEASE.md)** - how a release is published, deployed and proved.
 - **[All documentation](docs/README.md)** - every living document, and the records kept as written.
-- **Console:** <https://console.saisi.online> · **Public site:** <https://summrise.saisi.online>
+- **Public site:** <https://summrise.saisi.online>
 
 ## License
 

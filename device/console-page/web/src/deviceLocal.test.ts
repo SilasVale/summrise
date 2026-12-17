@@ -4,6 +4,7 @@ import {
   fetchBootstrapPanelToken,
   isDeviceLocalEntry,
   isDeviceLocalPath,
+  probeLocalFirstSession,
   resetDeviceLocalBootstrapForTest,
 } from "./deviceLocal";
 
@@ -128,5 +129,32 @@ describe("fetchBootstrapPanelToken", () => {
         : answer(false, { error: "bootstrap_refused" }),
     );
     await expect(fetchBootstrapPanelToken("/console-app", fetchFn)).resolves.toBeNull();
+  });
+});
+
+describe("probeLocalFirstSession", () => {
+  it("reads the local-first scope from /session alone", async () => {
+    const fetchFn = vi.fn(async (input: string) =>
+      input === "/session"
+        ? answer(true, { authenticated: true, via: "local", scope: "local", name: "workshop", version: "2.2.0" })
+        : answer(false, {}),
+    );
+    await expect(probeLocalFirstSession(fetchFn)).resolves.toMatchObject({ scope: "local", name: "workshop" });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith("/session", { headers: { accept: "application/json" } });
+  });
+
+  it("answers null for a hub answer, a refusal, a malformed body and a failed fetch", async () => {
+    await expect(probeLocalFirstSession(async () => answer(true, { authenticated: false }))).resolves.toBeNull();
+    await expect(probeLocalFirstSession(async () => answer(true, { scope: "hub" }))).resolves.toBeNull();
+    await expect(probeLocalFirstSession(async () => answer(false, { scope: "local" }))).resolves.toBeNull();
+    await expect(
+      probeLocalFirstSession(async () => ({ ...answer(true, {}), json: async () => null }) as Response),
+    ).resolves.toBeNull();
+    await expect(
+      probeLocalFirstSession(async () => {
+        throw new TypeError("offline");
+      }),
+    ).resolves.toBeNull();
   });
 });

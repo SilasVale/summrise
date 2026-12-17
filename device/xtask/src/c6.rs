@@ -27,7 +27,7 @@ pub use run::run;
 use run::Ctx;
 
 const SCRIPT: &str = "scripts/check-c6-contract.mjs";
-const DEFAULT_REL: &str = ".superpowers/sdd/round36-release/c6-contract-fixture.json";
+const DEFAULT_REL: &str = "docs/contracts/c6-contract-fixture.json";
 const MAX_SAFE_INTEGER_F: f64 = 9_007_199_254_740_991.0;
 
 #[cfg(test)]
@@ -98,7 +98,7 @@ mod tests {
 
     fn canonical() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.superpowers/sdd/round36-release/c6-contract-fixture.json");
+            .join("../../docs/contracts/c6-contract-fixture.json");
         let text = std::fs::read_to_string(&path).unwrap();
         serde_json::from_str(&text).unwrap()
     }
@@ -700,7 +700,7 @@ mod tests {
         let normalized = lexical_normalize(&joined_path);
         assert_eq!(
             normalized,
-            PathBuf::from("/repo/.superpowers/sdd/round36-release/c6-contract-fixture.json")
+            PathBuf::from("/repo/docs/contracts/c6-contract-fixture.json")
         );
     }
 }

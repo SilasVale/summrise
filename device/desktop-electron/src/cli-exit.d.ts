@@ -1,4 +1,4 @@
-// The typed twin of `cli-exit.js` (hand-written CJS, like `device-page`/`window-state`).
+// The typed twin of `cli-exit.js` (hand-written CJS, like `window-state`).
 // `main.ts` imports the runtime from the `.js` file and typechecks against this declaration; the node
 // suite imports the `.js` directly, so both halves describe the same contract.
 export interface FlushExitOptions {

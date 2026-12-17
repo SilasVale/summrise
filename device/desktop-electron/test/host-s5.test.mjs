@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 const hostCss = read("src/host.css");
+const hostHtml = read("src/host.html");
 const offline = read("src/offline.html");
 const offlineStyle = offline.slice(offline.indexOf("<style>"), offline.indexOf("</style>"));
 
@@ -42,9 +43,25 @@ test("the viewport card is a 20px S5 card with the soft ambient shadow", () => {
   assert.match(layer, /\.viewport-column\s*\{[^}]*box-shadow:\s*var\(--shadow\)/);
 });
 
-test("the brand mark keeps its terracotta in both documents", () => {
-  assert.match(s5Layer(hostCss), /\.brand-mark\s*\{\s*background:\s*#b4451f/, "host brand is verbatim");
-  assert.match(s5Layer(offlineStyle), /\.brand-mark\s*\{\s*background:\s*#b4451f/, "offline brand is verbatim");
+const BRAND_SVG = '<svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">';
+const LIGHT_TILE = '<rect x="1" y="1" width="46" height="46" rx="10" fill="#FFFFFF" stroke="#121214" stroke-width="2"/>';
+const INK_S = /<path d="M32\.5 17[^"]*" fill="none" stroke="#121214"/;
+const ORANGE_ARC = /<path d="M27\.5 7\.65[^"]*" fill="none" stroke="#e8590c"/;
+
+test("both documents carry the approved light inline SVG brand mark, not terracotta", () => {
+  for (const [name, html] of [["host.html", hostHtml], ["offline.html", offline]]) {
+    assert.equal(html.split(BRAND_SVG).length - 1, 1, `${name} carries exactly one inline brand mark`);
+    assert.ok(html.includes(LIGHT_TILE), `${name} has the white #FFFFFF rounded tile with the ink border`);
+    assert.match(html, INK_S, `${name} has the ink #121214 squared S`);
+    assert.match(html, ORANGE_ARC, `${name} has the orange #e8590c sun arc`);
+    assert.doesNotMatch(html, /<span class="brand-mark"/, `${name} has no text monogram`);
+    assert.doesNotMatch(html, /#b4451f|terracotta/i, `${name} carries no terracotta`);
+  }
+  for (const [name, source] of [["host.css", hostCss], ["offline.html", offlineStyle]]) {
+    assert.doesNotMatch(source, /#b4451f|terracotta/i, `${name} carries no terracotta colour or note`);
+    assert.match(source, /\.brand-mark\s*\{[^}]*width:\s*32px[^}]*height:\s*32px/, `${name} sizes the inline mark at 32px`);
+    assert.doesNotMatch(source, /\.brand-mark\s*\{[^}]*background:/, `${name} paints no background behind the inline mark`);
+  }
 });
 
 test("the S5 layer adds no manual theme: the shell stays one light scheme", () => {

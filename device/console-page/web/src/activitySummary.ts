@@ -52,7 +52,7 @@ export function isClientCall(
   // journal's summary carries neither field, so `loopback` — a call that arrived at the machine's
   // own endpoint — is the one door a client can have reached the machine by; `panel` is the
   // machine's own desktop and `mesh` a peer device. The audit the table partitions never has a
-  // door, so the shared rule (`docs/superpowers/specs/audit-buckets.json`) is untouched.
+  // door, so the shared rule (`docs/contracts/audit-buckets.json`) is untouched.
   return isClientCallDecision(line);
 }
 
@@ -72,7 +72,7 @@ export function isConsoleRead(
   // `audit.rs` drops `device.joined` / `device.left` before anything else, so a boundary is never a
   // client call AND never a console read. This predicate used to answer `true` for a boundary the
   // console wrote; `activityCounts` tested the boundary first, so the day's numbers were right and
-  // the predicate was wrong — which the shared table (docs/superpowers/specs/audit-buckets.json)
+  // the predicate was wrong — which the shared table (docs/contracts/audit-buckets.json)
   // caught the moment both sides ran it.
   return isConsoleReadDecision(line);
 }

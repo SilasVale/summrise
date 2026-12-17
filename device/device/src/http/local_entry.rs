@@ -1,8 +1,9 @@
-//! The local entry's own probes that need process facts: `/health` (`LocalHealth`) and
-//! `/session` (the page's `scope: "local"` signal), plus the closed local 404.
+//! The local entry's own probes that need process facts: `/health` (`LocalHealth`), `/session`
+//! (the page's `scope: "local"` signal plus this machine's name and release version), and the
+//! closed local 404.
 //!
-//! A child of [`super`]: `http.rs` keeps the shared handlers and router; these three answer from
-//! the process's state/release/role/identity facts and are mounted by `router.rs`.
+//! A child of [`super`]: `http.rs` keeps the shared handlers and router; these answer from the
+//! process's state/release/role/identity facts and are mounted by `router.rs`.
 
 use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -55,7 +56,9 @@ pub(super) async fn local_health(State(app): State<AppState>) -> Response {
 ///
 /// `device_id` is this device's own node id (the Ed25519 identity's public hex); `hub_origin`
 /// is present only when an origin was recorded at enrollment/install, as a navigation pointer
-/// the local entry never contacts.
+/// the local entry never contacts. `name` is this machine's hostname (best-effort: omitted when
+/// the OS cannot report one) and `version` is the release version the process was started with,
+/// so the page can title the machine and its tray without a second read.
 pub(super) async fn local_session(State(app): State<AppState>) -> Response {
     let device_id = crate::identity::load_or_mint(&app.data)
         .ok()
@@ -71,9 +74,103 @@ pub(super) async fn local_session(State(app): State<AppState>) -> Response {
     if let Some(origin) = &app.hub_origin {
         body.insert("hub_origin".to_owned(), Value::String(origin.clone()));
     }
+    if let Some(name) = local_machine_name() {
+        body.insert("name".to_owned(), Value::String(name));
+    }
+    body.insert(
+        "version".to_owned(),
+        Value::String(app.release.version.clone()),
+    );
     let mut response = Json(Value::Object(body)).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// This machine's hostname, best-effort and non-fatal: `COMPUTERNAME` on Windows, and
+/// `/etc/hostname` then `gethostname(2)` on Unix. `None` when the OS will not say, never an error:
+/// a fact that cannot be read is omitted rather than invented.
+fn local_machine_name() -> Option<String> {
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+    }
+    #[cfg(unix)]
+    {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                nix::unistd::gethostname()
+                    .ok()
+                    .and_then(|name| name.into_string().ok())
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty())
+            })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::tests::{fixture, get, token_hex};
+    use axum::http::StatusCode;
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn the_local_session_carries_the_machines_name_and_release_version_without_a_cookie() {
+        let fixture = fixture("local-session-facts", Some(&token_hex()));
+        let expected_version = fixture.config.release().version;
+        let response = fixture
+            .app()
+            .oneshot(get("/session", None))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers().get(header::SET_COOKIE).is_none(),
+            "the local /session sets no cookie: {:?}",
+            response.headers()
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the session body is readable");
+        let session: Value = serde_json::from_slice(&bytes).expect("the session body is JSON");
+
+        assert_eq!(session["authenticated"], true, "{session}");
+        assert_eq!(session["email"], Value::Null, "{session}");
+        assert_eq!(session["via"], "local", "{session}");
+        assert_eq!(session["scope"], "local", "{session}");
+        assert!(
+            session["device_id"]
+                .as_str()
+                .is_some_and(|id| id.len() == 64),
+            "the local session names this device's own identity: {session}"
+        );
+        assert_eq!(
+            session["version"], expected_version,
+            "the session carries the release version the process was started with: {session}"
+        );
+        assert_eq!(
+            session["name"].as_str().map(str::to_owned),
+            local_machine_name(),
+            "the session name is this machine's own hostname: {session}"
+        );
+        assert!(
+            session["name"]
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty()),
+            "the host machine reports a non-empty name on the test host: {session}"
+        );
+    }
 }

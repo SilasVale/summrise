@@ -42,7 +42,7 @@ def pin(path):
 
 
 class BuilderFixture:
-    """One complete, valid input set for builder.main, mirroring RELEASE-FINALIZE S2."""
+    """One complete, valid input set for builder.main (the old 2.1.0 finalize procedure)."""
 
     def __init__(self, root):
         self.root = root
@@ -306,22 +306,6 @@ class BuilderConfigTests(unittest.TestCase):
         # The documented inputs alone produce a config the real finalizer accepts.
         finalizer.validate_config(config)
         finalizer.validate_mapping(config)
-
-    def test_documented_s2_argv_matches_the_doc_text(self):
-        # The verbatim test above runs a hand-copied argv; this pins that copy
-        # to the S2 invocation actually printed in RELEASE-FINALIZE.md, and
-        # pins the checked-in-builder sentence (not "$E/... (in $E, ...)").
-        doc = (Path(__file__).resolve().parent.parent
-               / 'docs' / 'RELEASE-FINALIZE.md').read_text()
-        self.assertNotIn('$E/build-finalize-config.py', doc)
-        s2 = doc.split('## S2', 1)[1].split('## S3', 1)[0]
-        self.assertIn('$WT/scripts/build-finalize-config.py', s2)
-        self.assertNotIn('(in `$E`', s2)
-        invocation = s2.split('python3 -B "$WT/scripts/build-finalize-config.py"', 1)[1]
-        invocation = invocation.split('```', 1)[0]
-        doc_flags = re.findall(r'--[a-z][a-z0-9-]*', invocation)
-        fixture_flags = [a for a in self.fixture.doc_argv() if a.startswith('--')]
-        self.assertEqual(doc_flags, fixture_flags)
 
     def test_trusted_pin_mismatch_is_refused(self):
         f = self.fixture

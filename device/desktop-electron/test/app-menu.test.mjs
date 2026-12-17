@@ -1,7 +1,9 @@
-// THE SHORTCUT MENU'S TABLE AND TEMPLATE (G8-A).
+// THE SHORTCUT MENU'S TABLE AND TEMPLATE (G8-A) PLUS HELP/ABOUT.
 //
-// The ten rows are the desktop shortcut table — Session then Window — and
-// the shortcuts are NOT system-wide hotkeys: `main.ts` installs this table as an application menu and
+// The application menu is the desktop's shortcut table — Session then Window — followed by Help,
+// which now carries About/version, diagnostics and the desktop data folder that the minimal tray no
+// longer lists. The Session/Window rows are the ten-row table; Help adds three rows without chords.
+// The shortcuts are NOT system-wide hotkeys: `main.ts` installs this table as an application menu and
 // hides the menu bar until Alt asks for it. This file pins the table itself (labels, chords, actions,
 // unique/parseable accelerators), the one-click-one-dispatch contract of `buildAppMenu`, the window
 // zoom stepping (and the deliberate difference from the embedded views' policy wasm clamp), and the
@@ -19,8 +21,8 @@ const { sections, rows, buildAppMenu, steppedZoom, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP
 const ROOT = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), "utf8");
 
-// The desktop's rows, verbatim: ids, labels, chords, actions.
-const MENU_ROWS = [
+// The desktop's Session/Window rows, verbatim: ids, labels, chords, actions.
+const SHORTCUT_ROWS = [
   { id: "new-pty", label: "New Terminal", accelerator: "CmdOrCtrl+Shift+T", action: "new-pty" },
   { id: "new-ssh", label: "New SSH Connection\u2026", accelerator: "CmdOrCtrl+Shift+S", action: "new-ssh" },
   { id: "new-serial", label: "New Serial Connection\u2026", accelerator: "CmdOrCtrl+Shift+P", action: "new-serial" },
@@ -33,24 +35,39 @@ const MENU_ROWS = [
   { id: "toggle-devtools", label: "Open Developer Tools", accelerator: "CmdOrCtrl+Shift+I", action: "toggle-devtools" },
 ];
 
-test("the menu table is the desktop's ten rows, label for label and chord for chord", () => {
+// Help now owns About/version, diagnostics and the data folder (moved out of the tray).
+const HELP_ROWS = [
+  { id: "about", label: "About Summrise", action: "about" },
+  { id: "diagnostics", label: "Copy Shell Diagnostics", action: "diagnostics" },
+  { id: "logs", label: "Open Desktop Data Folder", action: "logs" },
+];
+
+const MENU_ROWS = [...SHORTCUT_ROWS, ...HELP_ROWS];
+
+test("the menu table is Session, Window and Help: ten shortcut rows plus About/diagnostics/data folder", () => {
   assert.deepEqual(sections(), [
-    { label: "Session", rows: MENU_ROWS.slice(0, 4) },
-    { label: "Window", rows: MENU_ROWS.slice(4) },
-  ], "two sections, four Session rows and six Window rows, in the desktop's display order");
-  assert.deepEqual(rows(), MENU_ROWS, "the flattened table is the ten rows exactly");
-  assert.equal(rows().length, 10);
+    { label: "Session", rows: SHORTCUT_ROWS.slice(0, 4) },
+    { label: "Window", rows: SHORTCUT_ROWS.slice(4) },
+    { label: "Help", rows: HELP_ROWS },
+  ], "three sections: four Session rows, six Window rows and three Help rows, in display order");
+  assert.deepEqual(rows(), MENU_ROWS, "the flattened table is the thirteen rows exactly");
+  assert.equal(rows().length, 13);
 });
 
-test("every chord parses and no two rows share one", () => {
+test("every chord parses and no two rows share one; Help rows carry no chord", () => {
   // Electron accelerator grammar as the table uses it: a modifier prefix plus one key; Shift/Alt may
   // stack. `CmdOrCtrl` and `Ctrl` are both legal prefixes (the Rust table uses Ctrl+W / Ctrl+R for the
   // two window-key rows).
   const chord = /^(CmdOrCtrl|Ctrl)(\+(Shift|Alt|CmdOrCtrl|Ctrl))*\+[A-Za-z0-9=\-]$/;
   for (const row of rows()) {
+    if (row.accelerator === undefined) {
+      assert.equal(HELP_ROWS.some((help) => help.id === row.id), true, `${row.id} is the only kind of row without a chord`);
+      continue;
+    }
     assert.match(row.accelerator, chord, `${row.id} carries a parseable accelerator: ${row.accelerator}`);
   }
-  const chords = rows().map((row) => row.accelerator);
+  const chords = rows().map((row) => row.accelerator).filter(Boolean);
+  assert.equal(chords.length, 10, "the ten shortcut rows carry the ten chords");
   assert.equal(new Set(chords).size, chords.length, `no two rows may share a chord: ${chords.join(", ")}`);
 });
 
@@ -59,17 +76,21 @@ test("each row's click dispatches its own action exactly once", () => {
     for (const row of section.rows) {
       const dispatched = [];
       const template = buildAppMenu((action) => dispatched.push(action));
-      assert.deepEqual(template.map((s) => s.label), ["Session", "Window"], "the template installs the two sections, no Electron default menu");
+      assert.deepEqual(template.map((s) => s.label), ["Session", "Window", "Help"], "the template installs the three sections, no Electron default menu");
       const submenu = template.find((s) => s.label === section.label).submenu;
       const item = submenu.find((candidate) => candidate.label === row.label);
       assert.ok(item, `${row.label} is a row of the ${section.label} submenu`);
       assert.equal(item.id, row.id);
-      assert.equal(item.accelerator, row.accelerator);
+      if (row.accelerator === undefined) {
+        assert.equal("accelerator" in item, false, `${row.label} carries no accelerator key`);
+      } else {
+        assert.equal(item.accelerator, row.accelerator);
+      }
       item.click();
       assert.deepEqual(dispatched, [row.action], `${row.label} dispatches ${row.action} exactly once`);
     }
   }
-  // One full pass: all ten rows dispatch their own action, in table order, once each.
+  // One full pass: all thirteen rows dispatch their own action, in table order, once each.
   const all = [];
   for (const section of buildAppMenu((action) => all.push(action))) {
     for (const item of section.submenu) item.click();
@@ -108,7 +129,7 @@ test("no global shortcut is registered and the application menu replaces the nul
   }
   const main = read("src/main.ts");
   assert.match(main, /Menu\.setApplicationMenu\(Menu\.buildFromTemplate\(buildAppMenu\(dispatchMenu\)\)\)/,
-    "the ten-row table is installed as the application menu");
+    "the table is installed as the application menu");
   assert.doesNotMatch(main, /Menu\.setApplicationMenu\(null\)/, "the no-application-menu decision is gone");
   assert.equal((main.match(/Menu\.setApplicationMenu\(/g) || []).length, 1, "the application menu is installed once");
   assert.match(main, /import \{ buildAppMenu, steppedZoom, ZOOM_STEP/, "the table is imported from app-menu.ts, not copied");

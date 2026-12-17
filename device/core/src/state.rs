@@ -1,6 +1,6 @@
 //! The state document — the one file that answers "what is this device doing?".
 //!
-//! The schema is `docs/superpowers/specs/2026-10-20-the-two-runtime-architecture-design.md` §4.2.
+//! The schema is the 2026-10-20 two-runtime architecture design §4.2 (historical; git history).
 //! A document is written only by `summrise-device` (atomically) and read only through the API; this
 //! module owns its shape, not its storage.
 

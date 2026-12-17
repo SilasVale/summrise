@@ -1,6 +1,6 @@
 //! summrise-shell-policy — the desktop host's remaining DECISIONS, in Rust.
 //!
-//! Landing 6b of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It ports the
+//! Landing 6b of the 2026-10-08 every-decision-is-rust design (historical; git history). It ports the
 //! decisions of the earlier Electron `main.ts` (1,468 lines). The Electron tree ships the committed
 //! wasm/glue built from this crate in `device/desktop-electron/src/summrise_shell_policy.*` and
 //! pins the loaded surface (`test/shell-policy-wasm.test.mjs`); the Rust sources and

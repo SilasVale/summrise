@@ -5,6 +5,7 @@ import {
   dayCut,
   dayIndex,
   dayLabel,
+  lineTimeLabel,
   parseDateTimeInput,
   presetRange,
   rangeSentence,
@@ -163,5 +164,20 @@ describe("the custom from and to fields", () => {
     expect(parseDateTimeInput("")).toBeNull();
     expect(parseDateTimeInput("yesterday")).toBeNull();
     expect(parseDateTimeInput("2026-13-05T09:07")).toBeNull();
+  });
+});
+
+describe("one line's visible time", () => {
+  const now = local(2026, 11, 17, 21, 6);
+
+  it("shows today's clock alone and names the day for every older line", () => {
+    expect(lineTimeLabel(local(2026, 11, 17, 18, 30), now)).toBe("18:30");
+    expect(lineTimeLabel(local(2026, 11, 16, 16, 30), now)).toBe("Yesterday 16:30");
+    expect(lineTimeLabel(local(2026, 12, 6, 9, 5), now)).toBe("Sunday, 2026-12-06 09:05");
+  });
+
+  it("cuts at the day the caller names, so a post-midnight row says yesterday", () => {
+    const consoleCut = local(2026, 11, 17, 3);
+    expect(lineTimeLabel(local(2026, 11, 17, 2, 15), now, consoleCut)).toBe("Yesterday 02:15");
   });
 });

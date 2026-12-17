@@ -1,375 +1,159 @@
 # Connecting an AI client
 
-> In a hurry? [`QUICKSTART.md`](QUICKSTART.md) is the five-minute path from an installed device to a working client; this document is the long form.
+> **Status at the 2026-12-17 pause.** What works is local and in the working tree (uncommitted):
+> `POST /mcp` on this machine with the device install token, and the local page's own bridge
+> `POST /api/local/mcp`. The group backend is paused work in progress and green nowhere; the
+> group MCP doors (`/mcp/all`, `/mcp/:device`) are **not usable** at the pause and must not be
+> configured yet. Current state and the confirmed 2.2.0 canary boundaries are in
+> [the status document](design/2026-12-17-local-first-status.md); the short path is
+> [`QUICKSTART.md`](QUICKSTART.md).
 
-The hub entry carries a standard streamable-HTTP MCP endpoint for each device, plus one aggregate
-endpoint for a token that spans several. It is **not** the page's `POST /mcp` envelope: that route
-on the same hub-entry origin belongs to the page and takes its principal credential. This endpoint
-is for an MCP client (DeepSeek Harness, any `StreamableHTTPClientTransport`), and its credential
-is a bearer the hub entry accepts: a signed grant for a session, or a permanent token for a
-configuration that must not change. S5 P3 retired the console's own `/mcp*` rows and C5e
-deleted its crate; the doors are the hub entry's (`device/device/src/entry/mcp/`), and the path
-and bearer are unchanged. In the examples below, `<hub>` names the hub-entry origin that serves
-the page and the MCP door.
+The local-first design has no public MCP origin and no operator sign-in. A client on a Summrise
+machine talks to a **localhost** endpoint on that machine, with a token that is always an AI-client
+credential and never a way into the page.
 
-What can appear behind the endpoint is larger than the static registry. The device advertises its
-built-in tools plus every running plugin's tools; the endpoint forwards `tools/list` to the device
-so the client sees the same catalogue. A plugin tool is called exactly like a built-in, with the
-same token scope and the same audit row.
+## The doors at a glance
 
-## The page's own `/mcp` call
+| Door | Where | Credential | Reaches | Status at the pause |
+|---|---|---|---|---|
+| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | device install token (`<data>/token`) | this machine | **current** (working tree) |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin page gate) | this machine, for the page's six Machine tabs | **current** (working tree) |
+| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | any machine in the group; target chosen by the required `device` argument | **canary v1 target**; paused WIP, not usable |
+| `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | the group router, for clients on the operator's private network | **deferred** for the 2.2.0 canary; private listener loopback-only |
 
-The operator page's `callTool` posts the `{device_id, request}` wrapper to the exact `/mcp` path
-(never `/mcp/<device-id>` or `/mcp/all`) with its per-load principal credential in
-`x-summrise-principal-credential` instead of a grant or token bearer. The page credential is a
-page-door credential: its assertion is control-signed, and its holder proof names the page's own
-per-load `page:<32 hex>` target and binds `PageApi` over the exact wrapper. The entry verifies it
-offline (workspace pin, root/subkey chain, holder proof, audience, time, epoch, policy, role ceiling
-and replay) and then bridges it to a short-lived child assertion under the hub's epoch subkey for an
-ephemeral holder key. The child copies the verified principal, role, services, destructive consent,
-workspace and expiry (never beyond the parent's) and narrows the audience to the one resolved target
-device; it is then a normal portable principal bound to `mcp:<target peer>` over the inner JSON-RPC
-request, so target and hub self-execution admission are unchanged. A member page credential is
-refused at the entry (the MCP services door is operator/admin only), and tampered wrappers or
-proofs, wrong targets, expired assertions and replayed proofs are closed `403` refusals that write
-no ingress row or target pair. The bridge never signs with the root; the hub control role mints
-with its epoch subkey only.
+Retired with the public console and hub entry: `mcp.saisi.online`,
+`https://console.saisi.online/mcp/...`, the hub entry's `/mcp/<device-id>`, operator-minted grants
+and hub-entry tokens. `mcp.saisi.online` and `console.saisi.online` remain only as transitional
+legacy until the 2.2.0 canary proves; neither is part of the product. See
+[Legacy and retired](#legacy-and-retired) and [`mcp-endpoint.md`](mcp-endpoint.md).
 
-A page assertion is minted for the signed-in browser session at `POST /principal/assertion`: an
-operator or admin session's page assertion carries `allow_destructive: true` (the page's own
-terminal and workspace actions are the operator's own browser), while a member session's
-assertion keeps `false`. Issued tokens and grants, and the entry's `/auth` cookie assertion, keep
-their own `allow_destructive` flags; the child copies the page assertion's destructive consent
-unchanged.
+## The local door (`POST /mcp`)
 
-## The endpoint
+`POST http://127.0.0.1:<port>/mcp` is this machine's AI-client door. It serves the device's own
+MCP surface: built-in tools plus every running plugin's tools, behind the same authorization check
+and the same local audit.
 
-```
-POST https://<hub>/mcp/<device-id>
-Authorization: Bearer <lowercase hex of the GrantEnvelope JSON, or srm_… for a token>
+```http
+POST http://127.0.0.1:<port>/mcp
+Authorization: Bearer <the 64 hex characters in <data>/token>
 Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-The path is the device id: 64 lowercase hex characters, the registered public key. The endpoint speaks
-MCP `2025-06-18`; it answers JSON (no SSE), and every request carries a grant, or a token the hub
-entry turns into one. HTTP is stateless: there is no **MCP transport session** or `Mcp-Session-Id`. Terminal
-sessions and work transactions still exist on the device; they are separate from the transport.
+- **Endpoint and port.** `<port>` is the value in `<data>\device.port` (e.g. `18090` on the
+  published 2.0.50 canary builds; the compiled default is `7737`). The listener is loopback-only;
+  the page's **MCP access** card shows this URL, the install-token path and a copyable client
+  configuration.
+- **Install token.** `<data>/token` (default `C:\ProgramData\Summrise\token`), 64 hex characters,
+  the same secret as the local `/api/state` door and protected to the service account and
+  administrators. The device reads it at startup. Treat it as this machine's password: the page
+  never prints it, and it must not go into a URL, a repository, a shell history or a screenshot.
+- **Transport.** MCP `2025-06-18` over streamable HTTP; answers JSON, no SSE; no
+  `Mcp-Session-Id`. Terminal sessions and work transactions are device state, separate from the
+  transport. A `GET` is not an MCP transport on this door. The body cap is 8 MiB; a request without
+  the install token is refused `401` before its body is read.
+- **What the install token authorizes.** It is the machine owner's credential: a call bearing it
+  is authorized, including destructive tools, with no grant and no per-call approval prompt. It
+  does **not** waive transaction requirements: Required tools still need a working transaction
+  (see [Runs and transactions](#runs-and-transactions)).
+- **Tool surface.** `tools/list` is answered by the device, so it is the live list: the built-in
+  tools below plus one entry per running plugin tool (`<namespace>.<tool>`). **Machine → Tools**
+  shows the same catalogue with each tool's schema. `host.facts` is the simple inspection call;
+  see [The built-in catalogue](#the-built-in-catalogue).
 
-The page has the same flow without the curl for the token half: **Access → Tokens**, or
-**Connect a client → Tokens** from Overview, Device or the account menu, mints a permanent token
-through the page's own operator session and shows the endpoint and the header. Access and the quick
-sheet both have two tabs: **Endpoint**, and **Clients and tokens** (the client configuration and the
-token list in one tab). They do not mint grants — those are one API call with the operator session,
-below. The curl is for a script or an operator on a machine without the page.
+## The page bridge (`POST /api/local/mcp`)
 
-## Mint a grant
+The local page's six Machine tabs do not call `/mcp`: they call the page bridge on the same local
+origin.
 
-A grant is minted by the hub entry's control role and signed with its grant key. It names one device, the tools the
-client may call, an expiry and whether destructive tools are pre-approved. Use the operator token:
+- `POST /api/local/mcp` takes **one raw JSON-RPC 2.0 request** — the same body an MCP client sends,
+  not a `{device_id, request}` wrapper — and answers as this machine's owner.
+- It needs **no token, no principal credential and no cookie**. The loopback peer and the
+  same-origin browser gate are the proof: it is mounted under the browser gate, like the rest of
+  the local page API.
+- The same 8 MiB body cap and the same device tool handlers apply. Terminal, Screen, Files, Runs,
+  Tools and Machine all read and act through this one route.
+- It is **not an external client endpoint**: there is no bearer, and an MCP client cannot satisfy
+  the page's same-origin gate. Use `/mcp` for AI clients.
+- Page calls audit on the local device. At the pause they are recorded like an install/loopback
+  MCP call, so this machine's record does not yet distinguish the page's own actions from a local
+  install-token client; separating that attribution is a known follow-up (status document).
 
-```bash
-HUB=https://hub.example.com
-SESSION=$(curl -sS -X POST "$HUB/auth" \
-  -H 'content-type: application/json' \
-  -d '{"token":"<the 64-hex operator token>"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+## Tokens and credentials
 
-GRANT_JSON=$(curl -sS -X POST "$HUB/grants" \
-  -H "authorization: Bearer $SESSION" -H 'content-type: application/json' \
-  -d '{"device_id":"<device-id>","tools":["host.facts"],
-       "expires_in_s":3600,"allow_destructive":false}')
+- **Install token** — local `/mcp` only. The file is the credential; no signed grant and no
+  `srm_…` token is accepted at local `/mcp`.
+- **Fleet token (`srm_…`, canary target)** — the group credential. A fleet token is intended to be
+  minted and revoked by a group admin in **Fleet → Access** (or the group panel), scoped to a set
+  of group machines, a non-empty tool set, destructive consent and an optional expiry. The value
+  is shown once and stored only as a hash; the audit names the token's record id, never the
+  secret. **Not live at the pause**: the group backend is paused WIP and token minting/revocation
+  exists only as uncommitted work. Until it lands and is verified, there is no fleet token to
+  configure.
+- **Grants are no longer an operator-facing credential.** The old hub-entry flow — sign in with an
+  operator token, `POST /grants`, carry a hex grant — retired with the public console. On the
+  group path the host mints a short-lived per-call grant internally and a fleet token is
+  exchanged for it; the client only carries the token. For page remote MCP the target is a
+  host-minted short-lived grant bearer through the host's loopback `/mcp/:device` (recommended:
+  a 60 s one-shot grant; to be confirmed when the group backend lands). None of this is proven at the pause.
+- **Tokens are not page login.** The local page takes no token and stores no secret; AI tokens
+  never grant page admin rights. Group admin is a per-device role at the group host, and admin
+  pairing is local-machine pairing.
 
-GRANT_HEX=$(printf '%s' "$GRANT_JSON" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin),separators=(",",":")).encode().hex())')
-```
+## The group doors (paused WIP; canary target)
 
-The hex is the envelope's JSON bytes. Re-serializing the JSON is safe: the signature is over the
-grant's canonical message, not over this byte encoding. The grant is a **bearer**: whoever holds the
-hex until `expires_at_ms` can call the tools it names on that one device. A one-hour grant is a
-reasonable interactive session; a seven-day grant is not.
+The approved design keeps one stable AI-client endpoint per joined machine, plus an optional
+private door on the group host. Neither is live at the 2026-12-17 pause.
 
-`allow_destructive` is the operator's signed consent. Leave it `false` and a destructive tool still
-reaches the device, which answers with its `Ask` refusal naming the flag; set it `true` only for the
-window in which you want a destructive call to run without a per-call prompt.
+### Local `/mcp/all` gateway
 
-This minimal grant can call `host.facts` with `{}` without a terminal session or transaction. File
-work needs a different scope and the full
-[`QUICKSTART.md` lifecycle](QUICKSTART.md#5-make-the-first-call): allow `terminal.create`,
-`terminal.close` and the file tools you need, with destructive consent for creating the session;
-then call `terminal.create`, `txn.begin` with `session` and `purpose`, and pass the returned `txn`
-explicitly to `files.read` or another Required tool that names no terminal session. Close the
-terminal while the transaction is working, then commit, or abort on failure. Abort declares
-non-success and undoes nothing. The `txn.begin`, `txn.commit` and `txn.abort` control tools are
-admitted independently of the capability allowlist; bootstrap and file tools still need scope.
-A client token or grant cannot use a device-scope `txn.begin` without `session` (`session_required`).
-Beyond `terminal.create` (the bootstrap call) and the twenty exempt tools, a call needs a working
-transaction. The exempt tools take no extra `txn` argument: `txn.begin`, `txn.commit`, `txn.abort`,
-`terminal.list`, `terminal.goal`, `state.get`, `host.facts`, `browser.list`, `monitor.list`,
-`monitor.status`, `forward.list`, `plugins.list`, `plugins.inspect`, `runs.list`, `runs.get`,
-`runs.status`, `system.process_list`, `journal.get`, `journal.read` and `journal.day`. The
-exemption is not read-only: `txn.begin`, `txn.commit`, `txn.abort` and `terminal.goal` write
-records or claims.
+The target contract (2.2.0 canary v1; **not usable at the pause**):
 
-## Permanent tokens
+- `POST http://127.0.0.1:<port>/mcp/all` on a machine that has joined a group, with
+  `Authorization: Bearer srm_…` (a fleet token). One endpoint, any machine in the group: the local
+  device forwards the call over its existing mesh session to the group host's MCP router.
+- The host verifies the token's scope, epoch and per-call grant, resolves the target from the
+  required `device` argument (a device id or a name unique among the token's machines), strips
+  the argument and routes the call over the mesh to that device. The target sees a normal
+  per-call grant, never the fleet token. Host and target audit the call.
+- The existing `/mcp/all` contract is preserved: `device` is injected into every tool schema and
+  is optional only when the token reaches exactly one machine; omitted with zero or several
+  machines is `-32602` naming the candidates; a device outside the token's list is refused before
+  a frame is sent, and an ambiguous name is refused, never guessed. `tools/list` accepts
+  `params.capability` / `params.capabilities`; every dotted tool gets a stable flattened alias
+  (`runs_exec` beside `runs.exec`); a bare `runs.exec` rides a one-shot transaction whose answer
+  carries `txn`, `session` and `auto: true`; `txn_ended` and `session_required` refusals carry a
+  machine-readable `next` step. A bare device id or name is unaffected by the capability filter
+  and alias rewriting.
+- Later, for a client on a machine without Summrise: the group host's **private** `/mcp/all` over
+  the operator's private network. That host-private door is **deferred** for the 2.2.0 canary and
+  the host's listener stays loopback-only.
 
-A grant expires, so a configuration built around one has to be rebuilt. A **permanent token** is the
-hub entry's answer for a client whose configuration must stay fixed: the control role issues it
-once, the client sends it on every request, and the hub entry turns it into a short grant each time.
+**Why it is not usable yet (at the pause):**
 
-Create it in the page: **Access → Tokens** or **Connect a client → Tokens**. Choose **this machine**
-for `/mcp/<device-id>`, name it, choose the tools it names,
-tick the destructive consent (the same `allow_destructive` a grant carries — unticked means a
-destructive call is refused immediately, and the refusal names the consent it needs), and press
-**Create token**. The token is `srm_` followed by 64 lowercase hex characters (68 in all), returned
-once at creation:
+- The group backend (`device/device/src/group/**`, `http/group.rs`, `http/group_client.rs`,
+  `mesh.rs` group frames) is uncommitted, was not compiling at the pause, and no group suite is
+  green.
+- The group MCP hook is absent: `entry/mcp/group.rs` does not exist and the host is opened without
+  an MCP hook, so the host answers `mcp_unavailable` for every call.
+- The gateway and host contracts disagree: the gateway sends aggregate calls with no `device`
+  while the host requires `params.device` before the hook, so a real gateway call fails with
+  `400 invalid_request` even before the missing hook.
+- The 1 MiB mesh frame limit is not yet mapped to `413 payload_too_large`, and page remote MCP
+  (short-lived host-minted grant through `/mcp/:device`) is not wired or proven.
 
-```
-srm_<64 lowercase hex characters>
-```
-
-The hub entry stores only the token's SHA-256 hash, so the page cannot show it again — not in the list,
-not in a later session, not in the audit. It is a **bearer**: treat it like a password. Do not commit
-it, and keep it out of a URL, a shell history and a screenshot.
-
-The endpoint is the same; only the bearer changes:
-
-```
-POST https://<hub>/mcp/<device-id>
-Authorization: Bearer srm_<64 lowercase hex characters>
-```
-
-The hub entry hashes the token, finds the record and checks that the record's device is the path's
-device. The control role then mints a **60-second grant** naming exactly the token's tools and
-carrying the token's destructive consent, and runs the existing grant path. The device receives an ordinary signed grant
-and verifies it offline; a token never reaches it. An unknown or revoked token, or one created for
-another device, is a `401`, and no frame is forwarded.
-
-### A fixed DeepSeek Harness configuration
-
-```yaml
-- id: mcp-summrise-device
-  name: '@deepseek-ai/dsh-mcp-client'
-  config:
-    serverName: summrise-device
-    transport: streamable-http
-    url: https://hub.example.com/mcp/<device-id>
-    headers:
-      Authorization: Bearer srm_<64 lowercase hex characters>
-```
-
-Replace the placeholder with the token the page showed you. The value is fixed: it does not change
-when a grant expires, because this configuration holds no grant — the hub entry mints one per request,
-so there is nothing here to renew. The only edit it ever needs is a new value after you revoke a token
-and create another. Keep the file that holds it out of the repository (or have the deployment inject
-the literal from a secret); the header is the password. Behind Cloudflare Access, add the same
-`CF-Access-*` headers as the grant configuration below — the token is the endpoint's credential, not
-the edge's.
-
-### Scope and revocation
-
-A **device** token is bound to **one device**, a **non-empty tool set**, and the destructive consent
-it was created with. An **aggregate** token is bound to the list of devices it was created with; see
-[One endpoint for several devices](#one-endpoint-for-several-devices). The path must match: a device token for device A sent to `/mcp/<device B>` is refused with `401`, and
-a tool outside its set never reaches the device, because the minted grant does not name it.
-A token is not an operator session: it cannot mint grants, list devices, read the audit, or create
-another token. The control role accepts at most 64 tokens per workspace.
-
-### Plugin tools in the scope
-
-A plugin tool enters a token's scope the same way a built-in does, with one device-side fact the
-control role checks first. When a token names a tool outside the built-in registry, the control role
-reads the machine's advertised tools from the presence seam at mint time: the name is accepted only
-if the device advertises it. If the machine is offline the request is refused with `unknown_tool`
-and "connect the machine, then mint the token" — rather than minting a scope that may be a typo.
-An **aggregate** token stays on the static registry in v1: a plugin tool is per-device, so it is
-refused with a sentence that says so.
-
-The page no longer reads a per-device catalogue. Its one catalogue is the control role's static
-`GET /tools` registry, which answers `{name, destructive, description}` for the built-in tools; the
-page caches that answer for the session, and when the registry cannot be read (an empty answer or a
-transport failure) it keeps the embedded built-in fallback list and never prints a destructive count
-it did not read.
-**Device → Tools**, the plugin section and the token form all count that static catalogue; an offline
-machine still lists its built-in tools and is named as offline in the token form's coverage. The old
-per-device `GET /fleet/:id/tools` read is retired. A machine's own `tools/list` over MCP remains the live
-per-machine list: a client reads it from the machine, and the tool sheet says so instead of drawing an
-input schema the static registry does not carry.
-
-A token is **permanent by default**. Creation may give it an **expiry** between one hour and 365
-days; the sheet's **Expires** select offers never, 30, 90 and 365 days, and the list's Expires column
-says the date (with its year) or `never`. An expired token is refused with `401` (the denial log keeps `expired_api_token`) before it
-can mint a grant; expiry is checked before the device match. **Rotate** keeps the lifetime policy —
-the new value gets the same duration counted from the rotation, not the old absolute date.
-
-Revocation is the only withdrawal for a permanent token. Connect's token list shows each token's
-name, creation date, tool set, expiry and **last use** (`last used <date>`, or `never used`) —
-never the token — and **Revoke** asks for confirmation. The in-memory list is current; the file is
-written at most once a minute, so a reload may show a last-use value up to a minute old. After it, the next request with that token is
-`401` and the token is gone from the list: neither the page nor the audit can show it again.
-
-The audit names the token's **record id** (`token_id`, not the secret) on every MCP line that token
-authenticated, so a call can be attributed to the credential that made it; the grant-authenticated
-path and the page's operator route carry no `token_id`. The audit table resolves that id to the
-token's name when the token list has it, shows the short id otherwise, and its **Token** filter
-narrows the window to one credential. The `srm_…` value never enters the audit.
-
-**Rotate** on the same row replaces a token in one action: the new value keeps the name, device,
-tools and destructive consent, the old value stops working the moment the replacement succeeds, and
-the new value is shown once. The audit records the change as a `token` creation and a `token_revoke`
-with detail `rotated`, both naming the device. Rotation writes the new record and drops the old in a
-single atomic file replacement.
-
-### Which one to use
-
-- **Grant** — an interactive session you start and end. It expires on its own, so there is no
-  revocation step, and a short lifetime limits a leak. Mint a fresh one when it expires; the config
-  changes, and that is the cost.
-- **Permanent token** — a client whose configuration cannot be rewritten: an unattended agent, a CI
-  job, a workstation assistant. Configure once, then manage access by creating and revoking tokens. It
-  is a long-lived password, so scope it narrowly and revoke it when the client is retired.
-
-If the client can be handed a fresh grant each session, that is the safer default. A token is for the
-configurations that cannot.
-
-## One endpoint for several devices
-
-`POST https://<hub>/mcp/all` is the aggregate transport: one MCP server whose tools take a
-`device` argument. Its bearer is an **aggregate token** (`srm_…`) whose scope is a list of
-devices. `initialize` answers from the token's device list; `tools/list` is answered by the first
-allowed device that is online and every tool's schema gains the `device` property (optional when
-the token reaches exactly one machine); a `tools/call` resolves `device` — an id, or a name unique
-among the token's devices — strips it, and signs an ordinary sixty-second grant for that device.
-The device sees exactly the grant `/mcp/<id>` sends; the token never reaches it.
-
-Create one with the operator session from the previous section:
-
-```bash
-curl -sS -X POST "$HUB/tokens" \
-  -H "authorization: Bearer $SESSION" -H 'content-type: application/json' \
-  -d '{"name":"dsh","device_ids":["<id>","<id>"],"tools":["host.facts"],
-       "allow_destructive":false}'
-```
-
-The answer carries the plaintext once. Use it as the bearer on `/mcp/all`:
-
-```json
-{"mcpServers": {"summrise": {
-  "type": "http",
-  "url": "https://<hub>/mcp/all",
-  "headers": {"Authorization": "Bearer srm_…"}
-}}}
-```
-
-The device list is the scope: a call naming a device outside it is refused before a frame is sent,
-and a name shared by two allowed devices is ambiguous and refused, never guessed. A device token is
-refused on `/mcp/all`; an aggregate token is refused on `/mcp/<device-id>`. In **Access → Tokens** or
-**Connect a client → Tokens**, choose **all machines** to mint an aggregate token for the machines
-enrolled now; choose **this machine** for a one-device token. The account menu's **Tokens** opens
-the same controls. The API operations are `POST /tokens` with `device_ids`, `GET /tokens` and
-`DELETE /tokens/<id>`. Grants remain limited to one device.
-
-### Service URIs and the P4 router
-
-A `device` argument may also be a service URI, `mcp://<service>`, when `/health` advertises
-`features.service_uri: 1`: the control role asks its service directory which machines in the token's
-list offer that name. `panel://` is the device panel's address and is refused at this MCP door.
-
-That argument routes through the service resolver (the `SUMMRISE_P4_ROUTER` flag retired with
-S5 P4: routing is unconditional, rollback is the previous signed release). The resolver keeps the
-same rules the rest of this door keeps: the lookup is scoped to the caller's verified workspace, the token's device list
-narrows the candidates, and the workspace profile decides the one device left. A name held by no
-reachable machine in scope, a machine that went offline, and a name that exists only in another
-workspace all answer the same `unknown device` 404 - the hub entry does not tell a caller which of
-them happened. Several in-scope holders are refused as ambiguous with at most ten candidates
-named, and a device the workspace profile refuses is a `workspace_policy_denied` 403.
-
-A bare device id or name is unaffected: the resolver path applies only to a service URI, and there
-is no switch back to the pre-router inline arm in this build.
-
-### Omitting the device argument
-
-When the token reaches exactly one registered machine, `device` is optional: the `tools/list`
-schema leaves it out of `required` (its description says it defaults to the only device in scope),
-and the `initialize` instructions say the same. A `tools/call` that omits it is sent to that
-machine, and the argument is never forwarded to the device:
-
-```json
-{"jsonrpc":"2.0","id":3,"method":"tools/call",
- "params":{"name":"host.facts","arguments":{}}}
-```
-
-With no registered machine in scope the call is refused, HTTP 400 and JSON-RPC `-32602`:
-
-```
-invalid params: tools/call omitted params.arguments.device, and no device is registered in
-this token's scope; connect or register a device, or pass params.arguments.device
-```
-
-With several it is refused the same way, naming the candidates as `id (name)`, capped at ten with
-`and N more`:
-
-```
-invalid params: tools/call omitted params.arguments.device, and this token reaches 2 devices:
-<id> (ALPHA), <id> (BETA); pass the device id or a unique device name
-```
-
-An explicit `device` is unchanged: a known id or unique name resolves; an unknown one is 404
-`-32602`; one outside the token or an ambiguous name is 403 `-32001`; `""` or a non-string is 400
-`-32602` `invalid params: tools/call requires params.arguments.device`.
-
-### Stable tool aliases
-
-On `/mcp/all`, `tools/list` advertises a flattened alias beside every dotted tool name whose alias
-does not collide with a real name: `runs.exec` stays, and `runs_exec` is added with the description
-``Stable alias of `runs.exec`: the same tool and arguments.`` followed by the original text. A
-harness registers the alias verbatim, so the model can call the name an error sentence uses.
-
-A `tools/call` naming the alias works too: the hub entry rewrites `runs_exec` to `runs.exec` only
-when the credential does not permit the presented name itself and exactly one permitted tool
-flattens to it. An exact (or wildcard) permission always wins, so a real tool that happens to look
-flattened is never redirected; an alias that matches two permitted tools is left alone and refused
-by the ordinary permission check. The device also accepts the flattened alias on every door,
-resolving it only when exactly one registry tool matches; the audit and journal keep the real tool
-name. The per-device `/mcp/<device-id>` list is unchanged: no aliases are added there.
-
-### Trimming the tool list
-
-`tools/list` accepts an optional capability filter in its params:
-
-- `capability` — one group name (non-empty string)
-- `capabilities` — several group names (array of non-empty strings)
-
-They are one union, in first-seen order, duplicates dropped. A tool's group is the segment before
-its first dot: `memory.append` is `memory`, a plugin's `kiln.compile` is `kiln`. The filter is
-removed before the request is forwarded, and it trims the device's answer before the grant
-allow-list filter, so "unknown group" means the device does not advertise it, not that the token
-cannot see it. No filter (or an empty `capabilities` array) is the whole surface, exactly as
-before:
-
-```json
-{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"capability":"memory"}}
-```
-```json
-{"jsonrpc":"2.0","id":6,"method":"tools/list","params":{"capabilities":["memory","txn"]}}
-```
-
-A group no tool names is a `-32602` error that lists the advertised groups, so a client can plan
-its next request without a second full list:
-
-```
-invalid params: unknown capability `foo`; this endpoint advertises: files, memory, terminal, browser, monitor, runs, system, host, screen, forward, state, journal, plugins, txn
-```
-
-A malformed filter is refused rather than silently returning everything: ``invalid params:
-`capability` must be a non-empty string``, ``invalid params: `capabilities` must be an array of
-capability names``, or ``invalid params: `capabilities` must be an array of non-empty strings``.
-The filter is read only from a `tools/list`; a `tools/call` argument of the same name is the
-tool's own and is untouched.
+Three further must-fixes are open before the gateway can be called working: the replayable
+`host_peer_id` auto-learn must stay disabled (the 2.2.0 path uses an explicit group address or an
+upgrade-seeded host peer id), group MCP audit rows need caller/target/actor attribution, and
+`runs.*` budgets need a deliberate v1 limit. The full list is in the status document and the
+group review under `/mnt/build/lanes24/`. Do not configure `/mcp/all` in a client until the group
+backend lands and is verified; use local `/mcp`.
 
 ## The built-in catalogue
 
-The device's built-in surface is 57 tools in 14 capability groups, listed here in `tools/list`
-order. A running plugin adds its own `<namespace>.<tool>` entries to the same list; this table is
-the built-in registry (`device/core/src/registry.rs`), and a name outside it is not a built-in.
+The device's built-in surface is 57 tools in 14 capability groups, listed in `tools/list` order. A
+running plugin adds its own `<namespace>.<tool>` entries to the same list; the table is the
+built-in registry (`device/core/src/registry.rs`), and a name outside it is not a built-in.
 
 | Tool | Capability | Required arguments | Transaction |
 |---|---|---|---|
@@ -434,79 +218,48 @@ the built-in registry (`device/core/src/registry.rs`), and a name outside it is 
 `required` means the call needs a working transaction (the gate refuses `txn_required`
 otherwise); `exempt` means it takes none, which is not a claim that it is read-only; `bootstrap`
 is the one call that creates a session and so cannot require a transaction. `terminal.create` is
-also destructive: the token's consent still covers creating a process. `system.process_kill`
-takes exactly one of `pid` or `name`; neither is schema-required, and the device refuses a call
-naming both or neither.
+also destructive: it creates a process. `system.process_kill` takes exactly one of `pid` or
+`name`; neither is schema-required, and the device refuses a call naming both or neither.
 
-On `/mcp/<device-id>` this is the list (plus plugin tools). On `/mcp/all` every entry gains a
-`device` argument, required unless the token reaches exactly one machine, and a flattened alias
-beside its dotted name (`runs_exec` beside `runs.exec`). `txn` is an optional schema property on
-the 36 `required` tools, but a call that names no session must carry it; the 20 `exempt` tools and
-`terminal.create` do not. `txn.begin`'s schema requires only `purpose`, yet a client credential
-must also pass `session` (see [Runs and transactions from a client](#runs-and-transactions-from-a-client)).
+The 20 exempt tools are `txn.begin`, `txn.commit`, `txn.abort`, `terminal.list`, `terminal.goal`,
+`state.get`, `host.facts`, `browser.list`, `monitor.list`, `monitor.status`, `forward.list`,
+`plugins.list`, `plugins.inspect`, `runs.list`, `runs.get`, `runs.status`,
+`system.process_list`, `journal.get`, `journal.read` and `journal.day`. On local `/mcp` these and
+`terminal.create` take no `txn` argument. On the group `/mcp/all` target contract every entry also
+gains a `device` argument and a flattened alias beside its dotted name, and `txn` is an optional
+schema property on the 36 Required tools.
 
-## Runs and transactions from a client
+## Runs and transactions
 
-### A bare runs.exec
-
-A client credential cannot begin a device-scope transaction, and a session-less machine call
-without one is refused `session_required`. For a `runs.exec` with neither `session` nor `txn` (an
-empty `txn` counts as absent), when the credential permits `terminal.create`, the control role opens a
-PTY session and a session-bound transaction under the caller's own grant, tags the call with the
-transaction, and ends it after the answer: commit on success; abort and close the session when the
-run failed or the exchange timed out. The run's answer keeps its facts and gains the ids beside
-them, in both the text JSON and `structuredContent`:
-
-```
-"txn": "<txn id>", "session": "<session id>", "auto": true
-```
-
-An explicit `txn` or `session` is forwarded exactly as before, with no session created. A grant
-that cannot reach `terminal.create` is unchanged too: the call is forwarded untagged and the
-device's own gate answers. If the caller already holds a working transaction, `txn.begin` is
-refused `txn_already_open`: the hub entry returns that refusal as HTTP 502
-`transaction_unavailable`, closes the session it opened, and does not abort the caller's record.
-
-### When a transaction has ended
-
-A refusal saying `txn_ended` or `session_required` carries a machine-readable next step beside its
-sentence, on every forwarded path. A JSON-RPC error gets it under `error.data.next`; a tool-level
-`isError` answer under `result.structuredContent.next`. Existing fields are kept, an existing
-`next` is not overwritten, and any other answer is byte-identical:
+**Local `/mcp` (install token).** The install owner may begin a device-scope transaction directly:
 
 ```json
-{"action":"begin_txn","tool":"txn.begin","reason":"txn_ended",
- "hint":"the transaction this call rode has ended; begin a new one with txn.begin, then retry the call"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call",
+ "params":{"name":"txn.begin","arguments":{"purpose":"Inspect a local file."}}}
 ```
 
-For `session_required` the next step names the session to create:
+Then pass the returned `txn` on a Required call that names no terminal session — for example
+`files.read` with `{"path":"notes.txt","txn":"<txn-id>"}` — or create a terminal first, begin with
+`{"session":"<session-id>","purpose":"..."}`, and let the terminal's calls inherit its transaction.
+Close the terminal while its transaction is working, then commit; on failure close it and abort.
+`txn.begin` returns `txn_already_open` if the caller already holds a working transaction. Commit
+declares the work done; abort declares that the attempt did not achieve its purpose. Neither
+undoes side effects. Exempt reads need no transaction and take no extra `txn` argument. The
+full walkthrough is in [`QUICKSTART.md`](QUICKSTART.md#5-make-the-first-call).
 
-```json
-{"action":"create_session","tool":"terminal.create","reason":"session_required",
- "hint":"this call must ride a session: create one with terminal.create, begin a transaction inside it, and pass that transaction on calls that name no session"}
-```
+**Group `/mcp/all` (canary target; not live).** The preserved `/mcp/all` contract keeps the
+client-credential rules: a client token or grant cannot begin a device-scope transaction without a
+session (`session_required`), a Required tool that names no terminal session must carry `txn`, and
+a bare `runs.exec` (no `session`, no `txn`) rides a one-shot session-bound transaction opened and
+ended under the caller's grant, with `txn`, `session` and `auto: true` beside the answer. A
+refusal carries a `next` step (`txn_ended` names `txn.begin`; `session_required` names
+`terminal.create`). A caller already holding a working transaction gets `txn_already_open` as
+HTTP 502 `transaction_unavailable`. All of this is target contract to preserve and test when the
+group backend lands; it is not exercised at the pause.
 
-`action` and `hint` are always present; a key the fix needs joins them. `tool` and `reason` are in
-the example above. `retry_after_ms` is on a rate-limited in-band target switch: the milliseconds
-to wait before sending the same switch again (one switch per second, so `1000` today). The whole
-refusal, exact:
+## A fixed DeepSeek Harness configuration
 
-```json
-{"control":"target","applied":false,"reason":"target_switch_rate_limited",
- "next":{"action":"wait_and_retry","hint":"a target switch may start a new cast on the device; wait a second and send the same switch again","retry_after_ms":1000}}
-```
-
-## Older devices
-
-A device running a build without the plugin host advertises no `plugins.*` tools. The endpoint, the
-bearer and the built-in tools are unchanged; **Device → Tools → Plugins** says *This machine
-needs a newer Summrise to host plugins* and shows no Add button. A token cannot name a plugin tool,
-because the device never advertises one. Nothing about `/mcp/<device-id>` or `/mcp/all` changes.
-
-## DeepSeek Harness
-
-Below is the grant path, for a session. For the same client with a fixed credential, see
-[A fixed DeepSeek Harness configuration](#a-fixed-deepseek-harness-configuration) above.
+### This machine (current; local `/mcp`)
 
 ```yaml
 - id: mcp-summrise-device
@@ -514,126 +267,110 @@ Below is the grant path, for a session. For the same client with a fixed credent
   config:
     serverName: summrise-device
     transport: streamable-http
-    url: https://hub.example.com/mcp/<device-id>
+    url: http://127.0.0.1:<port>/mcp
     headers:
-      Authorization: !!js '`Bearer ${process.env.SUMMRISE_GRANT}`'
+      Authorization: Bearer <the 64 hex characters in <data>/token>
 ```
 
-Put the hex in `SUMMRISE_GRANT` for that process; do not commit it. The tools appear under
-`mcp__summrise-device__<tool>`. A new grant means a new `SUMMRISE_GRANT`; the token form above has no
-grant to renew.
+Replace `<port>` with the value in `<data>\device.port` and the bearer with the install token
+from `<data>/token` (on a default Windows install, `C:\ProgramData\Summrise\token`). The header
+is the password: keep it out of the repository, or have the deployment inject the literal from a
+secret. The tools appear under `mcp__summrise-device__<tool>`.
 
-Both forms need the two edge headers if the hub entry is behind Cloudflare Access with a
-**service-token** policy for the endpoint:
+### Whole group (canary target; only after the group backend lands)
 
 ```yaml
-      CF-Access-Client-Id: <the service-token id>
-      CF-Access-Client-Secret: <the service-token secret>
+- id: mcp-summrise-group
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: summrise
+    transport: streamable-http
+    url: http://127.0.0.1:<port>/mcp/all
+    headers:
+      Authorization: Bearer srm_<64 lowercase hex characters>
 ```
 
-## Cloudflare Access
+One endpoint reaches any machine in the group; each tool call names its target in the `device`
+argument unless the token reaches exactly one machine. A fleet token is minted in **Fleet →
+Access**, shown once and revocable there. **Do not use this configuration at the pause:** the
+group backend and the `/mcp/all` gateway are paused WIP and not usable.
 
-The endpoint must be its own Access application for `hub.example.com/mcp/*` — the wildcard path,
-**not** the exact `/mcp`, which is the hub entry page's own envelope and takes the page's principal
-credential rather than an MCP bearer:
+## Security and limits
 
-- **bypass** — the bearer (a signed grant or an `srm_` token) is the credential; the client sends no
-  Access headers; or
-- **service token** — the client sends the two `CF-Access-*` headers, and the bearer is still required.
-
-Do **not** add the AI client to the operator application. Any verified Access JWT, including a
-service token, is a full operator on this hub entry: it can mint any grant, read the audit and delete
-devices. The bearer would then be a hint rather than a boundary. The endpoint's app-level authorization
-is the bearer — grant or token — never the Access identity.
-
-A loopback or tunnel deployment without Access needs no dashboard step.
-
-## Security
-
-- **A grant or a device token names one device.** A grant names the device id and the path must
-  match it; a device token is bound to one device at creation, and the hub entry refuses a path that
-  names another. An aggregate token names a list and is accepted only on `/mcp/all`.
-- **Tool scope is enforced twice:** the hub entry refuses a `tools/call` outside the grant before the
-  frame leaves (for a token, outside the token's tool set), and the device re-verifies the same signed
-  bytes offline.
-- **Grants cannot be revoked before expiry.** Rotate by minting a new grant and letting the old one
-  expire. A token is permanent unless created with an expiry; **Revoke** in Connect withdraws
-  it, and its next request is
-  `401`.
-- **A plugin tool has no separate policy.** It is authorized by the same token scope and destructive
-  flag as a built-in, and the audit names the namespaced tool (`hello.greet`), so the call is
-  attributable. Installing the plugin is the trust decision; the token is the runtime brake.
-- **HTTPS only.** The bearer is a secret in a header; never put it in a URL, a shell history, a
-  repository or a screenshot.
-- **A frame runs once.** Every grant carries a signed nonce; the device remembers the ones it has
-  admitted and refuses a repeat (`error_kind:"replay"`), so a captured frame cannot re-run a call.
-  A grant signed before this existed (no nonce) is still accepted.
-- **The device checks, in order:** the grant's signature against the hub entry's grant key, that the grant
-  names this device, the expiry (with five minutes of clock skew), the tool against the grant's list,
-  and the nonce. A failure in any of them is a JSON-RPC `-32001` and a `deny` line in
-  `events.jsonl`; none of them reaches the capability.
-- **The device's audit names the credential.** A hub-entry call authorized by a permanent token
-  records that token's `id` (never the secret); calls through the device's own page record
-  `transport:"panel"`; a mesh peer records its public key.
-
-## Limits
-
-- A per-device endpoint reaches one device; `/mcp/all` reaches the aggregate token's device list.
-- No SSE: a `GET` on the path is `405`, and the official client tolerates that.
-- `tools/list` is answered by the device, so an offline device cannot list its tools. A plugin's
-  tools are in that list only while it is `running`. The optional capability filter and the stable
-  aliases are answered by the hub entry around that answer.
-- A plugin call is one at a time per plugin and times out after 120 s with `PLUGIN_TIMEOUT`; the
-  device stays healthy and the plugin is not killed for a slow call.
-- The body cap is 8 MiB (the device's own `/mcp` cap); files are base64 and capped at 1 MiB.
-- `runs.exec` may block for its own timeout, up to ten minutes.
-- 57 built-in tools per device in main: 20 exempt from the transaction gate, 1 bootstrap
-  (`terminal.create`), 36 transaction-required; the aggregate list adds one flattened alias per
-  dotted name. An older deployed device may advertise fewer. UNVERIFIED: a 2.0.47 device seen
-  through one client advertised 55, without `runs.status` and `terminal.goal`; whether that is a
-  version boundary or token scope has not been verified.
+- **Local only by default.** The page and local `/mcp` are served on this machine's loopback
+  listener; the local OS account is the operator boundary. A client on another machine cannot
+  reach them.
+- **The install token is the local owner credential.** It authorizes this machine's tools,
+  including destructive ones, with no per-call prompt. Treat `<data>/token` as the machine's
+  password; the page, audit and logs never print it. A secret never belongs in a URL, a shell
+  history, a repository or a screenshot.
+- **The page has no secret to steal.** No operator token input, no login route, no session cookie;
+  the page bridge is gated by loopback + same-origin only. AI tokens never grant page admin
+  rights.
+- **The group path is not live.** Do not expose any group listener publicly or configure a client
+  against `/mcp/all` until the group backend lands, its must-fixes close and its acceptance runs.
+  No public MCP origin is promised or required; `mcp.saisi.online` is retired.
+- **Body and run limits.** The MCP body cap is 8 MiB (the device's own cap); files are base64 and
+  capped at 1 MiB; a plugin call is one at a time per plugin and times out after 120 s with
+  `PLUGIN_TIMEOUT`; `runs.exec` may block for its own timeout, up to ten minutes. Over the mesh,
+  the 1 MiB frame limit applies (group path, pending).
+- **57 built-in tools** per device: 20 exempt from the transaction gate, 1 bootstrap
+  (`terminal.create`), 36 transaction-required. An older deployed device may advertise fewer.
+- **Plugin tools** are ordinary tools behind the same endpoint, tool scope and audit; installing
+  the plugin is the trust decision.
 
 ## A quick check
 
+With the install token and endpoint in the shell (on the machine itself):
+
 ```bash
-curl -sS -X POST "https://hub.example.com/mcp/<device-id>" \
-  -H "authorization: Bearer $GRANT_HEX" \
+TOKEN="$(cat <data>/token)"    # C:\ProgramData\Summrise\token on a default Windows install
+ENDPOINT='http://127.0.0.1:<port>/mcp'
+```
+
+```bash
+curl -sS -X POST "$ENDPOINT" \
+  -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 ```
 
-The result carries `"protocolVersion":"2025-06-18"`, `"serverInfo":{"name":"summrise-entry",...}`,
-and instructions naming the one device. Send `tools/list` to see the grant's capability tools
-(for a token, the token's tools) and the transaction control tools. Then make the standalone read
-permitted by the minimal grant above:
+The result carries `"protocolVersion":"2025-06-18"` and the device's `serverInfo` and
+instructions. Then list the tools and make the standalone read:
 
 ```bash
-curl -sS -X POST "https://hub.example.com/mcp/<device-id>" \
-  -H "authorization: Bearer $GRANT_HEX" \
+curl -sS -X POST "$ENDPOINT" \
+  -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"host.facts","arguments":{}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+curl -sS -X POST "$ENDPOINT" \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"host.facts","arguments":{}}}'
 ```
 
-For `files.read`, first complete the authorized session bootstrap and begin described above; while
-that transaction is working, the file call's arguments include both `path` and `txn`. A bare file
-read is not the first-call path for this inspection-only grant.
+A request without the bearer is `401`; the bearer is required before the body is read. A shell
+call needs a transaction: follow [Runs and transactions](#runs-and-transactions) and
+[`QUICKSTART.md`](QUICKSTART.md#5-make-the-first-call). For the group endpoints, the check is
+pending the group backend; the status document and the group review record what must pass first.
 
-The credential above is a grant. Send an `srm_…` token instead to exercise the permanent-token path:
-the hub entry mints the 60-second grant behind the request, and the response is the same.
+## Legacy and retired
 
-The transport shape was verified with the official DeepSeek Harness MCP client
-(`@modelcontextprotocol/client`, `StreamableHTTPClientTransport`) against this endpoint itself, with a
-fake device behind it: `initialize`, `tools/list` (filtered to the grant) and `tools/call` all
-succeeded, with no `Mcp-Session-Id` and with the client's post-initialize `GET` (SSE) answered `405`
-and tolerated. The old console-suite canary (`the_official_mcp_client_can_connect`) retired with
-the console crate in C5e; the entry's MCP tests (`device/device/src/entry/mcp/tests/`) cover the
-same transport shapes against a fake device.
-
-On 2026-10-26 the deployed endpoint was verified with the same client against a real device:
-`initialize`, `tools/list` (filtered to the grant) and `tools/call host.facts` answered through the
-then-console's public Access edge, with the operator's service token for the test and the grant
-still the endpoint's authorization. The first public call failed at the edge and the same grant answered on
-retry; see `RELEASE.md` for the tunnel caveat. The AI client's own gate is the separate `/mcp/*`
-application described above.
+- **The public MCP door (`mcp.saisi.online`)** — a Cloudflare tunnel to nginx in front of the hub
+  entry's `/mcp*` — is retired. The hostname/vhost remains only as transitional legacy until the
+  2.2.0 canary proves; teardown follows the canary (with the `:443` default-deny guard first). Do
+  not configure clients against it; see [`mcp-endpoint.md`](mcp-endpoint.md).
+- **The hub-entry MCP surface** — `/mcp/<device-id>` and `/mcp/all` at `console.saisi.online`, the
+  page's principal-credential `POST /mcp` envelope, operator-session `POST /grants`, `srm_…` tokens
+  minted by the hub entry's control role, the Cloudflare Access application and the operator
+  sign-in — retired with the public console and the hub entry. Historical detail (grant hex,
+  operator-session curl, token sheets, Cloudflare Access) is in git history; do not follow it.
+- **The old Connect sheet and hub-entry token lists** are gone with that page. The current page
+  exposes **MCP access** in the avatar menu (and **Fleet → Access** when joined); the local
+  install token is read from its file, not minted in the page.
+- No public MCP origin is promised or required: the local `/mcp` door and, once the group backend
+  lands, the local `/mcp/all` gateway are the client path.

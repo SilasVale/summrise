@@ -222,5 +222,5 @@ values are never written to job records — only a normalized-args hash is kept 
 The direct Forge MCP entry on the work host should only be removed after `mcp_summrise` exposes
 Kiln and the compile smoke passes. Work DSH keeps only `mcp_summrise` throughout.
 
-See [`docs/PLUGINS.md`](../../../docs/PLUGINS.md) for the manifest and broker reference, and
-`docs/superpowers/specs/2026-11-30-kiln-compile-plugin-design.md` for the full design.
+See [`docs/PLUGINS.md`](../../../docs/PLUGINS.md) for the manifest and broker reference. The
+2026-11-30 Kiln compile-plugin design is a historical record in git history only.

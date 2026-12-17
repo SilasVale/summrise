@@ -55,24 +55,12 @@ const SPAN_CONTEXT = new Map([
 // Paths that are build outputs, not committed files: existence is the wrong question. `producer`
 // is the thing that must exist instead, when there is one.
 const OUTPUT_ARTIFACTS = new Map([
-  [
-    "/tmp/console-react-shot/<tag>/",
-    {
-      producer: "device/console-page/web/scripts/screenshot.mjs",
-      note: "written by the screenshot gallery"
-    }
-  ],
   ["device/target", { producer: null, note: "cargo build output; absent on a clean checkout" }]
 ]);
 
 // A gate the check knows is not wired, with the reason it is allowed to stay that way. Every entry
 // must still match an unwired gate, or it is reported stale (the gap was fixed or renamed).
-const KNOWN_UNWIRED = [
-  {
-    match: "screenshot.mjs",
-    reason: "the gallery is for a person to look at; CI cannot judge an image"
-  }
-];
+const KNOWN_UNWIRED = [];
 
 // Per-span overrides for the two questions the heuristics cannot answer alone.
 //   gate: false  this command looks like a gate but is not one (a fallback, a build)
@@ -94,10 +82,6 @@ const GATE_META = new Map([
     "scripts/layout-gate.mjs",
     { gate: true, wire: [{ kind: "text", value: "scripts/layout-gate.mjs" }] }
   ],
-  [
-    "device/console-page/web/scripts/screenshot.mjs",
-    { gate: true, wire: [{ kind: "text", value: "screenshot.mjs" }] }
-  ],
   ["landing/check.mjs", { gate: true, wire: [{ kind: "text", value: "landing/check.mjs" }] }],
   [
     "device/console-page/web/scripts/test-guard.mjs",
@@ -117,8 +101,7 @@ const ROOT_PREFIXES = [
   "landing/",
   ".github/",
   "packaging/",
-  "examples/",
-  "round18/"
+  "examples/"
 ];
 
 const COMMAND_PREFIXES = ["cargo ", "npm ", "node ", "npx ", "cd ", "bash ", "python3 ", "./"];
@@ -424,7 +407,7 @@ export function isWired(signatures, commandsText) {
 export function gateSignatures(parts) {
   const signatures = [];
   for (const part of parts) {
-    if (part.op === "npm-script" && ["typecheck", "test", "gate:browser", "gate:device"].includes(part.script)) {
+    if (part.op === "npm-script" && ["typecheck", "test", "gate:local"].includes(part.script)) {
       signatures.push({ kind: "text", value: part.script === "test" ? "npm test" : `npm run ${part.script}` });
     } else if (part.op === "cargo-test" && part.package) {
       signatures.push({ kind: "regex", value: `(^|\\s)-p\\s+${part.package}(\\s|$)` });
@@ -446,14 +429,21 @@ export function gateSignatures(parts) {
 export function commandIsGate(parts) {
   return parts.some(
     (part) =>
-      (part.op === "npm-script" && ["typecheck", "test", "gate:browser", "gate:device"].includes(part.script)) ||
+      (part.op === "npm-script" && ["typecheck", "test", "gate:local"].includes(part.script)) ||
       part.op === "cargo-test" ||
       part.op === "cargo-xwin" ||
       (part.op === "cargo-run" && part.sub === "console-logic") ||
       (part.op === "node" &&
-        ["scripts/layout-gate.mjs", "landing/check.mjs", "device/console-page/web/scripts/screenshot.mjs"].includes(
-          part.script
-        )) ||
+        [
+          "scripts/layout-gate.mjs",
+          "landing/check.mjs",
+          "landing/check.test.mjs",
+          "device/console-page/web/scripts/gate-local.mjs",
+          "scripts/check-no-console.mjs",
+          "scripts/check-no-console.test.mjs",
+          "scripts/check-brand-assets.mjs",
+          "scripts/check-brand-assets.test.mjs"
+        ].includes(part.script)) ||
       (part.op === "path" && part.args.includes("--check"))
   );
 }

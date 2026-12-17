@@ -19,14 +19,15 @@
 //                                       catalogue shows. Reading those literals as the vocabulary is what renamed the
 //                                       Forward section to `forward_list` for a round (corrected here).
 //
-// So the inventory is not waiting for permission: it is the census that keeps this list honest while the THREE unverified
+// So the inventory is not waiting for permission: it is the census that keeps this list honest while the FOUR unverified
 // names wait for a catalogue that can confirm them — `forward.list` ships with a plugin no live build carries,
-// `runs.status` is a device tool added after this snapshot was measured, and `txn.begin` is the transaction the
-// device's current registry declares for a session the page opens.
+// `runs.status` is a device tool added after this snapshot was measured, and `txn.begin`/`txn.abort` are the
+// transaction the device's current registry declares for the page's umbrella — begun on the first Required
+// call and, on the local door, aborted when the page releases its device-scope record.
 //
-// WHAT IS STILL UNVERIFIED: `forward.list`, `runs.status` and `txn.begin`. The live catalogue proves the device's convention is
+// WHAT IS STILL UNVERIFIED: `forward.list`, `runs.status`, `txn.begin` and `txn.abort`. The live catalogue proves the device's convention is
 // dotted; it does not prove the forward plugin's own names until a device ships that plugin, it predates the
-// Runs workstream, and the frozen snapshot predates the transaction capability. Until then this list carries three
+// Runs workstream, and the frozen snapshot predates the transaction capability. Until then this list carries four
 // entries the catalogue has never shown, and the test below says so
 // rather than pretending otherwise.
 import { describe, expect, it } from "vitest";
@@ -78,7 +79,7 @@ const CALLED_NAMES = scanCalledNames();
  * console's static `GET /tools`, and this census is FROZEN — `scripts/device-tools-snapshot.sh` refuses to refresh it.
  *
  * **The snapshot records NAMES AND SCHEMAS, never answer shapes** — the fleet answers older shapes than the source tree, and
- * `docs/superpowers/specs/2026-11-12-device-wire-shapes.md` is the file that holds those.
+ * The 2026-11-12 device-wire-shapes spec (historical; git history) is the file that holds those.
  */
 type SnapshotTool = { name: string; required: string[]; props: string[] };
 const SNAPSHOT = JSON.parse(
@@ -90,10 +91,10 @@ const SNAPSHOT = JSON.parse(
  * the forward plugin (`0.3.292` advertises 46 tools, none of them `forward.*`). `runs.status` is the console's bounded status read;
  * the 2026-11-12 snapshot predates the device's Runs workstream (it holds `runs.exec`/`runs.get`/`runs.list` only). `txn.begin` is
  * the session transaction the page begins before terminal read/write/resize; the frozen snapshot predates the capability, while
- * the device registry declares it today. All three are listed here rather than quietly accepted, so each exemption is visible
+ * the device registry declares them today (the local door aborts its device-scope record on release). All four are listed here rather than quietly accepted, so each exemption is visible
  * in the diff when a refreshed catalogue can confirm it.
  */
-const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list", "runs.status", "txn.begin"] as const;
+const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list", "runs.status", "txn.begin", "txn.abort"] as const;
 
 describe("the console's tool vocabulary", () => {
   it("reads names at all — a scan over nothing must not pass", () => {

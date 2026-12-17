@@ -1,10 +1,15 @@
 // THE DESKTOP CHROME'S SHORTCUT MENU (G8-A), AS DATA.
 //
-// ONE TABLE, TWO CONSUMERS: the application menu below reads these ten rows, and the tray's Session
-// rows read the same labels/actions (see `tray-menu.js` and the tray switch in `main.ts`). The rows
-// are the established desktop shortcut table verbatim — ids, labels, chords and the one action each
-// row performs — because the operator already knows those chords. The old wasm `appMenuJson`
+// ONE TABLE FOR THE APPLICATION MENU, and the tray's New ▸ submenu mirrors its four Session
+// labels/actions (`tray-menu.js`; `test/tray-menu.test.mjs` pins the two equal). The Session/Window
+// rows are the established desktop shortcut table verbatim — ids, labels, chords and the one action
+// each row performs — because the operator already knows those chords. The old wasm `appMenuJson`
 // command ids are NOT revived: these row ids are this table's ids.
+//
+// HELP/ABOUT (local-first architecture, 2026-12-17 §7): the tray is minimal (Open Summrise · New ▸ ·
+// Check for updates… · Quit Summrise). About/version, diagnostics and the desktop data folder live
+// here in the application menu's Help section instead of as tray rows. The version is in the About
+// dialog; diagnostics copies the desktop facts; the data folder is opened, never written by this host.
 //
 // THE SHORTCUTS ARE APPLICATION ACCELERATORS, NOT SYSTEM-WIDE HOTKEYS. `main.ts` installs these as
 // `Menu.setApplicationMenu(Menu.buildFromTemplate(...))`, and each window hides the menu bar until
@@ -20,6 +25,9 @@ import type { MenuItemConstructorOptions } from "electron";
 /** The four Session rows (G8-B delivers each as a deep-link fragment to the main window). */
 export type SessionAction = "new-pty" | "new-ssh" | "new-serial" | "new-browser";
 
+/** The Help rows moved out of the tray: About (with the version), diagnostics copy, data folder. */
+export type HelpAction = "about" | "diagnostics" | "logs";
+
 /** Every action a menu row performs. One row → one action; `dispatchMenu` is exhaustive over this. */
 export type MenuAction =
   | SessionAction
@@ -28,17 +36,19 @@ export type MenuAction =
   | "zoom-in"
   | "zoom-out"
   | "zoom-reset"
-  | "toggle-devtools";
+  | "toggle-devtools"
+  | HelpAction;
 
-/** One menu row: the stable id, the label and chord the operator sees, and the action it performs. */
+/** One menu row: the stable id, the label the operator sees, an optional chord and the action. */
 export interface MenuRow {
   id: MenuAction;
   label: string;
-  accelerator: string;
+  accelerator?: string;
   action: MenuAction;
 }
 
-/** A named group of rows. In the application menu these are submenus; in the tray they render flat. */
+/** A named group of rows. In the application menu these are submenus; in the tray the Session rows
+ *  render as the New ▸ submenu. */
 export interface MenuSection {
   label: string;
   rows: readonly MenuRow[];
@@ -73,9 +83,17 @@ const SECTIONS: readonly MenuSection[] = [
       { id: "toggle-devtools", label: "Open Developer Tools", accelerator: "CmdOrCtrl+Shift+I", action: "toggle-devtools" },
     ],
   },
+  {
+    label: "Help",
+    rows: [
+      { id: "about", label: "About Summrise", action: "about" },
+      { id: "diagnostics", label: "Copy Shell Diagnostics", action: "diagnostics" },
+      { id: "logs", label: "Open Desktop Data Folder", action: "logs" },
+    ],
+  },
 ];
 
-/** The two sections, Session then Window, in display order. */
+/** The three sections, Session then Window then Help, in display order. */
 export function sections(): readonly MenuSection[] {
   return SECTIONS;
 }
@@ -94,16 +112,16 @@ export function steppedZoom(current: number, delta: number): number {
   return Math.min(Math.max(next, ZOOM_MIN), ZOOM_MAX);
 }
 
-/** The Electron menu template: the two sections as submenus whose rows dispatch their action once.
+/** The Electron menu template: the three sections as submenus whose rows dispatch their action once.
  *  `click` calls `dispatch(action)` with no arguments, so the caller owns what each action DOES (and
- *  `test/app-menu.test.mjs` can click every row without Electron). */
+ *  `test/app-menu.test.mjs` can click every row without Electron). Help rows carry no accelerator. */
 export function buildAppMenu(dispatch: (action: MenuAction) => void): MenuItemConstructorOptions[] {
   return SECTIONS.map((section) => ({
     label: section.label,
     submenu: section.rows.map((row) => ({
       id: row.id,
       label: row.label,
-      accelerator: row.accelerator,
+      ...(row.accelerator ? { accelerator: row.accelerator } : {}),
       click: () => dispatch(row.action),
     })),
   }));

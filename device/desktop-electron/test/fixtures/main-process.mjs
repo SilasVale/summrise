@@ -112,7 +112,11 @@ class Window extends EventEmitter {
   isFullScreen() { return this.fullscreen; }
   setFullScreen(flag) { this.fullscreen = !!flag; record("set-fullscreen", { id: this.id, flag: !!flag }); }
 }
-class Tray extends EventEmitter { constructor() { super(); record("tray"); } setToolTip() {} setContextMenu(menu) { trayMenu = menu; record("tray-menu"); } }
+class Tray extends EventEmitter {
+  constructor(icon) { super(); record("tray", { icon }); }
+  setToolTip(tip) { record("tray-tooltip", { tip }); }
+  setContextMenu(menu) { trayMenu = menu; record("tray-menu", { menu }); }
+}
 class View { constructor() { record("view"); } webContents = new Contents(); setBounds() {} setVisible() {} }
 // `screen` speaks the real Electron shape: each Display carries a `workArea` (DIP). Tests can shape
 // the displays with MAIN_FIXTURE.displays, accepting either bare workAreas or Display-like objects.
@@ -136,7 +140,14 @@ const electron = { app, BrowserWindow: Window, WebContentsView: View, Tray,
   nativeImage: { createEmpty() { return {}; }, createFromPath() { return { getSize: () => ({ width: 32, height: 32 }), isEmpty: () => false }; } },
   ipcMain: { handle(channel, handler) { ipcHandlers.set(channel, handler); } }, Notification: class { show() { record("notification"); } },
   session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
-  dialog: { showErrorBox(title, text) { record("diagnostic", { title, text }); }, showMessageBox() { record("dialog"); return Promise.resolve({ response: 1 }); } },
+  dialog: {
+    showErrorBox(title, text) { record("diagnostic", { title, text }); },
+    showMessageBox(...args) {
+      const options = args.find((arg) => arg && typeof arg === "object" && !("webContents" in arg)) || {};
+      record("dialog", { title: options.title, message: options.message, detail: options.detail });
+      return Promise.resolve({ response: 1 });
+    },
+  },
   shell: { openExternal() { record("external"); }, openPath(p) { record("open-path", { path: p }); return Promise.resolve(""); } },
   clipboard: { writeText(text) { record("clipboard", { text }); } },
 };
@@ -238,6 +249,11 @@ process.on("message", message => {
     if (message.sessionHubOrigin !== undefined) config.sessionHubOrigin = message.sessionHubOrigin;
     record("hub-config", { reachable: config.hubReachable });
   }
+  // Flip the fixture device's liveness mid-run: the local-first retry loop recovers from offline.
+  if (message.action === "device") {
+    config.offline = !message.reachable;
+    record("device-config", { reachable: !!message.reachable });
+  }
   if (message.action === "close") for (const win of windows) win.close();
   // Click an installed application-menu row by its id or label: the template's click handlers only
   // exist in this child, so the test drives them by name.
@@ -263,9 +279,16 @@ process.on("message", message => {
   // Click a tray row by its label (the tray rows are rebuilt on every health poll; the latest menu is
   // the one the operator would click).
   if (message.action === "tray-click") {
-    const row = trayMenu.find((candidate) => candidate.label === message.label);
-    if (!row) record("tray-missing", { label: message.label });
-    else { row.click?.(); record("tray-clicked", { label: message.label, action: row.action }); }
+    const findRow = (rows, label) => {
+      for (const row of rows || []) {
+        if (row.label === label) return row;
+        if (row.submenu) { const hit = findRow(row.submenu, label); if (hit) return hit; }
+      }
+      return null;
+    };
+    const row = findRow(trayMenu, message.label);
+    if (!row || typeof row.click !== "function") record("tray-missing", { label: message.label });
+    else { row.click(); record("tray-clicked", { label: message.label, action: row.action }); }
   }
   // Drive the 9444 loopback control server without a real socket: the same handler a localhost POST hits.
   if (message.action === "http") {
@@ -276,7 +299,15 @@ process.on("message", message => {
     };
     controlHandler?.({ url: message.url, method: message.method || "POST", headers: {} }, res);
   }
-  if (message.action === "late-tray") { for (const row of trayMenu) if (row.label !== "Quit") row.click?.(); }
+  if (message.action === "late-tray") {
+    const clickAll = (rows) => {
+      for (const row of rows || []) {
+        if (row.submenu) clickAll(row.submenu);
+        else if (row.label !== "Quit Summrise" && typeof row.click === "function") row.click();
+      }
+    };
+    clickAll(trayMenu);
+  }
   if (message.action === "late-ipc") {
     const host = windows.find(w => w.webContents.url.includes("host.html"));
     for (const channel of ["embedded-dsh:open", "embedded-browser:recover"]) {

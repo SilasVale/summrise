@@ -44,6 +44,10 @@ export type Session = {
   hub_origin?: string;
   /// This device's own node id, on a local entry.
   device_id?: string;
+  /// This machine's display name (hostname), on the local-first entry.
+  name?: string;
+  /// This device's release version, on the local-first entry.
+  version?: string;
 };
 /**
  * One baseline generation the launcher wrote: the version, and the channel it came from.

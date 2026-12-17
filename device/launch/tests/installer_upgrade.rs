@@ -1249,32 +1249,53 @@ fn the_cleanup_never_recreates_a_dormant_task_and_cannot_abort_the_install() {
 }
 
 /// The finish page of a fresh interactive install must name the supported next step, so a user
-/// who just installed Summrise can reach enrollment without hunting through the tray. C5e retired
-/// the console service: the route is the hub entry page (not a hardcoded console URL), then
-/// Machines -> Add a machine, with the local page as the on-this-PC route.
+/// who just installed Summrise lands on the local-first onboarding instead of hunting for a
+/// retired hub entry or tray row. The local page opens on this machine; its first-run choices
+/// are Use this machine only / Create a group / Join a group; an admin adds another machine from
+/// Add machine. ASCII only (R30: no Unicode arrow).
 #[test]
-fn the_finish_page_names_hub_and_local_enrollment_next_steps() {
+fn the_finish_page_names_the_local_first_onboarding_next_steps() {
     let finish = NSI
         .lines()
         .find(|line| line.contains("!define MUI_FINISHPAGE_TEXT"))
         .expect("the installer defines a finish page text");
 
-    // Hub route: open the hub entry, then Machines, then Add a machine. No hardcoded console URL.
+    // The local page opens directly; the tray's Open Summrise row reopens the window.
     assert!(
-        finish.contains("hub entry") && !finish.contains("console.saisi.online"),
-        "the finish page must name the hub entry without hardcoding the retired console URL: {finish}"
+        finish.contains("Summrise opens on this machine's local page"),
+        "the finish page must say the local page opens: {finish}"
     );
     assert!(
-        finish.contains("Machines") && finish.contains("Add a machine"),
-        "the finish page must name the hub enrollment route: {finish}"
+        finish.contains("Open Summrise") && finish.contains("tray"),
+        "the finish page must name the tray row that reopens the window: {finish}"
+    );
+    for choice in ["Use this machine only", "Create a group", "Join a group"] {
+        assert!(
+            finish.contains(choice),
+            "the finish page must name the onboarding choice {choice:?}: {finish}"
+        );
+    }
+
+    // Adding another machine: the group admin opens Add machine for a join address and one-time
+    // code; the new machine chooses Join a group.
+    assert!(
+        finish.contains("Add machine") && finish.contains("Join a group"),
+        "the finish page must name the add-machine route: {finish}"
     );
 
-    // Local route: tray -> Open local page (this machine) -> Enroll this machine (ASCII only; no
-    // Unicode arrows). The P1 Rust panel row is gone; the Electron tray names the local page.
-    assert!(
-        finish.contains("Open local page (this machine)") && finish.contains("Enroll this machine"),
-        "the finish page must name the local page enrollment route: {finish}"
-    );
+    // Retired routes stay out: no hub entry, no public console URL, no old tray/local-page row.
+    for retired in [
+        "hub entry",
+        "console.saisi.online",
+        "Machines -> Add a machine",
+        "Open local page (this machine)",
+        "Enroll this machine",
+    ] {
+        assert!(
+            !finish.contains(retired),
+            "the finish page must not name the retired route {retired:?}: {finish}"
+        );
+    }
 
     assert!(
         finish.is_ascii(),

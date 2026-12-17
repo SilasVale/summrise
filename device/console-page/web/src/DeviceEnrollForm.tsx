@@ -3,6 +3,7 @@ import {
   deviceLocalPanelToken,
   fetchBootstrapPanelToken,
   isDeviceLocalPath,
+  isLocalScope,
 } from "./deviceLocal";
 import { fetchWithTimeout } from "./net/timeouts";
 
@@ -32,8 +33,11 @@ import { fetchWithTimeout } from "./net/timeouts";
  */
 export function DeviceEnrollForm() {
   const pathname = window.location.pathname;
+  // The local-first page has no console to enroll into and no panel bootstrap: the form is a
+  // console-served (legacy) device-local surface only, so it neither renders nor asks for a token.
+  const localFirst = isLocalScope();
   const [token, setToken] = useState<string | null>(() =>
-    isDeviceLocalPath(pathname) ? deviceLocalPanelToken() : null,
+    !localFirst && isDeviceLocalPath(pathname) ? deviceLocalPanelToken() : null,
   );
   const [consoleUrl, setConsoleUrl] = useState("");
   const [code, setCode] = useState("");
@@ -51,7 +55,7 @@ export function DeviceEnrollForm() {
   // callers share one mint+redeem and later callers read the cache — so asking again costs nothing
   // when this tab mounts after the token landed, and rescues the visit where it had not.
   useEffect(() => {
-    if (!isDeviceLocalPath(pathname) || deviceLocalPanelToken() !== null) return;
+    if (localFirst || !isDeviceLocalPath(pathname) || deviceLocalPanelToken() !== null) return;
     let live = true;
     void fetchBootstrapPanelToken(pathname).then((earned) => {
       if (live) setToken(earned);
@@ -59,9 +63,9 @@ export function DeviceEnrollForm() {
     return () => {
       live = false;
     };
-  }, [pathname]);
+  }, [pathname, localFirst]);
 
-  if (token === null) return null;
+  if (localFirst || token === null) return null;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

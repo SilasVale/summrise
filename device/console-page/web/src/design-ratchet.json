@@ -4,18 +4,18 @@
   "destinations": 5,
   "deviceTabs": 6,
   "railGroups": 2,
-  "tsxFiles": 63,
-  "maxTsxLines": 3066,
+  "tsxFiles": 65,
+  "maxTsxLines": 3084,
   "unlocks": [
     {
       "metric": "tsxFiles",
-      "reason": "Re-measured on the finished stage4 tree (17 prep/transplant branches merged onto integration/stage1): the non-test .tsx inventory is 63, up from the 59 measured at 19e0574a. The four additions are ui/Skeleton.tsx (the loading atom), ConnectionState.tsx (the shared connection-state vocabulary), and AccessPage.tsx + CreatedToken.tsx (Access owns the credential registry, Connect is a sheet only). The rules-automation branch itself adds no .tsx file or line.",
-      "replaces": "Not a second surface for any of the four: Skeleton replaces the hand-copied skeleton blocks at ten reading points, ConnectionState replaces the inline chip copy in DevicePageShell, and AccessPage/CreatedToken replace ConnectSheet's page presentation and its inline one-time-token block, so each addition removes a duplicate rendering rather than adding a parallel one."
+      "reason": "Re-measured on the finished stage4 tree (17 prep/transplant branches merged onto integration/stage1): the non-test .tsx inventory is 63, up from the 59 measured at 19e0574a. The four additions are ui/Skeleton.tsx (the loading atom), ConnectionState.tsx (the shared connection-state vocabulary), and AccessPage.tsx + CreatedToken.tsx (Access owns the credential registry, Connect is a sheet only). The rules-automation branch itself adds no .tsx file or line. Re-measured for the local-first page slice (design 2026-12-17 §6): the inventory was 62 before the slice, and three new non-test .tsx files — local/LocalApp.tsx (the local shell, routes, onboarding gate and machine workspace), local/LocalGroup.tsx (onboarding card + group panel overlay) and local/LocalFleet.tsx (Fleet Overview/Machines/Activity/Access + the MCP client card) — bring it to 65. The old hub shell and its files are untouched for the hub origin and the existing suite.",
+      "replaces": "Not a second surface for any of the four stage-4 additions: Skeleton replaces the hand-copied skeleton blocks at ten reading points, ConnectionState replaces the inline chip copy in DevicePageShell, and AccessPage/CreatedToken replace ConnectSheet's page presentation and its inline one-time-token block, so each addition removes a duplicate rendering rather than adding a parallel one. The three local-first files are the single operator surface of the approved design, not a parallel second shell: LocalApp is mounted only for the local scope (App returns it when /session says scope local) and reuses the existing TerminalWorkspace/ScreenPage/FilesPage/RunsPage/ToolsTab/SystemPage components through the same Grant; the three files split the approved page contract by section and no destination or surface is duplicated between them."
     },
     {
       "metric": "maxTsxLines",
-      "reason": "Re-measured on the merged tree (main 9cb99627 + integration/stage1 1b3be0f5): TerminalWorkspace.tsx is the largest .tsx at 3066 lines (App.tsx next at 2796). It measured 3008 at 19e0574a on stage1, grew by 57 through the already-merged terminal-quick-open branch (direct default-shell open, Connect… entries, search debounce), and main's 4254f0d2 adds the net 1 line (one import; two reconnect waits named as constants in place). The rules-automation branch itself adds no .tsx file or line.",
-      "replaces": "Nothing added here: 3065 of the lines landed on stage1 — 83 lines between 5a9ae480 and 19e0574a (49 from device-shell/home plus 34 from fix/terminal-a11y) and 57 from terminal-quick-open on the finished stage4 chain — and the last 1 is main's 4254f0d2 naming the terminal stream's reconnect waits, no new UI."
+      "reason": "Re-measured on the merged tree (main 9cb99627 + integration/stage1 1b3be0f5): TerminalWorkspace.tsx was the largest .tsx at 3066 lines (App.tsx next at 2796), grown by 57 from terminal-quick-open and 1 from main 4254f0d2. Re-measured for the local-first page slice (design 2026-12-17): TerminalWorkspace.tsx is 3084 lines — the +18 are the local-origin transport changes in the same workspace (the local door polls terminal.read instead of opening the hub SSE feed, and the presets read skips the hub-only /fleet/<id>/connections route when the transport is not the hub). App.tsx is 2802 (its +6 net are the local-scope branch and the hub-effect guards). No new workspace component was added.",
+      "replaces": "Nothing second: the existing single TerminalWorkspace serves both origins through the same Grant; the local-door branches are transport switches inside it (localDoor.transportFor), not a parallel terminal. The earlier stage4 lines stand: 83 from 5a9ae480→19e0574a, 57 from terminal-quick-open, 1 from main 4254f0d2."
     }
   ]
 }

@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { deviceLocalPanelToken } from "./deviceLocal";
+import { deviceLocalPanelToken, isLocalScope } from "./deviceLocal";
 import { fetchWithTimeout } from "./net/timeouts";
 import { ErrorLine } from "./ui/ErrorLine";
 
@@ -47,7 +47,9 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
 
   const post = async (confirm: boolean): Promise<Response | null> => {
     const token = getToken();
-    if (token === null || token === "") {
+    // The local-first entry has no panel token: the loopback page gate is the proof, so the abort
+    // is posted with no header there. The legacy console-served page keeps its token requirement.
+    if ((token === null || token === "") && !isLocalScope()) {
       setError("The panel token is not available yet; reload the page to create one.");
       setStage("refused");
       return null;
@@ -58,7 +60,7 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
       const response = await fetchFn(`/api/panel/txns/${encodeURIComponent(txnId)}/abort`, {
         method: "POST",
         headers: {
-          [PANEL_TOKEN_HEADER]: token,
+          ...(token ? { [PANEL_TOKEN_HEADER]: token } : {}),
           "content-type": "application/x-www-form-urlencoded",
         },
         body: confirm ? "confirm=yes" : "",

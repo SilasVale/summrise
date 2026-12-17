@@ -4528,92 +4528,117 @@ describe("Access is hub-only", () => {
     ...extra
   });
 
-  it("hides Access from the rail and phone bar on a local-scope session", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 639px)",
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn()
-    }));
+  /** Stub the local-first page's own loopback reads (the hub API module is mocked above). */
+  function stubLocalFetch() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const answer = (status: number, body: unknown) => ({
+          ok: status >= 200 && status < 300,
+          status,
+          statusText: "",
+          text: async () => JSON.stringify(body),
+          json: async () => body
+        });
+        if (url === "/api/group/status") return answer(404, { message: "no group service" });
+        if (url === "/api/panel") {
+          return answer(200, {
+            version: "2.2.0",
+            mcp_endpoint: "http://127.0.0.1:7777/mcp",
+            token_file: "/home/op/.summrise/install-token",
+            token_command: "cat /home/op/.summrise/install-token"
+          });
+        }
+        if (url === "/api/local/mcp") {
+          const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+            id?: number;
+            method?: string;
+            params?: { name?: string };
+          };
+          if (rpc.method === "tools/list") return answer(200, { jsonrpc: "2.0", id: rpc.id ?? 1, result: { tools: [] } });
+          const text = rpc.params?.name === "terminal.list" ? "[]" : "{}";
+          return answer(200, {
+            jsonrpc: "2.0",
+            id: rpc.id ?? 1,
+            result: { content: [{ type: "text", text }] }
+          });
+        }
+        return answer(404, { message: `no mock route for ${url}` });
+      })
+    );
+  }
+
+  it("renders the local-first page with no sign-in, no Access and no hub reads on a local-scope session", async () => {
+    stubLocalFetch();
     mocks.session.mockResolvedValue(localSession());
     render(<App />);
-    await screen.findByRole("heading", { name: "Overview", level: 1 });
 
-    const phoneBar = screen.getByRole("navigation", { name: "Primary tabs" });
-    expect(within(phoneBar).queryByRole("button", { name: "Access" })).toBeNull();
+    // First run: the three-choice onboarding card, no sign-in and no operator token.
+    expect(await screen.findByRole("heading", { name: "This machine is ready", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign in to the console" })).toBeNull();
+    expect(screen.queryByLabelText("Operator token")).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Access is on the hub/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use this machine only" }));
+    expect(await screen.findByRole("heading", { name: "This machine", level: 1 })).toBeInTheDocument();
+
+    // The local rail carries the six machine tabs, no Access, and Fleet only when joined.
+    const rail = screen.getByRole("navigation", { name: "Machine" });
     expect(
-      within(phoneBar)
+      within(rail)
         .getAllByRole("button")
-        .map((button) => button.textContent?.trim())
-    ).toEqual(["Overview", "Machines", "Activity", "Device"]);
-
-    // The phone drawer carries the same rail; open it so the rail is in the accessibility tree.
-    fireEvent.click(screen.getByRole("button", { name: "Navigation" }));
-    const rail = await screen.findByRole("navigation", { name: "Destinations" });
+        .map((button) => button.getAttribute("data-lf-tab"))
+    ).toEqual(["terminal", "screen", "files", "runs", "tools", "machine"]);
     expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
-    expect(
-      Array.from(rail.querySelectorAll<HTMLButtonElement>(".rail-btn")).map((button) =>
-        button.textContent?.trim()
-      )
-    ).toEqual(["Overview", "Machines", "Activity", "Device"]);
-  });
+    expect(screen.queryByRole("navigation", { name: "Fleet" })).toBeNull();
+    // One current tab per navigation group: the rail destination and the workspace strip both
+    // carry aria-current="page" (no data-active fallback).
+    const workspace = screen.getByRole("navigation", { name: "Machine workspace" });
+    const currentIn = (root: HTMLElement) =>
+      within(root)
+        .getAllByRole("button")
+        .filter((button) => button.getAttribute("aria-current") === "page");
+    expect(currentIn(rail)).toHaveLength(1);
+    expect(currentIn(workspace)).toHaveLength(1);
+    expect(within(rail).getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+    expect(within(workspace).getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(2);
 
-  it("renders a hub-only empty state for direct #access on local scope, with the hub link", async () => {
-    window.history.replaceState(null, "", "#access");
-    mocks.session.mockResolvedValue(
-      localSession({ hub_origin: "https://hub.example" })
-    );
-    render(<App />);
-
-    expect(
-      await screen.findByRole("heading", { name: "Access is on the hub", level: 1 })
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open Access on the hub" })).toHaveAttribute(
-      "href",
-      "https://hub.example/#access"
-    );
-    // AccessPage is not mounted and none of its reads runs on local scope.
-    const main = document.querySelector("main");
-    expect(main).not.toBeNull();
-    const inMain = within(main!);
-    expect(document.querySelector(".access-page")).toBeNull();
-    expect(inMain.queryByRole("button", { name: "Connect a client" })).toBeNull();
-    expect(inMain.queryByRole("heading", { name: "Access", level: 1 })).toBeNull();
+    // None of the hub's reads ran: no fleet, tokens, audit, tools, health or workspace calls.
     for (const read of [
-      mocks.workspace,
+      mocks.devices,
       mocks.tokens,
+      mocks.audit,
+      mocks.auditDay,
+      mocks.tools,
+      mocks.workspace,
       mocks.installer,
+      mocks.health,
       mocks.grantWorkspaceDevice,
-      mocks.setWorkspacePolicy,
-      mocks.revokeWorkspaceDevice
+      mocks.setWorkspacePolicy
     ]) {
       expect(read).not.toHaveBeenCalled();
     }
-    expect(document.body.textContent).toMatch(/tokens/i);
-    expect(document.body.textContent).toMatch(/workspace/i);
-    expect(document.body.textContent).toMatch(/grants/i);
   });
 
-  it.each([undefined, "not-a-url", "javascript:alert(1)"])(
-    "names the hub origin without a dead link when local scope records %s",
-    async (hubOrigin) => {
-      window.history.replaceState(null, "", "#access");
-      mocks.session.mockResolvedValue(
-        localSession(hubOrigin === undefined ? {} : { hub_origin: hubOrigin })
-      );
-      render(<App />);
+  it("redirects a direct #access bookmark to the local Terminal and never mounts the hub Access page", async () => {
+    window.history.replaceState(null, "", "#access");
+    localStorage.setItem("summrise.local.onboarded", "1");
+    stubLocalFetch();
+    mocks.session.mockResolvedValue(localSession({ hub_origin: "https://hub.example" }));
+    render(<App />);
 
-      expect(
-        await screen.findByRole("heading", { name: "Access is on the hub", level: 1 })
-      ).toBeInTheDocument();
-      const main = document.querySelector("main");
-      expect(main).not.toBeNull();
-      const inMain = within(main!);
-      expect(screen.queryByRole("link", { name: "Open Access on the hub" })).toBeNull();
-      expect(inMain.queryByRole("link")).toBeNull();
-      expect(inMain.getByText(/hub origin/i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "This machine", level: 1 })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#machine/this/terminal"));
+    expect(screen.queryByRole("heading", { name: "Access is on the hub", level: 1 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Access", level: 1 })).toBeNull();
+    expect(document.querySelector(".access-page")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open Access on the hub" })).toBeNull();
+    for (const read of [mocks.workspace, mocks.tokens, mocks.installer, mocks.devices, mocks.audit]) {
+      expect(read).not.toHaveBeenCalled();
     }
-  );
+  });
 
   it("keeps the five surfaces and the Access page when scope is explicitly hub", async () => {
     window.history.replaceState(null, "", "#access");

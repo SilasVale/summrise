@@ -4,50 +4,75 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { trayMenuRows } = require("../src/tray-menu.js");
+const { trayMenuRows, trayTooltip, TRAY_GROUP_LOCAL } = require("../src/tray-menu.js");
+const { sections } = require("../src/app-menu.js");
 
-test("the tray menu carries the four session rows, the hub and local doors, the two panes, diagnostics and quit", () => {
-  const rows = trayMenuRows({ version: "2.0.3", health: "running" });
-  const labels = rows.map((row) => row.label).filter(Boolean);
-  for (const label of ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…", "Open local page (this machine)", "Open hub", "Browser", "Harness", "Check for updates…", "Copy shell diagnostics", "About Summrise", "Open desktop data folder", "Quit Summrise"]) {
-    assert.ok(labels.includes(label), `${label} missing — labels: ${labels.join(", ")}`);
-  }
-  // The four Session rows sit at the top, then one separator before the existing rows. `hub`
-  // replaced the old remote-console probe; both it and `local` target the main window, never the
-  // system browser.
-  assert.deepEqual(labels.slice(0, 4), ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…"]);
-  assert.equal(rows[4].type, "separator", "the Session block is separated from the existing rows");
-  assert.ok(labels.includes("Open hub"), "the hub door replaced the console probe");
-  assert.ok(!labels.includes("Open console"), "there is no remote-console row and no console window");
-  // The rows the deleted surfaces used to own are GONE, not merely unused.
-  assert.ok(!labels.includes("Open"), "there is no generic 'Open' row — the tray icon's click focuses the main window");
-  assert.ok(!labels.includes("Open terminal"), "the terminal died with the SPA");
-  assert.ok(!labels.includes("Open transcript"), "the /activity document retired 2026-12-14");
-  assert.ok(!labels.includes("Open panel"), "the /panel document retired 2026-12-14");
-  // P2 retired the Rust shell: there is no fallback row, and the data folder names the desktop.
-  assert.ok(!labels.includes("Open fallback shell (window only)"), "the fallback shell row is gone");
-  assert.ok(!labels.includes("Open shell log folder"), "the data folder row names the desktop data folder");
-  const version = rows.find((row) => row.action === undefined && /^Version/.test(row.label));
-  assert.equal(version.label, "Version 2.0.3");
-  assert.equal(version.enabled, false, "the version row is a fact, not a button");
-});
+const topRows = (rows) => rows.filter((row) => row.type !== "separator");
 
-test("a tray with no version says so, and an empty health line leaves four separators", () => {
-  const rows = trayMenuRows({ version: "", health: "" });
-  const version = rows.find((row) => /^Version/.test(row.label));
-  assert.equal(version.label, "Version (not reported)");
-  assert.equal(
-    rows.filter((row) => row.type === "separator").length,
-    4,
-    "an empty health line and its neighbours must collapse (never two in a row, never one at an end): the session/local, panes/version, update/diagnostics and logs/quit seams remain",
+test("the tray is minimal: Open Summrise, New ▸, Check for updates…, Quit Summrise", () => {
+  const rows = trayMenuRows();
+  assert.deepEqual(
+    topRows(rows).map((row) => row.label),
+    ["Open Summrise", "New", "Check for updates\u2026", "Quit Summrise"],
+    "top-level rows exactly: Open Summrise · New ▸ · Check for updates… · Quit Summrise",
+  );
+  assert.deepEqual(
+    topRows(rows).map((row) => row.action ?? "submenu"),
+    ["open", "submenu", "update", "quit"],
+    "the top-level actions are focus-the-window, the New submenu, the update dialog and quit",
+  );
+  const submenu = rows.find((row) => row.label === "New").submenu;
+  assert.deepEqual(
+    submenu.map((row) => row.label),
+    ["New Terminal", "New SSH Connection\u2026", "New Serial Connection\u2026", "New Browser Session\u2026"],
+    "New ▸ carries the four Session rows of the desktop shortcut table",
+  );
+  assert.deepEqual(submenu.map((row) => row.action), ["new-pty", "new-ssh", "new-serial", "new-browser"]);
+  assert.deepEqual(
+    submenu.map((row) => ({ label: row.label, action: row.action })),
+    sections().find((section) => section.label === "Session").rows.map((row) => ({ label: row.label, action: row.action })),
+    "the tray's New ▸ submenu is the same four Session rows the application menu installs",
   );
 });
 
-test("the actions the desktop host must implement are exactly these thirteen", () => {
-  const actions = trayMenuRows({ version: "2.0.3", health: "running" })
-    .map((row) => row.action)
-    .filter(Boolean);
-  assert.deepEqual(actions, ["new-pty", "new-ssh", "new-serial", "new-browser", "local", "hub", "browser", "harness", "update", "diagnostics", "about", "logs", "quit"]);
+test("every old tray row is gone, not merely hidden", () => {
+  const rows = trayMenuRows();
+  const labels = rows.flatMap((row) => [row.label, ...(row.submenu || []).map((s) => s.label)]).filter(Boolean);
+  for (const gone of [
+    "Open local page (this machine)", "Open hub", "Browser", "Harness",
+    "Copy shell diagnostics", "About Summrise", "Open desktop data folder",
+    "Open", "Open console", "Open terminal", "Open transcript", "Open panel",
+    "Open fallback shell (window only)", "Open shell log folder",
+  ]) {
+    assert.ok(!labels.includes(gone), `${gone} must not be a tray row — labels: ${labels.join(", ")}`);
+  }
+  assert.equal(labels.some((label) => /^Version/.test(label)), false, "the version row moved to the About dialog (Help menu)");
+  assert.equal(labels.some((label) => /^(running|answered|reachability)/.test(label)), false, "the health/status row moved to the tooltip");
+  // The tray carries no live facts as rows; the facts live in the tooltip and the Help menu.
+  assert.equal(rows.some((row) => row.enabled === false), false, "no disabled status/version rows remain");
+});
+
+test("the actions the desktop host must implement are exactly the tray's seven", () => {
+  const actions = trayMenuRows().flatMap((row) => (row.submenu || [row]).map((r) => r.action)).filter(Boolean);
+  assert.deepEqual(actions, ["open", "new-pty", "new-ssh", "new-serial", "new-browser", "update", "quit"]);
+});
+
+test("the tooltip carries Summrise version · Local/Group · state", () => {
+  assert.equal(TRAY_GROUP_LOCAL, "Local");
+  assert.equal(
+    trayTooltip({ version: "2.2.0", group: "Local", state: "answered 00:00:00 \u00b7 v2.2.0, up 3m 24s, 2 sessions" }),
+    "Summrise 2.2.0 \u00b7 Local \u00b7 answered 00:00:00 \u00b7 v2.2.0, up 3m 24s, 2 sessions",
+  );
+  assert.equal(
+    trayTooltip({ version: "2.2.0", group: "Group: home", state: "online" }),
+    "Summrise 2.2.0 \u00b7 Group: home \u00b7 online",
+    "the group slot is ready for group state; local is only the current value",
+  );
+  assert.equal(trayTooltip({ version: "2.2.0", state: "reachability NOT VERIFIED \u00b7 no reply since launch" }),
+    "Summrise 2.2.0 \u00b7 Local \u00b7 reachability NOT VERIFIED \u00b7 no reply since launch",
+    "an omitted group defaults to Local");
+  assert.equal(trayTooltip({}), "Summrise unknown \u00b7 Local \u00b7 unknown",
+    "missing facts keep the three fields and name the gap");
 });
 
 test("P2 source scan: no shell fallback, --fallback intent, shell-payload, --panel or Rust-shell invocation remains in src/", () => {

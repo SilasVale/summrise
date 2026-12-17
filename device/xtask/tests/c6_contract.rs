@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const DEFAULT_REL: &str = ".superpowers/sdd/round36-release/c6-contract-fixture.json";
+const DEFAULT_REL: &str = "docs/contracts/c6-contract-fixture.json";
 
 struct TempRoot(PathBuf);
 

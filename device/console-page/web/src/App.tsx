@@ -70,6 +70,9 @@ import { MonitorChip } from "./MonitorChip";
 import { useMediaQuery } from "./useMediaQuery";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
 import { useTopDialog } from "./dialogStack";
+import { LocalApp } from "./local/LocalApp";
+import { noteLocalScope } from "./deviceLocal";
+import { leaveLocalDoor } from "./localDoor";
 
 /// The selected machine survives a reload. It also rides the address (`?machine=`) when the
 /// destination is scoped to one machine (the Device workspace, Activity's window), so a shared
@@ -154,8 +157,8 @@ function machineDayBlock(cut: number | null): { from: number; to: number } {
   return { from: start.getTime(), to: end.getTime() };
 }
 
-export function App() {
-  const [session, setSession] = useState<Session | null>(null);
+export function App({ initialSession = null }: { initialSession?: Session | null } = {}) {
+  const [session, setSession] = useState<Session | null>(initialSession);
   // Records and pending replies belong to one accepted authentication lifetime, not just a boolean.
   const activitySession = useRef(0);
   const [liveSession, setLiveSession] = useState(0);
@@ -308,26 +311,29 @@ export function App() {
   }, []);
   // The same index, streamed: what the AI is doing now, not what it did before the last read.
   // `rereadAudit` is how the hook fills the hole a `lagged` frame says the stream left.
-  const live = useLiveActivity(Boolean(session?.authenticated), rereadAudit, liveSession);
+  // The local-first page owns its own `/events` feed (LocalApp); the hub page's feed, audit rereads
+  // and day reads never run for local scope, so the hub page issues no `/audit` or `/fleet` read.
+  const live = useLiveActivity(Boolean(session?.authenticated) && session?.scope !== "local", rereadAudit, liveSession);
   // A reconnect's snapshot replaces the live list, but the lines written while the stream was down
   // are not in it. `recoveries` counts those snapshots, and each one owes exactly one catch-up read
   // of the audit window - the day and the source are its companions.
   const seenRecovery = useRef(0);
   useEffect(() => {
+    if (session?.scope === "local") return;
     if (live.recoveries === seenRecovery.current) return;
     seenRecovery.current = live.recoveries;
     void rereadAudit().catch(() => {});
-  }, [live.recoveries, rereadAudit]);
+  }, [live.recoveries, rereadAudit, session?.scope]);
   // The day's count moves with every activity event, so the stream is its clock instead of a
   // timer: one debounced companion read follows a burst, and a quiet page reads nothing. The
   // window itself is not reread here - a thousand rows per event would be the poll again, faster.
   useEffect(() => {
-    if (!session?.authenticated || live.lines.length === 0) return;
+    if (!session?.authenticated || session?.scope === "local" || live.lines.length === 0) return;
     const timer = window.setTimeout(() => {
       void rereadDay();
     }, 750);
     return () => window.clearTimeout(timer);
-  }, [live.lines, session?.authenticated, rereadDay]);
+  }, [live.lines, session?.authenticated, session?.scope, rereadDay]);
   // A linked range is read before the sign-in: the fragment is the page's address, and only the
   // Table can show a range, so such a link opens the Table rather than the live timeline.
   const linkedRange = parseSurfaceHash(window.location.hash)?.range ?? null;
@@ -618,7 +624,7 @@ export function App() {
   // banner would only ever appear on a page loaded after the deploy, which is the page that does not need it. One cheap read a
   // minute keeps the label right and lets an old tab notice it is old.
   useEffect(() => {
-    if (ownBuild === null) return;
+    if (session?.scope === "local" || ownBuild === null) return;
     let current = true;
     const check = async () => {
       try {
@@ -636,7 +642,7 @@ export function App() {
       current = false;
       window.clearInterval(timer);
     };
-  }, [ownBuild]);
+  }, [ownBuild, session?.scope]);
   /** When this console process began, from `/health`'s uptime; null until the answer lands. */
   const [consoleStartedAt, setConsoleStartedAt] = useState<number | null>(null);
   const phone = useMediaQuery("(max-width: 639px)");
@@ -776,14 +782,14 @@ export function App() {
     }
   }, []);
   useEffect(() => {
-    if (!session?.authenticated || activityRange === null) {
+    if (!session?.authenticated || session?.scope === "local" || activityRange === null) {
       setRangeAnswer(null);
       setRangeError(false);
       return;
     }
     setRangeError(false);
     void readRange(activityRange);
-  }, [session?.authenticated, activityRange, auditScopeDevice, readRange]);
+  }, [session?.authenticated, session?.scope, activityRange, auditScopeDevice, readRange]);
   const deviceName = (id: string) =>
     devices.find((device) => device.id === id)?.name ?? shortId(id);
   const auditReadingName = auditScopeDevice === null ? null : deviceName(auditScopeDevice);
@@ -1152,6 +1158,10 @@ export function App() {
     const state = await api.session();
     if (owner !== activitySession.current) return;
     setSession(state);
+    // The scope signal the reused device-local components read (deviceLocal.ts): the local-first
+    // entry has no panel bootstrap, so `/session` `scope: "local"` is what marks the local origin.
+    noteLocalScope(state.scope === "local" ? "local" : "hub");
+    if (state.scope !== "local") leaveLocalDoor();
     // A fresh answer to /session starts a clean page: the previous session's failures do not stand
     // over this one. The read failures `refreshData` reports below are this session's, and stay.
     setFailures([]);
@@ -1165,10 +1175,15 @@ export function App() {
     // `/tokens` or `/audit` are still in flight. Starting the probe here keeps `principalFetch`
     // waiting on its in-flight capability decision and pre-minting, instead of sending a
     // credential-less `/mcp` first. A failed probe still only leaves the build label unset.
-    const healthRequest = api.health().then(
-      (health) => ({ ok: true as const, health }),
-      () => ({ ok: false as const })
-    );
+    // A local entry's page has no hub `/health` surface; its version comes from `/session` and the
+    // loopback snapshot (`/api/panel`). Skipping the read keeps the local page free of hub routes.
+    const healthRequest =
+      state.scope === "local"
+        ? Promise.resolve({ ok: false as const })
+        : api.health().then(
+            (health) => ({ ok: true as const, health }),
+            () => ({ ok: false as const })
+          );
     if (state.scope !== "local") {
       setFleetRead({ state: "reading" });
       await refreshData();
@@ -1187,7 +1202,7 @@ export function App() {
       // assertions; only then does the page make its holder key and ask for one. A refusal is one
       // bounded banner - the session cookie keeps working underneath it - and a console that does
       // not advertise the capability is never asked, so the bare path is exactly what it was.
-      if (health.features?.assertion === 1) {
+      if (state.scope !== "local" && health.features?.assertion === 1) {
         void api.principal
           .prepare()
           .then((state) => {
@@ -1221,7 +1236,14 @@ export function App() {
     await refreshData();
   }, [probe, refreshData, session?.authenticated, session?.scope]);
 
+  // A session handed in by the boot (the local-first `/session` probe) is already this page's
+  // first read: do not ask `/session` a second time on mount. Later loads still probe.
+  const skipBootProbe = useRef(initialSession !== null);
   useEffect(() => {
+    if (skipBootProbe.current) {
+      skipBootProbe.current = false;
+      return;
+    }
     probe().catch((cause) => {
       if (cause instanceof NoAnswer || cause instanceof TypeError) {
         // The edge or a proxy answered with its own page instead of the console's JSON. There is
@@ -1291,6 +1313,8 @@ export function App() {
     // leave a live session in this tab. The server ends the session and clears the cookie; no edge
     // logout URL exists to follow.
     api.logout().catch(() => {});
+    noteLocalScope("hub");
+    leaveLocalDoor();
     setSession({ authenticated: false });
     setFailures([]);
     setDevices([]);
@@ -1415,6 +1439,9 @@ export function App() {
   // reasons; the writer only applies it. A machine change on a fleet or workspace page is a scope
   // change with no address to record: `#machines` stays `#machines` when a row is highlighted.
   useEffect(() => {
+    // The local-first page owns its address entirely (LocalApp / localRoutes.ts); running the hub's
+    // surface writer over it would replace every deep link and remembered route with `#home`.
+    if (session?.scope === "local") return;
     if (!session?.authenticated) return;
     // `#signin` is a view the address asks for, not a surface this effect may overwrite with #home.
     if (signInRoute) return;
@@ -1452,7 +1479,8 @@ export function App() {
     activityRange,
     signInRoute,
     newSession,
-    openBrowser
+    openBrowser,
+    session?.scope
   ]);
 
   // A page or a machine change replaces the control the operator pressed: a rail click left focus on
@@ -1478,6 +1506,9 @@ export function App() {
   // its hashchange is dropped. A Back onto an entry with the same hash fires only popstate, and
   // that still applies (at least the machine and the overlay close).
   useEffect(() => {
+    // LocalApp runs its own hash/popstate reader; the hub reader must stay out of the local
+    // address space (it would parse local hashes as hub surfaces and move the page).
+    if (session?.scope === "local") return;
     const apply = () => {
       // A fragment that names no request clears the one carried by the fragment before it: the
       // one-shots are requests from the shell, not state the page keeps until something handles it.
@@ -1578,7 +1609,7 @@ export function App() {
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("hashchange", onHashChange);
     };
-  }, [selected]);
+  }, [selected, session?.scope]);
 
   // An overlay never owns a history entry, and it does not outlive the address under it: a pushed
   // door or a Back closes the shell's overlays. A form write (opening the sheet itself) does not
@@ -1605,6 +1636,8 @@ export function App() {
   // The tab is part of the surface: a window full of consoles should say which one this is, and
   // the signed-out tab should not claim a machine page it is not showing.
   useEffect(() => {
+    // LocalApp writes the tab title from its own route table; the hub title names hub surfaces.
+    if (session?.scope === "local") return;
     // **ONE PAGE, ONE NAME (audit-45 F4).** Home's h1 said `Machines` while the rail that opened it
     // said `Home` and the tab title repeated the h1: the same destination under three names. The
     // page is the fleet's verdict and next action, not a table, so its name is the rail's, and the
@@ -1625,7 +1658,7 @@ export function App() {
       : signInRoute
         ? "Signed in · Summrise console"
         : `${current} · Summrise console`;
-  }, [page, tab, chosen, session?.authenticated, signInRoute]);
+  }, [page, tab, chosen, session?.authenticated, session?.scope, signInRoute]);
 
   const signIn = async () => {
     setBusy(true);
@@ -1907,6 +1940,10 @@ export function App() {
   // credential surface, so the local page hides the destination and a direct `#access` draws the
   // hub-only empty state. Absent scope is the hub (older fixtures keep the five surfaces).
   const localScope = session.scope === "local";
+  // The local-first page is the whole operator UI on this machine's own origin (design 2026-12-17
+  // §3): no sign-in, no operator token or cookie, one rail with Machine and Fleet-when-joined. The
+  // hub-entry page below stays for the hub origin and the existing hub suite.
+  if (localScope) return <LocalApp session={session} />;
   const hubAccess = localScope ? hubAccessUrl(session.hub_origin) : null;
 
   // THE COMMAND THE CONSOLE PRINTS IS THE ONE THE MANUAL PROVES. Without --data the code is spent

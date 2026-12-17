@@ -1,5 +1,6 @@
 import { StrictMode, useEffect, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
+import type { Session } from "./api";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import {
@@ -7,7 +8,12 @@ import {
   checkEntryIdentity,
   type EntryIdentityVerdict,
 } from "./entryIdentity";
-import { fetchBootstrapPanelToken, isDeviceLocalEntry } from "./deviceLocal";
+import {
+  fetchBootstrapPanelToken,
+  isDeviceLocalEntry,
+  noteLocalScope,
+  probeLocalFirstSession,
+} from "./deviceLocal";
 import { wasmReady } from "./logic";
 import { fetchWithTimeout } from "./net/timeouts";
 import "./tokens.css";
@@ -121,19 +127,51 @@ export function Boot({ wasm = wasmReady }: { wasm?: Promise<void> }) {
   return <EntryGate />;
 }
 
+type BootMode = "probing" | "local" | "legacy";
+
 export function EntryGate() {
   const [verdict, setVerdict] = useState<EntryIdentityVerdict | null>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
+  // The canonical root is both the local-first entry and the console's address: only `/session`
+  // tells them apart. A `scope: "local"` answer mounts the local page directly - the retired hub
+  // boot reads (`/entry/identity`, `/api/panel/bootstrap`) never run, because the local origin has
+  // neither route. Anything else (hub, refusal, timeout) keeps the hub boot below unchanged.
+  const [mode, setMode] = useState<BootMode>(() =>
+    window.location.pathname === "/" ? "probing" : "legacy"
+  );
+  const [localSession, setLocalSession] = useState<Session | null>(null);
   // **THE DEVICE-LOCAL TOKEN IS PART OF THE BOOT, NOT A LATE ARRIVAL.** G1-G7 read
   // `isDeviceLocalPath`/`deviceLocalPanelToken` synchronously on their first render to decide
   // whether to draw their local-only controls, so at an address the device may be serving the app
   // waits for the bootstrap attempt to settle before mounting. A refusal settles it too: the local
   // door stays closed and the page keeps the remote copy instead of a half-local one.
   const [localSettled, setLocalSettled] = useState(
-    () => !isDeviceLocalEntry(window.location.pathname)
+    () => window.location.pathname === "/" || !isDeviceLocalEntry(window.location.pathname)
   );
 
   useEffect(() => {
+    if (mode !== "probing") return;
+    let cancelled = false;
+    void probeLocalFirstSession(bootFetch).then((session) => {
+      if (cancelled) return;
+      if (session !== null) {
+        noteLocalScope("local");
+        setLocalSession(session);
+        setMode("local");
+        return;
+      }
+      // Not the local-first page: the hub boot's bootstrap (on a device-served root) must settle
+      // before the app mounts, exactly as before this probe existed.
+      setLocalSettled(!isDeviceLocalEntry(window.location.pathname));
+      setMode("legacy");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode]);
+
+  useEffect(() => {
+    if (mode !== "legacy") return;
     // Device-local bootstrap (panel-retirement S0/B5, root signal S3.5): the token is fetched
     // once, in memory only (deviceLocal.ts), from either entry the device serves - the canonical
     // root or the transition alias. The attempt's own gate is the address; its answer decides
@@ -145,9 +183,10 @@ export function EntryGate() {
         .catch(() => null)
         .finally(() => setLocalSettled(true));
     }
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
+    if (mode !== "legacy") return;
     let cancelled = false;
     void checkEntryIdentity({
       origin: window.location.origin,
@@ -174,7 +213,17 @@ export function EntryGate() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [mode]);
+
+  // The local-first page is its own boot: the probed `/session` is handed to the app so it paints
+  // the local shell without a second read, and the hub identity gate never runs on this origin.
+  if (mode === "local" && localSession !== null) {
+    return (
+      <ErrorBoundary>
+        <App initialSession={localSession} />
+      </ErrorBoundary>
+    );
+  }
 
   if (verdict === null || !localSettled) {
     return (

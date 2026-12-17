@@ -389,7 +389,7 @@ body.local-workspace {
 }
 "##;
 
-/// The layout recommendation from `.superpowers/sdd/round36-release/layout-variants.md`: Desktop B
+/// The historical layout recommendation (round-36 record, git history): Desktop B
 /// (one vertical app flow) + Mobile M2 (compact hero, activity first, thumb-reachable sticky CTA).
 /// Only geometry changes; every colour, type and control token stays in [`MACOS_V2`]. It is appended
 /// after V2 so its breakpoints win without editing the visual language.

@@ -134,7 +134,10 @@ summrise-winsec = { path = "../winsec" }
 summrise-winsys = { path = "../winsys" }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.25", default-features = false, features = ["signal", "term", "poll"] }
+# `hostname` is explicit: the local `/session` falls back to `gethostname(2)` when
+# `/etc/hostname` is unreadable, and relying on `portable-pty`'s default features to enable it
+# would break the build if that dependency ever turned its defaults off.
+nix = { version = "0.25", default-features = false, features = ["signal", "term", "poll", "hostname"] }
 
 # `oneshot` is how the HTTP tests drive the router without binding a socket. It is the same tower
 # axum builds its services with. `summrise-launch` is a dev-dependency because the sidecar the stager

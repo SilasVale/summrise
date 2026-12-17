@@ -8,7 +8,9 @@
 //!
 //! Four real-boot tests:
 //! 1. `the_local_entry_serves_the_embedded_page_in_local_scope_and_hides_the_hub_surfaces` —
-//!    `/`, `/app`, `/session` local, `/health` local/0 devices, `/entry/identity` 404;
+//!    `/`, `/app` and the embedded static assets served without a login or cookie, `/session`
+//!    local with this machine's `name` and the process's `version`, `/health` local/0 devices,
+//!    `/entry/identity` 404;
 //! 2. `the_local_entry_refuses_every_hub_control_fleet_and_forward_route` — table-driven 404s
 //!    across the closed table, with no state change and no audit row;
 //! 3. `the_local_entry_keeps_no_control_or_token_store_and_never_mints_an_assertion` — after
@@ -23,6 +25,9 @@
 //! The embedded local page's own panel bootstrap (`/api/panel/bootstrap`) is 404 (F2). These
 //! tests pin the scope signal from `/session` + the closed table; they do **not** claim panel-token
 //! controls or a local browser pty (local pty is covered by `mcp_client.rs` and the unix smoke).
+//! The page's tokenless raw JSON-RPC door (`/api/local/mcp`) has its own real-boot suite in
+//! `tests/local_mcp.rs`; this file pins the local scope signal, the directly served page and the
+//! closed hub surface.
 
 use std::fs::{self, File};
 use std::net::TcpListener;
@@ -242,6 +247,23 @@ fn local_device_id(data: &Path) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// This machine's hostname as the local `/session` reports it: `/etc/hostname` first, then
+/// `gethostname(2)`, the same best-effort source the runtime reads. `None` when the test host
+/// cannot report one, so a host where the session omits `name` fails the assertion explicitly.
+fn expected_machine_name() -> Option<String> {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            nix::unistd::gethostname()
+                .ok()
+                .and_then(|name| name.into_string().ok())
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+        })
 }
 
 /// Every closed local 404 candidate: hub/fleet/control/forward rows, the entry sign-in and
@@ -492,12 +514,38 @@ async fn local_state_get(device: &LocalDevice) -> Value {
         .unwrap_or_else(|error| panic!("state.get text is JSON ({error}): {text}"))
 }
 
-/// Assert the local `/` and `/app` pages are the embedded page, stamped with the release version.
+/// Assert the local `/` and `/app` pages are the embedded page, stamped with the release version,
+/// and that the page and its embedded static assets are served directly without a login, cookie
+/// or redirect.
 async fn assert_embedded_page(http: &reqwest::Client, base: &str, version: &str) {
-    let (status, _headers, root_body) = get_raw(http, &format!("{base}/")).await;
+    let (status, headers, root_body) = get_raw(http, &format!("{base}/")).await;
     assert_eq!(status, 200, "GET / on the local entry");
-    let (app_status, _app_headers, app_body) = get_raw(http, &format!("{base}/app")).await;
+    assert!(
+        headers.get("set-cookie").is_none(),
+        "the local page sets no cookie: {headers:?}"
+    );
+    assert!(
+        headers.get("www-authenticate").is_none(),
+        "the local page asks for no login: {headers:?}"
+    );
+    assert!(
+        headers.get("location").is_none(),
+        "the local page answers directly, not with a sign-in redirect: {headers:?}"
+    );
+    let content_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        content_type.starts_with("text/html"),
+        "GET / serves the embedded page HTML: {content_type}"
+    );
+    let (app_status, app_headers, app_body) = get_raw(http, &format!("{base}/app")).await;
     assert_eq!(app_status, 200, "GET /app on the local entry");
+    assert!(
+        app_headers.get("set-cookie").is_none(),
+        "GET /app sets no cookie: {app_headers:?}"
+    );
     assert_eq!(
         root_body, app_body,
         "/ and /app serve the same embedded page bytes"
@@ -509,6 +557,35 @@ async fn assert_embedded_page(http: &reqwest::Client, base: &str, version: &str)
         html.contains(&stamped),
         "the served page carries the stamped version meta {stamped}"
     );
+
+    // The embedded bundle's brand assets come from the same origin, unauthenticated: the page's
+    // static role is served beside the page with no login gate in front of either.
+    for asset in [
+        "/favicon.ico",
+        "/assets/icon.png",
+        "/assets/icon-16.png",
+        "/assets/icon-32.png",
+    ] {
+        let (status, headers, body) = get_raw(http, &format!("{base}{asset}")).await;
+        assert_eq!(status, 200, "GET {asset} on the local entry");
+        assert!(
+            headers.get("set-cookie").is_none(),
+            "GET {asset} sets no cookie: {headers:?}"
+        );
+        let content_type = headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            content_type.starts_with("image/png"),
+            "GET {asset} serves the embedded PNG: {content_type}"
+        );
+        assert!(
+            body.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "GET {asset} is the embedded PNG bytes ({} bytes)",
+            body.len()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -565,6 +642,28 @@ async fn the_local_entry_serves_the_embedded_page_in_local_scope_and_hides_the_h
     assert_eq!(
         session["device_id"], device_id,
         "the local session names this device's own identity: {session}"
+    );
+    assert_eq!(
+        headers
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "the local /session is never cacheable: {headers:?}"
+    );
+    let expected_name =
+        expected_machine_name().expect("the test host reports a machine name for /session");
+    assert!(
+        !expected_name.trim().is_empty(),
+        "the machine name is not blank: {expected_name:?}"
+    );
+    assert_eq!(
+        session["name"].as_str(),
+        Some(expected_name.as_str()),
+        "the local session names this machine: {session}"
+    );
+    assert_eq!(
+        session["version"], RELEASE_VERSION,
+        "the local session carries the release version the process was started with: {session}"
     );
     assert!(
         session.get("hub_origin").is_none(),

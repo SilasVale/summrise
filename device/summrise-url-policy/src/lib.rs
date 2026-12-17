@@ -1,6 +1,6 @@
 //! summrise-url-policy — the desktop host's URL, origin and certificate policy, in Rust.
 //!
-//! Landing 6 of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It ports the
+//! Landing 6 of the 2026-10-08 every-decision-is-rust design (historical; git history). It ports the
 //! URL/origin/certificate decisions originally written in the earlier Electron `url-policy.ts`
 //! (222 lines, 11 cases in its `.mjs` suite). The Electron tree ships the committed wasm/glue built
 //! from this crate in `device/desktop-electron/src/summrise_url_policy.*` and pins the loaded
