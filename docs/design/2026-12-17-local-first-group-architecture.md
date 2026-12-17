@@ -1,8 +1,10 @@
 # Local-first page and self-hosted group: the operator-approved architecture
 
 **Status:** operator-approved direction (2026-12-17). Supersedes the earlier hub-entry/public-console
-operator-surface design record (kept in git history). At the 2026-12-17 pause only part of it is
-landed in the uncommitted working tree — see **Implementation status (2026-12-17)** below. The
+operator-surface design record (kept in git history). Slice 1 (local page, local MCP, desktop
+shell, light brand, landing, static gates) is committed on `main` as `d86a90e8` and the landing is
+live (`0d46451d…`); the group backend is preserved WIP on `wip/lf-snapshot-20261217` — see
+**Implementation status (2026-12-17)** below. The
 unpublished 2.1.0 draft is **held and must not be published**; it carries the broken local page, the
 operator-token sign-in wall, the old shell icons, and the public-console dependency this design
 removes.
@@ -40,15 +42,18 @@ The approved system drawing and page drawing live beside this document:
 This is the approved architecture, not a record of a finished build. The living state, open
 defects, evidence and next steps are in
 [2026-12-17-local-first-status.md](2026-12-17-local-first-status.md); the acceptance checklist is
-[2026-12-17-local-first-acceptance.md](2026-12-17-local-first-acceptance.md). `main` at `4e44ad5e`
-carries this design only; the working tree is uncommitted and dirty at the pause:
+[2026-12-17-local-first-acceptance.md](2026-12-17-local-first-acceptance.md). `main` now carries
+slice 1 on top of `4e44ad5e` (`d86a90e8`, pushed); the landing is deployed (`0d46451d…`, verified
+live). Slice 2 is preserved on `wip/lf-snapshot-20261217` (`4582a3bc`, parent `4e44ad5e`):
 
-- **Slice 1 (local page, local MCP, desktop shell, light brand, landing audit):** landed in the
-  working tree, not committed or accepted. `gate:local` is wired into the page's npm scripts and
-  CI's `console-web` job; its fixture legs passed in the last run, the full page suite needs a
-  rerun on the final tree, and the real-device leg, new screenshot set and a11y fixes are open.
-- **Slice 2 (group backend):** paused WIP — uncommitted, not compiling, group-MCP hook absent; none
-  of the group surface is claimed live or gated.
+- **Slice 1 (local page, local MCP, desktop shell, light brand, landing):** landed and committed
+  (`d86a90e8`), with fixture/real-device browser-gate and unit evidence; **not yet installed-
+  candidate accepted** (no acceptance row has been run on a candidate). `gate:local` is wired into
+  the page's npm scripts and CI's `console-web` job; its five fixture legs and its Linux real-device
+  leg pass, the full page suite passes on the final tree (183 files, 4321 passed, 2 expected fail),
+  and the landing is live. A real joined-group fixture e2e is a slice-2 gate.
+- **Slice 2 (group backend):** preserved WIP on `wip/lf-snapshot-20261217` — not on `main`, not
+  compiling, group-MCP hook absent; none of the group surface is claimed live or gated.
 
 2.2.0 canary as-built deltas and v1 boundaries (the target design above is unchanged; these narrow
 what the canary promises):

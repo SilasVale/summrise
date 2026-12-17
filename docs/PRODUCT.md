@@ -241,9 +241,9 @@ one is a constraint on a change, not a mood.
 7. **Copy is the interface.** Verb-first buttons, sentence case, no jargon before it is defined, no
    policy language. An error names the next action.
 8. **The keyboard is a first-class surface.** Every action is reachable by Tab, focus is visible,
-   and Escape closes a sheet. The page opens keyboard order on Skip to content; at the 2026-12-17
-   pause the local page's first Tab stop is the brand control, which is an open slice-1 fix (see
-   `docs/design/2026-12-17-local-first-status.md`).
+   and Escape closes a sheet. The page opens keyboard order on **Skip to content** (the first Tab
+   stop on onboarding and on the shell; it focuses the main content and leaves the hash alone) —
+   verified by the local-origin browser gate and the slice-1 a11y audit.
 9. **Trust is stated, not implied.** "Installing a plugin runs its code with this machine's
    privileges" appears where the install happens.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer

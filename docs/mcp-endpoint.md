@@ -1,10 +1,11 @@
 # MCP doors: local `/mcp`, local `/mcp/all`, and the retired `mcp.saisi.online`
 
-> **Status at the 2026-12-17 pause.** The local door `POST /mcp` with the install token and the
-> page bridge `POST /api/local/mcp` are current and in the working tree (uncommitted). The local
-> `/mcp/all` gateway is a **2.2.0 canary target** and paused WIP — not usable at the pause. The
-> public `mcp.saisi.online` door is **retired** and kept only as transitional legacy until the
-> canary proves. The same holds for `console.saisi.online`. Current state:
+> **Status (2026-12-17 ~22:00 CST).** The local door `POST /mcp` with the install token and the
+> page bridge `POST /api/local/mcp` are current and committed with slice 1 (`d86a90e8`). The local
+> `/mcp/all` gateway is a **2.2.0 canary target** and preserved WIP on
+> `wip/lf-snapshot-20261217` (not on `main`) — not usable. The public `mcp.saisi.online` door is
+> **retired** and kept only as transitional legacy until the canary proves. The same holds for
+> `console.saisi.online`. Current state:
 > [the status document](design/2026-12-17-local-first-status.md); client configuration:
 > [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
@@ -59,10 +60,10 @@ compiled default `7737`).
 The target is one endpoint per joined machine: `POST http://127.0.0.1:<port>/mcp/all` with a
 fleet token, forwarding over the device's mesh session to the group host's MCP router; the target
 is chosen by the required `device` argument and the host routes the call to that machine. This is
-**not usable at the pause**:
+**not usable**:
 
-- the group backend is uncommitted WIP, was not compiling at the pause, and no group suite is
-  green;
+- the group backend is preserved WIP on `wip/lf-snapshot-20261217`, not on `main`; it was not
+  compiling at the pause and no group suite is green;
 - the group MCP hook (`entry/mcp/group.rs`) is absent and the host answers `mcp_unavailable`;
 - the gateway sends aggregate calls without `device` while the host requires it, so real calls
   fail `400 invalid_request` before the hook;

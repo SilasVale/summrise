@@ -5,10 +5,11 @@ CDP/browser-session host. It is the installed app's Run/shortcut target and the 
 surface: P2 removed the old Rust/WebView2 fallback, its tray row and its `--fallback` handling.
 Local-first slice 1 (`docs/design/2026-12-17-local-first-group-architecture.md` §7) replaced the
 hub-first main window and the full-size tray with this machine's local entry, native window
-frames, a minimal tray and the approved light brand icons. At the 2026-12-17 pause the local-first
-shell is landed in the uncommitted working tree (230/230 desktop tests passing in the last run; real
-Windows interactive behavior not yet tested); the group slice is paused WIP, so page group state and
-the tray group name are not wired. See `docs/design/2026-12-17-local-first-status.md`.
+frames, a minimal tray and the approved light brand icons. The local-first shell is landed and
+committed with slice 1 (`d86a90e8`; 230/230 desktop tests passing; real Windows interactive
+behavior not yet tested); the group slice is paused WIP on `wip/lf-snapshot-20261217`, so page
+group state and the tray group name are not wired. See
+`docs/design/2026-12-17-local-first-status.md`.
 
 ## Local-first main window and offline fallback
 
