@@ -1,11 +1,12 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-17 ~22:05 CST.** This is the living status document for the 2.2.0 local-first
+**Status as of 2026-12-18 ~00:45 CST.** This is the living status document for the 2.2.0 local-first
 work. Slice 1 (local page, local MCP door, desktop shell, brand, landing, static gates) is finished,
 gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice 1); the landing is deployed
-(`0d46451d…`) and verified live. The slice-2 group work is preserved only on the snapshot branch
-`wip/lf-snapshot-20261217` and is **not** on `main` or in the clean slice-1 tree. The next session
-starts with slice 2. 2.2.0 itself is not released or deployed; see §2.3.
+(`0d46451d…`) and verified live. Slice 2 (group backend on the real mesh, mesh client-dial fix, page
+group contract, desktop tray group state, real-process group e2e and test retirement) is **landed
+on `main` in the slice-2 commits** (`git log --oneline 7e5bb167..main`). 2.2.0 itself is not released
+or deployed: the canary remains the next step (§2.3, §3).
 
 **Read first:** [PRODUCT.md](../PRODUCT.md) (the product statement), the approved architecture
 [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md), the
@@ -46,7 +47,7 @@ instructions**.
 
 ## 2. Current state
 
-### 2.1 Slice 1 — finished and gated (in the working tree / slice-1 commits)
+### 2.1 Slice 1 — finished, gated, committed (`d86a90e8`) and pushed; landing live (`0d46451d…`)
 
 | Area | State | Evidence / notes |
 |---|---|---|
@@ -68,6 +69,14 @@ instructions**.
 `landing` and brand evidence under `lf-evidence/brand-light/`, desktop logs under `/tmp/desk-*.log`
 (re-run at integration).
 
+**Independent review (`slice1-reviewer`, task-4): ACCEPT WITH FOLLOW-UPS.** No code, gate, security
+or commit-readiness defect was found; the reviewer independently re-ran every gate on `7e5bb167`
+(including its own real-device `gate:local` leg) and confirmed M1–M5 fixed in code and F1/F6/F7/F8
+fixed. The one Medium finding was docs-only (stale "uncommitted/working tree" wording and the
+PRODUCT rule-8 skip-link sentence); a docs-only follow-up corrects it. Report:
+`/mnt/build/lanes24/slice1-review-final.md`; evidence:
+`/mnt/build/lanes24/lf-evidence/slice1-review-final/`.
+
 **Known slice-1 follow-ups (non-blocking; do not claim them done):**
 
 - The local page palette (`device/console-page/web/src/local/local.css`) is still exempted in
@@ -87,88 +96,123 @@ instructions**.
   (1 error). The 2.2.0 release-tooling slice rewrites or deletes them; `cargo test -p summrise-release`,
   `test-release-role-contract.py` and `test-verify-release.py` pass.
 
-### 2.2 Slice 2 — group backend (preserved on `wip/lf-snapshot-20261217`, NOT in the slice-1 tree)
+### 2.2 Slice 2 — group backend landed on `main` in the slice-2 commits (2026-12-18)
 
-The pre-isolation tree is preserved as commit `4582a3bc` on branch
-`wip/lf-snapshot-20261217` (`git show wip/lf-snapshot-20261217`; parent `4e44ad5e`). It contains the
-slice-1 work **before** the page/brand/checks fixes plus the paused group WIP and the docs cleanup.
-The clean slice-1 tree was produced by reverting the group-only files and the group hunks in the
-shared files; nothing was lost.
+Slice 2 is committed on `main` after `7e5bb167` in the mesh client-dial fix, page group contract,
+desktop tray group state, and group backend commits (`git log --oneline 7e5bb167..main`). The
+snapshot branch `wip/lf-snapshot-20261217` (`4582a3bc`) is superseded history; nothing in the landed
+state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see §4).
 
-Group-only files in that snapshot: `device/device/src/group/{mod,proto,store,adapter,hook,host,tests}.rs`,
-`device/device/src/mesh/tests/group.rs`, `device/device/src/http/group.rs`,
-`device/device/src/http/group_client.rs`; modified shared files: `device/device/src/mesh.rs`,
-`device/device/src/http.rs`, `http/{app_state,router,loopback,serve}.rs`, `device/device/src/hub.rs`,
-`device/device/src/main.rs`, `device/device/src/entry/{mod,door,door/tests,test_support}.rs`,
-`device/device/src/mesh/tests.rs`, `device/device/src/mesh/tests/events.rs`. To resume: create the
-group branch/worktree from the slice-1 tip and restore those files/hunks from the snapshot (the
-slice-1 edits to `Cargo.toml`, `tests/local_mcp.rs` and `tests/local_entry_scope.rs` stay).
+**What landed:**
 
-- **Not compiling at pause:** `http/group.rs` imports `crate::mcp::MAX_BODY_BYTES` (test-only
-  re-export); `http/group.rs:1800` moved `host`; `AppState` test initializers missing `group_dial`;
-  `http/group_client.rs` tests pass `&TempDir` as `&Path`; group-core/group-device test compile errors
-  were still being fixed. No group suite is green; re-run `cargo check --tests` first after restoring.
-- **group-mcp hook is absent:** `entry/mcp/group.rs` does not exist; `http/serve.rs` calls
-  `GroupHost::open(..., None)` so the `mcp` op answers `mcp_unavailable`. No remote page MCP is
-  proven end to end.
-- **Must-fix review findings (details in `/mnt/build/lanes24/lf-group-mcp-review.md`; the status
-  doc's own §2.2 list from the pause remains the checklist — the older `lf-group-review.md` path
-  referenced at the pause is not present on disk, so this section is the durable record):**
-  - **Replayable auto-learn (HIGH):** `mesh.rs` learns `host_peer_id` from any admitted control-only
-    fact sender; `ControlStateV1` does not bind the hub peer id, every registered device receives the
-    same fact, and control admission has no nonce/replay check. For 2.2.0 **disable auto-learn**;
-    seed `group-client.json` with the explicit host peer id during upgrade, or let the operator enter
-    the group address. Never re-enable without binding `peer == fact.hub_peer_id` + workspace check.
-  - `/mcp/all` gateway sends `{fleet_token, request, page:false}` with **no `device`**, while the
-    host's `op_mcp` requires `params.device` before the hook → every real gateway call fails
-    `400 invalid_request`; `device` must be optional for `page:false` (target resolved by the
-    aggregate), required for `page:true`, plus a real-host test.
-  - Admin audit rows carry only `actor: "admin"` (no acting admin device id); `group.mcp`/`denied`
-    rows need caller/target/actor attribution; `McpAuditRow`/`McpCallAudit` currently hardcode
-    `actor: None` (adapter plumbing).
-  - Page remote MCP must use the host-minted 60 s one-shot grant bearer through loopback
-    `/mcp/:device` (not a 1-hour token-store token or a `Caller::Client` audit); `GroupMcpCall` must
-    not `Debug`-print the fleet token.
-  - 1 MiB mesh frame limit: an oversize body currently maps to `503 host_unreachable`; it must be a
-    `413 payload_too_large`. `runs.*` budgets (120 s client vs 30 s host→target) need a deliberate
-    v1 limit. Gateway error bodies should preserve host status/Retry-After semantics.
-  - `group.rs` and `group-client.json` have multiple writers (`mesh::remember_host_peer_id` vs
-    `save_client_config`/clear) with no serialization; remove auto-learn, then keep one writer.
-  - Last-admin / `hub_peer_id` admin invariant is guarded by id checks but `validate_doc` does not
-    assert `roles[hub_peer_id] == Admin`.
-  - Boot ordering: mesh serves before `GroupHost::open`; a booting host can briefly answer
-    `group_disabled` — treat as retryable or open before serving.
-- **Page/group integration mismatches found by inspection (must align before page group testing):**
-  - join body `{host, code}` in the page vs `{host_peer_id, code}` in the contract; the page label
-    "Host private address" with placeholder `100.85.163.159:8443` is wrong — the address is the
-    64-hex group address (host peer id) shown in the host panel;
-  - host-down status shape mismatch: contract 200 `{joined:true, reachable:false}` vs the page
-    parsing any `joined:true` as joined; pick one (503 `host_unreachable` or page maps cached
-    `reachable:false`);
-  - member admin-pairing entry is unreachable (`LocalGroup.tsx:643` disables the only entry when not
-    admin); host offline with the page open is not detected (no periodic status refresh; only
-    Retry); acceptance LOC-3 wording conflict;
-  - device-gate `closedRoutes` still expects local `/mcp/all` → 404 (now 405/503);
-  - retired-entry real-process tests (`mcp_hub.rs`, `journal_fanout.rs`, `terminal_stream_entry.rs`,
-    `m5_drill.rs`, `login_link.rs`, …) sign in through the removed hub entry; `EntryMode::GroupHost`
-    makes them fail. Adapt them to the local/group doors or retire their sign-in legs explicitly —
-    do not weaken what still holds.
-- **Host package research (`/mnt/build/lanes24/group-research/03-host-package.md`):** vm2 migrates
-  via `deploy-hub.sh --deploy` (not `install-hub`); role.json `allowed_hosts`/`entry.bind` move to
-  `127.0.0.1`; keep 84T's `work.saisi.online` bridge untouched; a fresh no-mesh device cannot dial
-  the host until mesh facts are present — canary covers only existing 9VH/84T identities.
-- **Test gaps in the WIP:** all group tests use mocked transports; a real two-process broker/relay
-  e2e and a real group-host/page e2e (joined admin/member, page remote MCP, gateway `/mcp/all`,
-  host-down cached+Retry) are required before slice 2 is accepted.
+- **Group backend on the real mesh.** `GroupHost` / `GroupStore` / `GroupClient` and the loopback
+  `GroupMcpHookImpl` (`device/device/src/entry/mcp/group.rs`) are wired to the real `McpState`,
+  group host and audit index. The hub boots through `EntryMode::GroupHost`, which mounts only
+  `/health`, the MCP doors (`/mcp`, `/mcp/all`, `/mcp/:device`), the pre-assertion `POST /devices`
+  row and nothing else: no page, auth, session, control, stream or event mounts.
+- **One MCP path.** Page remote calls go `POST /api/group/mcp` → host group RPC → host-minted 60 s
+  child grant → mesh → target admission (host ingress route `group.mcp.call`, actor
+  `group:<caller wire id>`). A node's `/mcp/all` gateway shape-validates the fleet bearer and
+  forwards `{fleet_token, request, page:false}` over group RPC; the host aggregate validates
+  token/epoch/scope, resolves the target and calls it (host ingress route `mcp.aggregate`, actor
+  `gateway:<gateway wire id>`). The hub's own local page and gateway take the same hook path. Audit
+  rows carry the actor and trace; the fleet token is not logged, audited or echoed. A group frame
+  over 1 MiB is refused before dialing: `413 payload_too_large` on `/api/group/mcp` and `/mcp/all`.
+- **Budgets and relay fidelity.** The MCP call budget is 30 s (non-`tools/call`), 60 s (ordinary
+  `tools/call`) and 630 s (`runs.*`); the host→target answer wait is budget − 5 s (25 / 55 / 625 s).
+  The gateway relay preserves the host's status, body and content type; 401 carries
+  `WWW-Authenticate` (`Bearer realm="summrise-console", error="invalid_token"`), 503 carries
+  `Retry-After`. During host boot or when the host is unreachable, `/api/group/status` answers
+  `200 {joined:true, reachable:false, cached:true, …}` and `/mcp/all` answers 503 `host_unreachable`
+  with `Retry-After`; `GET /api/group/mcp` is 405; a local-only hook answers 401 to an unknown token.
+- **Auto-learn removed.** Control facts never teach `host_peer_id`: an admitted fact is not a
+  binding (it is replayable and its sender is only a mesh peer). Only an explicit join
+  (`POST /api/group/join {host_peer_id, code}`) or an upgrade-seeded `<data>/group-client.json`
+  (`host_peer_id`) sets it; `http/group_client.rs` is the only in-tree writer.
+- **Store and admin invariants.** `validate_doc` requires `roles[hub_peer_id] == Admin`; last-admin
+  and host-protection guards stay; admin audit rows carry the acting admin's identity instead of a
+  generic `"admin"`.
+- **Mesh client-dial fix (found by the real-process e2e).** Key-ordered `MeshSession::connect` could
+  cross two channels when a member's group call and the host's control broadcast dialled each other
+  concurrently; repeated per-call channels also spent the path retry budget. Device callers (group
+  client, control broadcast, forward dialer) now use `MeshSession::connect_as_client` /
+  `DialHandle::connect_as_client`, which always dials the peer's serve half and does not charge a
+  completed client channel against the retry budget. Regression:
+  `device/mesh/src/session/tests/client_connect.rs` (2/2) and `group_e2e`.
+- **Page group contract.** Join sends `{host_peer_id, code}` and labels the 64-hex host peer id
+  `Group address`; an IP:port is refused locally with a truthful error and no request. Status reads
+  `{joined, reachable}`; an unreachable host keeps cached facts with an explicit error and Retry and
+  is detected by a 20 s refresh plus window-focus/visibility refresh; a member redeems a pairing
+  code (`POST /api/group/pair/redeem {code}`); remote machine calls use `/api/group/mcp` while local
+  calls stay on `/api/local/mcp`. The built page is refreshed:
+  `device/console-page/web/dist/index.html` sha256
+  `3ff162f15dc3d52daa760d49f2180a0b926f2a638f039866adef26c38e2fdaf7`, 1,557,921 B.
+- **Desktop tray group state (D8/WIN-2).** `device/desktop-electron/src/tray-menu.js` formats the
+  tray from `GET /api/group/status` (refreshed by `main.ts`; the last good answer is kept on a failed
+  read): `Group: <name>` when joined (including a cached unreachable host), `Local` otherwise; the
+  tooltip carries the same slot (`Summrise <version> · Group: <name>/Local · <state>`). Unit tests
+  pin the format; real Windows tray/titlebar observation is still a canary item.
+- **Real-process e2e and test retirement.** `device/device/tests/group_e2e.rs` boots a hub and a
+  member as real child processes over an in-process loopback broker/relay and proves page remote
+  calls by wire id, by unique name and to the host itself; unknown target 404 with a denied audit
+  row and no ingress/dial; non-static tool refusal; node `/mcp/all` fleet-token gateway; hub-local
+  calls; audit actors/traces; no token leak; host-down cached status (200 `reachable:false`) and
+  503 gateway with `Retry-After`.
+  `login_link.rs`, `journal_fanout.rs` and `terminal_stream_entry.rs` are deleted; `mcp_hub.rs`
+  keeps 15 token/principal/fleet/aggregate/device/self/S4b tests; `local_entry_scope.rs` 4/4 and
+  `local_mcp.rs` 3/3 are adapted to the live local doors; `m5_drill.rs` 4/4 stays and still
+  exercises `--enroll` → `POST /devices`.
+
+**Slice-2 gates run on the final tree (logs under `/mnt/build/lanes24/`):**
+
+| Gate | Result | Evidence |
+|---|---|---|
+| Full device suite | `cargo test -p summrise-device`: 19 suites, **2067 passed, 0 failed, 1 ignored** (`forward_wire`, needs sshd; CI runs it with `--ignored`), exit 0; `group_e2e` 1 passed, 40.93 s | `group2-test-device.log`, `group2-e2e9.log` |
+| Mesh suite | `cargo test -p summrise-mesh`: 9 suites, **284 passed, 0 failed**, exit 0; client-connect regression 2/2 | `group2-test-mesh.log`, `group2-mesh-client.log` |
+| Clippy | `cargo clippy -p summrise-mesh -p summrise-device --all-targets -D warnings`: exit 0 | `group2-clippy-changed.log` |
+| Architecture / ratchet | `architecture: ok — 21 workspace packages, 30 workspace dependency edges, 0 upward`; monolith ratchet ok with slice-2 baseline caps | `group2-arch.log`; `monolith-ratchet.txt` |
+| Page | typecheck exit 0; `TZ=UTC npm test`: **183 files, 4333 passed, 2 expected fail**, exit 0; build exit 0; `gate:local` **PASS**, 8 fixture legs (`local, join, unreachable, host-down, fleet-error, joined, member, group-remote`), 22.5 s; test-guard 18/18 | `slice2-page.md`; `lf-evidence/slice2-page/{typecheck,test,build,gate-local,test-guard}.log`, `lf-evidence/slice2-page/gate-local/` |
+| Desktop | typecheck exit 0; `npm test`: **231 passed, 0 failed** (tray group format pinned in `test/tray-menu.test.mjs`) | re-run at integration; Lead report |
+| Static gates | `node scripts/check-no-console.mjs`: 1049 files / 11 surfaces / 5 rules, 0 violations, **19 allowlist exemptions** still used; exit 0 | `slice2-page.md`; re-run at integration |
+
+**Known slice-2 limits and follow-ups (do not claim them done):**
+
+- The 2.2.0 canary is **not** released: vm2 has not been migrated to the group host, 9VH/84T are
+  untouched, no candidate installer has been built or installed, no acceptance row
+  (LOC/VIS/WIN/MCP/UPG/RET) has been executed, and `2.1.0` stays held.
+- `gate:local --only real` was **not** rerun in slice 2 (no rebuilt real local-role binary was
+  supplied); the `real` leg and a real joined-group browser run remain canary/acceptance work. The
+  backend path is covered by the real-process `group_e2e`.
+- The group e2e spawns real hub and member child processes but runs its broker/relay in-process on
+  loopback, on Linux only; no two-machine, IPv6 or real-network run has been done. Windows
+  interactive desktop behavior (tray clicks, titlebar drag) is untested.
+- `Create a group` on a fresh plain install still answers 409 `group_host_required` (canary
+  boundary); fresh-device enrolment is deferred.
+- Legacy hub-entry runtime/page and old-entry tests are **still in the tree**; only the
+  sign-in-only integration tests were retired. `check-no-console` still uses 19 allowlist
+  exemptions for that retained legacy code. Retiring the old entry/page mode, the remaining
+  old-entry tests and the exemptions is a follow-up, not slice-2 work.
+- The three files that are new or crossed 1500 production lines in slice 2 carry baseline caps in
+  `monolith-ratchet.txt` (`group/host.rs` 1540, `http/group.rs` 1580, `mesh.rs` 1680; measured
+  1534 / 1578 / 1677). Splitting them below the 1500-line new-file limit and dropping the caps is a
+  follow-up.
+- `--login-link` and `--enroll` remain in the CLI. `--enroll` is the live `/devices` bootstrap used
+  by `m5_drill`; `--login-link` targets the retired entry and must not be used as onboarding. The
+  page's join flow needs no CLI.
+- Slice-1 follow-ups remain open (§2.1 above): local palette token contract, per-nav-group a11y
+  audit, activity crop, icon 20/40 parity.
 
 ### 2.3 Commit, push and deploy state
 
 - Slice 1 is committed on `main` as `d86a90e8` on top of `4e44ad5e` (541 files: page, local MCP,
-  desktop, brand/landing, static gates/CI, docs and the obsolete-record cleanup). A follow-up docs
-  commit records the landing deployment; the WIP snapshot branch stays unmerged.
-- Push: the commit is pushed to `origin/main` (`https://github.com/SilasVale/summrise.git`) together
-  with the docs follow-up (see `git log origin/main..main` — empty after the push); the old
-  `4e44ad5e` design commit is included in that push.
+  desktop, brand/landing, static gates/CI, docs and the obsolete-record cleanup), followed by the
+  docs follow-up that records the landing deployment; it is pushed to `origin/main`
+  (`https://github.com/SilasVale/summrise.git`).
+- Slice 2 is committed on `main` in the slice-2 commits after `7e5bb167` (the mesh client-dial fix,
+  page group contract, desktop tray group state, and group backend with the real-process e2e and
+  test retirement); `git log --oneline 7e5bb167..main` shows them, together with the docs follow-up
+  on `main` that this work reconciles with. The push of slice 2 is recorded by the Lead after the
+  fast-forward; do not assume it before then.
 - **Landing: deployed and verified live.** Worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`
   (previous `c88104a1…`) serves `https://summrise.saisi.online`: live index `sha256 c783accc…`
   byte-identical to `landing/public/index.html`, references `favicon.f14f542bed.svg` and
@@ -178,26 +222,29 @@ slice-1 edits to `Cargo.toml`, `tests/local_mcp.rs` and `tests/local_entry_scope
   `landing-redeploy-light-verify.txt`). The 2.2.0 canary release itself is still pending; the
   landing copy describes the local-first product ahead of the published release.
 - **2.2.0 canary:** not released, not deployed; vm2 is still on its previous state and 9VH/84T are
-  untouched. `2.1.0` stays held/obsolete.
+  untouched. No candidate installer has been built or installed and no acceptance row has run.
+  `2.1.0` stays held/obsolete.
 
 ## 3. Next steps (in order)
 
-1. **Slice 2 group backend:** restore the group WIP from `wip/lf-snapshot-20261217` onto the slice-1
-   tip, fix the compile errors, resolve every must-fix in §2.2, wire the group MCP hook and the
-   60 s grant path, disable auto-learn and seed explicit host addresses, make the group suites green,
-   add real two-process broker/relay and page group e2e, run the independent security/audit review,
-   then commit.
-2. **2.2.0 canary release/acceptance:** migrate vm2 to the group host (`deploy-hub.sh --deploy`,
-   loopback-only, no nginx change), upgrade 9VH and 84T as existing identities, execute the
-   acceptance checklist incl. Windows interactive checks, keep `2.1.0` held, and only then plan
-   console teardown (`:443` default-deny guard first).
-3. **Release tooling:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts and the two failing
-   Python finalize suites; produce the 2.2.0 candidate bundle, upgrade evidence and ledger; update
-   `docs/RELEASE.md`.
-4. **Slice-1 follow-ups when convenient:** extend `device/ui` + `tokens.rs` to the local palette and
+1. **2.2.0 canary release and acceptance (next):** produce and verify the 2.2.0 candidate under the
+   2.2.0 release tooling, migrate vm2 to the group host (`deploy-hub.sh --deploy`, loopback-only, no
+   nginx console change), upgrade 9VH and 84T as existing identities, execute every acceptance row
+   including Windows interactive tray/titlebar checks and a real joined-group browser run, keep
+   `2.1.0` held, and only then plan console teardown (`:443` default-deny guard first). See
+   [the acceptance checklist](2026-12-17-local-first-acceptance.md).
+2. **Release tooling:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts, the two failing
+   Python finalize suites and the installer mirror references; produce the 2.2.0 candidate bundle,
+   upgrade evidence and ledger; update `docs/RELEASE.md`.
+3. **Retire the legacy entry/page mode when safe:** old hub-entry runtime/routes/page and the 19
+   `check-no-console` allowlist exemptions; adapt or retire the remaining old-entry tests; keep
+   `--enroll` only as the `/devices` bootstrap.
+4. **Monolith split:** split `group/host.rs`, `http/group.rs` and `mesh.rs` below the 1500-line
+   new-file limit and drop their baseline caps from `monolith-ratchet.txt`.
+5. **Slice-1 follow-ups when convenient:** extend `device/ui` + `tokens.rs` to the local palette and
    drop the `layoutContract.test.ts` exemption; add a per-nav-group a11y audit; recapture the
    activity crop; decide icon 20/40 parity.
-5. **Docs stay current:** update this file and `docs/README.md` when work lands; historical records
+6. **Docs stay current:** update this file and `docs/README.md` when work lands; historical records
    get a banner, not a silent rewrite.
 
 ## 4. Where the work and evidence live
@@ -207,16 +254,21 @@ All under `/mnt/build/lanes24/` (outside the repo; same host survives a new sess
 - slice-1 reports: `slice1-page-finisher.md`, `slice1-brand-landing.md`, `slice1-checks-wiring.md`;
   final evidence: `lf-evidence/slice1-final/` (typecheck/test/build/gate/audit/fixture/real-gate),
   `lf-evidence/brand-light/`, `lf-evidence/local-gate/`.
+- slice-2 reports: `slice2-page.md`, `slice2-mesh.md`, `slice2-tests.md`; logs:
+  `group2-test-device.log`, `group2-test-mesh.log`, `group2-mesh-client.log`,
+  `group2-clippy-changed.log`, `group2-arch.log`, `group2-e2e9.log`, `group2-monolith.log`; page
+  evidence: `lf-evidence/slice2-page/` (typecheck/test/build/gate-local/test-guard + 36 PNGs under
+  `gate-local/`); `slice1-review-final.md` remains the slice-1 independent review.
 - earlier reviews/evidence: `lf-review-slice1.md`, `lf-group-mcp-review.md`,
   `lf-evidence/a11y-visual/REPORT.md`, `lf-evidence/gates/`, `lf-evidence/review/`,
   `lf-evidence/fixture/`.
 - logs: `slice1-workspace-tests1.log`, `slice1-clippy1.log`, `slice1-release-tests.log`,
   `slice1-xwin-check2.log`, `slice1-real-gate4.log`, `slice1-gate-local-final.log`,
   `slice1-buildweb-check2.log`, `slice1-brand-verify.log`, `slice1-review-final.md`.
-- group WIP: `wip/lf-snapshot-20261217` in the repo; reports `group-core-impl.md`,
-  `group-mesh-impl.md`, `group-device-impl.md`, `group-research/01..06`,
-  `group-research/03-host-package.md`, `lf-group-contract.md` (v2 mesh RPC), `lf-windows-upgrade.md`,
-  `lf-release-plan.md`, `lf-draft-obsolete.md`; the old `lf-group-review.md` is not on disk (see §2.2).
+- group work: reports `group-core-impl.md`, `group-mesh-impl.md`, `group-device-impl.md`,
+  `group-research/01..06`, `group-research/03-host-package.md`, `lf-group-contract.md` (v2 mesh RPC),
+  `lf-windows-upgrade.md`, `lf-release-plan.md`, `lf-draft-obsolete.md`; the old `lf-group-review.md`
+  is not on disk. The superseded snapshot branch is `wip/lf-snapshot-20261217` (`4582a3bc`).
 - landing: `lf-evidence/landing-redeploy.txt` (previous deploy `c88104a1…`),
   `lf-evidence/landing-redeploy-light.txt` + `landing-redeploy-light-verify.txt` (current
   `0d46451d…`); old OG draft `/tmp/og-draft2.png` is superseded by
@@ -224,10 +276,8 @@ All under `/mnt/build/lanes24/` (outside the repo; same host survives a new sess
 - environment: `root-helper.sh` (root commands on vm2), `CARGO_BUILD_JOBS=2` + separate
   `CARGO_TARGET_DIR` for concurrent cargo runs; `cargo xwin` needs `WINDRES=/usr/bin/llvm-windres`
   on this host; never print tokens/seeds; never `chmod /dev/null`.
-- WIP snapshot: `git show wip/lf-snapshot-20261217` = `4582a3bc` (pre-isolation tree; parent
-  `4e44ad5e`).
 
-## 5. Documentation and obsolete-artifact cleanup (2026-12-17, done ~20:35 CST)
+## 5. Documentation and obsolete-artifact cleanup (2026-12-17, done ~20:35 CST; slice-2 retirement recorded 2026-12-18)
 
 The operator approved deleting obsolete history rather than keeping banners, to stop old docs
 polluting AI. Git history retains everything.
@@ -260,9 +310,16 @@ gate-tool references cleaned from `scripts/check.sh`/`scripts/pre-push-gates.sh`
 from `.superpowers/sdd/round36-release/`; `node scripts/check-c6-contract.mjs` passes (25 rules,
 16 cases) and the page layout/audit contract tests pass on the moved files.
 
-**Still to remove when slice 2 lands (old entry/page mode; cannot delete safely before the group
-host replaces it):**
-- Runtime old hub-entry: `entry/auth*`, `browser*`, `sessions`, `identity`, `mount`, `routes`,
+**What slice 2 did and did not retire (2026-12-18).** Slice 2 replaced the hub's entry mode with
+`EntryMode::GroupHost` and retired the sign-in-only integration tests, but it did **not** delete the
+legacy hub-entry runtime, the old page, the remaining old-entry tests or the static-gate allowlist.
+The list below is still to remove when the old entry/page mode is retired:
+
+- **Retired in slice 2:** `device/device/tests/{login_link,journal_fanout,terminal_stream_entry}.rs`
+  deleted; `mcp_hub.rs` trimmed to its 15 token/principal/fleet/aggregate/device/self/S4b tests;
+  `local_entry_scope.rs` and `local_mcp.rs` adapted to the live local doors; `m5_drill.rs` kept;
+  `group_e2e.rs` added.
+- Old hub-entry runtime: `entry/auth*`, `browser*`, `sessions`, `identity`, `mount`, `routes`,
   `reads`, `stream`, `terminal`, `upstream`, the old `OperatorPage` mode/route matrix, hub-event
   feed routes, old `entry/mcp` page-bridge/principal-gate/aggregate paths, and the retired routes
   `/next`, `/auth`, `/logout`, `/fleet*`, `/tokens*`, `/tools`, `/workspace*`, `/principal/assertion`,
@@ -270,9 +327,12 @@ host replaces it):**
 - Old page: `App.tsx`'s hub-mode shell and the old five-surface components/tests that only old
   entry mode or old tests import (identify by import graph when `OperatorPage` is deleted); legacy
   `#signin`/hub hash handling; old hub fixture expectations.
-- Old-entry integration tests: `device/device/tests/{login_link,mcp_hub,journal_fanout,
-  terminal_stream_entry,m5_drill,receipt_cli,swap_ingest,forward_wire}.rs` and the old
-  entry/mount/routes/hub tests — adapt to local/group doors or retire explicitly.
+- Remaining old-entry integration tests: `device/device/tests/{receipt_cli,swap_ingest,forward_wire}.rs`
+  and the old entry/mount/routes/hub tests; `mcp_hub.rs`'s 15 retained tests and `m5_drill.rs` still
+  use the `/mcp/<device>` and `/devices` doors that remain. Adapt or retire them explicitly when the
+  old entry mode goes; do not weaken what still holds.
+- The `check-no-console` allowlist: 19 exemptions remain for the retained legacy hub-entry code and
+  the committed bundle; remove them with the old entry/page retirement.
 - Desktop names: `hub-entry.js` and `console-links.ts` keep current local-entry/deep-link
   logic but carry stale names. (The host/offline light mark is done; tests pin it.)
 - Release/M6 tooling still pinned to 2.1.0/console: `scripts/finalize-release.py`,

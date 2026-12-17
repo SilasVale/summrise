@@ -11,7 +11,7 @@ with these documents, these documents win.
 |---|---|
 | [../README.md](../README.md) | What Summrise is, in one page. |
 | [PRODUCT.md](PRODUCT.md) | The canonical product statement: the one sentence, the model, the pillars, the page shape and the design rules. |
-| [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) | **Current implementation status and handoff**: what is landed in the working tree, what is paused WIP, known defects, confirmed 2.2.0 canary boundaries, next steps. |
+| [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) | **Current implementation status and handoff**: what landed on `main` (slice 1 `d86a90e8` with the landing deployed `0d46451d…`; slice 2 in the slice-2 commits), what is still retained or retired, known defects and follow-ups, confirmed 2.2.0 canary boundaries, next steps. |
 | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md) | The approved local-first page + self-hosted group architecture. |
 | [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) | The 2.2.0 acceptance checklist (not executed yet). |
 | [QUICKSTART.md](QUICKSTART.md) | From an installed device to a first MCP call and a first plugin. |

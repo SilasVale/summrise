@@ -18,8 +18,8 @@ the rules that are not reliably discoverable from the tree, plus one-line pointe
 now own the rest.
 
 **READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
-is the living handoff: what is landed on `main`, what is preserved WIP (slice 2), known defects,
-the confirmed 2.2.0 canary boundaries and the next steps. [docs/README.md](docs/README.md) is the
+is the living handoff: what is landed on `main` (slice 1 and the slice-2 group work), known defects
+and follow-ups, the confirmed 2.2.0 canary boundaries and the next steps. [docs/README.md](docs/README.md) is the
 document index: it lists the current documents; the old dated designs, superpowers
 plans/specs/reviews, per-release notes, the 2.1.0 release procedures and the M6 `deploy/` runbooks
 were removed from the tree in the 2026-12-17 cleanup and survive only in git history — they are not
@@ -78,8 +78,8 @@ briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the React pag
 operator surface. The local-first page is landed on `main` (`device/console-page/web/src/local/` +
 `device/console-page/web/src/local/local.css` + `device/console-page/web/src/localApi.ts`,
 `device/console-page/web/src/localDoor.ts`, `device/console-page/web/src/localRoutes.ts`), and the
-legacy hub-entry page in the same tree is retained only for old-mode tests until the group slice
-retires it.
+legacy hub-entry page and old-mode tests in the same tree are still retained; retiring them and the
+`check-no-console` allowlist is a follow-up (slice 2 did not remove them).
 
 **BRAND: ONE LIGHT MARK.** The approved brand mark is the **light** variant — white rounded tile
 `#FFFFFF`, ink border and squared S `#121214`, orange sun arc `#e8590c` (canonical
@@ -107,13 +107,17 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
   landed local-first page:
   onboarding → Use this machine only → six Machine tabs →
   Terminal pty through `POST /api/local/mcp` → MCP access card → not-joined group panel → joined
-  member and joined admin → host unreachable/Retry → narrow window, with no login, cookie, public
-  origin or `/fleet*` reads on the local leg. It needs the built `dist/index.html` and a Chromium,
-  runs against a fixture backend; CI's `console-web` job runs it after the page build. The optional
-  `--device-bin <summrise-device>` real-device leg boots a real local-role device and drives the
-  same page against it (run on Linux in slice 1; not part of the CI command); a real joined-group
-  fixture e2e is a slice-2 gate. Evidence from the last runs is in
-  `/mnt/build/lanes24/lf-evidence/slice1-final/` and `lf-evidence/local-gate/`.
+  member and joined admin → host unreachable/Retry → group-remote machine tabs → narrow window,
+  with no login, cookie, public origin or `/fleet*` reads on the local leg. It needs the built
+  `dist/index.html` and a Chromium, runs against a fixture backend; CI's `console-web` job runs it
+  after the page build. The optional `--device-bin <summrise-device>` real-device leg boots a real
+  local-role device and drives the same page against it (run on Linux in slice 1; not part of the CI
+  command); `--only real` was not rerun in slice 2, and a real joined-group browser run is canary
+  work. The fixture run now has eight legs (`local, join, unreachable, host-down, fleet-error,
+  joined, member, group-remote`); the real-process `device/device/tests/group_e2e.rs` proves the
+  group path end to end. Evidence from the last runs is in
+  `/mnt/build/lanes24/lf-evidence/slice2-page/`, `/mnt/build/lanes24/lf-evidence/slice1-final/` and
+  `lf-evidence/local-gate/`.
 - **Old page gates and screenshot tooling were removed** in the 2026-12-17 cleanup — the old
   browser/device/destructive/flow/motion/a11y/keyboard/perf/reading-order scripts and the old
   screenshot gallery under `device/console-page/web/scripts/` are in git history only. They targeted
@@ -163,14 +167,18 @@ this paragraph. Each navigation group carries exactly one `aria-current="page"`:
 nav and the workspace tab strip each mark the active tab, and the Fleet nav marks the active Fleet
 page (the strip is absent there); `gate:local` asserts this strictly.
 
-**GROUP BACKEND IS SLICE 2.** The approved group transport is mesh RPC + a loopback-only group host
-(no private HTTP group API, no nginx change in the 2.2.0 canary); the detailed v1 canary boundaries,
-the preserved WIP state and the open must-fix review findings are in
-[docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md). None of
-the group code is green or on `main`; it is preserved only on the `wip/lf-snapshot-20261217` branch
-(`4582a3bc`), so do not treat `group/` files or the old `lf-group-*` contract as landed behaviour.
-In particular, control-fact auto-learn of `host_peer_id` is known replayable and must stay disabled
-for 2.2.0 (explicit group address or upgrade-seeded config instead).
+**THE GROUP BACKEND IS LANDED (SLICE 2).** The approved group transport is mesh RPC + a
+loopback-only group host (no private HTTP group API, no nginx change in the 2.2.0 canary). The group
+backend, page group contract, desktop tray group state and real-process `group_e2e` are landed on
+`main` in the slice-2 commits (`git log --oneline 7e5bb167..main`); the detailed v1 canary
+boundaries, what slice 2 did and did not retire, and the remaining follow-ups are in
+[docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md). The hub
+boots through `EntryMode::GroupHost` and mounts only `/health`, `/mcp`, `/mcp/all`, `/mcp/:device`
+and the pre-assertion `POST /devices` row (no page, auth, session or control mount). Do not
+re-enable control-fact auto-learn of `host_peer_id`: it is replayable and stays disabled for 2.2.0
+(explicit group address from join or an upgrade-seeded <data>/group-client.json only). The legacy
+hub-entry runtime/page, the remaining old-entry tests and the `check-no-console` allowlist
+exemptions are still in the tree; retiring them is a follow-up, not landed work.
 
 **NO LOGIN, NO OPERATOR TOKEN, NO COOKIE, NO PUBLIC CONSOLE.** The page is served only on this
 machine's loopback origin behind the loopback/same-origin gate; the local OS account is the operator
@@ -182,5 +190,6 @@ per-device role at the group host, and admin pairing is local-machine pairing. T
 five rules scan the active runtime, page, desktop, landing and CI surfaces for the retired public
 console origin, console service, operator login routes, token/cookie/login-link stores and sign-in
 UI. Its allowlist is scoped to the retained legacy hub-entry code (and the committed bundle that
-still includes it) and is retired with slice 2; an exemption that matches nothing fails the gate. It
-runs in CI's `device` job and `scripts/pre-push-gates.sh`.
+still includes it); 19 exemptions remain at the slice-2 landing and retiring them with the old
+entry/page mode is a follow-up. An exemption that matches nothing fails the gate. It runs in CI's
+`device` job and `scripts/pre-push-gates.sh`.

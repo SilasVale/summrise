@@ -6,8 +6,11 @@ client, make a call, add a plugin. There is no browser console and no sign-in. T
 [`PLUGINS.md`](PLUGINS.md) (the plugin contract). The product statement is
 [`PRODUCT.md`](PRODUCT.md). Current state is in
 [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md): the local
-page, local MCP and desktop shell are landed in the working tree (uncommitted at the pause) and
-the group backend is paused WIP, so joining a group is not live yet.
+page, local MCP and desktop shell are landed on `main` (slice 1, `d86a90e8`) and the landing is
+deployed (`0d46451d…`); slice 2 (group backend on the real mesh, page group contract, desktop tray
+group state, real-process group e2e) is landed on `main` in the slice-2 commits (`git log --oneline
+7e5bb167..main`). 2.2.0 is not released yet: the canary has not been installed, and the legacy
+hub-entry runtime is still in the tree as a follow-up.
 
 ## 1. Install
 
@@ -45,23 +48,28 @@ A machine is usable on its own as soon as it is installed: open Summrise and cho
 machine only** on the onboarding card. Nothing is enrolled and no network is needed.
 
 To put it in a group, an admin opens **Add machine** on the group host's local page to mint a
-one-time code, then on this machine choose **Join a group** and enter the group host's **private
-address** and that code. The join runs over the operator's private network; there is no public hub
-entry URL and no browser console to sign in to.
+one-time code, then on this machine choose **Join a group** and enter the group host's **Group
+address** (the host's 64-hex peer id shown in the host's group panel) and that code. The join runs
+over the operator's private network; there is no public hub entry URL and no browser console to
+sign in to.
 
-**Group backend state (2026-12-17 pause):** the group backend is paused WIP and not live, so a
-real join is not available yet. In the confirmed 2.2.0 canary the group host is `vm2`; existing
-`9VH`/`84T` join with their existing identity; a fresh device cannot enrol yet (`not_enrolled`);
-**Create a group** on a plain install answers `409 group_host_required`; the group address is
-explicit (seeded during the upgrade or entered by the operator), not auto-learned; and
-host-private `/mcp/all` is deferred. The exact join/Add-machine labels, any join CLI, the group
-files written under the data directory and the restart behaviour are not settled or verified — do
-not invent an `--enroll` command or a join flag. The old hub-entry flow
-(`--enroll <hub-entry-url> <code>`, `Device → Machine → Enrol this machine`, and the hub origin in
-`console.json`) is retired.
+**Group state (2026-12-18, slice 2 landed).** The join flow is live in the tree: the page sends
+`{host_peer_id, code}` to `POST /api/group/join`, the device dials the host over the mesh, and on
+success writes `<data>/group-client.json` (`{host_peer_id, group_name, role, local_admin}`). An
+IP:port or other non-64-hex input is refused in the page before any request is sent. The group
+address is explicit — entered here or seeded into `group-client.json` by the upgrade — and is
+never auto-learned from control facts. The join does not carry mesh facts: the device must already
+have the workspace mesh record before it can dial the host. Confirmed 2.2.0 canary scope: the
+group host is `vm2`; existing `9VH`/`84T` join with their existing identity; a fresh device cannot
+enrol yet (`not_enrolled`); **Create a group** on a plain install answers `409
+group_host_required`; host-private `/mcp/all` is deferred. The page has no join CLI; do not invent
+an `--enroll` join command. The old hub-entry browser flow (`--enroll` as onboarding, `Device →
+Machine → Enrol this machine`, the hub origin in `console.json`) is retired; `--enroll` remains
+the `/devices` bootstrap in the tree, not a group join.
 
-The app reads its configuration at boot; `--mesh-broker` enables the mesh transport. The machine
-appears in **Fleet → Machines** once it has joined the group's mesh.
+The app reads its configuration at boot; the workspace mesh record enables the mesh transport. The
+machine appears in **Fleet → Machines** once it has joined and the group host reports it present;
+real-machine presence is still to be observed at the canary.
 
 ## 3. Open the local page
 
@@ -77,10 +85,12 @@ the page.
 
 Onboarding is a single card with three choices: **Use this machine only**, **Create a group**,
 **Join a group**; create and join stay reachable from the group chip and the rail footer. The
-local-first page is landed in the working tree (uncommitted at the 2026-12-17 pause), with the
-local-origin browser gate `npm run gate:local` (five fixture legs pass; the real-device leg and a
-joined-group fixture are pending). The group views render from the group proxy contract against
-fixtures; the real group backend is paused WIP (see §2). The old five-destination hub console
+local-first page is landed on `main` (slice 1, `d86a90e8`, plus the slice-2 group contract); the
+local-origin browser gate `npm run gate:local` passes eight fixture legs (including `join`,
+`host-down` and `group-remote`), the real-device leg was run on Linux in slice 1, and `--only
+real` was not rerun in slice 2. The real group backend is landed and the real-process `group_e2e`
+covers it; a real joined-group browser run and real-machine presence remain canary work. The old
+five-destination hub console
 (Overview · Machines · Activity · Access · Device) and its browser sign-in are retired.
 
 ## 4. Connect a client
@@ -97,19 +107,21 @@ configuration with the secret left out. What works today is local:
    Authorization: Bearer <install token from <data>\token>
    ```
 
-   For a joined group the design's stable endpoint is `http://127.0.0.1:<port>/mcp/all` with a
-   fleet token; each tool call on `/mcp/all` names its target `device` (optional when the token
-   reaches one machine). **That gateway is a 2.2.0 canary target and paused WIP — not usable at
-   the pause; do not configure it yet.** There is no public
-   `https://console.saisi.online/mcp/<device-id>` endpoint any more.
+   For a joined group the stable endpoint is `http://127.0.0.1:<port>/mcp/all` with a fleet token;
+   each tool call on `/mcp/all` names its target `device` in the tool call's `arguments` (optional
+   when the token reaches one machine). The local `/mcp/all` gateway is **landed in slice 2**: the
+   local device checks the token's shape, forwards the request over the group RPC, and the group
+   host validates token/epoch/scope and resolves the target; the host-private `/mcp/all` listener
+   stays deferred for the canary. Use it on a joined 2.2.0 group install once an admin has minted a
+   fleet token; there is no public `https://console.saisi.online/mcp/<device-id>` endpoint any more.
 2. **Tokens.** Local `/mcp` uses the install token file; nothing is minted in the page for it.
-   Fleet tokens (`srm_` plus 64 lowercase hex characters) are the group credential, to be minted
-   and revoked in **Fleet → Access** (or the group panel) by a group admin once the group backend
-   lands: a token covers a set of group machines, a tool set, destructive consent and an optional
-   expiry; its value is shown once and stored only as a hash, so neither the list nor the audit
-   can produce it again. **Not live at the pause.** A non-destructive preset is not a strict
-   read-only guarantee; inspect tools whose destructive metadata is unknown before granting them.
-   AI tokens are client credentials, never a way to sign in to the page or gain admin rights.
+   Fleet tokens (`srm_` plus 64 lowercase hex characters) are the group credential, minted and
+   revoked in **Fleet → Access** (or the group panel) by a group admin: a token covers a set of
+   group machines, a tool set, destructive consent and an optional expiry; its value is shown once
+   and stored only as a hash, so neither the list nor the audit can produce it again. A
+   non-destructive preset is not a strict read-only guarantee; inspect tools whose destructive
+   metadata is unknown before granting them. AI tokens are client credentials, never a way to sign
+   in to the page or gain admin rights. No fleet token has been minted on a real canary group yet.
 
 3. **Clients.** The MCP card offers DSH / Claude / Codex / Cursor configurations with `<token>` as
    the placeholder. Copy the endpoint and the token into the client you use. A fixed DeepSeek
@@ -128,10 +140,11 @@ TOKEN='<install token from <data>\token>'
 ENDPOINT='http://127.0.0.1:<port>/mcp'
 ```
 
-For a joined group, the design's endpoint is `ENDPOINT='http://127.0.0.1:<port>/mcp/all'` with a
+For a joined group, the gateway endpoint is `ENDPOINT='http://127.0.0.1:<port>/mcp/all'` with a
 fleet token, adding `"device":"<target id or name>"` to each tool call's `arguments` when the
-token reaches more than one machine. **That gateway is a 2.2.0 canary target and paused WIP — not
-usable at the pause.** The rest of this example uses the local `/mcp` door.
+token reaches more than one machine; the host aggregate resolves the target within the token's
+scope. The gateway is landed in slice 2; the host-private `/mcp/all` listener stays deferred for
+the canary. The rest of this example uses the local `/mcp` door.
 
 ```bash
 curl -sS -X POST "$ENDPOINT" \
@@ -229,8 +242,8 @@ remain on this machine's record (Machine → Machine shows local health and rece
 
 You can also skip the client for a first look: **Machine → Tools** lists every tool the machine
 advertises with its schema. To call one, use the local `/mcp` door with the install token from the
-MCP access card and a client (group fleet tokens are pending the group backend); the page does
-not run tools from the catalogue.
+MCP access card and a client (group fleet tokens are minted and revoked in Fleet → Access by a
+group admin); the page does not run tools from the catalogue.
 
 ## 6. Add a plugin
 
@@ -253,9 +266,9 @@ on the device; its tools appear behind the same endpoint, under the same token, 
 3. The row shows **Running**, its namespace and its tool count. The same page's catalogue lists
    `hello.greet` with its schema. On the local `/mcp` door the install token reaches every tool
    the machine advertises, so no token change is needed; a group fleet token's tool set is fixed
-   at creation, so once group tokens are live a new token naming `hello.greet` (plus the
-   `terminal.create` / `terminal.close` bootstrap tools and destructive consent for creating the
-   shell) would be needed. Use step 5's create → begin
+   at creation, so on a joined group a new token naming `hello.greet` (plus the `terminal.create` /
+   `terminal.close` bootstrap tools and destructive consent for creating the shell) would be
+   needed. Use step 5's create → begin
    flow, pass `{"name":"Ada","txn":"<txn-id>"}` to `hello.greet` while the transaction is working, then
 close the session before committing or aborting. The audit records the call (group calls in
 Fleet → Activity; local calls on the machine). The MCP installation example in
@@ -268,10 +281,11 @@ the console crate in C5e; the page path above and the device's own tests are the
 ## 7. Revoke the token
 
 The local `/mcp` credential is the install-token file `<data>\token`; it is this machine's password
-and is read at device startup. The page has no revoke for it. Group fleet tokens are intended to be
-minted and revoked in **Fleet → Access → Tokens** once the group backend lands: the next request
-with a revoked token is `401`, and the value is never shown again (create a new token and update
-the client's configuration). **Not live at the pause.** A token names the tools and the
+and is read at device startup. The page has no revoke for it. Group fleet tokens are minted and
+revoked in **Fleet → Access → Tokens** by a group admin on a joined machine: the next request with
+a revoked token is `401`, and the value is never shown again (create a new token and update the
+client's configuration). The 2.2.0 canary has not been installed, so this is not yet exercised on
+a real group; the slice-2 `group_e2e` covers the gateway path. A token names the tools and the
 destructive consent; revocation is the brake for the group credential.
 
 ## 8. Local only: this machine's own MCP door
@@ -303,14 +317,14 @@ Authorization: Bearer <contents of C:\ProgramData\Summrise\token>
 | What you see | What it means |
 |---|---|
 | `302` to `…cloudflareaccess.com` | Only for the old public MCP endpoint: the request hit a Cloudflare Access application before it. The local-first architecture promises no public MCP origin — use this machine's `http://127.0.0.1:<port>/mcp` or the group's `/mcp/all` — so a `302` here means an old public URL is still configured in the client. |
-| `401` | The bearer was not accepted: the header is missing or not a bearer, or the value is not this machine's install token (local `/mcp` takes the install token only — a fleet token or a grant is refused there). Check the endpoint and the token file. For group fleet tokens (once live), a revoked, expired or wrong-device token is also `401`; mint a new one. |
-| `403`, JSON-RPC `-32001`, "tool not permitted by grant" | On the group path: the tool is outside the fleet token's (or grant's) set. A group token's tools and destructive consent are fixed at creation: create a token that includes the tool. **Not live at the pause.** |
+| `401` | The bearer was not accepted: the header is missing or not a bearer, or the value is not this machine's install token (local `/mcp` takes the install token only — a fleet token or a grant is refused there). Check the endpoint and the token file. For group fleet tokens, a revoked, expired or wrong-device token is also `401`; mint a new one. |
+| `403`, JSON-RPC `-32001`, "tool not permitted by grant" | On the group path: the tool is outside the fleet token's (or grant's) set. A group token's tools and destructive consent are fixed at creation: create a token that includes the tool. The local `/mcp` door takes the install token only and does not use this gate. |
 | `session_required` | On the group path: a client token or grant tried to begin without a live terminal session, or called a Required tool without its session-bound transaction. Create an authorized session, begin with `session` and `purpose`, then inherit it on terminal calls or pass its `txn` id to a Required tool that names no session. The local install token may instead begin a device-scope transaction with just `purpose` (§8). |
 | `txn_ended` | The transaction was already committed or aborted. Begin a new transaction for new work; close the terminal while its transaction is working, before ending it. |
-| `404`, `no_such_device` | On a group `/mcp/all` (once live): the `device` argument names no machine in the token's group scope (or the machine was removed). The local `/mcp` door has no device id in its path. **Not live at the pause.** |
-| `503` with `retry_after_ms` | On the group path (once live): the target has no open mesh route or its queue is full — offline, between reconnects, or busy. Retry after that many milliseconds; the machine's row in Fleet → Machines says whether it is back. |
-| The machine says **offline** right after joining | **Group backend paused WIP:** presence comes from the group host's mesh view and the join/reload behaviour is not wired yet; check that the group host is reachable and the machine is in Fleet → Machines. |
-| The machine stays **offline** after joining | The device cannot reach the group host on the operator's private network (mesh registration), or the join did not complete. **Last seen** is the last contact, and the retry sentence is one attempt behind, because a device cannot report the connection that failed. Group-host diagnostics are pending the group backend. |
+| `404`, `no_such_device` | On a group `/mcp/all`: the `device` argument names no machine in the token's group scope (or the machine was removed). The local `/mcp` door has no device id in its path. |
+| `503` with `retry_after_ms` | On the group path: the target has no open mesh route or its queue is full — offline, between reconnects, or busy — or the group host is unreachable (the gateway answers `503 host_unreachable` with `Retry-After`). Retry after that many milliseconds; the machine's row in Fleet → Machines says whether it is back. |
+| The machine says **offline** right after joining | Presence comes from the group host's mesh view; check that the group host is reachable and the machine is in Fleet → Machines. A machine that just (re)joined can take a refresh cycle to show present. |
+| The machine stays **offline** after joining | The device cannot reach the group host on the operator's private network (mesh registration), or the join did not complete. **Last seen** is the last contact, and the retry sentence is one attempt behind, because a device cannot report the connection that failed. Check the group host's logs and the device's local health; no group-host diagnostics page is wired yet. |
 | `http://<machine>:7737` does not open | The device binds `127.0.0.1` only, and the installer passes the publish's port (`18090` for these builds), not the compiled default 7737. Open this machine's local page; it is only for someone on the box. If the **tray** also points at 7737, the desktop host could not read its port file: check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
 | No tray icon after an upgrade | The installer stops a stale `summrise-shell.exe` from an older release plus `SummriseDesktop.exe`/`summrise-helper.exe`, replaces `desktop\`, and refreshes the Run value (`SummriseShell`), both shortcuts and the one-shot `SummriseShellStart` task. The Run entry starts `<install>\desktop\SummriseDesktop.exe` with zero arguments at sign-in. In a signed-in session where the tray is still missing, run `summrise-launch.exe --start-shell --install <install>` or start `<install>\desktop\SummriseDesktop.exe` there. |
 | `PLUGIN_TIMEOUT` from a plugin tool | The plugin did not answer inside 120 s. The call may still be running; read the plugin's log in **Machine → Tools → Plugins → Logs**, then retry. |

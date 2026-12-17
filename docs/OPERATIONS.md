@@ -4,13 +4,16 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-**Current state (2026-12-17 pause).** The local-first page, local MCP (`POST /mcp` and the page
-bridge `POST /api/local/mcp`) and the local-first desktop shell are landed in the working tree,
-uncommitted. The group backend is paused work in progress and green nowhere. The 2.1.0 draft is
-held and obsolete; the 2.2.0 canary targets are in
-[the status document](design/2026-12-17-local-first-status.md), which is the living handoff — read
-it with this page. `console.saisi.online` and `mcp.saisi.online` remain only as transitional
-legacy until the canary proves and are not part of the product.
+**Current state (2026-12-18).** The local-first page, local MCP (`POST /mcp` and the local page door
+`POST /api/local/mcp`) and the local-first desktop shell are landed, committed on `main` (`d86a90e8`,
+pushed); the landing is deployed (`0d46451d…`, verified live). The group backend on the real mesh,
+the mesh client-dial fix, the page group contract, the desktop tray group state and the
+real-process `group_e2e` are landed on `main` in the slice-2 commits (`git log --oneline
+7e5bb167..main`); the 2.2.0 canary is not released or deployed, and the legacy hub-entry
+runtime/page is still in the tree as a follow-up. The 2.1.0 draft is held and obsolete; the 2.2.0
+canary targets are in [the status document](design/2026-12-17-local-first-status.md), which is the
+living handoff — read it with this page. `console.saisi.online` and `mcp.saisi.online` remain only
+as transitional legacy until the canary proves and are not part of the product.
 
 ## Build and test
 
@@ -54,16 +57,19 @@ no login: the loopback listener and the same-origin gate are the local proof, an
 account is the operator boundary. `GET /session` on the local device returns the local scope plus
 `name` and `version`, with no cookie; the old hub-entry session shape is retired.
 
-**Local-first page state (2026-12-17 pause):** the page (`src/local/` plus `localApi.ts` /
-`localDoor.ts` / `localRoutes.ts`) and the local MCP route `POST /api/local/mcp` are landed in the
-working tree (uncommitted); `dist/index.html` was rebuilt at 19:35 and the full `npm test` needs a
-rerun on the final tree (the last run was 4319 passed, 2 expected fail, while an edit was still
-landing). The local-origin real-browser gate is `scripts/gate-local.mjs`; its five fixture legs
-pass on that dist. It is wired as `npm run gate:local` in `package.json` and into CI's
-`console-web` job, and its `real` leg
-(`--device-bin` / `LOCAL_GATE_DEVICE_BIN`, a real local-role `summrise-device`) and a joined-group
-fixture are pending. The page's route table and labels now live in the page source and
-`ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page shape.
+**Local-first page state (2026-12-18, after slice 2):** the page (`src/local/` plus `localApi.ts` /
+`localDoor.ts` / `localRoutes.ts`) and the local MCP route `POST /api/local/mcp` are committed on
+`main` (`d86a90e8`), and the slice-2 page group contract is landed; `dist/index.html` is
+`3ff162f15dc3…` (1,557,921 B; sha256
+`3ff162f15dc3d52daa760d49f2180a0b926f2a638f039866adef26c38e2fdaf7`), built from source and
+matching `scripts/build-web.sh --check`; the full `TZ=UTC npm test` passes on the final tree
+(183 files, 4333 passed, 2 expected fail, exit 0). The local-origin real-browser gate is
+`scripts/gate-local.mjs`: its eight fixture legs pass (`local, join, unreachable, host-down,
+fleet-error, joined, member, group-remote`) against the final dist; `--only real` (`--device-bin` /
+`LOCAL_GATE_DEVICE_BIN`, a real local-role `summrise-device`) was run on Linux in slice 1 and was
+**not** rerun in slice 2, and a real joined-group browser run is canary work. The real-process
+`device/device/tests/group_e2e.rs` covers the group backend path end to end. The page's route table
+and labels now live in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page shape.
 
 ```bash
 cd device/console-page/web
@@ -83,16 +89,17 @@ covers logic and the token contract.
 
 ```bash
 cd device/console-page/web
-npm run gate:local                          # local, unreachable, fleet-error, joined, member
-node scripts/gate-local.mjs --device-bin /path/to/summrise-device   # adds the real leg
+npm run gate:local                          # eight fixture legs (list below)
 node scripts/gate-local.mjs --only local,fleet-error                # subset while iterating
+node scripts/gate-local.mjs --only real --device-bin /path/to/summrise-device   # real-device leg
 ```
 
-The gate script is new in the working tree (untracked until the slice is committed), wired into
-`package.json` and CI. It drives the committed `dist/index.html` in real Chromium behind a
-gate-owned loopback fixture (or a real local-role device with `--device-bin`), records every
-request and raw MCP body, and writes screenshots plus `evidence.json` to `LOCAL_GATE_ROOT`
-(default `/mnt/build/lanes24/lf-evidence/local-gate/` on the build host). Exit 0 means every
+The gate script is committed with slice 1, extended in slice 2, wired into `package.json` and CI.
+It drives the committed `dist/index.html` in real Chromium behind a gate-owned loopback fixture (or
+a real local-role device with `--device-bin`), records every request and raw MCP body, and writes
+screenshots plus `evidence.json` to `LOCAL_GATE_ROOT` (default
+`/mnt/build/lanes24/lf-evidence/local-gate/` on the build host; the slice-2 run is under
+`/mnt/build/lanes24/lf-evidence/slice2-page/gate-local/` with 36 PNGs). Exit 0 means every
 requested leg passed; 1 a failed leg; 2 a usage/environment error. The old page gates
 (`gate:browser`, `gate:device`, `gate:destructive`, `gate:flow`, `gate:motion`) and the old
 five-surface screenshot tooling were removed in the 2026-12-17 cleanup; they are in git history
@@ -195,18 +202,20 @@ offline page. There is no hub origin to prefer: `--hub-origin`, `SUMMRISE_HUB_OR
 loads a public console origin or a `/next` login route. Navigation outside the admitted local pages
 is snapped back.
 
-**Desktop shell state (2026-12-17 slice-1 pass):** the local-first shell is landed in the working
-tree (uncommitted): a local-only main window with a native Windows titlebar (drag, minimise,
-maximise, close and resize by the OS; page content below the caption), the minimal four-item tray
-plus `New ▸`, and the application-menu Help rows (About, diagnostics, data folder); the tray
-tooltip carries `Summrise <version> · <Local or Group> · <state>`. Every window's first frame and
+**Desktop shell state (2026-12-18; slice 1 plus slice-2 tray group state):** the local-first shell
+is landed: a local-only main window with a native Windows titlebar (drag, minimise, maximise, close
+and resize by the OS; page content below the caption), the minimal four-item tray plus `New ▸`, and
+the application-menu Help rows (About, diagnostics, data folder). Every window's first frame and
 the host/offline documents use the white ground (`#ffffff`) and the light inline brand mark
-(`host.html`/`offline.html`). `npm run typecheck` exits 0, `npm test` is 230/230 and
+(`host.html`/`offline.html`). The tray tooltip's group slot is **wired**: `tray-menu.js` formats
+`Group: <name>` from the group name in `GET /api/group/status` when this machine is joined
+(including a cached unreachable host) and `Local` otherwise, keeping the last good answer when a
+read fails; the tooltip is `Summrise <version> · Group: <name>/Local · <state>`. `npm run typecheck`
+exits 0, `npm test` is 231/231 (the tray format is pinned in `test/tray-menu.test.mjs`) and
 `installer_upgrade` is 20/20; `icon-facts.test.mjs` is 5/5. The real Windows interactive behaviour
-(titlebar drag, tray clicks) is not yet tested. Known open shell limits: the tray group state is
-hard-coded `Local` (filled in with the group slice), and `icon.ico` stays at 7 sizes (16..256)
-while the installer carries 9 (20/40 px parity skipped for slice 1). The tray copy and the
-self-check items are in `device/desktop-electron/README.md`.
+(titlebar drag, tray clicks, the joined tooltip) is not yet tested. Known open shell limit:
+`icon.ico` stays at 7 sizes (16..256) while the installer carries 9 (20/40 px parity skipped for
+slice 1). The tray copy and the self-check items are in `device/desktop-electron/README.md`.
 
 **Window state and start mode.** The Electron host persists window position/size, maximized and
 per-origin zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json` (not the device's window
@@ -282,36 +291,43 @@ list, and the supervisor rolls back to the previous generation if the new one fa
 
 ## Onboarding a machine
 
-**Retired by the 2026-12-17 local-first design:** the hub-entry onboarding flow — `Machines → Add a
-machine`, `Device → Machine → Enrol this machine`, pasting a hub entry URL, `--enroll
-<hub-entry-url> <code>`, and writing the hub origin into `console.json`. There is no public hub
-entry or operator page any more.
+**Retired by the 2026-12-17 local-first design:** the hub-entry onboarding *browser flow* —
+`Machines → Add a machine`, `Device → Machine → Enrol this machine`, pasting a hub entry URL, and
+writing a hub origin into `console.json`. There is no public hub entry or operator page any more.
+The `--enroll <hub-url> <code>` CLI one-shot still exists: it is the `/devices` pre-assertion
+bootstrap, still mounted on the group host and used by `device/device/tests/m5_drill.rs` and node
+enrolment; it is not the group-join flow.
 
 Under the approved architecture a machine is usable on its own as soon as it is installed
 (**Use this machine only**). To put it in a group, the machine joins the group host over the
-operator's private network with the host's address and a one-time code from an admin; the local
-page is served on loopback `http://127.0.0.1:<port>/` (`<port>` from `<data>\device.port`, e.g.
-`18090` on published 2.0.50 canary builds; `18080` was the legacy pre-1.3 default) with no login
-and no per-boot operator token.
+operator's private network with the group address (the host's 64-hex peer id) and a one-time code
+from an admin; the local page is served on loopback `http://127.0.0.1:<port>/` (`<port>` from
+`<data>\device.port`, e.g. `18090` on published 2.0.50 canary builds; `18080` was the legacy
+pre-1.3 default) with no login and no per-boot operator token.
 
-**State and confirmed 2.2.0 canary scope (2026-12-17 pause):** the group backend is paused WIP and
-not live, so no machine can join yet. For the canary the group host is `vm2`, migrated from the
-2.1.0 hub to the group host with a loopback-only private listener; the existing
+**Group state (2026-12-18, slice 2 landed).** The group join flow is live in the tree: the page's
+`Join a group` sends `POST /api/group/join {host_peer_id, code}`; the local device dials the host
+over the mesh, the host redeems the one-time code against its group store, and the device writes
+`<data>/group-client.json` (`{host_peer_id, group_name, role, local_admin}`). The explicit
+`host_peer_id` is the only way in (plus an upgrade-seeded `group-client.json`); control-fact
+auto-learn of the host peer id is removed and must stay disabled. The join does not carry mesh
+facts: the device must already have the workspace mesh record (in its deployment link
+`<data>/console.json` or seeded by the upgrade) before it can dial the host. The group panel and
+`Add machine` show the group address; a member redeems an admin pairing code in the group panel
+(`POST /api/group/pair/redeem`) to become admin. The page has no join CLI and `--enroll` is not a
+join flag; do not invent one. Fresh-device enrolment remains deferred for the canary.
+
+**Confirmed 2.2.0 canary scope (2026-12-17):** for the canary the group host is `vm2`, migrated
+from the 2.1.0 hub to the group host with a loopback-only private listener; the existing
 `DESKTOP-9VH92BJ` (9VH) and `DESKTOP-84T3LIN` (84T) join as existing workspace devices with their
 existing identity (`DESKTOP-CPH4KB2` stays untouched; 84T's `work.saisi.online` bridge is not
 touched). Desktop **Create a group** is deferred: on a plain install it answers
-`409 group_host_required`. Fresh-device enrolment is deferred (`not_enrolled`). The group address
-is explicit — an upgrade-seeded host peer id or the operator-entered group address — not
-auto-learned: the control-fact auto-learn of `host_peer_id` is replayable and must stay disabled
-for 2.2.0. The exact join/Add-machine page labels, any join CLI, the group configuration files
-(the paused WIP writes `group-client.json` and migrates the legacy `console.json`), credential
-rotation and service-restart behaviour are not settled or verified; do not invent an `--enroll`
-or a join flag. The legacy on-disk names (`console.json`, `console-token.json`) remain until that
-slice settles the group files.
+`409 group_host_required`. Fresh-device enrolment is deferred (`not_enrolled`). The legacy on-disk
+deployment link name `console.json` remains; `group-client.json` is the group membership file.
 
 When a machine is in a group and the group host reports it present, it appears in **Fleet →
 Machines**; choosing it opens **Machine → Terminal**. Presence is derived by the host from mesh
-session state and is not yet wired end to end.
+session state; real-machine presence is still to be observed at the canary.
 
 ## The mesh broker's key: provisioning and rotation
 
@@ -359,34 +375,39 @@ it once, and every device enrolled afterwards receives it.
    has none. Never hand-edit `workspace.json`; full sequence and refusal codes are in "Setting the
    workspace mesh record (B-7)" above.
 
-   **Admin path (group backend paused WIP):** the old control admin API (`GET/POST/DELETE
-   /workspace/mesh`) was for page/assertion clients; under the local-first design there is no
-   browser assertion or operator page. Any live admin path is device-authenticated at the group
-   host and is not landed; until it is, the offline `--set-workspace-mesh` / `hub-ceremony.sh`
-   command above is the operator path. The old API accepted 0-2 pins (an empty set only for
-   plaintext loopback/private brokers; the offline CLI requires 1-2 pins).
+   **Admin path:** the old control admin API (`GET/POST/DELETE /workspace/mesh`) was for
+   page/assertion clients; under the local-first design there is no browser assertion or operator
+   page. The group backend is landed, but no page or group-admin write path for the mesh record is
+   wired yet; the offline `--set-workspace-mesh` / `hub-ceremony.sh` command above stays the
+   operator path. The old API accepted 0-2 pins (an empty set only for plaintext loopback/private
+   brokers; the offline CLI requires 1-2 pins).
 
 4. Read it back: `hub-acceptance.sh` C1 runs `summrise-broker --print-pin`, requires the printed
    pin in `mesh.pins` and `mesh.broker` equal to the expected broker URL; `--set-mesh` also verifies
    `workspace.json` and prints the public broker/pins. The old `GET /workspace/mesh` read is
-   retired with the hub-entry API; a device-authenticated read at the group host is pending the
-   group backend.
+   retired with the hub-entry API; no page or group-admin read of the mesh record is wired yet, so
+   the offline read-back and the broker's readiness checks are the current verification.
 
-5. Join each device. **Retired:** the old step registered through the hub entry
-   (`summrise-device.exe --enroll <hub-entry-url> <code> --data <data>`) and merged the mesh facts
-   into `<data>\console.json` (`mesh_broker`, `mesh_broker_pin`, `mesh_broker_pin_next`). Under the
-   local-first design a machine joins the group over the operator's private network with the group
-   host's address and a one-time code; the join flow writes the mesh facts into the deployment
-   link. **Group backend paused WIP:** the join command and file merge are not settled or
-   verified. A device that missed the record is updated through that flow once it lands; a
-   delivery with no pins removes a stale `mesh_broker_pin`/`_pin_next` (a leftover pin beside a
-   plaintext broker would make the app refuse to start).
+5. Join each device. The old hub-entry onboarding (`summrise-device.exe --enroll <hub-entry-url>
+   <code> --data <data>`) is retired as an onboarding flow; the `--enroll` flag remains the
+   `/devices` pre-assertion bootstrap and is not the group join. Under the local-first design a
+   machine joins the group over the operator's private network with the group address (64-hex host
+   peer id) and a one-time code; the page's `Join a group` posts `{host_peer_id, code}` to
+   `/api/group/join` and the device writes `<data>/group-client.json`. The mesh facts
+   (`mesh_broker`, `mesh_broker_pin`, `mesh_broker_pin_next`) live in the deployment link
+   `<data>\console.json`; the group join does **not** deliver mesh facts, so a joining device must
+   already carry the workspace mesh record before it can dial the host. A device that missed the
+   record is updated by editing/redelivering its deployment link (or through the `/devices`
+   enrolment path where that is used); a delivery with no pins removes a stale
+   `mesh_broker_pin`/`_pin_next` (a leftover pin beside a plaintext broker would make the app
+   refuse to start).
 
 6. Verify per host - there is no fleet-wide configuration read this round. On the group host,
    `hub-acceptance.sh` C1 is the authoritative record check and the broker's `/health` + `mesh`
    readiness routes report the mesh view; on a device, read the deployment link
-   `<data>\console.json` (legacy name; the group config is WIP); the app validates the pair at
-   startup and refuses a pin/broker mismatch, so a running app is the check.
+   `<data>\console.json` (legacy name; group membership is separate in `<data>/group-client.json`);
+   the app validates the pair at startup and refuses a pin/broker mismatch, so a running app is the
+   check.
 
 ### Planned rotation (no node stranded)
 
@@ -400,8 +421,8 @@ broker presents exactly one identity at a time.
    ```
 
 2. Trust both pins, then update every node until each client trusts both (hub stopped for the
-   offline record write; a device-authenticated group-admin path may instead write the record once
-   the group backend lands; it is paused WIP and not available now):
+   offline record write; no page or group-admin write path for the mesh record is wired yet, so the
+   offline record write is the operator path):
 
    ```bash
    sudo -u summrise scripts/deploy/hub-ceremony.sh \
@@ -421,8 +442,8 @@ broker presents exactly one identity at a time.
    summrise-broker --bind <addr:port> --tls-identity <data>/broker.key
    ```
 
-4. Drop the old pin in the record, then promote/drop it on the nodes (update through the group
-   join flow once it lands, or edit the deployment link `<data>\console.json`):
+4. Drop the old pin in the record, then promote/drop it on the nodes (edit the deployment link
+   `<data>\console.json`; the group join does not carry mesh facts):
 
    ```bash
    sudo -u summrise scripts/deploy/hub-ceremony.sh \
@@ -436,8 +457,9 @@ broker presents exactly one identity at a time.
 ### Compromise: rotate now, reconnect after
 
 If the broker key may be known to someone else, do not wait for every node. Swap the identity,
-restart the broker, write the new pin to the record (host stopped, `--set-mesh --pin "<new>"`, or a
-device-authenticated group-admin write once the group backend lands) and update nodes as fast as you can. Broker connections
+restart the broker, write the new pin to the record (host stopped, `--set-mesh --pin "<new>"`; no
+page or group-admin write path for the mesh record is wired yet) and update nodes as fast as you
+can. Broker connections
 fail until a node is updated; peer mesh connections keep working (peer QUIC pins are independent of
 the broker pin).
 
@@ -447,13 +469,13 @@ the broker pin).
   connections are unaffected.
 - While the old pin is still in the record, it reconnects as soon as the broker presents the old
   identity - which is why step 4 waits.
-- Otherwise update it through the group join flow (group backend paused WIP) or edit its
-  deployment link (`<data>\console.json`, legacy name) when it is reachable.
+- Otherwise edit its deployment link (`<data>\console.json`, legacy name) when it is reachable;
+  the group join does not carry mesh facts.
 
 `workspace.json` is written whole: an older 2.0.x console ignores the `mesh` object on read but drops it
 on its next write, so keep a copy before downgrading. `hub-ceremony.sh --clear-mesh` (offline, hub
-stopped) clears the record (the old `DELETE /workspace/mesh` API retired with the hub entry; a
-device-authenticated group-admin path is pending the group backend); devices keep the last written
+stopped) clears the record (the old `DELETE /workspace/mesh` API retired with the hub entry; no page
+or group-admin write path for the mesh record is wired yet); devices keep the last written
 `console.json` until an operator edits it.
 
 ### Rolling back to plaintext-loopback
@@ -474,9 +496,10 @@ unchanged (the QUIC peer pins are untouched); only the broker hop changes.
    plaintext control plane behind an explicitly accepted terminator).
 4. Install the previous binaries. No credential rotates: the pin is public and the broker
    identity file is not read by the plaintext path.
-5. Verify at the group host's private listener: the mesh readiness read reports the broker (the old
-   hub-entry `/mesh` and `/fleet/<device-id>/mesh` routes retired with the hub entry; the group
-   host's device-authenticated reads are pending the group backend).
+5. Verify at the group host: the mesh readiness read reports the broker (the old hub-entry `/mesh`
+   and `/fleet/<device-id>/mesh` routes retired with the hub entry; no page read of the mesh record
+   is wired yet, so `workspace.json`, `hub-acceptance.sh` C1 and the broker's readiness checks are
+   the verification).
 6. If `workspace.json` holds a `mesh` record, keep a copy before downgrading: an older 2.0.x console
    ignores it on read but drops it on its next persist. `hub-ceremony.sh --clear-mesh` (hub
    stopped) clears it deliberately.
@@ -506,11 +529,17 @@ front (`oldest_seq > 1`) is retention, not loss. Every read — `/audit`, `/audi
 `/audit/export`, the live activity stream — is by `seq`, newest first; a day read whose early lines
 were pruned reports `since` instead of passing a partial day off as the whole day.
 
-**What `/audit/source` reports.** `GET /audit/source` is the group host's audit read (the console J
-rows retired in T4b); it was a hub-entry route gated by an entry assertion cookie, and under the
-local-first design there is no operator sign-in or cookie. **Read path (group backend paused WIP):**
-the read moves to a device-authenticated group-host path; it stays read-only (it writes no audit
-row). It answers one JSON object:
+**What `/audit/source` reports.** `GET /audit/source` was the group host's audit read (the console
+J rows retired in T4b); it was a hub-entry route gated by an entry assertion cookie, and under the
+local-first design there is no operator sign-in or cookie. **Read path:** the page's Fleet → Activity
+reads `GET /api/group/audit?limit=` (default 50, max 1000), which runs the host's `audit` group op
+over the group RPC and answers the page's audit window (`{window, lines, …}`; windows newest, day
+or range; the host op's default is 100, max 1000). The older host HTTP read routes (`/audit`,
+`/audit/export`, `/audit/source`, `/audit/day`, the `/journal/*` reads) are legacy-entry code; the
+group-host entry does not mount them (404 `entry_route_unknown`), so `/audit/source` has no HTTP
+verification command on the group host yet. The audit-source facts below are the host record's read
+truth and retention semantics (read-only: no audit row); the record and these retention facts are
+unchanged. The source object is:
 
 | Field | Meaning |
 |---|---|
@@ -526,8 +555,8 @@ row). It answers one JSON object:
 whose `GET /next` set entry cookies, then read `/audit/source` at the hub origin. The 2026-12-17
 local-first architecture retires that page, the operator token, `/auth`, `/next`, `/logout`, the
 operator session cookies and the `--login-link` flow. The audit record and these retention facts
-are unchanged; the verification command for the group host's audit read is pending the group
-backend and teardown. Do not script `console.saisi.online/auth` or `--login-link`; they
+are unchanged; a host-side verification command for the audit source read is still pending ops
+work and the console teardown. Do not script `console.saisi.online/auth` or `--login-link`; they
 are not part of the current system.
 
 **Expected steady state.** `rotations: 0`; `newest_ts_ms` at the last authenticated action;
@@ -539,8 +568,9 @@ payload budget, not by the file size.
 **How a stuck rotation looks.** `bytes > max_bytes` with `rotations: 0` was the JSONL build's
 signature of a rotation that never ran: the current file had passed its cap and no rotated
 generation existed. In the record build `rotations` is always `0`, so that pair alone proves
-nothing. Sample the group host's audit source read twice, minutes apart, while the group host is
-serving calls:
+nothing. The `/audit/source` read is not mounted on the group host today (the audit source facts
+are read host-side); when that read is wired, sample it twice, minutes apart, while the group host
+is serving calls:
 
 - healthy: `newest_ts_ms` advances, and `oldest_ts_ms` advances too once the budget is full (or
   `bytes` stays bounded while it does not);
@@ -566,33 +596,39 @@ roles, tokens, grants, audit, epoch custody and presence, and runs the MCP route
 Its listeners bind loopback/private addresses only. The custody facts in `role.json` are described
 under [The hub role and key custody](#the-hub-role-and-key-custody).
 
-**State (2026-12-17 pause):** the group backend is uncommitted WIP, was not compiling at the
-pause, and no group suite is green. The group MCP hook (`entry/mcp/group.rs`) is absent and the
-host is opened with no hook, so the MCP op answers `mcp_unavailable`; the local `/mcp/all` gateway
-and the host contracts disagree (`device` missing for aggregate calls), so no group MCP call is
-proven end to end. The private listener's bind/allowed-host shape, the group control API
-(device-authenticated; admin actions enforced at the host) and the MCP doors below are settled by
-the canary work. The old `entry` block, its `allowed_hosts`/`trusted_proxy` checks and the entry
-route list remain in the code only until that surface is replaced; do not treat them as the target
-surface or restore the page/login routes. The confirmed 2.2.0 canary boundaries are in
-[the status document](design/2026-12-17-local-first-status.md).
+**State (2026-12-18, slice 2 landed).** The group backend is on `main` in the slice-2 commits: the
+real hub boots through `EntryMode::GroupHost` and installs `GroupMcpHookImpl`
+(`device/device/src/entry/mcp/group.rs`) over its `McpState`, control store and audit index, so the
+host's MCP doors and the local page/gateway take one path. The real-process
+`device/device/tests/group_e2e.rs` proves page remote MCP (by wire id, by unique name, to the host
+itself, unknown target, non-static tool refusal), the node `/mcp/all` fleet-token gateway,
+hub-local calls, audit actors/traces, no token leak, and host-down cached status plus 503 gateway.
+The hub still requires an `entry` block in `role.json`: it is the private listener's bind/allowed-
+host configuration (loopback-only in the 2.2.0 canary, with loopback `allowed_hosts`). The legacy
+entry route list (page, auth, sessions, control, streams) is not mounted on the group-host entry
+and answers 404; do not restore the page/login routes. The confirmed 2.2.0 canary boundaries are
+in [the status document](design/2026-12-17-local-first-status.md).
 
-**MCP doors (design §4; status at the pause):**
+**MCP doors (design §4; state after slice 2):**
 
 | Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback page gate) | this machine, for the page's six tabs | landed in the working tree |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback page gate) | this machine, for the page's six tabs | landed (slice 1) |
+| `POST /api/group/mcp` | local device page proxy, forwarded to the group host | none (loopback page gate) | a group machine (host or member) for the page's remote tabs; host RPC → 60 s child grant → mesh → target | landed (slice 2) |
 | `POST /mcp` | local device | device install token | this machine, for an AI client on this machine | current; unchanged |
-| `POST /mcp/all` | local device gateway, forwarded to the group host | fleet token (`srm_…`) | any machine in the group; target from the required `device` argument | canary target; paused WIP, not usable |
-| `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | the group router, for clients on the operator's private network | deferred for the canary; loopback listener only |
+| `POST /mcp/all` | local device gateway, forwarded to the group host | fleet token (`srm_…`); shape checked locally, authority at the host | any machine in the group; target from the required `device` argument | landed (slice 2); the host aggregate validates token/epoch/scope and resolves the target |
+| `POST /mcp`, `POST /mcp/all`, `POST /mcp/:device` | group host private listener (loopback only) | install token / fleet token / short-lived grant | the group router, for clients on the operator's private network | hub-local page and gateway use the same hook in-process; host-private `/mcp/all` is deferred for the canary (`D4`); `/mcp/:device` admits the host-minted grant |
 
 Group control (fleet, audit, tokens, enrolment codes, admin pairing, rename, leave, remove, epoch
 read) is device-authenticated at the group host over the mesh RPC: the page talks to its local
 device's `/api/group/*` proxy, and the host maps the device identity to membership and role. No
 public HTTP origin is involved, no private HTTP group API exists and no new nginx vhost is added
 for the 2.2.0 canary. The old hub-entry control routes and assertion-cookie rows are retired. The
-target local proxy routes are listed in the approved design §5.3; the group backend is paused WIP
-and none of them is live.
+local proxy routes are live: `/api/group/status`, `/fleet`, `/audit`, `/tokens` (+ `/:id` revoke),
+`/epoch`, `/join`, `/create`, `/enroll`, `/pair`, `/pair/redeem`, `/rename`, `/leave`,
+`/machines/:id/remove` and `/api/group/mcp`. The host enforces the role/admin gates: token
+create/revoke, enrolment codes, admin pairing issue, rename and machine removal are admin-only;
+pairing redeem is how a member becomes admin; the last-admin rule is enforced at the host.
 
 **Audit index and retention.** The group host's audit is one `summrise-record` at
 `<host data>/audit.db`, capped at 8 MiB (`AUDIT_MAX_BYTES` in
@@ -600,18 +636,20 @@ and none of them is live.
 rows pruned under the cap, `rotations: 0`, `file: "audit.db"`). It is written through one `AuditLog`
 handle: control actions (`ControlAudit`) and MCP call/denial rows (`McpAuditSink`). Group calls
 audit at the host and at the target device; local calls audit at the local device. Fleet Activity
-reads the host audit. **Read/export path (group backend paused WIP):** the read/export routes (formerly
-`/audit`, `/audit/export`, `/audit/source`, `/audit/day` and the `/journal/*` reads at the hub
-origin) move to the group host's device-authenticated surface; their wire contracts, the
-50,000-line export bound, the `entry_route` ingress row and the `/denials`-retired fact are
-retained.
+reads the host audit through `GET /api/group/audit` (the host's `audit` group op). Audit rows carry
+the actor (`group:<caller wire id>` for page calls, `gateway:<gateway wire id>` for the aggregate,
+or the acting admin's identity for control actions) and the trace; the fleet token is never logged
+or echoed. The older host read/export routes (`/audit`, `/audit/export`, `/audit/source`,
+`/audit/day`, the `/journal/*` reads) are not mounted on the group-host entry (404
+`entry_route_unknown`); their wire contracts, the 50,000-line export bound, the `entry_route`
+ingress row and the `/denials`-retired fact are retained for the ops/read follow-up.
 
 **History starts at cutover.** The hub index is not seeded from the console's `audit.db` or
 `denials.db`; those old stores are archived, never imported. A fresh group-host audit therefore
 reports an empty window and `since_ms` at its first retained row. The retired console's own
 `<data>/audit.db` remained its record until C5e deleted the crate and its audit producers.
 
-**Export and journal contract (read/export routes pending the group backend).**
+**Export and journal contract (legacy-entry read routes; not mounted on the group host).**
 `GET /audit/export?from=<ms>&to=<ms>` keeps the file contract: chronological JSON Lines,
 `Content-Disposition`, `x-audit-range`, `x-audit-since`, and `413 range_too_large` when the
 50,000-line scan bound cannot prove the range (with `x-audit-bounded: 50000`). A full-range export
@@ -636,11 +674,17 @@ The old verification commands (`/`, `/entry/identity`, `POST /auth`, `--login-li
 with the entry. The old entry smokes (`smoke-entry-door.sh`, `smoke-enroll-hub.sh`,
 `mirror-proof-entry.sh`, `hub-entry-fixture.sh`) were removed in the 2026-12-17 cleanup (git
 history only); the local smoke (`scripts/device-unix-smoke.sh`) covers the device's own loopback
-APIs. Device function tests remain under
-`device/device/src/entry/**/tests` and `device/device/tests/mcp_hub.rs`; at the pause several
-real-process entry tests still sign in through the removed hub entry and are being adapted to the
-local/group doors (or have their sign-in legs retired) — do not treat them as current proof until
-that lands. Group MCP and group-host verification is pending the group backend.
+APIs. Device function tests remain under `device/device/src/entry/**/tests`; the integration suite
+includes `device/device/tests/mcp_hub.rs` (15 retained token/principal/fleet/aggregate/device/self
+tests), `local_entry_scope.rs` (4/4), `local_mcp.rs` (3/3), `m5_drill.rs` (4/4) and the real-process
+`group_e2e.rs` (1 passed, 40.93 s). The sign-in-only `login_link.rs`, `journal_fanout.rs` and
+`terminal_stream_entry.rs` were retired. Full `cargo test -p summrise-device` on the final tree:
+19 suites, 2067 passed, 0 failed, 1 ignored (`forward_wire`, needs sshd; CI runs it with
+`--ignored`); mesh 284 passed; clippy `-D warnings` and the architecture check are clean. Evidence:
+`group2-test-device.log`, `group2-test-mesh.log`, `group2-clippy-changed.log`, `group2-arch.log`,
+`group2-e2e9.log` under `/mnt/build/lanes24/`. The `group_e2e` spawns real hub and member child
+processes but runs its broker/relay in-process on loopback; no two-machine, IPv6 or real-network run
+and no real joined-group browser run has been done.
 
 **Rollback.** Stop the group host and remove `<data>/role.json` (or change `role` to `node`): the
 next start binds only the device's local loopback listener and serves the local page; it serves no
@@ -655,14 +699,21 @@ routes are retired), and keeps the group's **epoch subkey** — never the root s
 exists only on the holder's offline medium; the host is given the public root anchor and
 certificates the holder signed.
 
-**Group host (group backend paused WIP):** the private listener's configuration replaces the
-retired entry block; the retired `control.operator_token_file` typed-sign-in credential goes with
-it. The example below shows the control and custody facts only. `role.json` (`0600`, owner
-`summrise`) carries:
+**Group host:** a hub still requires both `entry` and `control` in `role.json` (a hub without
+`entry` is refused at startup). The `entry` block is the private group-host listener's bind and
+allowed-host configuration — loopback-only in the 2.2.0 canary, with loopback `allowed_hosts`; the
+old typed-sign-in `control.operator_token_file` is not used for page sign-in (there is none). The
+example below shows the facts a 2.2.0 group host carries. `role.json` (`0600`, owner `summrise`)
+carries:
 
 ```json
 {
   "role": "hub",
+  "entry": {
+    "bind": "127.0.0.1:7736",
+    "allowed_hosts": ["127.0.0.1", "localhost"],
+    "trusted_proxy": "127.0.0.1"
+  },
   "control": {
     "store_dir": "control",
     "subkey_key_file": "secrets/epoch-1.seed",
@@ -680,12 +731,13 @@ it. The example below shows the control and custody facts only. `role.json` (`06
   anchor is allowed. The anchor file is one 64-lowercase-hex Ed25519 public key with an optional
   trailing newline; no ownership or mode requirement.
 - **No operator sign-in credential.** The local page takes no token and sets no cookie. AI-client
-  tokens — the install token for local `/mcp` (the file `<data>/token`) and, once the group
-  backend lands, a fleet token for group `/mcp/all` (minted and revoked in Fleet → Access) — never
-  grant page admin rights; group admin is a per-device role at the host. The old typed sign-in
-  credential (`control.operator_token_file`, default `<data>/secrets/operator.token`, rendered by
-  `install-hub.sh`; `bad_credential` on a missing/malformed/world-readable file) is retired with
-  the hub-entry page and its operator token — its removal/replacement is pending the group backend.
+  tokens — the install token for local `/mcp` (the file `<data>/token`) and a fleet token for group
+  `/mcp/all` (minted and revoked in Fleet → Access by a group admin) — never grant page admin
+  rights; group admin is a per-device role at the host. The old typed sign-in credential
+  (`control.operator_token_file`, default `<data>/secrets/operator.token`, rendered by
+  `install-hub.sh`; `bad_credential` on a missing/malformed/world-readable file) belongs to the
+  retained legacy entry mode and is not used for group page access; its removal goes with the old
+  entry/page retirement.
 - **Subkey custody:** the hub holds only the epoch subkey seed (`0600`, owner `summrise`) and the
   root-signed certificate JSON (`secrets/epoch-N.cert.json`). A certificate lives at most 7 days
   (`MAX_SUBKEY_CERT_AGE_MS`); renew or rotate before it expires. Missing, unreadable, malformed,
@@ -693,9 +745,9 @@ it. The example below shows the control and custody facts only. `role.json` (`06
 - **Boot order and floor.** A group-host boot installs the persisted pin floor (`workspace-pin.json`)
   before opening the control role and before any group-host listener binds. The admission floor is
   `max(control.min_epoch, SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH, persisted floor)` (the env name is legacy
-  from the hub entry and is re-checked with the group host when the group backend lands). No root
-  seed is read, written or required at boot; there is no root-signing fallback in the hub or
-  control crate.
+  from the hub entry; it is still read as the floor override and remains part of the group host's
+  admission floor). No root seed is read, written or required at boot; there is no root-signing
+  fallback in the hub or control crate.
 - **Closed boot codes** (printed once on stderr; detail repeats no code): `root_anchor_missing`,
   `root_anchor_unreadable`, `root_anchor_malformed`, `root_anchor_mismatch`, `subkey_key_unreadable`,
   `subkey_cert_unreadable`, `subkey_bad_secret`, `subkey_permissions`, `subkey_chain_invalid`,
@@ -703,8 +755,9 @@ it. The example below shows the control and custody facts only. `role.json` (`06
   `legacy_epoch0`, `refresh_store_unusable`. The same names prefix the refusal lines of
   `--designate-hub` and the ceremony modes (exit 2).
 
-  **Group backend (paused WIP):** `refresh_store_unusable` belongs to the retired browser refresh
-  store and is re-checked when the group host replaces the hub entry; the other boot codes stay.
+  `refresh_store_unusable` still comes from opening the legacy entry identity's refresh store
+  (`<control>/refresh.json`) at hub boot; it remains a closed boot code while that adapter is
+  opened. The other boot codes stay.
 
 ### Ceremony commands
 
@@ -797,10 +850,10 @@ sudo -u summrise scripts/deploy/hub-ceremony.sh \
   exists it is an idempotent success (`cleared=false`, no write, no row). `--set-mesh --pin A
   --pin B` records a rotation trust set (current + next pin); after nodes carry both, re-run with
   the new pin alone.
-- **Group admin path (paused group backend):** the entry-asserted admin API (`GET/POST/DELETE
-  /workspace/mesh`) is retired with the hub-entry page and operator sign-in. There is no mesh
-  editor on the page; the offline one-shot (or the device-authenticated group-admin path once it
-  lands) is the operator path. Never hand-edit `workspace.json`.
+- **Group admin path:** the entry-asserted admin API (`GET/POST/DELETE /workspace/mesh`) is
+  retired with the hub-entry page and operator sign-in. There is no mesh editor on the page and no
+  group-admin write path for the mesh record is wired yet; the offline one-shot (or the
+  `hub-ceremony.sh` wrapper) is the operator path. Never hand-edit `workspace.json`.
 - Verify with `hub-acceptance.sh` C1: the broker's `--print-pin` must be in `mesh.pins` and
   `mesh.broker` must equal the expected broker URL. Because the write changes `workspace.json`
   after the import report, B2 accepts exactly the verified post-import mesh delta (removing
@@ -827,13 +880,12 @@ sudo -u summrise scripts/deploy/hub-ceremony.sh \
 Before the live M6 B7 rotation (the M6/2.1.0 deploy record is historical, git history), the
 rotation is proven end to end against real processes on loopback:
 
-**Note (2026-12-17 local-first design):** this drill documents the M5 fixture on the pre-local-first
-entry; the `POST /devices` enrollment path it exercises is retired and is replaced by the group
-join flow (group backend paused WIP). The drill is kept as the M5/M4a rotation record; the B7
-ceremony and custody facts it covers stay host-side. The real-process entry tests it names still
-sign in through the removed hub entry at the pause and are being adapted to the local/group doors
-(or have their sign-in legs retired) before they are current proof; the drill script and fixture
-remain the record.
+**Note (2026-12-18, after slice 2):** `device/device/tests/m5_drill.rs` is green (4/4) on the
+group-host entry. The drill does not use the retired sign-in flow: it enrols its two nodes through
+the pre-assertion `POST /devices` row (`--enroll`), which the group host still mounts, then
+exercises the host ceremony and epoch facts over the mesh. The page's group join is separate and
+is not exercised by this drill. The operator script `scripts/deploy/c5b-m4m5-drill.sh` and the
+B7/custody facts remain host-side; the drill does not replace the 2.2.0 canary acceptance.
 
 - **In-tree tests** — `device/device/tests/m5_drill.rs` (fixture in `tests/common/drill.rs`) starts a
   real hub and two real nodes over the loopback broker/relay, performs the real ceremony
@@ -898,9 +950,9 @@ What holds instead:
   (`http://127.0.0.1:<device-port>/`) behind the loopback listener and the same-origin gate. There
   is no operator-token input, no login route and no operator session cookie; a shared OS account is
   a shared operator (design §3.1/§5.2).
-- **AI tokens are not page login.** The install token for local `/mcp` (the file `<data>/token`) and,
-  once the group backend lands, a fleet token for group `/mcp/all` (minted and revoked in Fleet →
-  Access) are AI-client credentials; they never grant page access or admin rights.
+- **AI tokens are not page login.** The install token for local `/mcp` (the file `<data>/token`) and
+  a fleet token for group `/mcp/all` (minted and revoked in Fleet → Access by a group admin) are
+  AI-client credentials; they never grant page access or admin rights.
 - **Group administration is per-device.** The group host authorises a device by its group
   membership and role over the private network; admin pairing is a one-time code issued by an
   admin and redeemed on the target machine's group panel, not browser sign-in. The last-admin rule
@@ -908,28 +960,41 @@ What holds instead:
 - **Local calls vs group calls.** Local page calls audit at the local device; group calls audit at
   the host and the target device.
 
-**Group backend (paused WIP):** the group control proxy routes (`/api/group/*` exist only as
-uncommitted WIP), admin pairing redemption and the removal/retention of the retired browser-session
-and refresh stores (`entry-sessions.json`, `<control>/refresh.json`) are settled by the group work.
-Until then, do not run `--login-link`, do not script `POST /auth` or `GET /next`, and do not treat
-`entry-sessions.json` or `<control>/refresh.json` as current operator state.
+**Group backend (landed in slice 2):** the group control proxy routes (`/api/group/*`) are live on
+the local device; admin pairing redemption (`POST /api/group/pair/redeem`) and the page's group
+panel and Fleet reads work through them. The retired browser-session and refresh stores
+(`entry-sessions.json`, `<control>/refresh.json`) belong to the legacy entry mode, which is still
+in the tree; the group host still opens the legacy entry identity's refresh store at boot, but no
+page sign-in reads either store. Do not run `--login-link`, do not script `POST /auth` or
+`GET /next`, and do not treat `entry-sessions.json` or `<control>/refresh.json` as current
+operator state. The 2.2.0 canary has not been installed, so no joined-page run on real machines
+has happened yet.
 
 ### Page browser gates
 
 **Current proof: `gate-local.mjs`.** The local-origin real-browser gate is
-`npm run gate:local` in `device/console-page/web` (`scripts/gate-local.mjs`, new in the working
-tree; wired into `package.json` and CI's `console-web` job). It drives the committed
-`dist/index.html` in real Chromium behind a gate-owned loopback fixture, or a real local-role
-`summrise-device` with `--device-bin`, and records every request, refusal and raw MCP body. Its
-five fixture legs pass on the 19:35 dist: `local` (onboarding → Use this machine
-only → six Machine tabs → pty through `POST /api/local/mcp` → MCP access card → not-joined group
-panel → remembered route, with no login, cookie, `/fleet*` read or `console.saisi.online`
-request), `unreachable` (cached group facts + explicit error + Retry inside the bound; local
-Terminal still works; Retry recovers), `fleet-error` (explicit error + Retry, never "Reading the
-fleet…" forever), `joined` (admin: chip, Fleet nav, group panel, four Fleet pages from
-`/api/group/*`), and `member` (Fleet gating, admin actions gated, Leave available). The `real` leg
-(real local-role device) and a joined-group fixture are pending. Evidence: `LOCAL_GATE_ROOT`
-(`/mnt/build/lanes24/lf-evidence/local-gate/` by default on the build host).
+`npm run gate:local` in `device/console-page/web` (`scripts/gate-local.mjs`, committed with
+slice 1 and extended in slice 2; wired into `package.json` and CI's `console-web` job). It drives
+the committed `dist/index.html` in real Chromium behind a gate-owned loopback fixture, or a real
+local-role `summrise-device` with `--device-bin`, and records every request, refusal and raw MCP
+body. The slice-2 run passed all **eight fixture legs** on the final dist in 22.5 s: `local`
+(onboarding → Use this machine only → six Machine tabs → pty through `POST /api/local/mcp` → MCP
+access card → not-joined group panel → remembered route, with no login, cookie, `/fleet*` read or
+`console.saisi.online` request), `join` (Group address label; IP:port refused locally; valid
+address posts `{host_peer_id, code}`; joined panel shows the group address; one `aria-current` per
+nav group), `unreachable` (cached group facts + explicit error + Retry inside the bound; local
+Terminal still works; Retry recovers), `host-down` (boot from 200 `{joined:true,
+reachable:false}` cached facts, zero Fleet reads, Retry while down, focus-driven refresh),
+`fleet-error` (explicit error + Retry, never "Reading the fleet…" forever), `joined` (admin: chip,
+Fleet nav, group panel, four Fleet pages from `/api/group/*`, tokens and both MCP endpoints),
+`member` (Fleet and admin actions gated; pairing redeem: wrong code refused, valid code refreshes
+the role to admin; Leave available), and `group-remote` (a joined page selects the other group
+machine; its Terminal probe and Files `files.list` go through `/api/group/mcp`, and selecting this
+machine back reads through `/api/local/mcp` without repeating the remote read). `--only real` (a
+real local-role device) was run on Linux in slice 1 and was **not** rerun in slice 2; the `real`
+leg and a real joined-group browser run remain canary work. Evidence: `LOCAL_GATE_ROOT`
+(`/mnt/build/lanes24/lf-evidence/local-gate/` by default on the build host; the slice-2 run is in
+`/mnt/build/lanes24/lf-evidence/slice2-page/gate-local/` with `evidence.json` and 36 PNGs).
 
 **Old gates and screenshot tooling — removed.** `gate:browser`, `gate:device`, `gate:destructive`,
 `gate:flow`, `gate:motion`, the a11y/keyboard/perf/reading-order scripts and the old five-surface
@@ -973,12 +1038,14 @@ currently accepts `data-active`).
 
 ## Cutting a release
 
-**Current release status is [RELEASE.md](RELEASE.md).** As of the 2026-12-17 pause: 2.0.50 is the
-last published release still served by the public pointer; 2.1.0 (draft `486080015`, tag
-`v2.1.0`) is held and obsolete; 2.2.0 is the canary target and is not released. No 2.2.0 tag,
-installer workflow run, draft, pointer move or host migration has happened. The 2.2.0 release
-procedure, asset shape, upgrade evidence and the removal of `--login-link` are pending and must be
-written and verified before a tag is cut.
+**Current release status is [RELEASE.md](RELEASE.md).** As of 2026-12-18: 2.0.50 is the last
+published release still served by the public pointer; 2.1.0 (draft `486080015`, tag `v2.1.0`) is
+held and obsolete; 2.2.0 is the canary target and is not released. Slice 1 is committed and pushed
+with its landing live; slice 2 is landed on `main` in the slice-2 commits. No 2.2.0 tag, installer
+workflow run, draft, pointer move or host migration has happened, and no candidate installer has
+been built or installed. The 2.2.0 release procedure, asset shape, upgrade evidence and the
+removal of the legacy `--login-link` mode are pending and must be written and verified before a tag
+is cut.
 
 The 2.1.0 release procedure (rehearse → build and sign → installer proof → tag/publish, 8 roles /
 22 assets) was removed from this page in the 2026-12-17 cleanup; it is historical (git history)
@@ -990,7 +1057,7 @@ tooling state; treat every old command as historical until a 2.2.0 runbook repla
 
 | Operation | Document |
 |---|---|
-| current state, landed/paused/broken, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
+| current state, landed/retired/broken, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
 | the approved local-first page + group architecture; acceptance checklist | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md), [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) |
 | release status, 2.2.0 gates and the held 2.1.0 | [RELEASE.md](RELEASE.md) |
 | MCP client contract and the door map | [CONNECT-MCP.md](CONNECT-MCP.md), [mcp-endpoint.md](mcp-endpoint.md) |
