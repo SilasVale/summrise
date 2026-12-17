@@ -350,6 +350,11 @@ service, so restart `SummriseLaunch` and wait for `/health` to report the upgrad
 joining. Pass the machine's actual install, data and port from its service record; the broker pin
 is the broker's `--print-pin` value on vm2 (never print a token).
 
+The two canary nodes do not share one install root: 9VH is `C:\Program Files\Summrise` (data
+`C:\ProgramData\Summrise`, port 18080), while 84T is `E:\Program Files\Summrise` (data
+`C:\ProgramData\Summrise`). Never copy the example paths between them; read the paths from the
+running `SummriseLaunch` service (`Win32_Service.PathName`) and `<data>\device.port`.
+
 Before joining, record a read-only preflight: the node's `<data>\workspace-pin.json` and the host's
 workspace pin. If the node carries a **different** pinned workspace, STOP — 2.2.0 has no supported
 rebind for a pinned node, and the host's control fact is refused by a node pinned to another

@@ -263,6 +263,19 @@ is covered by a real-boot test and still needs the candidate proof:
   real-boot legacy test is the device half of the installer's `--install-version` proof; the
   Windows probe on a copy of 9VH/84T data remains a canary step and is where a stale credential or
   cross-workspace pin would surface as a typed STOP.
+- **OPS-1 preflight finding (2026-12-18 01:49Z, read-only; evidence
+  `/mnt/build/lanes24/lf-evidence/2.2.0-preflight/ops1-vm2-preflight.txt`).** vm2's 2.1.0 control
+  store has workspace `427b2801…` (`grant_epoch:1`, hub `a2175256…`, broker
+  `https://100.85.163.159:8443` and pin matching 9VH) and **five device rows**: the hub `a217…`,
+  9VH `4c718d…`, 84T `fe209f…` (all with token hashes), plus **two stale `DESKTOP-CPH4KB2` rows**
+  (`34451a54…`, last version 2.0.49; `99dab2e4…`, last version 2.0.0). Group-store migration turns
+  every control device row into a `Member`, so both CPH rows would become members. **OPS-1 is not
+  met yet:** the window must STOP before the first group-host boot until the operator decides to
+  remove both stale CPH rows through a supported operator path (never a hand edit) or explicitly
+  accept them as offline members (CPH itself stays untouched). 84T's row is present, so a
+  `not_enrolled` outcome depends on its credential hash matching; a read-only node preflight
+  script (`lf-node-preflight.ps1` beside the evidence) reports the credential hash prefix for
+  comparison (`fe209f…` row prefix `4db5f21a7dd7`, 9VH `87155b2f6d44`).
 - **Still open for the canary (not code):** the operator window and Windows RDP/interactive access;
   OPS-1 device-row/token-hash check on vm2 before the first group-host boot (including whether
   84T's 2.0.50 identity is in the host registry); the Authenticode certificate
@@ -311,7 +324,12 @@ is covered by a real-boot test and still needs the candidate proof:
    **Precondition before vm2's first group-host boot (review OPS-1):** confirm the 2.1.0
    workspace's device rows are only the intended members (hub + 9VH + 84T); group-store migration
    promotes every device row to `Member`, so a stale/CPH/bridge row would become a member. Back up
-   the workspace first and record the row list before and after.
+   the workspace first and record the row list before and after. The 2026-12-18 read-only
+   preflight found **two stale `DESKTOP-CPH4KB2` rows** in the five-row store (`34451a54…`
+   2.0.49 and `99dab2e4…` 2.0.0), so OPS-1 currently blocks: the operator must decide whether to
+   remove both rows through a supported path before the first group-host boot or explicitly accept
+   them as offline members (CPH untouched). See §2.2.1 and
+   `/mnt/build/lanes24/operator-packet-2.2.0.md`.
 2. **Release tooling and signing:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts, the
    two failing Python finalize suites and the installer mirror references; produce the 2.2.0
    candidate bundle, upgrade evidence and ledger; update `docs/RELEASE.md`. **Signing blocker:** the
