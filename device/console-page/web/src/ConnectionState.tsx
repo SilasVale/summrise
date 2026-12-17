@@ -1,7 +1,7 @@
 /**
  * One connection verdict, drawn by every surface that used to invent its own words.
  *
- * The state and the priority are `connectionState.ts`; this file only renders the answer. A caller
+ * The state and the priority are `connectionVerdict.ts`; this file only renders the answer. A caller
  * passes the layers it actually knows (machine reachability, the stream, the logic module) and gets
  * the worst fact back as a label, one sentence, and an optional Retry.
  *
@@ -9,7 +9,7 @@
  * assertive) region, while a chip repeated down a fleet table must not announce on every poll. The
  * label is always text and every level has its own icon, so the state never rests on colour alone.
  */
-import { connectionVerdict, type ConnectionInput, type ConnectionLevel } from "./connectionState";
+import { connectionVerdict, type ConnectionInput, type ConnectionLevel } from "./connectionVerdict";
 
 /**
  * One glyph per level, so the shape differs before the colour does.

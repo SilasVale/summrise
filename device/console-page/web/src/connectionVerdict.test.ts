@@ -5,7 +5,7 @@ import {
   connectionVerdict,
   type MachineReachability,
   type StreamState
-} from "./connectionState";
+} from "./connectionVerdict";
 
 const MACHINES: MachineReachability[] = ["online", "unknown", "offline"];
 const STREAMS: StreamState[] = ["live", "reconnecting", "stalled", "closed"];
