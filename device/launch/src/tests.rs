@@ -764,6 +764,28 @@ fn the_probe_copy_skips_exactly_the_running_apps_files() {
     );
 }
 
+/// The probe copy must not hand the candidate an unprotected identity.
+///
+/// Windows inherits a copied file's DACL from the destination directory. A live `identity.key` is
+/// protected, but a plain copy into `%TEMP%` would inherit the unprotected temp DACL, and the
+/// candidate refuses to load it ("identity.key is not protected") before it can answer health —
+/// exactly the same-root reinstall failure. `copy_probe_data` protects its destination first.
+#[cfg(windows)]
+#[test]
+fn the_probe_copy_inherits_a_protected_data_directory() {
+    let tmp = TempDir::new("probe-acl");
+    let live = tmp.path().join("data");
+    fs::create_dir_all(&live).expect("the live data directory");
+    let key = live.join("identity.key");
+    fs::write(&key, b"a-32-byte-seed-in-hex-that-is-long").expect("the identity file");
+    summrise_winsec::protect_file(&key).expect("the live identity is protected");
+    let probe = tmp.path().join("probe");
+    copy_probe_data(&live, &probe).expect("a live data directory copies");
+    let copied = probe.join("identity.key");
+    summrise_winsec::verify(&copied)
+        .unwrap_or_else(|error| panic!("the copied identity.key is not protected: {error}"));
+}
+
 #[test]
 fn a_probe_succeeds_while_the_live_data_directory_is_locked() {
     let tmp = TempDir::new("probe-locked");

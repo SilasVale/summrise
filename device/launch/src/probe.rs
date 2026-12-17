@@ -131,6 +131,27 @@ fn scratch_dir(version: &str) -> PathBuf {
 /// all live there. Entries that are neither a regular file nor a directory (a symlink, a device) are
 /// skipped rather than followed.
 pub fn copy_probe_data(from: &Path, to: &Path) -> Result<(), String> {
+    // On Windows a copied file inherits the destination directory's DACL, not the source's
+    // protected one. A live data directory holds `identity.key` (and the install token), and the
+    // candidate refuses an identity whose DACL lets anyone but SYSTEM/Administrators read it. The
+    // probe copy therefore lives under a protected directory *before* the first file is copied, so
+    // every copied credential inherits the same protected ACL the live tree carries. Without this
+    // a same-root reinstall fails its candidate probe on the existing identity.key.
+    #[cfg(windows)]
+    {
+        fs::create_dir_all(to).map_err(|error| {
+            format!(
+                "cannot create the probe data directory {}: {error}",
+                to.display()
+            )
+        })?;
+        summrise_winsec::protect_dir(to).map_err(|error| {
+            format!(
+                "cannot protect the probe data directory {}: {error}",
+                to.display()
+            )
+        })?;
+    }
     copy_data_dir(from, to, true)
 }
 
