@@ -136,9 +136,12 @@ state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see Â
   cross two channels when a member's group call and the host's control broadcast dialled each other
   concurrently; repeated per-call channels also spent the path retry budget. Device callers (group
   client, control broadcast, forward dialer) now use `MeshSession::connect_as_client` /
-  `DialHandle::connect_as_client`, which always dials the peer's serve half and does not charge a
-  completed client channel against the retry budget. Regression:
-  `device/mesh/src/session/tests/client_connect.rs` (2/2) and `group_e2e`.
+  `DialHandle::connect_as_client`, which always dials the peer's serve half, does not charge a
+  completed client channel against the retry budget, and (review HIGH-1, `1fa23570`) starts a fresh
+  path from an exhausted `Closed` path, so a member recovers when its host returns instead of
+  staying `host_unreachable` until restart. Regressions:
+  `device/mesh/src/session/tests/client_connect.rs` (3/3: concurrent mutual client dials, repeated
+  client connects, exhausted-path recovery) and `group_e2e`.
 - **Page group contract.** Join sends `{host_peer_id, code}` and labels the 64-hex host peer id
   `Group address`; an IP:port is refused locally with a truthful error and no request. Status reads
   `{joined, reachable}`; an unreachable host keeps cached facts with an explicit error and Retry and
@@ -167,6 +170,7 @@ state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see Â
 
 | Gate | Result | Evidence |
 |---|---|---|
+| Post-review fix (`1fa23570`) | `connect_as_client` recovers a `Closed` path; client-connect 3/3; mesh 9 suites, **285 passed, 0 failed**; `group_e2e` 1 passed, 40.85 s; clippy changed crates exit 0; `scripts/check.sh --fast` exit 0 on `main`; full workspace rerun in `group2-workspace-tests2.log` | `group2-test-mesh2.log`, `group2-mesh-client2.log`, `group2-e2e10.log`, `group2-clippy-changed2.log`, `group2-final-clippy.log`, `group2-check-fast.log`, `group2-workspace-tests2.log` |
 | Full device suite | `cargo test -p summrise-device`: 19 suites, **2067 passed, 0 failed, 1 ignored** (`forward_wire`, needs sshd; CI runs it with `--ignored`), exit 0; `group_e2e` 1 passed, 40.93 s | `group2-test-device.log`, `group2-e2e9.log` |
 | Mesh suite | `cargo test -p summrise-mesh`: 9 suites, **284 passed, 0 failed**, exit 0; client-connect regression 2/2 | `group2-test-mesh.log`, `group2-mesh-client.log` |
 | Clippy | `cargo clippy -p summrise-mesh -p summrise-device --all-targets -D warnings`: exit 0 | `group2-clippy-changed.log` |
@@ -174,6 +178,20 @@ state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see Â
 | Page | typecheck exit 0; `TZ=UTC npm test`: **183 files, 4333 passed, 2 expected fail**, exit 0; build exit 0; `gate:local` **PASS**, 8 fixture legs (`local, join, unreachable, host-down, fleet-error, joined, member, group-remote`), 22.5 s; test-guard 18/18 | `slice2-page.md`; `lf-evidence/slice2-page/{typecheck,test,build,gate-local,test-guard}.log`, `lf-evidence/slice2-page/gate-local/` |
 | Desktop | typecheck exit 0; `npm test`: **231 passed, 0 failed** (tray group format pinned in `test/tray-menu.test.mjs`) | re-run at integration; Lead report |
 | Static gates | `node scripts/check-no-console.mjs`: 1049 files / 11 surfaces / 5 rules, 0 violations, **19 allowlist exemptions** still used; exit 0 | `slice2-page.md`; re-run at integration |
+
+**Independent review (`slice1-reviewer`, 2026-12-18): ACCEPT â€” canary BLOCK cleared, no
+security/authz/token-leak/data-integrity issue.** The first pass found one HIGH availability defect:
+`PathState::Closed` was terminal, so a member whose host stayed away for six failed client dials
+kept `host_unreachable`/cached-unreachable until restart (contradicting acceptance row 5 "host back
+â†’ Fleet recovers"). Fixed in `1fa23570`: `connect_as_client` starts a fresh path from `Closed`
+(key-ordered `connect` keeps the terminal `Exhausted` path), pinned by
+`an_exhausted_client_path_recovers_when_the_peer_returns`. Report:
+`/mnt/build/lanes24/slice2-review.md`. Non-blocking confirmations/limits: the `vm2` workspace's
+device rows must be checked before the first host boot (OPS-1), the contract confirmations
+(unjoined `/mcp/all` answers 503 `not_joined` + `Retry-After` before auth; member page calls mint
+1â€“60 s exact-tool `Operator`/`allow_destructive` grants over the member set with actor
+`group:<wire>` under D6; the 1 MiB group-hop boundary is best-effort for `files.*`), and a live
+host-return observation remains a canary E-row.
 
 **Known slice-2 limits and follow-ups (do not claim them done):**
 
@@ -186,6 +204,12 @@ state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see Â
 - The group e2e spawns real hub and member child processes but runs its broker/relay in-process on
   loopback, on Linux only; no two-machine, IPv6 or real-network run has been done. Windows
   interactive desktop behavior (tray clicks, titlebar drag) is untested.
+- Host-return recovery after a live outage is pinned at the mesh level (`client_connect`
+  exhausted-path test) and the real e2e stops the host and checks the cached status/503; a live
+  host-restart recovery of the member page/Fleet is still a canary acceptance observation.
+- The 1 MiB group-hop frame refusal is tested around the boundary; the near-limit `files.*` base64
+  payload boundary (where 1 MiB of framed JSON approaches the cap before the target runs) is not
+  separately covered â€” best-effort v1, record the actual behavior at canary.
 - `Create a group` on a fresh plain install still answers 409 `group_host_required` (canary
   boundary); fresh-device enrolment is deferred.
 - Legacy hub-entry runtime/page and old-entry tests are **still in the tree**; only the
@@ -232,7 +256,11 @@ state depends on it. Reports and evidence are under `/mnt/build/lanes24/` (see Â
    nginx console change), upgrade 9VH and 84T as existing identities, execute every acceptance row
    including Windows interactive tray/titlebar checks and a real joined-group browser run, keep
    `2.1.0` held, and only then plan console teardown (`:443` default-deny guard first). See
-   [the acceptance checklist](2026-12-17-local-first-acceptance.md).
+   [the acceptance checklist](2026-12-17-local-first-acceptance.md). **Precondition before vm2's
+   first group-host boot (review OPS-1):** confirm the 2.1.0 workspace's device rows are only the
+   intended members (hub + 9VH + 84T); group-store migration promotes every device row to `Member`,
+   so a stale/CPH/bridge row would become a member. Back up the workspace first and record the row
+   list before and after.
 2. **Release tooling:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts, the two failing
    Python finalize suites and the installer mirror references; produce the 2.2.0 candidate bundle,
    upgrade evidence and ledger; update `docs/RELEASE.md`.
@@ -259,6 +287,10 @@ All under `/mnt/build/lanes24/` (outside the repo; same host survives a new sess
   `group2-clippy-changed.log`, `group2-arch.log`, `group2-e2e9.log`, `group2-monolith.log`; page
   evidence: `lf-evidence/slice2-page/` (typecheck/test/build/gate-local/test-guard + 36 PNGs under
   `gate-local/`); `slice1-review-final.md` remains the slice-1 independent review.
+- slice-2 post-review fix `1fa23570`: `group2-test-mesh2.log` (285 passed),
+  `group2-mesh-client2.log` (3/3), `group2-e2e10.log` (1 passed, 40.85 s),
+  `group2-clippy-changed2.log`, `group2-workspace-tests2.log`, `group2-final-clippy.log`; review:
+  `slice2-review.md`.
 - earlier reviews/evidence: `lf-review-slice1.md`, `lf-group-mcp-review.md`,
   `lf-evidence/a11y-visual/REPORT.md`, `lf-evidence/gates/`, `lf-evidence/review/`,
   `lf-evidence/fixture/`.
