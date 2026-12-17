@@ -37,12 +37,12 @@ pub struct Config {
     /// launcher for its child). Only a supervised app may exit after a panel enrollment: a process an
     /// operator started by hand would not come back.
     pub supervised: bool,
-    /// The hub entry origin this machine was enrolled through, when the deployment link names one.
+    /// The retired public console origin.
     ///
-    /// Read from the persisted `<data>/console.json` `url` member (legacy file name kept until
-    /// C5e). S5 P4 retired the console link: this is a deployment fact for the local `/session`
-    /// answer and the panel's "linked" line, never a dialed channel. `None` for a machine that was
-    /// never enrolled and for a hub that never enrolled itself.
+    /// 2.2.0 never populates this: a persisted `<data>/console.json` `url` member is tolerated and
+    /// ignored, the local `/session` never reports a hub origin, and the device never navigates to
+    /// one. The field stays on the config and panel types as `None` until the legacy hub-entry
+    /// surface is retired.
     pub hub_origin: Option<String>,
     /// The mesh rendezvous brokers, comma-separated, when the mesh link is on.
     ///

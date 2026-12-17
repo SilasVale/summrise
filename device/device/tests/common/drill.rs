@@ -9,9 +9,9 @@
 //! The two nodes enroll through the hub entry's real `POST /devices` bootstrap (`summrise-device
 //! --enroll`) using fixture one-time codes seeded in `<hub>/control/codes.json`, then boot from
 //! the enrollment credential the response minted. This is the one node pin source the shipped
-//! device reads; no console process or console channel exists. S5 P4 retired the console link:
-//! enrollment writes the deployment link's hub origin (`console.json.url`) and the node never
-//! dials a console channel; the credential remains the boot pin source.
+//! device reads; no console process or console channel exists. 2.2.0 retired the hub origin too:
+//! enrollment writes the credential and merges the mesh/files facts into `console.json` (no `url`
+//! is persisted), and the credential remains the boot pin source.
 //!
 //! Tokens are minted through the public `summrise_control::role::ControlRole` store API while the
 //! hub process is stopped — the same store calls the control handler makes — because the hub entry
@@ -355,8 +355,8 @@ impl Drill {
     /// Enroll node `index` against the hub entry's real `POST /devices` using its fixture code.
     ///
     /// The enrollment writes the console-free credential `<node>/console-token.json` and the
-    /// deployment link `<node>/console.json` (its `url` is the hub origin); the boot credential is
-    /// the pin source and no console process or channel exists.
+    /// deployment link `<node>/console.json` (mesh/files facts only; 2.2.0 persists no hub
+    /// origin); the boot credential is the pin source and no console process or channel exists.
     pub fn enroll_node(&mut self, index: usize) {
         let (data, install, id, code) = {
             let node = &self.nodes[index];

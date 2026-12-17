@@ -27,20 +27,21 @@ pub(super) fn read_deployment_link(path: &Path) -> Result<Map<String, Value>, En
     }
 }
 
-/// Merge the hub origin into an already-read deployment link, keeping every other field (the
-/// mesh's and the files root), and apply a delivered mesh record if the answer carried one.
+/// Merge the enrollment's mesh delivery into an already-read deployment link, keeping every
+/// surviving field (the mesh's and the files root), and drop the retired console members.
 ///
-/// The `url` member is the hub entry origin this machine enrolled through (read as the hub origin
-/// only); S5 P4 retired the console link, so the legacy `token_file` and `allow_plaintext` members
-/// an old link may carry are dropped from the rewritten file rather than re-written with console
-/// semantics.
+/// 2.2.0 has no hub origin: an old link's `url` is dropped rather than rewritten (the enrollment
+/// URL is only this run's request endpoint), and the legacy `token_file` and `allow_plaintext`
+/// members an old link may carry are dropped from the rewritten file too.
 pub(super) fn merge_deployment_link(
     mut link: Map<String, Value>,
-    hub_url: &str,
+    _hub_url: &str,
     path: &Path,
     mesh: Option<&MeshDelivery>,
 ) -> Result<Vec<u8>, EnrollError> {
-    link.insert("url".to_owned(), Value::String(hub_url.trim().to_owned()));
+    // 2.2.0 has no hub origin: an old link's `url` is dropped and no new one is written. The
+    // enrollment URL stays on the command line for this one request only.
+    link.remove("url");
     link.remove("token_file");
     link.remove("allow_plaintext");
     merge_mesh_delivery(&mut link, mesh).map_err(|detail| EnrollError::ConsoleFile {

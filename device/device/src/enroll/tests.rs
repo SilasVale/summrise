@@ -337,9 +337,9 @@ async fn a_valid_enrolment_writes_the_token_and_the_console_link_owner_only() {
     let link: Value =
         serde_json::from_slice(&fs::read(&link_path).expect("the deployment link is written"))
             .expect("the deployment link is JSON");
-    assert_eq!(
-        link["url"], console.base_url,
-        "the link's url is the hub entry origin this run enrolled through"
+    assert!(
+        link.get("url").is_none(),
+        "2.2.0 persists no hub origin: the enrollment url stays a one-request argument: {link}"
     );
     assert!(
         link.get("token_file").is_none() && link.get("allow_plaintext").is_none(),
@@ -687,9 +687,9 @@ async fn the_mesh_fields_in_console_json_survive_the_merge() {
         &fs::read(&link_path).expect("the merged deployment link is on disk"),
     )
     .expect("the merged deployment link is JSON");
-    assert_eq!(
-        link["url"], console.base_url,
-        "the hub origin is replaced with this run's"
+    assert!(
+        link.get("url").is_none(),
+        "a legacy url in the link is dropped by the merge, never replaced: {link}"
     );
     assert!(
         link.get("token_file").is_none() && link.get("allow_plaintext").is_none(),
@@ -826,11 +826,12 @@ async fn a_delivery_with_no_pins_clears_a_stale_pin() {
     );
 }
 
-/// S5 P4 retired the device→console link, so enrollment no longer records a plaintext-channel
-/// allowance (`allow_plaintext`) or a token path (`token_file`) in the deployment link: the file
-/// carries the hub origin and the mesh facts, and the boot credential is read from its own file.
+/// 2.2.0 retired the device→console link and the public console: enrollment records neither a
+/// plaintext-channel allowance (`allow_plaintext`), a token path (`token_file`) nor a hub origin
+/// (`url`) in the deployment link; the file carries only mesh/files facts, and the boot credential
+/// is read from its own file.
 #[tokio::test]
-async fn an_enrollment_over_plaintext_records_only_the_hub_origin() {
+async fn an_enrollment_records_no_retired_console_member() {
     let console = FakeConsole::start(None).await;
     let dir = TempDir::new("enroll-plaintext");
     let data = dir.join("data");
@@ -846,7 +847,10 @@ async fn an_enrollment_over_plaintext_records_only_the_hub_origin() {
     let link: Value =
         serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
             .expect("the link is JSON");
-    assert_eq!(link["url"], json!(console.base_url), "{link}");
+    assert!(
+        link.get("url").is_none(),
+        "the enrollment url is not persisted as a hub origin: {link}"
+    );
     assert!(
         link.get("allow_plaintext").is_none() && link.get("token_file").is_none(),
         "the retired console members are never written: {link}"
@@ -873,7 +877,10 @@ async fn an_enrollment_over_plaintext_records_only_the_hub_origin() {
     let link: Value =
         serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
             .expect("the link is JSON");
-    assert_eq!(link["url"], json!(console.base_url), "{link}");
+    assert!(
+        link.get("url").is_none(),
+        "no flag, no persisted hub origin in the file: {link}"
+    );
     assert!(
         link.get("allow_plaintext").is_none() && link.get("token_file").is_none(),
         "no flag, no retired console member in the file: {link}"

@@ -226,6 +226,45 @@ host-return observation remains a canary E-row.
 - Slice-1 follow-ups remain open (§2.1 above): local palette token contract, per-nav-group a11y
   audit, activity crop, icon 20/40 parity.
 
+### 2.2.1 Canary-readiness work (2026-12-18)
+
+Canary preparation found three R0 gaps recorded in the canary plan and upgrade checklist
+(`/mnt/build/lanes24/lf-release-plan.md`, `/mnt/build/lanes24/lf-windows-upgrade.md`, outside the
+repo). The first is fixed in the tree; the second is documented as an operator runbook; the third
+is covered by a real-boot test and still needs the candidate proof:
+
+- **R0-D (retired public origin) — fixed in the tree.** A 2.2.0 device tolerates and ignores a
+  legacy `console.json` `url` (a link naming only retired members is a no-op, not a refused boot),
+  never reports `hub_origin` from local `/session`, and enrollment no longer persists a `url` in
+  `console.json` (the enrollment URL is a one-request argument). `etc\hub-origin.txt` and
+  `SUMMRISE_HUB_ORIGIN` are not read anywhere in the runtime. Evidence: `config::console_file` 65
+  tests, `enroll::tests` 23, `local_entry_scope` 5 (new legacy-data boot test
+  `legacy_console_data_boots_healthy_without_the_retired_origin`: legacy `console.json` with
+  `url=https://console.saisi.online` and an unreachable mesh plus a legacy `{id, token}`
+  credential; `/health` healthy, `/session` has no `hub_origin` and no console origin, and
+  `/api/panel` and `/` carry no console origin), `m5_drill` 4, `local_mcp` 3, clippy exit 0;
+  `check-no-console` still 0 violations / 19 exemptions. This closes the R0-D code gap; RET-4 still
+  needs the canary browser/network capture on 9VH and 84T.
+- **R0-F (84T mesh facts and workspace pin) — runbook added, execution is canary work.**
+  `docs/OPERATIONS.md` gives the supported pre-join path: elevated
+  `summrise-launch --install-service --install … --data … --port … --mesh-broker …
+  --mesh-broker-pin … --mesh-relay …`, then `Restart-Service SummriseLaunch` (the one-shot does
+  not restart a running service), then the page's `Join a group`; no hand edits. It also records
+  the workspace-pin preflight/STOP rule: a node pinned to a different workspace has no supported
+  rebind in 2.2.0, while a legacy unpinned node adopts the host workspace from the control fact.
+  9VH already carries the mesh facts; 84T's preflight and provisioning run in the operator window.
+- **R0-I (2.2.0 boot from legacy data) — covered on Linux; candidate proof pending.** The new
+  real-boot legacy test is the device half of the installer's `--install-version` proof; the
+  Windows probe on a copy of 9VH/84T data remains a canary step and is where a stale credential or
+  cross-workspace pin would surface as a typed STOP.
+- **Still open for the canary (not code):** the operator window and Windows RDP/interactive access;
+  OPS-1 device-row check on vm2 before the first group-host boot; the Authenticode certificate
+  (`WINDOWS_SIGNING_PFX` / `WINDOWS_SIGNING_PFX_PASSWORD` are absent from GitHub Actions, so an
+  Actions build is unsigned and is not a released 2.2.0 artifact under R1); the stale 2.1.0
+  finalize/stage scripts and their failing tests; D9 evidence owner/reviewer/signoff; the real
+  joined-group browser run and `gate:local --only real`; the B7 epoch-rotation decision (D5
+  default: no live rotation).
+
 ### 2.3 Commit, push and deploy state
 
 - Slice 1 is committed on `main` as `d86a90e8` on top of `4e44ad5e` (541 files: page, local MCP,
@@ -256,14 +295,20 @@ host-return observation remains a canary E-row.
    nginx console change), upgrade 9VH and 84T as existing identities, execute every acceptance row
    including Windows interactive tray/titlebar checks and a real joined-group browser run, keep
    `2.1.0` held, and only then plan console teardown (`:443` default-deny guard first). See
-   [the acceptance checklist](2026-12-17-local-first-acceptance.md). **Precondition before vm2's
-   first group-host boot (review OPS-1):** confirm the 2.1.0 workspace's device rows are only the
-   intended members (hub + 9VH + 84T); group-store migration promotes every device row to `Member`,
-   so a stale/CPH/bridge row would become a member. Back up the workspace first and record the row
-   list before and after.
-2. **Release tooling:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts, the two failing
-   Python finalize suites and the installer mirror references; produce the 2.2.0 candidate bundle,
-   upgrade evidence and ledger; update `docs/RELEASE.md`.
+   [the acceptance checklist](2026-12-17-local-first-acceptance.md). R0-D is fixed in the tree and
+   the 84T mesh-facts/workspace-pin runbook is in `docs/OPERATIONS.md` (§2.2.1); the operator window
+   and Windows access are still required for the actual candidate, upgrade, preflight and evidence.
+   **Precondition before vm2's first group-host boot (review OPS-1):** confirm the 2.1.0
+   workspace's device rows are only the intended members (hub + 9VH + 84T); group-store migration
+   promotes every device row to `Member`, so a stale/CPH/bridge row would become a member. Back up
+   the workspace first and record the row list before and after.
+2. **Release tooling and signing:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts, the
+   two failing Python finalize suites and the installer mirror references; produce the 2.2.0
+   candidate bundle, upgrade evidence and ledger; update `docs/RELEASE.md`. **Signing blocker:** the
+   Actions repository has `SUMMRISE_LAUNCHER_SEED`/`SUMMRISE_RELEASE_SEED` but no
+   `WINDOWS_SIGNING_PFX`/`WINDOWS_SIGNING_PFX_PASSWORD`, so an Actions build is unsigned; R1 says a
+   build without both Ed25519 and Authenticode is not released. The operator must supply a
+   certificate or explicitly choose the side-loaded canary route and record the exception.
 3. **Retire the legacy entry/page mode when safe:** old hub-entry runtime/routes/page and the 19
    `check-no-console` allowlist exemptions; adapt or retire the remaining old-entry tests; keep
    `--enroll` only as the `/devices` bootstrap.

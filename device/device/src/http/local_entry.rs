@@ -54,11 +54,12 @@ pub(super) async fn local_health(State(app): State<AppState>) -> Response {
 /// `via: "local"`, `authenticated: true`). There is no sign-in, no cookie and no session store
 /// locally; the loopback listener and the local-workspace trust boundary are the proof.
 ///
-/// `device_id` is this device's own node id (the Ed25519 identity's public hex); `hub_origin`
-/// is present only when an origin was recorded at enrollment/install, as a navigation pointer
-/// the local entry never contacts. `name` is this machine's hostname (best-effort: omitted when
-/// the OS cannot report one) and `version` is the release version the process was started with,
-/// so the page can title the machine and its tray without a second read.
+/// `device_id` is this device's own node id (the Ed25519 identity's public hex). The retired
+/// public console origin is never reported: 2.2.0 has no hub origin, and a stale deployment link
+/// on an upgraded machine must not leak one into this local session. `name` is this machine's
+/// hostname (best-effort: omitted when the OS cannot report one) and `version` is the release
+/// version the process was started with, so the page can title the machine and its tray without
+/// a second read.
 pub(super) async fn local_session(State(app): State<AppState>) -> Response {
     let device_id = crate::identity::load_or_mint(&app.data)
         .ok()
@@ -70,9 +71,6 @@ pub(super) async fn local_session(State(app): State<AppState>) -> Response {
     body.insert("scope".to_owned(), Value::String("local".to_owned()));
     if let Some(device_id) = device_id {
         body.insert("device_id".to_owned(), Value::String(device_id));
-    }
-    if let Some(origin) = &app.hub_origin {
-        body.insert("hub_origin".to_owned(), Value::String(origin.clone()));
     }
     if let Some(name) = local_machine_name() {
         body.insert("name".to_owned(), Value::String(name));

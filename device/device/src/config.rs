@@ -9,8 +9,9 @@
 //! on a bad command line leaves nothing in the event log that a reader can act on.
 //!
 //! S5 P4 removed the device→console link configuration (`--console-url`, `--console-token-file`,
-//! `SUMMRISE_CONSOLE_URL`, `SUMMRISE_CONSOLE_TOKEN_FILE`): a machine reaches the hub over the mesh,
-//! and the persisted deployment link's `url` member is read only as the hub origin.
+//! `SUMMRISE_CONSOLE_URL`, `SUMMRISE_CONSOLE_TOKEN_FILE`): a machine reaches the hub over the mesh.
+//! 2.2.0 also retired the public console origin: a deployment link's `url` member is tolerated and
+//! ignored, and the device reports no hub origin.
 //!
 //! The three release facts are the launcher's reading of the signed baseline sidecar, so a device
 //! updated to a canary build reports `canary` in its state document and `/api/health` rather than

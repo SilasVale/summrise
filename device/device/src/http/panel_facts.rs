@@ -1,8 +1,8 @@
 //! The panel page's facts: one read of every source `/api/panel` answers from.
 //!
-//! [`panel_facts`] gathers the state document, the bounded audit tail, the hub origin and the
-//! session/transaction projections for the rendered page. The page handler and the panel reads
-//! call it; the router in [`crate::http`] mounts them.
+//! [`panel_facts`] gathers the state document, the bounded audit tail, the retired hub origin
+//! (always `None` in 2.2.0) and the session/transaction projections for the rendered page. The
+//! page handler and the panel reads call it; the router in [`crate::http`] mounts them.
 
 use super::*;
 
@@ -28,8 +28,8 @@ pub(super) fn panel_facts(app: &AppState) -> panel::PanelFacts {
         channel: app.release.channel.clone(),
         audit,
         audit_truncated,
-        // The deployment link's `url`, read as the hub origin by the config loader (S5 P4 retired
-        // the console link); the panel's one "linked" fact is that same origin.
+        // Retired: 2.2.0 ignores a legacy deployment link's `url`, so this is `None` and the
+        // panel's "linked" fact is absent on every upgraded or fresh device.
         hub_origin: app.hub_origin.clone(),
         sessions,
         txns,

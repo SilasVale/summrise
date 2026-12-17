@@ -106,7 +106,8 @@ pub const DESIGNATE_HUB_FLAG: &str = "--designate-hub";
 /// The SCM starts the app from a fixed argv and its environment is not settable from
 /// `--install-service`, so a supervised install must carry the mesh's facts (broker, relay, STUN
 /// reflector, pins, shared files root) in a file the app can find from `--data`. The file keeps its
-/// legacy name; S5 P4 retired the console link, and the `url` member is read only as the hub origin
-/// (where the hub entry that enrolled this node lives). The launcher writes it with mode 0600
-/// (Unix); the app refuses a looser one. C5e renames the file and removes the legacy console members.
+/// legacy name; 2.2.0 retired the console link and the public console origin, so a legacy `url`
+/// member is tolerated and ignored rather than becoming a hub origin. The launcher writes it with
+/// mode 0600 (Unix); the app refuses a looser one. A later cleanup renames the file and removes
+/// the legacy console members.
 pub const CONSOLE_FILE: &str = "console.json";

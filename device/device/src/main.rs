@@ -5,15 +5,16 @@
 //! records its start, and serves until it is stopped. When `--mesh-broker` is configured it joins
 //! the mesh, publishes where it can be reached and serves the same MCP surface to a peer (design
 //! §5.2); without it the device is local-only. S5 P4 retired the outbound console channel: a
-//! machine reaches the hub entry over the mesh, and the deployment link's `url` is read only as
-//! the hub origin.
+//! machine reaches the hub over the mesh, and 2.2.0 has no hub origin: a deployment link's retired
+//! `url` member is ignored rather than reported or dialed.
 //! The hidden `--stage` mode runs the stager and hands the release to the launcher — the supervisor's
 //! `swap.request.json` on a pre-versioned install, the launcher's `--apply` under `current.txt` — for
 //! the Windows lifecycle test and for a human reproducing a refusal without an HTTP client. The
 //! hidden `--check-update <url>` mode fetches a signed release document, verifies and stages it, and
 //! makes the same handoff. The `--enroll <hub-entry-url> <code>` mode registers this device through
-//! the hub entry before a supervised install: it writes the enrollment credential
-//! (`console-token.json`) and the deployment link (`console.json`, its `url` the hub origin).
+//! the hub's `POST /devices` before a supervised install: it writes the enrollment credential
+//! (`console-token.json`) and merges the deployment link's mesh/files facts
+//! (`console.json`, no hub origin persisted).
 
 #![forbid(unsafe_code)]
 

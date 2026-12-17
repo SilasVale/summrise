@@ -329,6 +329,36 @@ When a machine is in a group and the group host reports it present, it appears i
 Machines**; choosing it opens **Machine → Terminal**. Presence is derived by the host from mesh
 session state; real-machine presence is still to be observed at the canary.
 
+**Mesh facts on an upgraded Windows device (2.2.0 pre-join runbook).** The group join does not
+deliver mesh facts, and 2.2.0 ignores the retired `url` in `console.json`; never hand-edit the file.
+An upgraded machine whose `<data>\console.json` already carries the workspace mesh record (9VH
+does) needs nothing here. One that does not (84T's preflight) gets the facts from the installed
+2.2.0 launcher, elevated on that machine, after the upgrade and before the page's `Join a group`:
+
+```powershell
+& 'C:\Program Files\Summrise\summrise-launch.exe' --install-service `
+  --install 'C:\Program Files\Summrise' --data 'C:\ProgramData\Summrise' --port 18080 `
+  --mesh-broker 'https://100.85.163.159:8443' --mesh-broker-pin '<broker pin, 64 hex>' `
+  --mesh-relay '100.85.163.159:8444'
+Restart-Service SummriseLaunch
+```
+
+`--install-service` rewrites `<data>\console.json` owner-only with those mesh facts and drops the
+retired `url`/`token_file`/`allow_plaintext` members; running it without the mesh flags leaves an
+existing link untouched. It updates the service configuration but does not restart a running
+service, so restart `SummriseLaunch` and wait for `/health` to report the upgraded version before
+joining. Pass the machine's actual install, data and port from its service record; the broker pin
+is the broker's `--print-pin` value on vm2 (never print a token).
+
+Before joining, record a read-only preflight: the node's `<data>\workspace-pin.json` and the host's
+workspace pin. If the node carries a **different** pinned workspace, STOP — 2.2.0 has no supported
+rebind for a pinned node, and the host's control fact is refused by a node pinned to another
+workspace. A node with no `workspace-pin.json` (legacy unpinned) adopts the host workspace from the
+host's control fact on first contact; record that it was unpinned. A legacy `console-token.json`
+that fails the 2.2.0 boot verification is a typed startup refusal: the installer's
+`--install-version` probe aborts before stopping the old service, so STOP and report it — do not
+delete or hand-edit the credential or the pin file.
+
 ## The mesh broker's key: provisioning and rotation
 
 A client trusts the mesh broker by pinning its Ed25519 public key - there is no CA fallback. The
@@ -397,10 +427,10 @@ it once, and every device enrolled afterwards receives it.
    (`mesh_broker`, `mesh_broker_pin`, `mesh_broker_pin_next`) live in the deployment link
    `<data>\console.json`; the group join does **not** deliver mesh facts, so a joining device must
    already carry the workspace mesh record before it can dial the host. A device that missed the
-   record is updated by editing/redelivering its deployment link (or through the `/devices`
-   enrolment path where that is used); a delivery with no pins removes a stale
-   `mesh_broker_pin`/`_pin_next` (a leftover pin beside a plaintext broker would make the app
-   refuse to start).
+   record gets it from the launcher's `--install-service --mesh-broker … --mesh-broker-pin …
+   --mesh-relay …` one-shot (see "Mesh facts on an upgraded Windows device" above); a delivery
+   with no pins removes a stale `mesh_broker_pin`/`_pin_next` (a leftover pin beside a plaintext
+   broker would make the app refuse to start).
 
 6. Verify per host - there is no fleet-wide configuration read this round. On the group host,
    `hub-acceptance.sh` C1 is the authoritative record check and the broker's `/health` + `mesh`

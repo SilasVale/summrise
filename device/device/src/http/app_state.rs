@@ -29,8 +29,9 @@ pub(crate) struct AppState {
     /// The resolved role of this process (`node` or `hub`): the local entry reports it in
     /// `/health` and answers it in `/session`.
     pub(super) role: crate::config::Role,
-    /// The hub origin recorded at enrollment/install, if any: a navigation pointer the local
-    /// `/session` may carry; the local entry never contacts it.
+    /// The retired public console origin: always `None` in 2.2.0 (a legacy `console.json` `url` is
+    /// ignored), kept on the state for the retained legacy panel surface only. The local `/session`
+    /// never reports it.
     pub(super) hub_origin: Option<String>,
     /// This boot's id, minted with the router. `/activity` cursors carry it, so a page left open
     /// across a device restart cannot mistake the new process's row numbering for the old one's.

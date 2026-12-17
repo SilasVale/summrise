@@ -102,12 +102,19 @@ struct LocalDevice {
 
 impl LocalDevice {
     fn start(label: &str) -> LocalDevice {
+        LocalDevice::start_with(label, |_| {})
+    }
+
+    /// [`LocalDevice::start`] with the data directory seeded before spawn, so a test can boot
+    /// from legacy data a 2.0.50/2.1.0 machine would carry.
+    fn start_with(label: &str, seed: impl FnOnce(&Path)) -> LocalDevice {
         let dir = TempDir::new(label);
         let install = dir.join("install");
         let data = dir.join("data");
         for path in [&install, &data] {
             fs::create_dir_all(path).expect("the fixture directory is creatable");
         }
+        seed(&data);
         let token_path = data.join("token");
         fs::write(&token_path, format!("{}\n", token_hex())).expect("the install token is written");
         #[cfg(unix)]
@@ -253,6 +260,18 @@ fn local_device_id(data: &Path) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Write a fixture file private to its owner, the mode the device requires for deployment facts
+/// and the identity on Unix.
+fn write_owner_only(path: &Path, text: &str) {
+    fs::write(path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|error| panic!("chmod 0600 {}: {error}", path.display()));
+    }
 }
 
 /// This machine's hostname as the local `/session` reports it: `/etc/hostname` first, then
@@ -708,6 +727,67 @@ async fn assert_embedded_page(http: &reqwest::Client, base: &str, version: &str)
 // ---------------------------------------------------------------------------------------------
 // 1. Embedded page + local scope probes
 // ---------------------------------------------------------------------------------------------
+
+/// A 2.2.0 node boots healthy from the legacy data a 2.0.50/2.1.0 machine carries (a deployment
+/// link naming the retired public console plus an unreachable mesh, and a legacy `{id, token}`
+/// credential), and the retired origin never reaches the local page's session or panel reads.
+#[tokio::test]
+async fn legacy_console_data_boots_healthy_without_the_retired_origin() {
+    let device = LocalDevice::start_with("legacy-data", |data| {
+        write_owner_only(&data.join("identity.key"), &"33".repeat(32));
+        let device_id = local_device_id(data);
+        write_owner_only(
+            &data.join("console.json"),
+            &json!({
+                "url": "https://console.saisi.online",
+                "allow_plaintext": true,
+                "token_file": "console-token.json",
+                "mesh_broker": "http://127.0.0.1:1",
+                "mesh_relay": "127.0.0.1:1",
+            })
+            .to_string(),
+        );
+        write_owner_only(
+            &data.join("console-token.json"),
+            &json!({"id": device_id, "token": "11".repeat(32)}).to_string(),
+        );
+    });
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(0)
+        .build()
+        .expect("the HTTP client builds");
+    device.wait_healthy(&http).await;
+    let base = device.url("");
+
+    let (status, _headers, body) = get_raw(&http, &format!("{base}/session")).await;
+    assert_eq!(status, 200, "/session on legacy data");
+    let session = json_of(&body);
+    assert_eq!(session["scope"], "local", "{session}");
+    assert_eq!(
+        session["device_id"],
+        local_device_id(&device.data()),
+        "{session}"
+    );
+    assert!(
+        session.get("hub_origin").is_none(),
+        "the retired hub origin must not reach the local session: {session}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&body).contains("console.saisi.online"),
+        "the retired console origin must not appear in /session"
+    );
+
+    // The local page's snapshot and the embedded page carry no console origin either.
+    for path in ["/api/panel", "/"] {
+        let (status, _headers, body) = get_raw(&http, &format!("{base}{path}")).await;
+        assert_eq!(status, 200, "{path} on legacy data");
+        assert!(
+            !String::from_utf8_lossy(&body).contains("console.saisi.online"),
+            "the retired console origin must not appear in {path}"
+        );
+    }
+}
 
 #[tokio::test]
 async fn the_local_entry_serves_the_embedded_page_in_local_scope_and_hides_the_hub_surfaces() {
