@@ -78,26 +78,6 @@ pub async fn serve(
     // mesh hook before the hub entry binds, so the first group frame a member sends finds it.
     // A store that cannot open is a startup refusal, never a silent downgrade to a device that
     // ignores group frames; a non-hub device installs nothing and answers `group_disabled`.
-    let _group_host: Option<std::sync::Arc<crate::group::GroupHost>> = match &hub {
-        Some(hub) => {
-            let (host, migrated) = crate::group::GroupHost::open(
-                hub.control_state.clone(),
-                Some(std::sync::Arc::clone(&hub.audit_index)),
-                None,
-            )
-            .map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("the group host cannot open: {error}"),
-                )
-            })?;
-            eprintln!("summrise-device: group host attached (migrated={migrated})");
-            let host = std::sync::Arc::new(host);
-            crate::mesh::install_group_host(std::sync::Arc::clone(&host));
-            Some(host)
-        }
-        None => None,
-    };
     // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
     // open run as `interrupted`. The registry exists only after `router_with` returns; arming here
     // also covers the check-update handoff, which calls the same hook directly.

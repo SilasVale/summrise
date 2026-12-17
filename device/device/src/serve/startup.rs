@@ -1145,10 +1145,11 @@ mod tests {
         );
         // The entry bind itself is inside http::serve, after the opened hub is matched.
         const HTTP_SERVE: &str = include_str!("../http/serve.rs");
-        // The hub entry is served by `serve_entry_with_mcp` (the MCP wiring is passed in); the
-        // source-reading check keys on that real call, which contains `entry::serve_entry`.
+        // The hub entry is served by `serve_entry_with_mcp_mode` (the MCP wiring and the group-host
+        // mode are passed in); the source-reading check keys on that real call, which contains
+        // `entry::serve_entry_with_mcp_mode(`.
         let entry = HTTP_SERVE
-            .find("entry::serve_entry_with_mcp(")
+            .find("entry::serve_entry_with_mcp_mode(")
             .expect("http::serve mounts the hub entry");
         let listener = HTTP_SERVE
             .find("let listener = bind(&config).await?;")

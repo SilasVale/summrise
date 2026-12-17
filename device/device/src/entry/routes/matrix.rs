@@ -53,6 +53,9 @@ impl RouteId {
     pub(crate) const HEALTH: RouteId = RouteId::new("health");
     /// The entry-local session probe, named by the code that mounts it.
     pub(crate) const SESSION: RouteId = RouteId::new("session");
+    /// A group host's ingress row for one member page call it forwarded to a target
+    /// (`group.mcp.call`): minted by the member route, recorded by the shared forward path.
+    pub(crate) const GROUP_MCP_CALL: RouteId = RouteId::new("group.mcp.call");
 
     /// Build an id from a static name (const so the matrix can be a `const`).
     const fn new(id: &'static str) -> RouteId {

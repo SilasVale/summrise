@@ -1731,6 +1731,7 @@ async fn control_and_mcp_rows_are_visible_immediately_and_fleet_today_matches_au
         tool: Some("state.get"),
         token_id: Some("tok-1"),
         caller: Some(McpCaller::Client),
+        actor: None,
         trace: &trace,
         txn: None,
         machine_seq: None,

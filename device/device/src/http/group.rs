@@ -44,9 +44,9 @@ use serde_json::{json, Value};
 
 use super::app_state::AppState;
 use super::group_client::{
-    call_group, call_group_to, clear_client_config, is_unreachable, load_client_config,
-    local_group_available, mcp_budget, normalize_peer_id, save_client_config, GroupCallError,
-    GroupClientConfig, ACTION_BUDGET, READ_BUDGET,
+    call_group, call_group_to, clear_client_config, group_request_frame_bytes, is_unreachable,
+    load_client_config, local_group_available, mcp_budget, normalize_peer_id, save_client_config,
+    GroupCallError, GroupClientConfig, ACTION_BUDGET, READ_BUDGET,
 };
 use crate::mcp::MAX_BODY_BYTES;
 
@@ -58,6 +58,25 @@ const MAX_CODE_CHARS: usize = 128;
 const MAX_ID_CHARS: usize = 256;
 /// The fleet token shape: `srm_` plus 64 lowercase hex characters.
 const FLEET_TOKEN_LEN: usize = 68;
+/// The mesh frame cap for one group request: the `{"group":{"op":"mcp",…}}` envelope the group
+/// client sends in one `Frame`. A request whose frame would exceed it can never reach the host,
+/// so both MCP routes answer `413 payload_too_large` before dialing instead of reporting the
+/// deterministic size refusal as a retryable host outage.
+const GROUP_FRAME_LIMIT: usize = summrise_mesh::frame::MAX_FRAME_BYTES;
+/// The sentence both MCP routes and the host hook use for a request over the group frame cap.
+const GROUP_FRAME_LIMIT_MESSAGE: &str =
+    "the request is larger than the 1 MiB group MCP frame limit; use local /mcp or the host for larger calls";
+/// The challenge the aggregate door sends when it was given a credential it does not accept;
+/// the gateway attaches it to every relayed 401 so the AI client sees the same challenge.
+const INVALID_TOKEN_CHALLENGE: &str = "Bearer realm=\"summrise-console\", error=\"invalid_token\"";
+/// The challenge for a request that presented no bearer at all.
+const BEARER_CHALLENGE: &str = "Bearer realm=\"summrise-console\"";
+
+/// The serialized group request frame size when it would not fit one 1 MiB mesh frame.
+fn group_mcp_frame_over_budget(params: &Value) -> Option<usize> {
+    let bytes = group_request_frame_bytes("mcp", params);
+    (bytes > GROUP_FRAME_LIMIT).then_some(bytes)
+}
 
 // ── Wire helpers ─────────────────────────────────────────────────────────────────────────────
 
@@ -86,21 +105,38 @@ fn group_error(status: StatusCode, code: &str, message: impl Into<String>) -> Re
 fn host_status(code: &str) -> StatusCode {
     match code {
         // Authority refusals: the page maps 403 to "only a group admin can do that".
-        "admin_required" | "not_a_member" | "workspace_policy_denied" | "ambiguous_device"
-        | "device_not_permitted" | "forbidden" | "not_permitted" => StatusCode::FORBIDDEN,
+        "admin_required"
+        | "not_a_member"
+        | "workspace_policy_denied"
+        | "ambiguous_device"
+        | "device_not_permitted"
+        | "forbidden"
+        | "not_permitted" => StatusCode::FORBIDDEN,
         // A registered device with no group role yet / not in the host workspace.
         "not_enrolled" => StatusCode::CONFLICT,
         // State conflicts and last-admin/host guards.
-        "too_many_codes" | "too_many_tokens" | "last_admin" | "host_protected"
-        | "already_member" | "already_admin" | "not_joined" | "group_host_required" => {
-            StatusCode::CONFLICT
-        }
+        "too_many_codes"
+        | "too_many_tokens"
+        | "last_admin"
+        | "host_protected"
+        | "already_member"
+        | "already_admin"
+        | "not_joined"
+        | "group_host_required" => StatusCode::CONFLICT,
         // Malformed input.
-        "invalid_request" | "invalid_code" | "invalid_name" | "invalid_host" | "invalid_limit"
-        | "name_empty" | "name_too_long" | "empty_tools" | "unknown_tool" | "device_required"
-        | "ambiguous_scope" | "device_in_wrapper" | "unsupported_authority" => {
-            StatusCode::BAD_REQUEST
-        }
+        "invalid_request"
+        | "invalid_code"
+        | "invalid_name"
+        | "invalid_host"
+        | "invalid_limit"
+        | "name_empty"
+        | "name_too_long"
+        | "empty_tools"
+        | "unknown_tool"
+        | "device_required"
+        | "ambiguous_scope"
+        | "device_in_wrapper"
+        | "unsupported_authority" => StatusCode::BAD_REQUEST,
         "payload_too_large" | "frame_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
         // A missing target (anti-oracle: one status for unknown/removed).
         "no_such_machine" | "no_such_token" | "unknown_device" | "no_such_device" => {
@@ -109,8 +145,15 @@ fn host_status(code: &str) -> StatusCode {
         // Storage/control faults.
         "storage_error" | "unknown_op" => StatusCode::INTERNAL_SERVER_ERROR,
         // Live but unusable upstream or an unavailable capability.
-        "control_unavailable" | "audit_unavailable" | "mcp_unavailable" | "unavailable"
-        | "offline" | "no_route" | "not_connected" | "host_unreachable" | "group_disabled"
+        "control_unavailable"
+        | "audit_unavailable"
+        | "mcp_unavailable"
+        | "unavailable"
+        | "offline"
+        | "no_route"
+        | "not_connected"
+        | "host_unreachable"
+        | "group_disabled"
         | "group_host_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         // A dial or the target answered badly.
         "unreachable" | "bad_gateway" | "dial_failed" | "malformed_answer" => {
@@ -132,7 +175,9 @@ fn group_failure(error: GroupCallError) -> Response {
         );
     }
     match &error {
-        GroupCallError::NoConfig => group_error(StatusCode::CONFLICT, "not_joined", error.message()),
+        GroupCallError::NoConfig => {
+            group_error(StatusCode::CONFLICT, "not_joined", error.message())
+        }
         GroupCallError::Protocol(_) => {
             group_error(StatusCode::BAD_GATEWAY, "group_protocol", error.message())
         }
@@ -150,19 +195,21 @@ fn group_failure(error: GroupCallError) -> Response {
 /// page shows ("use /api/local/mcp for this machine"); a host refusal keeps its own status and
 /// sentence inside the same error object the terminal body classifier reads.
 fn mcp_failure(error: GroupCallError) -> Response {
+    // No mesh, a timeout/dial failure, or a host that is not serving group RPC yet (boot window /
+    // no group backend) is the page's one `host_unreachable` answer with the read budget's bound.
+    if is_unreachable(&error) {
+        return group_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "host_unreachable",
+            error.message(),
+        );
+    }
     match &error {
         GroupCallError::NoConfig => group_error(
             StatusCode::CONFLICT,
             "not_joined",
             "this device is not in a group; use /api/local/mcp for this machine",
         ),
-        GroupCallError::NoMesh | GroupCallError::Timeout | GroupCallError::Unreachable(_) => {
-            group_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host_unreachable",
-                error.message(),
-            )
-        }
         GroupCallError::Protocol(_) => {
             group_error(StatusCode::BAD_GATEWAY, "group_protocol", error.message())
         }
@@ -170,11 +217,15 @@ fn mcp_failure(error: GroupCallError) -> Response {
             let status = host_status(code);
             group_error(status, code, error.message())
         }
+        GroupCallError::NoMesh | GroupCallError::Timeout | GroupCallError::Unreachable(_) => {
+            unreachable!("the is_unreachable branch returned above")
+        }
     }
 }
 
 /// Parse one JSON request body into an object; a body that is not a JSON object is the route's
 /// closed 400.
+#[allow(clippy::result_large_err)]
 fn parse_json_object(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response> {
     let value: Value = serde_json::from_slice(body).map_err(|_| {
         group_error(
@@ -194,6 +245,7 @@ fn parse_json_object(body: &Bytes) -> Result<serde_json::Map<String, Value>, Res
 }
 
 /// Validate a group or token name: trimmed, 1..=64 characters, no control characters.
+#[allow(clippy::result_large_err)]
 fn parse_name(object: &serde_json::Map<String, Value>, what: &str) -> Result<String, Response> {
     let name = object
         .get("name")
@@ -226,6 +278,7 @@ fn parse_name(object: &serde_json::Map<String, Value>, what: &str) -> Result<Str
 
 /// Validate a one-time join/pairing code carried in a request body: present, trimmed, bounded,
 /// no whitespace or control characters inside.
+#[allow(clippy::result_large_err)]
 fn parse_code(object: &serde_json::Map<String, Value>, what: &str) -> Result<String, Response> {
     let code = object
         .get("code")
@@ -279,7 +332,11 @@ fn reachable_status(app: &AppState, result: &Value, host_peer_id: &str) -> Value
     let role = result
         .get("role")
         .and_then(Value::as_str)
-        .or_else(|| nested.and_then(|group| group.get("role")).and_then(Value::as_str))
+        .or_else(|| {
+            nested
+                .and_then(|group| group.get("role"))
+                .and_then(Value::as_str)
+        })
         .unwrap_or("member")
         .to_owned();
     let id = nested
@@ -451,7 +508,12 @@ pub(super) async fn group_status(State(app): State<AppState>) -> Response {
                     .get("hub_peer_id")
                     .and_then(Value::as_str)
                     .and_then(normalize_peer_id)
-                    .or_else(|| result.pointer("/group/host").and_then(Value::as_str).and_then(normalize_peer_id))
+                    .or_else(|| {
+                        result
+                            .pointer("/group/host")
+                            .and_then(Value::as_str)
+                            .and_then(normalize_peer_id)
+                    })
                     .or_else(|| load_client_config(&app.data).map(|config| config.host_peer_id))
                     .or_else(|| this_device_id(&app))
                     .unwrap_or_default();
@@ -459,7 +521,10 @@ pub(super) async fn group_status(State(app): State<AppState>) -> Response {
                     .pointer("/group/name")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                let role = result.get("role").and_then(Value::as_str).map(str::to_owned);
+                let role = result
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 persist_config(&app, &host, name.as_deref(), role.as_deref(), true);
                 json_ok(reachable_status(&app, &result, &host))
             }
@@ -479,7 +544,10 @@ pub(super) async fn group_status(State(app): State<AppState>) -> Response {
                 .pointer("/group/name")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let role = result.get("role").and_then(Value::as_str).map(str::to_owned);
+            let role = result
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             persist_config(
                 &app,
                 &config.host_peer_id,
@@ -731,7 +799,13 @@ pub(super) async fn group_create(State(app): State<AppState>, body: Bytes) -> Re
         .and_then(Value::as_str)
         .map(str::to_owned);
     let role = after.get("role").and_then(Value::as_str).map(str::to_owned);
-    persist_config(&app, &host, confirmed_name.as_deref(), role.as_deref(), true);
+    persist_config(
+        &app,
+        &host,
+        confirmed_name.as_deref(),
+        role.as_deref(),
+        true,
+    );
     json_ok(reachable_status(&app, &after, &host))
 }
 
@@ -1027,10 +1101,17 @@ fn relay_mcp_result(result: Value) -> Response {
         if let Some(status) = object.get("status").and_then(Value::as_u64) {
             let status = StatusCode::from_u16(status as u16).unwrap_or(StatusCode::BAD_GATEWAY);
             if let Some(body) = object.get("body") {
-                return telemetry_body(status, body, object.get("content_type").and_then(Value::as_str));
+                return telemetry_body(
+                    status,
+                    body,
+                    object.get("content_type").and_then(Value::as_str),
+                );
             }
         }
-        if object.contains_key("jsonrpc") || object.contains_key("result") || object.contains_key("error") {
+        if object.contains_key("jsonrpc")
+            || object.contains_key("result")
+            || object.contains_key("error")
+        {
             return json_ok(result);
         }
     }
@@ -1089,7 +1170,9 @@ pub(super) async fn group_mcp(
             return group_error(
                 StatusCode::BAD_REQUEST,
                 "unsupported_authority",
-                format!("the page's group proxy takes no {key} field; the mesh peer is the authority"),
+                format!(
+                    "the page's group proxy takes no {key} field; the mesh peer is the authority"
+                ),
             );
         }
     }
@@ -1098,7 +1181,10 @@ pub(super) async fn group_mcp(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if device.is_empty() || device.chars().count() > MAX_ID_CHARS || device.chars().any(char::is_control) {
+    if device.is_empty()
+        || device.chars().count() > MAX_ID_CHARS
+        || device.chars().any(char::is_control)
+    {
         return group_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -1132,8 +1218,19 @@ pub(super) async fn group_mcp(
     if request.get("id").is_none() {
         return StatusCode::ACCEPTED.into_response();
     }
-    let budget = mcp_budget(request);
     let params = json!({ "device": device, "request": request, "page": true });
+    // The request rides one group frame: refuse what cannot fit before dialing (413), rather than
+    // letting the mesh frame cap surface as a retryable host outage.
+    if let Some(bytes) = group_mcp_frame_over_budget(&params) {
+        return group_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!(
+                "{GROUP_FRAME_LIMIT_MESSAGE} (the group request frame is {bytes} bytes; the limit is {GROUP_FRAME_LIMIT})"
+            ),
+        );
+    }
+    let budget = mcp_budget(request);
     match call_group(&app, "mcp", params, budget).await {
         Ok(result) => relay_mcp_result(result),
         Err(error) => mcp_failure(error),
@@ -1144,7 +1241,11 @@ pub(super) async fn group_mcp(
 
 /// A `WWW-Authenticate` challenge plus the `/mcp/all` closed error body.
 fn gateway_unauthorized(challenge: &str, code: &str, message: &str) -> Response {
-    let mut response = (StatusCode::UNAUTHORIZED, Json(json!({ "error": code, "message": message }))).into_response();
+    let mut response = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": code, "message": message })),
+    )
+        .into_response();
     if let Ok(value) = HeaderValue::from_str(challenge) {
         response
             .headers_mut()
@@ -1190,7 +1291,10 @@ fn content_type_is_json(headers: &HeaderMap) -> bool {
 
 /// Accept must allow JSON; an absent Accept is `*/*` by HTTP's rule.
 fn accept_allows_json(headers: &HeaderMap) -> bool {
-    let Some(accept) = headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()) else {
+    let Some(accept) = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+    else {
         return true;
     };
     accept.split(',').any(|media| {
@@ -1203,27 +1307,28 @@ fn accept_allows_json(headers: &HeaderMap) -> bool {
 
 /// Validate the fleet token's **shape** only: `Authorization: Bearer srm_<64 lowercase hex>`.
 /// The host validates the record, epoch and scope. A token value is never echoed or logged.
+#[allow(clippy::result_large_err)]
 fn fleet_bearer(headers: &HeaderMap) -> Result<String, Response> {
     let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
     else {
         return Err(gateway_unauthorized(
-            "Bearer realm=\"summrise-console\"",
+            BEARER_CHALLENGE,
             "unauthorized",
             "this is the MCP door at /mcp/all; the request carried no bearer token. Send a fleet token (srm_…) as \"Authorization: Bearer …\"",
         ));
     };
     let Some((scheme, token)) = value.split_once(' ') else {
         return Err(gateway_unauthorized(
-            "Bearer realm=\"summrise-console\"",
+            BEARER_CHALLENGE,
             "unauthorized",
             "this is the MCP door at /mcp/all; the Authorization header is not a Bearer token. Send a fleet token (srm_…) as \"Authorization: Bearer …\"",
         ));
     };
     if !scheme.eq_ignore_ascii_case("bearer") || token.trim().is_empty() {
         return Err(gateway_unauthorized(
-            "Bearer realm=\"summrise-console\"",
+            BEARER_CHALLENGE,
             "unauthorized",
             "this is the MCP door at /mcp/all; the Authorization header is not a Bearer token. Send a fleet token (srm_…) as \"Authorization: Bearer …\"",
         ));
@@ -1236,7 +1341,7 @@ fn fleet_bearer(headers: &HeaderMap) -> Result<String, Response> {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     if !well_formed {
         return Err(gateway_unauthorized(
-            "Bearer realm=\"summrise-console\", error=\"invalid_token\"",
+            INVALID_TOKEN_CHALLENGE,
             "unauthorized",
             "this is the MCP door at /mcp/all; the bearer value is not a fleet token (srm_…). Send a fleet token (srm_…) as \"Authorization: Bearer …\"",
         ));
@@ -1263,11 +1368,7 @@ fn gateway_host_failure(code: &str, message: &str) -> Response {
             | "not_an_aggregate_token"
     );
     if token_family {
-        let mut response = gateway_unauthorized(
-            "Bearer realm=\"summrise-console\", error=\"invalid_token\"",
-            "unauthorized",
-            message,
-        );
+        let mut response = gateway_unauthorized(INVALID_TOKEN_CHALLENGE, "unauthorized", message);
         *response.status_mut() = StatusCode::UNAUTHORIZED;
         return response;
     }
@@ -1283,39 +1384,68 @@ fn gateway_host_failure(code: &str, message: &str) -> Response {
 }
 
 fn gateway_failure(error: GroupCallError) -> Response {
+    // A host that is down, times out, or is not serving group RPC yet (boot window / no group
+    // backend) is one retryable `host_unreachable`, never "not joined" or a host-specific code.
+    if is_unreachable(&error) {
+        return gateway_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "host_unreachable",
+            error.message(),
+        );
+    }
     match &error {
         GroupCallError::NoConfig => gateway_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "not_joined",
             "this device is not in a group; /mcp/all needs the group host",
         ),
-        GroupCallError::NoMesh | GroupCallError::Timeout | GroupCallError::Unreachable(_) => {
-            gateway_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host_unreachable",
-                error.message(),
-            )
+        GroupCallError::Protocol(_) => {
+            gateway_error(StatusCode::BAD_GATEWAY, "group_protocol", error.message())
         }
-        GroupCallError::Protocol(_) => gateway_error(
-            StatusCode::BAD_GATEWAY,
-            "group_protocol",
-            error.message(),
-        ),
         GroupCallError::Host { code, message } => gateway_host_failure(code, message),
+        GroupCallError::NoMesh | GroupCallError::Timeout | GroupCallError::Unreachable(_) => {
+            unreachable!("the is_unreachable branch returned above")
+        }
     }
 }
 
 /// Turn the host's `mcp` result into the gateway's HTTP response: a host `{status, body,
-/// content_type}` answer is relayed byte-for-byte in meaning; a raw JSON-RPC object is `200` JSON.
+/// content_type}` answer is relayed byte-for-byte in meaning (status, JSON or text body and
+/// content type), with the aggregate door's `invalid_token` challenge on any 401; a raw JSON-RPC
+/// object is `200` JSON.
 fn gateway_result(result: Value) -> Response {
     if let Some(object) = result.as_object() {
         if let Some(status) = object.get("status").and_then(Value::as_u64) {
             let status = StatusCode::from_u16(status as u16).unwrap_or(StatusCode::BAD_GATEWAY);
             if let Some(body) = object.get("body") {
-                return telemetry_body(status, body, object.get("content_type").and_then(Value::as_str));
+                let mut response = telemetry_body(
+                    status,
+                    body,
+                    object.get("content_type").and_then(Value::as_str),
+                );
+                if status == StatusCode::UNAUTHORIZED {
+                    response.headers_mut().insert(
+                        header::WWW_AUTHENTICATE,
+                        HeaderValue::from_static(INVALID_TOKEN_CHALLENGE),
+                    );
+                }
+                // The aggregate door's 503 carries `Retry-After` (from `retry_after_ms`); the
+                // hook relays only the body, so the gateway restores the header from the body.
+                if status == StatusCode::SERVICE_UNAVAILABLE {
+                    if let Some(ms) = body.get("retry_after_ms").and_then(Value::as_u64) {
+                        let seconds = ms.div_ceil(1_000).max(1).to_string();
+                        if let Ok(value) = HeaderValue::from_str(&seconds) {
+                            response.headers_mut().insert(header::RETRY_AFTER, value);
+                        }
+                    }
+                }
+                return response;
             }
         }
-        if object.contains_key("jsonrpc") || object.contains_key("result") || object.contains_key("error") {
+        if object.contains_key("jsonrpc")
+            || object.contains_key("result")
+            || object.contains_key("error")
+        {
             return json_ok(result);
         }
     }
@@ -1343,7 +1473,9 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
             return gateway_error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
-                format!("the request body is {declared} bytes; the /mcp/all limit is {MAX_BODY_BYTES}"),
+                format!(
+                    "the request body is {declared} bytes; the /mcp/all limit is {MAX_BODY_BYTES}"
+                ),
             );
         }
     }
@@ -1393,13 +1525,25 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
     // Parse and shape-check the JSON-RPC request before dialing.
     let request: Value = match serde_json::from_slice(&bytes) {
         Ok(request) => request,
-        Err(_) => return jsonrpc_failure(StatusCode::BAD_REQUEST, Value::Null, -32700, "parse error"),
+        Err(_) => {
+            return jsonrpc_failure(StatusCode::BAD_REQUEST, Value::Null, -32700, "parse error")
+        }
     };
     let Some(object) = request.as_object() else {
-        return jsonrpc_failure(StatusCode::BAD_REQUEST, Value::Null, -32600, "invalid request");
+        return jsonrpc_failure(
+            StatusCode::BAD_REQUEST,
+            Value::Null,
+            -32600,
+            "invalid request",
+        );
     };
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return jsonrpc_failure(StatusCode::BAD_REQUEST, Value::Null, -32600, "invalid request");
+        return jsonrpc_failure(
+            StatusCode::BAD_REQUEST,
+            Value::Null,
+            -32600,
+            "invalid request",
+        );
     }
     let Some(id) = object.get("id").cloned() else {
         // A notification has no response and no work; accept it as the aggregate door does.
@@ -1415,6 +1559,17 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
         "request": request,
         "page": false,
     });
+    // The forward rides one group frame: a request that cannot fit is a closed 413, never a
+    // retryable host outage.
+    if let Some(bytes) = group_mcp_frame_over_budget(&params) {
+        return gateway_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!(
+                "{GROUP_FRAME_LIMIT_MESSAGE} (the group request frame is {bytes} bytes; the limit is {GROUP_FRAME_LIMIT})"
+            ),
+        );
+    }
     match call_group(&app, "mcp", params, budget).await {
         Ok(result) => gateway_result(result),
         Err(error) => gateway_failure(error),
@@ -1552,6 +1707,53 @@ mod tests {
         })
     }
 
+    /// Send one request and read its status, headers and JSON body (the shared `send` helper
+    /// drops the headers a 401 challenge / content-type / Retry-After assertion needs).
+    async fn send_with_headers(
+        app: axum::Router,
+        request: HttpRequest<Body>,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let response = app.oneshot(request).await.expect("the router answers");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 16 << 20)
+            .await
+            .expect("the body is readable");
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("the body is JSON")
+        };
+        (status, headers, value)
+    }
+
+    /// One page MCP request body with `pad` `x` bytes in the arguments, and the exact group
+    /// `mcp` params `/api/group/mcp` builds from it.
+    fn page_pad_request(pad: usize) -> (Value, Value) {
+        let mut request = rpc_call();
+        request["params"]["arguments"]["pad"] = json!("x".repeat(pad));
+        let body = json!({ "device_id": member_peer(), "request": request });
+        let params = json!({ "device": member_peer(), "request": request, "page": true });
+        (body, params)
+    }
+
+    /// One gateway request with `pad` `x` bytes in the arguments, and the exact group `mcp` params
+    /// `/mcp/all` builds from it.
+    fn gateway_pad_request(pad: usize, token: &str) -> (Value, Value) {
+        let mut request = rpc_call();
+        request["params"]["arguments"]["pad"] = json!("x".repeat(pad));
+        let params = json!({ "fleet_token": token, "request": request, "page": false });
+        (request, params)
+    }
+
+    /// The largest argument pad whose exact group request frame (with the widest `u64` id) still
+    /// fits the 1 MiB mesh frame cap: the just-below boundary of the routes' frame pre-check.
+    fn just_below_frame_cap(params_at_zero: &Value) -> usize {
+        let base = group_request_frame_bytes("mcp", params_at_zero);
+        assert!(base < GROUP_FRAME_LIMIT, "the empty request fits: {base}");
+        GROUP_FRAME_LIMIT - base
+    }
+
     // ── Status ──────────────────────────────────────────────────────────────────────────────
 
     #[tokio::test]
@@ -1665,10 +1867,10 @@ mod tests {
         let dialed = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let recorded = Arc::clone(&dialed);
         set_test_dial(Arc::new(move |host, request| {
-            recorded
-                .lock()
-                .unwrap()
-                .push((host.to_owned(), request["group"]["op"].as_str().unwrap_or("").to_owned()));
+            recorded.lock().unwrap().push((
+                host.to_owned(),
+                request["group"]["op"].as_str().unwrap_or("").to_owned(),
+            ));
             Ok(host_status_result())
         }));
 
@@ -1717,7 +1919,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(answer["error"]["code"], "group_host_required", "{answer}");
-        assert!(answer["message"].as_str().is_some_and(|m| !m.is_empty()), "{answer}");
+        assert!(
+            answer["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "{answer}"
+        );
         assert!(load_client_config(&fixture.config.data).is_none());
     }
 
@@ -1741,9 +1946,12 @@ mod tests {
                     Some(ok("status", result))
                 }
                 "rename" => {
-                    seen.lock()
-                        .unwrap()
-                        .push(request["group"]["params"]["name"].as_str().unwrap_or("").to_owned());
+                    seen.lock().unwrap().push(
+                        request["group"]["params"]["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned(),
+                    );
                     Some(ok("rename", json!({ "name": "Home" })))
                 }
                 other => panic!("unexpected op {other}"),
@@ -1774,10 +1982,10 @@ mod tests {
         let recorded = Arc::clone(&dialed);
         let host_in_reply = host.clone();
         set_test_dial(Arc::new(move |target, request| {
-            recorded.lock().unwrap().push((
-                target.to_owned(),
-                request["group"]["params"].clone(),
-            ));
+            recorded
+                .lock()
+                .unwrap()
+                .push((target.to_owned(), request["group"]["params"].clone()));
             Ok(json!({
                 "joined": true,
                 "role": "member",
@@ -1791,7 +1999,10 @@ mod tests {
         // Bad address shape and a missing code are refused before any dial.
         let (status, answer) = send(
             fixture.app(),
-            post_json("/api/group/join", json!({ "host": "100.85.163.159:8443", "code": "abc" })),
+            post_json(
+                "/api/group/join",
+                json!({ "host": "100.85.163.159:8443", "code": "abc" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -1803,12 +2014,18 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
         assert_eq!(answer["error"]["code"], "invalid_code", "{answer}");
-        assert!(dialed.lock().unwrap().is_empty(), "no dial for malformed join input");
+        assert!(
+            dialed.lock().unwrap().is_empty(),
+            "no dial for malformed join input"
+        );
 
         // A well-formed join dials the named host with {code} and saves the confirmed facts.
         let (status, answer) = send(
             fixture.app(),
-            post_json("/api/group/join", json!({ "host": host, "code": "0123456789abcdef0123456789abcdef" })),
+            post_json(
+                "/api/group/join",
+                json!({ "host": host, "code": "0123456789abcdef0123456789abcdef" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1831,7 +2048,10 @@ mod tests {
         // The `host_peer_id` alias is accepted too.
         let (status, answer) = send(
             fixture.app(),
-            post_json("/api/group/join", json!({ "host_peer_id": host, "code": "0123456789abcdef0123456789abcdef" })),
+            post_json(
+                "/api/group/join",
+                json!({ "host_peer_id": host, "code": "0123456789abcdef0123456789abcdef" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1849,7 +2069,10 @@ mod tests {
         }));
         let (status, answer) = send(
             fixture.app(),
-            post_json("/api/group/join", json!({ "host": host_peer(), "code": "abc123" })),
+            post_json(
+                "/api/group/join",
+                json!({ "host": host_peer(), "code": "abc123" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
@@ -1875,13 +2098,21 @@ mod tests {
             recorded.lock().unwrap().push((op.clone(), params.clone()));
             let result = match op.as_str() {
                 "status" => host_status_result(),
-                "enroll" => json!({ "code": "0123456789abcdef0123456789abcdef", "expires_at_ms": 1_700_000_600_000u64 }),
-                "pair" => json!({ "code": "fedcba9876543210fedcba9876543210", "expires_at_ms": 1_700_000_300_000u64 }),
+                "enroll" => {
+                    json!({ "code": "0123456789abcdef0123456789abcdef", "expires_at_ms": 1_700_000_600_000u64 })
+                }
+                "pair" => {
+                    json!({ "code": "fedcba9876543210fedcba9876543210", "expires_at_ms": 1_700_000_300_000u64 })
+                }
                 "pair.redeem" => json!({ "role": "admin" }),
                 "rename" => json!({ "name": params["name"].clone() }),
                 "leave" => json!({ "left": true, "role": "member" }),
-                "machines.remove" => json!({ "removed": params["device"].clone(), "control_removed": true }),
-                "epoch" => json!({ "epoch": 7, "grant_epoch": 7, "state": "active", "custody": "host", "updated_at_ms": 1_700_000_000_000u64 }),
+                "machines.remove" => {
+                    json!({ "removed": params["device"].clone(), "control_removed": true })
+                }
+                "epoch" => {
+                    json!({ "epoch": 7, "grant_epoch": 7, "state": "active", "custody": "host", "updated_at_ms": 1_700_000_000_000u64 })
+                }
                 "fleet" => json!({ "machines": [], "online": 0, "total": 0 }),
                 "tokens.list" => json!({ "tokens": [] }),
                 "tokens.revoke" => json!({ "revoked": true, "id": params["id"].clone() }),
@@ -1895,17 +2126,26 @@ mod tests {
         // enroll / pair: minted code + the host's peer id on the page's Host address line.
         let (status, answer) = send(app.clone(), post_json("/api/group/enroll", json!({}))).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["code"], "0123456789abcdef0123456789abcdef", "{answer}");
+        assert_eq!(
+            answer["code"], "0123456789abcdef0123456789abcdef",
+            "{answer}"
+        );
         assert_eq!(answer["host"], host_peer(), "{answer}");
         let (status, answer) = send(app.clone(), post_json("/api/group/pair", json!({}))).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["code"], "fedcba9876543210fedcba9876543210", "{answer}");
+        assert_eq!(
+            answer["code"], "fedcba9876543210fedcba9876543210",
+            "{answer}"
+        );
         assert_eq!(answer["host"], host_peer(), "{answer}");
 
         // pair.redeem promotes the cached role to admin.
         let (status, answer) = send(
             app.clone(),
-            post_json("/api/group/pair/redeem", json!({ "code": "fedcba9876543210fedcba9876543210" })),
+            post_json(
+                "/api/group/pair/redeem",
+                json!({ "code": "fedcba9876543210fedcba9876543210" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1952,16 +2192,32 @@ mod tests {
         assert!(load_client_config(&fixture.config.data).is_none());
 
         // The proxy sent exactly the contract ops/params (the host owns gates and audit).
-        let ops: Vec<String> = seen.lock().unwrap().iter().map(|(op, _)| op.clone()).collect();
+        let ops: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(op, _)| op.clone())
+            .collect();
         assert_eq!(
             ops,
             vec![
-                "enroll", "status", "pair", "pair.redeem", "rename", "epoch", "tokens.list",
-                "tokens.revoke", "machines.remove", "leave",
+                "enroll",
+                "status",
+                "pair",
+                "pair.redeem",
+                "rename",
+                "epoch",
+                "tokens.list",
+                "tokens.revoke",
+                "machines.remove",
+                "leave",
             ]
         );
         let calls = seen.lock().unwrap().clone();
-        assert_eq!(calls[3].1, json!({ "code": "fedcba9876543210fedcba9876543210" }));
+        assert_eq!(
+            calls[3].1,
+            json!({ "code": "fedcba9876543210fedcba9876543210" })
+        );
         assert_eq!(calls[4].1, json!({ "name": "Home" }));
         assert_eq!(calls[7].1, json!({ "id": "tok-9" }));
         assert_eq!(calls[8].1, json!({ "device": device }));
@@ -1985,7 +2241,9 @@ mod tests {
         let (status, answer) = send(app.clone(), post_json("/api/group/enroll", json!({}))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(answer["error"]["code"], "admin_required", "{answer}");
-        assert!(answer["message"].as_str().is_some_and(|m| m.contains("only a group admin")));
+        assert!(answer["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("only a group admin")));
 
         let (status, answer) = send(app.clone(), post_json("/api/group/leave", json!({}))).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
@@ -2002,11 +2260,22 @@ mod tests {
         let fixture = ported_fixture("group-unreachable");
         write_member_config(&fixture, Some("Local"));
         let app = fixture.app();
-        for route in ["/api/group/fleet", "/api/group/audit", "/api/group/tokens", "/api/group/epoch"] {
+        for route in [
+            "/api/group/fleet",
+            "/api/group/audit",
+            "/api/group/tokens",
+            "/api/group/epoch",
+        ] {
             let (status, answer) = send(app.clone(), get(route, None)).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}: {answer}");
-            assert_eq!(answer["error"]["code"], "host_unreachable", "{route}: {answer}");
-            assert!(answer["error"]["message"].as_str().is_some(), "{route}: {answer}");
+            assert_eq!(
+                answer["error"]["code"], "host_unreachable",
+                "{route}: {answer}"
+            );
+            assert!(
+                answer["error"]["message"].as_str().is_some(),
+                "{route}: {answer}"
+            );
         }
         let (status, answer) = send(app.clone(), post_json("/api/group/enroll", json!({}))).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
@@ -2047,11 +2316,18 @@ mod tests {
         let app = fixture.app();
         let (status, answer) = send(
             app.clone(),
-            post_json("/api/group/tokens", json!({ "name": "workstation agent", "allow_destructive": true })),
+            post_json(
+                "/api/group/tokens",
+                json!({ "name": "workstation agent", "allow_destructive": true }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["token"], format!("srm_{}", "cd".repeat(32)), "{answer}");
+        assert_eq!(
+            answer["token"],
+            format!("srm_{}", "cd".repeat(32)),
+            "{answer}"
+        );
         assert_eq!(answer["name"], "workstation agent", "{answer}");
 
         let calls = seen.lock().unwrap().clone();
@@ -2077,7 +2353,8 @@ mod tests {
 
         // A blank name is refused before any host call.
         let before = seen.lock().unwrap().len();
-        let (status, answer) = send(app, post_json("/api/group/tokens", json!({ "name": "  " }))).await;
+        let (status, answer) =
+            send(app, post_json("/api/group/tokens", json!({ "name": "  " }))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
         assert_eq!(answer["error"]["code"], "invalid_name", "{answer}");
         assert_eq!(seen.lock().unwrap().len(), before);
@@ -2093,7 +2370,9 @@ mod tests {
             match op {
                 // The fleet read is member-allowed, so the proxy reaches the mint and the host
                 // refuses the admin-only op.
-                "fleet" => Ok(json!({ "machines": [ { "id": host_peer() } ], "online": 1, "total": 1 })),
+                "fleet" => {
+                    Ok(json!({ "machines": [ { "id": host_peer() } ], "online": 1, "total": 1 }))
+                }
                 _ => host_refusal("admin_required", "only a group admin can mint tokens"),
             }
         }));
@@ -2133,14 +2412,20 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer, rpc_answer, "the target's JSON-RPC answer crosses unchanged");
+        assert_eq!(
+            answer, rpc_answer,
+            "the target's JSON-RPC answer crosses unchanged"
+        );
         let calls = seen.lock().unwrap().clone();
         assert_eq!(calls.len(), 1);
         let group = &calls[0]["group"];
         assert_eq!(group["op"], "mcp");
         assert_eq!(group["params"]["device"], member_peer());
         assert_eq!(group["params"]["page"], true);
-        assert!(group["params"].get("fleet_token").is_none(), "page calls carry no AI token");
+        assert!(
+            group["params"].get("fleet_token").is_none(),
+            "page calls carry no AI token"
+        );
         assert_eq!(group["params"]["request"], rpc_call());
     }
 
@@ -2152,7 +2437,10 @@ mod tests {
         let count = Arc::clone(&dialed);
         set_test_local_call(Arc::new(move |_| {
             *count.lock().unwrap() += 1;
-            Some(ok("mcp", json!({ "jsonrpc": "2.0", "id": 1, "result": {} })))
+            Some(ok(
+                "mcp",
+                json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
+            ))
         }));
         let app = fixture.app();
 
@@ -2184,7 +2472,10 @@ mod tests {
         with_device["params"]["arguments"] = json!({ "device": member_peer() });
         let (status, answer) = send(
             app.clone(),
-            post_json("/api/group/mcp", json!({ "device_id": member_peer(), "request": with_device })),
+            post_json(
+                "/api/group/mcp",
+                json!({ "device_id": member_peer(), "request": with_device }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -2200,13 +2491,20 @@ mod tests {
 
         let (status, answer) = send(
             app.clone(),
-            post_json("/api/group/mcp", json!({ "device_id": member_peer(), "request": [] })),
+            post_json(
+                "/api/group/mcp",
+                json!({ "device_id": member_peer(), "request": [] }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
         assert_eq!(answer["error"]["code"], "invalid_request", "{answer}");
 
-        assert_eq!(*dialed.lock().unwrap(), 0, "no authority-carrying request dials");
+        assert_eq!(
+            *dialed.lock().unwrap(),
+            0,
+            "no authority-carrying request dials"
+        );
 
         // A notification is accepted without a dial or a body.
         let response = app
@@ -2236,7 +2534,10 @@ mod tests {
         // Not joined: 409 with the page's actionable sentence, no dial.
         let (status, answer) = send(
             app.clone(),
-            post_json("/api/group/mcp", json!({ "device_id": member_peer(), "request": rpc_call() })),
+            post_json(
+                "/api/group/mcp",
+                json!({ "device_id": member_peer(), "request": rpc_call() }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
@@ -2252,34 +2553,141 @@ mod tests {
         write_member_config(&fixture, Some("Local"));
         let (status, answer) = send(
             app.clone(),
-            post_json("/api/group/mcp", json!({ "device_id": member_peer(), "request": rpc_call() })),
+            post_json(
+                "/api/group/mcp",
+                json!({ "device_id": member_peer(), "request": rpc_call() }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
         assert_eq!(answer["error"]["code"], "host_unreachable", "{answer}");
 
-        // Host refusals: target offline (503), unknown target (404), removed member (403).
+        // Host refusals from the group MCP hook map through `host_status`: unavailable/control
+        // (503), unknown target (404), authority refusals (403), oversize (413), unreachable
+        // target (502), malformed request (400).
         let cases = [
             ("unavailable", StatusCode::SERVICE_UNAVAILABLE),
+            ("control_unavailable", StatusCode::SERVICE_UNAVAILABLE),
             ("unknown_device", StatusCode::NOT_FOUND),
             ("not_a_member", StatusCode::FORBIDDEN),
             ("workspace_policy_denied", StatusCode::FORBIDDEN),
+            ("ambiguous_device", StatusCode::FORBIDDEN),
             ("payload_too_large", StatusCode::PAYLOAD_TOO_LARGE),
+            ("frame_too_large", StatusCode::PAYLOAD_TOO_LARGE),
+            ("unreachable", StatusCode::BAD_GATEWAY),
+            ("bad_gateway", StatusCode::BAD_GATEWAY),
+            ("device_in_wrapper", StatusCode::BAD_REQUEST),
+            ("invalid_request", StatusCode::BAD_REQUEST),
         ];
         for (code, expected) in cases {
             let code_owned = code.to_owned();
             set_test_dial(Arc::new(move |_, _| {
-                host_refusal(&code_owned, &format!("{code_owned}: refused by the group host"))
+                host_refusal(
+                    &code_owned,
+                    &format!("{code_owned}: refused by the group host"),
+                )
             }));
             let (status, answer) = send(
                 app.clone(),
-                post_json("/api/group/mcp", json!({ "device_id": member_peer(), "request": rpc_call() })),
+                post_json(
+                    "/api/group/mcp",
+                    json!({ "device_id": member_peer(), "request": rpc_call() }),
+                ),
             )
             .await;
             assert_eq!(status, expected, "{code}: {answer}");
             assert_eq!(answer["error"]["code"], code, "{answer}");
-            assert!(answer["message"].as_str().is_some_and(|m| !m.is_empty()), "{code}: {answer}");
+            assert!(
+                answer["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "{code}: {answer}"
+            );
         }
+    }
+
+    /// M1: the fixed 1 MiB mesh frame limit is a closed 413 `payload_too_large` on both MCP
+    /// routes, decided before any dial. The boundary is the exact group request frame (the
+    /// `{"group":{"op":"mcp",…}}` envelope in one mesh frame, measured with the widest request
+    /// id): one byte under dials, one byte over answers 413 and never dials.
+    #[tokio::test]
+    async fn mcp_routes_refuse_a_group_frame_over_one_mebibyte_before_dialing() {
+        let _seam = TestSeam::new();
+        let fixture = ported_fixture("group-mcp-frame-cap");
+        write_member_config(&fixture, Some("Local"));
+        let token = fleet_token();
+        let dialed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&dialed);
+        set_test_dial(Arc::new(move |_host, request| {
+            recorded
+                .lock()
+                .unwrap()
+                .push(request["group"]["op"].as_str().unwrap_or("").to_owned());
+            Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": { "ok": true } }))
+        }));
+        let app = fixture.app();
+
+        // Page route `/api/group/mcp`.
+        let page_base = page_pad_request(0).1;
+        let page_below = just_below_frame_cap(&page_base);
+        let (body, _) = page_pad_request(page_below);
+        let (status, answer) = send(app.clone(), post_json("/api/group/mcp", body)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a page request just under the frame cap is accepted: {answer}"
+        );
+        assert_eq!(*dialed.lock().unwrap(), vec!["mcp".to_owned()]);
+
+        let (body, _) = page_pad_request(page_below + 1);
+        let (status, answer) = send(app.clone(), post_json("/api/group/mcp", body)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+        assert_eq!(answer["error"]["code"], "payload_too_large", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("1 MiB group MCP frame limit")),
+            "{answer}"
+        );
+        assert_eq!(
+            dialed.lock().unwrap().len(),
+            1,
+            "an over-budget page request never dials"
+        );
+
+        // Gateway `/mcp/all`: the same boundary on the forwarded request.
+        let gateway_base = gateway_pad_request(0, &token).1;
+        let gateway_below = just_below_frame_cap(&gateway_base);
+        let (request, _) = gateway_pad_request(gateway_below, &token);
+        let (status, answer) = send(
+            app.clone(),
+            gateway_post(&request.to_string(), Some(&token)),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a gateway request just under the frame cap is accepted: {answer}"
+        );
+        assert_eq!(dialed.lock().unwrap().len(), 2);
+
+        let (request, _) = gateway_pad_request(gateway_below + 1, &token);
+        let (status, answer) = send(
+            app.clone(),
+            gateway_post(&request.to_string(), Some(&token)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+        assert_eq!(answer["error"], "payload_too_large", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("1 MiB group MCP frame limit")),
+            "{answer}"
+        );
+        assert_eq!(
+            dialed.lock().unwrap().len(),
+            2,
+            "an over-budget gateway request never dials"
+        );
     }
 
     // ── Local `/mcp/all` gateway ─────────────────────────────────────────────────────────────
@@ -2298,8 +2706,11 @@ mod tests {
         let (status, answer) = send(app.clone(), gateway_post(&rpc_call().to_string(), None)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
         assert_eq!(answer["error"], "not_joined", "{answer}");
-        let (status, answer) =
-            send(app.clone(), gateway_post(&rpc_call().to_string(), Some(&fleet_token()))).await;
+        let (status, answer) = send(
+            app.clone(),
+            gateway_post(&rpc_call().to_string(), Some(&fleet_token())),
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
         assert_eq!(answer["error"], "not_joined", "{answer}");
 
@@ -2431,7 +2842,10 @@ mod tests {
         assert_eq!(group["op"], "mcp");
         assert_eq!(group["params"]["page"], false);
         assert_eq!(group["params"]["fleet_token"], token.as_str());
-        assert!(group["params"].get("device").is_none(), "the aggregate target is chosen at the host");
+        assert!(
+            group["params"].get("device").is_none(),
+            "the aggregate target is chosen at the host"
+        );
         assert_eq!(group["params"]["request"], rpc_call());
 
         // A host error status/body is relayed with its status: a 401 token family stays 401.
@@ -2496,7 +2910,8 @@ mod tests {
         // A body actually over the cap is refused while collecting.
         let mut big = rpc_call();
         big["params"]["arguments"]["blob"] = json!("x".repeat(MAX_BODY_BYTES + 1));
-        let (status, answer) = send(app.clone(), gateway_post(&big.to_string(), Some(&token))).await;
+        let (status, answer) =
+            send(app.clone(), gateway_post(&big.to_string(), Some(&token))).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
         assert_eq!(answer["error"], "payload_too_large", "{answer}");
 
@@ -2531,7 +2946,10 @@ mod tests {
         ] {
             let code_owned = code.to_owned();
             set_test_dial(Arc::new(move |_, _| {
-                host_refusal(&code_owned, &format!("{code_owned}: the host refused the call"))
+                host_refusal(
+                    &code_owned,
+                    &format!("{code_owned}: the host refused the call"),
+                )
             }));
             let (status, answer) = send(
                 app.clone(),
@@ -2551,6 +2969,250 @@ mod tests {
         }
     }
 
+    /// M5: the gateway relays the host aggregate's answer unchanged — status, JSON body and
+    /// content type — for every family the aggregate door can answer (401 token families, 403
+    /// anti-oracle/authority, 404, 406, 413, 415, 400 JSON-RPC, 503), and attaches the aggregate
+    /// door's `invalid_token` challenge to any relayed 401.
+    #[tokio::test]
+    async fn mcp_all_relays_the_hosts_status_body_and_content_type_and_challenges_401() {
+        let _seam = TestSeam::new();
+        let fixture = ported_fixture("group-mcp-all-relay");
+        write_member_config(&fixture, Some("Local"));
+        let token = fleet_token();
+        let app = fixture.app();
+
+        let cases: [(u16, Value, &str); 9] = [
+            (
+                401,
+                json!({"error": "unauthorized", "message": "the bearer token is stale (epoch 2 < 7)"}),
+                "application/json; charset=utf-8",
+            ),
+            (
+                401,
+                json!({"error": "unauthorized", "message": "the bearer token is not known"}),
+                "application/json",
+            ),
+            (
+                403,
+                json!({"error": "not_a_member", "message": "the token's owner is not a member"}),
+                "application/json",
+            ),
+            (
+                404,
+                json!({"error": "no_such_machine", "message": "no such machine"}),
+                "application/json",
+            ),
+            (406, json!({"error": "not_acceptable"}), "application/json"),
+            (
+                413,
+                json!({"error": "payload_too_large", "message": "the frame is too large"}),
+                "application/json",
+            ),
+            (
+                415,
+                json!({"error": "unsupported_media_type"}),
+                "application/json",
+            ),
+            (
+                400,
+                json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "invalid request"}}),
+                "application/json",
+            ),
+            (
+                503,
+                json!({
+                    "error": "unavailable",
+                    "message": "no machine in this token's fleet is connected",
+                    "retry_after_ms": 1000,
+                }),
+                "application/json",
+            ),
+        ];
+        for (status, body, content_type) in cases {
+            let host_status = status;
+            let host_body = body.clone();
+            let host_type = content_type.to_owned();
+            set_test_dial(Arc::new(move |_, _| {
+                Ok(json!({
+                    "status": host_status,
+                    "body": host_body,
+                    "content_type": host_type,
+                }))
+            }));
+            let (seen, headers, answer) = send_with_headers(
+                app.clone(),
+                gateway_post(&rpc_call().to_string(), Some(&token)),
+            )
+            .await;
+            assert_eq!(seen.as_u16(), status, "{status}: {answer}");
+            assert_eq!(answer, body, "{status}: the host body is relayed unchanged");
+            assert_eq!(
+                headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some(content_type),
+                "{status}: the host content type is relayed"
+            );
+            let challenge = headers
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok());
+            if status == 401 {
+                assert_eq!(
+                    challenge,
+                    Some(INVALID_TOKEN_CHALLENGE),
+                    "{status}: the aggregate's invalid_token challenge is attached"
+                );
+            } else {
+                assert!(
+                    challenge.is_none(),
+                    "{status}: no challenge except on a 401"
+                );
+            }
+            let retry_after = headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok());
+            if status == 503 {
+                assert_eq!(
+                    retry_after,
+                    Some("1"),
+                    "{status}: the aggregate's retry hint is restored from the body"
+                );
+            } else {
+                assert!(
+                    retry_after.is_none(),
+                    "{status}: no Retry-After except on a 503"
+                );
+            }
+        }
+    }
+
+    /// Boot race / H2: a host that is up on the mesh but not serving group RPC yet
+    /// (`group_disabled`, or `group_host_unavailable` with no group backend) reads as an
+    /// unreachable host, not as "not joined": member status answers the bounded 200 cached
+    /// unreachable document, `/mcp/all` answers 503 `host_unreachable` with `Retry-After`, the
+    /// page MCP route and the other group routes answer 503 `host_unreachable`.
+    #[tokio::test]
+    async fn a_host_not_yet_serving_group_rpc_reads_as_unreachable() {
+        let _seam = TestSeam::new();
+        let fixture = ported_fixture("group-boot-race");
+        write_member_config(&fixture, Some("Local"));
+        let token = fleet_token();
+        let app = fixture.app();
+        for code in ["group_disabled", "group_host_unavailable"] {
+            let code_owned = code.to_owned();
+            set_test_dial(Arc::new(move |_, _| {
+                host_refusal(&code_owned, "this device does not serve group RPC")
+            }));
+
+            let (status, answer) = send(app.clone(), get("/api/group/status", None)).await;
+            assert_eq!(status, StatusCode::OK, "{code}: {answer}");
+            assert_eq!(answer["joined"], true, "{code}: {answer}");
+            assert_eq!(answer["reachable"], false, "{code}: {answer}");
+            assert_eq!(answer["cached"], true, "{code}: {answer}");
+            assert_eq!(answer["host_peer_id"], host_peer(), "{code}: {answer}");
+            assert_eq!(answer["group_name"], "Local", "{code}: {answer}");
+
+            let (status, headers, answer) = send_with_headers(
+                app.clone(),
+                gateway_post(&rpc_call().to_string(), Some(&token)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{code}: {answer}");
+            assert_eq!(answer["error"], "host_unreachable", "{code}: {answer}");
+            assert_eq!(
+                headers
+                    .get(header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+                Some("1"),
+                "{code}: the gateway answer tells the client to retry"
+            );
+
+            let (status, answer) = send(
+                app.clone(),
+                post_json(
+                    "/api/group/mcp",
+                    json!({ "device_id": member_peer(), "request": rpc_call() }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{code}: {answer}");
+            assert_eq!(
+                answer["error"]["code"], "host_unreachable",
+                "{code}: {answer}"
+            );
+
+            let (status, answer) = send(app.clone(), get("/api/group/fleet", None)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{code}: {answer}");
+            assert_eq!(
+                answer["error"]["code"], "host_unreachable",
+                "{code}: {answer}"
+            );
+        }
+    }
+
+    /// L1: the hub's own (in-process, local-admin) `/mcp/all` still forwards the fleet token to
+    /// the aggregate door and relays its 401; the gateway never treats being the local admin as
+    /// token authority.
+    #[tokio::test]
+    async fn mcp_all_on_the_hub_still_validates_the_fleet_token_through_the_local_host() {
+        let _seam = TestSeam::new();
+        let fixture = ported_fixture("group-mcp-all-local-admin");
+        let token = fleet_token();
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorded = Arc::clone(&seen);
+        set_test_local_call(Arc::new(move |request| {
+            recorded.lock().unwrap().push(request.clone());
+            Some(ok(
+                "mcp",
+                json!({
+                    "status": 401,
+                    "body": { "error": "unauthorized", "message": "the bearer token is not known" },
+                    "content_type": "application/json",
+                }),
+            ))
+        }));
+        let app = fixture.app();
+        // No member config: the in-process group host is what makes this machine part of a group.
+        let (status, headers, answer) = send_with_headers(
+            app.clone(),
+            gateway_post(&rpc_call().to_string(), Some(&token)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        assert_eq!(answer["error"], "unauthorized", "{answer}");
+        assert_eq!(
+            answer["message"], "the bearer token is not known",
+            "the aggregate's refusal is relayed unchanged"
+        );
+        assert_eq!(
+            headers
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some(INVALID_TOKEN_CHALLENGE)
+        );
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the in-process host handled the gateway call"
+        );
+        let group = &calls[0]["group"];
+        assert_eq!(group["op"], "mcp");
+        assert_eq!(
+            group["params"]["page"], false,
+            "an AI-client call, never page authority"
+        );
+        assert_eq!(
+            group["params"]["fleet_token"],
+            token.as_str(),
+            "the token is forwarded for the aggregate to validate"
+        );
+        assert!(
+            group["params"].get("device").is_none(),
+            "the aggregate resolves the target, never the gateway"
+        );
+    }
+
     // ── Gate, route table and no-secret checks ───────────────────────────────────────────────
 
     #[tokio::test]
@@ -2562,16 +3224,20 @@ mod tests {
         // Cross-origin POST (a foreign Origin header carried on the request) is refused before
         // any handler runs: no config change, no dial.
         let mut cross = post_json("/api/group/create", json!({ "name": "Home" }));
-        cross
-            .headers_mut()
-            .insert(header::ORIGIN, HeaderValue::from_static("http://evil.example"));
+        cross.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://evil.example"),
+        );
         let (status, answer) = send(app.clone(), cross).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(answer["error"], "origin_not_allowed", "{answer}");
         assert!(load_client_config(&fixture.config.data).is_none());
 
         // A cross-site fetch that omits Origin is refused by its fetch metadata.
-        let mut cross_site = post_json("/api/group/join", json!({ "host": host_peer(), "code": "abc" }));
+        let mut cross_site = post_json(
+            "/api/group/join",
+            json!({ "host": host_peer(), "code": "abc" }),
+        );
         cross_site
             .headers_mut()
             .insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
@@ -2600,15 +3266,20 @@ mod tests {
         // The exact local Origin is accepted; GET needs none. No operator token or cookie is read
         // or set by any group route.
         let mut local = post_json("/api/group/create", json!({ "name": "Home" }));
-        local
-            .headers_mut()
-            .insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1:7737"));
+        local.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7737"),
+        );
         let response = app
             .clone()
             .oneshot(local)
             .await
             .expect("the router answers");
-        assert_eq!(response.status(), StatusCode::CONFLICT, "a member create reaches the handler");
+        assert_eq!(
+            response.status(),
+            StatusCode::CONFLICT,
+            "a member create reaches the handler"
+        );
         assert!(response.headers().get(header::SET_COOKIE).is_none());
         let response = app
             .clone()
@@ -2639,7 +3310,10 @@ mod tests {
         }
         // Every action route is mounted for its method (not joined → 409, or 400 for bad input).
         for (route, body) in [
-            ("/api/group/join", json!({ "host": host_peer(), "code": "abc" })),
+            (
+                "/api/group/join",
+                json!({ "host": host_peer(), "code": "abc" }),
+            ),
             ("/api/group/create", json!({ "name": "Home" })),
             ("/api/group/enroll", json!({})),
             ("/api/group/pair", json!({})),
@@ -2647,8 +3321,14 @@ mod tests {
             ("/api/group/rename", json!({ "name": "Home" })),
             ("/api/group/leave", json!({})),
             ("/api/group/tokens", json!({ "name": "agent" })),
-            ("/api/group/mcp", json!({ "device_id": member_peer(), "request": rpc_call() })),
-            (&format!("/api/group/machines/{}/remove", member_peer()), json!({})),
+            (
+                "/api/group/mcp",
+                json!({ "device_id": member_peer(), "request": rpc_call() }),
+            ),
+            (
+                &format!("/api/group/machines/{}/remove", member_peer()),
+                json!({}),
+            ),
         ] {
             let (status, answer) = send(app.clone(), post_json(route, body)).await;
             assert_ne!(status, StatusCode::NOT_FOUND, "{route}: {answer}");
@@ -2656,13 +3336,24 @@ mod tests {
         }
         // DELETE is the token-revoke method; it is mounted (not 404/405) and GET on that path is
         // not routed as a read.
-        let (status, _) = send(app.clone(), delete_json(&format!("/api/group/tokens/{}", "ee".repeat(32)))).await;
+        let (status, _) = send(
+            app.clone(),
+            delete_json(&format!("/api/group/tokens/{}", "ee".repeat(32))),
+        )
+        .await;
         assert_ne!(status, StatusCode::NOT_FOUND);
         assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED);
-        let (status, _) = send_raw(app.clone(), get(&format!("/api/group/tokens/{}", "ee".repeat(32)), None)).await;
+        let (status, _) = send_raw(
+            app.clone(),
+            get(&format!("/api/group/tokens/{}", "ee".repeat(32)), None),
+        )
+        .await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
         // A wrong method on an action is 405, not a 404 that the page reads as "not supported".
         let (status, _) = send_raw(app.clone(), get("/api/group/enroll", None)).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        // L3: `/api/group/mcp` is a POST-only JSON-RPC proxy; a GET is 405, never a 404.
+        let (status, _) = send_raw(app.clone(), get("/api/group/mcp", None)).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
         // Unknown paths stay the closed local 404.
         let (status, answer) = send(app, get("/api/group/nope", None)).await;

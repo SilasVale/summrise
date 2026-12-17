@@ -224,7 +224,7 @@ impl Worker {
 
     /// Dial one peer with the broadcast budget.
     async fn open(&mut self, handle: &DialHandle, peer: &str, now: u64) -> Result<Channel, String> {
-        match tokio::time::timeout(DIAL_TIMEOUT, handle.dial(peer, now)).await {
+        match tokio::time::timeout(DIAL_TIMEOUT, handle.connect_as_client(peer, now)).await {
             Ok(Ok(channel)) => Ok(channel),
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err("dial timed out".to_owned()),

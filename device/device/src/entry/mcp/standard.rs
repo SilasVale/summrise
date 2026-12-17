@@ -225,6 +225,7 @@ async fn handle_token(
                 caller: Caller::Client,
                 token_id: Some(&facts.id),
                 tool: None,
+                actor: None,
             };
             forward_grant_with(state, call, shape).await
         }
@@ -246,6 +247,7 @@ async fn handle_token(
                 caller: Caller::Client,
                 token_id: Some(&facts.id),
                 tool: tool.as_deref(),
+                actor: None,
             };
             forward_grant(state, call).await
         }
@@ -275,6 +277,7 @@ async fn handle_grant(
                 None,
                 None,
                 Some(Caller::Client),
+                None,
             );
             return WireError::forbidden(refusal.code()).into_response();
         }
@@ -342,6 +345,7 @@ async fn handle_grant(
                 caller: Caller::Client,
                 token_id: None,
                 tool: None,
+                actor: None,
             };
             forward_grant_with(state, call, shape).await
         }
@@ -359,6 +363,7 @@ async fn handle_grant(
                 caller: Caller::Client,
                 token_id: None,
                 tool: tool.as_deref(),
+                actor: None,
             };
             forward_grant(state, call).await
         }

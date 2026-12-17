@@ -1,5 +1,6 @@
 //! Shared forward mechanics for all three MCP doors: trace minting, the exact-frame pre-dial
-//! budget, the one ingress row per attempt and the paired `mcp` audit hook.
+//! budget, the per-call answer wait, the one ingress row per attempt and the paired `mcp` audit
+//! hook.
 //!
 //! The mesh dial itself lives in `mesh.rs` (C2 shared step) and is driven through a small
 //! [`GrantDialer`] trait so handlers can be tested without a mesh; the production adapter wraps
@@ -7,7 +8,7 @@
 //! subkey?, route, trace}` frame the grant dial will send, so the 1 MiB budget is measured on the
 //! bytes that would go on the wire, not an estimate.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -25,10 +26,51 @@ use super::wire::unpack_mesh_answer;
 /// The mesh frame bound: one request frame may not exceed 1 MiB.
 pub(crate) const MAX_FRAME_BYTES: usize = summrise_mesh::frame::MAX_FRAME_BYTES;
 
+/// The client-side budget for one MCP call over the group hop, for a non-`tools/call` request
+/// (`initialize`, `tools/list`, `ping`): these answer quickly.
+pub(crate) const MCP_SHORT_BUDGET: Duration = Duration::from_secs(30);
+/// The client-side budget for an ordinary `tools/call` over the group hop.
+pub(crate) const MCP_CALL_BUDGET: Duration = Duration::from_secs(60);
+/// The client-side budget for a long-running `runs.*` call over the group hop. It outlasts the
+/// 600 s run ceiling and the page's 630 s wait so a healthy run is not cut short on the hop.
+pub(crate) const MCP_LONG_BUDGET: Duration = Duration::from_secs(630);
+/// The margin the host keeps below the caller's budget so the answer still crosses the
+/// member → host hop (and the page's own wait) before the caller's timeout fires.
+const DIAL_BUDGET_MARGIN: Duration = Duration::from_secs(5);
+
 /// Mint one 32-hex trace for a forward attempt (the join key shared by the ingress row, the
 /// frame and the target audit pair).
 pub(crate) fn mint_trace() -> String {
     crate::entry::auth::random_hex(16)
+}
+
+/// The client-side budget one MCP request gets on the group hop: 30 s for a non-`tools/call`
+/// request, 60 s for an ordinary `tools/call`, 630 s for a `runs.*` call (the run ceiling plus
+/// the page's margin). Both ends of the group hop use this one rule: the member → host client
+/// (`http::group_client::mcp_budget`) and the host → target dial wait below.
+pub(crate) fn call_budget(mcp: &Value) -> Duration {
+    let method = mcp.get("method").and_then(Value::as_str).unwrap_or("");
+    if method != "tools/call" {
+        return MCP_SHORT_BUDGET;
+    }
+    let tool = mcp
+        .get("params")
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if tool.starts_with("runs.") {
+        MCP_LONG_BUDGET
+    } else {
+        MCP_CALL_BUDGET
+    }
+}
+
+/// The host → target dial answer wait for one request: the request's own [`call_budget`] less
+/// [`DIAL_BUDGET_MARGIN`], so the host can still answer inside the caller's budget. A `runs.*`
+/// call waits 625 s (outlasting the 600 s run ceiling), an ordinary `tools/call` 55 s, and a
+/// non-`tools/call` request 25 s — never the fixed 30 s default.
+pub(crate) fn dial_wait(mcp: &Value) -> Duration {
+    call_budget(mcp).saturating_sub(DIAL_BUDGET_MARGIN)
 }
 
 /// The mesh frame id for a request: its numeric JSON-RPC id when it has one, else the dialer's
@@ -170,6 +212,7 @@ pub(crate) struct Dialed {
 ///
 /// The production adapter wraps `mesh::Dialer` (which writes no ingress row: the caller owns it).
 #[axum::async_trait]
+#[allow(clippy::too_many_arguments)]
 pub(crate) trait GrantDialer: Send + Sync {
     /// Dial one target with a grant authority (presented or child) and the one-shot route.
     async fn dial_grant(
@@ -180,6 +223,7 @@ pub(crate) trait GrantDialer: Send + Sync {
         route_subkey: Option<&SubkeyCertificate>,
         mcp: Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, ()>;
 
     /// Dial one target with the portable principal credential and the one-shot route.
@@ -191,6 +235,7 @@ pub(crate) trait GrantDialer: Send + Sync {
         route_subkey: Option<&SubkeyCertificate>,
         mcp: Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, ()>;
 }
 
@@ -211,11 +256,13 @@ pub(crate) struct Attempt<'a> {
     caller: Option<Caller>,
     token_id: Option<&'a str>,
     tool: Option<&'a str>,
+    actor: Option<&'a str>,
     started: Instant,
 }
 
 impl<'a> Attempt<'a> {
     /// Begin one forward attempt; mints a fresh trace and starts the latency clock.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin(
         target: &'a DeviceRef,
         route: crate::entry::routes::RouteId,
@@ -224,6 +271,7 @@ impl<'a> Attempt<'a> {
         caller: Option<Caller>,
         token_id: Option<&'a str>,
         tool: Option<&'a str>,
+        actor: Option<&'a str>,
     ) -> Self {
         Attempt {
             trace: mint_trace(),
@@ -234,6 +282,7 @@ impl<'a> Attempt<'a> {
             caller,
             token_id,
             tool,
+            actor,
             started: Instant::now(),
         }
     }
@@ -264,6 +313,7 @@ impl<'a> Attempt<'a> {
             tool: self.tool,
             token_id: self.token_id,
             caller: self.caller,
+            actor: self.actor,
             trace: &self.trace,
             txn: None,
             machine_seq: None,
@@ -275,6 +325,7 @@ impl<'a> Attempt<'a> {
 ///
 /// Returns the trace so a caller can log or test it. Every denied attempt gets exactly one row;
 /// control-decided denials are written by control's `record_denied`, never here.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_denied(
     sink: &dyn McpAuditSink,
     device_id: Option<&str>,
@@ -283,6 +334,7 @@ pub(crate) fn record_denied(
     tool: Option<&str>,
     token_id: Option<&str>,
     caller: Option<Caller>,
+    actor: Option<&str>,
 ) -> String {
     let trace = mint_trace();
     sink.record(McpAuditRow {
@@ -293,6 +345,7 @@ pub(crate) fn record_denied(
         tool,
         token_id,
         caller,
+        actor,
         trace: &trace,
         txn: None,
         machine_seq: None,
@@ -313,6 +366,7 @@ pub(crate) async fn dial_and_unwrap(
     grant_subkey: Option<&SubkeyCertificate>,
     mcp: Value,
     trace: &str,
+    answer_timeout: Duration,
 ) -> Result<Value, ForwardError> {
     let dialed = dialer
         .dial_grant(
@@ -322,6 +376,7 @@ pub(crate) async fn dial_and_unwrap(
             route.subkey.as_ref(),
             mcp,
             trace,
+            answer_timeout,
         )
         .await
         .map_err(|_| ForwardError::Unreachable)?;
@@ -466,6 +521,8 @@ pub(crate) struct GrantCall<'a> {
     pub token_id: Option<&'a str>,
     /// The `tools/call` tool name, when the request names one.
     pub tool: Option<&'a str>,
+    /// Who acted beyond the coarse caller (`group:<wire>` / `gateway:<wire>`), when known.
+    pub actor: Option<&'a str>,
 }
 
 /// One principal-authority forward attempt (`/mcp` proxy).
@@ -536,6 +593,7 @@ where
             Some(call.caller),
             call.token_id,
             call.tool,
+            call.actor,
         );
         let trace = attempt.trace.clone();
         match executor
@@ -574,6 +632,7 @@ where
             Some(call.caller),
             call.token_id,
             call.tool,
+            call.actor,
         );
         let trace = attempt.trace.clone();
         let frame_id = grant_frame_id(&call.mcp, 0);
@@ -596,6 +655,7 @@ where
             drop(attempt);
             return failure_response(ForwardError::TooLarge);
         }
+        let answer_timeout = dial_wait(&call.mcp);
         match dial_and_unwrap(
             dialer,
             route,
@@ -603,6 +663,7 @@ where
             call.grant_subkey,
             call.mcp,
             &trace,
+            answer_timeout,
         )
         .await
         {
@@ -646,6 +707,7 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
             Some(call.caller),
             call.token_id,
             call.tool,
+            None,
         );
         let trace = attempt.trace.clone();
         match executor
@@ -677,6 +739,7 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
             Some(call.caller),
             call.token_id,
             call.tool,
+            None,
         );
         let trace = attempt.trace.clone();
         let frame_id = grant_frame_id(&call.mcp, 0);
@@ -698,6 +761,7 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
             drop(attempt);
             return failure_response(ForwardError::TooLarge);
         }
+        let answer_timeout = dial_wait(&call.mcp);
         let dialed = dialer
             .dial_principal(
                 &route.envelope,
@@ -706,6 +770,7 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
                 route.subkey.as_ref(),
                 call.mcp,
                 &trace,
+                answer_timeout,
             )
             .await;
         match dialed {
@@ -930,6 +995,79 @@ mod tests {
         assert_eq!(MAX_FRAME_BYTES, 1024 * 1024);
     }
 
+    #[test]
+    fn the_call_budget_and_dial_wait_match_the_tool_ceiling() {
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let state = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "state.get", "arguments": {} }
+        });
+        let run = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "runs.exec", "arguments": {} }
+        });
+        assert_eq!(call_budget(&list), Duration::from_secs(30));
+        assert_eq!(call_budget(&state), Duration::from_secs(60));
+        assert_eq!(call_budget(&run), Duration::from_secs(630));
+        assert_eq!(dial_wait(&list), Duration::from_secs(25));
+        assert_eq!(dial_wait(&state), Duration::from_secs(55));
+        assert_eq!(dial_wait(&run), Duration::from_secs(625));
+        assert!(
+            dial_wait(&run) > Duration::from_secs(600),
+            "the host → target wait outlasts the 600 s run ceiling"
+        );
+        assert!(
+            dial_wait(&run) < call_budget(&run),
+            "the host still answers inside the member's 630 s budget"
+        );
+        assert!(
+            dial_wait(&state) >= Duration::from_secs(55),
+            "an ordinary tools/call is not cut at the old 30 s cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_forward_path_hands_the_dialer_the_per_call_answer_wait() {
+        use crate::entry::mcp::tests::{device_facts, Env};
+
+        let env = Env::new();
+        for (tool, expected) in [
+            ("state.get", Duration::from_secs(55)),
+            ("runs.exec", Duration::from_secs(625)),
+        ] {
+            let request = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": {} }
+            });
+            let facts = device_facts("tok", &env.target, &[tool]);
+            let grant = env.control.grant_for(&env.target, &facts, env.now);
+            let route = env.control.route_for(&env.target, env.now);
+            let call = GrantCall {
+                target: &env.target,
+                route_id: route_id(),
+                grant: &grant,
+                grant_subkey: None,
+                route: Some(&route),
+                mcp: request,
+                caller: Caller::Client,
+                token_id: None,
+                tool: Some(tool),
+                actor: None,
+            };
+            let response = forward_grant_with(&env.state, call, Ok).await;
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{tool}");
+            let calls = env.dialer.calls();
+            let last = calls
+                .last()
+                .unwrap_or_else(|| panic!("{tool}: the dial ran"));
+            assert_eq!(last.timeout, expected, "{tool}");
+            assert!(
+                last.timeout > Duration::from_secs(30),
+                "{tool}: a slow target answer is not cut at the old 30 s default"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn one_finish_writes_one_ingress_row_and_one_mcp_row_sharing_the_trace() {
         let dir = TempDir::new("s4-forward-attempt");
@@ -948,6 +1086,7 @@ mod tests {
             Some(Caller::Client),
             Some("tok-1"),
             Some("terminal.list"),
+            None,
         );
         let trace = attempt.trace.clone();
         assert_eq!(trace.len(), 32);
@@ -1000,6 +1139,7 @@ mod tests {
             Some(Caller::Console),
             None,
             None,
+            None,
         );
         let trace = attempt.trace.clone();
         attempt.finish(502, 0, None).await;
@@ -1023,6 +1163,7 @@ mod tests {
             Some("terminal.list"),
             None,
             Some(Caller::Console),
+            None,
         );
         assert_eq!(trace.len(), 32);
         assert_eq!(sink.count(), 1);

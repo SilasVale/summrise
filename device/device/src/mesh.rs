@@ -39,8 +39,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -74,10 +74,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The one timeout `Path` uses for both the rendezvous wait and the punch.
 const PUNCH_TIMEOUT_MS: u64 = 5_000;
 
-/// How long one dialed call waits for its answer.
+/// The default answer wait for one dialed call.
 ///
 /// The console channel's reply budget is the same order (30 s): a dial is one request and one
 /// answer, and a peer that cannot answer in this window is a typed timeout, never a blind retry.
+/// The MCP forward path does not rely on this default: it passes the per-call wait derived from
+/// the request's own budget ([`crate::entry::mcp::forward::dial_wait`]) so a long `runs.*` call is
+/// not cut at 30 s. Other callers (the entry's internal reads, console-style dials) keep it.
 const DIAL_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The local UDP address the QUIC endpoint binds when no STUN reflector is configured.
@@ -336,7 +339,8 @@ pub(crate) enum DialError {
     TargetMismatch,
     /// The second session could not be joined or the peer could not be reached.
     Session(SessionError),
-    /// The peer did not answer within [`DIAL_ANSWER_TIMEOUT`].
+    /// The peer did not answer within the dial's answer wait (the per-call wait for MCP forwards,
+    /// otherwise [`DIAL_ANSWER_TIMEOUT`]).
     Timeout,
     /// The peer answered with something that is not a response frame.
     UnexpectedAnswer,
@@ -465,8 +469,18 @@ impl Dialer {
         call: &str,
     ) -> Result<Dialed, DialError> {
         let authority = grant.map(CallAuthority::Grant);
-        self.dial_with(route, key, None, None, mcp, authority, call, true)
-            .await
+        self.dial_with(
+            route,
+            key,
+            None,
+            None,
+            mcp,
+            authority,
+            call,
+            true,
+            DIAL_ANSWER_TIMEOUT,
+        )
+        .await
     }
 
     /// Dial with the portable principal credential a browser entry forwards.
@@ -491,6 +505,7 @@ impl Dialer {
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
             true,
+            DIAL_ANSWER_TIMEOUT,
         )
         .await
     }
@@ -521,6 +536,7 @@ impl Dialer {
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
             false,
+            DIAL_ANSWER_TIMEOUT,
         )
         .await
     }
@@ -528,6 +544,9 @@ impl Dialer {
     /// Dial one target with a grant authority from a hub entry door (S4): the caller wrote its one
     /// `entry_route` row, so no ingress row is written here (`ingress = false`), and the frame
     /// carries the shared 32-hex `trace` plus the exact payload the entry budgeted.
+    ///
+    /// `answer_timeout` is this call's wait for the target's answer: the MCP forward path passes
+    /// the request's own budget so a long run is not cut at the 30 s default.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn dial_grant_for_entry(
         &mut self,
@@ -538,6 +557,7 @@ impl Dialer {
         grant_subkey: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, DialError> {
         let frame_id = crate::entry::mcp::forward::grant_frame_id(&mcp, self.next_frame);
         let issued = crate::entry::mcp::control::IssuedRoute {
@@ -553,12 +573,16 @@ impl Dialer {
             frame_id,
         )
         .map_err(|_| DialError::UnexpectedAnswer)?;
-        self.dial_entry_payload(route, key, frame_id, payload).await
+        self.dial_entry_payload_timed(route, key, frame_id, payload, answer_timeout)
+            .await
     }
 
     /// Dial one target with a principal credential from the hub entry's `/mcp` proxy (S4): the
     /// grant/principal dual of [`Dialer::dial_grant_for_entry`], carrying the shared `trace` and
     /// the entry-budgeted payload, with the caller's one ingress row already written.
+    ///
+    /// `answer_timeout` is this call's wait for the target's answer, as in
+    /// [`Dialer::dial_grant_for_entry`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn dial_principal_for_entry_with_trace(
         &mut self,
@@ -569,6 +593,7 @@ impl Dialer {
         principal_subkey: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, DialError> {
         let frame_id = crate::entry::mcp::forward::grant_frame_id(&mcp, self.next_frame);
         let issued = crate::entry::mcp::control::IssuedRoute {
@@ -584,16 +609,39 @@ impl Dialer {
             frame_id,
         )
         .map_err(|_| DialError::UnexpectedAnswer)?;
-        self.dial_entry_payload(route, key, frame_id, payload).await
+        self.dial_entry_payload_timed(route, key, frame_id, payload, answer_timeout)
+            .await
     }
 
-    /// Send one already-built entry payload on a freshly checked route and wait for its answer.
+    /// Send one already-built entry payload on a freshly checked route and wait for its answer
+    /// with the default [`DIAL_ANSWER_TIMEOUT`] (the entry's internal reads and other
+    /// non-MCP-forward callers).
     pub(crate) async fn dial_entry_payload(
         &mut self,
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
         frame_id: u64,
         payload: Value,
+    ) -> Result<Dialed, DialError> {
+        self.dial_entry_payload_timed(route, key, frame_id, payload, DIAL_ANSWER_TIMEOUT)
+            .await
+    }
+
+    /// Send one already-built entry payload on a freshly checked route and wait up to
+    /// `answer_timeout` for its answer.
+    ///
+    /// The MCP forward path passes the request's own per-call wait
+    /// ([`crate::entry::mcp::forward::dial_wait`]): an ordinary `tools/call` waits 55 s and a
+    /// `runs.*` call waits 625 s (outlasting the 600 s run ceiling), so a slow target answer is not
+    /// cut at the 30 s default. A peer that still cannot answer in that window is the typed
+    /// [`DialError::Timeout`].
+    pub(crate) async fn dial_entry_payload_timed(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        frame_id: u64,
+        payload: Value,
+        answer_timeout: Duration,
     ) -> Result<Dialed, DialError> {
         let (mut channel, peer_id) = self
             .open_channel_for_route(route, key, "mcp", false)
@@ -609,7 +657,7 @@ impl Dialer {
             .send_frame(&request)
             .await
             .map_err(DialError::Session)?;
-        let answer = tokio::time::timeout(DIAL_ANSWER_TIMEOUT, channel.recv_frame())
+        let answer = tokio::time::timeout(answer_timeout, channel.recv_frame())
             .await
             .map_err(|_| DialError::Timeout)?
             .map_err(DialError::Session)?;
@@ -840,7 +888,7 @@ impl Dialer {
         }
         let session = self.session.as_mut().expect("the session was just joined");
         let channel = session
-            .connect(&body.target, now)
+            .connect_as_client(&body.target, now)
             .await
             .map_err(DialError::Session)?;
         if channel.peer_id() != body.target {
@@ -869,6 +917,7 @@ impl Dialer {
         authority: Option<CallAuthority>,
         call: &str,
         ingress: bool,
+        answer_timeout: Duration,
     ) -> Result<Dialed, DialError> {
         let (mut channel, peer_id) = self
             .open_channel_for_route(route, key, call, ingress)
@@ -922,7 +971,7 @@ impl Dialer {
             .send_frame(&request)
             .await
             .map_err(DialError::Session)?;
-        let answer = tokio::time::timeout(DIAL_ANSWER_TIMEOUT, channel.recv_frame())
+        let answer = tokio::time::timeout(answer_timeout, channel.recv_frame())
             .await
             .map_err(|_| DialError::Timeout)?
             .map_err(DialError::Session)?;
@@ -1237,138 +1286,6 @@ async fn answer_group_frame(peer: &str, payload: &Value) -> Value {
     reply
 }
 
-// ---------------------------------------------------------------------------------------------
-// Per-device group client configuration learning
-// ---------------------------------------------------------------------------------------------
-//
-// Existing devices (9VH/84T) were enrolled before a group host had a group address, so they do
-// not know the host peer id. The hub broadcasts control-only facts over the mesh; the frame is
-// admitted only after its signature verifies under the pinned control anchor, and the mesh
-// channel already authenticated the sender's peer id. A verified control-only fact is therefore
-// good evidence for the host peer id, and the device records it in
-// `<data>/group-client.json` (the group-device module's config file) so a member can auto-join.
-//
-// The writer is merge-safe: it preserves every key the group client wrote (`group_name`,
-// `local_admin`, ...), only sets `host_peer_id` when it is absent, and never overwrites a
-// different recorded host or a document it cannot parse. The file is written atomically and
-// owner-only from the instant the temporary exists (fsutil's private sibling discipline).
-
-/// The per-device data directory, keyed by the device's own mesh peer id.
-fn data_dirs() -> &'static Mutex<HashMap<String, PathBuf>> {
-    static DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    DIRS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Record the data directory `mesh::run` serves this device identity from.
-///
-/// Production calls this once when the link starts; tests that drive `answer` directly call it
-/// so the learning path knows where `<data>/group-client.json` lives.
-pub(crate) fn register_mesh_data_dir(device_id: &str, data: PathBuf) {
-    data_dirs()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(device_id.to_owned(), data);
-}
-
-/// The data directory registered for `device_id`, if any.
-fn mesh_data_dir(device_id: &str) -> Option<PathBuf> {
-    data_dirs()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(device_id)
-        .cloned()
-}
-
-/// Remove one registered data directory (test reset).
-#[cfg(test)]
-pub(crate) fn forget_mesh_data_dir(device_id: &str) {
-    data_dirs()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(device_id);
-}
-
-/// Merge `host_peer_id` into `<data>/group-client.json` (owner-only, atomic).
-///
-/// Rules, in order:
-/// - a missing file becomes `{"host_peer_id":"<peer>"}`;
-/// - an existing JSON object keeps every key it has; `host_peer_id` is inserted only when absent;
-/// - an existing `host_peer_id` equal to `peer` is a no-op, and a different one is left untouched
-///   (a hub move is an operator action, never a frame race);
-/// - a document that is not a JSON object is left untouched and reported as an error.
-pub(crate) fn remember_host_peer_id(data: &Path, host_peer_id: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let path = data.join("group-client.json");
-    let mut document: serde_json::Map<String, Value> = match std::fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(object)) => object,
-            Ok(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "group-client.json is not a JSON object",
-                ))
-            }
-            Err(error) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("group-client.json is not readable JSON: {error}"),
-                ))
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(error) => return Err(error),
-    };
-    match document.get("host_peer_id") {
-        Some(Value::String(existing)) if existing == host_peer_id => return Ok(()),
-        // A different recorded host is never replaced by a frame.
-        Some(_) => return Ok(()),
-        None => {}
-    }
-    document.insert(
-        "host_peer_id".to_owned(),
-        Value::String(host_peer_id.to_owned()),
-    );
-    let mut bytes = serde_json::to_vec_pretty(&Value::Object(document))?;
-    bytes.push(b'\n');
-    let (temporary, mut file) = crate::fsutil::create_new_sibling_private(&path)?;
-    let written = (|| -> std::io::Result<()> {
-        file.write_all(&bytes)?;
-        file.sync_all()
-    })();
-    drop(file);
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    std::fs::rename(&temporary, &path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = std::fs::metadata(&path) {
-            if metadata.permissions().mode() & 0o777 != 0o600 {
-                let mut permissions = metadata.permissions();
-                permissions.set_mode(0o600);
-                let _ = std::fs::set_permissions(&path, permissions);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Learn the group host's peer id from an admitted control-only frame.
-///
-/// Best effort: a missing data directory, an unwritable file or a conflicting recorded host is
-/// one diagnostic line and never changes the admission result.
-fn learn_host_peer(device_id: &str, peer: &str) {
-    let Some(data) = mesh_data_dir(device_id) else {
-        return;
-    };
-    if let Err(error) = remember_host_peer_id(&data, peer) {
-        eprintln!("summrise-device: could not record the group host peer id: {error}");
-    }
-}
-
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
 ///
 /// `device_id` is the id a frame's grant must name: this device's peer id.
@@ -1630,12 +1547,15 @@ async fn answer(
     // A verified control-only fact confirmed the pin and is not a call: return no answer, no
     // refusal audit row and no journal row (M5 P7, D3). A forged or broken fact never reaches
     // here: admission returned `BadSignature` and the refusal path above answers and audits.
+    //
+    // The fact never teaches the group host's peer id. A control fact is replayable and is
+    // delivered to every registered member, and the mesh channel only proves which peer sent
+    // this copy; the sender is not bound to the hub identity. Deriving `host_peer_id` from the
+    // sender would let any member replay the fact to a member that has not configured a host yet
+    // and become its "host", receiving the fleet bearer in `/mcp/all` forwards and the page's
+    // tool calls. The address is set only by an explicit join (`POST /api/group/join`) or by an
+    // upgrade-seeded `group-client.json`.
     if matches!(admitted, remote::Admitted::Control) {
-        // A verified control-only fact came from the peer this channel authenticated. The
-        // control anchor is the hub's (only the workspace's control key signs these facts), so
-        // the peer id is the group host's address. Record it for the local group client; a
-        // device that already recorded a host keeps it (hub moves are operator actions).
-        learn_host_peer(device_id, peer);
         return None;
     }
     // S4b: the one internal unary read route (`journal.read`/`journal.day`/`journal.get`) runs
@@ -1713,9 +1633,6 @@ pub(crate) fn spawn(link: MeshLink, server: DeviceServer, dial_slot: DialSlot) -
 
 /// Join and serve forever, with the console link's backoff between attempts.
 async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey, dial_slot: DialSlot) {
-    // The group-client learning path needs the data directory for this device id: control
-    // facts arrive on the serving half, which sees only the server, not the link.
-    register_mesh_data_dir(&link.peer_id(), link.data.clone());
     let mut attempt: u8 = 1;
     let mut generation: u64 = 0;
     loop {

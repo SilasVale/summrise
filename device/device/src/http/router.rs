@@ -314,7 +314,10 @@ pub(super) fn router_with_browser(
         .route("/api/group/create", post(super::group::group_create))
         .route("/api/group/enroll", post(super::group::group_enroll))
         .route("/api/group/pair", post(super::group::group_pair))
-        .route("/api/group/pair/redeem", post(super::group::group_pair_redeem))
+        .route(
+            "/api/group/pair/redeem",
+            post(super::group::group_pair_redeem),
+        )
         .route("/api/group/rename", post(super::group::group_rename))
         .route("/api/group/leave", post(super::group::group_leave))
         .route(
@@ -322,14 +325,13 @@ pub(super) fn router_with_browser(
             post(super::group::group_machine_remove),
         )
         .merge(group_mcp);
-    let browser_routes =
-        browser_routes
-            .merge(local_mcp)
-            .merge(group_routes)
-            .route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                super::gate::local_browser_gate,
-            ));
+    let browser_routes = browser_routes
+        .merge(local_mcp)
+        .merge(group_routes)
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            super::gate::local_browser_gate,
+        ));
 
     // Probes and programmatic doors. The outer loopback/Host layer covers them all; the
     // state-changing programmatic doors keep their own install-token gates (`/mcp`, `/api/state`,

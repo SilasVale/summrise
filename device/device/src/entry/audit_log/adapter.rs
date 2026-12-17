@@ -83,7 +83,7 @@ impl McpAuditSink for McpCallAudit {
             }),
             machine_seq: row.machine_seq,
             trace: Some(row.trace),
-            actor: None,
+            actor: row.actor,
         };
         let _ = self.audit.append(&entry);
     }

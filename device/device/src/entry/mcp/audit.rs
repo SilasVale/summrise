@@ -47,6 +47,10 @@ pub(crate) struct McpAuditRow<'a> {
     /// The audience of the call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller: Option<Caller>,
+    /// Who acted beyond the coarse caller: `group:<caller wire>` for page remote calls,
+    /// `gateway:<gateway wire>` for local `/mcp/all` forwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<&'a str>,
     /// The 32-hex trace shared by the ingress row, the frame and the target pair.
     pub trace: &'a str,
     /// The transaction when one is attached (S4b R9; S4 leaves `None`).
@@ -122,6 +126,7 @@ pub(crate) mod tests {
             tool: Some("terminal.list"),
             token_id: None,
             caller: Some(Caller::Console),
+            actor: None,
             trace: "0123456789abcdef0123456789abcdef",
             txn: None,
             machine_seq: None,
@@ -136,6 +141,7 @@ pub(crate) mod tests {
             tool: Some("terminal.list"),
             token_id: None,
             caller: Some(Caller::Console),
+            actor: None,
             trace: "0123456789abcdef0123456789abcdef",
             txn: None,
             machine_seq: None,
@@ -148,6 +154,7 @@ pub(crate) mod tests {
             tool: None,
             token_id: Some("tok-1"),
             caller: Some(Caller::Client),
+            actor: None,
             trace: "fedcba9876543210fedcba9876543210",
             txn: None,
             machine_seq: None,
@@ -189,6 +196,7 @@ pub(crate) mod tests {
             tool: None,
             token_id: None,
             caller: None,
+            actor: None,
             trace: "00000000000000000000000000000000",
             txn: None,
             machine_seq: None,

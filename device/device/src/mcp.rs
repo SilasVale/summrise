@@ -56,9 +56,7 @@ use audit_summary::audit_tool;
 #[cfg(test)]
 use audit_summary::forward_list_keys;
 pub(crate) use audit_summary::{end_line_facts, summarize_args};
-pub(crate) use body_limit::limit_request_body;
-#[cfg(test)]
-pub(crate) use body_limit::MAX_BODY_BYTES;
+pub(crate) use body_limit::{limit_request_body, MAX_BODY_BYTES};
 pub(crate) use call_failure::CallFailure;
 use call_failure::{jsonrpc_error, jsonrpc_result, named_field};
 pub(crate) use door::{Arrival, Caller};

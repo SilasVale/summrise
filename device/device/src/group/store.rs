@@ -73,9 +73,6 @@ pub const MAX_CODE_ROWS: usize = 64;
 /// How recently a device must have been seen for the host to call it online.
 pub const ONLINE_WINDOW_MS: u64 = 45 * 1000;
 
-/// The length of a one-time code: 16 random bytes, lowercase hex.
-pub const CODE_HEX_CHARS: usize = 32;
-
 /// One device's role in the group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -167,8 +164,8 @@ impl GroupSeed {
     /// every device row of the workspace.
     pub fn from_control(role: &ControlRole) -> GroupSeed {
         let workspace = role.workspace();
-        let name = normalize_group_name(&workspace.name)
-            .unwrap_or_else(|| DEFAULT_GROUP_NAME.to_owned());
+        let name =
+            normalize_group_name(&workspace.name).unwrap_or_else(|| DEFAULT_GROUP_NAME.to_owned());
         let member_ids = role
             .devices
             .lock()
@@ -185,6 +182,7 @@ impl GroupSeed {
     }
 
     /// Seed a fresh group with the hub admin only and no stale rows.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fresh(hub_peer_id: impl Into<String>) -> GroupSeed {
         GroupSeed {
             name: DEFAULT_GROUP_NAME.to_owned(),
@@ -329,8 +327,12 @@ pub enum StoreError {
 impl std::fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StoreError::Io(reason) => write!(formatter, "the group store could not be written: {reason}"),
-            StoreError::Corrupt(reason) => write!(formatter, "the group store is unusable: {reason}"),
+            StoreError::Io(reason) => {
+                write!(formatter, "the group store could not be written: {reason}")
+            }
+            StoreError::Corrupt(reason) => {
+                write!(formatter, "the group store is unusable: {reason}")
+            }
             StoreError::InsecurePermissions { path, mode } => write!(
                 formatter,
                 "{} has mode {:04o}; the group store must be 0600",
@@ -341,10 +343,11 @@ impl std::fmt::Display for StoreError {
                 formatter,
                 "the group store belongs to hub {found}, but this host is {expected}"
             ),
-            StoreError::InvalidSeed(reason) => write!(formatter, "the group seed is invalid: {reason}"),
-            StoreError::InvalidName => formatter.write_str(
-                "the group name must be 1 to 64 characters with no control characters",
-            ),
+            StoreError::InvalidSeed(reason) => {
+                write!(formatter, "the group seed is invalid: {reason}")
+            }
+            StoreError::InvalidName => formatter
+                .write_str("the group name must be 1 to 64 characters with no control characters"),
         }
     }
 }
@@ -429,10 +432,7 @@ impl GroupStore {
                 let doc = seed.build_doc(now_ms)?;
                 validate_doc(&doc)?;
                 create_data_dir(control_dir).map_err(|error| {
-                    StoreError::Io(format!(
-                        "cannot create {}: {error}",
-                        control_dir.display()
-                    ))
+                    StoreError::Io(format!("cannot create {}: {error}", control_dir.display()))
                 })?;
                 persist(&path, &doc)?;
                 Ok((
@@ -457,6 +457,7 @@ impl GroupStore {
     }
 
     /// The host's device id (the same value as [`GroupStore::hub_peer_id`]).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn hub_device_id(&self) -> String {
         self.lock().hub_device_id.clone()
     }
@@ -472,6 +473,7 @@ impl GroupStore {
     }
 
     /// How many admins the group currently has.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn admin_count(&self) -> usize {
         admin_count_in(&self.lock())
     }
@@ -487,7 +489,10 @@ impl GroupStore {
 
     /// When the group host last authenticated a call from `peer_id`, if ever.
     pub fn last_seen(&self, peer_id: &str) -> Option<u64> {
-        self.lock().presence.get(peer_id).map(|row| row.last_seen_ms)
+        self.lock()
+            .presence
+            .get(peer_id)
+            .map(|row| row.last_seen_ms)
     }
 
     /// Record one authenticated call from `peer_id` at `now_ms` (persisted; monotonic).
@@ -608,7 +613,9 @@ impl GroupStore {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, GroupDoc> {
-        self.doc.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.doc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Clone → change → persist → swap, all under the document lock. A persist failure leaves
@@ -763,9 +770,8 @@ fn mint_hex(count: usize) -> String {
 }
 
 fn persist(path: &Path, doc: &GroupDoc) -> Result<(), StoreError> {
-    write_json_atomic_without_backup(path, doc).map_err(|error| {
-        StoreError::Io(format!("cannot write {}: {error}", path.display()))
-    })
+    write_json_atomic_without_backup(path, doc)
+        .map_err(|error| StoreError::Io(format!("cannot write {}: {error}", path.display())))
 }
 
 /// Load and validate the document; `None` when the file does not exist.
@@ -813,7 +819,9 @@ pub fn validate_doc(doc: &GroupDoc) -> Result<(), StoreError> {
         )));
     }
     if !is_peer_id(&doc.hub_peer_id) {
-        return Err(corrupt("the hub peer id is not 64 lowercase hex characters"));
+        return Err(corrupt(
+            "the hub peer id is not 64 lowercase hex characters",
+        ));
     }
     if doc.hub_device_id != doc.hub_peer_id {
         return Err(corrupt("hub_device_id does not equal hub_peer_id"));
@@ -823,6 +831,14 @@ pub fn validate_doc(doc: &GroupDoc) -> Result<(), StoreError> {
     }
     if admin_count_in(doc) == 0 {
         return Err(corrupt("the group has no admin"));
+    }
+    // The host is always an admin: it is the group's own machine, the last-admin/remove guards
+    // name it, and every admin op resolves its role from this row. A document where the hub has
+    // no role or a member role is never repaired; it is a closed corrupt-store error.
+    match doc.roles.get(&doc.hub_peer_id) {
+        Some(GroupRole::Admin) => {}
+        Some(_) => return Err(corrupt("the hub peer is not an admin role holder")),
+        None => return Err(corrupt("the hub peer has no role in the group")),
     }
     for peer in doc.roles.keys() {
         if !is_peer_id(peer) {
@@ -853,4 +869,50 @@ pub fn validate_doc(doc: &GroupDoc) -> Result<(), StoreError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn doc(hub: &str, roles: &[(&str, GroupRole)]) -> GroupDoc {
+        GroupDoc {
+            v: GROUP_VERSION,
+            name: "Local".to_owned(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            hub_peer_id: hub.to_owned(),
+            hub_device_id: hub.to_owned(),
+            roles: roles
+                .iter()
+                .map(|(id, role)| ((*id).to_owned(), *role))
+                .collect(),
+            join_codes: Vec::new(),
+            pairing_codes: Vec::new(),
+            presence: BTreeMap::new(),
+        }
+    }
+
+    /// The last-admin guards refuse a non-host sole admin before any mutation. A valid store
+    /// always has the hub as an admin, so a non-host sole admin cannot be opened (`validate_doc`
+    /// refuses the document); these guards are the defense in depth, tested on the document.
+    #[test]
+    fn last_admin_guards_refuse_a_non_host_sole_admin() {
+        let hub = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let hostless = doc(&hub, &[(&other, GroupRole::Admin)]);
+        assert_eq!(remove_guard(&hostless, &other), Err(RoleError::LastAdmin));
+        assert_eq!(leave_guard(&hostless, &other), Err(RoleError::LastAdmin));
+        assert_eq!(remove_guard(&hostless, &hub), Err(RoleError::HostProtected));
+        assert_eq!(leave_guard(&hostless, &hub), Err(RoleError::HostProtected));
+
+        let valid = doc(
+            &hub,
+            &[(&hub, GroupRole::Admin), (&other, GroupRole::Admin)],
+        );
+        assert_eq!(remove_guard(&valid, &other), Ok(()));
+        assert_eq!(leave_guard(&valid, &other), Ok(GroupRole::Admin));
+        assert_eq!(remove_guard(&valid, &hub), Err(RoleError::HostProtected));
+        assert_eq!(leave_guard(&valid, &hub), Err(RoleError::HostProtected));
+    }
 }

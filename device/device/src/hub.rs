@@ -2282,6 +2282,7 @@ mod tests {
     /// `hub_peer_id` is the hub's own identity (the workspace hub node id), a second attach is
     /// idempotent, and the installed host answers the hub's in-process local-admin call (the
     /// local page's path) without any mesh dial.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn the_hub_group_host_attaches_over_the_control_role_and_answers_local_admin() {
         use crate::group::{request, GroupHost};
@@ -2305,13 +2306,19 @@ mod tests {
             None,
         )
         .expect("the group host opens over the control role");
-        assert!(migrated, "the first attach migrates the workspace into a group");
+        assert!(
+            migrated,
+            "the first attach migrates the workspace into a group"
+        );
         assert_eq!(
             host.hub_peer_id(),
             hub_peer,
             "the group store's hub peer id is the hub identity / workspace hub node id"
         );
-        assert!(group_path.is_file(), "the group store lands at control/group.json");
+        assert!(
+            group_path.is_file(),
+            "the group store lands at control/group.json"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2330,7 +2337,10 @@ mod tests {
             None,
         )
         .expect("the existing group store reopens");
-        assert!(!migrated_again, "an existing group.json is never re-migrated");
+        assert!(
+            !migrated_again,
+            "an existing group.json is never re-migrated"
+        );
         assert_eq!(again.hub_peer_id(), hub_peer);
 
         // Installing the host is what makes the in-process local-admin entry answer: the hub's
@@ -2345,7 +2355,8 @@ mod tests {
         assert_eq!(answer["group"]["result"]["joined"], true, "{answer}");
         assert_eq!(answer["group"]["result"]["role"], "admin", "{answer}");
         assert_eq!(
-            answer["group"]["result"]["hub_peer_id"], hub_peer.as_str(),
+            answer["group"]["result"]["hub_peer_id"],
+            hub_peer.as_str(),
             "the local admin sees its own hub peer id as the group address: {answer}"
         );
 

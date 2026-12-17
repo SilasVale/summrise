@@ -2239,11 +2239,7 @@ async fn the_group_host_entry_serves_mcp_devices_and_health_only() {
     );
 
     // /health stays open and reports the hub facts without any credential.
-    let answer = test_support::http(
-        door.address,
-        &test_support::get("localhost", "/health"),
-    )
-    .await;
+    let answer = test_support::http(door.address, &test_support::get("localhost", "/health")).await;
     assert_eq!(status_code(&answer), 200, "{answer}");
     let health = json_body(&answer);
     assert_eq!(health["status"], "ok", "{health}");
@@ -2327,11 +2323,7 @@ async fn the_group_host_entry_serves_mcp_devices_and_health_only() {
             body.len()
         )
     };
-    for path in [
-        "/mcp",
-        "/mcp/all",
-        "/mcp/00112233445566778899aabbccddeeff",
-    ] {
+    for path in ["/mcp", "/mcp/all", "/mcp/00112233445566778899aabbccddeeff"] {
         let answer = test_support::http(door.address, &post_json(path, "{}")).await;
         assert_eq!(
             status_code(&answer),
@@ -2362,11 +2354,8 @@ async fn the_group_host_entry_serves_mcp_devices_and_health_only() {
     assert!(set_cookie_pairs(&answer).is_empty(), "{answer}");
 
     // The Host allowlist and the security headers still guard the group host.
-    let answer = test_support::http(
-        door.address,
-        &test_support::get("evil.example", "/health"),
-    )
-    .await;
+    let answer =
+        test_support::http(door.address, &test_support::get("evil.example", "/health")).await;
     assert_eq!(
         status_code(&answer),
         421,

@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Request};
@@ -98,6 +99,8 @@ pub(crate) struct DialRecord {
     pub mcp: Value,
     pub trace: String,
     pub certificate: bool,
+    /// The answer wait the forward path handed the dial for this call.
+    pub timeout: Duration,
     pub grant: Option<GrantEnvelope>,
     pub principal: Option<summrise_protocol::PrincipalCredential>,
 }
@@ -164,6 +167,7 @@ impl GrantDialer for FakeDialer {
         route_subkey: Option<&SubkeyCertificate>,
         mcp: Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, ()> {
         self.calls.lock().unwrap().push(DialRecord {
             target: route.route_grant.target.clone(),
@@ -171,6 +175,7 @@ impl GrantDialer for FakeDialer {
             mcp: mcp.clone(),
             trace: trace.to_owned(),
             certificate: grant_subkey.is_some() || route_subkey.is_some(),
+            timeout: answer_timeout,
             grant: Some(grant.clone()),
             principal: None,
         });
@@ -185,6 +190,7 @@ impl GrantDialer for FakeDialer {
         route_subkey: Option<&SubkeyCertificate>,
         mcp: Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, ()> {
         self.calls.lock().unwrap().push(DialRecord {
             target: route.route_grant.target.clone(),
@@ -192,6 +198,7 @@ impl GrantDialer for FakeDialer {
             mcp: mcp.clone(),
             trace: trace.to_owned(),
             certificate: principal_subkey.is_some() || route_subkey.is_some(),
+            timeout: answer_timeout,
             grant: None,
             principal: Some(principal.clone()),
         });
@@ -756,4 +763,108 @@ pub(crate) fn directory_has(env: &Env, peer: &str) -> bool {
     )
     .expect("a valid query");
     !env.directory.resolve(&query).candidates.is_empty()
+}
+
+/// L1: a local-admin (`local: true`, the hub's own page) `/mcp/all` forward is not token
+/// authority. The hook still runs the aggregate door, which refuses an unknown fleet token with
+/// its own 401 and records one denied row; no target is dialed and no ingress row is written.
+#[tokio::test]
+async fn a_local_admin_gateway_call_still_validates_the_fleet_token() {
+    use super::group::GroupMcpHookImpl;
+    use crate::group::hook::{GroupMcpCall, GroupMcpHook};
+    use crate::group::store::{GroupRole, GroupSeed, GroupStore};
+
+    let env = Env::new();
+    let dir = env.dir.join("group-l1");
+    std::fs::create_dir_all(&dir).expect("control dir");
+    let seed = GroupSeed {
+        name: "Home".to_owned(),
+        hub_peer_id: env.own_peer.clone(),
+        member_ids: vec![env.target.wire_id.clone()],
+    };
+    let (store, _) = GroupStore::open(&dir, &seed, env.now).expect("group store");
+    let hook = GroupMcpHookImpl::new(env.state.clone(), Arc::new(store));
+    let call = GroupMcpCall {
+        caller_peer_id: env.own_peer.clone(),
+        caller_role: GroupRole::Admin,
+        local: true,
+        device: None,
+        fleet_token: Some(token_string("unknown-l1")),
+        page: false,
+        request: json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "state.get", "arguments": { "device": env.target.wire_id } },
+        }),
+    };
+    let result = hook
+        .call(call)
+        .await
+        .expect("a token refusal is a relayed aggregate answer, not a group error");
+    assert_eq!(result["status"], 401, "{result}");
+    assert_eq!(result["body"]["error"], "unauthorized", "{result}");
+    assert!(
+        env.dialer.calls().is_empty(),
+        "no target dial for an unknown token"
+    );
+    assert!(
+        env.ingress_rows().is_empty(),
+        "no ingress row for an unknown token"
+    );
+    assert_eq!(
+        env.control.denied().len(),
+        1,
+        "the aggregate wrote its one denied row"
+    );
+}
+
+/// The host side of the 1 MiB frame limit: a page request that reaches the forward path (its
+/// group frame fit, so the hook resolved and prepared it) but whose target grant/route frame
+/// exceeds 1 MiB is a closed `payload_too_large` (413 on the member route), never a retryable
+/// `unreachable`/503; it dials nothing and writes no ingress row.
+#[tokio::test]
+async fn a_page_call_over_the_target_frame_budget_is_payload_too_large() {
+    use super::group::GroupMcpHookImpl;
+    use crate::group::hook::{GroupMcpCall, GroupMcpHook};
+    use crate::group::store::{GroupRole, GroupSeed, GroupStore};
+
+    let env = Env::new();
+    let dir = env.dir.join("group-oversize");
+    std::fs::create_dir_all(&dir).expect("control dir");
+    let seed = GroupSeed {
+        name: "Home".to_owned(),
+        hub_peer_id: env.own_peer.clone(),
+        member_ids: vec![env.target.wire_id.clone()],
+    };
+    let (store, _) = GroupStore::open(&dir, &seed, env.now).expect("group store");
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
+    let hook = GroupMcpHookImpl::new(env.state.clone(), Arc::new(store));
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "state.get", "arguments": { "pad": "x".repeat(1024 * 1024) } },
+    });
+    let call = GroupMcpCall {
+        caller_peer_id: "dd".repeat(32),
+        caller_role: GroupRole::Member,
+        local: false,
+        device: Some(env.target.wire_id.clone()),
+        fleet_token: None,
+        page: true,
+        request,
+    };
+    let error = hook
+        .call(call)
+        .await
+        .expect_err("the target grant/route frame is over 1 MiB");
+    assert_eq!(error.code, "payload_too_large", "{error:?}");
+    assert!(
+        env.dialer.calls().is_empty(),
+        "the oversize frame never dials"
+    );
+    assert!(
+        env.ingress_rows().is_empty(),
+        "the oversize frame writes no ingress row"
+    );
 }

@@ -105,6 +105,8 @@ pub enum EntryError {
     Identity(crate::identity::IdentityError),
     /// The browser authentication state could not be opened.
     Auth(String),
+    /// The hub's group store could not be opened or migrated at boot.
+    GroupHost(String),
 }
 
 impl std::fmt::Display for EntryError {
@@ -132,6 +134,9 @@ impl std::fmt::Display for EntryError {
             EntryError::Auth(detail) => {
                 write!(f, "the hub entry authentication cannot start: {detail}")
             }
+            EntryError::GroupHost(detail) => {
+                write!(f, "the hub group host could not open: {detail}")
+            }
         }
     }
 }
@@ -144,7 +149,8 @@ impl std::error::Error for EntryError {
             EntryError::MissingHosts
             | EntryError::InvalidHost(_)
             | EntryError::NonLoopback(_)
-            | EntryError::Auth(_) => None,
+            | EntryError::Auth(_)
+            | EntryError::GroupHost(_) => None,
         }
     }
 }
@@ -335,6 +341,31 @@ pub(crate) async fn serve_entry_with_mcp_mode(
     // O18: the page-door verifier the `/mcp` bridge uses for a presented page credential. The
     // same entry auth state that verifies cookies/headers owns the pinned trust and replay log.
     mcp_state.page_auth = auth.clone();
+    // The group host (group-host mode only): open/migrate `<control>/group.json`, attach the MCP
+    // hook over the one MCP state built above (same control, audit sink, mesh dialer, self server
+    // and route directory as the entry's MCP doors), and install it into the mesh before the
+    // entry binds. The hub keeps it for the life of the process. A group frame arriving before
+    // this point answers `group_disabled`, which the member client treats as retryable
+    // `host_unreachable`, never a state change.
+    if mode == EntryMode::GroupHost {
+        if let Some(control_state) = control.as_ref() {
+            let (mut host, migrated) =
+                crate::group::GroupHost::open(control_state.clone(), audit_index.clone(), None)
+                    .map_err(|error| EntryError::GroupHost(error.to_string()))?;
+            let hook = Arc::new(crate::entry::mcp::group::GroupMcpHookImpl::new(
+                mcp_state.clone(),
+                host.store_handle(),
+            ));
+            host.set_mcp_hook(hook);
+            // A direct entry fixture in a test must not leak a process-global group host; the
+            // production boot is the only installer (mesh group tests install their own seam).
+            #[cfg(not(test))]
+            crate::mesh::install_group_host(Arc::new(host));
+            #[cfg(test)]
+            drop(host);
+            eprintln!("summrise-device: group host attached (migrated={migrated})");
+        }
+    }
     // S3b: the hub entry's fleet follows the hub's own journal in-process plus one
     // `events.follow` per fleet device the presence source lists online. Without a local
     // journal there is no source at all: `/events` answers closed 503, never a console fallback.

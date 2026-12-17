@@ -6,6 +6,7 @@
 //! `DeviceServer` seams.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::audit::McpAuditSink;
 use super::control::McpControl;
@@ -77,11 +78,21 @@ impl GrantDialer for ProductionDialer {
         route_subkey: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: serde_json::Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, ()> {
         let key = self.route_key(route_subkey, route.route_grant.grant_epoch)?;
         let mut dialer = self.dialer.lock().await;
         let dialed = dialer
-            .dial_grant_for_entry(route, &key, route_subkey, grant, grant_subkey, mcp, trace)
+            .dial_grant_for_entry(
+                route,
+                &key,
+                route_subkey,
+                grant,
+                grant_subkey,
+                mcp,
+                trace,
+                answer_timeout,
+            )
             .await
             .map_err(|_| ())?;
         Ok(Dialed {
@@ -97,6 +108,7 @@ impl GrantDialer for ProductionDialer {
         route_subkey: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: serde_json::Value,
         trace: &str,
+        answer_timeout: Duration,
     ) -> Result<Dialed, ()> {
         let key = self.route_key(route_subkey, route.route_grant.grant_epoch)?;
         let mut dialer = self.dialer.lock().await;
@@ -109,6 +121,7 @@ impl GrantDialer for ProductionDialer {
                 principal_subkey,
                 mcp,
                 trace,
+                answer_timeout,
             )
             .await
             .map_err(|_| ())?;

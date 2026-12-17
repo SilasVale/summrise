@@ -14,11 +14,11 @@ use serde_json::{json, Value};
 use summrise_mesh::{Frame, Kind};
 
 use super::*;
-use crate::mesh::{
-    clear_group_host, group_local_call, install_group_host_bridge, GroupHostBridge, GroupHostFuture,
-    GROUP_DISABLED,
-};
 use crate::group::codes::{INVALID_REQUEST, NOT_A_MEMBER, UNKNOWN_OP};
+use crate::mesh::{
+    clear_group_host, group_local_call, install_group_host_bridge, GroupHostBridge,
+    GroupHostFuture, GROUP_DISABLED,
+};
 
 /// A test host: the membership table and role gates are the group core's business, so this
 /// fixture only proves the transport hands the host the *authenticated* peer id and leaves the
@@ -61,12 +61,7 @@ impl GroupHostBridge for TestGroupHost {
                 Some(value) => match value.as_u64() {
                     Some(id) => id,
                     None => {
-                        return failure(
-                            op,
-                            0,
-                            INVALID_REQUEST,
-                            "`id` must be an unsigned integer",
-                        )
+                        return failure(op, 0, INVALID_REQUEST, "`id` must be an unsigned integer")
                     }
                 },
             };
@@ -120,6 +115,7 @@ impl GroupHostBridge for TestGroupHost {
 
 /// The whole group-frame path in one test: the hook is process-level, so the member, stranger,
 /// malformed, MCP-unchanged and host-off cases run in sequence rather than racing each other.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn group_frames_are_answered_by_the_host_and_never_reach_mcp_admission() {
     // The group host hook is process-level: this test installs/clears it, so it serializes with
@@ -167,7 +163,8 @@ async fn group_frames_are_answered_by_the_host_and_never_reach_mcp_admission() {
     assert_eq!(reply["group"]["op"], "status", "{reply}");
     assert_eq!(reply["group"]["id"], 41, "{reply}");
     assert_eq!(
-        reply["group"]["result"]["saw_peer"], member.as_str(),
+        reply["group"]["result"]["saw_peer"],
+        member.as_str(),
         "the host sees the channel's authenticated peer: {reply}"
     );
     assert_eq!(reply["group"]["result"]["role"], "admin", "{reply}");
@@ -249,14 +246,22 @@ async fn group_frames_are_answered_by_the_host_and_never_reach_mcp_admission() {
         .await
         .expect("the host answers the stranger")
         .expect("the refusal arrives");
-    assert_eq!(refused.payload["group"]["ok"], false, "{:?}", refused.payload);
+    assert_eq!(
+        refused.payload["group"]["ok"], false,
+        "{:?}",
+        refused.payload
+    );
     assert_eq!(
         refused.payload["group"]["error"]["code"], "not_a_member",
         "{:?}",
         refused.payload
     );
     assert_eq!(
-        host.seen.lock().expect("the seen-peer log").last().map(String::as_str),
+        host.seen
+            .lock()
+            .expect("the seen-peer log")
+            .last()
+            .map(String::as_str),
         Some(stranger.peer_id().as_str()),
         "the host saw the stranger's own authenticated peer id"
     );
@@ -305,13 +310,26 @@ async fn group_frames_are_answered_by_the_host_and_never_reach_mcp_admission() {
     );
 }
 
-/// The control-fact auto-join learning: an admitted control-only frame records the sending
-/// peer as `host_peer_id` in `<data>/group-client.json`, preserving the group client's other
-/// keys; a different recorded host is never overwritten and malformed files are left untouched.
-#[test]
-fn an_admitted_control_fact_learns_the_group_host_peer_id() {
+/// A signed control-only fact (a real `ControlStateV1` under the pinned root) and the
+/// `{id, control}` frame payload that carries it.
+fn signed_control_frame(root: &SigningKey, workspace: &str, epoch: u64) -> Value {
     use summrise_protocol::ControlStateV1;
 
+    let mut fact =
+        ControlStateV1::new(workspace, epoch, now_ms(), &"00".repeat(64)).expect("a fact");
+    fact.signature = hex(&root.sign(fact.canonical_message().as_bytes()).to_bytes());
+    json!({"id": 0, "control": serde_json::to_value(&fact).expect("json")})
+}
+
+/// H3: an admitted control-only fact never teaches `host_peer_id`. A control fact is replayable
+/// and delivered to every member, and the mesh channel only proves which peer sent this copy, so
+/// deriving the group address from the sender would let any member replay the hub's fact to a
+/// member without a configured host and become its "host". The frame is still admitted (it
+/// confirms the epoch pin, gets no answer and writes no refusal row); the address is set only by
+/// an explicit join or upgrade seeding, and a recorded host is never overwritten.
+#[allow(clippy::await_holding_lock)]
+#[test]
+fn an_admitted_control_fact_never_learns_the_group_host_peer_id() {
     let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -323,124 +341,92 @@ fn an_admitted_control_fact_learns_the_group_host_peer_id() {
         let root = signing();
         let key = root.verifying_key();
         let workspace = "08".repeat(16);
-        let now = now_ms();
         let hub_peer = "ab".repeat(32);
-        let other_peer = "cd".repeat(32);
+        let member_peer = "cd".repeat(32);
         let data = target.config.data.clone();
-        register_mesh_data_dir(&target.peer_id(), data.clone());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace, 1));
-        let fact = |epoch: u64| {
-            let mut fact =
-                ControlStateV1::new(&workspace, epoch, now, &"00".repeat(64)).expect("a fact");
-            fact.signature = hex(&root.sign(fact.canonical_message().as_bytes()).to_bytes());
-            json!({"id": 0, "control": serde_json::to_value(&fact).expect("json")})
-        };
-
-        // The hub's control-only frame is admitted and records the peer id.
-        let reply = answer(
-            &target.server,
-            &key,
-            &target.peer_id(),
-            &hub_peer,
-            &fact(2),
-            None,
-            None,
-        )
-        .await;
-        assert!(reply.is_none(), "a verified control-only frame gets no answer");
         let path = data.join("group-client.json");
-        let body: Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("group-client.json is written"))
-                .expect("group-client.json is JSON");
-        assert_eq!(body["host_peer_id"], hub_peer.as_str(), "{body}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path)
-                .expect("the file exists")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600, "group-client.json is owner-only");
-        }
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace, 1));
 
-        // A later control fact from the same host is a no-op (no rewrite of the other keys).
-        std::fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({
-                "group_name": "Local",
-                "host_peer_id": hub_peer,
-                "local_admin": true,
-            }))
-            .expect("fixture json"),
-        )
-        .expect("the fixture config is writable");
+        // 1. The hub's control fact is admitted and writes no group-client.json.
+        let hub_fact = signed_control_frame(&root, &workspace, 2);
         let reply = answer(
             &target.server,
             &key,
             &target.peer_id(),
             &hub_peer,
-            &fact(2),
+            &hub_fact,
             None,
             None,
         )
         .await;
-        assert!(reply.is_none());
-        let body: Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("group-client.json")).expect("json");
-        assert_eq!(body["group_name"], "Local", "{body}");
-        assert_eq!(body["local_admin"], true, "{body}");
-        assert_eq!(body["host_peer_id"], hub_peer.as_str(), "{body}");
-
-        // A frame from a different peer never replaces a recorded host.
-        let reply = answer(
-            &target.server,
-            &key,
-            &target.peer_id(),
-            &other_peer,
-            &fact(3),
-            None,
-            None,
-        )
-        .await;
-        assert!(reply.is_none(), "the control fact itself is still admitted");
-        let body: Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("group-client.json")).expect("json");
-        assert_eq!(
-            body["host_peer_id"], hub_peer.as_str(),
-            "a different peer cannot overwrite the recorded host: {body}"
+        assert!(
+            reply.is_none(),
+            "a verified control-only frame gets no answer"
+        );
+        assert!(
+            !path.exists(),
+            "an admitted hub control fact does not create group-client.json"
         );
 
-        // A missing host_peer_id key is merged into an existing config, preserving its keys.
-        std::fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({"group_name": "Local"})).expect("fixture json"),
-        )
-        .expect("the fixture config is writable");
+        // 2. Replay: member A sends the hub's signed fact to member B. The frame is admitted
+        //    (same signature, same epoch) but B still learns no host.
         let reply = answer(
             &target.server,
             &key,
             &target.peer_id(),
-            &other_peer,
-            &fact(4),
+            &member_peer,
+            &hub_fact,
             None,
             None,
         )
         .await;
-        assert!(reply.is_none());
-        let body: Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("group-client.json")).expect("json");
-        assert_eq!(body["group_name"], "Local", "{body}");
-        assert_eq!(body["host_peer_id"], other_peer.as_str(), "{body}");
+        assert!(
+            reply.is_none(),
+            "the replayed control fact is admitted, not denied"
+        );
+        assert!(
+            !path.exists(),
+            "a member replaying the hub's control fact never sets host_peer_id"
+        );
 
-        // A document that is not a JSON object is never clobbered.
+        // 3. A recorded explicit host (the join / upgrade-seeding result) is never overwritten:
+        //    neither by the hub's control fact nor by a different peer's replayed fact.
+        let explicit = serde_json::to_vec_pretty(&json!({
+            "group_name": "Local",
+            "host_peer_id": hub_peer,
+            "role": "member",
+            "local_admin": false,
+        }))
+        .expect("fixture json");
+        std::fs::write(&path, &explicit).expect("the fixture config is writable");
+        let later = signed_control_frame(&root, &workspace, 3);
+        for peer in [&member_peer, &hub_peer] {
+            let reply = answer(
+                &target.server,
+                &key,
+                &target.peer_id(),
+                peer,
+                &later,
+                None,
+                None,
+            )
+            .await;
+            assert!(reply.is_none(), "the control fact itself is still admitted");
+            assert_eq!(
+                std::fs::read(&path).expect("group-client.json is still there"),
+                explicit,
+                "a control fact never rewrites an explicitly recorded host: {peer}"
+            );
+        }
+
+        // 4. A corrupt config is never clobbered either.
         std::fs::write(&path, b"not json").expect("the corrupt fixture is writable");
         let reply = answer(
             &target.server,
             &key,
             &target.peer_id(),
-            &other_peer,
-            &fact(5),
+            &member_peer,
+            &signed_control_frame(&root, &workspace, 4),
             None,
             None,
         )
@@ -451,6 +437,47 @@ fn an_admitted_control_fact_learns_the_group_host_peer_id() {
             b"not json",
             "a corrupt group-client.json is left untouched"
         );
-        forget_mesh_data_dir(&target.peer_id());
     });
+}
+
+/// The host → target answer wait is per call: `dial_entry_payload_timed` waits exactly the
+/// duration it is handed, not the fixed 30 s default. A verified control-only frame is admitted
+/// and never answered, so a silent target keeps the dial waiting its full timeout; a 250 ms
+/// timeout returning promptly proves the passed wait (the MCP forward path passes 55 s for an
+/// ordinary `tools/call` and 625 s for `runs.*`) is the one the mesh uses.
+#[tokio::test]
+async fn a_mesh_dial_waits_the_per_call_answer_timeout_not_the_thirty_second_default() {
+    let broker = start_broker().await;
+    let relay = start_relay().await;
+    let (dialer_device, target) = ordered(
+        device("group-timeout-a", &broker, Some(relay)),
+        device("group-timeout-b", &broker, Some(relay)),
+    );
+    let serving = start_serving(&target).await;
+    let mut dial = dialer(&dialer_device);
+    dial.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+    let root = signing();
+    let route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), u64::MAX);
+    let silent = signed_control_frame(&root, &"08".repeat(16), 2);
+
+    let started = std::time::Instant::now();
+    let result = dial
+        .dial_entry_payload_timed(
+            &route,
+            &root.verifying_key(),
+            1,
+            silent,
+            Duration::from_millis(250),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(DialError::Timeout)),
+        "a silent target is the typed timeout: {result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the dial used the passed 250 ms wait, not the 30 s default: {:?}",
+        started.elapsed()
+    );
+    serving.abort();
 }

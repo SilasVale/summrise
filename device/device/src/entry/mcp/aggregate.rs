@@ -47,6 +47,16 @@ fn aggregate_route() -> crate::entry::routes::RouteId {
 
 /// Handle one `POST /mcp/all` request.
 pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response {
+    handle_as(state, request, None).await
+}
+
+/// [`handle`] with the acting peer recorded as the audit row's `actor` (`gateway:<wire>` when a
+/// member's local gateway forwards an AI call). A direct host door passes `None`.
+pub(crate) async fn handle_as(
+    state: &McpState,
+    request: Request<Body>,
+    actor: Option<&str>,
+) -> Response {
     let control = match state.gate() {
         Ok(control) => control.clone(),
         Err(response) => return response,
@@ -103,8 +113,8 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
     match envelope.method.as_str() {
         "initialize" => initialize(state, control.as_ref(), &facts, id),
         "ping" => (StatusCode::OK, Json(jsonrpc_result(id, json!({})))).into_response(),
-        "tools/list" => tools_list(state, control.as_ref(), &facts, id, body).await,
-        "tools/call" => tools_call(state, control.as_ref(), &facts, id, body, now).await,
+        "tools/list" => tools_list(state, control.as_ref(), &facts, id, body, actor).await,
+        "tools/call" => tools_call(state, control.as_ref(), &facts, id, body, now, actor).await,
         _ => method_not_found(id),
     }
 }
@@ -137,6 +147,7 @@ async fn tools_list(
     facts: &super::control::TokenFacts,
     id: Value,
     body: Bytes,
+    actor: Option<&str>,
 ) -> Response {
     let scope = control.scoped_devices(facts, state.now_ms());
     if !scope_within_cap(&scope) {
@@ -192,6 +203,7 @@ async fn tools_list(
         caller: Caller::Client,
         token_id: Some(&facts.id),
         tool: None,
+        actor,
     };
     forward_grant_with(state, call, shape).await
 }
@@ -204,6 +216,7 @@ async fn tools_call(
     id: Value,
     body: Bytes,
     now: u64,
+    actor: Option<&str>,
 ) -> Response {
     let mut mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
@@ -222,6 +235,7 @@ async fn tools_call(
                 None,
                 Some(&facts.id),
                 Some(Caller::Client),
+                actor,
             );
             return jsonrpc_error(StatusCode::BAD_REQUEST, id, -32602, &message, None);
         }
@@ -237,6 +251,7 @@ async fn tools_call(
                 None,
                 Some(&facts.id),
                 Some(Caller::Client),
+                actor,
             );
             return service_uri_refusal(&requested, None, &error.to_string()).into_response(id);
         }
@@ -251,6 +266,7 @@ async fn tools_call(
                 None,
                 Some(&facts.id),
                 Some(Caller::Client),
+                actor,
             );
             return wrong_door_refusal(&requested, uri).into_response(id);
         }
@@ -282,6 +298,7 @@ async fn tools_call(
         caller: Caller::Client,
         token_id: Some(&facts.id),
         tool: tool.as_deref(),
+        actor,
     };
     super::forward::forward_grant(state, call).await
 }

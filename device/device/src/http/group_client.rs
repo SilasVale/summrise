@@ -8,8 +8,10 @@
 //! { "host_peer_id": "<64 hex>", "group_name": "Local", "role": "member", "local_admin": false }
 //! ```
 //!
-//! `host_peer_id` alone is an auto-join candidate: the mesh control fact may have taught the
-//! device the host's peer id before a join code was redeemed. The status read dials that host and
+//! `host_peer_id` alone is an auto-join candidate: an upgraded device may have been seeded with
+//! the host's peer id before a join code was redeemed. Control facts never teach it (they are
+//! replayable and their sender is not the hub identity); the explicit `POST /api/group/join` and
+//! upgrade seeding are the only writers of `host_peer_id`. The status read dials that host and
 //! only reports `joined` once the host says the caller has a role (see [`super::group`]).
 //!
 //! # Transport
@@ -27,9 +29,10 @@
 //! configured host dial.
 //!
 //! Every call is bounded: status, fleet, audit, tokens, epoch and heartbeat give the host two
-//! seconds, mutating actions four (the page abandons a request at five), and remote page MCP
-//! calls `30`/`60`/`120` seconds depending on the request (see [`mcp_budget`]). A silent host is a
-//! typed timeout, never a hung page.
+//! seconds, mutating actions four (the page abandons a request at five), and remote MCP calls
+//! `30`/`60`/`630` seconds depending on the request (see [`mcp_budget`], the same rule the host's
+//! target dial uses: [`crate::entry::mcp::forward::call_budget`]). A silent host is a typed
+//! timeout, never a hung page.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,13 +57,6 @@ pub(crate) const ACTION_BUDGET: Duration = Duration::from_secs(4);
 pub(crate) const HEARTBEAT_BUDGET: Duration = Duration::from_secs(2);
 /// How often the presence heartbeat runs while this machine has a confirmed group.
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
-
-/// Page remote MCP budget for a non-`tools/call` request (`initialize`, `tools/list`, `ping`).
-const MCP_SHORT_BUDGET: Duration = Duration::from_secs(30);
-/// Page remote MCP budget for an ordinary tool call.
-const MCP_CALL_BUDGET: Duration = Duration::from_secs(60);
-/// Page remote MCP budget for a long-running tool call (`runs.*`).
-const MCP_LONG_BUDGET: Duration = Duration::from_secs(120);
 
 /// The host's mesh peer id is a 64-character hex Ed25519 public key.
 const PEER_ID_LEN: usize = 64;
@@ -132,10 +128,7 @@ pub(crate) fn load_client_config(data: &Path) -> Option<GroupClientConfig> {
 
 /// Write `<data>/group-client.json` atomically with mode `0600`: a same-directory temporary file
 /// is written, synced and renamed over the target, so a reader never sees a half document.
-pub(crate) fn save_client_config(
-    data: &Path,
-    config: &GroupClientConfig,
-) -> std::io::Result<()> {
+pub(crate) fn save_client_config(data: &Path, config: &GroupClientConfig) -> std::io::Result<()> {
     use std::io::Write as _;
 
     std::fs::create_dir_all(data)?;
@@ -206,6 +199,7 @@ pub(crate) enum GroupCallError {
 
 impl GroupCallError {
     /// A stable machine code for the local error envelope.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn code(&self) -> &str {
         match self {
             GroupCallError::NoConfig => "not_joined",
@@ -237,13 +231,20 @@ impl GroupCallError {
     }
 }
 
-/// The `host_unreachable` family: no mesh, dial failure or timeout. The page shows a named
-/// failure (and, for status, the bounded `reachable:false` answer) instead of hanging.
+/// The `host_unreachable` family: no mesh, dial failure, timeout, or a host that is not serving
+/// group RPC yet. The last covers the boot window between the mesh listener coming up and the
+/// entry installing the group host (`group_disabled`) and a host with no group backend
+/// (`group_host_unavailable`): a member sees the bounded cached `reachable:false` status and
+/// `/mcp/all` answers `503 host_unreachable` with `Retry-After`, never a 503 that reads as
+/// "not joined". The page shows a named failure instead of hanging.
 pub(crate) fn is_unreachable(error: &GroupCallError) -> bool {
-    matches!(
-        error,
-        GroupCallError::NoMesh | GroupCallError::Timeout | GroupCallError::Unreachable(_)
-    )
+    match error {
+        GroupCallError::NoMesh | GroupCallError::Timeout | GroupCallError::Unreachable(_) => true,
+        GroupCallError::Host { code, .. } => {
+            matches!(code.as_str(), "group_disabled" | "group_host_unavailable")
+        }
+        GroupCallError::NoConfig | GroupCallError::Protocol(_) => false,
+    }
 }
 
 fn next_request_id() -> u64 {
@@ -256,12 +257,35 @@ fn request_for(op: &str, params: Value, id: u64) -> Value {
     json!({ "group": { "op": op, "params": params, "id": id } })
 }
 
+/// The serialized byte length of the mesh frame one group request rides:
+/// `{"kind":"req","id":N,"payload":{"group":{"op","params","id":N}}}` — the same frame
+/// [`GroupClient::dial`] sends.
+///
+/// The measurement uses a 20-digit (`u64::MAX`) frame id, the widest one a `u64` request id can
+/// be, so it is conservative by at most 19 bytes and can never accept a frame over the mesh's
+/// 1 MiB cap. The MCP routes use it before dialing to answer `413 payload_too_large` for a call
+/// that could never fit in one group frame instead of reporting a deterministic size refusal as
+/// a retryable host outage.
+pub(crate) fn group_request_frame_bytes(op: &str, params: &Value) -> usize {
+    let id = u64::MAX;
+    let frame = Frame {
+        kind: Kind::Req,
+        id,
+        payload: request_for(op, params.clone(), id),
+    };
+    serde_json::to_vec(&frame)
+        .map(|encoded| encoded.len())
+        .unwrap_or(usize::MAX)
+}
+
 /// Parse the host's answer envelope into its `result`, or the closed host error.
 fn parse_response(response: &Value) -> Result<Value, GroupCallError> {
     let group = response
         .get("group")
         .and_then(Value::as_object)
-        .ok_or_else(|| GroupCallError::Protocol("the answer carried no group envelope".to_owned()))?;
+        .ok_or_else(|| {
+            GroupCallError::Protocol("the answer carried no group envelope".to_owned())
+        })?;
     match group.get("ok").and_then(Value::as_bool) {
         Some(true) => Ok(group.get("result").cloned().unwrap_or(Value::Null)),
         Some(false) => {
@@ -416,7 +440,7 @@ impl<'a> GroupClient<'a> {
         let work = async move {
             let now = super::now_ms().max(0) as u64;
             let mut channel = handle
-                .dial(&host, now)
+                .connect_as_client(&host, now)
                 .await
                 .map_err(|error| GroupCallError::Unreachable(short_reason(error)))?;
             let frame = Frame {
@@ -433,9 +457,10 @@ impl<'a> GroupClient<'a> {
                 .await
                 .map_err(|error| GroupCallError::Unreachable(short_reason(error)))?;
             if answer.kind != Kind::Res {
-                return Err(GroupCallError::Protocol(
-                    "the group host answered with a frame that is not a response".to_owned(),
-                ));
+                return Err(GroupCallError::Protocol(format!(
+                    "the group host answered with a frame that is not a response (kind {:?}, id {})",
+                    answer.kind, answer.id
+                )));
             }
             parse_response(&answer.payload)
         };
@@ -487,26 +512,14 @@ pub(crate) async fn call_group_to(
         .await
 }
 
-/// The budget one page remote MCP call gets on the member → host hop.
+/// The budget one remote MCP call gets on the member → host hop.
 ///
-/// A non-call request (`initialize`, `tools/list`, `ping`) answers quickly; a `tools/call` gets
-/// the ordinary minute, and `runs.*` gets two: a run may execute for its own longer ceiling, so
-/// the host hop must outlast the page's wait rather than cutting a healthy run short.
+/// It is the same rule the host's target dial uses ([`crate::entry::mcp::forward::call_budget`]),
+/// so the two ends agree: a non-call request (`initialize`, `tools/list`, `ping`) answers quickly
+/// (30 s); a `tools/call` gets the ordinary minute; `runs.*` gets 630 s, outlasting the 600 s run
+/// ceiling and the page's own wait rather than cutting a healthy run short.
 pub(crate) fn mcp_budget(request: &Value) -> Duration {
-    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-    if method != "tools/call" {
-        return MCP_SHORT_BUDGET;
-    }
-    let tool = request
-        .get("params")
-        .and_then(|params| params.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if tool.starts_with("runs.") {
-        MCP_LONG_BUDGET
-    } else {
-        MCP_CALL_BUDGET
-    }
+    crate::entry::mcp::forward::call_budget(request)
 }
 
 /// The background presence loop: one heartbeat per `interval`, forever. A failure is data for
@@ -740,7 +753,12 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .expect("the data dir lists")
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".group-client"))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".group-client")
+            })
             .collect();
         assert!(
             leftovers.is_empty(),
@@ -848,7 +866,46 @@ mod tests {
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": { "name": "runs.exec", "arguments": {} }
             })),
-            Duration::from_secs(120)
+            Duration::from_secs(630)
+        );
+        // The member → host budget is the host's own call-budget rule, not a second copy.
+        let run = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "runs.exec", "arguments": {} }
+        });
+        assert_eq!(
+            mcp_budget(&run),
+            crate::entry::mcp::forward::call_budget(&run)
+        );
+    }
+
+    #[test]
+    fn the_group_frame_measurement_is_the_frame_the_client_sends() {
+        let params = json!({
+            "device": "ab".repeat(32),
+            "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call" },
+            "page": true,
+        });
+        let id = u64::MAX;
+        let frame = Frame {
+            kind: Kind::Req,
+            id,
+            payload: request_for("mcp", params.clone(), id),
+        };
+        let payload_len = serde_json::to_vec(&request_for("mcp", params.clone(), id))
+            .expect("the payload serializes")
+            .len();
+        let frame_len = group_request_frame_bytes("mcp", &params);
+        assert_eq!(
+            frame_len,
+            serde_json::to_vec(&frame)
+                .expect("the frame serializes")
+                .len(),
+            "the pre-dial measurement is the exact mesh frame with the widest request id"
+        );
+        assert!(
+            frame_len > payload_len,
+            "the measurement covers the whole frame, not just the payload"
         );
     }
 
@@ -871,19 +928,39 @@ mod tests {
         assert!(is_unreachable(&GroupCallError::Timeout));
         assert!(is_unreachable(&GroupCallError::NoMesh));
         assert!(!is_unreachable(&GroupCallError::NoConfig));
+        // A host that is up but not serving group RPC yet (boot window) or has no group backend
+        // is the same bounded outage as an unreachable host, never "not joined".
+        for code in ["group_disabled", "group_host_unavailable"] {
+            assert!(
+                is_unreachable(&GroupCallError::Host {
+                    code: code.to_owned(),
+                    message: "not serving group RPC".to_owned(),
+                }),
+                "{code}"
+            );
+        }
         assert!(!is_unreachable(&GroupCallError::Host {
             code: "admin_required".to_owned(),
             message: "no".to_owned()
         }));
+        assert!(!is_unreachable(&GroupCallError::Host {
+            code: "not_joined".to_owned(),
+            message: "no".to_owned()
+        }));
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn heartbeat_is_a_noop_without_a_group() {
+        let _epoch = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
         let _serial = serialize_tests();
         clear_test_transports();
         let test = TestClient::new("group-heartbeat-noop");
         // No config and no host: heartbeat answers NoConfig without touching the mesh.
-        assert_eq!(test.client().heartbeat().await, Err(GroupCallError::NoConfig));
+        assert_eq!(
+            test.client().heartbeat().await,
+            Err(GroupCallError::NoConfig)
+        );
 
         // An auto-join candidate (host id recorded, membership not yet confirmed) is also a
         // no-op: no dial, so no stream of denied rows at the host.
@@ -895,12 +972,17 @@ mod tests {
             },
         )
         .expect("the candidate saves");
-        assert_eq!(test.client().heartbeat().await, Err(GroupCallError::NoConfig));
+        assert_eq!(
+            test.client().heartbeat().await,
+            Err(GroupCallError::NoConfig)
+        );
         clear_test_transports();
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn heartbeat_dials_a_confirmed_member_and_bumps_presence() {
+        let _epoch = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
         let _serial = serialize_tests();
         clear_test_transports();
         let test = TestClient::new("group-heartbeat-member");
@@ -922,7 +1004,11 @@ mod tests {
             recorded.lock().unwrap().push(request.clone());
             Ok(json!({ "ok": true }))
         }));
-        let result = test.client().heartbeat().await.expect("the heartbeat answers");
+        let result = test
+            .client()
+            .heartbeat()
+            .await
+            .expect("the heartbeat answers");
         assert_eq!(result, json!({ "ok": true }));
         let requests = seen.lock().unwrap().clone();
         assert_eq!(requests.len(), 1);
@@ -930,8 +1016,10 @@ mod tests {
         clear_test_transports();
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn the_heartbeat_loop_runs_while_a_host_is_installed() {
+        let _epoch = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
         let _serial = serialize_tests();
         clear_test_transports();
         let test = TestClient::new("group-heartbeat-loop");
@@ -941,7 +1029,9 @@ mod tests {
             if request["group"]["op"] == "heartbeat" {
                 counted.fetch_add(1, Ordering::Relaxed);
             }
-            Some(json!({ "group": { "ok": true, "op": "heartbeat", "id": 1, "result": { "ok": true } } }))
+            Some(
+                json!({ "group": { "ok": true, "op": "heartbeat", "id": 1, "result": { "ok": true } } }),
+            )
         }));
         // The same loop body production spawns, over the bare client inputs.
         let handle = spawn_heartbeat_with(

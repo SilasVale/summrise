@@ -293,6 +293,7 @@ pub fn parse_request(payload: &Value) -> Result<RawRequest, RequestError> {
 }
 
 /// Build a request payload `{"group":{"op":op,"params":params,"id":id}}`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn request(op: &str, params: Value, id: u64) -> Value {
     let params = if params.is_object() {
         params
@@ -317,16 +318,4 @@ pub fn failure(op: &str, id: u64, code: &str, message: impl Into<String>) -> Val
             "error": { "code": code, "message": message.into() },
         }
     })
-}
-
-/// The `(status, code)` of a response payload, for tests and proxies.
-pub fn outcome(answer: &Value) -> (bool, String) {
-    let group = &answer[GROUP_KEY];
-    let ok = group["ok"].as_bool().unwrap_or(false);
-    let code = if ok {
-        String::new()
-    } else {
-        group["error"]["code"].as_str().unwrap_or("").to_owned()
-    };
-    (ok, code)
 }

@@ -18,7 +18,12 @@
 //!    `Origin`, cross-site fetch metadata, a bare POST with no same-origin proof and a foreign
 //!    `Host` are refused (`403 origin_not_allowed` / `421 host_not_allowed`), GET is `405`,
 //!    `/mcp` without the install token stays `401 unauthorized`, and closed hub/fleet routes stay
-//!    the one `404 not_found`; none writes `events.jsonl` or any control/audit/store file.
+//!    the one `404 not_found`. `/mcp/all` is the live local group fleet gateway, not a closed
+//!    404: GET is 405 and an unjoined POST — with no bearer, a fleet-shaped bearer or a foreign
+//!    Origin — is the closed 503 `not_joined` before token validation or any dial (the
+//!    programmatic door does not consult Origin; the browser-gated `/api/group/mcp` still
+//!    refuses a foreign Origin with 403). None of the refusals writes `events.jsonl` or any
+//!    control/audit/store file.
 //!
 //! The same-origin gate is the whole proof for a door with no token: a cross-site page, a public
 //! hostname forwarded to the local port, or a non-browser POST without same-origin metadata must
@@ -787,23 +792,107 @@ async fn the_local_page_mcp_door_refuses_cross_origin_foreign_host_and_non_post(
             "GET {path} is the closed local 404"
         );
     }
+    // `/mcp/all` is the live local group fleet gateway, outside the browser same-origin gate:
+    // GET is 405 (POST-only, `allow: POST`), and on this unjoined device every POST is the
+    // closed 503 `not_joined` before token validation or a dial. No bearer, a well-formed
+    // fleet-shaped bearer and a foreign Origin all get the same answer (no token oracle; Origin
+    // is not consulted), while the outer loopback/Host gate still refuses a public Host (421).
+    let gateway_url = device.url("/mcp/all");
+    let (status, headers, bytes) = get_raw(&http, &gateway_url).await;
+    assert_eq!(
+        status,
+        405,
+        "GET /mcp/all on the local gateway: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        headers
+            .get("allow")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("POST")),
+        "GET /mcp/all names POST in Allow: {headers:?}"
+    );
+    assert_ne!(
+        json_of(&bytes)["error"],
+        "not_found",
+        "GET /mcp/all is a live gateway door, not the closed local 404"
+    );
+
+    let fleet_bearer = format!("Bearer srm_{}", "ab".repeat(32));
+    let gateway_cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        (
+            "same-origin, no bearer",
+            vec![
+                ("origin", origin.as_str()),
+                ("sec-fetch-site", "same-origin"),
+            ],
+        ),
+        (
+            "same-origin, fleet-shaped bearer",
+            vec![
+                ("origin", origin.as_str()),
+                ("sec-fetch-site", "same-origin"),
+                ("authorization", fleet_bearer.as_str()),
+            ],
+        ),
+        (
+            "foreign Origin",
+            vec![
+                ("origin", "http://evil.example"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+        ),
+    ];
+    for (label, extra) in &gateway_cases {
+        let (status, headers, bytes) = post_raw(&http, &gateway_url, extra, &initialize).await;
+        assert_eq!(
+            status,
+            503,
+            "POST /mcp/all ({label}) on the unjoined device: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let refusal = json_of(&bytes);
+        assert_eq!(
+            refusal["error"], "not_joined",
+            "POST /mcp/all ({label}): {refusal}"
+        );
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("not in a group")),
+            "POST /mcp/all ({label}) names the missing group: {refusal}"
+        );
+        assert!(
+            headers.get("www-authenticate").is_none(),
+            "an unjoined refusal is not a bearer challenge: {headers:?}"
+        );
+    }
+
     let (status, _headers, bytes) = post_raw(
         &http,
-        &device.url("/mcp/all"),
-        &[
-            ("origin", origin.as_str()),
-            ("sec-fetch-site", "same-origin"),
-        ],
+        &gateway_url,
+        &[("host", "console.example")],
         &initialize,
     )
     .await;
-    assert_eq!(
-        status,
-        404,
-        "POST /mcp/all on the local entry: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert_eq!(json_of(&bytes), json!({ "error": "not_found" }));
+    assert_eq!(status, 421, "POST /mcp/all with a foreign Host");
+    assert_eq!(json_of(&bytes), json!({ "error": "host_not_allowed" }));
+
+    // The browser-gated group page proxy still refuses a foreign Origin before any membership
+    // answer, unlike the programmatic `/mcp/all` door above.
+    let group_mcp = device.url("/api/group/mcp");
+    let (status, _headers, bytes) = post_raw(
+        &http,
+        &group_mcp,
+        &[
+            ("origin", "http://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ],
+        &ping,
+    )
+    .await;
+    assert_eq!(status, 403, "POST /api/group/mcp with a foreign Origin");
+    assert_eq!(json_of(&bytes), json!({ "error": "origin_not_allowed" }));
 
     // No refusal reached a capability or wrote an audit row: no events.jsonl appeared, no file
     // outside the one local boot's own allowlist exists, and no control/token/session/audit store

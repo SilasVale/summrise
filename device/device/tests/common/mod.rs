@@ -1,22 +1,24 @@
-//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof, the S4b journal
-//! fan-out proof (`journal_fanout.rs`, T5) and the no-console two-device fixture.
+//! Shared two-process fixture for the real hub-entry MCP doors (`tests/mcp_hub.rs`) and the M5
+//! epoch-rotation drill (`tests/m5_drill.rs` through [`drill`]).
+//!
+//! The production hub entry is the group host: it mounts the three MCP doors (`/mcp`,
+//! `/mcp/all`, `/mcp/:device`), the pre-assertion `POST /devices` enrollment row and `/health`.
+//! The retired operator page, sign-in/session routes and the audit, journal, workspace-policy
+//! and terminal-stream routes are not mounted there; this fixture drives only the surviving
+//! doors over plain loopback HTTP.
 //!
 //! Two real `summrise-device` processes (a hub and a target node) joined through an in-process
 //! mesh broker on loopback, with the hub's control store seeded through `summrise_control`'s
 //! public types: role file, epoch-1 subkey custody, hub/node/ghost devices, fleet/device/expired/
-//! stale/member tokens, and one presented grant. No console process or console channel is used:
-//! the hub entry is driven over plain loopback HTTP. Node B boots its workspace pin from a seeded
-//! enrollment credential (the M5 pin source); S5 P4 retired the console link, so no `console.json`
-//! link is seeded for the node, and a node without a pinned workspace refuses every principal.
+//! stale/member tokens, and one presented grant. No console process or console channel is used.
+//! Node B boots its workspace pin from a seeded enrollment credential (the M5 pin source); S5 P4
+//! retired the console link, so no `console.json` link is seeded for the node, and a node without
+//! a pinned workspace refuses every principal.
 //!
 //! **Node B's pin is data-only fixture setup.** The enrollment credential in
 //! `<node data>/console-token.json` is the console-free boot source the device reads directly at
 //! start (with the node's seeded `identity.key` matching its `id`); no console process or channel
-//! is started, and no production path is altered. M5 D8 makes a persisted `workspace-pin.json`
-//! floor-only (no credential pin body) until a later boot source exists, so the real restart path
-//! must still be covered by a dedicated test once that pin source lands. This fixture deliberately
-//! keeps the enrollment credential as test data rather than adding a production hack; see the
-//! S4/O18 report addendum for the handoff.
+//! is started, and no production path is altered.
 //!
 //! ## Build-time root pin
 //!
@@ -42,24 +44,10 @@
 //!
 //! [`Fixture::start`] scans the binary for the root public key and fails with that instruction when
 //! the built pin does not match, so the fixture never silently tests an unpinned binary.
-//!
-//! ## Reuse seam for the T5 `journal_fanout` fixture (C5c-6)
-//!
-//! `tests/journal_fanout.rs` includes this module with `mod common;` and drives the real-process
-//! J-read matrix and the no-console two-device proof. [`Fixture`] owns the seed/start/HTTP
-//! helpers; [`Fixture::sign_in_with_login_code`] runs the real `--login-link` one-shot, redeems
-//! the code through the entry's `/next` and returns the two cookies (never a test-only bypass or
-//! a hand-minted cookie), and [`Fixture::stop_node`] stops node B while keeping the hub, broker
-//! and relay alive. [`read_events`], [`ingress_rows`], [`begin_for_trace`], [`end_for_id`] and
-//! [`assert_target_pair`] read `<data>/events.jsonl` and join the ingress row to the target audit
-//! pair on the 32-hex trace.
-//!
-//! The in-process production read adapters and the R2 ownership-only contrast are also proven in
-//! `entry::reads::tests`; the real-process fixture repeats the contrast through the public
-//! `POST /workspace/policy` route when it can, and the in-process test stays the authority for
-//! the policy-refused-dial cases that need injected presence.
 
 #![allow(dead_code)]
+// The shared fixture carries two subsets: `mcp_hub` uses `Fixture`, while `m5_drill` uses
+// `drill`; each integration-test crate compiles the other half unused.
 
 /// The M5 real-process epoch-rotation drill fixture (hub + one/two nodes, real ceremony CLI).
 pub mod drill;
@@ -88,8 +76,8 @@ use summrise_mesh::broker::Broker;
 use summrise_mesh::relay::RelayServer;
 use summrise_protocol::{
     canonical_json, sign_subkey, AssertionEnvelope, Audience, HolderProof, Policy,
-    PrincipalAssertion, PrincipalCredential, ProofEnvelope, Role as ProtocolRole, ServiceName,
-    SubkeyCertificate, ASSERTION_VERSION, PROOF_VERSION,
+    PrincipalAssertion, PrincipalCredential, ProofEnvelope, Role as ProtocolRole,
+    ASSERTION_VERSION, PROOF_VERSION,
 };
 
 /// Fixture workspace root seed. Its public key (`48075a…15dd`) is the build-time
@@ -109,9 +97,6 @@ pub const NODE_SEED: [u8; 32] = [0x34; 32];
 pub const GHOST_SEED: [u8; 32] = [0x45; 32];
 /// The holder key of the fixture's `/mcp` principal credentials.
 pub const HOLDER_SEED: [u8; 32] = [0x46; 32];
-/// The page-holder key of the fixture's O18 page-door credentials.
-pub const PAGE_HOLDER_SEED: [u8; 32] = [0x47; 32];
-
 /// How long each child process may take to answer health.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a call's ingress row or target pair may take to appear.
@@ -242,95 +227,6 @@ impl HttpResponse {
     }
 }
 
-/// A page assertion the entry's control role minted for a signed-in browser session, and the
-/// page-door credential built around it for one `/mcp` wrapper.
-pub struct PageMint {
-    /// The minted assertion (`allow_destructive` is the session-derived consent).
-    pub assertion: AssertionEnvelope,
-    /// The `x-summrise-subkey` certificate that signed the assertion.
-    pub subkey: SubkeyCertificate,
-    /// The `x-summrise-principal-credential` header value for the wrapper.
-    pub header: String,
-}
-
-/// One signed-in browser from the real one-time login-code flow (`--login-link` → `/next`).
-///
-/// The raw cookies live only in [`SignedIn::cookie`] (a `Cookie` request-header value); the
-/// `Debug` impl redacts them so a failed assertion or log line never prints a credential.
-pub struct SignedIn {
-    /// The `Cookie` header value carrying `summrise_entry` and `summrise_entry_refresh`.
-    pub cookie: String,
-}
-
-impl std::fmt::Debug for SignedIn {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("SignedIn")
-            .field("cookie", &"<redacted>")
-            .finish()
-    }
-}
-
-impl SignedIn {
-    /// The `summrise_entry` assertion cookie value (for the cookie-tamper cases).
-    pub fn assertion_cookie(&self) -> &str {
-        cookie_value_in_header(&self.cookie, "summrise_entry")
-    }
-
-    /// The `summrise_entry_refresh` refresh cookie value.
-    pub fn refresh_cookie(&self) -> &str {
-        cookie_value_in_header(&self.cookie, "summrise_entry_refresh")
-    }
-}
-
-/// Read one named value out of a `name=value; name=value` cookie header.
-fn cookie_value_in_header<'a>(header: &'a str, name: &str) -> &'a str {
-    let prefix = format!("{name}=");
-    header
-        .split(';')
-        .map(str::trim)
-        .find_map(|pair| pair.strip_prefix(&prefix))
-        .unwrap_or_else(|| panic!("the cookie header carries {name}"))
-}
-
-/// Extract one named cookie value from raw `Set-Cookie` header values.
-fn set_cookie_value(set_cookies: &[String], name: &str) -> String {
-    let prefix = format!("{name}=");
-    set_cookies
-        .iter()
-        .find_map(|raw| {
-            raw.split(';')
-                .next()
-                .and_then(|pair| pair.trim().strip_prefix(&prefix))
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| panic!("the sign-in sets the {name} cookie"))
-}
-
-/// Assert the attributes every entry cookie carries: host-only, HttpOnly, Secure, Lax, Path=/.
-fn assert_entry_cookie_attributes(raw: &str, name: &str) {
-    assert!(
-        raw.starts_with(&format!("{name}=")),
-        "a Set-Cookie for {name} names the cookie"
-    );
-    for attribute in [
-        "; Path=/",
-        "; HttpOnly",
-        "; Secure",
-        "; SameSite=Lax",
-        "; Max-Age=",
-    ] {
-        assert!(
-            raw.contains(attribute),
-            "the {name} cookie carries {attribute}"
-        );
-    }
-    assert!(
-        !raw.contains("Domain"),
-        "the {name} cookie is host-only (no Domain)"
-    );
-}
-
 /// The two refined processes and all seeded facts one O23 test drives.
 pub struct Fixture {
     dir: TempDir,
@@ -340,6 +236,7 @@ pub struct Fixture {
     relay_task: tokio::task::JoinHandle<()>,
     hub_child: Child,
     node_child: Child,
+    hub_stopped: bool,
     node_stopped: bool,
     hub_logs: PathBuf,
     node_logs: PathBuf,
@@ -365,10 +262,6 @@ pub struct Fixture {
     pub fleet_token: String,
     /// Fleet token over B only (`Devices([node])`): the hub is registered but out of scope.
     pub fleet_b_only: String,
-    /// The hub's typed operator token at `<hub data>/secrets/operator.token` (the C5c-1 canonical
-    /// `control.operator_token_file`): signs a browser in at `POST /auth` (the page's own real
-    /// session path).
-    pub operator_token: String,
     /// Device token for node B (`Device(node)`), tools `files.read`/`runs.exec`.
     pub node_token: String,
     /// Device token for the hub device (`Device(hub)`), tools `files.read`.
@@ -392,6 +285,17 @@ pub struct Fixture {
 impl Fixture {
     /// Seed the store, start the broker + hub + node, and wait until both are serving on the mesh.
     pub async fn start() -> Fixture {
+        Fixture::start_inner(false).await
+    }
+
+    /// [`Fixture::start`] with node B seeded as a member of the hub's group (`group-client.json`
+    /// names the hub peer id explicitly), so the real `POST /api/group/*` and `/mcp/all` group
+    /// paths can be driven on the node and host local listeners.
+    pub async fn start_in_group() -> Fixture {
+        Fixture::start_inner(true).await
+    }
+
+    async fn start_inner(group: bool) -> Fixture {
         assert_binary_pin();
 
         let dir = TempDir::new("o23");
@@ -709,6 +613,20 @@ impl Fixture {
         };
         // `role` drops here, releasing the control lock before the hub process opens it.
         mutate_expired_token(&hub_data.join("control/tokens.json"), &expired_id, now);
+        // The explicit group address (the host's 64-hex mesh peer id) is the only way a member
+        // learns its host: 2.2.0 never auto-learns it from control facts. A group fixture seeds
+        // node B's `group-client.json` before the node boots, exactly like an upgrade seed.
+        if group {
+            write_private(
+                &node_data.join("group-client.json"),
+                &serde_json::to_string(&json!({
+                    "host_peer_id": hub_id,
+                    "group_name": "Local",
+                    "role": "member",
+                }))
+                .expect("the group client config serializes"),
+            );
+        }
 
         let hub_port = distinct_free_port(&[entry_port]);
         let node_port = distinct_free_port(&[entry_port, hub_port]);
@@ -772,6 +690,7 @@ impl Fixture {
             relay_task,
             hub_child,
             node_child,
+            hub_stopped: false,
             node_stopped: false,
             hub_logs,
             node_logs,
@@ -787,7 +706,6 @@ impl Fixture {
             root_pub_hex,
             fleet_token: tokens.fleet_token,
             fleet_b_only: tokens.fleet_b_only,
-            operator_token,
             node_token: tokens.node_token,
             hub_token: tokens.hub_token,
             ghost_token: tokens.ghost_token,
@@ -849,314 +767,9 @@ impl Fixture {
         capture(response).await
     }
 
-    /// Sign in at the entry's `POST /auth` with the hub's typed operator token (the browser's
-    /// real session path) and return the `summrise_entry` assertion cookie value.
-    pub async fn sign_in_operator(&self) -> String {
-        let answer = self
-            .post_raw(
-                "/auth",
-                &[
-                    ("content-type", "application/json"),
-                    ("origin", "https://localhost"),
-                ],
-                json!({ "token": self.operator_token }).to_string(),
-            )
-            .await;
-        assert_eq!(answer.status(), 200, "operator sign-in: {}", answer.text());
-        let cookies: Vec<String> = answer
-            .headers
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .filter_map(|value| value.split(';').next())
-            .map(str::to_owned)
-            .collect();
-        let assertion = cookies
-            .iter()
-            .find_map(|pair| pair.strip_prefix("summrise_entry="))
-            .unwrap_or_else(|| panic!("no summrise_entry cookie: {cookies:?}"));
-        assertion.to_owned()
-    }
-
     /// The fixture root (the temp directory holding `hub/` and `node/`).
     pub fn root(&self) -> &Path {
         &self.dir.0
-    }
-
-    /// Sign one browser in through the **real one-time login-code flow**:
-    /// `summrise-device --login-link <entry> --data <hub data>` → `<control>/login.code` →
-    /// `GET <entry>/next?code=<code>` → 303 `/` with the two cookies.
-    ///
-    /// The code and cookie values are never printed or included in assertion messages. The helper
-    /// asserts the custody file's shape/permissions before redemption, that the code is spent and
-    /// removed, and that `<hub data>/entry-sessions.json` keeps only hashes (one row, no raw
-    /// cookie or code value).
-    pub async fn sign_in_with_login_code(&self) -> SignedIn {
-        let output = command(env!("CARGO_BIN_EXE_summrise-device"))
-            .arg("--login-link")
-            .arg(&self.hub_entry_url)
-            .arg("--data")
-            .arg(&self.hub_data)
-            .output()
-            .expect("the --login-link one-shot runs");
-        assert!(
-            output.status.success(),
-            "--login-link exits 0: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(
-            stderr.contains("login.code") && stderr.contains("valid two minutes"),
-            "--login-link names <control>/login.code and its lifetime: {stderr}"
-        );
-        let printed = String::from_utf8(output.stdout)
-            .expect("the login link is UTF-8")
-            .trim_end()
-            .to_owned();
-        let prefix = format!("{}?code=", self.hub_entry_url.trim_end_matches('/'));
-        let code = printed.strip_prefix(&prefix).unwrap_or_else(|| {
-            panic!("the login link is <entry-origin>?code=<64 hex>, not the printed value")
-        });
-        assert!(
-            code.len() == 64 && code.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "the login code is 64 hex characters"
-        );
-        let code = code.to_owned();
-
-        // Pre-redemption custody: <control>/login.code is 0600, hash-only, for this workspace.
-        let code_path = self.hub_data.join("control/login.code");
-        assert!(
-            code_path.exists(),
-            "the one-shot wrote <control>/login.code"
-        );
-        assert!(
-            !self.hub_data.join("login.code").exists(),
-            "the code file is under control/, never the data root"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(&code_path)
-                .expect("the login.code metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600, "login.code is private (0600)");
-        }
-        let stored_text = fs::read_to_string(&code_path).expect("login.code is readable");
-        let stored: Value = serde_json::from_str(&stored_text).expect("login.code is JSON");
-        assert!(
-            stored["code_hash"].as_str().is_some_and(
-                |hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            ),
-            "login.code stores a 64-hex code_hash"
-        );
-        assert_eq!(
-            stored["workspace"], self.workspace_hex,
-            "login.code names this fixture workspace"
-        );
-        assert!(
-            stored["expires_at_ms"]
-                .as_u64()
-                .is_some_and(|expires| expires > now_ms()),
-            "login.code is unexpired when redeemed"
-        );
-        assert!(
-            !stored_text.contains(&code),
-            "login.code does not hold the plaintext code"
-        );
-
-        // Redeem through /next without following the landing redirect.
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("the no-redirect HTTP client builds");
-        let response = client
-            .get(format!("{}/next?code={code}", self.hub_entry_url))
-            .send()
-            .await
-            .expect("GET /next answers");
-        assert_eq!(
-            response.status(),
-            303,
-            "GET /next answers the landing redirect"
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/"),
-            "the landing redirect is /"
-        );
-        let set_cookies: Vec<String> = response
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .map(str::to_owned)
-            .collect();
-        let assertion = set_cookie_value(&set_cookies, "summrise_entry");
-        let refresh = set_cookie_value(&set_cookies, "summrise_entry_refresh");
-        for raw in &set_cookies {
-            if raw.starts_with("summrise_entry=") {
-                assert_entry_cookie_attributes(raw, "summrise_entry");
-            } else if raw.starts_with("summrise_entry_refresh=") {
-                assert_entry_cookie_attributes(raw, "summrise_entry_refresh");
-            }
-        }
-
-        // The code is spent and removed; the entry session store is hash-only.
-        assert!(
-            !code_path.exists(),
-            "the login code is spent: <control>/login.code is removed"
-        );
-        let sessions_path = self.hub_data.join("entry-sessions.json");
-        let sessions_text =
-            fs::read_to_string(&sessions_path).expect("the entry wrote entry-sessions.json");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(&sessions_path)
-                .expect("the entry-sessions metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600, "entry-sessions.json is private (0600)");
-        }
-        let sessions: Value =
-            serde_json::from_str(&sessions_text).expect("entry-sessions.json is JSON");
-        assert_eq!(sessions["schema"], "entry.sessions.v1");
-        let rows = sessions["rows"]
-            .as_array()
-            .expect("entry-sessions.json has rows");
-        assert_eq!(rows.len(), 1, "one row for the one signed-in browser");
-        let row = &rows[0];
-        for field in [
-            "id",
-            "refresh_hash",
-            "csrf",
-            "principal_id",
-            "workspace",
-            "role",
-            "epoch",
-            "expires_at_ms",
-            "created_at_ms",
-        ] {
-            assert!(
-                row.get(field).is_some(),
-                "entry-sessions.json row carries {field}"
-            );
-        }
-        assert_eq!(
-            row["workspace"], self.workspace_hex,
-            "the session row names this fixture workspace"
-        );
-        let refresh_hash = row["refresh_hash"]
-            .as_str()
-            .expect("the row's refresh_hash is a string");
-        assert!(
-            refresh_hash.len() == 64 && refresh_hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "refresh_hash is 64 hex"
-        );
-        assert!(
-            refresh_hash != refresh,
-            "entry-sessions.json keeps the refresh hash, not the raw cookie"
-        );
-        assert!(
-            !sessions_text.contains(&assertion)
-                && !sessions_text.contains(&refresh)
-                && !sessions_text.contains(&code),
-            "entry-sessions.json holds no raw assertion, refresh or login code"
-        );
-        assert!(
-            !self.hub_data.join("sessions.json").exists(),
-            "the old console sessions.json is never written"
-        );
-
-        SignedIn {
-            cookie: format!("summrise_entry={assertion}; summrise_entry_refresh={refresh}"),
-        }
-    }
-
-    /// Stop node B (SIGTERM, wait up to 5 s, then SIGKILL and reap) while the hub, the in-process
-    /// broker and the relay stay up. Used by the Unknown-presence dial-failure test.
-    pub async fn stop_node(&mut self) {
-        if self.node_stopped {
-            return;
-        }
-        let pid = self.node_child.id();
-        #[cfg(unix)]
-        {
-            use nix::sys::signal::{kill, Signal};
-            use nix::unistd::Pid;
-            let pid = i32::try_from(pid).expect("the node pid fits an i32");
-            let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match self.node_child.try_wait() {
-                Ok(Some(_status)) => {
-                    self.node_stopped = true;
-                    return;
-                }
-                Ok(None) => {}
-                Err(_) => break,
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let _ = self.node_child.kill();
-        let _ = self.node_child.wait();
-        self.node_stopped = true;
-    }
-
-    /// Mint one page assertion through the entry's real `POST /principal/assertion` as the
-    /// signed-in browser session, then build the page-door credential for `wrapper`: the page's
-    /// holder key, `page:<32 hex>` proof target, `PageApi` binding and the subkey certificate
-    /// from the mint response.
-    pub async fn page_mint(&self, session_cookie: &str, wrapper: &Value) -> PageMint {
-        let now = now_ms();
-        let holder = SigningKey::from_bytes(&PAGE_HOLDER_SEED);
-        let holder_hex = hex(holder.verifying_key().as_bytes());
-        let cookie = format!("summrise_entry={session_cookie}");
-        let answer = self
-            .post_raw(
-                "/principal/assertion",
-                &[
-                    ("content-type", "application/json"),
-                    ("cookie", cookie.as_str()),
-                    ("origin", "https://localhost"),
-                ],
-                json!({ "holder": holder_hex, "audience": "workspace", "ttl_ms": 60_000 })
-                    .to_string(),
-            )
-            .await;
-        assert_eq!(
-            answer.status(),
-            200,
-            "page assertion mint: {}",
-            answer.text()
-        );
-        let assertion =
-            AssertionEnvelope::from_value(&answer.json()).expect("the mint returns an assertion");
-        assert_eq!(assertion.assertion.holder, holder_hex);
-        let subkey_json = answer
-            .header("x-summrise-subkey")
-            .unwrap_or_else(|| panic!("the mint carries the subkey header: {}", answer.text()));
-        let subkey_value: Value =
-            serde_json::from_str(&subkey_json).expect("the subkey header is JSON");
-        let subkey = SubkeyCertificate::from_value(&subkey_value).expect("a subkey certificate");
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        let header = page_credential_from_mint(&assertion, &subkey, wrapper, &page_target, now);
-        PageMint {
-            assertion,
-            subkey,
-            header,
-        }
     }
 
     /// `POST path` as JSON, optionally with a bearer and extra headers.
@@ -1211,170 +824,31 @@ impl Fixture {
         serde_json::to_string(&credential).expect("a credential serializes")
     }
 
-    /// A real-shape O18 page credential: control-signed under the epoch subkey for the page's
-    /// ephemeral holder key, `page:<random 32 hex>` proof target (what `principal.ts`'s
-    /// `pageTarget()` makes), `PageApi` binding over `POST /mcp` plus `wrapper`, operator role.
-    pub fn page_header(&self, wrapper: &Value) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::None,
-        })
-    }
-
-    /// The same page credential with the entry's own page target (`page:<hub peer prefix>`).
-    pub fn page_header_entry_page(&self, wrapper: &Value) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{}", &self.hub_id[..32]);
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::None,
-        })
-    }
-
-    /// A page credential naming a role (`member` is refused at the MCP entry; operator/admin pass).
-    pub fn page_header_for_role(&self, wrapper: &Value, role: ProtocolRole) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::None,
-        })
-    }
-
-    /// A page credential whose assertion is bound to another door (`device:<peer>`), not the
-    /// page door its proof names.
-    pub fn wrong_target_page_header(&self, wrapper: &Value) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Device(self.node_id.clone()),
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::None,
-        })
-    }
-
-    /// A page credential whose assertion expired a minute ago (`403 unauthorized`).
-    pub fn expired_page_header(&self, wrapper: &Value) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(120_000),
-            expires_at_ms: now.saturating_sub(60_000),
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::None,
-        })
-    }
-
-    /// A page credential whose holder proof signature was corrupted (`403 unauthorized`).
-    pub fn tampered_page_header(&self, wrapper: &Value) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::ProofSignature,
-        })
-    }
-
-    /// A page credential whose assertion signature was corrupted (`403 unauthorized`).
-    pub fn tampered_assertion_page_header(&self, wrapper: &Value) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services: None,
-            allow_destructive: false,
-            tamper: PageTamper::AssertionSignature,
-        })
-    }
-
-    /// A page credential with a custom authority (services narrowing / destructive consent).
-    pub fn page_header_with_authority(
-        &self,
-        wrapper: &Value,
-        services: Option<Vec<ServiceName>>,
-        allow_destructive: bool,
-    ) -> String {
-        let now = now_ms();
-        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        page_credential_header(&PageCredentialSpec {
-            workspace: &self.workspace_hex,
-            wrapper,
-            page_target: &page_target,
-            audience: Audience::Workspace,
-            role: ProtocolRole::Operator,
-            issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
-            services,
-            allow_destructive,
-            tamper: PageTamper::None,
-        })
-    }
-
     /// The hub entry URL.
     pub fn broker_url(&self) -> &str {
         &self.broker_url
     }
 
+    /// Stop the hub process while the node, broker and relay stay up (the group host is down).
+    pub async fn stop_hub(&mut self) {
+        if !self.hub_stopped {
+            let _ = self.hub_child.kill();
+            let _ = self.hub_child.wait();
+            self.hub_stopped = true;
+        }
+    }
+
     /// Kill both children and wait for them; the temp directory removes itself.
     fn shutdown(&mut self) {
-        let _ = self.hub_child.kill();
+        if !self.hub_stopped {
+            let _ = self.hub_child.kill();
+        }
         if !self.node_stopped {
             let _ = self.node_child.kill();
         }
-        let _ = self.hub_child.wait();
+        if !self.hub_stopped {
+            let _ = self.hub_child.wait();
+        }
         if !self.node_stopped {
             let _ = self.node_child.wait();
         }
@@ -1726,169 +1200,6 @@ fn build_principal_credential(
 fn principal_header_for(target_peer: &str, wrapper: &Value, workspace: &str, now: u64) -> String {
     let credential = build_principal_credential(target_peer, wrapper, workspace, now);
     serde_json::to_string(&credential).expect("a credential serializes")
-}
-
-// ---------------------------------------------------------------------------------------------
-// O18 page-door credential helpers (`page:<32 hex>` target, `PageApi` binding)
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PageTamper {
-    None,
-    ProofSignature,
-    AssertionSignature,
-}
-
-struct PageCredentialSpec<'a> {
-    workspace: &'a str,
-    wrapper: &'a Value,
-    page_target: &'a str,
-    audience: Audience,
-    role: ProtocolRole,
-    issued_at_ms: u64,
-    expires_at_ms: u64,
-    services: Option<Vec<ServiceName>>,
-    allow_destructive: bool,
-    tamper: PageTamper,
-}
-
-fn flip_hex_first(hex_text: String) -> String {
-    let mut bytes = hex_text.into_bytes();
-    bytes[0] = if bytes[0] == b'0' { b'1' } else { b'0' };
-    String::from_utf8(bytes).expect("hex is ASCII")
-}
-
-/// Build a page-door principal credential with the real page shape:
-/// control subkey-signed assertion for the page's ephemeral holder key, `page:<32 hex>` proof
-/// target, and a holder proof bound to `POST\n/mcp\n<canonical wrapper>`. The epoch subkey
-/// certificate rides as the credential's `subkey` sibling, exactly as `principalFetch` sends it.
-fn page_credential_header(spec: &PageCredentialSpec<'_>) -> String {
-    let root = SigningKey::from_bytes(&ROOT_SEED);
-    let subkey = SigningKey::from_bytes(&SUBKEY_SEED);
-    let holder = SigningKey::from_bytes(&PAGE_HOLDER_SEED);
-    let claims = PrincipalAssertion {
-        v: ASSERTION_VERSION,
-        workspace: spec.workspace.to_owned(),
-        principal: "00".repeat(16),
-        role: spec.role,
-        services: spec.services.clone(),
-        grant_epoch: 1,
-        issued_at_ms: spec.issued_at_ms,
-        expires_at_ms: spec.expires_at_ms,
-        audience: spec.audience.clone(),
-        policy: Policy::Open,
-        holder: hex(holder.verifying_key().as_bytes()),
-        allow_destructive: spec.allow_destructive,
-        nonce: format!(
-            "{:016x}{:016x}",
-            spec.issued_at_ms,
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ),
-    };
-    let mut assertion_signature = hex(&subkey
-        .sign(claims.canonical_message().as_bytes())
-        .to_bytes());
-    if spec.tamper == PageTamper::AssertionSignature {
-        assertion_signature = flip_hex_first(assertion_signature);
-    }
-    let assertion_hash = {
-        let mut hasher = Sha256::new();
-        hasher.update(claims.canonical_message().as_bytes());
-        hasher.update(b"\n");
-        hasher.update(assertion_signature.as_bytes());
-        hex(&hasher.finalize())
-    };
-    let request_hash = sha256_hex(&format!(
-        "POST\n/mcp\n{}",
-        canonical_json(spec.wrapper.clone())
-    ));
-    let proof = HolderProof {
-        v: PROOF_VERSION,
-        assertion_hash,
-        nonce: format!(
-            "{:016x}{:016x}",
-            now_ms(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ),
-        issued_at_ms: now_ms(),
-        target: spec.page_target.to_owned(),
-        request_hash,
-    };
-    let mut proof_signature = hex(&holder.sign(proof.canonical_message().as_bytes()).to_bytes());
-    if spec.tamper == PageTamper::ProofSignature {
-        proof_signature = flip_hex_first(proof_signature);
-    }
-    let certificate = sign_subkey(
-        &root,
-        1,
-        &subkey.verifying_key(),
-        now_ms().saturating_sub(1_000),
-    );
-    let credential = PrincipalCredential {
-        assertion: AssertionEnvelope {
-            assertion: claims,
-            signature: assertion_signature,
-        },
-        proof: ProofEnvelope {
-            proof,
-            signature: proof_signature,
-        },
-    };
-    let mut body = serde_json::to_value(&credential).expect("a credential serializes");
-    body.as_object_mut()
-        .expect("a credential object")
-        .insert("subkey".to_owned(), certificate.to_value());
-    serde_json::to_string(&body).expect("a credential serializes")
-}
-
-/// Decode one `summrise_entry` assertion cookie value back to its envelope.
-pub fn decode_entry_assertion(encoded: &str) -> AssertionEnvelope {
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .expect("the cookie is base64url");
-    let value: Value = serde_json::from_slice(&bytes).expect("the cookie is assertion JSON");
-    AssertionEnvelope::from_value(&value).expect("an assertion envelope")
-}
-
-/// Build the page-door credential around an assertion the control role actually minted: the
-/// page's ephemeral holder key, `page:<32 hex>` proof target and `PageApi` binding over
-/// `POST /mcp` plus `wrapper`, with the mint's `x-summrise-subkey` certificate.
-fn page_credential_from_mint(
-    envelope: &AssertionEnvelope,
-    subkey: &SubkeyCertificate,
-    wrapper: &Value,
-    page_target: &str,
-    now: u64,
-) -> String {
-    let holder = SigningKey::from_bytes(&PAGE_HOLDER_SEED);
-    let claims = &envelope.assertion;
-    let assertion_hash = {
-        let mut hasher = Sha256::new();
-        hasher.update(claims.canonical_message().as_bytes());
-        hasher.update(b"\n");
-        hasher.update(envelope.signature.as_bytes());
-        hex(&hasher.finalize())
-    };
-    let request_hash = sha256_hex(&format!("POST\n/mcp\n{}", canonical_json(wrapper.clone())));
-    let proof = HolderProof {
-        v: PROOF_VERSION,
-        assertion_hash,
-        nonce: format!("{:016x}{:016x}", now, NEXT.fetch_add(1, Ordering::Relaxed)),
-        issued_at_ms: now,
-        target: page_target.to_owned(),
-        request_hash,
-    };
-    let signature = hex(&holder.sign(proof.canonical_message().as_bytes()).to_bytes());
-    let credential = PrincipalCredential {
-        assertion: envelope.clone(),
-        proof: ProofEnvelope { proof, signature },
-    };
-    let mut body = serde_json::to_value(&credential).expect("a credential serializes");
-    body.as_object_mut()
-        .expect("a credential object")
-        .insert("subkey".to_owned(), subkey.to_value());
-    serde_json::to_string(&body).expect("a credential serializes")
 }
 
 // ---------------------------------------------------------------------------------------------

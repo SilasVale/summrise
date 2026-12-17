@@ -29,12 +29,14 @@ pub mod host;
 pub mod proto;
 pub mod store;
 
+#[cfg(test)]
 pub use hook::{GroupMcpCall, GroupMcpFuture, GroupMcpHook};
-pub use host::{FleetMachine, GroupHost, GroupHostError};
-pub use proto::{codes, failure, is_group_frame, outcome, request, success, GroupError, GroupOp};
-pub use store::{
-    GroupCode, GroupDoc, GroupRole, GroupSeed, GroupStore, PresenceRow, StoreError,
-};
+pub use host::GroupHost;
+#[cfg(test)]
+pub use host::GroupHostError;
+pub use proto::{codes, is_group_frame};
+#[cfg(test)]
+pub use proto::{failure, request, success, GroupError, GroupOp};
 
 #[cfg(test)]
 mod tests;

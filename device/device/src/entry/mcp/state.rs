@@ -330,6 +330,7 @@ mod tests {
             tool: None,
             token_id: None,
             caller: None,
+            actor: None,
             trace: "0123456789abcdef0123456789abcdef",
             txn: None,
             machine_seq: None,

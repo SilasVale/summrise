@@ -104,7 +104,7 @@ struct FleetView {
 /// The group host. Cheap to share behind an `Arc`; all state is interior-mutable and the store
 /// serializes writes.
 pub struct GroupHost {
-    store: GroupStore,
+    store: Arc<GroupStore>,
     adapter: ControlAdapter,
     audit: Option<Arc<AuditLog>>,
     mcp: Option<Arc<dyn GroupMcpHook>>,
@@ -136,7 +136,7 @@ impl GroupHost {
             });
         }
         Ok(GroupHost {
-            store,
+            store: Arc::new(store),
             adapter: ControlAdapter::new(control),
             audit: None,
             mcp: None,
@@ -176,21 +176,36 @@ impl GroupHost {
     }
 
     /// The group store.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn store(&self) -> &GroupStore {
         &self.store
     }
 
+    /// A shared handle to the group store (the MCP hook reads membership through it).
+    pub fn store_handle(&self) -> Arc<GroupStore> {
+        Arc::clone(&self.store)
+    }
+
+    /// Attach the group-MCP hook after construction (the production boot builds the hook over
+    /// the shared store and the router's server/directory handles; tests use [`with_mcp_hook`]).
+    pub fn set_mcp_hook(&mut self, hook: Arc<dyn GroupMcpHook>) {
+        self.mcp = Some(hook);
+    }
+
     /// The control state the adapter dispatches against.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn control_state(&self) -> &ControlState {
         self.adapter.state()
     }
 
     /// The host's mesh peer id (the group address).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn hub_peer_id(&self) -> String {
         self.store.hub_peer_id()
     }
 
     /// The group's current display name.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn group_name(&self) -> String {
         self.store.name()
     }
@@ -219,8 +234,10 @@ impl GroupHost {
 
     /// Convenience for the local page: build `{"group":{"op","params","id":0}}` and dispatch it
     /// as the local host admin.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn handle_local_admin_op(&self, op: &str, params: Value) -> Value {
-        self.handle_local_admin(&proto::request(op, params, 0)).await
+        self.handle_local_admin(&proto::request(op, params, 0))
+            .await
     }
 
     async fn dispatch_frame(&self, peer_id: &str, payload: &Value, local: bool) -> Value {
@@ -258,10 +275,16 @@ impl GroupHost {
         } else {
             self.store.role_of(peer_id)
         };
+        let mcp_trace = (op == GroupOp::Mcp).then(crate::entry::mcp::forward::mint_trace);
         let registered = local || role.is_some() || self.adapter.has_device(peer_id);
         if !registered {
-            self.audit_denied(peer_id, None, None, codes::NOT_ENROLLED, now)
-                .await;
+            if let Some(trace) = mcp_trace.as_deref() {
+                self.audit_mcp_denied(peer_id, None, codes::NOT_ENROLLED, trace, now)
+                    .await;
+            } else {
+                self.audit_denied(peer_id, None, None, codes::NOT_ENROLLED, now)
+                    .await;
+            }
             return Err(GroupError::new(
                 codes::NOT_ENROLLED,
                 "this device is not enrolled in the group host's workspace",
@@ -279,16 +302,26 @@ impl GroupHost {
             eprintln!("summrise-device: group presence update failed: {error}");
         }
         if op.requires_membership() && role.is_none() {
-            self.audit_denied(peer_id, None, None, codes::NOT_A_MEMBER, now)
-                .await;
+            if let Some(trace) = mcp_trace.as_deref() {
+                self.audit_mcp_denied(peer_id, None, codes::NOT_A_MEMBER, trace, now)
+                    .await;
+            } else {
+                self.audit_denied(peer_id, None, None, codes::NOT_A_MEMBER, now)
+                    .await;
+            }
             return Err(GroupError::new(
                 codes::NOT_A_MEMBER,
                 "this device is registered but is not a member of the group",
             ));
         }
         if op.requires_admin() && role != Some(GroupRole::Admin) {
-            self.audit_denied(peer_id, role, None, codes::ADMIN_REQUIRED, now)
-                .await;
+            if let Some(trace) = mcp_trace.as_deref() {
+                self.audit_mcp_denied(peer_id, None, codes::ADMIN_REQUIRED, trace, now)
+                    .await;
+            } else {
+                self.audit_denied(peer_id, role, None, codes::ADMIN_REQUIRED, now)
+                    .await;
+            }
             return Err(GroupError::new(
                 codes::ADMIN_REQUIRED,
                 format!("admin role is required for `{}`", op.as_str()),
@@ -311,7 +344,7 @@ impl GroupHost {
             }
             GroupOp::Mcp => {
                 let role = role.unwrap_or(GroupRole::Member);
-                self.op_mcp(peer_id, role, local, params).await
+                self.op_mcp(peer_id, role, local, params, now).await
             }
             GroupOp::TokensList => {
                 let body = self
@@ -329,7 +362,12 @@ impl GroupHost {
             GroupOp::TokensCreate => {
                 let body = self
                     .adapter
-                    .call(Method::POST, "/tokens", GroupRole::Admin, Some(params.clone()))
+                    .call(
+                        Method::POST,
+                        "/tokens",
+                        GroupRole::Admin,
+                        Some(params.clone()),
+                    )
                     .await?;
                 if body.is_object() {
                     Ok(body)
@@ -421,14 +459,8 @@ impl GroupHost {
             let Some(role) = snapshot.roles.get(id).copied() else {
                 continue;
             };
-            let control_online = row
-                .get("online")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let control_last_seen = row
-                .get("last_seen_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            let control_online = row.get("online").and_then(Value::as_bool).unwrap_or(false);
+            let control_last_seen = row.get("last_seen_ms").and_then(Value::as_u64).unwrap_or(0);
             let presence_last_seen = snapshot
                 .presence
                 .get(id)
@@ -437,10 +469,7 @@ impl GroupHost {
             let last_seen_ms = control_last_seen.max(presence_last_seen);
             machines.push(FleetMachine {
                 id: id.to_owned(),
-                name: row
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                name: row.get("name").and_then(Value::as_str).map(str::to_owned),
                 role,
                 online: control_online || is_online(last_seen_ms, now),
                 last_seen_ms,
@@ -522,8 +551,7 @@ impl GroupHost {
         // `from_ms`/`to_ms` are only consulted for a range window; when `window` is absent they
         // select the range too, so a caller can pass either shape.
         let window_present = params.get("window").is_some_and(|value| !value.is_null());
-        let range_present =
-            params.get("from_ms").is_some_and(|value| !value.is_null());
+        let range_present = params.get("from_ms").is_some_and(|value| !value.is_null());
         let window = match params.get("window") {
             Some(Value::String(text)) if text == "newest" => AuditWindow::Newest,
             Some(Value::String(text)) if text == "day" => AuditWindow::Day,
@@ -658,70 +686,115 @@ impl GroupHost {
         role: GroupRole,
         local: bool,
         params: &Value,
+        now: u64,
     ) -> Result<Value, GroupError> {
         let Some(hook) = self.mcp.as_ref() else {
+            let trace = crate::entry::mcp::forward::mint_trace();
+            self.audit_mcp_denied(peer_id, None, codes::MCP_UNAVAILABLE, &trace, now)
+                .await;
             return Err(GroupError::new(
                 codes::MCP_UNAVAILABLE,
                 "group MCP is not wired on this host",
             ));
         };
-        let Some(device) = params
-            .get("device")
-            .and_then(Value::as_str)
-            .filter(|device| is_peer_id(device))
-        else {
-            return Err(GroupError::new(
-                codes::INVALID_REQUEST,
-                "`device` must be a 64-hex target device id",
-            ));
+        // `device` names the target for a page call; an AI-client `/mcp/all` forward leaves it
+        // absent (the host aggregate resolves the target from the request's `device` argument and
+        // the token scope). A present value must be one non-empty, bounded, control-free token.
+        let device = match params.get("device") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty()
+                    || trimmed.chars().count() > 128
+                    || trimmed.chars().any(char::is_control)
+                {
+                    let trace = crate::entry::mcp::forward::mint_trace();
+                    self.audit_mcp_denied(peer_id, None, codes::INVALID_REQUEST, &trace, now)
+                        .await;
+                    return Err(GroupError::new(
+                        codes::INVALID_REQUEST,
+                        "`device` must name one group machine",
+                    ));
+                }
+                Some(trimmed.to_owned())
+            }
+            Some(_) => {
+                let trace = crate::entry::mcp::forward::mint_trace();
+                self.audit_mcp_denied(peer_id, None, codes::INVALID_REQUEST, &trace, now)
+                    .await;
+                return Err(GroupError::new(
+                    codes::INVALID_REQUEST,
+                    "`device` must be a string",
+                ));
+            }
         };
         let Some(request) = params.get("request").filter(|value| value.is_object()) else {
-            return Err(GroupError::new(
-                codes::INVALID_REQUEST,
-                "`request` must be a JSON-RPC request object",
-            ));
+            return Err(self
+                .invalid_mcp(
+                    peer_id,
+                    device.as_deref(),
+                    "`request` must be a JSON-RPC request object",
+                    now,
+                )
+                .await);
         };
         let page = match params.get("page") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(flag)) => *flag,
             Some(_) => {
-                return Err(GroupError::new(
-                    codes::INVALID_REQUEST,
-                    "`page` must be a boolean",
-                ))
+                return Err(self
+                    .invalid_mcp(peer_id, device.as_deref(), "`page` must be a boolean", now)
+                    .await)
             }
         };
         let fleet_token = match params.get("fleet_token") {
             None | Some(Value::Null) => None,
             Some(Value::String(token)) => Some(token.clone()),
             Some(_) => {
-                return Err(GroupError::new(
-                    codes::INVALID_REQUEST,
-                    "`fleet_token` must be a string",
-                ))
+                return Err(self
+                    .invalid_mcp(
+                        peer_id,
+                        device.as_deref(),
+                        "`fleet_token` must be a string",
+                        now,
+                    )
+                    .await)
             }
         };
         if page {
             if fleet_token.is_some() {
-                return Err(GroupError::new(
-                    codes::INVALID_REQUEST,
-                    "a page MCP call carries no fleet token",
-                ));
+                return Err(self
+                    .invalid_mcp(
+                        peer_id,
+                        device.as_deref(),
+                        "a page MCP call carries no fleet token",
+                        now,
+                    )
+                    .await);
+            }
+            if device.is_none() {
+                return Err(self
+                    .invalid_mcp(peer_id, None, "a page MCP call requires `device`", now)
+                    .await);
             }
         } else if fleet_token
             .as_deref()
-            .map_or(true, |token| token.trim().is_empty())
+            .is_none_or(|token| token.trim().is_empty())
         {
-            return Err(GroupError::new(
-                codes::INVALID_REQUEST,
-                "an AI-client MCP forward requires a fleet token",
-            ));
+            return Err(self
+                .invalid_mcp(
+                    peer_id,
+                    device.as_deref(),
+                    "an AI-client MCP forward requires a fleet token",
+                    now,
+                )
+                .await);
         }
         let call = GroupMcpCall {
             caller_peer_id: peer_id.to_owned(),
             caller_role: role,
             local,
-            device: device.to_owned(),
+            device,
             fleet_token,
             page,
             request: request.clone(),
@@ -742,7 +815,12 @@ impl GroupHost {
             return Err(GroupError::new("no_such_token", "no such token"));
         }
         self.adapter
-            .call(Method::DELETE, &format!("/tokens/{id}"), GroupRole::Admin, None)
+            .call(
+                Method::DELETE,
+                &format!("/tokens/{id}"),
+                GroupRole::Admin,
+                None,
+            )
             .await?;
         Ok(json!({ "revoked": true, "id": id }))
     }
@@ -894,8 +972,14 @@ impl GroupHost {
         }
         match self.store.redeem_join(code, peer_id, now) {
             Ok(JoinOutcome::Joined(role)) => {
-                self.audit_group("group.join", Some(peer_id), Some(role.as_str()), Some(role), now)
-                    .await;
+                self.audit_group(
+                    "group.join",
+                    Some(peer_id),
+                    Some(role.as_str()),
+                    Some(role),
+                    now,
+                )
+                .await;
                 Ok(joined_result(role, self.store.name()))
             }
             Ok(JoinOutcome::AlreadyMember(role)) => Ok(joined_result(role, self.store.name())),
@@ -967,14 +1051,8 @@ impl GroupHost {
         let caller_role = role.unwrap_or(GroupRole::Member);
         let hub = self.store.hub_peer_id();
         if peer_id == hub {
-            self.audit_denied(
-                peer_id,
-                role,
-                Some(peer_id),
-                codes::HOST_PROTECTED,
-                now,
-            )
-            .await;
+            self.audit_denied(peer_id, role, Some(peer_id), codes::HOST_PROTECTED, now)
+                .await;
             return Err(GroupError::new(
                 codes::HOST_PROTECTED,
                 "the host machine cannot leave its own group",
@@ -992,14 +1070,8 @@ impl GroupHost {
                 ));
             }
             Err(RoleError::HostProtected) => {
-                self.audit_denied(
-                    peer_id,
-                    role,
-                    Some(peer_id),
-                    codes::HOST_PROTECTED,
-                    now,
-                )
-                .await;
+                self.audit_denied(peer_id, role, Some(peer_id), codes::HOST_PROTECTED, now)
+                    .await;
                 return Err(GroupError::new(
                     codes::HOST_PROTECTED,
                     "the host machine cannot leave its own group",
@@ -1026,14 +1098,8 @@ impl GroupHost {
         let control_removed = match self.control_remove_device(peer_id, caller_role).await {
             Ok(removed) => removed,
             Err(error) if error.is(codes::HOST_PROTECTED) => {
-                self.audit_denied(
-                    peer_id,
-                    role,
-                    Some(peer_id),
-                    codes::HOST_PROTECTED,
-                    now,
-                )
-                .await;
+                self.audit_denied(peer_id, role, Some(peer_id), codes::HOST_PROTECTED, now)
+                    .await;
                 return Err(error);
             }
             Err(error) => return Err(error),
@@ -1049,14 +1115,8 @@ impl GroupHost {
                 ));
             }
             Err(RoleError::HostProtected) => {
-                self.audit_denied(
-                    peer_id,
-                    role,
-                    Some(peer_id),
-                    codes::HOST_PROTECTED,
-                    now,
-                )
-                .await;
+                self.audit_denied(peer_id, role, Some(peer_id), codes::HOST_PROTECTED, now)
+                    .await;
                 return Err(GroupError::new(
                     codes::HOST_PROTECTED,
                     "the host machine cannot leave its own group",
@@ -1180,10 +1240,7 @@ impl GroupHost {
         }
         // Full removal: control forgets the device, revokes its tokens, bumps the epoch and
         // revokes its peer; then the group role and presence row are removed.
-        let control_removed = match self
-            .control_remove_device(target, GroupRole::Admin)
-            .await
-        {
+        let control_removed = match self.control_remove_device(target, GroupRole::Admin).await {
             Ok(removed) => removed,
             Err(error) if error.is(codes::HOST_PROTECTED) => {
                 self.audit_denied(
@@ -1353,6 +1410,65 @@ impl GroupHost {
         };
         self.adapter.state().append_entry(&entry).await;
     }
+
+    /// Record and answer one malformed MCP-op request (a pre-hook refusal: caller console,
+    /// actor group:<caller wire>, trace).
+    async fn invalid_mcp(
+        &self,
+        peer_id: &str,
+        device_id: Option<&str>,
+        message: &'static str,
+        now: u64,
+    ) -> GroupError {
+        let trace = crate::entry::mcp::forward::mint_trace();
+        self.audit_mcp_denied(peer_id, device_id, codes::INVALID_REQUEST, &trace, now)
+            .await;
+        GroupError::new(codes::INVALID_REQUEST, message)
+    }
+
+    /// Append the one `denied` audit row for an MCP-op refusal: page calls carry
+    /// `caller: console`, `actor: group:<caller wire>` and the trace; the generic group rows
+    /// keep their role actor shape.
+    async fn audit_mcp_denied(
+        &self,
+        peer_id: &str,
+        device_id: Option<&str>,
+        code: &str,
+        trace: &str,
+        now: u64,
+    ) {
+        let actor = format!("group:{peer_id}");
+        let status = match code {
+            "unknown_device" | "no_such_device" | "no_such_machine" => 404,
+            "invalid_request" | "device_in_wrapper" | "device_required" => 400,
+            "payload_too_large" => 413,
+            "unavailable"
+            | "offline"
+            | "no_route"
+            | "not_connected"
+            | "host_unreachable"
+            | "group_disabled"
+            | "group_host_unavailable"
+            | "mcp_unavailable" => 503,
+            "unreachable" | "bad_gateway" | "dial_failed" | "malformed_answer" => 502,
+            _ => 403,
+        };
+        let entry = AuditEntry {
+            ts_ms: now,
+            kind: "denied",
+            device_id: Some(device_id.unwrap_or(peer_id)),
+            status,
+            detail: Some(code),
+            tool: None,
+            token_id: None,
+            caller: Some(summrise_control::audit::Caller::Console),
+            trace: Some(trace),
+            txn: None,
+            machine_seq: None,
+            actor: Some(&actor),
+        };
+        self.adapter.state().append_entry(&entry).await;
+    }
 }
 
 enum AuditWindow {
@@ -1372,14 +1488,17 @@ fn range_pair(params: &Value) -> Result<(u64, u64), GroupError> {
         .get("from_ms")
         .and_then(Value::as_u64)
         .ok_or_else(|| {
-            GroupError::new(codes::INVALID_REQUEST, "`from_ms` must be an unsigned integer")
+            GroupError::new(
+                codes::INVALID_REQUEST,
+                "`from_ms` must be an unsigned integer",
+            )
         })?;
-    let to_ms = params
-        .get("to_ms")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            GroupError::new(codes::INVALID_REQUEST, "`to_ms` must be an unsigned integer")
-        })?;
+    let to_ms = params.get("to_ms").and_then(Value::as_u64).ok_or_else(|| {
+        GroupError::new(
+            codes::INVALID_REQUEST,
+            "`to_ms` must be an unsigned integer",
+        )
+    })?;
     if from_ms >= to_ms {
         return Err(GroupError::new(
             codes::INVALID_REQUEST,

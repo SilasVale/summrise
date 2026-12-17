@@ -4,20 +4,26 @@
 //! One `summrise-device` boot with a fresh `--install`/`--data`/`--port`, no role file, no hub,
 //! no mesh broker and no console link. The loopback local entry is the whole surface: the same
 //! embedded page in `scope: "local"`, self-only reads, and a closed route table that answers the
-//! hub/fleet/control/forward families with the **one byte-identical 404 `not_found`**.
+//! retired hub/fleet/control/forward rows with the **one byte-identical 404 `not_found`**. The
+//! local `/mcp/all` group fleet gateway is the one live fleet-shaped door on this listener: it is
+//! POST-only and, on an unjoined device, refuses with `503 not_joined` before any token read or
+//! dial (asserted once in [`assert_local_mcp_all_gateway`]).
 //!
 //! Four real-boot tests:
 //! 1. `the_local_entry_serves_the_embedded_page_in_local_scope_and_hides_the_hub_surfaces` —
 //!    `/`, `/app` and the embedded static assets served without a login or cookie, `/session`
 //!    local with this machine's `name` and the process's `version`, `/health` local/0 devices,
-//!    `/entry/identity` 404;
+//!    `/entry/identity` 404; `/mcp/all` is the local group gateway, not a hub page surface:
+//!    GET is 405 and an unjoined POST is the closed 503 `not_joined`;
 //! 2. `the_local_entry_refuses_every_hub_control_fleet_and_forward_route` — table-driven 404s
-//!    across the closed table, with no state change and no audit row;
+//!    across the closed table, with no state change and no audit row; the local `/mcp/all`
+//!    gateway is POST-only and refuses an unjoined device before a token read or dial;
 //! 3. `the_local_entry_keeps_no_control_or_token_store_and_never_mints_an_assertion` — after
 //!    all probes (including one real local `/mcp` `state.get`), the data directory matches the
 //!    allowlist and carries no control/token/session/audit store, and no assertion is minted;
 //! 4. `the_local_entry_cannot_reach_another_device` — local `/mcp` runs only own-device tools,
-//!    `/mcp/<other>` is 404, `/journal/read` returns this device's rows and ignores a `device=`
+//!    `/mcp/<other>` is 404, `/mcp/all` is the unjoined `not_joined` refusal even when the call
+//!    names another device, `/journal/read` returns this device's rows and ignores a `device=`
 //!    selector, `/events` is mounted self-scope (the row scoping is pinned by the existing
 //!    `http::tests::local_events_streams_the_devices_own_journal_without_a_sign_in` route test),
 //!    and no `entry_route` row exists.
@@ -268,6 +274,10 @@ fn expected_machine_name() -> Option<String> {
 
 /// Every closed local 404 candidate: hub/fleet/control/forward rows, the entry sign-in and
 /// identity rows, the J rows the local entry does not mount, and the panel bootstrap (F2).
+///
+/// `/mcp/all` is deliberately not in this table: it is the local group fleet gateway (POST-only;
+/// unjoined it answers the closed 503 `not_joined`) and each test asserts that living door on
+/// its own.
 fn closed_routes(other: &str) -> Vec<(&'static str, String)> {
     vec![
         ("GET", "/fleet".to_owned()),
@@ -302,8 +312,6 @@ fn closed_routes(other: &str) -> Vec<(&'static str, String)> {
         ("GET", format!("/journal/day?device={other}&from=0&to=1")),
         ("GET", "/journal/day".to_owned()),
         ("POST", "/journal/day".to_owned()),
-        ("GET", "/mcp/all".to_owned()),
-        ("POST", "/mcp/all".to_owned()),
         ("GET", format!("/mcp/{other}")),
         ("POST", format!("/mcp/{other}")),
         ("GET", "/installer".to_owned()),
@@ -368,6 +376,115 @@ async fn assert_closed_routes(http: &reqwest::Client, base: &str, other: &str) -
         "the closed-route table covered the hub/fleet/control/forward families: {checked}"
     );
     first.expect("the table is non-empty")
+}
+
+/// The local listener's `/mcp/all` is the live programmatic group gateway (slice-2), not a
+/// retired hub-entry route: POST-only, and on an unjoined/local-only device every call is the
+/// closed `503 not_joined` before token validation or a dial. The door sits outside the browser
+/// same-origin gate, so a foreign `Origin` still reaches that same closed answer; the outer
+/// loopback/Host gate still refuses a foreign `Host` with `421 host_not_allowed`.
+async fn assert_local_mcp_all_gateway(http: &reqwest::Client, base: &str, other: &str) {
+    let fleet_bearer = format!("Bearer srm_{}", "ab".repeat(32));
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "state.get", "arguments": {"device": other}}
+    })
+    .to_string();
+
+    // GET is method-not-allowed with `allow: POST`, never the closed 404 `not_found`.
+    let (status, headers, body) = get_raw(http, &format!("{base}/mcp/all")).await;
+    assert_eq!(status, 405, "GET /mcp/all on the local gateway");
+    assert!(
+        headers
+            .get("allow")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("POST")),
+        "GET /mcp/all names POST in Allow: {headers:?}"
+    );
+    assert_ne!(
+        json_of(&body)["error"],
+        "not_found",
+        "GET /mcp/all is a live door, not the closed local 404"
+    );
+
+    // No bearer, a well-formed fleet-shaped bearer, and a foreign Origin all reach the gateway
+    // handler: unjoined, it answers the closed 503 `not_joined` before reading a token or dialing
+    // (no token oracle, no fleet data). The programmatic door does not consult Origin.
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("no bearer", Vec::new()),
+        (
+            "fleet-shaped bearer",
+            vec![("authorization", fleet_bearer.as_str())],
+        ),
+        (
+            "foreign Origin",
+            vec![
+                ("origin", "https://evil.example"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+        ),
+    ];
+    for (label, extra) in &cases {
+        let mut request = http
+            .post(format!("{base}/mcp/all"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(call.clone());
+        for (name, value) in extra {
+            request = request.header(*name, *value);
+        }
+        let response = request
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("POST /mcp/all ({label}) failed: {error}"));
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = response
+            .bytes()
+            .await
+            .unwrap_or_else(|error| panic!("reading POST /mcp/all ({label}) body: {error}"));
+        assert_eq!(
+            status,
+            503,
+            "POST /mcp/all ({label}): {}",
+            String::from_utf8_lossy(&body)
+        );
+        let refusal = json_of(&body);
+        assert_eq!(
+            refusal["error"], "not_joined",
+            "POST /mcp/all ({label}): {refusal}"
+        );
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("not in a group")),
+            "the closed refusal names the missing group: {refusal}"
+        );
+        assert!(
+            !refusal.to_string().contains(other),
+            "the refusal never echoes the requested device: {refusal}"
+        );
+        assert!(
+            headers.get("www-authenticate").is_none(),
+            "an unjoined refusal is not a bearer challenge: {headers:?}"
+        );
+    }
+
+    // The outer loopback/Host gate still refuses a public Host on the same programmatic door.
+    let response = http
+        .post(format!("{base}/mcp/all"))
+        .header("content-type", "application/json")
+        .header("host", "console.example")
+        .body(call)
+        .send()
+        .await
+        .expect("POST /mcp/all with a foreign Host answers");
+    let status = response.status().as_u16();
+    let body = response.bytes().await.expect("the foreign-Host body");
+    assert_eq!(status, 421, "POST /mcp/all with a foreign Host");
+    assert_eq!(json_of(&body), json!({"error": "host_not_allowed"}));
 }
 
 /// The local data directory's files, relative to it and sorted.
@@ -691,12 +808,15 @@ async fn the_local_entry_serves_the_embedded_page_in_local_scope_and_hides_the_h
         "/audit",
         "/workspace",
         "/principal/assertion",
-        "/mcp/all",
     ] {
         let (status, _headers, body) = get_raw(&http, &format!("{base}{path}")).await;
         assert_eq!(status, 404, "GET {path} on the local entry");
         assert_eq!(json_of(&body)["error"], "not_found", "GET {path}");
     }
+
+    // `/mcp/all` is not a hub page surface but the local group gateway: POST-only and unjoined
+    // it is the closed `503 not_joined` (never a fleet read or a sign-in shape).
+    assert_local_mcp_all_gateway(&http, &base, &"ab".repeat(32)).await;
 
     // No console session store, no hub session store, no control directory exists locally.
     assert!(!data.join("entry-sessions.json").exists());
@@ -731,7 +851,12 @@ async fn the_local_entry_refuses_every_hub_control_fleet_and_forward_route() {
         "the local 404 is the closed not_found body"
     );
 
-    // The closed table changed nothing: no events/audit row, no control/token/session store.
+    // `/mcp/all` is the local group fleet gateway, not a hub entry row: POST-only (GET 405) and
+    // unjoined its closed answer is 503 `not_joined` — no token validation, no dial, no fleet.
+    assert_local_mcp_all_gateway(&http, &base, &other).await;
+
+    // The closed table and gateway probes changed nothing: no events/audit row, no
+    // control/token/session store.
     assert!(
         !data.join("events.jsonl").exists(),
         "the closed-route probes write no audit row"
@@ -918,12 +1043,89 @@ async fn the_local_entry_cannot_reach_another_device() {
     for path in [
         format!("/journal/day?device={other}&from=0&to=1"),
         format!("/audit/join?device={other}&traces=a"),
-        "/mcp/all".to_owned(),
     ] {
         let (status, _headers, body) = get_raw(&http, &format!("{base}{path}")).await;
         assert_eq!(status, 404, "GET {path} on the local entry");
         assert_eq!(json_of(&body)["error"], "not_found", "GET {path}");
     }
+
+    // `/mcp/all` is the local group gateway: unjoined it refuses POST with 503 `not_joined`
+    // before token validation or a dial, even when the call names another device; GET is 405.
+    assert_local_mcp_all_gateway(&http, &base, &other).await;
+
+    // The local-only group API is closed as well: status reports no group, while the fleet read
+    // and the page's group MCP proxy answer 409 `not_joined` (the proxy still requires
+    // same-origin; a foreign Origin is the 403 gate refusal). No fleet data for another device
+    // is returned.
+    let (status, _headers, body) = get_raw(&http, &format!("{base}/api/group/status")).await;
+    assert_eq!(status, 200, "GET /api/group/status on a local-only device");
+    assert_eq!(
+        json_of(&body),
+        json!({"joined": false}),
+        "status names no group"
+    );
+
+    let (status, _headers, body) = get_raw(&http, &format!("{base}/api/group/fleet")).await;
+    assert_eq!(status, 409, "GET /api/group/fleet without membership");
+    let fleet = json_of(&body);
+    assert_eq!(fleet["error"]["code"], "not_joined", "{fleet}");
+    assert!(
+        !String::from_utf8_lossy(&body).contains(other.as_str()),
+        "the closed fleet read returns no other-device data: {fleet}"
+    );
+
+    let page_call = json!({
+        "device_id": other,
+        "request": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "state.get", "arguments": {}}
+        }
+    })
+    .to_string();
+    let response = http
+        .post(format!("{base}/api/group/mcp"))
+        .header("content-type", "application/json")
+        .header("origin", base.as_str())
+        .header("sec-fetch-site", "same-origin")
+        .body(page_call.clone())
+        .send()
+        .await
+        .expect("POST /api/group/mcp answers");
+    let status = response.status().as_u16();
+    let body = response
+        .bytes()
+        .await
+        .expect("the group page-proxy refusal");
+    assert_eq!(
+        status,
+        409,
+        "POST /api/group/mcp without membership: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let refusal = json_of(&body);
+    assert_eq!(refusal["error"]["code"], "not_joined", "{refusal}");
+    assert!(
+        !String::from_utf8_lossy(&body).contains(other.as_str()),
+        "the group page-proxy refusal returns no other-device data: {refusal}"
+    );
+
+    // The browser-gated page proxy still refuses a foreign Origin (unlike the programmatic
+    // `/mcp/all` door): the gate's 403 comes before any membership answer.
+    let response = http
+        .post(format!("{base}/api/group/mcp"))
+        .header("content-type", "application/json")
+        .header("origin", "https://evil.example")
+        .header("sec-fetch-site", "cross-site")
+        .body(page_call)
+        .send()
+        .await
+        .expect("POST /api/group/mcp with a foreign Origin answers");
+    let status = response.status().as_u16();
+    let body = response.bytes().await.expect("the origin refusal body");
+    assert_eq!(status, 403, "POST /api/group/mcp with a foreign Origin");
+    assert_eq!(json_of(&body), json!({"error": "origin_not_allowed"}));
 
     // `/events` is mounted self-scope on the local entry (200 SSE, no credential). Its row
     // scoping is pinned by the existing local-route test

@@ -120,10 +120,7 @@ impl Fixture {
         let cert_file = control_dir.join("subkey.cert.json");
         write_private(
             &key_file,
-            &format!(
-                "{}\n",
-                summrise_control::hex::encode(&subkey.to_bytes())
-            ),
+            &format!("{}\n", summrise_control::hex::encode(&subkey.to_bytes())),
         );
         let certificate =
             summrise_protocol::sign_subkey(&root, 1, &subkey.verifying_key(), now - 1_000);
@@ -155,11 +152,8 @@ impl Fixture {
         let workspace = workspace_id.as_hex();
         let clock_for_audit = Arc::clone(&clock);
         let audit = Arc::new(
-            AuditLog::open(
-                &data,
-                Arc::new(move || clock_for_audit.now_ms()),
-            )
-            .expect("audit index opens"),
+            AuditLog::open(&data, Arc::new(move || clock_for_audit.now_ms()))
+                .expect("audit index opens"),
         );
         let control = ControlState::new(Arc::clone(&role))
             .with_audit(Arc::clone(&audit) as Arc<dyn ControlAudit>)
@@ -283,7 +277,11 @@ fn result_of(envelope: &Value) -> Value {
 
 fn error_of(envelope: &Value) -> (String, String) {
     let group = &envelope["group"];
-    assert_eq!(group["ok"], json!(false), "expected an error, got {envelope}");
+    assert_eq!(
+        group["ok"],
+        json!(false),
+        "expected an error, got {envelope}"
+    );
     (
         group["error"]["code"].as_str().unwrap_or("").to_owned(),
         group["error"]["message"].as_str().unwrap_or("").to_owned(),
@@ -338,11 +336,7 @@ impl GroupMcpHook for RecordingHook {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(call);
-        let reply = self
-            .reply
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let reply = self.reply.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move { reply })
     }
 }
@@ -353,7 +347,12 @@ impl GroupMcpHook for RecordingHook {
 fn protocol_ops_and_envelopes_are_closed_and_stable() {
     assert_eq!(GroupOp::ALL.len(), 16);
     for op in GroupOp::ALL {
-        assert_eq!(GroupOp::parse(op.as_str()), Some(op), "round trip {}", op.as_str());
+        assert_eq!(
+            GroupOp::parse(op.as_str()),
+            Some(op),
+            "round trip {}",
+            op.as_str()
+        );
     }
     assert_eq!(GroupOp::parse("nope"), None);
     assert_eq!(
@@ -387,7 +386,11 @@ fn protocol_ops_and_envelopes_are_closed_and_stable() {
         GroupOp::MachinesRemove,
     ] {
         assert!(op.requires_admin(), "{} must be admin", op.as_str());
-        assert!(op.requires_membership(), "{} must require membership", op.as_str());
+        assert!(
+            op.requires_membership(),
+            "{} must require membership",
+            op.as_str()
+        );
     }
     for op in [
         GroupOp::Status,
@@ -403,12 +406,19 @@ fn protocol_ops_and_envelopes_are_closed_and_stable() {
         assert!(!op.requires_admin(), "{} must not be admin", op.as_str());
     }
     for op in [GroupOp::Status, GroupOp::Join, GroupOp::PairRedeem] {
-        assert!(!op.requires_membership(), "{} is registered-only", op.as_str());
+        assert!(
+            !op.requires_membership(),
+            "{} is registered-only",
+            op.as_str()
+        );
     }
 
     // Exact envelope shapes (the contract group-mesh and group-device code against).
     let req = request("status", json!({"a": 1}), 5);
-    assert_eq!(req, json!({"group": {"op": "status", "params": {"a": 1}, "id": 5}}));
+    assert_eq!(
+        req,
+        json!({"group": {"op": "status", "params": {"a": 1}, "id": 5}})
+    );
     let ok = super::success("status", 5, json!({"joined": true}));
     assert_eq!(
         ok,
@@ -423,7 +433,9 @@ fn protocol_ops_and_envelopes_are_closed_and_stable() {
         }})
     );
     assert!(is_group_frame(&req));
-    assert!(!is_group_frame(&json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1})));
+    assert!(!is_group_frame(
+        &json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+    ));
     assert!(!is_group_frame(&json!([1, 2, 3])));
     assert!(!is_group_frame(&json!("text")));
     assert!(is_group_frame(&json!({"group": "malformed still counts"})));
@@ -465,8 +477,16 @@ async fn handle_rpc_ignores_non_group_frames_and_refuses_malformed_group_frames(
         (json!({"group": {"op": "", "id": 3}}), 3, ""),
         (json!({"group": {"op": "status", "id": "x"}}), 0, "status"),
         (json!({"group": {"op": "status", "id": -1}}), 0, "status"),
-        (json!({"group": {"op": "status", "id": 4, "params": []}}), 4, "status"),
-        (json!({"group": {"op": "status", "id": 4, "params": "x"}}), 4, "status"),
+        (
+            json!({"group": {"op": "status", "id": 4, "params": []}}),
+            4,
+            "status",
+        ),
+        (
+            json!({"group": {"op": "status", "id": 4, "params": "x"}}),
+            4,
+            "status",
+        ),
         (json!({"group": {"op": 7, "id": 5}}), 5, ""),
         (json!({"group": {"id": 6}}), 6, ""),
     ] {
@@ -517,7 +537,10 @@ async fn unknown_ops_are_refused_with_the_echoed_id_and_not_audited() {
 #[test]
 fn identifier_and_name_helpers_are_strict() {
     assert!(is_peer_id(&"ab".repeat(32)));
-    assert!(!is_peer_id(&"AB".repeat(32)), "uppercase hex is not canonical");
+    assert!(
+        !is_peer_id(&"AB".repeat(32)),
+        "uppercase hex is not canonical"
+    );
     assert!(!is_peer_id(&"ab".repeat(31)));
     assert!(!is_peer_id(&"gg".repeat(32)));
     assert_eq!(normalize_group_name("  Lab  "), Some("Lab".to_owned()));
@@ -527,7 +550,10 @@ fn identifier_and_name_helpers_are_strict() {
     assert_eq!(normalize_group_name("line\nbreak"), None);
     assert_eq!(normalize_group_name(&"x".repeat(65)), None);
     assert_eq!(normalize_group_name(&"x".repeat(64)), Some("x".repeat(64)));
-    assert_eq!(normalize_group_name("Ünïcode group ✓"), Some("Ünïcode group ✓".to_owned()));
+    assert_eq!(
+        normalize_group_name("Ünïcode group ✓"),
+        Some("Ünïcode group ✓".to_owned())
+    );
 }
 
 // ── Fresh group and migration ────────────────────────────────────────────────────────────────
@@ -563,7 +589,10 @@ async fn fresh_group_has_only_the_host_admin_and_zero_stale_rows() {
             & 0o777;
         assert_eq!(mode, 0o600, "group.json is 0600");
     }
-    assert!(!path.with_extension("json.tmp").exists(), "no temp file left behind");
+    assert!(
+        !path.with_extension("json.tmp").exists(),
+        "no temp file left behind"
+    );
     let raw: Value = serde_json::from_str(&fixture.group_text()).expect("group.json is JSON");
     assert_eq!(raw["v"], 1);
     assert_eq!(raw["name"], "Local");
@@ -584,7 +613,10 @@ async fn fresh_group_has_only_the_host_admin_and_zero_stale_rows() {
     assert_eq!(status["group"]["id"], fixture.workspace);
     assert_eq!(status["group"]["host"], fixture.hub);
     assert_eq!(status["group"]["role"], "admin");
-    assert_eq!(status["group"]["mcp"], json!({"local": null, "group": null}));
+    assert_eq!(
+        status["group"]["mcp"],
+        json!({"local": null, "group": null})
+    );
     assert_eq!(status["hub_peer_id"], fixture.hub);
     assert_eq!(status["host_peer_id"], fixture.hub);
     assert_eq!(status["workspace_id"], fixture.workspace);
@@ -625,7 +657,10 @@ async fn fresh_group_has_only_the_host_admin_and_zero_stale_rows() {
     assert_eq!(host.store().role_of(&fixture.device_a), None);
     assert_eq!(host.store().snapshot().roles.len(), 1);
     let status = local_ok(&host, "status", json!({})).await;
-    assert_eq!(status["total"], 1, "a registered non-member is not a group machine");
+    assert_eq!(
+        status["total"], 1,
+        "a registered non-member is not a group machine"
+    );
 }
 
 #[tokio::test]
@@ -689,7 +724,10 @@ async fn migration_retains_devices_tokens_epoch_and_adds_no_fleet_rows() {
         .call(Method::GET, "/fleet", GroupRole::Admin, None)
         .await
         .expect("control fleet after");
-    assert_eq!(after_fleet, before_fleet, "migration adds and rewrites no fleet row");
+    assert_eq!(
+        after_fleet, before_fleet,
+        "migration adds and rewrites no fleet row"
+    );
     let after_tokens = adapter
         .call(Method::GET, "/tokens", GroupRole::Admin, None)
         .await
@@ -718,7 +756,10 @@ async fn migration_retains_devices_tokens_epoch_and_adds_no_fleet_rows() {
     let listed = local_ok(&host, "tokens.list", json!({})).await;
     assert_eq!(listed["tokens"].as_array().map(Vec::len), Some(1));
     assert_eq!(listed["tokens"][0]["id"], token_id.as_str());
-    assert!(!listed.to_string().contains(&token_secret), "tokens.list has no secret");
+    assert!(
+        !listed.to_string().contains(&token_secret),
+        "tokens.list has no secret"
+    );
     assert!(listed["tokens"][0].get("token").is_none());
 
     // Group fleet = the same three machines, no duplicates; migrated members are not fabricated
@@ -739,14 +780,24 @@ async fn migration_retains_devices_tokens_epoch_and_adds_no_fleet_rows() {
     assert_eq!(machine_a["role"], "member");
     assert_eq!(machine_a["name"], "workshop");
     assert_eq!(machine_a["version"], "2.0.0");
-    assert_eq!(machine_a["online"], false, "migration seeds no stale presence");
+    assert_eq!(
+        machine_a["online"], false,
+        "migration seeds no stale presence"
+    );
     let hub_row = rows
         .iter()
         .find(|row| row["id"] == fixture.hub.as_str())
         .expect("hub row");
     assert_eq!(hub_row["role"], "admin");
-    assert_eq!(hub_row["online"], true, "hub self present through control presence");
-    assert_eq!(host.store().snapshot().presence.len(), 1, "no stale presence rows for migrated devices");
+    assert_eq!(
+        hub_row["online"], true,
+        "hub self present through control presence"
+    );
+    assert_eq!(
+        host.store().snapshot().presence.len(),
+        1,
+        "no stale presence rows for migrated devices"
+    );
 
     // Idempotent: a second open keeps the exact document and never re-migrates a newer device.
     let snapshot = host.store().snapshot();
@@ -785,12 +836,19 @@ fn store_open_refuses_corrupt_insecure_mismatched_and_invalid_documents() {
     let before = fixture.group_text();
     let (_, created_again) = GroupStore::open(&control_dir, &seed, NOW0 + 1).expect("reopen");
     assert!(!created_again);
-    assert_eq!(fixture.group_text(), before, "an existing group store is not rewritten on open");
+    assert_eq!(
+        fixture.group_text(),
+        before,
+        "an existing group store is not rewritten on open"
+    );
 
     // Another hub's seed is refused: group.json belongs to this control store.
-    let mismatch = GroupStore::open(&control_dir, &GroupSeed::fresh(&key_id(0x55)), NOW0)
+    let mismatch = GroupStore::open(&control_dir, &GroupSeed::fresh(key_id(0x55)), NOW0)
         .expect_err("hub mismatch");
-    assert!(matches!(mismatch, StoreError::HubMismatch { .. }), "{mismatch:?}");
+    assert!(
+        matches!(mismatch, StoreError::HubMismatch { .. }),
+        "{mismatch:?}"
+    );
 
     // A loose mode is refused on Unix (the file holds roles and code hashes).
     #[cfg(unix)]
@@ -809,7 +867,11 @@ fn store_open_refuses_corrupt_insecure_mismatched_and_invalid_documents() {
     write_private(&path, "{ not json");
     let corrupt = GroupStore::open(&control_dir, &seed, NOW0).expect_err("corrupt");
     assert!(matches!(corrupt, StoreError::Corrupt(_)), "{corrupt:?}");
-    assert_eq!(fixture.group_text(), "{ not json", "a corrupt store is never reset");
+    assert_eq!(
+        fixture.group_text(),
+        "{ not json",
+        "a corrupt store is never reset"
+    );
 
     // Structurally invalid documents are refused, never repaired.
     let good: Value = serde_json::from_str(&before).expect("valid fixture document");
@@ -831,6 +893,13 @@ fn store_open_refuses_corrupt_insecure_mismatched_and_invalid_documents() {
     });
     mutate("hub ids disagree", &|doc| {
         doc["hub_device_id"] = json!(key_id(0x66));
+    });
+    mutate("hub missing from roles", &|doc| {
+        // Another admin exists, so the zero-admin guard is not what refuses the document.
+        doc["roles"] = json!({ key_id(0x77): "admin" });
+    });
+    mutate("hub demoted to member", &|doc| {
+        doc["roles"] = json!({ fixture.hub.clone(): "member", key_id(0x77): "admin" });
     });
     mutate("unnormalized name", &|doc| {
         doc["name"] = json!(" Local ");
@@ -863,7 +932,10 @@ fn store_open_refuses_corrupt_insecure_mismatched_and_invalid_documents() {
         let refused = GroupStore::open(&control_dir, &seed, NOW0)
             .err()
             .unwrap_or_else(|| panic!("{label} must be refused"));
-        assert!(matches!(refused, StoreError::Corrupt(_)), "{label}: {refused:?}");
+        assert!(
+            matches!(refused, StoreError::Corrupt(_)),
+            "{label}: {refused:?}"
+        );
     }
 
     // Bad seeds are refused before anything is written.
@@ -879,13 +951,51 @@ fn store_open_refuses_corrupt_insecure_mismatched_and_invalid_documents() {
         GroupStore::open(&clean_dir, &bad_member, NOW0),
         Err(StoreError::InvalidSeed(_))
     ));
-    assert!(!GroupStore::path(&clean_dir).exists(), "a refused seed writes nothing");
+    assert!(
+        !GroupStore::path(&clean_dir).exists(),
+        "a refused seed writes nothing"
+    );
 
     // The good document opens again.
     write_private(&path, &before);
     let (store, created) = GroupStore::open(&control_dir, &seed, NOW0).expect("good store");
     assert!(!created);
     assert_eq!(store.snapshot().v, GROUP_VERSION);
+}
+
+/// The host always holds an admin role row: a document with the hub missing from `roles` or
+/// demoted to member is refused as corrupt (never repaired), even when another admin exists so
+/// the store is not merely down to zero admins.
+#[test]
+fn store_validation_requires_the_hub_to_hold_an_admin_role() {
+    let fixture = Fixture::new("store-hub-admin");
+    let (host, _) = fixture.open_host();
+    let good = host.store().snapshot();
+    validate_doc(&good).expect("the fixture document is valid");
+    let other = key_id(0x77);
+
+    let mut missing = good.clone();
+    missing.roles.remove(&fixture.hub);
+    missing.roles.insert(other.clone(), GroupRole::Admin);
+    let refused = validate_doc(&missing).expect_err("a hub with no role row");
+    assert!(
+        matches!(&refused, StoreError::Corrupt(reason) if reason.contains("hub")),
+        "a missing hub row names the hub: {refused:?}"
+    );
+
+    let mut member = good.clone();
+    member.roles.insert(fixture.hub.clone(), GroupRole::Member);
+    member.roles.insert(other, GroupRole::Admin);
+    let refused = validate_doc(&member).expect_err("a hub demoted to member");
+    assert!(
+        matches!(
+            &refused,
+            StoreError::Corrupt(reason) if reason.contains("hub") && reason.contains("admin")
+        ),
+        "a demoted hub names the admin invariant: {refused:?}"
+    );
+
+    validate_doc(&good).expect("the unmodified document remains valid");
 }
 
 #[test]
@@ -903,38 +1013,61 @@ fn failed_persist_leaves_memory_unchanged_and_success_leaves_no_temp_file() {
     fs::create_dir(&blocker).expect("blocker dir");
     let failed = store.touch_presence(&fixture.hub, NOW0 + 5);
     assert!(matches!(failed, Err(StoreError::Io(_))), "{failed:?}");
-    assert_eq!(store.snapshot(), before, "failed presence write leaves memory unchanged");
+    assert_eq!(
+        store.snapshot(),
+        before,
+        "failed presence write leaves memory unchanged"
+    );
     let failed = store.issue_join_code(NOW0 + 5);
     assert!(matches!(failed, Err(CodeError::Storage(_))), "{failed:?}");
-    assert_eq!(store.snapshot(), before, "failed code issue leaves memory unchanged");
+    assert_eq!(
+        store.snapshot(),
+        before,
+        "failed code issue leaves memory unchanged"
+    );
     let failed = store.rename("Home", NOW0 + 5);
     assert!(matches!(failed, Err(StoreError::Io(_))), "{failed:?}");
-    assert_eq!(store.snapshot(), before, "failed rename leaves memory unchanged");
+    assert_eq!(
+        store.snapshot(),
+        before,
+        "failed rename leaves memory unchanged"
+    );
     let failed = store.redeem_join(&issued.code, &fixture.device_a, NOW0 + 5);
     assert!(matches!(failed, Err(CodeError::Storage(_))), "{failed:?}");
-    assert_eq!(store.snapshot(), before, "failed join leaves memory unchanged");
-    let on_disk: GroupDoc =
-        serde_json::from_str(&fixture.group_text()).expect("group.json parses");
+    assert_eq!(
+        store.snapshot(),
+        before,
+        "failed join leaves memory unchanged"
+    );
+    let on_disk: GroupDoc = serde_json::from_str(&fixture.group_text()).expect("group.json parses");
     assert_eq!(on_disk, before, "the persisted file was never replaced");
 
     fs::remove_dir(&blocker).expect("unblock");
-    store.touch_presence(&fixture.hub, NOW0 + 5).expect("write works again");
+    store
+        .touch_presence(&fixture.hub, NOW0 + 5)
+        .expect("write works again");
     assert_eq!(store.last_seen(&fixture.hub), Some(NOW0 + 5));
-    assert!(!control_dir.join("group.json.tmp").exists(), "no temp file left after a write");
-    let on_disk: GroupDoc =
-        serde_json::from_str(&fixture.group_text()).expect("group.json parses");
-    assert_eq!(on_disk, store.snapshot(), "disk and memory agree after the successful write");
+    assert!(
+        !control_dir.join("group.json.tmp").exists(),
+        "no temp file left after a write"
+    );
+    let on_disk: GroupDoc = serde_json::from_str(&fixture.group_text()).expect("group.json parses");
+    assert_eq!(
+        on_disk,
+        store.snapshot(),
+        "disk and memory agree after the successful write"
+    );
 }
 
 #[tokio::test]
 async fn store_last_admin_and_host_protection_guards_refuse_before_mutating() {
     let fixture = Fixture::new("lastadmin");
-    // A valid group store whose only admin is a non-host device (a recovered/edited state):
-    // the guards must refuse every remove/leave that would leave zero admins, and the host
-    // peer id can never be removed or leave.
+    // A recovered/edited document whose only admin is a non-host device has no hub role row.
+    // The fixed contract is that the host always holds an admin role, so this document is now
+    // refused as corrupt at open and never repaired into a hostless group.
     let path = fixture.group_file();
     fs::create_dir_all(path.parent().unwrap()).expect("control dir");
-    let doc = json!({
+    let hostless = json!({
         "v": 1,
         "name": "Local",
         "created_at_ms": NOW0,
@@ -946,25 +1079,33 @@ async fn store_last_admin_and_host_protection_guards_refuse_before_mutating() {
         "pairing_codes": [],
         "presence": { (fixture.device_a.clone()): {"last_seen_ms": NOW0} },
     });
-    write_private(&path, &serde_json::to_string(&doc).expect("fixture doc"));
-    let (store, migrated) =
-        GroupStore::open_for_control(&fixture.control, NOW0).expect("fixture store opens");
-    assert!(!migrated);
-    assert_eq!(store.admin_count(), 1);
+    write_private(
+        &path,
+        &serde_json::to_string(&hostless).expect("fixture doc"),
+    );
+    let refused = GroupStore::open_for_control(&fixture.control, NOW0)
+        .expect_err("a hostless admin table is refused");
+    assert!(matches!(refused, StoreError::Corrupt(_)), "{refused:?}");
 
-    assert_eq!(store.precheck_remove(&fixture.hub), Err(RoleError::HostProtected));
+    // A valid store always has the hub as an admin. Host protection refuses remove/leave before
+    // any mutation; a member with no role is NotMember. (A non-host sole admin cannot exist in a
+    // valid store, so the last-admin guard for that shape is tested directly on the document in
+    // `group::store::tests`; the host's own last-admin refusal is HostProtected.)
+    fs::remove_file(&path).expect("drop the refused fixture so a valid group can seed");
+    let (store, migrated) = GroupStore::open_for_control(&fixture.control, NOW0)
+        .expect("a valid store seeds after the corrupt fixture is removed");
+    assert!(migrated);
+    assert_eq!(store.role_of(&fixture.hub), Some(GroupRole::Admin));
+    assert_eq!(store.admin_count(), 1);
+    let doc = fixture.group_text();
+
     assert_eq!(
-        store.remove_role_for_admin(&fixture.hub, NOW0 + 1),
+        store.precheck_remove(&fixture.hub),
         Err(RoleError::HostProtected)
     );
     assert_eq!(
-        store.precheck_remove(&fixture.device_a),
-        Err(RoleError::LastAdmin),
-        "removing the only admin would leave zero admins"
-    );
-    assert_eq!(
-        store.remove_role_for_admin(&fixture.device_a, NOW0 + 1),
-        Err(RoleError::LastAdmin)
+        store.remove_role_for_admin(&fixture.hub, NOW0 + 1),
+        Err(RoleError::HostProtected)
     );
     assert_eq!(
         store.precheck_leave(&fixture.hub),
@@ -975,43 +1116,45 @@ async fn store_last_admin_and_host_protection_guards_refuse_before_mutating() {
         store.remove_role_for_leave(&fixture.hub, NOW0 + 1),
         Err(RoleError::HostProtected)
     );
+    assert_eq!(store.precheck_remove(&fixture.device_a), Ok(None));
     assert_eq!(
-        store.precheck_leave(&fixture.device_a),
-        Err(RoleError::LastAdmin),
-        "the only admin cannot leave"
+        store.precheck_leave(&fixture.device_b),
+        Err(RoleError::NotMember)
     );
-    assert_eq!(
-        store.remove_role_for_leave(&fixture.device_a, NOW0 + 1),
-        Err(RoleError::LastAdmin)
-    );
-    assert_eq!(store.precheck_leave(&fixture.device_b), Err(RoleError::NotMember));
-    // Every guard refused before mutating: memory and the file are untouched.
-    assert_eq!(store.role_of(&fixture.device_a), Some(GroupRole::Admin));
-    assert_eq!(
-        serde_json::from_str::<Value>(&fixture.group_text()).expect("doc"),
-        doc
-    );
+    // Every guard refused (or answered "no role") before mutating: memory and file untouched.
+    assert_eq!(store.role_of(&fixture.hub), Some(GroupRole::Admin));
+    assert_eq!(fixture.group_text(), doc);
+    drop(store);
 
-    // With a second admin present, removing/leaving one of them is allowed; the last admin
-    // still cannot leave.
+    // With a second admin present, leaving is allowed for that admin; the host still cannot
+    // leave, and a device that already left is no longer a member.
     fixture.register_device_b();
     let (host, _) = fixture.open_host();
     let pair = local_ok(&host, "pair", json!({})).await["code"]
         .as_str()
         .unwrap()
         .to_owned();
-    let promoted = expect_ok(&host, &fixture.device_b, "pair.redeem", json!({"code": pair})).await;
+    let promoted = expect_ok(
+        &host,
+        &fixture.device_b,
+        "pair.redeem",
+        json!({"code": pair}),
+    )
+    .await;
     assert_eq!(promoted["role"], "admin");
     assert_eq!(host.store().admin_count(), 2);
-    // device_b (admin) leaves: the other admin (device_a) remains.
+    // device_b (admin) leaves: the host (admin) remains.
     let left = expect_ok(&host, &fixture.device_b, "leave", json!({})).await;
     assert_eq!(left["role"], "admin");
     assert_eq!(host.store().admin_count(), 1);
     assert_eq!(host.store().role_of(&fixture.device_b), None);
-    // device_a is now the only admin: leaving is refused with last_admin.
-    let (code, _) = expect_error(&host, &fixture.device_a, "leave", json!({})).await;
-    assert_eq!(code, codes::LAST_ADMIN);
-    assert_eq!(host.store().role_of(&fixture.device_a), Some(GroupRole::Admin));
+    // The host is the remaining admin and can never leave; a departed member was removed from
+    // the control workspace, so a second leave is refused as no longer enrolled.
+    let (code, _) = expect_error(&host, &fixture.hub, "leave", json!({})).await;
+    assert_eq!(code, codes::HOST_PROTECTED);
+    let (code, _) = expect_error(&host, &fixture.device_b, "leave", json!({})).await;
+    assert_eq!(code, codes::NOT_ENROLLED);
+    assert_eq!(host.store().role_of(&fixture.hub), Some(GroupRole::Admin));
 }
 
 // ── Admission, roles and the admin gate ──────────────────────────────────────────────────────
@@ -1059,14 +1202,21 @@ async fn stranger_is_denied_not_enrolled_and_a_frame_cannot_claim_another_peer()
     }
     // Each denial is one audited `denied` row naming the stranger; no presence, no role, no code spent.
     let rows = fixture.audit_rows(100);
-    assert_eq!(rows.len(), attempts.len(), "one denied row per attempt: {rows:?}");
+    assert_eq!(
+        rows.len(),
+        attempts.len(),
+        "one denied row per attempt: {rows:?}"
+    );
     for row in &rows {
         assert_eq!(row["kind"], "denied");
         assert_eq!(row["detail"], codes::NOT_ENROLLED);
         assert_eq!(row["device_id"], stranger.as_str());
         assert_eq!(row["status"], 403);
     }
-    assert!(host.store().last_seen(&stranger).is_none(), "strangers never earn presence");
+    assert!(
+        host.store().last_seen(&stranger).is_none(),
+        "strangers never earn presence"
+    );
     assert!(host.store().role_of(&stranger).is_none());
     assert_eq!(host.store().snapshot().presence.len(), 1);
     assert!(host.store().snapshot().join_codes.is_empty());
@@ -1094,9 +1244,15 @@ async fn registered_non_member_sees_joined_false_and_bootstrap_ops_work() {
         ("epoch", json!({})),
         ("heartbeat", json!({})),
         ("leave", json!({})),
-        ("mcp", json!({"device": fixture.device_b, "request": {}, "page": true})),
+        (
+            "mcp",
+            json!({"device": fixture.device_b, "request": {}, "page": true}),
+        ),
         ("tokens.list", json!({})),
-        ("tokens.create", json!({"name": "x", "device_id": fixture.device_b, "tools": ["state.get"]})),
+        (
+            "tokens.create",
+            json!({"name": "x", "device_id": fixture.device_b, "tools": ["state.get"]}),
+        ),
         ("tokens.revoke", json!({"id": "a".repeat(64)})),
         ("enroll", json!({})),
         ("pair", json!({})),
@@ -1123,9 +1279,18 @@ async fn registered_non_member_sees_joined_false_and_bootstrap_ops_work() {
     // A pairing code promotes a registered non-member directly to admin (allowed bootstrap op).
     let pair = local_ok(&host, "pair", json!({})).await;
     let pair_code = pair["code"].as_str().expect("pairing code").to_owned();
-    let promoted = expect_ok(&host, &fixture.device_b, "pair.redeem", json!({"code": pair_code})).await;
+    let promoted = expect_ok(
+        &host,
+        &fixture.device_b,
+        "pair.redeem",
+        json!({"code": pair_code}),
+    )
+    .await;
     assert_eq!(promoted, json!({"role": "admin"}));
-    assert_eq!(host.store().role_of(&fixture.device_b), Some(GroupRole::Admin));
+    assert_eq!(
+        host.store().role_of(&fixture.device_b),
+        Some(GroupRole::Admin)
+    );
     assert_eq!(fixture.audit_count("group.role"), 1);
     let row = fixture
         .audit_rows(200)
@@ -1134,7 +1299,11 @@ async fn registered_non_member_sees_joined_false_and_bootstrap_ops_work() {
         .expect("role audit row");
     assert_eq!(row["device_id"], fixture.device_b.as_str());
     assert_eq!(row["detail"], "admin");
-    assert_eq!(row["actor"], Value::Null, "the caller had no role before promotion");
+    assert_eq!(
+        row["actor"],
+        Value::Null,
+        "the caller had no role before promotion"
+    );
     let status = result_of(&call(&host, &fixture.device_b, "status", json!({})).await);
     assert_eq!(status["joined"], true);
     assert_eq!(status["role"], "admin");
@@ -1272,7 +1441,13 @@ async fn hub_admin_runs_the_full_group_lifecycle() {
     assert_eq!(status["total"], 2);
 
     // Rename: trimmed, persisted, audited once.
-    let renamed = expect_ok(&host, &fixture.hub, "rename", json!({"name": "  Lab Group  "})).await;
+    let renamed = expect_ok(
+        &host,
+        &fixture.hub,
+        "rename",
+        json!({"name": "  Lab Group  "}),
+    )
+    .await;
     assert_eq!(renamed, json!({"name": "Lab Group"}));
     assert_eq!(host.store().name(), "Lab Group");
     assert_eq!(fixture.audit_count("group.rename"), 1);
@@ -1291,7 +1466,10 @@ async fn hub_admin_runs_the_full_group_lifecycle() {
         }),
     )
     .await;
-    let token = created["token"].as_str().expect("token plaintext").to_owned();
+    let token = created["token"]
+        .as_str()
+        .expect("token plaintext")
+        .to_owned();
     assert!(token.starts_with("srm_"), "{token}");
     let token_id = created["id"].as_str().expect("token id").to_owned();
     assert_eq!(created["name"], "fleet");
@@ -1300,10 +1478,19 @@ async fn hub_admin_runs_the_full_group_lifecycle() {
     let tokens = listed["tokens"].as_array().expect("tokens list");
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0]["id"], token_id.as_str());
-    assert!(tokens[0].get("token").is_none(), "the list never carries the secret");
+    assert!(
+        tokens[0].get("token").is_none(),
+        "the list never carries the secret"
+    );
     assert!(tokens[0].get("token_hash").is_none());
     assert!(!listed.to_string().contains(&token));
-    let revoked = expect_ok(&host, &fixture.hub, "tokens.revoke", json!({"id": token_id})).await;
+    let revoked = expect_ok(
+        &host,
+        &fixture.hub,
+        "tokens.revoke",
+        json!({"id": token_id}),
+    )
+    .await;
     assert_eq!(revoked, json!({"revoked": true, "id": token_id}));
     let listed = expect_ok(&host, &fixture.hub, "tokens.list", json!({})).await;
     assert!(listed["tokens"].as_array().unwrap().is_empty());
@@ -1320,8 +1507,16 @@ async fn hub_admin_runs_the_full_group_lifecycle() {
         let (code, _) = expect_error(&host, &fixture.hub, "rename", params).await;
         assert_eq!(code, expected);
     }
-    assert_eq!(host.store().name(), "Lab Group", "invalid renames change nothing");
-    assert_eq!(fixture.audit_count("group.rename"), 1, "invalid renames write no audit row");
+    assert_eq!(
+        host.store().name(),
+        "Lab Group",
+        "invalid renames change nothing"
+    );
+    assert_eq!(
+        fixture.audit_count("group.rename"),
+        1,
+        "invalid renames write no audit row"
+    );
 
     // Epoch/custody facts.
     let epoch = expect_ok(&host, &fixture.hub, "epoch", json!({})).await;
@@ -1333,7 +1528,11 @@ async fn hub_admin_runs_the_full_group_lifecycle() {
     assert_eq!(epoch["workspace_id"], fixture.workspace);
     assert_eq!(epoch["hub_peer_id"], fixture.hub);
     assert_eq!(epoch["revoked_peers"], 0);
-    assert_eq!(epoch["revocation_epoch"], Value::Null, "no revocation snapshot yet");
+    assert_eq!(
+        epoch["revocation_epoch"],
+        Value::Null,
+        "no revocation snapshot yet"
+    );
 
     // Group rows and control rows share the one audit index; no code or token leaks.
     let rows = fixture.audit_rows(200);
@@ -1345,7 +1544,10 @@ async fn hub_admin_runs_the_full_group_lifecycle() {
         assert!(kinds.contains(&expected), "missing {expected}: {kinds:?}");
     }
     let everything = format!("{rows:?}{}", fixture.group_text());
-    assert!(!everything.contains(&token), "token secret leaked into audit or store");
+    assert!(
+        !everything.contains(&token),
+        "token secret leaked into audit or store"
+    );
 }
 
 #[tokio::test]
@@ -1394,12 +1596,19 @@ async fn join_code_is_single_use_expiring_hashed_and_bounded() {
     let enrolled = local_ok(&host, "enroll", json!({})).await;
     let code = enrolled["code"].as_str().expect("join code").to_owned();
     assert_eq!(code.len(), 32, "16 random bytes as lowercase hex");
-    assert!(code.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+    assert!(code
+        .bytes()
+        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
     assert_eq!(enrolled["expires_at_ms"], json!(NOW0 + JOIN_CODE_TTL_MS));
 
     // Wrong code: one closed code, denied audit, code stays live, caller stays a non-member.
-    let (error, message) =
-        expect_error(&host, &fixture.device_b, "join", json!({"code": "f".repeat(32)})).await;
+    let (error, message) = expect_error(
+        &host,
+        &fixture.device_b,
+        "join",
+        json!({"code": "f".repeat(32)}),
+    )
+    .await;
     assert_eq!(error, codes::INVALID_CODE);
     assert!(!message.is_empty());
     assert_eq!(fixture.audit_count("denied"), 1);
@@ -1407,7 +1616,10 @@ async fn join_code_is_single_use_expiring_hashed_and_bounded() {
 
     // Only the hash is on disk; the plaintext code never is.
     let text = fixture.group_text();
-    assert!(!text.contains(&code), "group.json must not hold the plaintext code");
+    assert!(
+        !text.contains(&code),
+        "group.json must not hold the plaintext code"
+    );
     assert!(text.contains(&sha256_hex(code.as_bytes())));
     let doc = host.store().snapshot();
     assert_eq!(doc.join_codes.len(), 1);
@@ -1425,7 +1637,10 @@ async fn join_code_is_single_use_expiring_hashed_and_bounded() {
     assert_eq!(joined["hub_peer_id"], fixture.hub);
     assert_eq!(joined["workspace_id"], fixture.workspace);
     assert_eq!(joined["grant_epoch"], 1);
-    assert_eq!(host.store().role_of(&fixture.device_b), Some(GroupRole::Member));
+    assert_eq!(
+        host.store().role_of(&fixture.device_b),
+        Some(GroupRole::Member)
+    );
     assert_eq!(
         host.store().last_seen(&fixture.device_b),
         Some(NOW0),
@@ -1456,8 +1671,15 @@ async fn join_code_is_single_use_expiring_hashed_and_bounded() {
     assert_eq!(again["role"], "member");
     let again = expect_ok(&host, &fixture.device_b, "join", json!({"code": "ignored"})).await;
     assert_eq!(again["joined"], true);
-    assert_eq!(fixture.audit_count("group.join"), 1, "an idempotent join is not audited");
-    assert_eq!(host.store().role_of(&fixture.device_b), Some(GroupRole::Member));
+    assert_eq!(
+        fixture.audit_count("group.join"),
+        1,
+        "an idempotent join is not audited"
+    );
+    assert_eq!(
+        host.store().role_of(&fixture.device_b),
+        Some(GroupRole::Member)
+    );
 
     // A missing code for a non-member is a bad request, not a code attempt; nothing is audited.
     let denied_before = fixture.audit_count("denied");
@@ -1492,7 +1714,11 @@ async fn join_code_is_single_use_expiring_hashed_and_bounded() {
     let snapshot = host.store().snapshot();
     let (error, _) = local_error(&host, "enroll", json!({})).await;
     assert_eq!(error, codes::TOO_MANY_CODES);
-    assert_eq!(host.store().snapshot(), snapshot, "a refused issue changes nothing");
+    assert_eq!(
+        host.store().snapshot(),
+        snapshot,
+        "a refused issue changes nothing"
+    );
 }
 
 #[tokio::test]
@@ -1511,7 +1737,10 @@ async fn pairing_promotes_single_use_expiring_and_is_admin_only() {
     let code = pair["code"].as_str().expect("pairing code").to_owned();
     assert_eq!(code.len(), 32);
     assert_eq!(pair["expires_at_ms"], json!(NOW0 + PAIR_CODE_TTL_MS));
-    assert!(!fixture.group_text().contains(&code), "pairing code hash only");
+    assert!(
+        !fixture.group_text().contains(&code),
+        "pairing code hash only"
+    );
     assert!(fixture.group_text().contains(&sha256_hex(code.as_bytes())));
     assert_eq!(fixture.audit_count("group.pair"), 1);
 
@@ -1520,19 +1749,42 @@ async fn pairing_promotes_single_use_expiring_and_is_admin_only() {
         .as_str()
         .unwrap()
         .to_owned();
-    let (error, _) =
-        expect_error(&host, &fixture.device_a, "pair.redeem", json!({"code": join_code})).await;
+    let (error, _) = expect_error(
+        &host,
+        &fixture.device_a,
+        "pair.redeem",
+        json!({"code": join_code}),
+    )
+    .await;
     assert_eq!(error, codes::INVALID_CODE);
     fixture.register_device_b();
-    let (error, _) = expect_error(&host, &fixture.device_b, "join", json!({"code": code.clone()})).await;
+    let (error, _) = expect_error(
+        &host,
+        &fixture.device_b,
+        "join",
+        json!({"code": code.clone()}),
+    )
+    .await;
     assert_eq!(error, codes::INVALID_CODE);
     assert_eq!(host.store().role_of(&fixture.device_b), None);
 
     // Member redeems: admin role, code spent, one role audit row naming the caller.
-    let promoted = expect_ok(&host, &fixture.device_a, "pair.redeem", json!({"code": code})).await;
+    let promoted = expect_ok(
+        &host,
+        &fixture.device_a,
+        "pair.redeem",
+        json!({"code": code}),
+    )
+    .await;
     assert_eq!(promoted, json!({"role": "admin"}));
-    assert_eq!(host.store().role_of(&fixture.device_a), Some(GroupRole::Admin));
-    assert_eq!(host.store().snapshot().pairing_codes[0].used_at_ms, Some(NOW0));
+    assert_eq!(
+        host.store().role_of(&fixture.device_a),
+        Some(GroupRole::Admin)
+    );
+    assert_eq!(
+        host.store().snapshot().pairing_codes[0].used_at_ms,
+        Some(NOW0)
+    );
     assert_eq!(fixture.audit_count("group.role"), 1);
     let row = fixture
         .audit_rows(100)
@@ -1541,14 +1793,23 @@ async fn pairing_promotes_single_use_expiring_and_is_admin_only() {
         .expect("role audit row");
     assert_eq!(row["device_id"], fixture.device_a.as_str());
     assert_eq!(row["detail"], "admin");
-    assert_eq!(row["actor"], "member", "the role at call time, before promotion");
+    assert_eq!(
+        row["actor"], "member",
+        "the role at call time, before promotion"
+    );
 
     // The new admin can run admin ops immediately.
     let listed = expect_ok(&host, &fixture.device_a, "tokens.list", json!({})).await;
     assert_eq!(listed["tokens"], json!([]));
 
     // Single use: the spent code cannot be replayed by another device.
-    let (error, _) = expect_error(&host, &fixture.device_b, "pair.redeem", json!({"code": code})).await;
+    let (error, _) = expect_error(
+        &host,
+        &fixture.device_b,
+        "pair.redeem",
+        json!({"code": code}),
+    )
+    .await;
     assert_eq!(error, codes::INVALID_CODE);
     assert_eq!(host.store().role_of(&fixture.device_b), None);
 
@@ -1557,9 +1818,19 @@ async fn pairing_promotes_single_use_expiring_and_is_admin_only() {
         .as_str()
         .unwrap()
         .to_owned();
-    let again = expect_ok(&host, &fixture.device_a, "pair.redeem", json!({"code": fresh})).await;
+    let again = expect_ok(
+        &host,
+        &fixture.device_a,
+        "pair.redeem",
+        json!({"code": fresh}),
+    )
+    .await;
     assert_eq!(again, json!({"role": "admin"}));
-    assert_eq!(fixture.audit_count("group.role"), 1, "no audit row when the role did not change");
+    assert_eq!(
+        fixture.audit_count("group.role"),
+        1,
+        "no audit row when the role did not change"
+    );
     let live = host
         .store()
         .snapshot()
@@ -1567,12 +1838,24 @@ async fn pairing_promotes_single_use_expiring_and_is_admin_only() {
         .into_iter()
         .find(|row| row.code_hash == sha256_hex(fresh.as_bytes()))
         .expect("fresh pairing code row");
-    assert_eq!(live.used_at_ms, None, "the fresh code stays live for its target");
+    assert_eq!(
+        live.used_at_ms, None,
+        "the fresh code stays live for its target"
+    );
 
     // A registered non-member can redeem it: admin.
-    let promoted_b = expect_ok(&host, &fixture.device_b, "pair.redeem", json!({"code": fresh})).await;
+    let promoted_b = expect_ok(
+        &host,
+        &fixture.device_b,
+        "pair.redeem",
+        json!({"code": fresh}),
+    )
+    .await;
     assert_eq!(promoted_b, json!({"role": "admin"}));
-    assert_eq!(host.store().role_of(&fixture.device_b), Some(GroupRole::Admin));
+    assert_eq!(
+        host.store().role_of(&fixture.device_b),
+        Some(GroupRole::Admin)
+    );
     assert_eq!(fixture.audit_count("group.role"), 2);
     assert_eq!(host.store().admin_count(), 3);
 
@@ -1596,7 +1879,11 @@ async fn pairing_promotes_single_use_expiring_and_is_admin_only() {
     let snapshot = host.store().snapshot();
     let (error, _) = local_error(&host, "pair", json!({})).await;
     assert_eq!(error, codes::TOO_MANY_CODES);
-    assert_eq!(host.store().snapshot(), snapshot, "a refused issue changes nothing");
+    assert_eq!(
+        host.store().snapshot(),
+        snapshot,
+        "a refused issue changes nothing"
+    );
 }
 
 // ── Host protections, removal and leave ──────────────────────────────────────────────────────
@@ -1614,15 +1901,28 @@ async fn host_is_protected_and_admin_removal_leaves_the_host_as_admin() {
     assert_eq!(host.store().role_of(&fixture.hub), Some(GroupRole::Admin));
     assert_eq!(fixture.audit_count("group.leave"), 0);
     assert_eq!(fixture.audit_count("group.machine.remove"), 0);
-    assert_eq!(fixture.control.role().grant_epoch(), 1, "no epoch bump on a refused leave");
+    assert_eq!(
+        fixture.control.role().grant_epoch(),
+        1,
+        "no epoch bump on a refused leave"
+    );
 
     // Pair device_a to admin; it still cannot remove the host, nor can it demote it.
     let pair = local_ok(&host, "pair", json!({})).await["code"]
         .as_str()
         .unwrap()
         .to_owned();
-    expect_ok(&host, &fixture.device_a, "pair.redeem", json!({"code": pair})).await;
-    assert_eq!(host.store().role_of(&fixture.device_a), Some(GroupRole::Admin));
+    expect_ok(
+        &host,
+        &fixture.device_a,
+        "pair.redeem",
+        json!({"code": pair}),
+    )
+    .await;
+    assert_eq!(
+        host.store().role_of(&fixture.device_a),
+        Some(GroupRole::Admin)
+    );
     let (code, _) = expect_error(
         &host,
         &fixture.device_a,
@@ -1633,8 +1933,16 @@ async fn host_is_protected_and_admin_removal_leaves_the_host_as_admin() {
     assert_eq!(code, codes::HOST_PROTECTED);
     let (code, _) = expect_error(&host, &fixture.hub, "leave", json!({})).await;
     assert_eq!(code, codes::HOST_PROTECTED);
-    assert_eq!(host.store().role_of(&fixture.hub), Some(GroupRole::Admin), "the host stays admin");
-    assert_eq!(fixture.audit_count("group.machine.remove"), 0, "no removal happened");
+    assert_eq!(
+        host.store().role_of(&fixture.hub),
+        Some(GroupRole::Admin),
+        "the host stays admin"
+    );
+    assert_eq!(
+        fixture.audit_count("group.machine.remove"),
+        0,
+        "no removal happened"
+    );
     assert_eq!(fixture.audit_count("group.leave"), 0);
     assert_eq!(fixture.control.role().grant_epoch(), 1, "no epoch bump");
 
@@ -1645,7 +1953,10 @@ async fn host_is_protected_and_admin_removal_leaves_the_host_as_admin() {
         .unwrap()
         .to_owned();
     expect_ok(&host, &fixture.device_b, "join", json!({"code": enrolled})).await;
-    assert_eq!(host.store().role_of(&fixture.device_b), Some(GroupRole::Member));
+    assert_eq!(
+        host.store().role_of(&fixture.device_b),
+        Some(GroupRole::Member)
+    );
     let removed = expect_ok(
         &host,
         &fixture.device_a,
@@ -1657,7 +1968,11 @@ async fn host_is_protected_and_admin_removal_leaves_the_host_as_admin() {
     assert_eq!(removed["role"], "member");
     assert_eq!(removed["control_removed"], true);
     assert_eq!(host.store().role_of(&fixture.device_b), None);
-    assert_eq!(fixture.control.role().grant_epoch(), 2, "control removal bumped the epoch");
+    assert_eq!(
+        fixture.control.role().grant_epoch(),
+        2,
+        "control removal bumped the epoch"
+    );
 
     // Removing the other admin (device_a) is allowed because the host is still an admin; the
     // host is then the sole admin and no other admin can leave or be removed.
@@ -1680,8 +1995,15 @@ async fn host_is_protected_and_admin_removal_leaves_the_host_as_admin() {
     assert_eq!(fleet["machines"][0]["id"], fixture.hub);
     // The removed admin's own token/identity is gone from the control workspace too.
     let adapter = ControlAdapter::new(fixture.control.clone());
-    let fleet = adapter.call(Method::GET, "/fleet", GroupRole::Admin, None).await.unwrap();
-    assert_eq!(fleet.as_array().map(Vec::len), Some(1), "only the hub device row remains");
+    let fleet = adapter
+        .call(Method::GET, "/fleet", GroupRole::Admin, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fleet.as_array().map(Vec::len),
+        Some(1),
+        "only the hub device row remains"
+    );
 }
 
 #[tokio::test]
@@ -1701,25 +2023,40 @@ async fn removing_a_machine_removes_the_device_revokes_tokens_and_bumps_the_epoc
     let token_secret = created["token"].as_str().expect("token secret").to_owned();
     let epoch_before = fixture.control.role().grant_epoch();
 
-    let removed = local_ok(&host, "machines.remove", json!({"device": fixture.device_a})).await;
+    let removed = local_ok(
+        &host,
+        "machines.remove",
+        json!({"device": fixture.device_a}),
+    )
+    .await;
     assert_eq!(removed["removed"], fixture.device_a);
     assert_eq!(removed["role"], "member");
     assert_eq!(removed["control_removed"], true);
     let epoch_after = fixture.control.role().grant_epoch();
-    assert_eq!(epoch_after, epoch_before + 1, "control removal bumps the workspace epoch");
+    assert_eq!(
+        epoch_after,
+        epoch_before + 1,
+        "control removal bumps the workspace epoch"
+    );
     assert_eq!(removed["grant_epoch"], epoch_after);
 
     // Group role and presence gone; control device row gone; token revoked; peer revoked.
     assert_eq!(host.store().role_of(&fixture.device_a), None);
     assert!(host.store().last_seen(&fixture.device_a).is_none());
     let adapter = ControlAdapter::new(fixture.control.clone());
-    let fleet = adapter.call(Method::GET, "/fleet", GroupRole::Admin, None).await.unwrap();
+    let fleet = adapter
+        .call(Method::GET, "/fleet", GroupRole::Admin, None)
+        .await
+        .unwrap();
     assert!(fleet
         .as_array()
         .unwrap()
         .iter()
         .all(|row| row["id"] != fixture.device_a.as_str()));
-    let tokens = adapter.call(Method::GET, "/tokens", GroupRole::Admin, None).await.unwrap();
+    let tokens = adapter
+        .call(Method::GET, "/tokens", GroupRole::Admin, None)
+        .await
+        .unwrap();
     assert!(tokens
         .as_array()
         .unwrap()
@@ -1777,7 +2114,12 @@ async fn removing_a_registered_non_member_and_unknown_machines() {
 
     // A registered non-member has a control device row but no group role: remove forgets the
     // device row; the group role was already absent.
-    let removed = local_ok(&host, "machines.remove", json!({"device": fixture.device_b})).await;
+    let removed = local_ok(
+        &host,
+        "machines.remove",
+        json!({"device": fixture.device_b}),
+    )
+    .await;
     assert_eq!(removed["removed"], fixture.device_b);
     assert_eq!(removed["role"], Value::Null);
     assert_eq!(removed["control_removed"], true);
@@ -1788,7 +2130,10 @@ async fn removing_a_registered_non_member_and_unknown_machines() {
         .expect("remove audit row");
     assert_eq!(row["detail"], "device_only");
     let adapter = ControlAdapter::new(fixture.control.clone());
-    let fleet = adapter.call(Method::GET, "/fleet", GroupRole::Admin, None).await.unwrap();
+    let fleet = adapter
+        .call(Method::GET, "/fleet", GroupRole::Admin, None)
+        .await
+        .unwrap();
     assert_eq!(fleet.as_array().map(Vec::len), Some(1));
 
     // Unknown and malformed targets are closed no_such_machine answers: no control call, no
@@ -1821,7 +2166,10 @@ async fn member_leave_removes_the_device_from_the_workspace_and_the_group() {
     assert_eq!(host.store().role_of(&fixture.device_a), None);
     assert!(host.store().last_seen(&fixture.device_a).is_none());
     let adapter = ControlAdapter::new(fixture.control.clone());
-    let fleet = adapter.call(Method::GET, "/fleet", GroupRole::Admin, None).await.unwrap();
+    let fleet = adapter
+        .call(Method::GET, "/fleet", GroupRole::Admin, None)
+        .await
+        .unwrap();
     assert!(
         fleet
             .as_array()
@@ -1848,15 +2196,28 @@ async fn member_leave_removes_the_device_from_the_workspace_and_the_group() {
         .as_str()
         .unwrap()
         .to_owned();
-    expect_ok(&host, &fixture.device_b, "pair.redeem", json!({"code": pair})).await;
+    expect_ok(
+        &host,
+        &fixture.device_b,
+        "pair.redeem",
+        json!({"code": pair}),
+    )
+    .await;
     let left = expect_ok(&host, &fixture.device_b, "leave", json!({})).await;
     assert_eq!(left["role"], "admin");
     assert_eq!(left["control_removed"], true);
     assert_eq!(host.store().role_of(&fixture.device_b), None);
     assert_eq!(host.store().admin_count(), 1, "the host remains the admin");
     let adapter = ControlAdapter::new(fixture.control.clone());
-    let fleet = adapter.call(Method::GET, "/fleet", GroupRole::Admin, None).await.unwrap();
-    assert_eq!(fleet.as_array().map(Vec::len), Some(1), "only the host device row remains");
+    let fleet = adapter
+        .call(Method::GET, "/fleet", GroupRole::Admin, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fleet.as_array().map(Vec::len),
+        Some(1),
+        "only the host device row remains"
+    );
 
     // A registered non-member cannot leave (not_a_member), and nothing is removed.
     let latecomer = key_id(0x49);
@@ -1865,8 +2226,15 @@ async fn member_leave_removes_the_device_from_the_workspace_and_the_group() {
     let (code, _) = expect_error(&host, &latecomer, "leave", json!({})).await;
     assert_eq!(code, codes::NOT_A_MEMBER);
     assert_eq!(fixture.control.role().grant_epoch(), epoch_before);
-    let fleet = adapter.call(Method::GET, "/fleet", GroupRole::Admin, None).await.unwrap();
-    assert_eq!(fleet.as_array().map(Vec::len), Some(2), "the non-member device row stays");
+    let fleet = adapter
+        .call(Method::GET, "/fleet", GroupRole::Admin, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fleet.as_array().map(Vec::len),
+        Some(2),
+        "the non-member device row stays"
+    );
 
     // After leaving, the device is no longer enrolled: a further call is not_enrolled.
     let (code, _) = expect_error(&host, &fixture.device_b, "status", json!({})).await;
@@ -1897,7 +2265,10 @@ async fn presence_tracks_authenticated_calls_and_the_online_window() {
     };
     let row = row_a(&fleet);
     assert_eq!(row["online"], false);
-    assert_eq!(row["last_seen_ms"], NOW0, "the control registration last_seen");
+    assert_eq!(
+        row["last_seen_ms"], NOW0,
+        "the control registration last_seen"
+    );
     assert_eq!(host.store().last_seen(peer), None);
 
     // An authenticated call bumps presence and is counted online in the same answer.
@@ -1928,11 +2299,18 @@ async fn presence_tracks_authenticated_calls_and_the_online_window() {
     // Heartbeat bumps presence, counts as online, and is NOT audited.
     let rows_before = fixture.audit_rows(200);
     let beat = expect_ok(&host, peer, "heartbeat", json!({})).await;
-    assert_eq!(beat, json!({"ok": true, "last_seen_ms": NOW0 + 130_000, "online": true}));
+    assert_eq!(
+        beat,
+        json!({"ok": true, "last_seen_ms": NOW0 + 130_000, "online": true})
+    );
     assert_eq!(host.store().last_seen(peer), Some(NOW0 + 130_000));
     let fleet = local_ok(&host, "fleet", json!({})).await;
     assert_eq!(row_a(&fleet)["online"], true);
-    assert_eq!(fixture.audit_rows(200), rows_before, "heartbeat writes no audit row");
+    assert_eq!(
+        fixture.audit_rows(200),
+        rows_before,
+        "heartbeat writes no audit row"
+    );
     // A second heartbeat writes no audit row either.
     expect_ok(&host, peer, "heartbeat", json!({})).await;
     assert_eq!(fixture.audit_rows(200), rows_before);
@@ -1942,7 +2320,10 @@ async fn presence_tracks_authenticated_calls_and_the_online_window() {
     fixture.register_device_b();
     let status = expect_ok(&host, &fixture.device_b, "status", json!({})).await;
     assert_eq!(status, json!({"joined": false, "registered": true}));
-    assert_eq!(host.store().last_seen(&fixture.device_b), Some(NOW0 + 130_000));
+    assert_eq!(
+        host.store().last_seen(&fixture.device_b),
+        Some(NOW0 + 130_000)
+    );
     let fleet = local_ok(&host, "fleet", json!({})).await;
     assert_eq!(fleet["total"], 2);
     assert!(fleet["machines"]
@@ -1968,7 +2349,10 @@ async fn fleet_merges_control_names_versions_roles_and_presence() {
 
     let fleet = local_ok(&host, "fleet", json!({})).await;
     assert_eq!(fleet["total"], 3);
-    assert_eq!(fleet["online"], 1, "only the host's control self-presence is online");
+    assert_eq!(
+        fleet["online"], 1,
+        "only the host's control self-presence is online"
+    );
     let rows = fleet["machines"].as_array().expect("machines");
 
     let hub_row = rows
@@ -2004,8 +2388,14 @@ async fn fleet_merges_control_names_versions_roles_and_presence() {
     assert_eq!(b_row["version"], "2.0.1");
     assert_eq!(b_row["role"], "member");
     assert_eq!(b_row["registered_at_ms"], NOW0);
-    assert_eq!(b_row["last_seen_ms"], NOW0, "control registration last_seen when no presence");
-    assert_eq!(b_row["online"], false, "a migrated member that never called is offline");
+    assert_eq!(
+        b_row["last_seen_ms"], NOW0,
+        "control registration last_seen when no presence"
+    );
+    assert_eq!(
+        b_row["online"], false,
+        "a migrated member that never called is offline"
+    );
 
     // A member that calls now is online in the host's next fleet read.
     expect_ok(&host, &fixture.device_b, "heartbeat", json!({})).await;
@@ -2064,9 +2454,9 @@ async fn audit_op_reads_newest_range_and_day_windows_and_filters_by_device() {
     assert_eq!(lines[0]["kind"], "token", "newest first");
     assert_eq!(lines[0]["device_id"], fixture.device_b.as_str());
     assert_eq!(lines[0]["ts_ms"], now);
-    assert!(lines
-        .iter()
-        .all(|line| line["sentence"].as_str().is_some_and(|sentence| !sentence.is_empty())));
+    assert!(lines.iter().all(|line| line["sentence"]
+        .as_str()
+        .is_some_and(|sentence| !sentence.is_empty())));
     assert_eq!(newest["at_limit"], false);
     assert_eq!(newest["limit"], 100);
 
@@ -2114,7 +2504,10 @@ async fn audit_op_reads_newest_range_and_day_windows_and_filters_by_device() {
     assert!(range_kinds.contains(&"group.rename"), "{range_kinds:?}");
     assert!(range_kinds.contains(&"group.join"), "{range_kinds:?}");
     assert!(range_kinds.contains(&"group.enroll"), "{range_kinds:?}");
-    assert!(!range_kinds.contains(&"token"), "the later token row is outside the range");
+    assert!(
+        !range_kinds.contains(&"token"),
+        "the later token row is outside the range"
+    );
     assert!(range["lines_read"].as_u64().is_some());
     assert_eq!(range["bounded"], false);
     assert_eq!(range["at_limit"], false);
@@ -2142,7 +2535,13 @@ async fn audit_op_reads_newest_range_and_day_windows_and_filters_by_device() {
     assert_eq!(range_filtered["lines"][0]["kind"], "group.join");
 
     // Day window: the bucket counts plus the newest lines.
-    let day = expect_ok(&host, &fixture.device_b, "audit", json!({"window": "day", "limit": 10})).await;
+    let day = expect_ok(
+        &host,
+        &fixture.device_b,
+        "audit",
+        json!({"window": "day", "limit": 10}),
+    )
+    .await;
     assert_eq!(day["window"], "day");
     let day_facts = day["day"].as_object().expect("day facts");
     for key in [
@@ -2161,7 +2560,9 @@ async fn audit_op_reads_newest_range_and_day_windows_and_filters_by_device() {
     }
     assert!(day_facts["day_start_ms"].as_u64().unwrap() <= NOW0);
     assert!(day_facts["lines_read"].as_u64().unwrap() >= 4);
-    assert!(day["lines"].as_array().is_some_and(|lines| !lines.is_empty()));
+    assert!(day["lines"]
+        .as_array()
+        .is_some_and(|lines| !lines.is_empty()));
     let day_device = expect_ok(
         &host,
         &fixture.device_b,
@@ -2189,7 +2590,11 @@ async fn audit_op_reads_newest_range_and_day_windows_and_filters_by_device() {
         let (code, _) = expect_error(&host, &fixture.device_b, "audit", params.clone()).await;
         assert_eq!(code, codes::INVALID_REQUEST, "{params}");
     }
-    assert_eq!(fixture.audit_rows(500), rows_before, "audit reads never write rows");
+    assert_eq!(
+        fixture.audit_rows(500),
+        rows_before,
+        "audit reads never write rows"
+    );
 
     // A host with no audit index attached answers audit_unavailable for every caller; other
     // ops still work.
@@ -2208,12 +2613,21 @@ async fn mcp_op_forwards_validated_calls_to_the_hook_and_defaults_unavailable() 
     let fixture = Fixture::new("mcp");
     fixture.register_device_a();
 
-    // No hook wired: mcp is a closed unavailable error (and not audited); other ops work.
+    // No hook wired: mcp is a closed unavailable error, written as one `denied` row with the
+    // page-call shape (caller console, actor group:<caller>, trace); other ops work.
     let (bare, _) = fixture.open_host_without_audit();
     let (code, message) = local_error(&bare, "mcp", json!({})).await;
     assert_eq!(code, codes::MCP_UNAVAILABLE);
     assert!(!message.is_empty());
-    assert!(fixture.audit_rows(20).is_empty());
+    let rows = fixture.audit_rows(20);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "denied");
+    assert_eq!(rows[0]["detail"], "mcp_unavailable");
+    assert_eq!(rows[0]["caller"], "console");
+    assert_eq!(rows[0]["actor"], format!("group:{}", fixture.hub));
+    assert!(rows[0]["trace"]
+        .as_str()
+        .is_some_and(|trace| trace.len() == 32));
     drop(bare);
 
     // Hook wired: device_a is a migrated member; device_b is a registered non-member.
@@ -2232,14 +2646,17 @@ async fn mcp_op_forwards_validated_calls_to_the_hook_and_defaults_unavailable() 
         json!({"device": fixture.device_b, "request": request, "page": true}),
     )
     .await;
-    assert_eq!(answer, reply, "the hook's JSON-RPC response is the result verbatim");
+    assert_eq!(
+        answer, reply,
+        "the hook's JSON-RPC response is the result verbatim"
+    );
     let calls = hook.calls();
     assert_eq!(calls.len(), 1);
     let forwarded = &calls[0];
     assert_eq!(forwarded.caller_peer_id, member);
     assert_eq!(forwarded.caller_role, GroupRole::Member);
     assert!(!forwarded.local);
-    assert_eq!(forwarded.device, fixture.device_b);
+    assert_eq!(forwarded.device.as_deref(), Some(fixture.device_b.as_str()));
     assert_eq!(forwarded.fleet_token, None);
     assert!(forwarded.page);
     assert_eq!(forwarded.request, request);
@@ -2294,10 +2711,30 @@ async fn mcp_op_forwards_validated_calls_to_the_hook_and_defaults_unavailable() 
     let calls_before = hook.calls().len();
     for (params, expected) in [
         (json!({}), codes::INVALID_REQUEST),
-        (json!({"device": "not-hex", "request": request, "page": true}), codes::INVALID_REQUEST),
-        (json!({"device": fixture.device_b, "page": true}), codes::INVALID_REQUEST),
-        (json!({"device": fixture.device_b, "request": [], "page": true}), codes::INVALID_REQUEST),
-        (json!({"device": fixture.device_b, "request": request, "page": "yes"}), codes::INVALID_REQUEST),
+        (
+            json!({"device": "", "request": request, "page": true}),
+            codes::INVALID_REQUEST,
+        ),
+        (
+            json!({"device": 7, "request": request, "page": true}),
+            codes::INVALID_REQUEST,
+        ),
+        (
+            json!({"device": "x".repeat(129), "request": request, "page": true}),
+            codes::INVALID_REQUEST,
+        ),
+        (
+            json!({"device": fixture.device_b, "page": true}),
+            codes::INVALID_REQUEST,
+        ),
+        (
+            json!({"device": fixture.device_b, "request": [], "page": true}),
+            codes::INVALID_REQUEST,
+        ),
+        (
+            json!({"device": fixture.device_b, "request": request, "page": "yes"}),
+            codes::INVALID_REQUEST,
+        ),
         (
             json!({"device": fixture.device_b, "request": request, "page": true, "fleet_token": "srm_x"}),
             codes::INVALID_REQUEST,
@@ -2314,7 +2751,11 @@ async fn mcp_op_forwards_validated_calls_to_the_hook_and_defaults_unavailable() 
         let (code, _) = expect_error(&host, member, "mcp", params.clone()).await;
         assert_eq!(code, expected, "{params}");
     }
-    assert_eq!(hook.calls().len(), calls_before, "invalid params never reach the hook");
+    assert_eq!(
+        hook.calls().len(),
+        calls_before,
+        "invalid params never reach the hook"
+    );
 
     // Registered non-member: not_a_member (hook not called).
     let (code, _) = expect_error(
@@ -2337,7 +2778,10 @@ async fn mcp_op_forwards_validated_calls_to_the_hook_and_defaults_unavailable() 
     assert_eq!(hook.calls().len(), calls_before);
     // The fleet token never reached the audit rows or the group store.
     let everything = format!("{:?}{}", fixture.audit_rows(200), fixture.group_text());
-    assert!(!everything.contains(&fleet_token), "fleet token leaked into audit/store");
+    assert!(
+        !everything.contains(&fleet_token),
+        "fleet token leaked into audit/store"
+    );
     // The host wrote no call row for mcp: group rows so far are only the denial rows.
     assert!(fixture
         .audit_rows(200)
@@ -2345,7 +2789,10 @@ async fn mcp_op_forwards_validated_calls_to_the_hook_and_defaults_unavailable() 
         .all(|row| !row["kind"].as_str().unwrap_or("").starts_with("mcp")));
 
     // Hook failures map to the RPC failure envelope with the hook's code and message.
-    let failing = RecordingHook::failing(GroupError::new("fleet_token_invalid", "the fleet token is not valid"));
+    let failing = RecordingHook::failing(GroupError::new(
+        "fleet_token_invalid",
+        "the fleet token is not valid",
+    ));
     let (host, _) = fixture.open_host_with_hook(failing.clone());
     let envelope = call(
         &host,
@@ -2389,12 +2836,14 @@ async fn adapter_preserves_control_role_gates_and_audit() {
         .await
         .expect_err("the control handler's own admin gate must still refuse a member");
     assert_eq!(refused.code, "workspace_policy_denied");
-    assert!(fixture
-        .audit_rows(50)
-        .iter()
-        .any(|row| row["kind"] == "denied" && row["detail"] == "workspace_policy_denied"),
+    assert!(
+        fixture
+            .audit_rows(50)
+            .iter()
+            .any(|row| row["kind"] == "denied" && row["detail"] == "workspace_policy_denied"),
         "the control handler wrote its own denial row: {:?}",
-        fixture.audit_rows(50));
+        fixture.audit_rows(50)
+    );
     assert_eq!(
         adapter
             .call(Method::GET, "/tokens", GroupRole::Admin, None)
@@ -2418,7 +2867,12 @@ async fn adapter_preserves_control_role_gates_and_audit() {
     assert!(token.starts_with("srm_"));
     let token_id = created["id"].as_str().expect("id").to_owned();
     adapter
-        .call(Method::DELETE, &format!("/tokens/{token_id}"), GroupRole::Admin, None)
+        .call(
+            Method::DELETE,
+            &format!("/tokens/{token_id}"),
+            GroupRole::Admin,
+            None,
+        )
         .await
         .expect("admin revokes");
     let kinds: Vec<String> = fixture
@@ -2428,11 +2882,13 @@ async fn adapter_preserves_control_role_gates_and_audit() {
         .collect();
     assert!(kinds.contains(&"token".to_owned()), "{kinds:?}");
     assert!(kinds.contains(&"token_revoke".to_owned()), "{kinds:?}");
-    assert!(fixture
-        .audit_rows(100)
-        .iter()
-        .all(|row| !format!("{row:?}").contains(&token)),
-        "the mint secret never enters an audit row");
+    assert!(
+        fixture
+            .audit_rows(100)
+            .iter()
+            .all(|row| !format!("{row:?}").contains(&token)),
+        "the mint secret never enters an audit row"
+    );
 
     // Role gates and audit are the control handlers', not a shadow implementation: a malformed
     // token create body reaches the handler and comes back as a closed shape refusal or a
@@ -2453,7 +2909,10 @@ async fn adapter_preserves_control_role_gates_and_audit() {
         bad.message
     );
     assert_eq!(
-        adapter.call(Method::GET, "/tokens", GroupRole::Admin, None).await.unwrap(),
+        adapter
+            .call(Method::GET, "/tokens", GroupRole::Admin, None)
+            .await
+            .unwrap(),
         json!([]),
         "no token was minted by the malformed body"
     );
@@ -2489,7 +2948,11 @@ async fn control_error_codes_pass_through_and_token_revoke_answers_closed() {
     .await;
     assert_eq!(code, "unknown_device");
     let (code, _) = local_error(&host, "tokens.create", json!({"name": 7})).await;
-    assert_eq!(code, codes::INVALID_REQUEST, "a body the handler cannot parse is invalid_request");
+    assert_eq!(
+        code,
+        codes::INVALID_REQUEST,
+        "a body the handler cannot parse is invalid_request"
+    );
 
     // Tokens mint, list without secrets, revoke; a revoke of an unknown or malformed id is the
     // control route's closed 404 code and never a path trick.
@@ -2544,11 +3007,23 @@ async fn group_actions_write_audit_rows_and_never_leak_codes_or_tokens() {
     // three: join
     expect_ok(&host, &fixture.device_b, "join", json!({"code": code_j})).await;
     // four: pair.redeem (role change)
-    expect_ok(&host, &fixture.device_a, "pair.redeem", json!({"code": code_p})).await;
+    expect_ok(
+        &host,
+        &fixture.device_a,
+        "pair.redeem",
+        json!({"code": code_p}),
+    )
+    .await;
     // five: rename
     local_ok(&host, "rename", json!({"name": "Coverage"})).await;
     // six: a member's refused admin op (denied row)
-    let (code, _) = expect_error(&host, &fixture.device_b, "tokens.create", json!({"name": "x", "device_id": fixture.device_b, "tools": ["state.get"]})).await;
+    let (code, _) = expect_error(
+        &host,
+        &fixture.device_b,
+        "tokens.create",
+        json!({"name": "x", "device_id": fixture.device_b, "tools": ["state.get"]}),
+    )
+    .await;
     assert_eq!(code, codes::ADMIN_REQUIRED);
     // seven: remove a registered non-member (device-only removal)
     local_ok(&host, "machines.remove", json!({"device": key_id(0x4a)})).await;
@@ -2572,7 +3047,12 @@ async fn group_actions_write_audit_rows_and_never_leak_codes_or_tokens() {
         ("group.join", "member", json!(fixture.device_b), "member"),
         ("group.role", "member", json!(fixture.device_a), "admin"),
         ("group.rename", "admin", Value::Null, "Coverage"),
-        ("group.machine.remove", "admin", json!(key_id(0x4a)), "device_only"),
+        (
+            "group.machine.remove",
+            "admin",
+            json!(key_id(0x4a)),
+            "device_only",
+        ),
         ("group.leave", "member", json!(fixture.device_b), "member"),
     ];
     for (kind, actor, device_id, detail) in expected {
@@ -2580,7 +3060,11 @@ async fn group_actions_write_audit_rows_and_never_leak_codes_or_tokens() {
             .iter()
             .filter(|row| row["kind"].as_str() == Some(kind))
             .collect();
-        assert_eq!(matches.len(), 1, "expected exactly one {kind} row: {rows:?}");
+        assert_eq!(
+            matches.len(),
+            1,
+            "expected exactly one {kind} row: {rows:?}"
+        );
         let row = matches[0];
         assert_eq!(row["actor"], actor, "{kind} actor");
         assert_eq!(row["device_id"], device_id, "{kind} device_id");
@@ -2601,10 +3085,19 @@ async fn group_actions_write_audit_rows_and_never_leak_codes_or_tokens() {
     let audit_text = format!("{rows:?}");
     let store_text = fixture.group_text();
     for secret in [&code_j, &code_p, &token] {
-        assert!(!audit_text.contains(secret.as_str()), "audit row leaked a secret");
-        assert!(!store_text.contains(secret.as_str()), "group.json leaked a plaintext secret");
+        assert!(
+            !audit_text.contains(secret.as_str()),
+            "audit row leaked a secret"
+        );
+        assert!(
+            !store_text.contains(secret.as_str()),
+            "group.json leaked a plaintext secret"
+        );
     }
-    assert!(!audit_text.contains("srm_"), "an AI token prefix appeared in the audit");
+    assert!(
+        !audit_text.contains("srm_"),
+        "an AI token prefix appeared in the audit"
+    );
     // group.json holds only the hashes of the issued codes.
     assert!(store_text.contains(&sha256_hex(code_j.as_bytes())));
     assert!(store_text.contains(&sha256_hex(code_p.as_bytes())));
@@ -2729,5 +3222,8 @@ async fn group_host_rejects_a_store_for_another_hub() {
     let (host, _) = fixture.open_host();
     assert_eq!(host.hub_peer_id(), fixture.hub);
     assert_eq!(host.group_name(), "Local");
-    assert_eq!(host.control_state().workspace_id().as_hex(), fixture.workspace);
+    assert_eq!(
+        host.control_state().workspace_id().as_hex(),
+        fixture.workspace
+    );
 }
