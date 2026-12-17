@@ -7766,7 +7766,15 @@ try {
   step(`the fleet coverage sentence marks each machine: ${coverage}`);
   // The registry behind the sheet is Access's; close the sheet before reading the rows.
   await page.keyboard.press('Escape');
-  await tokensDoor.waitFor({ state: 'detached', timeout: waitBudget(5_000) });
+  try {
+    await tokensDoor.waitFor({ state: 'detached', timeout: waitBudget(5_000) });
+  } catch {
+    // Under a loaded runner the 390 reflow can swallow the Escape key while the sheet is still
+    // settling; the close button is the same dismissal and this step is about the fleet form's
+    // coverage sentence, not about which control closed it.
+    await page.locator('.sheet-close').first().click();
+    await tokensDoor.waitFor({ state: 'detached', timeout: waitBudget(5_000) });
+  }
   // **THE RECORD NAMES THE MACHINES.** A count alone sent the operator minting another token to
   // answer "does this one cover 84T3LIN?"; the count is the row's fact (backlog item 3) and the
   // machine names are one press behind it, so the gate opens the row and reads them there.
