@@ -292,23 +292,27 @@ is covered by a real-boot test and still needs the candidate proof:
   `/var/backups/summrise-hub-partial-cph-20261218T012900Z/`): vm2 is healthy at `grant_epoch:1`
   with the original five rows, and the old hub control login works again. Evidence:
   `ops1-cph-remove.py`, `ops1-cph-remove-execute*.log`, `ops1-cph-rollback.log` beside the
-  preflight evidence. The operator must decide: (a) exclude the two CPH rows during group
-  migration / group-only removal without an epoch bump (recommended under D7 "no live epoch
-  rotation"; requires a small reviewed migration exclusion and leaves the control registry rows
-  in place), or (b) authorise the next-epoch custody material and a live epoch rotation (covers
-  D1 but overrides D7). 84T's row is present, so a `not_enrolled` outcome depends on its
+  preflight evidence. **Operator decision: A** — do not rotate the epoch or edit the control
+  store; keep epoch 1 and exclude the two CPH rows from the first group migration. Implemented on
+  2026-12-18: `SUMMRISE_GROUP_MIGRATION_MEMBERS` (comma-separated 64-hex allowlist, hub always kept;
+  only affects the first `group.json` creation; malformed values refuse startup; control store and
+  epoch untouched) in `device/device/src/group/store.rs`, with unit tests for the allowlist and
+  parser; documented in `docs/OPERATIONS.md` §"The group host". For vm2's first group-host boot the
+  allowlist is hub `a2175256…` + 9VH `4c718d6e…` + 84T `fe209fc2…`; verify `group.json` has three
+  roles and `devices.json` still has five rows. **OPS-1 remains open until that first boot is
+  recorded.** 84T's row is present, so a `not_enrolled` outcome depends on its
   credential hash matching; the read-only node preflight script (`lf-node-preflight.ps1` beside
   the evidence) reports the credential hash prefix for comparison (`fe209f…` row prefix
   `4db5f21a7dd7`, 9VH `87155b2f6d44`).
 - **Still open for the canary (not code):** the operator window and Windows RDP/interactive access;
-  OPS-1 CPH-row/epoch decision and the token-hash check on vm2 before the first group-host boot
+  the first group-host migration with the CPH allowlist and the token-hash check on vm2
   (including whether 84T's 2.0.50 identity is in the host registry); **signing exception:** the
   operator declined a paid Authenticode certificate, did not pursue SignPath, and accepted an
   unsigned GitHub release under R1 (D2), with the pointer/mirror advanced to 2.2.0 (D3); the
   exception and its SmartScreen risk must be recorded in the release record; D9 evidence
   owner/reviewer/signoff; the real joined-group browser run and `gate:local --only real`; the B7
-  epoch-rotation decision (D7: no live rotation; conflicts with D1's old-hub removal path, see
-  OPS-1 above); Windows lifecycle CI still has no real `2.0.50 → 2.2.0` /
+  epoch-rotation decision (D7: no live rotation; the CPH allowlist keeps that waiver, see OPS-1
+  above); Windows lifecycle CI still has no real `2.0.50 → 2.2.0` /
   `2.1.0-draft → 2.2.0` Setup upgrade cases (`lf-windows-upgrade.md` §2 H), so `UPG-5` needs the
   real-machine evidence plus an explicitly recorded Lead acceptance (or a new Windows CI case)
   before sign-off.
@@ -360,12 +364,14 @@ is covered by a real-boot test and still needs the candidate proof:
    promotes every device row to `Member`, so a stale/CPH/bridge row would become a member. Back up
    the workspace first and record the row list before and after. The 2026-12-18 read-only
    preflight found **two stale `DESKTOP-CPH4KB2` rows** in the five-row store (`34451a54…`
-   2.0.49 and `99dab2e4…` 2.0.0), so OPS-1 currently blocks. The first old-hub removal attempt
-   advanced `grant_epoch` 1 → 2 and could not complete (no epoch-3 custody); the pre-removal backup
-   was restored (epoch 1, five rows). The operator must decide between excluding the CPH rows from
-   group migration without an epoch bump (recommended; keeps D7 no-live-rotation and the control
-   registry rows in place) and supplying next-epoch custody for a live rotation. See §2.2.1 and
-   `/mnt/build/lanes24/operator-decisions-2.2.0.md`.
+   2.0.49 and `99dab2e4…` 2.0.0), so OPS-1 blocks until the first migration records its result.
+   The first old-hub removal attempt advanced `grant_epoch` 1 → 2 and could not complete (no
+   epoch-3 custody); the pre-removal backup was restored (epoch 1, five rows). The operator chose
+   **A**: keep the control store and epoch 1 unchanged and exclude the CPH rows from the first
+   group migration with `SUMMRISE_GROUP_MIGRATION_MEMBERS` (implemented in
+   `device/device/src/group/store.rs`; see `OPERATIONS.md`). On the first 2.2.0 boot set the
+   allowlist to hub + 9VH + 84T and record `group.json` (three roles) plus unchanged
+   `devices.json` (five rows). See §2.2.1 and `/mnt/build/lanes24/operator-decisions-2.2.0.md`.
 2. **Release publication (decided, to execute):** the old finalize lane is deleted; build and
    verify the 2.2.0 candidate bundle (8 roles / 22 assets), publish the **unsigned GitHub release**
    under the operator's R1 exception (D2), then advance the mirror and pointer to 2.2.0 (D3). Record

@@ -652,6 +652,19 @@ entry route list (page, auth, sessions, control, streams) is not mounted on the 
 and answers 404; do not restore the page/login routes. The confirmed 2.2.0 canary boundaries are
 in [the status document](design/2026-12-17-local-first-status.md).
 
+**First-migration allowlist (OPS-1, 2.2.0 canary).** A first `GroupHost::open` seeds
+`<data>/control/group.json` from every row in the control workspace's `devices.json`, which would
+promote a stale or foreign row to `member`. Set `SUMMRISE_GROUP_MIGRATION_MEMBERS` to a
+comma-separated allowlist of 64-hex device ids on the migration boot to seed only those rows; the
+hub row is always kept as the admin and only rows already present in the control store can be
+seeded. The variable affects only the first open that creates `group.json` (an existing group is
+never re-seeded), never writes the control store and never advances `grant_epoch`; a malformed
+value refuses startup. For the 2026-12-18 canary migration the allowlist is the hub `a2175256…`,
+9VH `4c718d6e…` and 84T `fe209fc2…`; the two stale `DESKTOP-CPH4KB2` rows (`34451a54…`,
+`99dab2e4…`) stay in the control store and do not become group roles. Put the value in the hub's
+systemd drop-in (`Environment=SUMMRISE_GROUP_MIGRATION_MEMBERS=…`) for the migration boot, then
+check `group.json` holds three roles (hub admin, 9VH/84T members) and `devices.json` is unchanged.
+
 **MCP doors (design §4; state after slice 2):**
 
 | Door | Where | Credential | Reaches | Status |

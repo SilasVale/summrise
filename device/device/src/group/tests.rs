@@ -27,9 +27,9 @@ use crate::entry::audit_log::AuditLog;
 
 use super::adapter::ControlAdapter;
 use super::store::{
-    is_peer_id, normalize_group_name, validate_doc, CodeError, GroupDoc, GroupRole, GroupSeed,
-    GroupStore, RoleError, StoreError, GROUP_VERSION, JOIN_CODE_TTL_MS, MAX_LIVE_JOIN_CODES,
-    MAX_LIVE_PAIR_CODES, PAIR_CODE_TTL_MS,
+    is_peer_id, normalize_group_name, parse_migration_allowlist, validate_doc, CodeError, GroupDoc,
+    GroupRole, GroupSeed, GroupStore, RoleError, StoreError, GROUP_VERSION, JOIN_CODE_TTL_MS,
+    MAX_LIVE_JOIN_CODES, MAX_LIVE_PAIR_CODES, PAIR_CODE_TTL_MS,
 };
 use super::{
     codes, is_group_frame, request, GroupError, GroupHost, GroupHostError, GroupMcpCall,
@@ -808,6 +808,54 @@ async fn migration_retains_devices_tokens_epoch_and_adds_no_fleet_rows() {
     assert!(!migrated_again);
     assert_eq!(reopened.store().snapshot(), snapshot);
     assert_eq!(reopened.store().role_of(&newcomer), None);
+}
+
+#[test]
+fn migration_allowlist_keeps_the_hub_and_named_rows_without_touching_control() {
+    let fixture = Fixture::new("migrateallow");
+    fixture.register_device_a();
+    fixture.register_device_b();
+    let epoch_before = fixture.control.role().grant_epoch();
+    let allow = vec![fixture.hub.clone(), fixture.device_a.clone()];
+    let (store, created) =
+        GroupStore::open_for_control_allowing(&fixture.control, NOW0, Some(&allow))
+            .expect("allowlisted migration");
+    assert!(created);
+    let doc = store.snapshot();
+    assert_eq!(doc.roles.len(), 2);
+    assert_eq!(doc.roles[&fixture.hub], GroupRole::Admin);
+    assert_eq!(doc.roles[&fixture.device_a], GroupRole::Member);
+    assert_eq!(doc.roles.get(&fixture.device_b), None);
+    // The control store keeps every row and the epoch: the allowlist only filters the seed.
+    assert_eq!(
+        fixture
+            .control
+            .role()
+            .devices
+            .lock()
+            .unwrap()
+            .list_for(&fixture.control.workspace_id())
+            .len(),
+        3
+    );
+    assert_eq!(fixture.control.role().grant_epoch(), epoch_before);
+}
+
+#[test]
+fn migration_allowlist_is_strict_and_deduplicates_ids() {
+    assert_eq!(
+        parse_migration_allowlist(" \t\n").expect("empty is None"),
+        None
+    );
+    let one = key_id(0x21);
+    let two = key_id(0x22);
+    let raw = format!("{one}, {two},{one}");
+    assert_eq!(
+        parse_migration_allowlist(&raw).expect("valid allowlist"),
+        Some(vec![one, two])
+    );
+    let error = parse_migration_allowlist("not-a-device-id").expect_err("malformed entry");
+    assert!(matches!(error, StoreError::InvalidSeed(_)), "{error:?}");
 }
 
 // ── Store validation, safety and guards ──────────────────────────────────────────────────────

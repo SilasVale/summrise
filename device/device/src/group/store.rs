@@ -16,10 +16,11 @@
 //!
 //! **Migration.** When `group.json` is absent, [`GroupStore::open`] creates it from a
 //! [`GroupSeed`]: the hub peer id as admin plus every device row the control workspace holds as
-//! member. The control stores (`devices.json`, `tokens.json`, `workspace.json`, ...) are only
-//! read, never written, so devices, tokens, grants, audit and the grant epoch are retained
-//! unchanged and no fleet row is added. An existing `group.json` is loaded and validated, never
-//! re-migrated, so the migration is idempotent.
+//! member, unless [`MIGRATION_MEMBERS_ENV`] names an explicit allowlist of member device ids. The
+//! control stores (`devices.json`, `tokens.json`, `workspace.json`, ...) are only read, never
+//! written, so devices, tokens, grants, audit and the grant epoch are retained unchanged and no
+//! fleet row is added. An existing `group.json` is loaded and validated, never re-migrated, so the
+//! migration is idempotent.
 //!
 //! **Presence.** `presence[peer].last_seen_ms` is bumped on every authenticated group RPC and
 //! on `heartbeat`; it is persisted with the document. `online` is derived by the host from the
@@ -42,6 +43,15 @@ use summrise_control::store::{create_data_dir, write_json_atomic_without_backup}
 
 /// The group store's file name under `<data>/control`.
 pub const GROUP_FILE: &str = "group.json";
+
+/// The first-migration member allowlist environment variable: comma-separated 64-hex device ids.
+///
+/// Unset or empty keeps the historical rule (every control device row becomes a member). When
+/// set, only the listed rows become members; the hub is always the admin. The variable only
+/// affects a first migration — an existing `group.json` is never re-seeded — and the control store
+/// is not changed either way. This is the supported way to keep a stale/foreign device row out of
+/// a group without editing the control JSON or advancing the grant epoch.
+pub const MIGRATION_MEMBERS_ENV: &str = "SUMMRISE_GROUP_MIGRATION_MEMBERS";
 
 /// The schema version this build writes and the only one it loads.
 pub const GROUP_VERSION: u32 = 1;
@@ -162,10 +172,21 @@ pub struct GroupSeed {
 impl GroupSeed {
     /// Seed from the opened control role: the workspace name (or `Local`), the hub identity, and
     /// every device row of the workspace.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_control(role: &ControlRole) -> GroupSeed {
+        Self::from_control_allowing(role, None)
+    }
+
+    /// Seed from the opened control role, optionally restricting the non-hub members to `allowlist`.
+    ///
+    /// `None` keeps every control device row (the historical migration); `Some(ids)` keeps the hub
+    /// plus only the rows whose id is in `ids`. The allowlist never adds a row the control store
+    /// does not hold, and the hub row is always kept so the group has its admin.
+    pub fn from_control_allowing(role: &ControlRole, allowlist: Option<&[String]>) -> GroupSeed {
         let workspace = role.workspace();
         let name =
             normalize_group_name(&workspace.name).unwrap_or_else(|| DEFAULT_GROUP_NAME.to_owned());
+        let hub_peer_id = role.hub_node_id().to_owned();
         let member_ids = role
             .devices
             .lock()
@@ -173,10 +194,14 @@ impl GroupSeed {
             .list_for(&workspace.id)
             .into_iter()
             .map(|device| device.id)
+            .filter(|id| {
+                id == &hub_peer_id
+                    || allowlist.is_none_or(|allowed| allowed.iter().any(|entry| entry == id))
+            })
             .collect();
         GroupSeed {
             name,
-            hub_peer_id: role.hub_node_id().to_owned(),
+            hub_peer_id,
             member_ids,
         }
     }
@@ -362,6 +387,37 @@ pub fn is_peer_id(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Parse [`MIGRATION_MEMBERS_ENV`]: empty/whitespace is `None`; otherwise a comma-separated list
+/// of unique 64-hex device ids. A malformed entry is a closed migration refusal, never a silently
+/// widened seed.
+pub fn parse_migration_allowlist(raw: &str) -> Result<Option<Vec<String>>, StoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let mut ids = Vec::new();
+    for part in trimmed.split(',') {
+        let id = part.trim();
+        if !is_peer_id(id) {
+            return Err(StoreError::InvalidSeed(
+                "SUMMRISE_GROUP_MIGRATION_MEMBERS must be comma-separated 64-hex device ids",
+            ));
+        }
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(Some(ids))
+}
+
+/// Read the optional first-migration allowlist from [`MIGRATION_MEMBERS_ENV`].
+fn migration_allowlist_from_env() -> Result<Option<Vec<String>>, StoreError> {
+    match std::env::var_os(MIGRATION_MEMBERS_ENV) {
+        None => Ok(None),
+        Some(raw) => parse_migration_allowlist(&raw.to_string_lossy()),
+    }
+}
+
 /// Normalize a group name: trim; require 1..=64 characters and no control characters.
 /// Returns `None` when the name is invalid.
 pub fn normalize_group_name(raw: &str) -> Option<String> {
@@ -396,9 +452,38 @@ impl GroupStore {
         control: &ControlState,
         now_ms: u64,
     ) -> Result<(GroupStore, bool), StoreError> {
+        let allowlist = migration_allowlist_from_env()?;
+        Self::open_for_control_allowing(control, now_ms, allowlist.as_deref())
+    }
+
+    /// Open or migrate the group store with an explicit first-migration allowlist.
+    ///
+    /// `None` migrates every control device row; `Some(ids)` keeps only those rows plus the hub.
+    /// An existing `group.json` is loaded and never re-seeded, so the allowlist only matters when
+    /// this call creates the file. The control store is read and never written.
+    pub fn open_for_control_allowing(
+        control: &ControlState,
+        now_ms: u64,
+        allowlist: Option<&[String]>,
+    ) -> Result<(GroupStore, bool), StoreError> {
         let role = control.role();
-        let seed = GroupSeed::from_control(role);
-        GroupStore::open(&role.control_dir, &seed, now_ms)
+        let total = role
+            .devices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .list_for(&role.workspace_id())
+            .len();
+        let seed = GroupSeed::from_control_allowing(role, allowlist);
+        let (store, created) = GroupStore::open(&role.control_dir, &seed, now_ms)?;
+        if created && allowlist.is_some() {
+            eprintln!(
+                "summrise: group migration seeded {} of {} control device row(s) under {}",
+                seed.member_ids.len(),
+                total,
+                MIGRATION_MEMBERS_ENV
+            );
+        }
+        Ok((store, created))
     }
 
     /// Load `<control_dir>/group.json`, or create it from `seed` when absent.

@@ -9,7 +9,7 @@
 | Stream | State |
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
-| **2.2.0 canary** | **Target; not released.** Slice 1 (local-first page, local MCP, desktop shell, light brand and landing) is committed on `main` as `d86a90e8` and pushed; the landing is live (`0d46451d…`). Slice 2 (group backend on the real mesh, mesh client-dial fix, page group contract, desktop tray group state, real-process group e2e and test retirement) is landed on `main` in the slice-2 commits (`git log --oneline 7e5bb167..main`). R0-D (retired public console origin ignored/not reported) is fixed in `c5e39850`; the R0-F mesh-facts/workspace-pin runbook is in `OPERATIONS.md`; R0-I is covered by the legacy-data boot test (`docs/design/2026-12-17-local-first-status.md` §2.2.1). The 2.1.0 Root finalizer lane was removed (see below). **Operator decisions (2026-12-18):** publish the unsigned GitHub release and accept the R1 unsigned exception (no paid Authenticode certificate; SignPath not pursued), and advance the 2.0.50 pointer/mirror to 2.2.0 so existing 2.0.50/2.1.0 devices auto-update to the unsigned 2.2.0. No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened yet; no candidate installer has been built or installed. The vm2 CPH-row cleanup and epoch question are unresolved (see below), so the first group-host boot is still held. |
+| **2.2.0 canary** | **Target; not released.** Slice 1 (local-first page, local MCP, desktop shell, light brand and landing) is committed on `main` as `d86a90e8` and pushed; the landing is live (`0d46451d…`). Slice 2 (group backend on the real mesh, mesh client-dial fix, page group contract, desktop tray group state, real-process group e2e and test retirement) is landed on `main` in the slice-2 commits (`git log --oneline 7e5bb167..main`). R0-D (retired public console origin ignored/not reported) is fixed in `c5e39850`; the R0-F mesh-facts/workspace-pin runbook is in `OPERATIONS.md`; R0-I is covered by the legacy-data boot test (`docs/design/2026-12-17-local-first-status.md` §2.2.1). The 2.1.0 Root finalizer lane was removed (see below). **Operator decisions (2026-12-18):** publish the unsigned GitHub release and accept the R1 unsigned exception (no paid Authenticode certificate; SignPath not pursued); advance the 2.0.50 pointer/mirror to 2.2.0 so existing 2.0.50/2.1.0 devices auto-update to the unsigned 2.2.0; for the two stale CPH rows, choose **A** — keep the epoch-1 control store untouched and exclude them from the first group migration via the new allowlist, rather than a live epoch rotation. No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened yet; no candidate installer has been built or installed. The vm2 CPH rows stay in the control store by design (allowlist); the first group-host boot is still held until the candidate is ready. |
 | **2.0.50** | Last published release still served by the public pointer; untouched. |
 
 The 2.2.0 canary boundaries are recorded in
@@ -70,17 +70,18 @@ recorded in the release and acceptance records.
    role/verify/stage/freeze checks pass and the 2.1.0 finalizer lane is deleted; build and prove the
    candidate (8 roles / 22 assets) with its upgrade evidence and ledger, publish it as the approved
    unsigned GitHub release and advance the pointer/mirror (D2/D3).
-4. `vm2` CPH-row cleanup and epoch decision — **blocked, awaiting operator decision.** OPS-1 found
-   two stale `DESKTOP-CPH4KB2` rows in the five-row 2.1.0 control store. Removing a device through
-   the old hub control API (`DELETE /fleet/:id`) advances the workspace `grant_epoch` (1 → 2 → 3
-   for two rows). Only the epoch-1 and epoch-2 subkey custody files exist; the old hub's `role.json`
-   points at the epoch-1 subkey, so after the first removal the old hub could not mint an epoch-2
-   assertion and the second removal failed (`stale_epoch`). The pre-removal backup was restored:
-   vm2 is healthy at `grant_epoch:1` with the five original rows. The operator must choose between
-   (a) excluding the two CPH rows during group migration without touching the control store/epoch
-   (recommended under the "no live epoch rotation" decision), or (b) providing/authorising the
-   next-epoch custody material and a live epoch rotation. Do not boot the first group host until
-   this is settled.
+4. `vm2` CPH-row handling — **operator chose A (no epoch rotation); implemented, migration pending.**
+   OPS-1 found two stale `DESKTOP-CPH4KB2` rows in the five-row 2.1.0 control store. Removing a
+   device through the old hub control API (`DELETE /fleet/:id`) advances the workspace
+   `grant_epoch` (1 → 2 → 3 for two rows); only the epoch-1 and epoch-2 subkey custody files exist,
+   and the old hub's `role.json` points at the epoch-1 subkey, so after the first removal the old
+   hub could not mint an epoch-2 assertion and the second removal failed (`stale_epoch`). The
+   pre-removal backup was restored (vm2 healthy at `grant_epoch:1` with the five original rows).
+   The operator chose **A**: keep the epoch-1 control store untouched and make the first group
+   migration seed only the hub, 9VH and 84T via `SUMMRISE_GROUP_MIGRATION_MEMBERS` (the two CPH
+   rows remain in the control registry and never become group roles); the implementation and
+   tests are in the same 2026-12-18 release-tooling commit. The first group-host boot must set that
+   allowlist and record `group.json` (three roles) plus the unchanged `devices.json` (five rows).
 5. `vm2` migrated to the group host (loopback-only listener; no nginx console vhost change yet),
    `9VH`/`84T` upgraded and joined, acceptance checklist executed with evidence, `2.1.0` still held.
    R0-D is fixed (`c5e39850`); the R0-F pre-join provisioning and workspace/registry preflight
