@@ -25,6 +25,7 @@ import type { Session } from "./api";
 import { exactMoment } from "./format";
 import { shortId } from "./logic";
 import {
+  emptyHostlessStatus,
   parseHostlessAudit,
   parseHostlessEpoch,
   parseHostlessFleet,
@@ -44,6 +45,7 @@ import {
   type HostlessFleet,
   type HostlessInvites,
   type HostlessInviteCreated,
+  type HostlessMember,
   type HostlessProposals,
   type HostlessRecoveryView,
   type HostlessStatus,
@@ -850,6 +852,66 @@ export async function readHostlessStatus(fetchFn: FetchLike = defaultFetch): Pro
     };
   }
   return { kind: "ok", value: status };
+}
+
+/**
+ * Transition bridge: a 2.2.0 host-shaped status shaped for the hostless page.
+ *
+ * Only used while the page can still meet a 2.2.0 machine that has no hostless state. The result
+ * never carries a host/peer fact: the legacy group address is dropped, an unreachable host becomes
+ * an out-of-sync membership (the hostless state where peers are not answering), and the anchor is
+ * "not configured" because a legacy host group has none. The old cache key is read only to supply
+ * the cached facts an unreachable answer could not echo; the hostless page never writes it.
+ */
+export function hostlessStatusFromLegacy(
+  read: GroupStatusRead,
+  cached: GroupInfo | null = null
+): HostlessStatus {
+  if (read.kind === "not_joined" || read.kind === "failed") return emptyHostlessStatus();
+  const info = read.kind === "joined" ? read.group : mergeGroupFacts(read.group, cached);
+  if (info === null) return emptyHostlessStatus();
+  const waiting = read.kind === "unreachable";
+  const thisId = info.thisDeviceId;
+  const members: HostlessMember[] = info.members.map((member) => ({
+    id: member.id,
+    name: member.name,
+    role: member.role === "host" ? "admin" : member.role,
+    isSelf: thisId !== null && member.id !== "" && member.id === thisId,
+    addedMs: null
+  }));
+  const groupName = info.name === "group" ? "" : info.name;
+  const groupId = info.id === "—" ? "" : info.id;
+  return emptyHostlessStatus({
+    joined: true,
+    removed: false,
+    left: false,
+    group: { id: groupId, name: groupName, generation: null, fenceId: null, epoch: null },
+    role: info.role === "host" ? "admin" : info.role,
+    thisDeviceId: thisId,
+    fenceId: null,
+    generation: null,
+    admins: [],
+    tokenEpoch: null,
+    members,
+    sync: {
+      state: waiting ? "waiting_for_peers" : "fresh",
+      lastMergedFence: null,
+      lastSyncedMs: null,
+      reachablePeers: waiting ? 0 : members.length,
+      totalPeers: Math.max(0, members.length - 1),
+      pendingProposals: 0,
+      pendingOps: 0,
+      adminConflict: null
+    },
+    inviteReissueRequired: false,
+    invites: { live: 0, cap: null, clearedAtMs: null, clearedByFenceId: null, clearedReason: null },
+    anchor: { configured: false, pubkey: null, fingerprint: null },
+    recovery: { needed: false, reason: null, pending: null, lastRecovery: null },
+    pendingAcceptance: [],
+    migration: null,
+    legacy: null,
+    mcp: { local: info.mcpLocal, group: info.mcpGroup }
+  });
 }
 
 export async function readHostlessFleet(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<HostlessFleet>> {

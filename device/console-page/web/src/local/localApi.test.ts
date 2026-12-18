@@ -14,6 +14,7 @@ import {
   exportRecovery,
   groupErrorOf,
   groupAction,
+  hostlessStatusFromLegacy,
   importRecovery,
   isGroupAddress,
   joinBodyFor,
@@ -541,6 +542,55 @@ describe("hostless status model adapter", () => {
       expect(answer.code).toBe("legacy_host_status");
       expect(answer.reason).toContain("2.2.0 group host status");
     }
+  });
+
+  it("bridges a legacy host status to hostless facts without a host or anchor", () => {
+    const joined = hostlessStatusFromLegacy({
+      kind: "joined",
+      group: {
+        id: "grp-home-0001",
+        name: "home",
+        host: GROUP_ADDRESS,
+        role: "host",
+        thisDeviceId: DEVICE,
+        members: [
+          { id: DEVICE, name: "workshop", online: true, role: "host", lastSeenMs: 10 },
+          { id: PEER, name: "attic", online: false, role: "member", lastSeenMs: 5 }
+        ],
+        mcpLocal: "http://127.0.0.1:7777/mcp",
+        mcpGroup: "http://127.0.0.1:7777/mcp/all"
+      }
+    });
+    expect(joined.hostless).toBe(true);
+    expect(joined.joined).toBe(true);
+    expect(joined.group?.id).toBe("grp-home-0001");
+    expect(joined.role).toBe("admin");
+    expect(joined.sync.state).toBe("fresh");
+    expect(joined.anchor.configured).toBe(false);
+    expect(joined.members.map((member) => [member.name, member.isSelf])).toEqual([
+      ["workshop", true],
+      ["attic", false]
+    ]);
+    expect("host" in joined || "host_peer_id" in joined).toBe(false);
+
+    const unreachable = hostlessStatusFromLegacy({
+      kind: "unreachable",
+      group: {
+        id: "—",
+        name: "home",
+        host: "—",
+        role: "member",
+        thisDeviceId: DEVICE,
+        members: [],
+        mcpLocal: null,
+        mcpGroup: null
+      },
+      reason: "the group host did not answer"
+    });
+    expect(unreachable.joined).toBe(true);
+    expect(unreachable.sync.state).toBe("waiting_for_peers");
+    expect(unreachable.group?.name).toBe("home");
+    expect(hostlessStatusFromLegacy({ kind: "not_joined" }).joined).toBe(false);
   });
 
   it("maps 501 slice-3 gaps and 403 admin-only refusals to named failures", async () => {

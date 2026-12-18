@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  MCP_CALLER_FLOOR_MS,
   REQUEST_TIMEOUT_MS,
   RequestTimeoutError,
   SHIPPED_TIMEOUT_MS,
@@ -38,6 +39,22 @@ describe("the timeout policy", () => {
       expect(timeoutMs(kind)!).toBeLessThan(SHIPPED_TIMEOUT_MS[kind]!);
     }
     expect(timeoutMs("stream")).toBeNull();
+  });
+
+  it("keeps the shipped caller deadline above every O10 MCP floor", () => {
+    // The page is the outermost caller of /api/local/mcp and /api/group/mcp: it must not abort a
+    // request the gateway (30/60/630 s) and target (25/55/625 s) are still allowed to answer.
+    expect(MCP_CALLER_FLOOR_MS.nonTools).toBeGreaterThanOrEqual(35_000);
+    expect(MCP_CALLER_FLOOR_MS.toolsCall).toBeGreaterThanOrEqual(65_000);
+    expect(MCP_CALLER_FLOOR_MS.runs).toBeGreaterThanOrEqual(640_000);
+    expect(SHIPPED_TIMEOUT_MS.long!).toBeGreaterThanOrEqual(MCP_CALLER_FLOOR_MS.runs);
+    expect(SHIPPED_TIMEOUT_MS.long!).toBeGreaterThanOrEqual(MCP_CALLER_FLOOR_MS.toolsCall);
+    expect(SHIPPED_TIMEOUT_MS.long!).toBeGreaterThanOrEqual(MCP_CALLER_FLOOR_MS.nonTools);
+    expect(SHIPPED_TIMEOUT_MS.long!).toBeGreaterThan(630_000);
+    // Non-MCP calls keep their 2.2.0 bounds.
+    expect(SHIPPED_TIMEOUT_MS.read).toBe(15_000);
+    expect(SHIPPED_TIMEOUT_MS.write).toBe(20_000);
+    expect(SHIPPED_TIMEOUT_MS.bootstrap).toBe(30_000);
   });
 });
 

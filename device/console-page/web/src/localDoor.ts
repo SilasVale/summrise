@@ -10,6 +10,12 @@
  * The hub entry (the legacy page kept for the existing suite and the hub origin) never enters the
  * local door: with no local machine recorded, `transportFor` answers `"hub"` and `terminal.ts`
  * keeps its `/mcp` + principal path byte for byte.
+ *
+ * Both MCP doors are bounded by `long` in `net/timeouts.ts` (650 s), at or above the O10 caller
+ * floors (35 s non-tool, 65 s tools/call, 640 s runs.*): the page is the outermost caller and
+ * must not abort before the device/gateway's own 30/60/630 s budgets and the target's answer.
+ * The 7 s/10 s group read/action bounds in `localApi.ts` govern the group status surface and
+ * never a tool call.
  */
 export type ToolTransport = "hub" | "local" | "group";
 

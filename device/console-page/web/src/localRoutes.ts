@@ -13,6 +13,8 @@
  * route table and the remembered-route rule are testable without rendering the page.
  */
 
+import { parseHostlessStatus, type HostlessStatus } from "./local/localGroupModel";
+
 export type LocalTab = "terminal" | "screen" | "files" | "runs" | "tools" | "machine";
 export type FleetPage = "overview" | "machines" | "activity" | "access";
 
@@ -53,6 +55,11 @@ export const DEFAULT_LOCAL_HASH = "#machine/this/terminal";
 export const ONBOARDED_KEY = "summrise.local.onboarded";
 export const REMEMBERED_ROUTE_KEY = "summrise.local.route";
 export const CACHED_GROUP_KEY = "summrise.local.group";
+/**
+ * The hostless status cache (slice 4 §1.5), under its own key: a 2.2.0 host-shaped cache entry
+ * must never be replayed as a hostless state, and the two shapes do not share a parser.
+ */
+export const CACHED_HOSTLESS_GROUP_KEY = "summrise.local.group.hostless";
 
 /** The short machine key the fragment carries: first 12 characters, `this` for this machine. */
 export function machineKey(id: string): string {
@@ -218,4 +225,25 @@ export function readCachedGroup(): unknown | null {
 
 export function writeCachedGroup(value: unknown | null): void {
   writeStorage(CACHED_GROUP_KEY, value === null ? null : JSON.stringify(value));
+}
+
+/**
+ * The last confirmed hostless status, or null.
+ *
+ * A cached entry is replayed only when it parses as a hostless status. A 2.2.0 host-shaped cache
+ * entry (or a corrupted value) is ignored rather than half-read: the page boots from the live
+ * read and never paints a host/peer fact the hostless contract retired.
+ */
+export function readCachedHostlessStatus(): HostlessStatus | null {
+  const raw = readStorage(CACHED_HOSTLESS_GROUP_KEY);
+  if (raw === null) return null;
+  try {
+    return parseHostlessStatus(JSON.parse(raw) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedHostlessStatus(status: HostlessStatus | null): void {
+  writeStorage(CACHED_HOSTLESS_GROUP_KEY, status === null ? null : JSON.stringify(status));
 }

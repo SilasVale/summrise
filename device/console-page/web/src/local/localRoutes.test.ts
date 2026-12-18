@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  CACHED_HOSTLESS_GROUP_KEY,
   CACHED_GROUP_KEY,
   DEFAULT_LOCAL_HASH,
   FLEET_PAGES,
@@ -9,11 +10,13 @@ import {
   bootHash,
   machineKey,
   readCachedGroup,
+  readCachedHostlessStatus,
   readOnboarded,
   readRememberedRoute,
   resolveHash,
   routeHash,
   writeCachedGroup,
+  writeCachedHostlessStatus,
   writeOnboarded,
   writeRememberedRoute
 } from "../localRoutes";
@@ -96,6 +99,44 @@ describe("the local page's address table", () => {
     expect(routeHash({ kind: "machine", machine: "abc", tab: "runs" })).toBe("#machine/abc/runs");
     expect(machineKey("0123456789abcdef")).toBe("0123456789ab");
     expect(machineKey("short")).toBe("short");
+  });
+});
+
+describe("the hostless status cache", () => {
+  const hostless = {
+    joined: true,
+    removed: false,
+    group: { id: "grp-hostless", name: "home" },
+    role: "admin",
+    this_device_id: "1111111111111111111111111111111111111111111111111111111111111111",
+    sync: { state: "fresh", reachable_peers: 1, total_peers: 1 }
+  };
+  const hostShaped = {
+    joined: true,
+    reachable: true,
+    host_peer_id: "9f2c4e7a1b6d8f0a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a",
+    group: { id: "grp-home", name: "home", host: "9f2c4e7a1b6d8f0a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a" }
+  };
+
+  it("round-trips a hostless status under its own key", () => {
+    expect(readCachedHostlessStatus()).toBeNull();
+    writeCachedHostlessStatus(hostless as never);
+    expect(localStorage.getItem(CACHED_HOSTLESS_GROUP_KEY)).not.toBeNull();
+    const read = readCachedHostlessStatus();
+    expect(read?.hostless).toBe(true);
+    expect(read?.group?.name).toBe("home");
+    expect(read?.sync.state).toBe("fresh");
+    writeCachedHostlessStatus(null);
+    expect(localStorage.getItem(CACHED_HOSTLESS_GROUP_KEY)).toBeNull();
+  });
+
+  it("ignores a host-shaped entry in either cache key and a corrupt value", () => {
+    writeCachedGroup(hostShaped);
+    expect(readCachedHostlessStatus()).toBeNull();
+    localStorage.setItem(CACHED_HOSTLESS_GROUP_KEY, JSON.stringify(hostShaped));
+    expect(readCachedHostlessStatus()).toBeNull();
+    localStorage.setItem(CACHED_HOSTLESS_GROUP_KEY, "{not json");
+    expect(readCachedHostlessStatus()).toBeNull();
   });
 });
 

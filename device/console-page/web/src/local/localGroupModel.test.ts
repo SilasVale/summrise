@@ -424,10 +424,18 @@ describe("deriveGroupView", () => {
     expect(failed.phase).toBe("failed");
     expect(failed.chipLabel).toBe("Group unavailable");
     expect(failed.chipTone).toBe("warn");
+    expect(failed.readFailed).toBe(true);
+    // A failed read keeps cached facts for the group panel/footer but never opens Fleet reads.
+    expect(failed.canReadFleet).toBe(false);
+    expect(failed.routeJoined).toBe(false);
+    expect(failed.trayGroup).toBe("Local");
+    expect(failed.footerTitle).toBe("Group: home");
+    expect(failed.footerSub).toContain("Could not read group state");
     expect(failed.banners.find((entry) => entry.id === "read-failed")).toMatchObject({
       tone: "error",
       action: "retry"
     });
+    expect(failed.banners.map((entry) => entry.id)).toEqual(["read-failed"]);
   });
 });
 

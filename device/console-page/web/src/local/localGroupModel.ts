@@ -1523,6 +1523,8 @@ export type GroupView = {
   banners: HostlessBanner[];
   canReadFleet: boolean;
   routeJoined: boolean;
+  /** True when this view is the cached fallback after a failed status read. */
+  readFailed: boolean;
 };
 
 export type DeriveGroupViewOptions = {
@@ -1556,13 +1558,15 @@ export function deriveGroupView(
   const recoveryNeeded = status.recovery.needed || conflict !== null;
   const outOfSync =
     joined &&
+    !options.readFailed &&
     (status.sync.state !== "fresh" ||
       status.sync.pendingOps > 0 ||
       conflict !== null ||
       status.recovery.needed);
-  const syncing = joined && status.sync.state === "syncing";
+  const syncing = joined && !options.readFailed && status.sync.state === "syncing";
   const waitingForPeers =
     joined &&
+    !options.readFailed &&
     (status.sync.state === "waiting_for_peers" ||
       (status.sync.totalPeers !== null &&
         status.sync.totalPeers > 0 &&
@@ -1621,7 +1625,11 @@ export function deriveGroupView(
   const chip = chipFor();
 
   const footerTitle =
-    phase === "removed"
+    options.readFailed
+      ? groupName !== null
+        ? `Group: ${groupName}`
+        : "Not in a group"
+      : phase === "removed"
       ? groupName !== null
         ? `Removed from group ${groupName}`
         : "Removed from group"
@@ -1633,14 +1641,16 @@ export function deriveGroupView(
           ? `Group: ${groupName ?? "group"}`
           : "Not in a group";
   const footerSub =
-    phase === "removed" || phase === "left"
+    options.readFailed
+      ? "Could not read group state · Local only"
+      : phase === "removed" || phase === "left"
       ? "Local data is kept · Local only"
       : joined
         ? `${roleWord(status.role)} · ${adminWord(status.admins.length)} · ${memberWord(memberCount)} · ${syncStateLabel(status.sync.state)}`
         : "Local only — Create or join";
 
   const trayGroup =
-    phase === "removed" || phase === "left" || !joined
+    options.readFailed || phase === "removed" || phase === "left" || !joined
       ? "Local"
       : conflict !== null || recoveryNeeded
         ? `Group: ${groupName ?? "group"} (recovery needed)`
@@ -1658,7 +1668,7 @@ export function deriveGroupView(
       action: "retry"
     });
   }
-  if (phase === "removed") {
+  if (!options.readFailed && phase === "removed") {
     banners.push({
       id: "removed",
       tone: "warn",
@@ -1666,7 +1676,7 @@ export function deriveGroupView(
       body: `This machine was removed from group ${groupName ?? ""}. Local data is kept. Re-joining needs a fresh invite from an admin.`,
       action: "join"
     });
-  } else if (phase === "left") {
+  } else if (!options.readFailed && phase === "left") {
     banners.push({
       id: "left",
       tone: "info",
@@ -1674,7 +1684,7 @@ export function deriveGroupView(
       body: `This machine left group ${groupName ?? ""}. Local data is kept.`,
       action: "join"
     });
-  } else if (phase === "legacy-pending") {
+  } else if (!options.readFailed && phase === "legacy-pending") {
     banners.push({
       id: "legacy-pending",
       tone: "warn",
@@ -1683,7 +1693,7 @@ export function deriveGroupView(
       action: null
     });
   }
-  if (joined) {
+  if (joined && !options.readFailed) {
     if (conflict !== null) {
       const candidates = conflict.candidates
         .map((candidate) => `${candidate.recordId.slice(0, 12)} (${candidate.reason})`)
@@ -1796,8 +1806,9 @@ export function deriveGroupView(
     syncLine,
     trayGroup,
     banners,
-    canReadFleet: joined,
-    routeJoined: joined
+    canReadFleet: joined && !options.readFailed,
+    routeJoined: joined && !options.readFailed,
+    readFailed: options.readFailed === true
   };
 }
 

@@ -63,12 +63,15 @@ export const SHIPPED_TIMEOUT_MS: Readonly<Record<RequestKind, number | null>> = 
    */
   write: 20_000,
   /**
-   * A bounded operation whose work IS the wait: a tool call through `/mcp` (a run may execute for
-   * its own 10-minute ceiling - `runs.exec`'s max, mirrored in runFormat.ts) and the audit
-   * export (a whole range's bytes). 10.5 minutes = the 600 s ceiling plus 30 s for the answer to
-   * travel. Not `null`: even a run has an end, and a call that outlives its own ceiling is a hang.
+   * A bounded operation whose work IS the wait: a tool call through `/mcp`, `/api/local/mcp` or
+   * `/api/group/mcp` (a run may execute for its own 10-minute ceiling - `runs.exec`'s max, mirrored
+   * in runFormat.ts) and the audit export (a whole range's bytes). 650 s = the gateway's 630 s
+   * ceiling plus 20 s for the answer to travel. It is also at or above the O10 caller floors
+   * ([`MCP_CALLER_FLOOR_MS`]): the page is the outermost caller and must never abort before the
+   * gateway and target have had their chance to answer. Not `null`: even a run has an end, and a
+   * call that outlives its own ceiling is a hang.
    */
-  long: 630_000,
+  long: 650_000,
   /**
    * An open connection: an SSE feed or a WebSocket. There is no answer to wait for, so a deadline
    * would only kill a healthy idle stream. Liveness is the reconnect logic's job (backoff, below),
@@ -76,6 +79,21 @@ export const SHIPPED_TIMEOUT_MS: Readonly<Record<RequestKind, number | null>> = 
    */
   stream: null
 };
+
+/**
+ * The O10 caller deadline floors for MCP work, in milliseconds. The page is the outermost caller
+ * of `/api/local/mcp` and `/api/group/mcp`; an abort below these values would end a request the
+ * gateway (30 s / 60 s / 630 s) and target (25 s / 55 s / 625 s) and tool (20 s / 50 s / 620 s)
+ * were still entitled to answer.
+ *
+ * Today every MCP call site uses `long` (650 s), which satisfies all three floors at once; if the
+ * classes ever split, this is the floor table they split against, not a value to lower below.
+ */
+export const MCP_CALLER_FLOOR_MS = {
+  nonTools: 35_000,
+  toolsCall: 65_000,
+  runs: 640_000
+} as const;
 
 /**
  * The same five kinds under vitest: short enough that a hanging await fails inside a test, long
