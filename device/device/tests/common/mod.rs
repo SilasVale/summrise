@@ -52,6 +52,10 @@
 /// The M5 real-process epoch-rotation drill fixture (hub + one/two nodes, real ceremony CLI).
 pub mod drill;
 
+/// The real-process hostless/direct fixture (plain device nodes on a real broker + relay mesh, no
+/// legacy group host, no control store).
+pub mod hostless;
+
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};

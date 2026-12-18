@@ -272,3 +272,84 @@ async fn a_seeded_client_connect_uses_the_signed_candidates_instead_of_the_broke
 
     serve.abort();
 }
+
+/// A client-only join (the hostless transport's outbound dial pool) publishes no registration and
+/// leaves the device's served registration in place: the broker keeps naming the served endpoint
+/// and a peer that looks the device up still reaches the serve half.
+///
+/// Regression: a second full `join` under the same identity used to replace the broker's entry
+/// with the pool session's UDP port, which no serve loop answers on, so every peer lookup for that
+/// device timed out after the first outbound call.
+#[tokio::test]
+async fn a_client_only_join_leaves_the_served_registration_answering() {
+    let broker = start_broker().await;
+    let device_identity = Identity::generate();
+    let device_peer = device_identity.public_hex();
+    let served = MeshSession::join(
+        device_identity.clone(),
+        config(&broker, None, DIRECT_TIMEOUT_MS),
+    )
+    .await
+    .expect("the serving session joins");
+    let served_addr = served
+        .endpoint
+        .local_addr()
+        .expect("the served endpoint address");
+    let served_half = served.serve_half();
+    let serve = tokio::spawn(async move {
+        served_half
+            .serve(HANDSHAKE_TIMEOUT, |_peer, channel| echo_frames(channel))
+            .await
+    });
+
+    // What the dial pool joins for one outbound call: same identity, its own endpoint, no
+    // registration.
+    let client_only = MeshSession::join_client(
+        device_identity.clone(),
+        config(&broker, None, DIRECT_TIMEOUT_MS),
+    )
+    .await
+    .expect("the client-only session joins");
+    let client_addr = client_only
+        .endpoint
+        .local_addr()
+        .expect("the client endpoint address");
+    assert_ne!(client_addr, served_addr);
+
+    let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
+        .with_timeout(Duration::from_millis(LOOKUP_TIMEOUT_MS));
+    let candidates = lookup
+        .lookup(&broker, &device_peer)
+        .await
+        .expect("the served registration is still published");
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.addr == served_addr.to_string()),
+        "the broker must still name the served endpoint {served_addr}: {candidates:?}"
+    );
+    assert!(
+        !candidates
+            .iter()
+            .any(|candidate| candidate.addr == client_addr.to_string()),
+        "the client-only session must not publish {client_addr}: {candidates:?}"
+    );
+
+    // A peer that looks the device up still reaches the serve half, not the pool endpoint.
+    let dialer = MeshSession::join(
+        Identity::generate(),
+        config(&broker, None, DIRECT_TIMEOUT_MS),
+    )
+    .await
+    .expect("the dialer joins");
+    let dialer = DialHandle::new(dialer);
+    let mut channel = timeout(PATIENCE, dialer.connect_as_client(&device_peer, now_ms()))
+        .await
+        .expect("the client dial resolves")
+        .expect("the served endpoint answers");
+    assert_eq!(echo_some(&mut channel, 31).await["id"], 31);
+    drop(channel);
+    drop(client_only);
+
+    serve.abort();
+}

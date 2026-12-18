@@ -188,8 +188,10 @@ pub struct MeshSession {
     candidates: Vec<Candidate>,
     /// The peer `path` describes, if any.
     path_peer: Option<PublicKey>,
-    /// Aborted when the session is dropped.
-    refresh: JoinHandle<()>,
+    /// The registration refresh task, aborted when the session is dropped. `None` for a
+    /// client-only session ([`MeshSession::join_client`]): it publishes no registration, so it
+    /// has nothing to keep fresh.
+    refresh: Option<JoinHandle<()>>,
 }
 
 impl fmt::Debug for MeshSession {
@@ -206,7 +208,9 @@ impl fmt::Debug for MeshSession {
 
 impl Drop for MeshSession {
     fn drop(&mut self) {
-        self.refresh.abort();
+        if let Some(refresh) = self.refresh.take() {
+            refresh.abort();
+        }
     }
 }
 

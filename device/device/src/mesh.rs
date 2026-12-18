@@ -294,6 +294,16 @@ impl MeshLink {
             .map_err(MeshError::Session)
     }
 
+    /// Join a client-only session for outbound dials. It binds its own endpoint and can look
+    /// peers up and leave relay notes, but publishes no registration: the device's one served
+    /// session (`mesh::run`) stays the broker's entry for this peer id. Dialing from a second
+    /// registered session would replace that entry with an endpoint no serve loop answers on.
+    pub(crate) async fn join_client(&self) -> Result<MeshSession, MeshError> {
+        MeshSession::join_client(self.identity.clone(), self.mesh_config())
+            .await
+            .map_err(MeshError::Session)
+    }
+
     /// The configured brokers as one display line, in preference order.
     fn broker_list(&self) -> String {
         self.brokers

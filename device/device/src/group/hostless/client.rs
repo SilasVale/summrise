@@ -439,8 +439,12 @@ impl SessionPool {
         let existing = self.idle.lock().await.pop();
         let session = match existing {
             Some(session) => session,
+            // A client-only join: the pool's sessions dial out and look peers up, but they must
+            // not publish a registration. The broker indexes by peer id, so a registered second
+            // session would overwrite the device's served endpoint (`mesh::run`) with a port no
+            // serve loop answers on, and every peer lookup for this device would time out.
             None => link
-                .join()
+                .join_client()
                 .await
                 .map_err(|error| unreachable_error(format!("could not join the mesh: {error}")))?,
         };
@@ -482,8 +486,8 @@ impl MeshTransport {
         }
     }
 
-    /// Production constructor: the mesh link (for the lazily joined client-session pool and bounded
-    /// broker lookups) plus the serving-session dial slot.
+    /// Production constructor: the mesh link (for the lazily joined client-only dial pool and
+    /// bounded broker lookups) plus the serving-session dial slot.
     pub fn from_link(link: crate::mesh::MeshLink, dial: crate::mesh::DialSlot) -> Self {
         Self {
             dial,
