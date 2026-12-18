@@ -251,7 +251,7 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
       {runner.notice !== null && <Notice testId="recovery-notice">{runner.notice}</Notice>}
 
       {conflict !== null && (
-        <AdminConflictBlock conflict={conflict} anchorConfigured={anchor.configured} actionsDisabled />
+        <AdminConflictBlock conflict={conflict} anchorConfigured={anchor.configured} actionsDisabled status={status} />
       )}
 
       {!anchor.configured && (

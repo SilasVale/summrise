@@ -565,12 +565,15 @@ export function AdminConflictBlock({
   conflict,
   anchorConfigured,
   onOpenRecovery,
-  actionsDisabled = false
+  actionsDisabled = false,
+  status = null
 }: {
   conflict: AdminConflict;
   anchorConfigured: boolean;
   onOpenRecovery?: () => void;
   actionsDisabled?: boolean;
+  /** When given, candidate targets and eligible signers are named from the canonical member list. */
+  status?: HostlessStatus | null;
 }) {
   return (
     <section className="lf-panel-section lf-conflict" aria-labelledby="lf-conflict-title" data-lf-admin-conflict="true">
@@ -608,11 +611,11 @@ export function AdminConflictBlock({
               <code>{candidate.recordId}</code>
               <span className="lf-tag">{candidate.reason}</span>
               {candidate.targetDeviceId !== null && (
-                <span className="lf-muted">target {shortDeviceName(candidate.targetDeviceId)}</span>
+                <span className="lf-muted">target {deviceNameOf(status, candidate.targetDeviceId)}</span>
               )}
               {candidate.eligibleSigners.length > 0 && (
                 <span className="lf-muted">
-                  eligible signers: {candidate.eligibleSigners.map((id) => shortDeviceName(id)).join(", ")}
+                  eligible signers: {candidate.eligibleSigners.map((id) => deviceNameOf(status, id)).join(", ")}
                 </span>
               )}
             </li>

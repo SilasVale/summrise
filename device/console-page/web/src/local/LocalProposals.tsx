@@ -285,7 +285,7 @@ export function LocalProposals({ status, groupView, fetchFn, onChanged, onOpenRe
       const targetAccepted = boolField(value, "target_accepted") === true || proposal.targetAccepted;
       if (applied || state === "applied" || state === "published") {
         runner.setNotice("Signature recorded and the device applied the change. The group state here updates after it is merged.");
-      } else if (state === "pending_acceptance" || !targetAccepted) {
+      } else if (state === "pending_acceptance" || (missing.length === 0 && !targetAccepted)) {
         runner.setNotice(`Signature recorded. Waiting for ${proposal.targetName ?? "the target"} to accept.`);
       } else if (missing.length > 0) {
         const names = missing.map((id) => deviceNameOf(status, id));
@@ -381,6 +381,7 @@ export function LocalProposals({ status, groupView, fetchFn, onChanged, onOpenRe
           anchorConfigured={status.anchor.configured}
           onOpenRecovery={onOpenRecovery}
           actionsDisabled
+          status={status}
         />
       )}
       {conflict === null && groupView.recoveryNeeded && (
@@ -475,7 +476,7 @@ export function LocalProposals({ status, groupView, fetchFn, onChanged, onOpenRe
       )}
 
       {!isAdmin && incoming.length === 0 && !recoveryPendingMine && (
-        <p className="lf-gated-note" data-lf-member-proposals-note="true">
+        <p className="lf-gated-note" data-lf-gated-note="true" data-lf-member-proposals-note="true">
           No admin changes need this machine&rsquo;s acceptance. Only a group admin can sign or
           withdraw admin changes. An admin can do this.
         </p>
