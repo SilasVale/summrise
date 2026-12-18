@@ -2995,7 +2995,10 @@ impl HostlessNode {
     ) -> Result<Vec<FenceRecord>, HostlessError> {
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let resolved = ledger.resolve()?;
         let copies = ledger.fences();
