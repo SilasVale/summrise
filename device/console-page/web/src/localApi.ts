@@ -24,6 +24,38 @@
 import type { Session } from "./api";
 import { exactMoment } from "./format";
 import { shortId } from "./logic";
+import {
+  parseHostlessAudit,
+  parseHostlessEpoch,
+  parseHostlessFleet,
+  parseHostlessInvites,
+  parseHostlessProposals,
+  parseHostlessRecoveryView,
+  parseHostlessStatus,
+  parseHostlessTokens,
+  parseInviteCreated,
+  parseProposal,
+  parseRecoveryAccept,
+  parseRecoveryExport,
+  parseRecoveryImport,
+  parseSyncResult,
+  type HostlessAudit,
+  type HostlessEpoch,
+  type HostlessFleet,
+  type HostlessInvites,
+  type HostlessInviteCreated,
+  type HostlessProposals,
+  type HostlessRecoveryView,
+  type HostlessStatus,
+  type HostlessTokens,
+  type InviteInput,
+  type RecoveryAcceptResult,
+  type RecoveryExport,
+  type RecoveryImportResult,
+  type SyncResult
+} from "./local/localGroupModel";
+
+export * from "./local/localGroupModel";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -279,7 +311,10 @@ export function parseGroupMember(value: unknown): GroupMember | null {
   const name = trimmed(value.name) || trimmed(value.hostname) || (id !== "" ? shortId(id) : "");
   if (id === "" && name === "") return null;
   const state = trimmed(value.state);
-  const online = bool(value.online) ?? (state === "online" || state === "connected");
+  const presence = trimmed(value.presence);
+  const online =
+    bool(value.online) ??
+    (state === "online" || state === "connected" || presence === "online" || presence === "reachable");
   const lastSeenMs =
     finite(value.last_seen_ms) ?? finite(value.lastSeenMs) ?? finite(value.last_frame_ms) ?? null;
   return {
@@ -487,12 +522,20 @@ function parseAuditLine(value: unknown): GroupAuditLine | null {
   return {
     tsMs,
     kind: trimmed(value.kind) || "call",
-    deviceId: trimmed(value.device_id) || trimmed(value.deviceId),
+    deviceId:
+      trimmed(value.device_id) ||
+      trimmed(value.deviceId) ||
+      trimmed(value.target_device_id) ||
+      trimmed(value.targetDeviceId),
     tool: trimmed(value.tool),
     status,
     sentence: trimmed(value.sentence) || trimmed(value.detail) || trimmed(value.message),
     caller: trimmed(value.caller) || "group",
-    tokenId: trimmed(value.token_id) || trimmed(value.tokenId)
+    tokenId:
+      trimmed(value.token_id) ||
+      trimmed(value.tokenId) ||
+      trimmed(value.credential_id) ||
+      trimmed(value.credentialId)
   };
 }
 
@@ -633,6 +676,464 @@ export async function groupAction(
   if (answer.kind === "unavailable") return { kind: "unavailable" };
   if (answer.kind === "failed") return { kind: "failed", status: answer.status, reason: answer.reason };
   return { kind: "ok", value: answer.value };
+}
+
+// ── Hostless group read model and actions (slice 4 §1–§2) ────────────────────────────────────
+
+/**
+ * A hostless group request's failure, named the way the page draws it.
+ *
+ * `code` is the server's error word (`invite_not_synced`, `anchor_recovery_required`, …);
+ * `retryAfterMs` comes from the body or the `Retry-After` header for 429/503/504. An unavailable
+ * (404/405/501) route is the no-group-service compatibility answer; on the hostless contract a
+ * 501 can also mean a slice-3 gap (`audit_not_available` / `direct_mcp_not_available`).
+ */
+export type HostlessFailure =
+  | { kind: "unavailable"; status: number; code: string | null }
+  | { kind: "failed"; status: number; reason: string; code: string | null; retryAfterMs: number | null };
+
+export type HostlessRead<T> = { kind: "ok"; value: T } | HostlessFailure;
+
+export type HostlessActionResult =
+  | { kind: "ok"; value: unknown; status: number }
+  | HostlessFailure;
+
+function retryAfterMsOf(body: unknown, response: Response): number | null {
+  const fromBody = isObject(body) ? finite(body.retry_after_ms) : null;
+  if (fromBody !== null) return fromBody;
+  const header =
+    typeof response.headers?.get === "function" ? response.headers.get("retry-after") : null;
+  if (header === null || header === undefined || header.trim() === "") return null;
+  const seconds = Number(header.trim());
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : null;
+}
+
+type RawGroupAnswer =
+  | { kind: "ok"; value: unknown; status: number }
+  | HostlessFailure;
+
+/**
+ * One hostless `/api/group/*` request: bounded, tolerant, and carrying the error word and
+ * retry-after the page needs to draw the right state. The legacy `groupRequest` above stays for
+ * the 2.2.0 host components/tests during the transition.
+ */
+async function hostlessRaw(
+  path: string,
+  init: RequestInit,
+  fetchFn: FetchLike,
+  timeoutMs: number
+): Promise<RawGroupAnswer> {
+  let response: Response;
+  try {
+    response = await bounded(
+      fetchFn,
+      path,
+      {
+        ...init,
+        headers: {
+          accept: "application/json",
+          ...(init.body !== undefined && init.body !== null ? { "content-type": "application/json" } : {}),
+          ...((init.headers as Record<string, string> | undefined) ?? {})
+        }
+      },
+      timeoutMs
+    );
+  } catch (cause) {
+    return { kind: "failed", status: 0, reason: describeError(cause), code: null, retryAfterMs: null };
+  }
+  let raw = "";
+  try {
+    raw = await response.text();
+  } catch {
+    raw = "";
+  }
+  let body: unknown = null;
+  try {
+    body = raw === "" ? null : (JSON.parse(raw) as unknown);
+  } catch {
+    body = null;
+  }
+  const codeOf = (): string | null => {
+    if (!isObject(body)) return null;
+    if (typeof body.error === "string" && body.error.trim() !== "") return body.error.trim();
+    if (isObject(body.error) && typeof body.error.code === "string") return body.error.code.trim();
+    return null;
+  };
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    return { kind: "unavailable", status: response.status, code: codeOf() };
+  }
+  if (!response.ok) {
+    return {
+      kind: "failed",
+      status: response.status,
+      reason: messageOf(body) ?? `HTTP ${response.status}`,
+      code: codeOf(),
+      retryAfterMs: retryAfterMsOf(body, response)
+    };
+  }
+  return { kind: "ok", value: body, status: response.status };
+}
+
+async function hostlessRead<T>(
+  path: string,
+  parse: (value: unknown) => T,
+  fetchFn: FetchLike,
+  timeoutMs: number = GROUP_READ_REQUEST_MS
+): Promise<HostlessRead<T>> {
+  const answer = await hostlessRaw(path, { method: "GET" }, fetchFn, timeoutMs);
+  if (answer.kind !== "ok") return answer;
+  return { kind: "ok", value: parse(answer.value) };
+}
+
+async function hostlessAction(
+  path: string,
+  body: unknown,
+  fetchFn: FetchLike,
+  method = "POST"
+): Promise<HostlessActionResult> {
+  const answer = await hostlessRaw(
+    path,
+    {
+      method,
+      ...(method === "DELETE" ? {} : { body: JSON.stringify(body ?? {}) })
+    },
+    fetchFn,
+    GROUP_ACTION_REQUEST_MS
+  );
+  if (answer.kind !== "ok") return answer;
+  return { kind: "ok", value: answer.value, status: answer.status };
+}
+
+/** One read's value or its failure; callers that only need a value can switch on `kind`. */
+export function groupErrorOf(
+  result: HostlessFailure | HostlessRead<unknown> | HostlessActionResult
+): { code: string | null; status: number; reason: string; retryAfterMs: number | null } | null {
+  if (result.kind === "ok") return null;
+  if (result.kind === "unavailable") {
+    return { code: result.code, status: result.status, reason: "the group service is not available on this build", retryAfterMs: null };
+  }
+  return { code: result.code, status: result.status, reason: result.reason, retryAfterMs: result.retryAfterMs };
+}
+
+/**
+ * The unified status read: a hostless answer parses into `HostlessStatus`; a 2.2.0 host-shaped
+ * answer (no hostless state on the machine yet) falls through to the legacy parser so the
+ * transition fixtures and old behaviour keep working. Unavailable/404 is "not joined" as before.
+ */
+export type GroupStatusModelRead =
+  | { kind: "hostless"; status: HostlessStatus }
+  | { kind: "legacy"; legacy: GroupStatusRead }
+  | { kind: "failed"; reason: string };
+
+export async function readGroupStatusModel(
+  fetchFn: FetchLike = defaultFetch
+): Promise<GroupStatusModelRead> {
+  const answer = await hostlessRaw("/api/group/status", { method: "GET" }, fetchFn, GROUP_READ_REQUEST_MS);
+  if (answer.kind === "unavailable") return { kind: "legacy", legacy: { kind: "not_joined" } };
+  if (answer.kind === "failed") return { kind: "failed", reason: answer.reason };
+  const hostless = parseHostlessStatus(answer.value);
+  if (hostless !== null) return { kind: "hostless", status: hostless };
+  return { kind: "legacy", legacy: parseGroupStatus(answer.value) };
+}
+
+export async function readHostlessStatus(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<HostlessStatus>> {
+  const answer = await hostlessRaw("/api/group/status", { method: "GET" }, fetchFn, GROUP_READ_REQUEST_MS);
+  if (answer.kind !== "ok") return answer;
+  const status = parseHostlessStatus(answer.value);
+  if (status === null) {
+    return {
+      kind: "failed",
+      status: 0,
+      reason: "this machine answered with a 2.2.0 group host status, not a hostless group state",
+      code: "legacy_host_status",
+      retryAfterMs: null
+    };
+  }
+  return { kind: "ok", value: status };
+}
+
+export async function readHostlessFleet(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<HostlessFleet>> {
+  return hostlessRead("/api/group/fleet", parseHostlessFleet, fetchFn);
+}
+
+export async function readHostlessAudit(
+  limit = 50,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessRead<HostlessAudit>> {
+  return hostlessRead(
+    `/api/group/audit?limit=${encodeURIComponent(String(limit))}`,
+    parseHostlessAudit,
+    fetchFn
+  );
+}
+
+export async function readHostlessTokens(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<HostlessTokens>> {
+  return hostlessRead("/api/group/tokens", parseHostlessTokens, fetchFn);
+}
+
+export async function readHostlessEpoch(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<HostlessEpoch>> {
+  return hostlessRead("/api/group/epoch", parseHostlessEpoch, fetchFn);
+}
+
+export async function readHostlessInvites(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<HostlessInvites>> {
+  return hostlessRead("/api/group/invites", parseHostlessInvites, fetchFn);
+}
+
+export async function readHostlessProposals(
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessRead<HostlessProposals>> {
+  return hostlessRead("/api/group/proposals", parseHostlessProposals, fetchFn);
+}
+
+export async function readHostlessRecovery(
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessRead<HostlessRecoveryView>> {
+  return hostlessRead("/api/group/recovery", parseHostlessRecoveryView, fetchFn);
+}
+
+// ── Hostless actions (local; no host RPC) ──────────────────────────────────────────────────────
+
+/** `POST /api/group/create`: local genesis; a 64-hex `anchor_pubkey` is required (no keygen here). */
+export async function createGroup(
+  input: { name: string; anchorPubkey: string },
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction(
+    "/api/group/create",
+    { name: input.name.trim(), anchor_pubkey: input.anchorPubkey.trim() },
+    fetchFn
+  );
+}
+
+/** The wire body for a join: an invite link/URI, or the structured pieces; never `host_peer_id`. */
+export function joinBodyFor(
+  input:
+    | InviteInput
+    | { inviteUri?: string; code?: string; groupId?: string; inviteId?: string; hints?: unknown; expectedDeviceId?: string }
+): Record<string, unknown> {
+  if ("kind" in input) {
+    if (input.kind === "uri") return { invite: input.inviteUri };
+    if (input.kind === "code") return { code: input.code };
+    return {};
+  }
+  if (typeof input.inviteUri === "string" && input.inviteUri.trim() !== "") {
+    return { invite: input.inviteUri.trim() };
+  }
+  const body: Record<string, unknown> = {};
+  if (typeof input.code === "string" && input.code.trim() !== "") body.code = input.code.trim();
+  if (typeof input.groupId === "string" && input.groupId.trim() !== "") body.group_id = input.groupId.trim();
+  if (typeof input.inviteId === "string" && input.inviteId.trim() !== "") body.invite_id = input.inviteId.trim();
+  if (input.hints !== undefined) body.hints = input.hints;
+  if (typeof input.expectedDeviceId === "string" && input.expectedDeviceId.trim() !== "") {
+    body.expected_device_id = input.expectedDeviceId.trim();
+  }
+  return body;
+}
+
+/** `POST /api/group/join`: join with an invite link/code; a host address is rejected server-side. */
+export async function joinGroup(
+  input:
+    | InviteInput
+    | { inviteUri?: string; code?: string; groupId?: string; inviteId?: string; hints?: unknown; expectedDeviceId?: string },
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/join", joinBodyFor(input), fetchFn);
+}
+
+/** `POST /api/group/invite`: mint a one-time member invite; response carries code/URI/hints once. */
+export async function createInvite(
+  input: { expiresInS?: number; expectedDeviceId?: string; note?: string } = {},
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  const body: Record<string, unknown> = {};
+  if (input.expiresInS !== undefined) body.expires_in_s = input.expiresInS;
+  if (input.expectedDeviceId !== undefined && input.expectedDeviceId.trim() !== "") {
+    body.expected_device_id = input.expectedDeviceId.trim();
+  }
+  if (input.note !== undefined && input.note.trim() !== "") body.note = input.note.trim();
+  return hostlessAction("/api/group/invite", body, fetchFn);
+}
+
+export async function revokeInvite(id: string, fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction(`/api/group/invites/${encodeURIComponent(id)}/revoke`, {}, fetchFn);
+}
+
+/** `POST /api/group/promote` (or `/pair` to add a correlation code): admin proposes a member as admin. */
+export async function promoteMember(
+  deviceId: string,
+  options: { pair?: boolean } = {},
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction(options.pair === true ? "/api/group/pair" : "/api/group/promote", { device_id: deviceId }, fetchFn);
+}
+
+/** `POST /api/group/accept`: this machine accepts an incoming admin promotion. */
+export async function acceptProposal(
+  proposalId: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/accept", { proposal_id: proposalId }, fetchFn);
+}
+
+/** `POST /api/group/pair/redeem`: accept the promotion matched by the correlation code. */
+export async function redeemPairingCode(code: string, fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/pair/redeem", { code: code.trim() }, fetchFn);
+}
+
+export async function declineProposal(
+  proposalId: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction(`/api/group/proposals/${encodeURIComponent(proposalId)}/decline`, {}, fetchFn);
+}
+
+export async function signProposal(
+  proposalId: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction(`/api/group/proposals/${encodeURIComponent(proposalId)}/sign`, {}, fetchFn);
+}
+
+export async function withdrawProposal(
+  proposalId: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction(`/api/group/proposals/${encodeURIComponent(proposalId)}/withdraw`, {}, fetchFn);
+}
+
+/** Offline co-sign blob exchange (pending slice 2: endpoints may not be exposed yet; T2 hides them). */
+export async function exportProposalBlob(
+  proposalId: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/proposals/export", { proposal_id: proposalId }, fetchFn);
+}
+
+export async function importProposalBlob(
+  blob: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/proposals/import", { blob }, fetchFn);
+}
+
+/** `POST /api/group/machines/:id/remove`: member op or admin fence proposal. */
+export async function removeMachine(
+  deviceId: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  return hostlessAction(`/api/group/machines/${encodeURIComponent(deviceId)}/remove`, {}, fetchFn);
+}
+
+export async function leaveGroupAction(fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/leave", {}, fetchFn);
+}
+
+export async function renameGroup(name: string, fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/rename", { name: name.trim() }, fetchFn);
+}
+
+/**
+ * `POST /api/group/tokens`: mint a fleet token. `device_ids` is the explicit, non-empty machine
+ * list — the page never fills "all machines"; an empty list is a local refusal, nothing sent.
+ */
+export async function mintFleetToken(
+  input: {
+    name: string;
+    deviceIds: readonly string[];
+    allowDestructive?: boolean;
+    tools?: readonly string[];
+    expiresInS?: number;
+  },
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessActionResult> {
+  const deviceIds = input.deviceIds.map((id) => id.trim()).filter((id) => id !== "");
+  if (deviceIds.length === 0) {
+    return {
+      kind: "failed",
+      status: 0,
+      reason: "Choose at least one machine for this token; the all-machines scope is retired.",
+      code: "explicit_scope_required",
+      retryAfterMs: null
+    };
+  }
+  const body: Record<string, unknown> = {
+    name: input.name.trim(),
+    device_ids: deviceIds,
+    allow_destructive: input.allowDestructive === true
+  };
+  if (input.tools !== undefined) body.tools = [...input.tools];
+  if (input.expiresInS !== undefined) body.expires_in_s = input.expiresInS;
+  return hostlessAction("/api/group/tokens", body, fetchFn);
+}
+
+export async function revokeFleetToken(id: string, fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction(`/api/group/tokens/${encodeURIComponent(id)}`, {}, fetchFn, "DELETE");
+}
+
+export async function exportRecovery(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<RecoveryExport>> {
+  const answer = await hostlessRaw("/api/group/recovery/export", { method: "POST", body: JSON.stringify({}) }, fetchFn, GROUP_ACTION_REQUEST_MS);
+  if (answer.kind !== "ok") return answer;
+  const value = parseRecoveryExport(answer.value);
+  if (value === null) {
+    return { kind: "failed", status: 0, reason: "the recovery export answered without a blob", code: "invalid_recovery_blob", retryAfterMs: null };
+  }
+  return { kind: "ok", value };
+}
+
+export async function importRecovery(
+  blob: string,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessRead<RecoveryImportResult>> {
+  const answer = await hostlessRaw("/api/group/recovery/import", { method: "POST", body: JSON.stringify({ blob }) }, fetchFn, GROUP_ACTION_REQUEST_MS);
+  if (answer.kind !== "ok") return answer;
+  return { kind: "ok", value: parseRecoveryImport(answer.value) };
+}
+
+export async function acceptRecovery(
+  input: { fenceId?: string; blob?: string },
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessRead<RecoveryAcceptResult>> {
+  const body: Record<string, unknown> = {};
+  if (input.fenceId !== undefined) body.fence_id = input.fenceId;
+  if (input.blob !== undefined) body.blob = input.blob;
+  const answer = await hostlessRaw("/api/group/recovery/accept", { method: "POST", body: JSON.stringify(body) }, fetchFn, GROUP_ACTION_REQUEST_MS);
+  if (answer.kind !== "ok") return answer;
+  return { kind: "ok", value: parseRecoveryAccept(answer.value) };
+}
+
+/** `POST /api/group/sync`: bounded anti-entropy/presence refresh for Retry / Sync now. */
+export async function syncGroup(
+  waitMs = 1500,
+  fetchFn: FetchLike = defaultFetch
+): Promise<HostlessRead<SyncResult>> {
+  const clamped = Math.max(0, Math.min(3000, Math.round(waitMs)));
+  const answer = await hostlessRaw(
+    "/api/group/sync",
+    { method: "POST", body: JSON.stringify({ wait_ms: clamped }) },
+    fetchFn,
+    Math.max(GROUP_ACTION_REQUEST_MS, clamped + 1000)
+  );
+  if (answer.kind !== "ok") return answer;
+  return { kind: "ok", value: parseSyncResult(answer.value) };
+}
+
+/** Tooling actions (slice 2/3): not required by the page's core flow; kept for a future action. */
+export async function bumpEpoch(fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/epoch/bump", {}, fetchFn);
+}
+
+export async function compactGroup(fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction("/api/group/compact", {}, fetchFn);
+}
+
+/** Parse one action answer into a proposal when it carries one (`promote`/`pair`/`sign`/…). */
+export function proposalFromAction(value: unknown): ReturnType<typeof parseProposal> {
+  return parseProposal(value);
+}
+
+/** Parse one invite-create answer into the one-time code/URI/hints the sheet shows once. */
+export function inviteFromAction(value: unknown): HostlessInviteCreated | null {
+  return parseInviteCreated(value);
 }
 
 // ── Local MCP reads the shell itself needs ───────────────────────────────────────────────────

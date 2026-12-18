@@ -6,20 +6,47 @@ import {
   GROUP_READ_REQUEST_MS,
   HOST_UNREACHABLE_REASON,
   SHIPPED_GROUP_REQUEST_MS,
+  acceptProposal,
+  acceptRecovery,
+  createGroup,
+  createInvite,
+  declineProposal,
+  exportRecovery,
+  groupErrorOf,
   groupAction,
+  importRecovery,
   isGroupAddress,
+  joinBodyFor,
+  joinGroup,
+  leaveGroupAction,
   localMachineFacts,
+  mintFleetToken,
   mergeGroupFacts,
   parseGroupInfo,
   parseGroupStatus,
+  promoteMember,
+  readGroupStatusModel,
   readGroupAudit,
   readGroupEpoch,
   readGroupFleet,
   readGroupStatus,
   readGroupTokens,
+  readHostlessAudit,
+  readHostlessFleet,
+  readHostlessInvites,
+  readHostlessProposals,
+  readHostlessRecovery,
+  readHostlessStatus,
+  readHostlessTokens,
   readLocalSnapshot,
   readLocalToolList,
+  removeMachine,
+  renameGroup,
+  revokeFleetToken,
+  signProposal,
+  syncGroup,
   unreachableReasonDetail,
+  withdrawProposal,
   type FetchLike
 } from "../localApi";
 
@@ -440,5 +467,338 @@ describe("group reads", () => {
     await expect(
       groupAction("/api/group/tokens/revoke", { id: "tok1" }, async () => reply(403, { message: "admin only" }))
     ).resolves.toEqual({ kind: "failed", status: 403, reason: "admin only" });
+  });
+});
+
+const DEVICE = "1111111111111111111111111111111111111111111111111111111111111111";
+const PEER = "2222222222222222222222222222222222222222222222222222222222222222";
+const ANCHOR = "3333333333333333333333333333333333333333333333333333333333333333";
+const FENCE = "4444444444444444444444444444444444444444444444444444444444444444";
+
+const HOSTLESS_STATUS = {
+  joined: true,
+  removed: false,
+  group: { id: "grp-hostless", name: "home" },
+  role: "admin",
+  this_device_id: DEVICE,
+  fence_id: FENCE,
+  generation: 4,
+  admins: [DEVICE],
+  token_epoch: 2,
+  members: [
+    { id: DEVICE, name: "workshop", role: "admin", is_self: true },
+    { id: PEER, name: "attic", role: "member", is_self: false }
+  ],
+  sync: {
+    state: "fresh",
+    last_merged_fence: FENCE,
+    last_synced_ms: 1_766_000_000_000,
+    reachable_peers: 1,
+    total_peers: 1,
+    pending_proposals: 0,
+    pending_ops: 0,
+    admin_conflict: null
+  },
+  invite_reissue_required: false,
+  invites: { live: 0, cap: 16 },
+  anchor: { configured: true, pubkey: ANCHOR, fingerprint: "sha256:abcd1234" },
+  recovery: { needed: false, reason: null, pending: null, last_recovery: null },
+  pending_acceptance: [],
+  migration: null,
+  legacy: null,
+  mcp: { local: "http://127.0.0.1:7777/mcp", group: "http://127.0.0.1:7777/mcp/all" }
+};
+
+describe("hostless status model adapter", () => {
+  it("reads a hostless status, and falls back to the legacy parser for a 2.2.0 host status", async () => {
+    const hostless = await readGroupStatusModel(async () => reply(200, HOSTLESS_STATUS));
+    expect(hostless.kind).toBe("hostless");
+    if (hostless.kind === "hostless") {
+      expect(hostless.status.group?.name).toBe("home");
+      expect(hostless.status.sync.state).toBe("fresh");
+      expect(hostless.status.anchor.pubkey).toBe(ANCHOR);
+    }
+    const legacy = await readGroupStatusModel(async () => reply(200, GROUP));
+    expect(legacy.kind).toBe("legacy");
+    if (legacy.kind === "legacy") {
+      expect(legacy.legacy.kind).toBe("joined");
+      if (legacy.legacy.kind === "joined") expect(legacy.legacy.group.host).toBe(GROUP_ADDRESS);
+    }
+    await expect(readGroupStatusModel(async () => reply(404, {}))).resolves.toEqual({
+      kind: "legacy",
+      legacy: { kind: "not_joined" }
+    });
+    await expect(readGroupStatusModel(async () => reply(500, { message: "boom" }))).resolves.toEqual({
+      kind: "failed",
+      reason: "boom"
+    });
+  });
+
+  it("refuses a 2.2.0 host status on the hostless-only status reader", async () => {
+    const answer = await readHostlessStatus(async () => reply(200, GROUP));
+    expect(answer.kind).toBe("failed");
+    if (answer.kind === "failed") {
+      expect(answer.code).toBe("legacy_host_status");
+      expect(answer.reason).toContain("2.2.0 group host status");
+    }
+  });
+
+  it("maps 501 slice-3 gaps and 403 admin-only refusals to named failures", async () => {
+    const audit = await readHostlessAudit(50, async () =>
+      reply(501, { error: "audit_not_available", message: "group audit fanout lands in slice 3" })
+    );
+    expect(audit).toEqual({ kind: "unavailable", status: 501, code: "audit_not_available" });
+
+    const tokens = await readHostlessTokens(async () =>
+      reply(403, { error: "admin_required", message: "only a group admin can list AI tokens" })
+    );
+    expect(tokens.kind).toBe("failed");
+    if (tokens.kind === "failed") {
+      expect(tokens.code).toBe("admin_required");
+      expect(tokens.status).toBe(403);
+      expect(groupErrorOf(tokens)).toMatchObject({ code: "admin_required", status: 403 });
+    }
+  });
+
+  it("carries retry-after from the body and the header", async () => {
+    const bodyRetry = await syncGroup(1500, async () =>
+      reply(429, { error: "rate_limited", message: "slow down", retry_after_ms: 2500 })
+    );
+    expect(bodyRetry.kind).toBe("failed");
+    if (bodyRetry.kind === "failed") expect(bodyRetry.retryAfterMs).toBe(2500);
+
+    const headerRetry = await syncGroup(1500, async () => {
+      const base = reply(503, { error: "target_unreachable", message: "no route" });
+      return { ...base, headers: { get: (name: string) => (name === "retry-after" ? "3" : null) } } as unknown as Response;
+    });
+    expect(headerRetry.kind).toBe("failed");
+    if (headerRetry.kind === "failed") expect(headerRetry.retryAfterMs).toBe(3000);
+  });
+
+  it("parses fleet, audit, tokens, invites, proposals, recovery and sync shapes", async () => {
+    const fleet = await readHostlessFleet(async () =>
+      reply(200, {
+        machines: [{ id: DEVICE, name: "workshop", is_self: true, role: "admin", presence: "online", observed_ms: 10 }],
+        online: 1,
+        peer_online: 0,
+        total: 1
+      })
+    );
+    expect(fleet.kind).toBe("ok");
+    if (fleet.kind === "ok") expect(fleet.value.machines[0].presence).toBe("online");
+
+    const audit = await readHostlessAudit(50, async () =>
+      reply(200, {
+        lines: [{ ts_ms: 1, kind: "call", device_id: PEER, tool: "files.list", status: 200, caller: "group:1", sentence: "ok" }],
+        partial: true,
+        members: [{ id: PEER, name: "attic", reachable: false, error: "unreachable" }]
+      })
+    );
+    expect(audit.kind).toBe("ok");
+    if (audit.kind === "ok") {
+      expect(audit.value.partial).toBe(true);
+      expect(audit.value.lines[0].tool).toBe("files.list");
+    }
+
+    const tokens = await readHostlessTokens(async () =>
+      reply(200, { tokens: [{ id: "tok-1", name: "work", kind: "fleet", device_ids: [DEVICE] }], token_epoch: 2 })
+    );
+    expect(tokens.kind).toBe("ok");
+    if (tokens.kind === "ok") {
+      expect(tokens.value.tokens[0].deviceIds).toEqual([DEVICE]);
+      expect(tokens.value.tokens[0].lastUsedTracked).toBe(false);
+    }
+
+    const invites = await readHostlessInvites(async () =>
+      reply(200, { invites: [{ id: "inv-1", state: "live" }], live: 1, reissue_required: true })
+    );
+    expect(invites.kind).toBe("ok");
+    if (invites.kind === "ok") expect(invites.value.invites[0].state).toBe("live");
+
+    const proposals = await readHostlessProposals(async () =>
+      reply(200, {
+        proposals: [
+          {
+            proposal_id: "prop-1",
+            kind: "admin_add",
+            target_device_id: PEER,
+            state: "pending_signatures",
+            required_signers: [DEVICE, PEER],
+            collected_signers: [DEVICE],
+            needs_my_signature: true
+          }
+        ]
+      })
+    );
+    expect(proposals.kind).toBe("ok");
+    if (proposals.kind === "ok") {
+      expect(proposals.value.proposals[0].missingSigners).toEqual([PEER]);
+      expect(proposals.value.proposals[0].needsMySignature).toBe(true);
+    }
+
+    const recovery = await readHostlessRecovery(async () =>
+      reply(200, {
+        needed: true,
+        reason: "admin_conflict",
+        anchor: { configured: true, pubkey: ANCHOR },
+        head: { fence_id: FENCE, generation: 4, epoch: 2, group_id: "grp", group_name: "home" }
+      })
+    );
+    expect(recovery.kind).toBe("ok");
+    if (recovery.kind === "ok") {
+      expect(recovery.value.needed).toBe(true);
+      expect(recovery.value.head?.verified).toBe(true);
+    }
+
+    const synced = await syncGroup(9_999, async () =>
+      reply(200, { ok: true, sync: { state: "fresh", reachable_peers: 1, total_peers: 1 }, peers: [{ id: PEER, reachable: true }] })
+    );
+    expect(synced.kind).toBe("ok");
+    if (synced.kind === "ok") expect(synced.value.peers[0].reachable).toBe(true);
+  });
+});
+
+describe("hostless action adapters", () => {
+  it("creates with a required anchor public key and never sends a host field", async () => {
+    const fetchFn = vi.fn<FetchLike>(async () => reply(200, HOSTLESS_STATUS));
+    const result = await createGroup({ name: " home ", anchorPubkey: ` ${ANCHOR} ` }, fetchFn);
+    expect(result.kind).toBe("ok");
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe("/api/group/create");
+    expect(JSON.parse(String(init?.body))).toEqual({ name: "home", anchor_pubkey: ANCHOR });
+    expect(String(init?.body)).not.toContain("host");
+  });
+
+  it("joins by invite link or structured code and never sends host_peer_id", async () => {
+    expect(joinBodyFor({ kind: "uri", inviteUri: "summrise://join?g=grp&i=inv-1&c=deadbeef" })).toEqual({
+      invite: "summrise://join?g=grp&i=inv-1&c=deadbeef"
+    });
+    expect(joinBodyFor({ kind: "code", code: "deadbeef" })).toEqual({ code: "deadbeef" });
+    expect(
+      joinBodyFor({
+        code: "deadbeef",
+        groupId: "grp",
+        inviteId: "inv-1",
+        hints: { peers: [{ id: PEER, addresses: ["100.112.30.126:7737"] }] },
+        expectedDeviceId: DEVICE
+      })
+    ).toEqual({
+      code: "deadbeef",
+      group_id: "grp",
+      invite_id: "inv-1",
+      hints: { peers: [{ id: PEER, addresses: ["100.112.30.126:7737"] }] },
+      expected_device_id: DEVICE
+    });
+    expect(joinBodyFor({ kind: "invalid", reason: "nope" })).toEqual({});
+
+    const fetchFn = vi.fn<FetchLike>(async () => reply(200, HOSTLESS_STATUS));
+    await joinGroup({ kind: "uri", inviteUri: "summrise://join?g=grp&i=inv-1&c=deadbeef" }, fetchFn);
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe("/api/group/join");
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body).toEqual({ invite: "summrise://join?g=grp&i=inv-1&c=deadbeef" });
+    expect("host_peer_id" in body || "host" in body).toBe(false);
+  });
+
+  it("calls invite, promote/pair/accept/decline, sign/withdraw, remove, leave and rename on their routes", async () => {
+    const calls: { url: string; method: string | undefined; body: unknown }[] = [];
+    const fetchFn = vi.fn<FetchLike>(async (input, init) => {
+      calls.push({ url: String(input), method: init?.method, body: init?.body === undefined ? null : JSON.parse(String(init.body)) });
+      return reply(200, { ok: true });
+    });
+    await createInvite({ expiresInS: 600, expectedDeviceId: PEER }, fetchFn);
+    await promoteMember(PEER, {}, fetchFn);
+    await promoteMember(PEER, { pair: true }, fetchFn);
+    await acceptProposal("prop-1", fetchFn);
+    await declineProposal("prop-1", fetchFn);
+    await signProposal("prop-1", fetchFn);
+    await withdrawProposal("prop-1", fetchFn);
+    await removeMachine(PEER, fetchFn);
+    await leaveGroupAction(fetchFn);
+    await renameGroup(" new name ", fetchFn);
+    expect(calls.map((call) => call.url)).toEqual([
+      "/api/group/invite",
+      "/api/group/promote",
+      "/api/group/pair",
+      "/api/group/accept",
+      "/api/group/proposals/prop-1/decline",
+      "/api/group/proposals/prop-1/sign",
+      "/api/group/proposals/prop-1/withdraw",
+      `/api/group/machines/${PEER}/remove`,
+      "/api/group/leave",
+      "/api/group/rename"
+    ]);
+    expect(calls[0].body).toEqual({ expires_in_s: 600, expected_device_id: PEER });
+    expect(calls[1].body).toEqual({ device_id: PEER });
+    expect(calls[3].body).toEqual({ proposal_id: "prop-1" });
+    expect(calls[9].body).toEqual({ name: "new name" });
+  });
+
+  it("requires an explicit non-empty device list for a fleet token and never fills all machines", async () => {
+    const fetchFn = vi.fn<FetchLike>(async () => reply(200, { token: "srm_x" }));
+    const refused = await mintFleetToken({ name: "work", deviceIds: [] }, fetchFn);
+    expect(refused.kind).toBe("failed");
+    if (refused.kind === "failed") expect(refused.code).toBe("explicit_scope_required");
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    await mintFleetToken({ name: "work", deviceIds: [DEVICE, PEER], allowDestructive: true, expiresInS: 3600 }, fetchFn);
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe("/api/group/tokens");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: "work",
+      device_ids: [DEVICE, PEER],
+      allow_destructive: true,
+      expires_in_s: 3600
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    const revokeFn = vi.fn<FetchLike>(async () => reply(200, { revoked: true }));
+    await revokeFleetToken("tok-1", revokeFn);
+    expect(revokeFn.mock.calls[0]![0]).toBe("/api/group/tokens/tok-1");
+    expect(revokeFn.mock.calls[0]![1]?.method).toBe("DELETE");
+  });
+
+  it("exports, imports and accepts recovery blobs", async () => {
+    const exportFn = vi.fn<FetchLike>(async () =>
+      reply(200, { blob: "cmVjb3Zlcnk", kind: "recovery_head", head: { fence_id: FENCE, generation: 4, epoch: 2 } })
+    );
+    const exported = await exportRecovery(exportFn);
+    expect(exported.kind).toBe("ok");
+    if (exported.kind === "ok") expect(exported.value.blob).toBe("cmVjb3Zlcnk");
+
+    const importFn = vi.fn<FetchLike>(async () =>
+      reply(200, { applied: true, state: "applied", fence_id: FENCE, epoch: 3, joined: true })
+    );
+    const imported = await importRecovery("cmVjb3Zlcnk", importFn);
+    expect(imported.kind).toBe("ok");
+    if (imported.kind === "ok") {
+      expect(imported.value.applied).toBe(true);
+      expect(imported.value.joined).toBe(true);
+    }
+    expect(JSON.parse(String(importFn.mock.calls[0]![1]?.body))).toEqual({ blob: "cmVjb3Zlcnk" });
+
+    const acceptFn = vi.fn<FetchLike>(async () =>
+      reply(200, { accepted: true, fence_id: FENCE, state: "applied", applied: true, joined: true })
+    );
+    const accepted = await acceptRecovery({ fenceId: FENCE }, acceptFn);
+    expect(accepted.kind).toBe("ok");
+    if (accepted.kind === "ok") expect(accepted.value.accepted).toBe(true);
+    expect(JSON.parse(String(acceptFn.mock.calls[0]![1]?.body))).toEqual({ fence_id: FENCE });
+  });
+
+  it("clamps the sync wait and surfaces a join refusal as a named error", async () => {
+    const fetchFn = vi.fn<FetchLike>(async (input) => {
+      if (String(input) === "/api/group/sync") return reply(200, { ok: true, sync: { state: "fresh" } });
+      return reply(409, { error: "invite_cleared", message: "ask an admin to reissue the invite" });
+    });
+    await syncGroup(99_999, fetchFn);
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]?.body))).toEqual({ wait_ms: 3000 });
+    const joined = await joinGroup({ kind: "code", code: "deadbeef" }, fetchFn);
+    expect(joined.kind).toBe("failed");
+    if (joined.kind === "failed") {
+      expect(joined.code).toBe("invite_cleared");
+      expect(joined.status).toBe(409);
+      expect(groupErrorOf(joined)?.reason).toBe("ask an admin to reissue the invite");
+    }
   });
 });
