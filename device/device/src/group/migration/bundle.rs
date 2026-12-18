@@ -8,8 +8,12 @@
 //! plaintext: the 2.2.0 store holds only hashes and metadata, and the bundle carries metadata
 //! only (no `last_used_ms`, no bearer).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Read;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use summrise_control::store::tokens::TokenKind;
@@ -52,6 +56,24 @@ pub const EXCLUSION_REASONS: [&str; 4] = [
     EXCLUDED_LEGACY_EPOCH_NONE,
     EXCLUDED_EXPIRED,
 ];
+
+/// Hard cap on the canonical bundle body bytes (the signed and hashed representation).
+///
+/// The state core's snapshot cap is 1 MiB; the bundle adds pre-cutover accounting and source
+/// provenance, so 2 MiB leaves room while bounding hashing, parsing and verification work.
+pub const MAX_BUNDLE_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Hard cap on a bundle JSON file read from disk (pretty-printed form).
+pub const MAX_BUNDLE_FILE_BYTES: usize = 4 * 1024 * 1024;
+/// Cap on excluded 2.2.0 tokens recorded for accounting and re-minting.
+pub const MAX_BUNDLE_EXCLUDED_TOKENS: usize = 128;
+/// Cap on the pre-cutover accounting list (every migrated + excluded token).
+pub const MAX_BUNDLE_PRE_CUTOVER_TOKENS: usize = MAX_TOKENS + MAX_BUNDLE_EXCLUDED_TOKENS;
+/// Cap on a legacy token scope recorded in `excluded_tokens`/`pre_cutover_tokens`. The state
+/// core caps migrated scopes at 16 members; 2.2.0 scopes may name stale non-members too.
+pub const MAX_LEGACY_SCOPE_DEVICES: usize = 64;
+
+/// Timeout for the recorded-port old-host probe.
+const OLD_HOST_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// The host identity's signature over the canonical bundle body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +303,9 @@ pub struct BundleReport {
     pub pre_cutover_tokens: usize,
     /// Number of tokens whose scope was materialized.
     pub materialized_scopes: usize,
+    /// Digest of the rollback-relevant pre-cutover/excluded token accounting, committed into the
+    /// admin-signed genesis bundle binding.
+    pub rollback_metadata_digest: String,
 }
 
 fn encode_error(error: crate::group::fence::FenceError) -> MigrationError {
@@ -294,15 +319,196 @@ pub fn canonical_body_bytes(body: &BundleBody) -> Result<Vec<u8>> {
     canonical_json(&value).map_err(encode_error)
 }
 
+/// Digest of the rollback-relevant token accounting in a bundle body: the canonical JSON of
+/// `pre_cutover_tokens` and `excluded_tokens`.
+///
+/// This is committed into the admin-signed genesis bundle binding, so the option-(b) revocation
+/// list and the `device`-kind replacement list are authenticated by the genesis admins, not only
+/// by the old host signature. `bundle_hash` already covers the whole body; the explicit digest
+/// names the exact rows rollback consumes and fails closed if those rows ever drift from it.
+pub fn rollback_metadata_digest(body: &BundleBody) -> Result<String> {
+    #[derive(Serialize)]
+    struct RollbackMetadata<'a> {
+        pre_cutover_tokens: &'a [PreCutoverToken],
+        excluded_tokens: &'a [ExcludedToken],
+    }
+    let value = serde_json::to_value(RollbackMetadata {
+        pre_cutover_tokens: &body.pre_cutover_tokens,
+        excluded_tokens: &body.excluded_tokens,
+    })
+    .map_err(|error| fail("encode_failed", error.to_string()))?;
+    let bytes = canonical_json(&value).map_err(encode_error)?;
+    Ok(sha256_hex(&bytes))
+}
+
+/// Read a JSON document from a regular file with a hard byte cap before parsing.
+///
+/// Offline bundle/genesis/plan files are operator input: a huge or non-regular file must be named
+/// as a refusal without being read into memory first. `too_large_code` is returned when the file
+/// exceeds `max_bytes`.
+pub(super) fn read_capped_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    max_bytes: usize,
+    code: &'static str,
+    too_large_code: &'static str,
+    label: &str,
+) -> Result<T> {
+    let file = File::open(path).map_err(|error| {
+        fail(
+            code,
+            format!("cannot read the {label} {}: {error}", path.display()),
+        )
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        fail(
+            code,
+            format!("cannot inspect the {label} {}: {error}", path.display()),
+        )
+    })?;
+    if !metadata.is_file() {
+        return err(
+            code,
+            format!("the {label} {} is not a regular file", path.display()),
+        );
+    }
+    if metadata.len() > max_bytes as u64 {
+        return err(
+            too_large_code,
+            format!(
+                "the {label} {} is {} bytes, over the {max_bytes}-byte cap",
+                path.display(),
+                metadata.len()
+            ),
+        );
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            fail(
+                code,
+                format!("cannot read the {label} {}: {error}", path.display()),
+            )
+        })?;
+    if bytes.len() > max_bytes {
+        return err(
+            too_large_code,
+            format!(
+                "the {label} {} exceeds the {max_bytes}-byte cap",
+                path.display()
+            ),
+        );
+    }
+    serde_json::from_slice(&bytes).map_err(|error| {
+        fail(
+            code,
+            format!("the {label} {} is not valid JSON: {error}", path.display()),
+        )
+    })
+}
+
 /// Read a bundle file (shape only; call [`verify_bundle`] before trusting it).
 pub fn read_bundle(path: &Path) -> Result<Bundle> {
-    util::read_json(path, "bundle_unreadable", "migration bundle")
+    read_capped_json(
+        path,
+        MAX_BUNDLE_FILE_BYTES,
+        "bundle_unreadable",
+        "bundle_too_large",
+        "migration bundle",
+    )
+}
+
+/// Refuse to read or retire a 2.2.0 host data directory while the old host's recorded
+/// `device.port` still accepts local connections.
+///
+/// The migration tool holds no lock on the 2.2.0 control store: exporting while the host serves
+/// can capture a torn snapshot, and `import --retire-legacy` would move `control/` out from under
+/// it. A recorded port that answers a loopback connect is a hard refusal (`old_host_running`); a
+/// stopped host or an offline copy without a recorded port passes. When the tool runs on another
+/// machine, the operator's "stop the old host" flag-day barrier remains the control.
+pub fn ensure_old_host_stopped(data_dir: &Path) -> Result<()> {
+    let Some(port) = util::recorded_device_port(data_dir) else {
+        return Ok(());
+    };
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    match TcpStream::connect_timeout(&address, OLD_HOST_PROBE_TIMEOUT) {
+        Ok(stream) => {
+            drop(stream);
+            err(
+                "old_host_running",
+                format!(
+                    "the recorded 2.2.0 device port {port} in {} is accepting connections; stop the old host service and verify it is down before exporting or retiring its authority",
+                    data_dir.display()
+                ),
+            )
+        }
+        Err(_) => Ok(()),
+    }
 }
 
 /// Write a bundle file owner-only.
 pub fn write_bundle(path: &Path, bundle: &Bundle) -> Result<()> {
     let bytes = util::pretty_json(bundle)?;
     util::write_private_file(path, &bytes)
+}
+
+/// Cross-check a pre-cutover row's expiry against the exclusion reason recorded for its excluded
+/// token row, so rollback accounting cannot carry an expiry that contradicts why the token was
+/// left out of the hostless snapshot.
+fn check_exclusion_semantics(
+    reason: &str,
+    kind: &str,
+    expires_at_ms: Option<u64>,
+    exported_at_ms: u64,
+    token_id: &str,
+) -> Result<()> {
+    match reason {
+        EXCLUDED_DEVICE_KIND => {
+            if kind != "device" {
+                return err(
+                    "pre_cutover_mismatch",
+                    format!(
+                        "pre-cutover token {token_id} is excluded for {EXCLUDED_DEVICE_KIND} but its kind is {kind:?}, not \"device\""
+                    ),
+                );
+            }
+        }
+        EXCLUDED_EXPIRED => {
+            if kind != "fleet" {
+                return err(
+                    "pre_cutover_mismatch",
+                    format!(
+                        "pre-cutover token {token_id} is excluded for {EXCLUDED_EXPIRED} but its kind is {kind:?}, not \"fleet\""
+                    ),
+                );
+            }
+            if !matches!(expires_at_ms, Some(expiry) if expiry <= exported_at_ms) {
+                return err(
+                    "pre_cutover_mismatch",
+                    format!(
+                        "pre-cutover token {token_id} is excluded as expired but its expiry {expires_at_ms:?} is not at or before the export instant {exported_at_ms}"
+                    ),
+                );
+            }
+        }
+        EXCLUDED_STALE_EPOCH | EXCLUDED_LEGACY_EPOCH_NONE => {
+            if kind != "fleet" {
+                return err(
+                    "pre_cutover_mismatch",
+                    format!(
+                        "pre-cutover token {token_id} is excluded for {reason} but its kind is {kind:?}, not \"fleet\""
+                    ),
+                );
+            }
+        }
+        other => {
+            return err(
+                "invalid_exclusion_reason",
+                format!("unknown exclusion reason {other:?}"),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn normalize_id_list(field: &str, raw: &[String], code_dup: &'static str) -> Result<Vec<String>> {
@@ -573,8 +779,8 @@ fn map_tokens(
             .filter(|device| !members.contains(device.as_str()))
             .cloned()
             .collect();
-        let (final_scope, materialized_from) = if outside.is_empty() {
-            (scope_sorted.clone(), None)
+        let final_scope: Vec<String> = if outside.is_empty() {
+            scope_sorted.clone()
         } else if !materialize {
             return err(
                 "token_scope_non_member",
@@ -607,7 +813,7 @@ fn map_tokens(
                 old_scope: scope_sorted.clone(),
                 new_scope: narrowed.clone(),
             });
-            (narrowed, Some(scope_sorted.clone()))
+            narrowed
         };
 
         tokens.push(BundleToken {
@@ -671,6 +877,9 @@ pub fn export_bundle(options: &ExportOptions) -> Result<Bundle> {
         );
     }
 
+    // The old host must be stopped (or this must be an offline copy): reading `control/` while
+    // the 2.2.0 runtime serves can capture a torn snapshot.
+    ensure_old_host_stopped(&options.data_dir)?;
     let host = hoststore::read_host_store(&options.data_dir, options.audit_db.as_deref())?;
     if options.require_audit && host.audit.is_none() {
         return err(
@@ -847,15 +1056,24 @@ pub fn export_bundle(options: &ExportOptions) -> Result<Bundle> {
         },
         bundle_hash,
     };
-    verify_bundle(&bundle, Some(&signer_id))?;
+    verify_bundle(&bundle, &signer_id)?;
     Ok(bundle)
 }
 
 /// Verify a bundle's shape, hash, host signature and every mapping invariant.
 ///
-/// `expected_signer` pins the old host id when the operator knows it out of band (the runbook
-/// uses `group.json`'s hub id); `None` accepts the signed body's own host id.
-pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<BundleReport> {
+/// `expected_host_signer` is the old host device id the operator pinned out of band (the 2.2.0
+/// `control/group.json` `hub_device_id`, recorded before cutover). It is mandatory: the bundle's
+/// own `source.host_device_id` is signed by the same self-declared key, so accepting it without a
+/// pinned id would let any key authorize a bundle. A mismatch is refused
+/// (`bundle_signer_mismatch`) and a malformed pin is refused (`invalid_host_pubkey`).
+pub fn verify_bundle(bundle: &Bundle, expected_host_signer: &str) -> Result<BundleReport> {
+    if !is_id(expected_host_signer) {
+        return err(
+            "invalid_host_pubkey",
+            "the expected old host signer must be the old host's 64-lowercase-hex device id (control/group.json hub_device_id)",
+        );
+    }
     if bundle.format != BUNDLE_FORMAT {
         return err(
             "bundle_format",
@@ -870,6 +1088,15 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
     }
     let body = &bundle.body;
     let body_bytes = canonical_body_bytes(body)?;
+    if body_bytes.len() > MAX_BUNDLE_BODY_BYTES {
+        return err(
+            "bundle_too_large",
+            format!(
+                "the canonical bundle body is {} bytes, over the {MAX_BUNDLE_BODY_BYTES}-byte cap",
+                body_bytes.len()
+            ),
+        );
+    }
     let computed_hash = sha256_hex(&body_bytes);
     if computed_hash != bundle.bundle_hash {
         return err(
@@ -912,16 +1139,14 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
             "the old host's signature over the bundle body does not verify",
         );
     }
-    if let Some(expected) = expected_signer {
-        if bundle.signature.signer != expected {
-            return err(
-                "bundle_signer_mismatch",
-                format!(
-                    "the bundle is signed by {}, expected the old host {}",
-                    bundle.signature.signer, expected
-                ),
-            );
-        }
+    if bundle.signature.signer != expected_host_signer {
+        return err(
+            "bundle_signer_mismatch",
+            format!(
+                "the bundle is signed by {}, expected the old host {}",
+                bundle.signature.signer, expected_host_signer
+            ),
+        );
     }
 
     // ---- source facts ----
@@ -1146,7 +1371,28 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
             format!("more than {MAX_TOKENS} migrated tokens"),
         );
     }
+    let tokens_by_id: BTreeMap<&str, &BundleToken> = body
+        .tokens
+        .iter()
+        .map(|token| (token.id.as_str(), token))
+        .collect();
+    let excluded_by_id: BTreeMap<&str, &ExcludedToken> = body
+        .excluded_tokens
+        .iter()
+        .map(|token| (token.id.as_str(), token))
+        .collect();
+    let materialized_by_token: BTreeMap<&str, &MaterializedScope> = body
+        .materialized_legacy_scopes
+        .iter()
+        .map(|scope| (scope.token_id.as_str(), scope))
+        .collect();
 
+    if body.excluded_tokens.len() > MAX_BUNDLE_EXCLUDED_TOKENS {
+        return err(
+            "cap_exceeded",
+            format!("more than {MAX_BUNDLE_EXCLUDED_TOKENS} excluded tokens"),
+        );
+    }
     let mut previous: Option<&str> = None;
     for excluded in &body.excluded_tokens {
         if !is_id(&excluded.id) || !is_id(&excluded.token_hash) {
@@ -1162,6 +1408,12 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
                 "an excluded token kind is not device/fleet",
             );
         }
+        if normalize_token_name(&excluded.name).as_deref() != Some(excluded.name.as_str()) {
+            return err(
+                "invalid_token_name",
+                format!("excluded token {} has a non-normalized name", excluded.id),
+            );
+        }
         if !EXCLUSION_REASONS.contains(&excluded.reason.as_str()) {
             return err(
                 "invalid_exclusion_reason",
@@ -1172,6 +1424,15 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
             return err(
                 "token_scope_empty",
                 format!("excluded token {} has an empty scope", excluded.id),
+            );
+        }
+        if excluded.scope.len() > MAX_LEGACY_SCOPE_DEVICES {
+            return err(
+                "cap_exceeded",
+                format!(
+                    "excluded token {} names more than {MAX_LEGACY_SCOPE_DEVICES} devices",
+                    excluded.id
+                ),
             );
         }
         let mut previous_scope: Option<&str> = None;
@@ -1205,6 +1466,12 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
     }
 
     // Pre-cutover accounting is a bijection with migrated + excluded tokens.
+    if body.pre_cutover_tokens.len() > MAX_BUNDLE_PRE_CUTOVER_TOKENS {
+        return err(
+            "cap_exceeded",
+            format!("more than {MAX_BUNDLE_PRE_CUTOVER_TOKENS} pre-cutover tokens"),
+        );
+    }
     let mut previous: Option<&str> = None;
     let mut pre_ids: BTreeSet<&str> = BTreeSet::new();
     for pre in &body.pre_cutover_tokens {
@@ -1221,10 +1488,25 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
                 "a pre-cutover token kind is not device/fleet",
             );
         }
+        if normalize_token_name(&pre.name).as_deref() != Some(pre.name.as_str()) {
+            return err(
+                "invalid_token_name",
+                format!("pre-cutover token {} has a non-normalized name", pre.id),
+            );
+        }
         if pre.scope.is_empty() {
             return err(
                 "token_scope_empty",
                 format!("pre-cutover token {} has an empty scope", pre.id),
+            );
+        }
+        if pre.scope.len() > MAX_LEGACY_SCOPE_DEVICES {
+            return err(
+                "cap_exceeded",
+                format!(
+                    "pre-cutover token {} names more than {MAX_LEGACY_SCOPE_DEVICES} devices",
+                    pre.id
+                ),
             );
         }
         let mut previous_scope: Option<&str> = None;
@@ -1252,9 +1534,9 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
         if !pre_ids.insert(&pre.id) {
             return err("duplicate_token_id", "duplicate pre-cutover token id");
         }
-        let in_tokens = body.tokens.iter().any(|token| token.id == pre.id);
-        let in_excluded = body.excluded_tokens.iter().any(|token| token.id == pre.id);
-        if in_tokens == in_excluded {
+        let token_row = tokens_by_id.get(pre.id.as_str()).copied();
+        let excluded_row = excluded_by_id.get(pre.id.as_str()).copied();
+        if token_row.is_some() == excluded_row.is_some() {
             return err(
                 "pre_cutover_mismatch",
                 format!(
@@ -1263,31 +1545,72 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
                 ),
             );
         }
-        if in_tokens && !pre.migrated || in_excluded && pre.migrated {
+        if pre.migrated != token_row.is_some() {
             return err(
                 "pre_cutover_mismatch",
                 format!("pre-cutover token {} has the wrong migrated flag", pre.id),
             );
         }
-        let expected_hash = if in_tokens {
-            body.tokens
-                .iter()
-                .find(|token| token.id == pre.id)
-                .map(|token| token.token_hash.as_str())
+        if let Some(token) = token_row {
+            // Every field rollback relies on must agree with the migrated token row, including the
+            // materialized-scope narrowing when one was applied.
+            let expected_scope: &[String] = match materialized_by_token.get(pre.id.as_str()) {
+                Some(scope) => {
+                    if scope.old_scope != pre.scope || scope.new_scope != token.device_ids {
+                        return err(
+                            "pre_cutover_mismatch",
+                            format!(
+                                "pre-cutover token {} scope disagrees with its materialized legacy scope",
+                                pre.id
+                            ),
+                        );
+                    }
+                    &scope.old_scope
+                }
+                None => &token.device_ids,
+            };
+            if token.token_hash != pre.token_hash
+                || token.name != pre.name
+                || token.kind != pre.kind
+                || token.expires_at_ms != pre.expires_at_ms
+                || expected_scope != pre.scope.as_slice()
+            {
+                return err(
+                    "pre_cutover_mismatch",
+                    format!(
+                        "pre-cutover token {} metadata disagrees with its migrated token row",
+                        pre.id
+                    ),
+                );
+            }
         } else {
-            body.excluded_tokens
-                .iter()
-                .find(|token| token.id == pre.id)
-                .map(|token| token.token_hash.as_str())
-        };
-        if expected_hash != Some(pre.token_hash.as_str()) {
-            return err(
-                "pre_cutover_mismatch",
-                format!(
-                    "pre-cutover token {} hash disagrees with its token row",
-                    pre.id
-                ),
-            );
+            let Some(excluded) = excluded_row else {
+                // The bijection check above guarantees one row exists; keep the invariant explicit.
+                return err(
+                    "pre_cutover_mismatch",
+                    format!("pre-cutover token {} has no token row", pre.id),
+                );
+            };
+            if excluded.token_hash != pre.token_hash
+                || excluded.name != pre.name
+                || excluded.kind != pre.kind
+                || excluded.scope != pre.scope
+            {
+                return err(
+                    "pre_cutover_mismatch",
+                    format!(
+                        "pre-cutover token {} metadata disagrees with its excluded token row",
+                        pre.id
+                    ),
+                );
+            }
+            check_exclusion_semantics(
+                &excluded.reason,
+                &pre.kind,
+                pre.expires_at_ms,
+                body.exported_at_ms,
+                &pre.id,
+            )?;
         }
     }
     if pre_ids.len() != body.tokens.len() + body.excluded_tokens.len() {
@@ -1306,11 +1629,7 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
             );
         }
         previous = Some(&materialized.token_id);
-        let Some(token) = body
-            .tokens
-            .iter()
-            .find(|token| token.id == materialized.token_id)
-        else {
+        let Some(token) = tokens_by_id.get(materialized.token_id.as_str()).copied() else {
             return err(
                 "materialized_scope_unknown",
                 format!(
@@ -1334,6 +1653,17 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
                 "a materialized scope must be non-empty on both sides",
             );
         }
+        if materialized.old_scope.len() > MAX_LEGACY_SCOPE_DEVICES
+            || materialized.new_scope.len() > MAX_LEGACY_SCOPE_DEVICES
+        {
+            return err(
+                "cap_exceeded",
+                format!(
+                    "materialized scope for {} names more than {MAX_LEGACY_SCOPE_DEVICES} devices",
+                    materialized.token_id
+                ),
+            );
+        }
         if !materialized
             .new_scope
             .iter()
@@ -1355,6 +1685,7 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
 
     // The snapshot must be a valid state-core snapshot (the final authority on shape and caps).
     snapshot_from_bundle(body)?;
+    let rollback_metadata_digest = rollback_metadata_digest(body)?;
 
     Ok(BundleReport {
         bundle_hash: bundle.bundle_hash.clone(),
@@ -1367,6 +1698,7 @@ pub fn verify_bundle(bundle: &Bundle, expected_signer: Option<&str>) -> Result<B
         excluded_tokens: body.excluded_tokens.len(),
         pre_cutover_tokens: body.pre_cutover_tokens.len(),
         materialized_scopes: body.materialized_legacy_scopes.len(),
+        rollback_metadata_digest,
     })
 }
 

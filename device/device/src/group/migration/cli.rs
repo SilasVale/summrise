@@ -16,10 +16,10 @@ use std::process::ExitCode;
 
 use serde_json::{json, Value};
 
-use crate::group::fence::{FenceRecord, GroupPolicy};
+use crate::group::fence::GroupPolicy;
 
 use super::anchor;
-use super::bundle::{self, read_bundle, verify_bundle, ExportOptions, PreCutoverToken};
+use super::bundle::{self, read_bundle, verify_bundle, ExportOptions};
 use super::error::{MigrationError, Result};
 use super::genesis::{self, read_genesis, ImportOptions};
 use super::legacy;
@@ -28,6 +28,9 @@ use super::util;
 
 /// One command outcome: the JSON report and the process exit code.
 struct Outcome {
+    /// The report is printed in full by the handler; the process only consumes the exit code.
+    /// Kept so every handler returns a uniform outcome (and for future test assertions).
+    #[allow(dead_code)]
     report: Value,
     exit: u8,
 }
@@ -60,20 +63,31 @@ Migration subcommands:
                  [--allow-member-destructive <true|false>] [--invite-ttl-ms <ms>]
                  [--issuer <64hex>] [--host-key-file <path>] [--audit-db <path>]
                  [--require-audit] [--now-ms <ms>]
-  verify-bundle  --bundle <bundle.json> [--host-pubkey <64hex>]
-  prepare        --bundle <bundle.json> --out <genesis-unsigned.json>
+  verify-bundle  --bundle <bundle.json> --host-pubkey <64hex>
+  prepare        --bundle <bundle.json> --host-pubkey <64hex> --out <genesis-unsigned.json>
                  [--genesis-nonce <64hex>] [--as-of-ms <ms>] [--now-ms <ms>]
-  sign           --in <genesis.json> [--in <partial.json> ...] [--key-file <identity.key> ...]
-                 --out <genesis.json> [--require-complete]
-  build          --bundle <bundle.json> --key-file <identity.key> [--key-file ...]
+  sign           --in <genesis.json> [--in <partial.json> ...] --host-pubkey <64hex>
+                 [--key-file <identity.key> ...] --out <genesis.json> [--require-complete]
+  build          --bundle <bundle.json> --host-pubkey <64hex>
+                 --key-file <identity.key> [--key-file ...]
                  --out <genesis.json> [--genesis-nonce <64hex>] [--as-of-ms <ms>] [--now-ms <ms>]
-  verify         --genesis <genesis.json> [--allow-incomplete]
-  import         --genesis <genesis.json> --data <member-data> [--identity-key <path>]
+  verify         --genesis <genesis.json> --host-pubkey <64hex> [--allow-incomplete]
+  import         --genesis <genesis.json> --host-pubkey <64hex> --data <member-data>
+                 [--identity-key <path>]
                  [--retire-legacy <offline-backup-dir>] [--now-ms <ms>]
-  rollback-plan  --bundle <bundle.json> --genesis <genesis.json> --data <member-data>
-                 [--out <rollback-plan.json>] [--now-ms <ms>]
-  rollback-check --data <member-data> [--data <member-data> ...]
+  rollback-plan  --bundle <bundle.json> --genesis <genesis.json> --host-pubkey <64hex>
+                 --data <member-data> [--out <rollback-plan.json>] [--now-ms <ms>]
+  rollback-check --bundle <bundle.json> --genesis <genesis.json> --host-pubkey <64hex>
+                 --data <member-data> [--data <member-data> ...]
   inspect        --data <data-dir>
+
+Every bundle/genesis command requires --host-pubkey <64hex>: the old 2.2.0 host's device id
+(control/group.json hub_device_id) pinned out of band before cutover. A bundle signed by any other
+key, a swapped bundle, or pre-cutover/excluded metadata that differs from the admin-signed genesis
+bundle binding is refused. export-bundle and import refuse while the old host's recorded
+device.port is accepting connections; stop the 2.2.0 host first. rollback-check exits 1 while
+printing the report when a data directory is missing, has no readable identity, or still carries
+2.2.0 host-mode authority.
 
 Offline recovery-anchor subcommands (run on the offline medium, never on a runtime device):
   anchor-keygen  --out <offline-dir>
@@ -187,6 +201,22 @@ fn now_or_arg(args: &Args) -> std::result::Result<u64, CliError> {
     }
 }
 
+/// The pinned old-host device id required by every bundle/genesis command.
+///
+/// Obtained out of band from the pre-cutover 2.2.0 `control/group.json` (`hub_device_id`) and
+/// recorded with the cutover evidence; it is never read from the bundle being verified (a bundle
+/// signed by a self-declared host key would otherwise authorize itself).
+fn host_pubkey(args: &Args) -> std::result::Result<String, CliError> {
+    let raw = args.required("host-pubkey")?;
+    let trimmed = raw.trim();
+    if !util::is_id(trimmed) {
+        return usage(
+            "--host-pubkey must be the old host's 64-lowercase-hex device id (control/group.json hub_device_id)",
+        );
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn print_json(value: &Value) -> std::result::Result<(), CliError> {
     let text = serde_json::to_string_pretty(value).map_err(|error| {
         CliError::Refusal(MigrationError::new("encode_failed", error.to_string()))
@@ -224,10 +254,7 @@ fn cmd_export(args: &Args) -> std::result::Result<Outcome, CliError> {
             )))
         }
     };
-    let admins = match args.one("admins")? {
-        Some(csv) => Some(bundle::split_id_list(&csv)),
-        None => None,
-    };
+    let admins = args.one("admins")?.map(|csv| bundle::split_id_list(&csv));
     let min_admins = match args.one("min-admins")? {
         Some(raw) => parse_usize("min-admins", &raw)?,
         None => 3,
@@ -256,7 +283,7 @@ fn cmd_export(args: &Args) -> std::result::Result<Outcome, CliError> {
     };
     let exported = bundle::export_bundle(&options)?;
     bundle::write_bundle(&out, &exported)?;
-    let report = verify_bundle(&exported, Some(&exported.signature.signer))?;
+    let report = verify_bundle(&exported, &exported.signature.signer)?;
     print_json(&json!({
         "status": "exported",
         "out": out.display().to_string(),
@@ -279,8 +306,8 @@ fn cmd_export(args: &Args) -> std::result::Result<Outcome, CliError> {
 
 fn cmd_verify_bundle(args: &Args) -> std::result::Result<Outcome, CliError> {
     let path = PathBuf::from(args.required("bundle")?);
-    let expected = args.one("host-pubkey")?;
-    let report = genesis::verify_bundle_file(&path, expected.as_deref())?;
+    let expected = host_pubkey(args)?;
+    let report = genesis::verify_bundle_file(&path, &expected)?;
     print_json(
         &json!({"status": "valid", "bundle": path.display().to_string(), "report": report}),
     )?;
@@ -293,6 +320,7 @@ fn cmd_verify_bundle(args: &Args) -> std::result::Result<Outcome, CliError> {
 fn cmd_prepare(args: &Args) -> std::result::Result<Outcome, CliError> {
     let bundle_path = PathBuf::from(args.required("bundle")?);
     let out = PathBuf::from(args.required("out")?);
+    let expected = host_pubkey(args)?;
     let nonce = args.one("genesis-nonce")?;
     let as_of_ms = match args.one("as-of-ms")? {
         Some(raw) => Some(parse_u64("as-of-ms", &raw)?),
@@ -300,9 +328,10 @@ fn cmd_prepare(args: &Args) -> std::result::Result<Outcome, CliError> {
     };
     let now_ms = now_or_arg(args)?;
     let bundle = read_bundle(&bundle_path)?;
-    let prepared = genesis::prepare_genesis(&bundle, nonce.as_deref(), as_of_ms, now_ms)?;
+    let prepared =
+        genesis::prepare_genesis(&bundle, &expected, nonce.as_deref(), as_of_ms, now_ms)?;
     genesis::write_genesis(&out, &prepared)?;
-    let report = genesis::verify_genesis(&prepared, false)?;
+    let report = genesis::verify_genesis(&prepared, &expected, false)?;
     print_json(&json!({
         "status": "prepared",
         "out": out.display().to_string(),
@@ -323,6 +352,7 @@ fn cmd_sign(args: &Args) -> std::result::Result<Outcome, CliError> {
         return usage("at least one --in genesis file is required");
     }
     let out = PathBuf::from(args.required("out")?);
+    let expected = host_pubkey(args)?;
     let key_files = args.many("key-file");
     let mut inputs = Vec::with_capacity(inputs_raw.len());
     for path in &inputs_raw {
@@ -332,9 +362,9 @@ fn cmd_sign(args: &Args) -> std::result::Result<Outcome, CliError> {
     for path in &key_files {
         keys.push(genesis::read_admin_key(&PathBuf::from(path))?);
     }
-    let signed = genesis::sign_genesis(&inputs, &keys, args.flag("require-complete"))?;
+    let signed = genesis::sign_genesis(&inputs, &expected, &keys, args.flag("require-complete"))?;
     genesis::write_genesis(&out, &signed)?;
-    let report = genesis::verify_genesis(&signed, false)?;
+    let report = genesis::verify_genesis(&signed, &expected, false)?;
     print_json(&json!({
         "status": if report.complete { "signed" } else { "partial" },
         "out": out.display().to_string(),
@@ -349,6 +379,7 @@ fn cmd_sign(args: &Args) -> std::result::Result<Outcome, CliError> {
 fn cmd_build(args: &Args) -> std::result::Result<Outcome, CliError> {
     let bundle_path = PathBuf::from(args.required("bundle")?);
     let out = PathBuf::from(args.required("out")?);
+    let expected = host_pubkey(args)?;
     let key_files = args.many("key-file");
     if key_files.is_empty() {
         return usage("at least one --key-file is required for build");
@@ -364,9 +395,16 @@ fn cmd_build(args: &Args) -> std::result::Result<Outcome, CliError> {
     for path in &key_files {
         keys.push(genesis::read_admin_key(&PathBuf::from(path))?);
     }
-    let genesis = genesis::build_genesis(&bundle, &keys, nonce.as_deref(), as_of_ms, now_ms)?;
+    let genesis = genesis::build_genesis(
+        &bundle,
+        &expected,
+        &keys,
+        nonce.as_deref(),
+        as_of_ms,
+        now_ms,
+    )?;
     genesis::write_genesis(&out, &genesis)?;
-    let report = genesis::verify_genesis(&genesis, true)?;
+    let report = genesis::verify_genesis(&genesis, &expected, true)?;
     print_json(&json!({
         "status": "built",
         "out": out.display().to_string(),
@@ -380,8 +418,9 @@ fn cmd_build(args: &Args) -> std::result::Result<Outcome, CliError> {
 
 fn cmd_verify(args: &Args) -> std::result::Result<Outcome, CliError> {
     let path = PathBuf::from(args.required("genesis")?);
+    let expected = host_pubkey(args)?;
     let genesis = read_genesis(&path)?;
-    let report = genesis::verify_genesis(&genesis, !args.flag("allow-incomplete"))?;
+    let report = genesis::verify_genesis(&genesis, &expected, !args.flag("allow-incomplete"))?;
     print_json(
         &json!({"status": "valid", "genesis": path.display().to_string(), "report": report}),
     )?;
@@ -394,6 +433,7 @@ fn cmd_verify(args: &Args) -> std::result::Result<Outcome, CliError> {
 fn cmd_import(args: &Args) -> std::result::Result<Outcome, CliError> {
     let genesis_path = PathBuf::from(args.required("genesis")?);
     let data_dir = PathBuf::from(args.required("data")?);
+    let expected = host_pubkey(args)?;
     let genesis = read_genesis(&genesis_path)?;
     let options = ImportOptions {
         data_dir,
@@ -401,7 +441,7 @@ fn cmd_import(args: &Args) -> std::result::Result<Outcome, CliError> {
         retire_legacy: args.one("retire-legacy")?.map(PathBuf::from),
         now_ms: now_or_arg(args)?,
     };
-    let report = genesis::import_genesis(&genesis, &options)?;
+    let report = genesis::import_genesis(&genesis, &expected, &options)?;
     print_json(&json!({"status": "imported", "report": report}))?;
     Ok(Outcome {
         report: json!({"status": "imported"}),
@@ -413,10 +453,11 @@ fn cmd_rollback_plan(args: &Args) -> std::result::Result<Outcome, CliError> {
     let bundle_path = PathBuf::from(args.required("bundle")?);
     let genesis_path = PathBuf::from(args.required("genesis")?);
     let data_dir = PathBuf::from(args.required("data")?);
+    let expected = host_pubkey(args)?;
     let now_ms = now_or_arg(args)?;
     let bundle = read_bundle(&bundle_path)?;
     let genesis = read_genesis(&genesis_path)?;
-    let plan = rollback::build_rollback_plan(&bundle, &genesis, &data_dir, now_ms)?;
+    let plan = rollback::build_rollback_plan(&bundle, &genesis, &expected, &data_dir, now_ms)?;
     let written = match args.one("out")? {
         Some(path) => {
             let path = PathBuf::from(path);
@@ -433,17 +474,21 @@ fn cmd_rollback_plan(args: &Args) -> std::result::Result<Outcome, CliError> {
 }
 
 fn cmd_rollback_check(args: &Args) -> std::result::Result<Outcome, CliError> {
+    let bundle_path = PathBuf::from(args.required("bundle")?);
+    let genesis_path = PathBuf::from(args.required("genesis")?);
+    let expected = host_pubkey(args)?;
     let dirs: Vec<PathBuf> = args.many("data").into_iter().map(PathBuf::from).collect();
     if dirs.is_empty() {
         return usage("at least one --data directory is required");
     }
-    let report = rollback::rollback_check(&dirs);
-    print_json(
-        &json!({"status": if report.clean { "clean" } else { "host_mode_present" }, "report": report}),
-    )?;
+    let bundle = read_bundle(&bundle_path)?;
+    let genesis = read_genesis(&genesis_path)?;
+    let report = rollback::rollback_check(&dirs, &bundle, &genesis, &expected)?;
+    let status = if report.clean { "clean" } else { "not_clean" };
+    print_json(&json!({"status": status, "report": report}))?;
     let exit = if report.clean { 0 } else { 1 };
     Ok(Outcome {
-        report: json!({"status": if report.clean { "clean" } else { "host_mode_present" }}),
+        report: json!({"status": status}),
         exit,
     })
 }
@@ -606,13 +651,24 @@ fn dispatch(args: &[OsString]) -> std::result::Result<Outcome, CliError> {
         "prepare" => {
             let parsed = parse_args(
                 rest,
-                &["bundle", "out", "genesis-nonce", "as-of-ms", "now-ms"],
+                &[
+                    "bundle",
+                    "host-pubkey",
+                    "out",
+                    "genesis-nonce",
+                    "as-of-ms",
+                    "now-ms",
+                ],
                 &[],
             )?;
             cmd_prepare(&parsed)
         }
         "sign" => {
-            let parsed = parse_args(rest, &["in", "key-file", "out"], &["require-complete"])?;
+            let parsed = parse_args(
+                rest,
+                &["in", "host-pubkey", "key-file", "out"],
+                &["require-complete"],
+            )?;
             cmd_sign(&parsed)
         }
         "build" => {
@@ -620,6 +676,7 @@ fn dispatch(args: &[OsString]) -> std::result::Result<Outcome, CliError> {
                 rest,
                 &[
                     "bundle",
+                    "host-pubkey",
                     "key-file",
                     "out",
                     "genesis-nonce",
@@ -631,23 +688,34 @@ fn dispatch(args: &[OsString]) -> std::result::Result<Outcome, CliError> {
             cmd_build(&parsed)
         }
         "verify" => {
-            let parsed = parse_args(rest, &["genesis"], &["allow-incomplete"])?;
+            let parsed = parse_args(rest, &["genesis", "host-pubkey"], &["allow-incomplete"])?;
             cmd_verify(&parsed)
         }
         "import" => {
             let parsed = parse_args(
                 rest,
-                &["genesis", "data", "identity-key", "retire-legacy", "now-ms"],
+                &[
+                    "genesis",
+                    "host-pubkey",
+                    "data",
+                    "identity-key",
+                    "retire-legacy",
+                    "now-ms",
+                ],
                 &[],
             )?;
             cmd_import(&parsed)
         }
         "rollback-plan" => {
-            let parsed = parse_args(rest, &["bundle", "genesis", "data", "now-ms", "out"], &[])?;
+            let parsed = parse_args(
+                rest,
+                &["bundle", "genesis", "host-pubkey", "data", "now-ms", "out"],
+                &[],
+            )?;
             cmd_rollback_plan(&parsed)
         }
         "rollback-check" => {
-            let parsed = parse_args(rest, &["data"], &[])?;
+            let parsed = parse_args(rest, &["bundle", "genesis", "host-pubkey", "data"], &[])?;
             cmd_rollback_check(&parsed)
         }
         "inspect" => {

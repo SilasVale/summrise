@@ -39,23 +39,23 @@ use super::legacy::{
 use super::rollback;
 use super::util::{self, key_id};
 
-const NOW: u64 = 1_800_000_000_000;
-const AS_OF: u64 = NOW + 5_000;
-const WORKSPACE: &str = "427b2801d9877324791cb743600910d0";
+pub(super) const NOW: u64 = 1_800_000_000_000;
+pub(super) const AS_OF: u64 = NOW + 5_000;
+pub(super) const WORKSPACE: &str = "427b2801d9877324791cb743600910d0";
 
-fn key(seed: u8) -> SigningKey {
+pub(super) fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-fn id_of(key: &SigningKey) -> String {
+pub(super) fn id_of(key: &SigningKey) -> String {
     key_id(key)
 }
 
-fn ids(keys: &[&SigningKey]) -> Vec<String> {
+pub(super) fn ids(keys: &[&SigningKey]) -> Vec<String> {
     keys.iter().map(|key| id_of(key)).collect()
 }
 
-fn write_private(path: &Path, bytes: &[u8]) {
+pub(super) fn write_private(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("fixture directory");
     }
@@ -67,21 +67,21 @@ fn write_private(path: &Path, bytes: &[u8]) {
     }
 }
 
-fn write_seed(path: &Path, key: &SigningKey) {
+pub(super) fn write_seed(path: &Path, key: &SigningKey) {
     write_private(
         path,
         format!("{}\n", util::encode_hex(&key.to_bytes())).as_bytes(),
     );
 }
 
-fn write_json(path: &Path, value: &Value) {
+pub(super) fn write_json(path: &Path, value: &Value) {
     write_private(
         path,
         format!("{}\n", serde_json::to_string_pretty(value).expect("json")).as_bytes(),
     );
 }
 
-fn expect_err<T: std::fmt::Debug>(result: Result<T>, code: &str) -> MigrationError {
+pub(super) fn expect_err<T: std::fmt::Debug>(result: Result<T>, code: &str) -> MigrationError {
     match result {
         Ok(value) => panic!("expected refusal {code}, got Ok({value:?})"),
         Err(error) => {
@@ -91,18 +91,18 @@ fn expect_err<T: std::fmt::Debug>(result: Result<T>, code: &str) -> MigrationErr
     }
 }
 
-fn read_ledger(data_dir: &Path) -> Ledger {
+pub(super) fn read_ledger(data_dir: &Path) -> Ledger {
     HostlessStore::new(data_dir)
         .load()
         .expect("ledger readable")
         .expect("ledger present")
 }
 
-fn token_id(name: &str) -> String {
+pub(super) fn token_id(name: &str) -> String {
     util::sha256_hex(format!("fixture-token-id:{name}").as_bytes())
 }
 
-fn token_hash(name: &str) -> String {
+pub(super) fn token_hash(name: &str) -> String {
     util::sha256_hex(format!("fixture-token-hash:{name}").as_bytes())
 }
 
@@ -110,21 +110,21 @@ fn token_hash(name: &str) -> String {
 /// stale `DESKTOP-CPH4KB2` rows in `devices.json`, three admins after pre-promotion, a fleet
 /// token with plugin tools, a future-expiring token, a legacy no-epoch fleet token, an expired
 /// token and a `device`-kind token. Keys are deterministic test seeds, never canary keys.
-struct HostFixture {
-    dir: TempDir,
-    data: PathBuf,
-    now_ms: u64,
-    workspace: String,
-    hub: SigningKey,
-    nine: SigningKey,
-    eight: SigningKey,
-    cph: SigningKey,
-    cph2: SigningKey,
-    anchor: SigningKey,
+pub(super) struct HostFixture {
+    pub(super) dir: TempDir,
+    pub(super) data: PathBuf,
+    pub(super) now_ms: u64,
+    pub(super) workspace: String,
+    pub(super) hub: SigningKey,
+    pub(super) nine: SigningKey,
+    pub(super) eight: SigningKey,
+    pub(super) cph: SigningKey,
+    pub(super) cph2: SigningKey,
+    pub(super) anchor: SigningKey,
 }
 
 impl HostFixture {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let dir = TempDir::new(label);
         let data = dir.join("data");
         let fixture = Self {
@@ -190,23 +190,23 @@ impl HostFixture {
         fixture
     }
 
-    fn hub_id(&self) -> String {
+    pub(super) fn hub_id(&self) -> String {
         id_of(&self.hub)
     }
 
-    fn nine_id(&self) -> String {
+    pub(super) fn nine_id(&self) -> String {
         id_of(&self.nine)
     }
 
-    fn eight_id(&self) -> String {
+    pub(super) fn eight_id(&self) -> String {
         id_of(&self.eight)
     }
 
-    fn cph_id(&self) -> String {
+    pub(super) fn cph_id(&self) -> String {
         id_of(&self.cph)
     }
 
-    fn cph2_id(&self) -> String {
+    pub(super) fn cph2_id(&self) -> String {
         id_of(&self.cph2)
     }
 
@@ -215,11 +215,11 @@ impl HostFixture {
         5
     }
 
-    fn anchor_pub(&self) -> String {
+    pub(super) fn anchor_pub(&self) -> String {
         id_of(&self.anchor)
     }
 
-    fn write_workspace(&self, epoch: u64) {
+    pub(super) fn write_workspace(&self, epoch: u64) {
         write_json(
             &self.data.join("control/workspace.json"),
             &json!({
@@ -231,7 +231,7 @@ impl HostFixture {
         );
     }
 
-    fn write_group(&self, admins: &[&SigningKey], members: &[&SigningKey]) {
+    pub(super) fn write_group(&self, admins: &[&SigningKey], members: &[&SigningKey]) {
         let admin_ids: Vec<String> = ids(admins);
         let mut roles = BTreeMap::new();
         for member in members {
@@ -266,7 +266,7 @@ impl HostFixture {
         );
     }
 
-    fn write_devices(&self, rows: &[(&SigningKey, &str)]) {
+    pub(super) fn write_devices(&self, rows: &[(&SigningKey, &str)]) {
         let values: Vec<Value> = rows
             .iter()
             .map(|(key, name)| {
@@ -288,7 +288,7 @@ impl HostFixture {
         );
     }
 
-    fn fleet_row(
+    pub(super) fn fleet_row(
         &self,
         name: &str,
         scope: &[&SigningKey],
@@ -313,7 +313,7 @@ impl HostFixture {
         })
     }
 
-    fn device_row(
+    pub(super) fn device_row(
         &self,
         name: &str,
         device: &SigningKey,
@@ -337,7 +337,7 @@ impl HostFixture {
         })
     }
 
-    fn default_tokens(&self) -> Vec<Value> {
+    pub(super) fn default_tokens(&self) -> Vec<Value> {
         vec![
             self.fleet_row(
                 "work-dsh-mcp",
@@ -388,21 +388,14 @@ impl HostFixture {
         ]
     }
 
-    fn write_tokens(&self, rows: &[Value]) {
+    pub(super) fn write_tokens(&self, rows: &[Value]) {
         write_json(
             &self.data.join("control/tokens.json"),
             &Value::Array(rows.to_vec()),
         );
     }
 
-    fn write_raw_group(&self, doc: &GroupDoc) {
-        write_json(
-            &self.data.join("control/group.json"),
-            &serde_json::to_value(doc).expect("doc json"),
-        );
-    }
-
-    fn options(&self, allowlist: &[&SigningKey]) -> ExportOptions {
+    pub(super) fn options(&self, allowlist: &[&SigningKey]) -> ExportOptions {
         ExportOptions {
             data_dir: self.data.clone(),
             allowlist: ids(allowlist),
@@ -419,14 +412,15 @@ impl HostFixture {
         }
     }
 
-    fn export_default(&self) -> Bundle {
+    pub(super) fn export_default(&self) -> Bundle {
         export_bundle(&self.options(&[&self.hub, &self.nine, &self.eight])).expect("export")
     }
 
-    fn build(&self, bundle: &Bundle) -> GenesisFile {
+    pub(super) fn build(&self, bundle: &Bundle) -> GenesisFile {
         let keys = vec![self.hub.clone(), self.nine.clone(), self.eight.clone()];
         genesis::build_genesis(
             bundle,
+            &self.hub_id(),
             &keys,
             Some(&"ab".repeat(32)),
             Some(AS_OF),
@@ -436,7 +430,12 @@ impl HostFixture {
     }
 }
 
-fn member_data(dir: &TempDir, label: &str, key: &SigningKey, host_client: bool) -> PathBuf {
+pub(super) fn member_data(
+    dir: &TempDir,
+    label: &str,
+    key: &SigningKey,
+    host_client: bool,
+) -> PathBuf {
     let data = dir.join(label);
     fs::create_dir_all(&data).expect("member data");
     write_seed(&data.join("identity.key"), key);
@@ -463,7 +462,7 @@ fn work_console_pointer(data: &Path) {
     );
 }
 
-fn import_options(data: &Path, retire: Option<PathBuf>) -> ImportOptions {
+pub(super) fn import_options(data: &Path, retire: Option<PathBuf>) -> ImportOptions {
     ImportOptions {
         data_dir: data.to_path_buf(),
         identity_key_file: None,
@@ -480,7 +479,7 @@ fn import_options(data: &Path, retire: Option<PathBuf>) -> ImportOptions {
 fn export_builds_canary_shaped_bundle_and_verifies() {
     let fixture = HostFixture::new("export-shape");
     let bundle = fixture.export_default();
-    let report = verify_bundle(&bundle, Some(&fixture.hub_id())).expect("bundle verifies");
+    let report = verify_bundle(&bundle, &fixture.hub_id()).expect("bundle verifies");
 
     assert_eq!(bundle.format, bundle::BUNDLE_FORMAT);
     assert_eq!(bundle.version, bundle::BUNDLE_VERSION);
@@ -788,7 +787,7 @@ fn export_refuses_zero_scope_and_non_member_scope_unless_materialized() {
         sorted
     });
     assert_eq!(record.new_scope, vec![fixture.nine_id()]);
-    verify_bundle(&bundle, Some(&fixture.hub_id())).expect("materialized bundle verifies");
+    verify_bundle(&bundle, &fixture.hub_id()).expect("materialized bundle verifies");
 
     // A token scoped only to non-members cannot be materialized to a non-empty scope.
     let mut cph_only = fixture.fleet_row(
@@ -1056,7 +1055,7 @@ fn epoch_two_mapping_excludes_stale_legacy_none_and_device_rows() {
     let snapshot = snapshot_from_bundle(&bundle.body).expect("snapshot");
     assert_eq!(snapshot.epoch, 2);
     assert!(snapshot.tokens.iter().all(|token| token.epoch == 2));
-    verify_bundle(&bundle, Some(&fixture.hub_id())).expect("epoch 2 bundle verifies");
+    verify_bundle(&bundle, &fixture.hub_id()).expect("epoch 2 bundle verifies");
 }
 
 #[test]
@@ -1147,7 +1146,8 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
 
     // Prepare: unsigned, nonce-derived group id, reported admins, incomplete.
     let unsigned =
-        genesis::prepare_genesis(&bundle, Some(&nonce), Some(AS_OF), NOW).expect("prepare");
+        genesis::prepare_genesis(&bundle, &fixture.hub_id(), Some(&nonce), Some(AS_OF), NOW)
+            .expect("prepare");
     assert_eq!(
         unsigned.fence.genesis_nonce.as_deref(),
         Some(nonce.as_str())
@@ -1164,22 +1164,24 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     assert_eq!(unsigned.fence.snapshot.epoch, 1);
     assert_eq!(unsigned.fence.snapshot.tokens.len(), 3);
     assert!(unsigned.fence.signatures.is_empty());
-    let incomplete =
-        genesis::verify_genesis(&unsigned, false).expect("unsigned verifies as incomplete");
+    let incomplete = genesis::verify_genesis(&unsigned, &fixture.hub_id(), false)
+        .expect("unsigned verifies as incomplete");
     assert!(!incomplete.complete);
     expect_err(
-        genesis::verify_genesis(&unsigned, true),
+        genesis::verify_genesis(&unsigned, &fixture.hub_id(), true),
         "incomplete_genesis",
     );
 
     // A default random nonce produces a distinct group id.
-    let random = genesis::prepare_genesis(&bundle, None, Some(AS_OF), NOW).expect("random nonce");
+    let random = genesis::prepare_genesis(&bundle, &fixture.hub_id(), None, Some(AS_OF), NOW)
+        .expect("random nonce");
     assert_ne!(random.genesis_nonce, unsigned.genesis_nonce);
     assert_ne!(random.group_id, unsigned.group_id);
 
     // Build uses the state core's build_genesis and asserts equality with the prepared fence.
     let built = genesis::build_genesis(
         &bundle,
+        &fixture.hub_id(),
         &[
             fixture.hub.clone(),
             fixture.nine.clone(),
@@ -1193,7 +1195,8 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     assert_eq!(built.fence.id, unsigned.fence.id);
     assert_eq!(built.group_id, unsigned.group_id);
     assert_eq!(built.fence.genesis_nonce, unsigned.fence.genesis_nonce);
-    let report = genesis::verify_genesis(&built, true).expect("complete genesis verifies");
+    let report = genesis::verify_genesis(&built, &fixture.hub_id(), true)
+        .expect("complete genesis verifies");
     assert!(report.complete);
     assert_eq!(report.signers, report.admins);
     assert_eq!(report.admins.len(), 3);
@@ -1206,6 +1209,7 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     expect_err(
         genesis::build_genesis(
             &bundle,
+            &fixture.hub_id(),
             &[fixture.hub.clone(), fixture.nine.clone()],
             Some(&nonce),
             Some(AS_OF),
@@ -1217,6 +1221,7 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     expect_err(
         genesis::build_genesis(
             &bundle,
+            &fixture.hub_id(),
             &[
                 fixture.hub.clone(),
                 fixture.nine.clone(),
@@ -1232,7 +1237,11 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
 
     // Import on the old hub data dir first refuses while 2.2.0 authority is live...
     let error = expect_err(
-        genesis::import_genesis(&built, &import_options(&fixture.data, None)),
+        genesis::import_genesis(
+            &built,
+            &fixture.hub_id(),
+            &import_options(&fixture.data, None),
+        ),
         "legacy_authority_present",
     );
     assert!(error.detail.contains("control/group.json"));
@@ -1240,9 +1249,12 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
 
     // ...then retires the old authority into the offline backup and writes the ledger.
     let backup = fixture.dir.join("offline-backup");
-    let imported =
-        genesis::import_genesis(&built, &import_options(&fixture.data, Some(backup.clone())))
-            .expect("import on hub");
+    let imported = genesis::import_genesis(
+        &built,
+        &fixture.hub_id(),
+        &import_options(&fixture.data, Some(backup.clone())),
+    )
+    .expect("import on hub");
     assert_eq!(imported.status, "imported");
     assert_eq!(imported.device_id, fixture.hub_id());
     assert_eq!(imported.group_id, report.group_id);
@@ -1303,8 +1315,12 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
 
     // Re-import is idempotent and leaves the ledger bytes identical.
     let before = fs::read(&ledger_path).expect("ledger");
-    let again =
-        genesis::import_genesis(&built, &import_options(&fixture.data, None)).expect("idempotent");
+    let again = genesis::import_genesis(
+        &built,
+        &fixture.hub_id(),
+        &import_options(&fixture.data, None),
+    )
+    .expect("idempotent");
     assert_eq!(again.status, "already_imported");
     assert_eq!(fs::read(&ledger_path).expect("ledger"), before);
 
@@ -1315,6 +1331,7 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     let backup_nine = members.join("9vh-backup");
     let nine_report = genesis::import_genesis(
         &built,
+        &fixture.hub_id(),
         &import_options(&nine_data, Some(backup_nine.clone())),
     )
     .expect("9vh import");
@@ -1322,8 +1339,12 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     assert_eq!(nine_report.device_id, fixture.nine_id());
     assert!(backup_nine.join("group-client.json").is_file());
     assert!(nine_data.join("identity.key").is_file());
-    let eight_report =
-        genesis::import_genesis(&built, &import_options(&eight_data, None)).expect("84t import");
+    let eight_report = genesis::import_genesis(
+        &built,
+        &fixture.hub_id(),
+        &import_options(&eight_data, None),
+    )
+    .expect("84t import");
     assert_eq!(eight_report.device_id, fixture.eight_id());
     assert_eq!(read_ledger(&nine_data).genesis_id(), report.genesis_id);
     assert_eq!(read_ledger(&eight_data).genesis_id(), report.genesis_id);
@@ -1331,13 +1352,21 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     // Non-member import refused; missing identity refused.
     let stray_data = member_data(&members, "stray", &key(0x77), false);
     expect_err(
-        genesis::import_genesis(&built, &import_options(&stray_data, None)),
+        genesis::import_genesis(
+            &built,
+            &fixture.hub_id(),
+            &import_options(&stray_data, None),
+        ),
         "import_device_not_member",
     );
     let no_identity = members.join("no-identity");
     fs::create_dir_all(&no_identity).expect("dir");
     expect_err(
-        genesis::import_genesis(&built, &import_options(&no_identity, None)),
+        genesis::import_genesis(
+            &built,
+            &fixture.hub_id(),
+            &import_options(&no_identity, None),
+        ),
         "identity_missing",
     );
 
@@ -1345,6 +1374,7 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     let other_nonce = "cd".repeat(32);
     let other = genesis::build_genesis(
         &bundle,
+        &fixture.hub_id(),
         &[
             fixture.hub.clone(),
             fixture.nine.clone(),
@@ -1356,7 +1386,11 @@ fn genesis_prepare_sign_build_and_import_roundtrip() {
     )
     .expect("other genesis");
     expect_err(
-        genesis::import_genesis(&other, &import_options(&fixture.data, None)),
+        genesis::import_genesis(
+            &other,
+            &fixture.hub_id(),
+            &import_options(&fixture.data, None),
+        ),
         "hostless_state_exists",
     );
     assert_eq!(fs::read(&ledger_path).expect("ledger"), before);
@@ -1378,20 +1412,36 @@ fn genesis_multi_admin_sign_assembly_and_refusals() {
     let bundle = fixture.export_default();
     let nonce = "ef".repeat(32);
     let unsigned =
-        genesis::prepare_genesis(&bundle, Some(&nonce), Some(AS_OF), NOW).expect("prepare");
+        genesis::prepare_genesis(&bundle, &fixture.hub_id(), Some(&nonce), Some(AS_OF), NOW)
+            .expect("prepare");
 
     // Each admin signs their own copy locally (no private keys leave the machine).
-    let hub_partial = genesis::sign_genesis(&[unsigned.clone()], &[fixture.hub.clone()], false)
-        .expect("hub sign");
+    let hub_partial = genesis::sign_genesis(
+        &[unsigned.clone()],
+        &fixture.hub_id(),
+        &[fixture.hub.clone()],
+        false,
+    )
+    .expect("hub sign");
     assert!(
-        !genesis::verify_genesis(&hub_partial, false)
+        !genesis::verify_genesis(&hub_partial, &fixture.hub_id(), false)
             .expect("partial verify")
             .complete
     );
-    let nine_partial = genesis::sign_genesis(&[unsigned.clone()], &[fixture.nine.clone()], false)
-        .expect("nine sign");
-    let eight_partial = genesis::sign_genesis(&[unsigned.clone()], &[fixture.eight.clone()], false)
-        .expect("eight sign");
+    let nine_partial = genesis::sign_genesis(
+        &[unsigned.clone()],
+        &fixture.hub_id(),
+        &[fixture.nine.clone()],
+        false,
+    )
+    .expect("nine sign");
+    let eight_partial = genesis::sign_genesis(
+        &[unsigned.clone()],
+        &fixture.hub_id(),
+        &[fixture.eight.clone()],
+        false,
+    )
+    .expect("eight sign");
 
     // Three partials merge into a complete, core-validated genesis.
     let merged = genesis::sign_genesis(
@@ -1401,46 +1451,62 @@ fn genesis_multi_admin_sign_assembly_and_refusals() {
             nine_partial.clone(),
             eight_partial.clone(),
         ],
+        &fixture.hub_id(),
         &[],
         true,
     )
     .expect("merge");
-    let report = genesis::verify_genesis(&merged, true).expect("merged verifies");
+    let report =
+        genesis::verify_genesis(&merged, &fixture.hub_id(), true).expect("merged verifies");
     assert!(report.complete);
     assert_eq!(report.signers, report.admins);
 
     // Merging the same partial twice is idempotent.
-    let idempotent = genesis::sign_genesis(&[merged.clone(), hub_partial.clone()], &[], true)
-        .expect("idempotent merge");
+    let idempotent = genesis::sign_genesis(
+        &[merged.clone(), hub_partial.clone()],
+        &fixture.hub_id(),
+        &[],
+        true,
+    )
+    .expect("idempotent merge");
     assert_eq!(idempotent.fence.id, merged.fence.id);
     assert_eq!(idempotent.fence.signatures.len(), 3);
 
     // Requiring completeness on an incomplete set is a named refusal.
     expect_err(
-        genesis::sign_genesis(&[hub_partial.clone()], &[], true),
+        genesis::sign_genesis(&[hub_partial.clone()], &fixture.hub_id(), &[], true),
         "incomplete_genesis",
     );
 
     // A key that is not an admin is refused.
     expect_err(
-        genesis::sign_genesis(&[unsigned.clone()], &[key(0x77)], false),
+        genesis::sign_genesis(&[unsigned.clone()], &fixture.hub_id(), &[key(0x77)], false),
         "signer_not_admin",
     );
 
     // A tampered signature on an input file is refused before any merge.
     let mut tampered = hub_partial.clone();
     tampered.fence.signatures[0].sig = "11".repeat(64);
-    expect_err(genesis::verify_genesis(&tampered, false), "bad_signature");
     expect_err(
-        genesis::sign_genesis(&[unsigned.clone(), tampered], &[], false),
+        genesis::verify_genesis(&tampered, &fixture.hub_id(), false),
+        "bad_signature",
+    );
+    expect_err(
+        genesis::sign_genesis(&[unsigned.clone(), tampered], &fixture.hub_id(), &[], false),
         "bad_signature",
     );
 
     // Inputs from different nonces cannot be merged.
-    let other = genesis::prepare_genesis(&bundle, Some(&"12".repeat(32)), Some(AS_OF), NOW)
-        .expect("other prepare");
+    let other = genesis::prepare_genesis(
+        &bundle,
+        &fixture.hub_id(),
+        Some(&"12".repeat(32)),
+        Some(AS_OF),
+        NOW,
+    )
+    .expect("other prepare");
     expect_err(
-        genesis::sign_genesis(&[unsigned.clone(), other], &[], false),
+        genesis::sign_genesis(&[unsigned.clone(), other], &fixture.hub_id(), &[], false),
         "genesis_mismatch",
     );
 }
@@ -1459,7 +1525,7 @@ fn genesis_refuses_mismatched_snapshot_and_signatures() {
     tampered.group_id = tampered.fence.group_id.clone();
     tampered.fence.id = tampered.fence.compute_id().expect("id");
     expect_err(
-        genesis::verify_genesis(&tampered, true),
+        genesis::verify_genesis(&tampered, &fixture.hub_id(), true),
         "snapshot_mismatch",
     );
 
@@ -1470,20 +1536,23 @@ fn genesis_refuses_mismatched_snapshot_and_signatures() {
     });
     let mut swapped = genesis.clone();
     swapped.bundle = other_bundle;
-    expect_err(genesis::verify_genesis(&swapped, true), "snapshot_mismatch");
+    expect_err(
+        genesis::verify_genesis(&swapped, &fixture.hub_id(), true),
+        "snapshot_mismatch",
+    );
 
     // A tampered nonce/group id pair is caught by the core derivation.
     let mut bad_nonce = genesis.clone();
     bad_nonce.genesis_nonce = "99".repeat(32);
     expect_err(
-        genesis::verify_genesis(&bad_nonce, true),
+        genesis::verify_genesis(&bad_nonce, &fixture.hub_id(), true),
         "genesis_mismatch",
     );
 
     let mut bad_group = genesis.clone();
     bad_group.group_id = "99".repeat(32);
     expect_err(
-        genesis::verify_genesis(&bad_group, true),
+        genesis::verify_genesis(&bad_group, &fixture.hub_id(), true),
         "group_id_mismatch",
     );
 
@@ -1491,15 +1560,27 @@ fn genesis_refuses_mismatched_snapshot_and_signatures() {
     let mut zero_time = genesis.clone();
     zero_time.as_of_ms = 0;
     expect_err(
-        genesis::verify_genesis(&zero_time, true),
+        genesis::verify_genesis(&zero_time, &fixture.hub_id(), true),
         "invalid_timestamp",
     );
     expect_err(
-        genesis::prepare_genesis(&bundle, Some(&"ab".repeat(32)), Some(0), NOW),
+        genesis::prepare_genesis(
+            &bundle,
+            &fixture.hub_id(),
+            Some(&"ab".repeat(32)),
+            Some(0),
+            NOW,
+        ),
         "invalid_timestamp",
     );
     expect_err(
-        genesis::prepare_genesis(&bundle, Some("not-a-nonce"), Some(AS_OF), NOW),
+        genesis::prepare_genesis(
+            &bundle,
+            &fixture.hub_id(),
+            Some("not-a-nonce"),
+            Some(AS_OF),
+            NOW,
+        ),
         "invalid_genesis_nonce",
     );
 
@@ -1515,20 +1596,26 @@ fn genesis_refuses_mismatched_snapshot_and_signatures() {
         .fence
         .signatures
         .sort_by(|a, b| a.signer.cmp(&b.signer));
-    expect_err(genesis::verify_genesis(&extra, true), "signer_not_admin");
+    expect_err(
+        genesis::verify_genesis(&extra, &fixture.hub_id(), true),
+        "signer_not_admin",
+    );
 
     // Removing one admin signature leaves an incomplete genesis.
     let mut missing = genesis.clone();
     missing.fence.signatures.pop();
     expect_err(
-        genesis::verify_genesis(&missing, true),
+        genesis::verify_genesis(&missing, &fixture.hub_id(), true),
         "incomplete_genesis",
     );
 
     // A tampered bundle body breaks its hash first.
     let mut bad_bundle = bundle.clone();
     bad_bundle.body.exported_at_ms += 1;
-    expect_err(verify_bundle(&bad_bundle, None), "bundle_hash_mismatch");
+    expect_err(
+        verify_bundle(&bad_bundle, &fixture.hub_id()),
+        "bundle_hash_mismatch",
+    );
 
     // A properly re-signed bundle still cannot smuggle an invariant violation.
     let rehashed = resign_bundle(&fixture, |body| {
@@ -1539,7 +1626,10 @@ fn genesis_refuses_mismatched_snapshot_and_signatures() {
             .expect("work-dsh-mcp migrated");
         body.tokens[index].device_ids = vec![fixture.cph_id()];
     });
-    let error = expect_err(verify_bundle(&rehashed, None), "token_scope_not_member");
+    let error = expect_err(
+        verify_bundle(&rehashed, &fixture.hub_id()),
+        "token_scope_not_member",
+    );
     assert!(error.detail.contains(&fixture.cph_id()));
     let rehashed = resign_bundle(&fixture, |body| {
         let index = body
@@ -1549,17 +1639,24 @@ fn genesis_refuses_mismatched_snapshot_and_signatures() {
             .expect("work-dsh-mcp migrated");
         body.tokens[index].kind = "device".to_owned();
     });
-    expect_err(verify_bundle(&rehashed, None), "invalid_token_kind");
+    expect_err(
+        verify_bundle(&rehashed, &fixture.hub_id()),
+        "invalid_token_kind",
+    );
     let rehashed = resign_bundle(&fixture, |body| {
         body.pre_cutover_tokens.pop();
     });
-    expect_err(verify_bundle(&rehashed, None), "pre_cutover_mismatch");
+    expect_err(
+        verify_bundle(&rehashed, &fixture.hub_id()),
+        "pre_cutover_mismatch",
+    );
     let rehashed = resign_bundle(&fixture, |body| {
         body.tokens.retain(|token| token.name != "work-dsh-mcp");
         body.pre_cutover_tokens
             .retain(|token| token.name != "work-dsh-mcp");
     });
-    verify_bundle(&rehashed, None).expect("removing a token consistently is a valid bundle shape");
+    verify_bundle(&rehashed, &fixture.hub_id())
+        .expect("removing a token consistently is a valid bundle shape");
 }
 
 /// Re-sign a mutated bundle body with the fixture host key (to exercise verifier invariants that
@@ -1595,7 +1692,8 @@ fn old_host_bundle_signature_is_not_genesis_authority() {
 
     let nonce = "77".repeat(32);
     let unsigned =
-        genesis::prepare_genesis(&bundle, Some(&nonce), Some(AS_OF), NOW).expect("prepare");
+        genesis::prepare_genesis(&bundle, &fixture.hub_id(), Some(&nonce), Some(AS_OF), NOW)
+            .expect("prepare");
     let payload = unsigned.fence.signing_payload().expect("payload");
 
     // The old host's bundle signature over the bundle body is a different domain and payload: it
@@ -1623,18 +1721,27 @@ fn old_host_bundle_signature_is_not_genesis_authority() {
 
     // Signing the genesis with the old host key is refused: it is not an admin.
     expect_err(
-        genesis::sign_genesis(&[unsigned.clone()], &[fixture.hub.clone()], false),
+        genesis::sign_genesis(
+            &[unsigned.clone()],
+            &fixture.hub_id(),
+            &[fixture.hub.clone()],
+            false,
+        ),
         "signer_not_admin",
     );
 
     // Even if someone forces the host signature into the fence, the core refuses it.
     let mut forged = unsigned.clone();
     forged.fence.signatures = vec![bundle_sig_as_fence];
-    expect_err(genesis::verify_genesis(&forged, false), "signer_not_admin");
+    expect_err(
+        genesis::verify_genesis(&forged, &fixture.hub_id(), false),
+        "signer_not_admin",
+    );
 
     // The three chosen admins build a valid genesis; the old host is only a member.
     let built = genesis::build_genesis(
         &bundle,
+        &fixture.hub_id(),
         &[
             fixture.nine.clone(),
             fixture.eight.clone(),
@@ -1645,14 +1752,18 @@ fn old_host_bundle_signature_is_not_genesis_authority() {
         NOW,
     )
     .expect("non-host admins build genesis");
-    let report = genesis::verify_genesis(&built, true).expect("valid");
+    let report = genesis::verify_genesis(&built, &fixture.hub_id(), true).expect("valid");
     assert!(!report.admins.contains(&fixture.hub_id()));
     assert!(report.members.contains(&fixture.hub_id()));
     assert_eq!(report.admins.len(), 3);
     // The old host can import this genesis as a member (its identity is a member).
     let backup = fixture.dir.join("backup");
-    let imported = genesis::import_genesis(&built, &import_options(&fixture.data, Some(backup)))
-        .expect("import");
+    let imported = genesis::import_genesis(
+        &built,
+        &fixture.hub_id(),
+        &import_options(&fixture.data, Some(backup)),
+    )
+    .expect("import");
     assert_eq!(imported.device_id, fixture.hub_id());
 }
 
@@ -1665,7 +1776,8 @@ fn genesis_rejects_old_host_only_invocations() {
     let bundle = fixture.export_default();
     let nonce = "33".repeat(32);
     let unsigned =
-        genesis::prepare_genesis(&bundle, Some(&nonce), Some(AS_OF), NOW).expect("prepare");
+        genesis::prepare_genesis(&bundle, &fixture.hub_id(), Some(&nonce), Some(AS_OF), NOW)
+            .expect("prepare");
     // The old host's key is an admin here, but a raw old-host group/RPC signature cannot stand
     // in for a genesis signature: only the fence-domain signature verifies.
     let mut forged = unsigned.clone();
@@ -1677,7 +1789,10 @@ fn genesis_rejects_old_host_only_invocations() {
             &unsigned.fence.signing_payload().expect("payload"),
         ),
     }];
-    expect_err(genesis::verify_genesis(&forged, false), "bad_signature");
+    expect_err(
+        genesis::verify_genesis(&forged, &fixture.hub_id(), false),
+        "bad_signature",
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1935,7 +2050,7 @@ async fn old_host_store_cannot_open_or_authorize_hostless_namespace() {
     let fixture = HostFixture::new("slice5-legacy-hostless");
     let nine = key(0x22);
     let eight = key(0x23);
-    let cph = key(0x24);
+    let _cph = key(0x24);
     let old_group = GroupDoc {
         v: 1,
         name: "Local".to_owned(),
@@ -2306,7 +2421,7 @@ fn recovery_fence(
 #[test]
 fn anchor_signs_recovery_rotation_and_next_generation() {
     let fixture = HostFixture::new("anchor-recovery");
-    let bundle = fixture.export_default();
+    let _bundle = fixture.export_default();
 
     // The anchor key pair is generated on the offline medium, never in a runtime data dir.
     let dir = TempDir::new("anchor-recovery-offline");
@@ -2563,9 +2678,16 @@ fn rollback_plan_clean_restore_before_any_hostless_admin_write() {
     let members = TempDir::new("rollback-clean-data");
     let data = member_data(&members, "hub", &fixture.hub, false);
     let backup = members.join("backup");
-    genesis::import_genesis(&genesis, &import_options(&data, Some(backup))).expect("import");
+    genesis::import_genesis(
+        &genesis,
+        &fixture.hub_id(),
+        &import_options(&data, Some(backup)),
+    )
+    .expect("import");
 
-    let plan = rollback::build_rollback_plan(&bundle, &genesis, &data, NOW + 1_000).expect("plan");
+    let plan =
+        rollback::build_rollback_plan(&bundle, &genesis, &fixture.hub_id(), &data, NOW + 1_000)
+            .expect("plan");
     assert_eq!(plan.format, rollback::ROLLBACK_PLAN_FORMAT);
     assert_eq!(plan.rollback_class, "clean");
     assert_eq!(plan.rollback_option, "clean_restore");
@@ -2619,16 +2741,27 @@ fn rollback_plan_clean_restore_before_any_hostless_admin_write() {
     let backup_member = members.join("member-backup");
     let member = member_data(&members, "9vh", &fixture.nine, true);
     // Before retirement the host-mode group-client is present -> not clean.
-    let refused = rollback::rollback_check(&[member.clone()]);
+    let refused = rollback::rollback_check(&[member.clone()], &bundle, &genesis, &fixture.hub_id())
+        .expect("rollback check before member retirement");
     assert!(!refused.clean);
     assert_eq!(
         refused.dirs[0].hard_files,
         vec!["group-client.json".to_owned()]
     );
     assert!(refused.dirs[0].host_mode);
-    genesis::import_genesis(&genesis, &import_options(&member, Some(backup_member)))
-        .expect("member import");
-    let clean = rollback::rollback_check(&[data.clone(), member.clone()]);
+    genesis::import_genesis(
+        &genesis,
+        &fixture.hub_id(),
+        &import_options(&member, Some(backup_member)),
+    )
+    .expect("member import");
+    let clean = rollback::rollback_check(
+        &[data.clone(), member.clone()],
+        &bundle,
+        &genesis,
+        &fixture.hub_id(),
+    )
+    .expect("rollback check after retirement");
     assert!(clean.clean);
     assert!(clean
         .dirs
@@ -2650,7 +2783,12 @@ fn rollback_plan_lossy_names_revocations_tombstones_and_lost_tokens() {
     let temp = TempDir::new("rollback-lossy-data");
     let data = member_data(&temp, "hub", &fixture.hub, false);
     let backup = temp.join("backup");
-    genesis::import_genesis(&genesis, &import_options(&data, Some(backup))).expect("import");
+    genesis::import_genesis(
+        &genesis,
+        &fixture.hub_id(),
+        &import_options(&data, Some(backup)),
+    )
+    .expect("import");
 
     // Hostless admin writes: revoke two migrated pre-cutover tokens (one expiring, one
     // never-expiring) and mint one fresh hostless token.
@@ -2730,7 +2868,9 @@ fn rollback_plan_lossy_names_revocations_tombstones_and_lost_tokens() {
         .iter()
         .all(|token| token.id != future_id && token.id != legacy_id));
 
-    let plan = rollback::build_rollback_plan(&bundle, &genesis, &data, NOW + 2_000).expect("plan");
+    let plan =
+        rollback::build_rollback_plan(&bundle, &genesis, &fixture.hub_id(), &data, NOW + 2_000)
+            .expect("plan");
     assert_eq!(plan.rollback_class, "lossy");
     assert_eq!(plan.rollback_option, "b");
     assert!(plan.hostless_admin_writes);
@@ -2802,6 +2942,7 @@ fn rollback_plan_refuses_a_ledger_from_another_genesis() {
     let bundle = fixture.export_default();
     let first = genesis::build_genesis(
         &bundle,
+        &fixture.hub_id(),
         &[
             fixture.hub.clone(),
             fixture.nine.clone(),
@@ -2814,6 +2955,7 @@ fn rollback_plan_refuses_a_ledger_from_another_genesis() {
     .expect("first genesis");
     let second = genesis::build_genesis(
         &bundle,
+        &fixture.hub_id(),
         &[
             fixture.hub.clone(),
             fixture.nine.clone(),
@@ -2826,9 +2968,10 @@ fn rollback_plan_refuses_a_ledger_from_another_genesis() {
     .expect("second genesis");
     let temp = TempDir::new("rollback-mismatch-data");
     let data = member_data(&temp, "hub", &fixture.hub, false);
-    genesis::import_genesis(&first, &import_options(&data, None)).expect("import first");
+    genesis::import_genesis(&first, &fixture.hub_id(), &import_options(&data, None))
+        .expect("import first");
     let error = expect_err(
-        rollback::build_rollback_plan(&bundle, &second, &data, NOW),
+        rollback::build_rollback_plan(&bundle, &second, &fixture.hub_id(), &data, NOW),
         "rollback_ledger_mismatch",
     );
     assert!(error
@@ -2842,15 +2985,21 @@ fn rollback_plan_refuses_a_ledger_from_another_genesis() {
         export_bundle(&options).expect("other bundle")
     };
     expect_err(
-        rollback::build_rollback_plan(&other_bundle, &first, &data, NOW),
+        rollback::build_rollback_plan(&other_bundle, &first, &fixture.hub_id(), &data, NOW),
         "rollback_mismatch",
     );
 
     // A rollback plan needs a complete genesis (the cutover imported one).
-    let unsigned = genesis::prepare_genesis(&bundle, Some(&"ef".repeat(32)), Some(AS_OF), NOW)
-        .expect("prepare");
+    let unsigned = genesis::prepare_genesis(
+        &bundle,
+        &fixture.hub_id(),
+        Some(&"ef".repeat(32)),
+        Some(AS_OF),
+        NOW,
+    )
+    .expect("prepare");
     expect_err(
-        rollback::build_rollback_plan(&bundle, &unsigned, &data, NOW),
+        rollback::build_rollback_plan(&bundle, &unsigned, &fixture.hub_id(), &data, NOW),
         "incomplete_genesis",
     );
 }

@@ -6,8 +6,19 @@
 //! `bundle::snapshot_from_bundle`, every genesis admin signs the unsigned fence body under the
 //! core's fence domain, and import writes `<data>/group-hostless/v1/ledger.json` through
 //! [`crate::group::fence::HostlessStore`] as a genesis-only ledger (empty `fences`, empty `ops`).
+//!
+//! The state core's genesis fence signature covers only the snapshot (plus nonce and derived
+//! group id). It does not cover the bundle's [`bundle::BundleBody::bundle_hash`] or the
+//! `pre_cutover_tokens`/`excluded_tokens` rows that rollback option (b) consumes. Every genesis
+//! admin therefore also signs a [`GenesisBundleBinding`] under its own domain
+//! ([`DOMAIN_GENESIS_BUNDLE_BINDING`]): it commits the bundle hash and
+//! [`bundle::rollback_metadata_digest`] to the fence id, group id and nonce. Verification checks
+//! that binding against the embedded bundle and requires one valid binding signature per genesis
+//! admin, so swapping the bundle (even for one validly signed by the pinned old host) or altering
+//! pre-cutover/excluded metadata fails closed. Every bundle/genesis API also takes the pinned
+//! old-host device id (`expected_host_signer`) and refuses a bundle signed by any other key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,25 +27,66 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::group::fence::{
-    build_genesis as core_build_genesis, verify_fence_signature, FenceKind, FenceReason,
-    FenceRecord, HostlessStore, Ledger, SignatureEntry,
+    build_genesis as core_build_genesis, canonical_json, verify_fence_signature, FenceKind,
+    FenceReason, FenceRecord, HostlessStore, Ledger, SignatureEntry,
 };
 
 use super::bundle::{
-    read_bundle, snapshot_from_bundle, verify_bundle, write_bundle, Bundle, BundleReport,
+    read_bundle, rollback_metadata_digest, snapshot_from_bundle, verify_bundle, Bundle,
+    BundleReport, MAX_BUNDLE_FILE_BYTES,
 };
 use super::error::{err, MigrationError, Result};
 use super::hoststore::{read_identity_key, IDENTITY_FILE};
 use super::legacy::{self, LegacyFacts};
 use super::util::{
-    self, decode_hex_exact, encode_hex, is_id, key_id, now_ms as wall_now, read_seed_key,
-    DOMAIN_FENCE,
+    self, decode_hex_exact, encode_hex, key_id, now_ms as wall_now, read_seed_key, DOMAIN_FENCE,
 };
 
 /// Format marker for a hostless genesis bundle (bundle + nonce + fence + signatures).
 pub const GENESIS_FORMAT: &str = "summrise-hostless-genesis";
-/// Genesis schema version.
-pub const GENESIS_VERSION: u32 = 1;
+/// Genesis schema version. Version 2 adds the admin-signed [`GenesisBundleBinding`]; version 1
+/// documents (which did not bind the bundle) are refused.
+pub const GENESIS_VERSION: u32 = 2;
+/// Domain for the genesis admin attestation that binds the migration bundle and rollback
+/// accounting to the genesis document (distinct from the state core's fence domain).
+pub const DOMAIN_GENESIS_BUNDLE_BINDING: &str = "summrise-hostless-genesis-bundle-binding-v1";
+/// Format marker for the admin-signed bundle binding.
+pub const GENESIS_BUNDLE_BINDING_FORMAT: &str = "summrise-hostless-genesis-bundle-binding";
+/// Bundle binding schema version.
+pub const GENESIS_BUNDLE_BINDING_VERSION: u32 = 1;
+/// Hard cap on a genesis JSON file read from disk (embedded bundle + fence + binding).
+pub const MAX_GENESIS_FILE_BYTES: usize = 2 * MAX_BUNDLE_FILE_BYTES;
+
+/// Admin-quorum attestation binding a migration bundle to the genesis that imports it.
+///
+/// The state core's genesis fence signature covers only the snapshot, so the fence alone does
+/// not cover `bundle_hash`, `excluded_tokens` or `pre_cutover_tokens`. Rollback option (b)
+/// derives its revocation list from those rows, so every genesis admin also signs this canonical
+/// record over `group_id`, `genesis_nonce`, `fence_id`, `bundle_hash` and
+/// `rollback_metadata_digest` (see [`binding_payload`]). A swapped bundle or altered
+/// pre-cutover/excluded metadata therefore fails verification even when the replacement bundle
+/// carries a valid old-host signature.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenesisBundleBinding {
+    /// [`GENESIS_BUNDLE_BINDING_FORMAT`].
+    pub format: String,
+    /// [`GENESIS_BUNDLE_BINDING_VERSION`].
+    pub version: u32,
+    /// New hostless group id (ties the binding to the genesis fence derivation).
+    pub group_id: String,
+    /// Recorded genesis nonce.
+    pub genesis_nonce: String,
+    /// Genesis fence record id.
+    pub fence_id: String,
+    /// SHA-256 of the migration bundle's canonical body (the bundle identity).
+    pub bundle_hash: String,
+    /// SHA-256 of the canonical pre-cutover + excluded token accounting (see
+    /// [`bundle::rollback_metadata_digest`]).
+    pub rollback_metadata_digest: String,
+    /// One signature per genesis admin over [`binding_payload`], sorted by signer and unique.
+    pub signatures: Vec<SignatureEntry>,
+}
 
 /// The genesis document: the signed migration bundle, the recorded nonce and the signed fence.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -54,6 +106,10 @@ pub struct GenesisFile {
     pub as_of_ms: u64,
     /// The genesis fence; `signatures` carries one admin signature per genesis admin when complete.
     pub fence: FenceRecord,
+    /// Admin-quorum attestation binding the embedded migration bundle and its rollback
+    /// accounting to this genesis; `signatures` carries one binding signature per admin when
+    /// complete.
+    pub bundle_binding: GenesisBundleBinding,
 }
 
 /// The outcome of verifying a genesis document.
@@ -67,6 +123,10 @@ pub struct GenesisReport {
     pub genesis_id: String,
     /// Bundle hash the group id was derived from.
     pub bundle_hash: String,
+    /// Old host id the bundle signature was verified against (the operator-pinned signer).
+    pub bundle_signer: String,
+    /// Digest of the bundle's pre-cutover/excluded accounting committed by the admin binding.
+    pub rollback_metadata_digest: String,
     /// Recorded genesis nonce.
     pub genesis_nonce: String,
     /// Genesis timestamp.
@@ -79,7 +139,10 @@ pub struct GenesisReport {
     pub admins: Vec<String>,
     /// Admin signers present, sorted by id.
     pub signers: Vec<String>,
-    /// Whether every admin has signed (`Ledger::new` validated).
+    /// Admin signers on the bundle binding, sorted by id.
+    pub binding_signers: Vec<String>,
+    /// Whether every admin signed both the genesis fence and the bundle binding (`Ledger::new`
+    /// validated the fence).
     pub complete: bool,
     /// Number of migrated fleet tokens.
     pub tokens: usize,
@@ -139,6 +202,163 @@ pub fn derive_group_id(fence: &FenceRecord) -> Result<String> {
         .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))
 }
 
+impl GenesisBundleBinding {
+    /// Build the unsigned binding body for a genesis document and its verified bundle.
+    fn unsigned_for(
+        bundle: &Bundle,
+        group_id: &str,
+        genesis_nonce: &str,
+        fence_id: &str,
+    ) -> Result<Self> {
+        Ok(Self {
+            format: GENESIS_BUNDLE_BINDING_FORMAT.to_owned(),
+            version: GENESIS_BUNDLE_BINDING_VERSION,
+            group_id: group_id.to_owned(),
+            genesis_nonce: genesis_nonce.to_owned(),
+            fence_id: fence_id.to_owned(),
+            bundle_hash: bundle.bundle_hash.clone(),
+            rollback_metadata_digest: rollback_metadata_digest(&bundle.body)?,
+            signatures: Vec::new(),
+        })
+    }
+}
+
+/// Canonical bytes every genesis admin signs for the bundle binding.
+///
+/// Built from a private body struct so only the named fields are covered: never `signatures` and
+/// never an unknown side field.
+fn binding_payload(binding: &GenesisBundleBinding) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct BindingBody<'a> {
+        format: &'a str,
+        version: u32,
+        group_id: &'a str,
+        genesis_nonce: &'a str,
+        fence_id: &'a str,
+        bundle_hash: &'a str,
+        rollback_metadata_digest: &'a str,
+    }
+    let value = serde_json::to_value(BindingBody {
+        format: binding.format.as_str(),
+        version: binding.version,
+        group_id: binding.group_id.as_str(),
+        genesis_nonce: binding.genesis_nonce.as_str(),
+        fence_id: binding.fence_id.as_str(),
+        bundle_hash: binding.bundle_hash.as_str(),
+        rollback_metadata_digest: binding.rollback_metadata_digest.as_str(),
+    })
+    .map_err(|error| MigrationError::new("encode_failed", error.to_string()))?;
+    canonical_json(&value)
+        .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))
+}
+
+/// Verify the bundle binding against the verified genesis fields and bundle, and return its
+/// admin signers. Shape/field disagreements are `genesis_bundle_mismatch`; a bad admin signature
+/// is `bad_binding_signature`; a non-admin signer is `signer_not_admin`.
+fn verify_bundle_binding(
+    genesis: &GenesisFile,
+    admins: &[String],
+    require_complete: bool,
+) -> Result<Vec<String>> {
+    let binding = &genesis.bundle_binding;
+    if binding.format != GENESIS_BUNDLE_BINDING_FORMAT {
+        return err(
+            "genesis_binding_format",
+            format!("unknown genesis bundle binding format {:?}", binding.format),
+        );
+    }
+    if binding.version != GENESIS_BUNDLE_BINDING_VERSION {
+        return err(
+            "genesis_binding_version",
+            format!(
+                "unsupported genesis bundle binding version {}",
+                binding.version
+            ),
+        );
+    }
+    let expected_digest = rollback_metadata_digest(&genesis.bundle.body)?;
+    let mut mismatched: Vec<&str> = Vec::new();
+    if binding.group_id != genesis.group_id {
+        mismatched.push("group_id");
+    }
+    if binding.genesis_nonce != genesis.genesis_nonce {
+        mismatched.push("genesis_nonce");
+    }
+    if binding.fence_id != genesis.fence.id {
+        mismatched.push("fence_id");
+    }
+    if binding.bundle_hash != genesis.bundle.bundle_hash {
+        mismatched.push("bundle_hash");
+    }
+    if binding.rollback_metadata_digest != expected_digest {
+        mismatched.push("rollback_metadata_digest");
+    }
+    if !mismatched.is_empty() {
+        return err(
+            "genesis_bundle_mismatch",
+            format!(
+                "the admin-signed bundle binding disagrees with the genesis document and embedded bundle on: {}; refusing a swapped bundle or altered pre-cutover/excluded metadata",
+                mismatched.join(", ")
+            ),
+        );
+    }
+
+    let payload = binding_payload(binding)?;
+    let mut previous: Option<&str> = None;
+    for entry in &binding.signatures {
+        if !admins.iter().any(|admin| admin == &entry.signer) {
+            return err(
+                "signer_not_admin",
+                format!(
+                    "genesis bundle-binding signature by {} is not a genesis admin; every genesis admin signs and no one else",
+                    entry.signer
+                ),
+            );
+        }
+        if previous.is_some_and(|prev| prev >= entry.signer.as_str()) {
+            return err(
+                "unsorted_list",
+                "genesis bundle-binding signatures must be sorted by signer and unique",
+            );
+        }
+        previous = Some(&entry.signer);
+        if !util::verify_domain(
+            &entry.signer,
+            &entry.sig,
+            DOMAIN_GENESIS_BUNDLE_BINDING,
+            &payload,
+        ) {
+            return err(
+                "bad_binding_signature",
+                format!(
+                    "the genesis bundle-binding signature by {} does not verify",
+                    entry.signer
+                ),
+            );
+        }
+    }
+    let signers: Vec<String> = binding
+        .signatures
+        .iter()
+        .map(|entry| entry.signer.clone())
+        .collect();
+    if require_complete && signers != admins {
+        return err(
+            "incomplete_genesis",
+            format!(
+                "the bundle binding needs signatures from every genesis admin ({}); it has {}",
+                admins.join(", "),
+                if signers.is_empty() {
+                    "none".to_owned()
+                } else {
+                    signers.join(", ")
+                }
+            ),
+        );
+    }
+    Ok(signers)
+}
+
 /// Build the unsigned genesis fence from a bundle, nonce and timestamp.
 pub fn build_unsigned_fence(
     bundle: &Bundle,
@@ -194,13 +414,18 @@ pub fn build_unsigned_fence(
 /// The nonce is either the operator's recorded 64-hex value (reproducible cutover) or generated
 /// from the OS CSPRNG and written into the genesis document, so verification and re-derivation
 /// never depend on the clock or on hidden state.
+///
+/// `expected_host_signer` is the old host device id pinned out of band; the bundle must be signed
+/// by it. The returned document carries the unsigned [`GenesisBundleBinding`] that admins sign
+/// alongside the fence.
 pub fn prepare_genesis(
     bundle: &Bundle,
+    expected_host_signer: &str,
     nonce: Option<&str>,
     as_of_ms: Option<u64>,
     now_ms: u64,
 ) -> Result<GenesisFile> {
-    verify_bundle(bundle, None)?;
+    verify_bundle(bundle, expected_host_signer)?;
     let nonce = match nonce {
         Some(explicit) => {
             if decode_hex_exact::<32>(explicit).is_none() {
@@ -225,6 +450,7 @@ pub fn prepare_genesis(
         }
     };
     let (group_id, fence) = build_unsigned_fence(bundle, &nonce, as_of_ms)?;
+    let bundle_binding = GenesisBundleBinding::unsigned_for(bundle, &group_id, &nonce, &fence.id)?;
     let genesis = GenesisFile {
         format: GENESIS_FORMAT.to_owned(),
         version: GENESIS_VERSION,
@@ -233,18 +459,21 @@ pub fn prepare_genesis(
         group_id,
         as_of_ms,
         fence,
+        bundle_binding,
     };
-    verify_genesis(&genesis, false)?;
+    verify_genesis(&genesis, expected_host_signer, false)?;
     Ok(genesis)
 }
 
 /// Merge genesis inputs and add signatures from `keys`; validate the ledger when complete.
 ///
 /// Every input must describe the same unsigned genesis (same bundle hash, nonce, group id,
-/// timestamp and fence body). Signatures from all inputs are unioned by signer; a conflicting
-/// signature for one signer is refused rather than first-wins. Non-admin keys are refused.
+/// timestamp, fence body and bundle binding). Fence signatures and bundle-binding signatures
+/// from all inputs are unioned by signer; a conflicting signature for one signer is refused
+/// rather than first-wins. Non-admin keys are refused.
 pub fn sign_genesis(
     inputs: &[GenesisFile],
+    expected_host_signer: &str,
     keys: &[SigningKey],
     require_complete: bool,
 ) -> Result<GenesisFile> {
@@ -256,15 +485,16 @@ pub fn sign_genesis(
     }
     let mut base: Option<GenesisFile> = None;
     let mut signatures: BTreeMap<String, SignatureEntry> = BTreeMap::new();
+    let mut binding_signatures: BTreeMap<String, SignatureEntry> = BTreeMap::new();
     let mut admins: Vec<String> = Vec::new();
-    let admins_set: std::collections::BTreeSet<String>;
 
     for input in inputs {
-        let report = verify_genesis(input, false)?;
+        let report = verify_genesis(input, expected_host_signer, false)?;
         let payload = input
             .fence
             .signing_payload()
             .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))?;
+        let input_binding_payload = binding_payload(&input.bundle_binding)?;
         match &base {
             None => {
                 admins = report.admins.clone();
@@ -292,6 +522,13 @@ pub fn sign_genesis(
                         "the genesis inputs carry different unsigned fence bodies",
                     );
                 }
+                let first_binding_payload = binding_payload(&first.bundle_binding)?;
+                if first_binding_payload != input_binding_payload {
+                    return err(
+                        "genesis_mismatch",
+                        "the genesis inputs carry different bundle-binding bodies",
+                    );
+                }
             }
         }
         for entry in &input.fence.signatures {
@@ -308,14 +545,32 @@ pub fn sign_genesis(
                 }
             }
         }
+        for entry in &input.bundle_binding.signatures {
+            match binding_signatures.get(&entry.signer) {
+                Some(existing) if existing.sig != entry.sig => {
+                    return err(
+                        "conflicting_signature",
+                        format!(
+                            "signer {} supplied two different bundle-binding signatures",
+                            entry.signer
+                        ),
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    binding_signatures.insert(entry.signer.clone(), entry.clone());
+                }
+            }
+        }
     }
     let base = base.expect("inputs is non-empty");
-    admins_set = admins.iter().cloned().collect();
+    let admins_set: BTreeSet<String> = admins.iter().cloned().collect();
 
     let payload = base
         .fence
         .signing_payload()
         .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))?;
+    let binding_payload = binding_payload(&base.bundle_binding)?;
     for key in keys {
         let signer = key_id(key);
         if !admins_set.contains(&signer) {
@@ -339,51 +594,28 @@ pub fn sign_genesis(
                 signatures.insert(signer.clone(), entry);
             }
         }
+        let binding_entry =
+            SignatureEntry::sign(key, DOMAIN_GENESIS_BUNDLE_BINDING, &binding_payload);
+        match binding_signatures.get(&signer) {
+            Some(existing) if existing.sig != binding_entry.sig => {
+                return err(
+                    "conflicting_signature",
+                    format!("signer {signer} supplied two different bundle-binding signatures"),
+                );
+            }
+            Some(_) => {}
+            None => {
+                binding_signatures.insert(signer.clone(), binding_entry);
+            }
+        }
     }
 
     let mut merged = base;
     merged.fence.signatures = signatures.into_values().collect();
-    let signed: Vec<String> = merged
-        .fence
-        .signatures
-        .iter()
-        .map(|entry| entry.signer.clone())
-        .collect();
-    let complete = signed == admins;
-    if complete {
-        let ledger = Ledger::new(merged.fence.clone())
-            .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))?;
-        let resolved = ledger
-            .resolve()
-            .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))?;
-        if resolved.head.id != merged.fence.id || resolved.snapshot != merged.fence.snapshot {
-            return err(
-                "genesis_invalid",
-                "the state core resolved a different snapshot than the genesis fence carries",
-            );
-        }
-    } else {
-        merged
-            .fence
-            .verify_envelope()
-            .map_err(|error| MigrationError::new("genesis_invalid", error.to_string()))?;
-        if require_complete {
-            return err(
-                "incomplete_genesis",
-                format!(
-                    "genesis needs {} admin signature(s) but has {}: {}",
-                    admins.len(),
-                    signed.len(),
-                    admins
-                        .iter()
-                        .filter(|admin| !signed.contains(admin))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            );
-        }
-    }
+    merged.bundle_binding.signatures = binding_signatures.into_values().collect();
+    // Re-verify the merged result: complete when both the fence and the bundle binding carry
+    // every admin signature; `Ledger::new` validates the fence when complete.
+    verify_genesis(&merged, expected_host_signer, require_complete)?;
     Ok(merged)
 }
 
@@ -391,12 +623,13 @@ pub fn sign_genesis(
 /// single-operator ceremony where the admin keys are present on the signing medium).
 pub fn build_genesis(
     bundle: &Bundle,
+    expected_host_signer: &str,
     keys: &[SigningKey],
     nonce: Option<&str>,
     as_of_ms: Option<u64>,
     now_ms: u64,
 ) -> Result<GenesisFile> {
-    let unsigned = prepare_genesis(bundle, nonce, as_of_ms, now_ms)?;
+    let unsigned = prepare_genesis(bundle, expected_host_signer, nonce, as_of_ms, now_ms)?;
     let admins = unsigned.fence.snapshot.admins.clone();
     let mut keys_by_id: BTreeMap<String, &SigningKey> = BTreeMap::new();
     for key in keys {
@@ -467,13 +700,33 @@ pub fn build_genesis(
     }
     let mut built = unsigned;
     built.fence = core_fence;
-    verify_genesis(&built, true)?;
+    // The core fence signatures cover only the snapshot; every admin also signs the bundle
+    // binding that commits the bundle hash and pre-cutover/excluded accounting.
+    let binding_bytes = binding_payload(&built.bundle_binding)?;
+    built.bundle_binding.signatures = ordered
+        .iter()
+        .map(|key| SignatureEntry::sign(key, DOMAIN_GENESIS_BUNDLE_BINDING, &binding_bytes))
+        .collect();
+    built
+        .bundle_binding
+        .signatures
+        .sort_by(|left, right| left.signer.cmp(&right.signer));
+    verify_genesis(&built, expected_host_signer, true)?;
     Ok(built)
 }
 
 /// Verify a genesis document's bundle, derivation, mapping, signatures and (when complete)
 /// the state core's own `Ledger::new` validation.
-pub fn verify_genesis(genesis: &GenesisFile, require_complete: bool) -> Result<GenesisReport> {
+///
+/// `expected_host_signer` is the old host device id pinned out of band; both the embedded bundle
+/// signature and the admin-signed [`GenesisBundleBinding`] are checked against it. A swapped
+/// bundle, wrong old-host key, or pre-cutover/excluded metadata that differs from the
+/// admin-signed digest is refused.
+pub fn verify_genesis(
+    genesis: &GenesisFile,
+    expected_host_signer: &str,
+    require_complete: bool,
+) -> Result<GenesisReport> {
     if genesis.format != GENESIS_FORMAT {
         return err(
             "genesis_format",
@@ -486,7 +739,7 @@ pub fn verify_genesis(genesis: &GenesisFile, require_complete: bool) -> Result<G
             format!("unsupported genesis version {}", genesis.version),
         );
     }
-    let bundle_report: BundleReport = verify_bundle(&genesis.bundle, None)?;
+    let bundle_report: BundleReport = verify_bundle(&genesis.bundle, expected_host_signer)?;
     if decode_hex_exact::<32>(&genesis.genesis_nonce).is_none() {
         return err(
             "invalid_genesis_nonce",
@@ -602,18 +855,26 @@ pub fn verify_genesis(genesis: &GenesisFile, require_complete: bool) -> Result<G
         .iter()
         .map(|entry| entry.signer.clone())
         .collect();
-    let complete = signers == admins;
+    let binding_signers = verify_bundle_binding(genesis, &admins, false)?;
+    let complete = signers == admins && binding_signers == admins;
     if require_complete && !complete {
+        let missing_fence: Vec<&str> = admins
+            .iter()
+            .filter(|admin| !signers.contains(admin))
+            .map(String::as_str)
+            .collect();
+        let missing_binding: Vec<&str> = admins
+            .iter()
+            .filter(|admin| !binding_signers.contains(admin))
+            .map(String::as_str)
+            .collect();
         return err(
             "incomplete_genesis",
             format!(
-                "genesis needs signatures from every admin ({}); it has {}",
+                "genesis needs signatures from every admin ({}) on both the fence and the bundle binding; missing fence signature(s): [{}]; missing binding signature(s): [{}]",
                 admins.join(", "),
-                if signers.is_empty() {
-                    "none".to_owned()
-                } else {
-                    signers.join(", ")
-                }
+                missing_fence.join(", "),
+                missing_binding.join(", ")
             ),
         );
     }
@@ -645,12 +906,15 @@ pub fn verify_genesis(genesis: &GenesisFile, require_complete: bool) -> Result<G
         group_id: genesis.group_id.clone(),
         genesis_id: fence.id.clone(),
         bundle_hash: genesis.bundle.bundle_hash.clone(),
+        bundle_signer: bundle_report.signer.clone(),
+        rollback_metadata_digest: bundle_report.rollback_metadata_digest.clone(),
         genesis_nonce: genesis.genesis_nonce.clone(),
         as_of_ms: genesis.as_of_ms,
         epoch: bundle_report.epoch,
         members: bundle_report.members,
         admins,
         signers,
+        binding_signers,
         complete,
         tokens: bundle_report.migrated_tokens,
     })
@@ -658,7 +922,13 @@ pub fn verify_genesis(genesis: &GenesisFile, require_complete: bool) -> Result<G
 
 /// Read a genesis document (shape only; call [`verify_genesis`] before trusting it).
 pub fn read_genesis(path: &Path) -> Result<GenesisFile> {
-    util::read_json(path, "genesis_unreadable", "genesis document")
+    super::bundle::read_capped_json(
+        path,
+        MAX_GENESIS_FILE_BYTES,
+        "genesis_unreadable",
+        "genesis_too_large",
+        "genesis document",
+    )
 }
 
 /// Write a genesis document owner-only.
@@ -668,14 +938,9 @@ pub fn write_genesis(path: &Path, genesis: &GenesisFile) -> Result<()> {
 }
 
 /// Verify the bundle file against an expected old host id.
-pub fn verify_bundle_file(path: &Path, expected_signer: Option<&str>) -> Result<BundleReport> {
+pub fn verify_bundle_file(path: &Path, expected_host_signer: &str) -> Result<BundleReport> {
     let bundle = read_bundle(path)?;
-    verify_bundle(&bundle, expected_signer)
-}
-
-/// Write a bundle file owner-only (re-exported for the CLI).
-pub fn write_bundle_file(path: &Path, bundle: &Bundle) -> Result<()> {
-    write_bundle(path, bundle)
+    verify_bundle(&bundle, expected_host_signer)
 }
 
 fn hostless_store_error(error: crate::group::fence::StoreError) -> MigrationError {
@@ -685,13 +950,21 @@ fn hostless_store_error(error: crate::group::fence::StoreError) -> MigrationErro
 /// Import a complete genesis into one device's data directory.
 ///
 /// Preconditions enforced here, in order:
-/// 1. the genesis is complete and valid (`verify_genesis(..., true)` + state-core `Ledger::new`);
-/// 2. the device has an owner-only identity key and that device id is a genesis member;
-/// 3. old 2.2.0 group authority files are absent from the live data directory — either already
+/// 1. the genesis is complete and valid (`verify_genesis(..., expected_host_signer, true)` +
+///    state-core `Ledger::new`), including the admin-signed bundle binding;
+/// 2. the old host is not still listening on its recorded `device.port` (a live old host could
+///    race the retirement move of `control/`/`secrets/`);
+/// 3. the device has an owner-only identity key and that device id is a genesis member;
+/// 4. old 2.2.0 group authority files are absent from the live data directory — either already
 ///    retired or moved to the offline backup directory by `--retire-legacy`;
-/// 4. no different hostless ledger already exists (an identical one is idempotent).
-pub fn import_genesis(genesis: &GenesisFile, options: &ImportOptions) -> Result<ImportReport> {
-    let report = verify_genesis(genesis, true)?;
+/// 5. no different hostless ledger already exists (an identical one is idempotent).
+pub fn import_genesis(
+    genesis: &GenesisFile,
+    expected_host_signer: &str,
+    options: &ImportOptions,
+) -> Result<ImportReport> {
+    let report = verify_genesis(genesis, expected_host_signer, true)?;
+    super::bundle::ensure_old_host_stopped(&options.data_dir)?;
 
     // ---- identity: this machine must be a member of the genesis ----
     let identity_path = options
@@ -848,3 +1121,7 @@ pub fn has_hostless_ledger(data_dir: &Path) -> bool {
 pub fn read_admin_key(path: &Path) -> Result<SigningKey> {
     read_seed_key(path)
 }
+
+#[cfg(test)]
+#[path = "binding_tests.rs"]
+mod binding_tests;
