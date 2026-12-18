@@ -1355,6 +1355,8 @@ describe("LocalActivity", () => {
       credential_id: "tok-1",
       token_id: "tok-1",
       duration_ms: 3,
+      epoch: 2,
+      refusal_kind: "tool_not_in_scope",
       sentence: "tool not in token scope"
     });
     const localRow = rawLine({
@@ -1407,6 +1409,11 @@ describe("LocalActivity", () => {
     expect(refused).toHaveTextContent("fleet token");
     expect(refused.querySelector("[data-lf-audit-status]")).toHaveTextContent("refused · 403");
     expect(refused.querySelector("[data-lf-audit-status]")).toHaveClass("is-failed");
+    // Per-row slice-3 extras render when the row carries them (epoch + refusal kind).
+    expect(refused.querySelector('[data-lf-audit-refusal="tool_not_in_scope"]')).toHaveTextContent(
+      "refusal: tool_not_in_scope"
+    );
+    expect(refused.querySelector('[data-lf-audit-epoch="2"]')).toHaveTextContent("epoch 2");
     expect(refused).toHaveTextContent("tool not in token scope");
     // No token plaintext or credentials beyond the id/kind may appear.
     expect(container.textContent).not.toContain("srm_");

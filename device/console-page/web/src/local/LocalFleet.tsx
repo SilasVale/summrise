@@ -1670,15 +1670,14 @@ type StripMember = {
   error: string | null;
 };
 
-/** Per-row extras beyond the frozen §2.4.3 shape: rendered when slice 3 emits them. */
+/** Per-row slice-3 extras (epoch, refusal kind): optional on the row and rendered when present. */
 export function rowEpoch(row: HostlessAuditRow): number | null {
-  const raw = (row as HostlessAuditRow & { epoch?: unknown }).epoch;
+  const raw: unknown = row.epoch;
   return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
 }
 
 export function rowRefusalKind(row: HostlessAuditRow): string | null {
-  const extra = row as HostlessAuditRow & { refusalKind?: unknown; refusal_kind?: unknown };
-  const raw = extra.refusalKind ?? extra.refusal_kind;
+  const raw: unknown = row.refusalKind ?? (row as HostlessAuditRow & { refusal_kind?: unknown }).refusal_kind;
   return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
 }
 
