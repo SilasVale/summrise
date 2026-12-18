@@ -298,32 +298,81 @@ pub(super) fn router_with_browser(
         .route_layer(middleware::from_fn(crate::mcp::limit_request_body))
         .route_layer(axum::extract::DefaultBodyLimit::disable());
     let group_routes = Router::new()
-        .route("/api/group/status", get(super::group::group_status))
-        .route("/api/group/fleet", get(super::group::group_fleet))
+        // Hostless membership/read/action routes (slice 2 page contract). Existing paths keep
+        // their names and delegate to the legacy host handler when no hostless state/legacy
+        // mode says otherwise; `/api/group/mcp` and `/api/group/audit` stay slice 3's.
+        .route("/api/group/status", get(super::group_hostless::status))
+        .route("/api/group/fleet", get(super::group_hostless::fleet))
         .route("/api/group/audit", get(super::group::group_audit))
         .route(
             "/api/group/tokens",
-            get(super::group::group_tokens).post(super::group::group_token_create),
+            get(super::group_hostless::tokens).post(super::group_hostless::token_create),
         )
         .route(
             "/api/group/tokens/:id",
-            axum::routing::delete(super::group::group_token_revoke),
+            axum::routing::delete(super::group_hostless::token_revoke),
         )
-        .route("/api/group/epoch", get(super::group::group_epoch))
-        .route("/api/group/join", post(super::group::group_join))
-        .route("/api/group/create", post(super::group::group_create))
-        .route("/api/group/enroll", post(super::group::group_enroll))
-        .route("/api/group/pair", post(super::group::group_pair))
+        .route("/api/group/epoch", get(super::group_hostless::epoch))
+        .route("/api/group/epoch/bump", post(super::group_hostless::epoch_bump))
+        .route("/api/group/compact", post(super::group_hostless::compact))
+        .route("/api/group/policy", post(super::group_hostless::policy))
+        .route("/api/group/join", post(super::group_hostless::join))
+        .route("/api/group/create", post(super::group_hostless::create))
+        .route("/api/group/enroll", post(super::group_hostless::enroll))
+        .route("/api/group/invite", post(super::group_hostless::invite))
+        .route("/api/group/invites", get(super::group_hostless::invites))
+        .route(
+            "/api/group/invites/:id/revoke",
+            post(super::group_hostless::revoke_invite),
+        )
+        .route("/api/group/promote", post(super::group_hostless::promote))
+        .route("/api/group/accept", post(super::group_hostless::accept))
+        .route("/api/group/pair", post(super::group_hostless::pair))
         .route(
             "/api/group/pair/redeem",
-            post(super::group::group_pair_redeem),
+            post(super::group_hostless::pair_redeem),
         )
-        .route("/api/group/rename", post(super::group::group_rename))
-        .route("/api/group/leave", post(super::group::group_leave))
+        .route("/api/group/rename", post(super::group_hostless::rename))
+        .route("/api/group/leave", post(super::group_hostless::leave))
         .route(
             "/api/group/machines/:id/remove",
-            post(super::group::group_machine_remove),
+            post(super::group_hostless::machine_remove),
         )
+        .route("/api/group/proposals", get(super::group_hostless::proposals))
+        .route(
+            "/api/group/proposals/import",
+            post(super::group_hostless::import_proposal),
+        )
+        .route(
+            "/api/group/proposals/export",
+            post(super::group_hostless::export_proposal),
+        )
+        .route(
+            "/api/group/proposals/:id/sign",
+            post(super::group_hostless::sign_proposal),
+        )
+        .route(
+            "/api/group/proposals/:id/withdraw",
+            post(super::group_hostless::withdraw_proposal),
+        )
+        .route(
+            "/api/group/proposals/:id/decline",
+            post(super::group_hostless::decline_proposal),
+        )
+        .route("/api/group/recovery", get(super::group_hostless::recovery))
+        .route(
+            "/api/group/recovery/export",
+            post(super::group_hostless::recovery_export),
+        )
+        .route(
+            "/api/group/recovery/import",
+            post(super::group_hostless::recovery_import),
+        )
+        .route(
+            "/api/group/recovery/accept",
+            post(super::group_hostless::recovery_accept),
+        )
+        .route("/api/group/sync", post(super::group_hostless::sync))
         .merge(group_mcp);
     let browser_routes = browser_routes
         .merge(local_mcp)

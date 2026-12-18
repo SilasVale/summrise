@@ -134,6 +134,27 @@ impl MeshSession {
             .await
     }
 
+    /// Ask every configured broker where `peer` is, bounded by `timeout_ms`, and return the UDP
+    /// candidates without dialing.
+    ///
+    /// This is the lookup half of [`connect_as_client_with_candidates`], exposed so a caller that
+    /// owns a freshness/staleness policy (the hostless peer transport) can cache broker answers
+    /// and seed later connects instead of paying a lookup on every call. `Ok(None)` means the
+    /// lookup hit its own bound; `Err(UnknownPeer)` means every broker answered 404. The answer is
+    /// the same deduped, primary-broker-ordered list the connect path would have punched.
+    pub async fn lookup_candidates(
+        &self,
+        peer: &PeerId,
+        now_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<Option<Vec<SocketAddr>>, SessionError> {
+        let deadline = now_ms.saturating_add(timeout_ms.max(1));
+        match self.lookup(peer, deadline, now_ms).await? {
+            Lookup::Candidates(candidates) => Ok(Some(candidates)),
+            Lookup::TimedOut => Ok(None),
+        }
+    }
+
     async fn connect_inner(
         &mut self,
         peer: &PeerId,

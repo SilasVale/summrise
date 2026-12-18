@@ -42,6 +42,7 @@ mod events_local;
 mod gate;
 mod group;
 mod group_client;
+mod group_hostless;
 mod journal_read;
 mod local_entry;
 mod local_mcp;

@@ -47,6 +47,7 @@ pub async fn serve(
     // one slot (`mesh::spawn` publishes it and follows re-joins), so no second session is
     // joined under the hub identity.
     let mesh_dial = crate::mesh::DialSlot::new();
+    let mesh_for_hostless = mesh.clone();
     let broadcast_over_mesh = hub.is_some() && mesh.is_some();
     let (app, browser, _txns, runs, server) = router::router_with_browser(
         &config,
@@ -62,6 +63,49 @@ pub async fn serve(
         None,
         Some(mesh_dial.clone()),
     );
+    // Slice 2 (hostless membership): open this device's hostless node from
+    // `<data>/group-hostless/v1/` beside the slice-1 ledger, with the cached/seeded mesh transport
+    // (bounded broker lookup, direct candidates first) and install it before slice 3's direct-MCP
+    // hooks. A corrupt store is logged and installs nothing; page handlers see hostless state on
+    // disk without a node and answer a closed `storage_error` instead of falling back to host mode.
+    // A device with no hostless state and a legacy host config keeps the legacy handlers.
+    {
+        match crate::identity::load_or_mint(&config.data) {
+            Ok(identity) => {
+                let key = ed25519_dalek::SigningKey::from_bytes(&identity.private_bytes());
+                let transport: std::sync::Arc<dyn crate::group::hostless::Transport> =
+                    match &mesh_for_hostless {
+                        Some(link) => std::sync::Arc::new(
+                            crate::group::hostless::MeshTransport::from_link(
+                                link.clone(),
+                                mesh_dial.clone(),
+                            ),
+                        ),
+                        None => std::sync::Arc::new(crate::group::hostless::MeshTransport::new(
+                            mesh_dial.clone(),
+                        )),
+                    };
+                match crate::group::hostless::HostlessNode::new(
+                    &config.data,
+                    key,
+                    transport,
+                    config.port,
+                ) {
+                    Ok(node) => {
+                        let node = std::sync::Arc::new(node);
+                        crate::group::hostless::install(std::sync::Arc::clone(&node));
+                        node.spawn_background();
+                    }
+                    Err(error) => eprintln!(
+                        "summrise-device: hostless group store could not be opened: {error}"
+                    ),
+                }
+            }
+            Err(error) => eprintln!(
+                "summrise-device: hostless group service unavailable: device identity could not be loaded ({error})"
+            ),
+        }
+    }
     // Slice 3 (direct one-hop MCP/audit): when this process runs a hostless group node, install
     // the target hooks (`mcp.call`/`audit.read`), the caller-side backend and the group audit
     // store. A no-op without a hostless node, so legacy host mode is untouched. The hostless node

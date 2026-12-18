@@ -185,6 +185,11 @@ pub struct NodeDocument {
     pub last_recovery: Option<RecoveryRecord>,
     #[serde(default)]
     pub pending_recovery: Option<PendingRecovery>,
+    /// Local bounded buffer of operations whose parents have not arrived yet (never authority;
+    /// never persisted in ledger.json or counted against the stored-op cap). Re-evaluated on every
+    /// merge; stale-context entries are dropped when the canonical fence changes.
+    #[serde(default)]
+    pub pending_ops: Vec<Value>,
     /// Slice-5 migration marker (`{migrated, from, epoch, bundle_hash, migrated_ms, pilot}`).
     #[serde(default)]
     pub migration: Option<Value>,
@@ -213,6 +218,7 @@ impl Default for NodeDocument {
             cleared_reason: None,
             last_recovery: None,
             pending_recovery: None,
+            pending_ops: Vec::new(),
             migration: None,
         }
     }

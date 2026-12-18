@@ -11,8 +11,11 @@
 //! genesis/fence chain are always the truth, and hints are only bootstrap peer ids/addresses.
 
 use base64::Engine as _;
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::group::fence::{canonical_json, encode_hex, sign_domain, verify_domain};
 
 use super::HostlessError;
 
@@ -738,4 +741,94 @@ pub fn check_id_list_len(list: &[String]) -> Result<(), HostlessError> {
         ));
     }
     Ok(())
+}
+
+// ── Signed read-only sync proof ─────────────────────────────────────────────────────────────
+
+/// Domain tag for a removed/left device's signed read-only sync request (P6: a non-member must
+/// prove it is the device it claims to be before learning its own removal; the mesh channel already
+/// pins the peer id, this binds the request to the group and a fresh timestamp/nonce).
+pub const DOMAIN_SYNC_PROOF: &str = "summrise-hostless-sync-v1";
+
+/// Canonical payload signed by a read-only sync requester.
+pub fn sync_proof_payload(
+    group_id: &str,
+    genesis: &str,
+    ts_ms: u64,
+    nonce: &str,
+) -> Result<Vec<u8>, HostlessError> {
+    canonical_json(&json!({
+        "v": 1,
+        "kind": "hostless_sync_proof",
+        "group_id": group_id,
+        "genesis": genesis,
+        "ts_ms": ts_ms,
+        "nonce": nonce,
+    }))
+    .map_err(|error| HostlessError::internal(error))
+}
+
+/// Build a signed read-only sync proof for `key` (the requesting device's own key).
+pub fn sign_sync_proof(
+    key: &SigningKey,
+    group_id: &str,
+    genesis: &str,
+    ts_ms: u64,
+    nonce: &str,
+) -> Result<Value, HostlessError> {
+    let payload = sync_proof_payload(group_id, genesis, ts_ms, nonce)?;
+    let device = encode_hex(&key.verifying_key().to_bytes());
+    let sig = sign_domain(key, DOMAIN_SYNC_PROOF, &payload);
+    Ok(json!({
+        "device": device,
+        "ts_ms": ts_ms,
+        "nonce": nonce,
+        "sig": sig,
+    }))
+}
+
+/// Verify a read-only sync proof against the group/genesis and local clock. Returns the signing
+/// device id on success; the caller must still compare it with the mesh-authenticated peer id.
+pub fn verify_sync_proof(
+    proof: &Value,
+    group_id: &str,
+    genesis: &str,
+    now_ms: u64,
+) -> Result<String, HostlessError> {
+    let device = proof.get("device").and_then(Value::as_str).unwrap_or("");
+    let ts_ms = proof.get("ts_ms").and_then(Value::as_u64).unwrap_or(0);
+    let nonce = proof.get("nonce").and_then(Value::as_str).unwrap_or("");
+    let sig = proof.get("sig").and_then(Value::as_str).unwrap_or("");
+    if !is_hex_id(device) || !is_hex_id(nonce) || sig.is_empty() {
+        return Err(HostlessError::new("invalid_request", "the sync proof is malformed"));
+    }
+    if ts_ms == 0 || now_ms.abs_diff(ts_ms) > 300_000 {
+        return Err(HostlessError::new(
+            "invalid_request",
+            "the sync proof timestamp is outside the accepted clock window",
+        ));
+    }
+    let payload = sync_proof_payload(group_id, genesis, ts_ms, nonce)?;
+    if !verify_domain(device, sig, DOMAIN_SYNC_PROOF, &payload) {
+        return Err(HostlessError::new("invalid_request", "the sync proof signature does not verify"));
+    }
+    Ok(device.to_owned())
+}
+
+/// Parse hints carried in a ping/sync/fetch response (either a bare peer array or an InviteHints
+/// object). Returns sanitized hints; malformed entries are dropped, never trusted.
+pub fn parse_hints_value(value: Option<&Value>) -> InviteHints {
+    let Some(value) = value else {
+        return InviteHints::default();
+    };
+    if value.is_array() {
+        return InviteHints {
+            peers: serde_json::from_value::<Vec<PeerHint>>(value.clone()).unwrap_or_default(),
+            broker: None,
+        }
+        .sanitize();
+    }
+    serde_json::from_value::<InviteHints>(value.clone())
+        .unwrap_or_default()
+        .sanitize()
 }

@@ -264,6 +264,23 @@ impl DialHandle {
             .connect_as_client(peer, now_ms)
             .await
     }
+
+    /// Reach `peer`'s serve half seeded with already-known UDP candidates: the first rendezvous
+    /// uses them instead of a broker lookup, exactly as
+    /// [`MeshSession::connect_as_client_with_candidates`] documents. A retry that needs fresh
+    /// candidates still falls back to the broker lookup.
+    pub async fn connect_as_client_with_candidates(
+        &self,
+        peer: &PeerId,
+        now_ms: u64,
+        seeded_candidates: Vec<SocketAddr>,
+    ) -> Result<Channel, SessionError> {
+        self.session
+            .lock()
+            .await
+            .connect_as_client_with_candidates(peer, now_ms, seeded_candidates)
+            .await
+    }
 }
 
 /// The session's pin resolver: a mesh peer id **is** its public key.

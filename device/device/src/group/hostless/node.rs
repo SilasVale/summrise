@@ -123,6 +123,8 @@ struct Inner {
     last_synced_ms: u64,
     syncing: bool,
     started_ms: u64,
+    /// Read-only sync proof nonces already spent (nonce -> expiry ms), bounded.
+    sync_nonces: BTreeMap<String, u64>,
 }
 
 /// One member's hostless group node.
@@ -184,6 +186,7 @@ impl HostlessNode {
         }
         let presence = node_store.load_presence()?;
         let device_id = fencebuild::device_id_of(&signing_key);
+        transport.seed_hints(&node.hints);
         let now = clock();
         Ok(Self {
             data_path: data.to_path_buf(),
@@ -202,6 +205,7 @@ impl HostlessNode {
                 last_synced_ms: 0,
                 syncing: false,
                 started_ms: now.max(1),
+                sync_nonces: BTreeMap::new(),
             }),
             action: tokio::sync::Mutex::new(()),
         })
@@ -932,7 +936,8 @@ impl HostlessNode {
                 "created_ms": if meta.created_ms > 0 { meta.created_ms } else { fence.as_of_ms },
                 "expires_ms": expires_at_ms,
                 "state": state,
-                "required_signers": candidate.required_signers,
+                "required_signers": candidate.eligible,
+                "required_signatures": candidate.required_signers,
                 "collected_signers": candidate.collected_signers,
                 "missing_signers": candidate.missing_signers,
                 "target_accepted": target_accepted,
@@ -1113,6 +1118,51 @@ impl HostlessNode {
         json!({ "peers": hints.peers, "broker": hints.broker })
     }
 
+    /// Learn untrusted bootstrap addresses from a peer's response hints: seed the transport
+    /// candidate cache and store bounded display/address hints locally. Never authority; invalid
+    /// entries are dropped and nothing here changes membership.
+    async fn learn_hints(&self, hints: &InviteHints) {
+        if hints.peers.is_empty() {
+            return;
+        }
+        self.transport.seed_hints(&hints.peers);
+        let mut guard = self.inner.lock().await;
+        let mut changed = false;
+        for hint in &hints.peers {
+            if let Some(existing) = guard.node.hints.iter_mut().find(|stored| stored.id == hint.id) {
+                for address in &hint.addresses {
+                    if existing.addresses.len() >= protocol::MAX_ADDRESSES_PER_PEER {
+                        break;
+                    }
+                    if !existing.addresses.contains(address) {
+                        existing.addresses.push(address.clone());
+                        changed = true;
+                    }
+                }
+                if existing.name.is_none() && hint.name.is_some() {
+                    existing.name = hint.name.clone();
+                    changed = true;
+                }
+                if existing.broker.is_none() && hint.broker.is_some() {
+                    existing.broker = hint.broker.clone();
+                    changed = true;
+                }
+            } else if guard.node.hints.len() < 64 {
+                guard.node.hints.push(hint.clone());
+                changed = true;
+            }
+            if let Some(name) = &hint.name {
+                if guard.node.names.get(&hint.id) != Some(name) {
+                    guard.node.names.insert(hint.id.clone(), name.clone());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let _ = self.node_store.save_node(&guard.node);
+        }
+    }
+
     async fn persist_after_action(
         &self,
         guard: &mut Inner,
@@ -1279,6 +1329,7 @@ impl HostlessNode {
         self.persist_after_action(&mut guard, &next).await?;
         guard.ledger = Some(next);
         let hints = hints_for(&self.device_id, &guard.node, &next_live);
+        self.transport.seed_hints(&hints.peers);
         let uri = build_invite_uri(ledger.group_id(), &invite_id, &code, &hints);
         let token = build_invite_token(ledger.group_id(), &invite_id, &code, &hints);
         let live_snapshot = next_live.snapshot;
@@ -1323,11 +1374,14 @@ impl HostlessNode {
         if invite.revoked {
             return Ok(json!({ "revoked": true, "id": invite_id, "already": true }));
         }
+        // B2: the invite operation is the revoke's causal parent, so the revoke always applies
+        // after the creation it targets (tombstone/consumed state), independent of record-id order.
+        let parents = vec![invite_id.to_owned()];
         let op = fencebuild::build_invite_revoke_op(
             &self.signing_key,
             ledger.group_id(),
             &live.head.id,
-            &[],
+            &parents,
             invite_id,
         )?;
         let mut next = ledger.clone();
@@ -1405,48 +1459,90 @@ impl HostlessNode {
         // 1. Fetch the chain from a peer that has merged the invite.
         let mut fetched: Option<(FenceRecord, Vec<FenceRecord>, Vec<OpRecord>, InviteHints, bool)> = None;
         let mut last_error: Option<HostlessError> = None;
-        for peer in &peer_ids {
-            match self
-                .transport
-                .call(
-                    peer,
-                    OP_JOIN_FETCH,
-                    json!({
-                        "group_id": parsed.group_id,
-                        "invite_id": parsed.invite_id,
-                        "code": parsed.code,
-                    }),
-                    protocol::JOIN_BUDGET_MS,
-                )
-                .await
-            {
-                Ok(result) => {
-                    match parse_chain_batch(&result) {
+        // The fetch is paginated by generation; a chain that needs more than 16 batches is
+        // refused rather than silently truncated.
+        'peers: for peer in &peer_ids {
+            let mut after_generation = 0u64;
+            let mut batch_genesis: Option<FenceRecord> = None;
+            let mut batch_fences: Vec<FenceRecord> = Vec::new();
+            let mut batch_ops: Vec<OpRecord> = Vec::new();
+            let mut batch_hints = InviteHints::default();
+            let mut pages = 0u32;
+            loop {
+                pages += 1;
+                if pages > 16 {
+                    last_error = Some(HostlessError::new(
+                        "verification_failed",
+                        "the chain needed more than 16 batches to fetch; retry",
+                    ));
+                    continue 'peers;
+                }
+                match self
+                    .transport
+                    .call(
+                        peer,
+                        OP_JOIN_FETCH,
+                        json!({
+                            "group_id": parsed.group_id,
+                            "invite_id": parsed.invite_id,
+                            "code": parsed.code,
+                            "after_generation": after_generation,
+                        }),
+                        protocol::JOIN_BUDGET_MS,
+                    )
+                    .await
+                {
+                    Ok(result) => match parse_chain_batch(&result) {
                         Ok((genesis, fences, ops, hints, more)) => {
-                            fetched = Some((genesis, fences, ops, hints, more));
-                            break;
+                            if batch_genesis.is_none() {
+                                batch_genesis = Some(genesis);
+                            }
+                            batch_fences.extend(fences);
+                            batch_ops.extend(ops);
+                            for hint in hints.peers {
+                                if !batch_hints.peers.iter().any(|existing| existing.id == hint.id) {
+                                    batch_hints.peers.push(hint);
+                                }
+                            }
+                            if batch_hints.broker.is_none() {
+                                batch_hints.broker = hints.broker;
+                            }
+                            let next = result
+                                .get("next_after_generation")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(after_generation);
+                            if !more || next <= after_generation {
+                                break;
+                            }
+                            after_generation = next;
                         }
                         Err(error) => {
                             last_error = Some(error);
+                            continue 'peers;
                         }
+                    },
+                    Err(error) => {
+                        if matches!(
+                            error.code.as_str(),
+                            "invite_expired"
+                                | "invite_already_used"
+                                | "invite_revoked"
+                                | "invite_cleared"
+                                | "invite_invalid"
+                                | "invite_binding_mismatch"
+                                | "invite_not_found"
+                                | "rate_limited"
+                        ) {
+                            return Err(error);
+                        }
+                        last_error = Some(error);
+                        continue 'peers;
                     }
                 }
-                Err(error) => {
-                    if matches!(
-                        error.code.as_str(),
-                        "invite_expired"
-                            | "invite_already_used"
-                            | "invite_revoked"
-                            | "invite_cleared"
-                            | "invite_invalid"
-                            | "invite_binding_mismatch"
-                            | "invite_not_found"
-                            | "rate_limited"
-                    ) {
-                        return Err(error);
-                    }
-                    last_error = Some(error);
-                }
+            }
+            if let Some(genesis) = batch_genesis {
+                fetched = Some((genesis, batch_fences, batch_ops, batch_hints, false));
+                break;
             }
         }
         let Some((genesis, fences, ops, fetched_hints, fetched_more)) = fetched else {
@@ -1698,7 +1794,7 @@ impl HostlessNode {
         let mut changed = false;
         for peer in peers {
             for _round in 0..3 {
-                let params = match candidate_sync_params(candidate) {
+                let params = match candidate_sync_params(candidate, &self.signing_key, self.now()) {
                     Some(params) => params,
                     None => break,
                 };
@@ -2266,6 +2362,70 @@ impl HostlessNode {
         Ok(json!({ "declined": true, "proposal_id": fence_id }))
     }
 
+    /// `POST /api/group/pair/redeem`: accept the pending promotion bound to a one-time pairing
+    /// code. The code is correlation/delivery UX only (never authority): the proposal must still
+    /// name this device as its target and pass the normal acceptance checks.
+    pub async fn pair_redeem(&self, code: &str) -> Result<Value, HostlessError> {
+        let code = code.trim();
+        if code.is_empty() || code.chars().count() > 32 {
+            return Err(HostlessError::new("invalid_code", "the pairing code is malformed"));
+        }
+        let action = self.action.lock().await;
+        let now = self.now();
+        let (fence_id, live, ledger) = {
+            let guard = self.inner.lock().await;
+            let Some(ledger) = guard.ledger.clone() else {
+                return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            };
+            let live = ledger.live(now)?;
+            let resolved = ledger.resolve()?;
+            if !resolved.consumed_ops.is_empty() {
+                return Err(HostlessError::new(
+                    "admin_conflict",
+                    "admin changes are paused while conflicting admin fences exist; anchor recovery resolves it",
+                ));
+            }
+            let mut matched: Option<(String, u64)> = None;
+            for (meta_id, meta) in &guard.node.proposals {
+                if meta.pairing_code.as_deref() != Some(code) {
+                    continue;
+                }
+                if meta.expires_at_ms > 0 && now > meta.expires_at_ms {
+                    continue;
+                }
+                let copies: Vec<FenceRecord> = ledger
+                    .fences()
+                    .into_iter()
+                    .filter(|fence| &fence.id == meta_id)
+                    .collect();
+                if copies.is_empty() {
+                    continue;
+                }
+                let merged = copies
+                    .iter()
+                    .skip(1)
+                    .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+                let Ok(candidate) = fencebuild::inspect_candidate(&ledger, &merged, now) else {
+                    continue;
+                };
+                if candidate.required_acceptances.iter().any(|device| device == &self.device_id) {
+                    matched = Some((meta_id.clone(), meta.expires_at_ms));
+                    break;
+                }
+            }
+            let Some((fence_id, _)) = matched else {
+                return Err(HostlessError::new(
+                    "invalid_code",
+                    "no pending promotion matches this pairing code for this machine",
+                ));
+            };
+            (fence_id, live, ledger)
+        };
+        let _ = (live, ledger);
+        drop(action);
+        self.accept_proposal(&fence_id).await
+    }
+
     /// `POST /api/group/proposals/export`: one proposal blob for offline admin exchange.
     pub async fn export_proposal(&self, fence_id: &str) -> Result<Value, HostlessError> {
         let now = self.now();
@@ -2476,12 +2636,35 @@ impl HostlessNode {
         }
         // Insert proof fences so a stale/removed device can verify prev_fence.
         let mut base = base_ledger.clone();
-        for copy in proof_fences {
+        for copy in &proof_fences {
             if copy.id == base_ledger.genesis_id() || copy.group_id != base.group_id() {
                 continue;
             }
-            let _ = base.insert_fence(copy);
+            let _ = base.insert_fence(copy.clone());
         }
+        // A fresh device keeps the signed chain proof with the pending body: `recovery_accept`
+        // must be able to rebuild the base chain before it can sign its own acceptance (P5).
+        let proof_records: Vec<Value> = if guard.ledger.is_none() {
+            let mut values: Vec<Value> = Vec::new();
+            if let Some(genesis) = &proof_genesis {
+                if genesis.reason == FenceReason::Genesis && genesis.kind == FenceKind::Genesis {
+                    if let Ok(value) = serde_json::to_value(genesis) {
+                        values.push(value);
+                    }
+                }
+            }
+            for copy in &proof_fences {
+                if copy.id == proof_genesis.as_ref().map(|g| g.id.as_str()).unwrap_or("") {
+                    continue;
+                }
+                if let Ok(value) = serde_json::to_value(copy) {
+                    values.push(value);
+                }
+            }
+            values
+        } else {
+            Vec::new()
+        };
         if guard.ledger.is_none() && proof_genesis.is_some() {
             // The proof rebuilt the chain; keep it as the base only if the recovery fence extends it.
         }
@@ -2489,12 +2672,24 @@ impl HostlessNode {
         if resolved.chain.contains(&fence.id) {
             return Err(HostlessError::new("already_applied", "this recovery fence is already canonical"));
         }
-        if fence.prev_fence.as_deref() != Some(resolved.head.id.as_str()) {
+        // Design §6.2: a valid anchor recovery fence wins over concurrent admin fences at the same
+        // generation and re-folds an applied conflicting branch; it may name the canonical head or
+        // any fence on this machine's canonical chain as `prev_fence`. A fence naming a losing or
+        // unknown branch is invalid (the anchor runbook imports the honest head first), which the
+        // canonical resolve below enforces: the fence must become part of the chain.
+        let prev_known = fence
+            .prev_fence
+            .as_deref()
+            .is_some_and(|prev| resolved.chain.iter().any(|id| id == prev));
+        if !prev_known {
             return Err(HostlessError::new(
                 "stale_prev_fence",
-                "the recovery fence names a previous fence that is not this machine's canonical head; sync or import the honest head first",
+                "the recovery fence names a previous fence that is not on this machine's canonical chain; sync or import the honest head first",
             ));
         }
+        // A recovery fence older than the canonical head can only win if it is at the head's
+        // generation or the next one and anchor-preferred; the insert+resolve check below decides.
+        let newer_recovery_pending = fence.generation.saturating_add(1) < resolved.head.generation;
         // Pending recovery replace/merge rules.
         let pending_fence: Option<FenceRecord> = guard
             .node
@@ -2522,18 +2717,28 @@ impl HostlessNode {
         }
         let pending = PendingRecovery {
             fence: serde_json::to_value(&merged_fence).map_err(|e| HostlessError::internal(e))?,
-            proof: Vec::new(),
+            proof: proof_records,
             imported_ms: now,
         };
         let ready = candidate.ready;
         if ready {
-            // Apply: insert recovery fence into the base ledger, confirm canonical, persist.
+            if newer_recovery_pending {
+                return Err(HostlessError::new(
+                    "stale_prev_fence",
+                    "the recovery fence is older than this machine's canonical chain; sync the honest head and re-sign",
+                ));
+            }
+            // Apply: insert recovery fence into the base ledger, confirm canonical (anchor wins
+            // over concurrent admin fences at the same generation; an applied conflicting branch
+            // is retracted by the resolve), persist.
             let mut next = base.clone();
             next.insert_fence(merged_fence.clone())?;
             let next_resolved = next.resolve()?;
             if !next_resolved.chain.contains(&merged_fence.id) {
-                let reason = candidate.blocked_reason.clone().unwrap_or_else(|| "invalid_recovery_blob".to_owned());
-                return Err(map_candidate_error(&reason));
+                return Err(HostlessError::new(
+                    "stale_prev_fence",
+                    "the recovery fence did not become canonical (a competing anchor recovery wins or the chain moved past it); sync the honest head and re-sign",
+                ));
             }
             let next_live = next.live(now)?;
             let mut doc = guard.node.clone();
@@ -2618,10 +2823,56 @@ impl HostlessNode {
         if fence.id != fence_id {
             return Err(HostlessError::new("no_such_fence", "no such pending recovery fence"));
         }
-        let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine has no verified chain head"));
+        // P5: a fresh device that imported a recovery naming it holds no ledger yet, only the
+        // pending body and the signed chain proof. Rebuild the base chain from the proof so the
+        // device can verify `prev_fence`, inspect the body and sign its acceptance.
+        let proof_records = pending.proof.clone();
+        let ledger = match guard.ledger.clone() {
+            Some(ledger) => ledger,
+            None => {
+                let records: Vec<FenceRecord> = proof_records
+                    .iter()
+                    .filter_map(|value| serde_json::from_value::<FenceRecord>(value.clone()).ok())
+                    .collect();
+                let genesis = records
+                    .iter()
+                    .find(|record| record.reason == FenceReason::Genesis && record.kind == FenceKind::Genesis)
+                    .cloned();
+                let Some(genesis) = genesis else {
+                    return Err(HostlessError::new(
+                        "invalid_recovery_blob",
+                        "this machine has no verified chain head and the pending recovery carries no chain proof",
+                    ));
+                };
+                let mut rebuilt = Ledger::new(genesis.clone()).map_err(|_| {
+                    HostlessError::new("invalid_recovery_blob", "the recovery chain proof genesis is invalid")
+                })?;
+                for copy in records {
+                    if copy.id != genesis.id {
+                        let _ = rebuilt.insert_fence(copy);
+                    }
+                }
+                if rebuilt.group_id() != fence.group_id {
+                    return Err(HostlessError::new(
+                        "wrong_group",
+                        "the recovery proof names another group than the recovery fence",
+                    ));
+                }
+                rebuilt
+            }
         };
-        let prev_head = ledger.resolve()?.head;
+        let resolved_now = ledger.resolve()?;
+        let prev_head = resolved_now.head.clone();
+        let prev_known = fence
+            .prev_fence
+            .as_deref()
+            .is_some_and(|prev| resolved_now.chain.iter().any(|id| id == prev));
+        if !prev_known {
+            return Err(HostlessError::new(
+                "stale_prev_fence",
+                "the pending recovery fence names a previous fence that is not on this machine's canonical chain; import the honest head first",
+            ));
+        }
         let candidate = fencebuild::inspect_candidate(&ledger, &fence, now)?;
         if !candidate.valid_body {
             let code = candidate.blocked_reason.clone().or(candidate.reason.clone()).unwrap_or_else(|| "invalid_recovery_blob".to_owned());
@@ -2662,9 +2913,12 @@ impl HostlessNode {
         if candidate.ready {
             drop(guard);
             drop(action);
-            let applied = self
-                .recovery_import(&json!({ "fence": fence }))
-                .await?;
+            let mut import_body = json!({ "fence": fence });
+            if let Some(first) = proof_records.first() {
+                let rest: Vec<Value> = proof_records.iter().skip(1).cloned().collect();
+                import_body["proof"] = json!({ "genesis": first, "fences": rest });
+            }
+            let applied = self.recovery_import(&import_body).await?;
             return Ok(json!({
                 "accepted": true,
                 "fence_id": fence_id,
@@ -2927,11 +3181,22 @@ impl HostlessNode {
         if !live.snapshot.tokens.iter().any(|token| token.id == token_id) {
             return Err(HostlessError::new("no_such_token", "no such token in the current state"));
         }
+        // B2: when the mint operation is in this ledger, make it the revoke's causal parent so the
+        // revoke applies after the mint and leaves a tombstone regardless of record ids.
+        let mint_id = ledger
+            .ops()
+            .into_iter()
+            .find(|op| {
+                op.payload.get("kind").and_then(Value::as_str) == Some("token_mint")
+                    && op.payload.get("token_id").and_then(Value::as_str) == Some(token_id)
+            })
+            .map(|op| op.id);
+        let parents: Vec<String> = mint_id.into_iter().collect();
         let op = fencebuild::build_token_revoke_op(
             &self.signing_key,
             ledger.group_id(),
             &live.head.id,
-            &[],
+            &parents,
             token_id,
         )?;
         let mut next = ledger.clone();
@@ -2960,9 +3225,10 @@ impl HostlessNode {
     // ── Sync / presence ────────────────────────────────────────────────────────────────────
 
     async fn sync_params(&self) -> Option<(String, Value)> {
+        let now = self.now();
         let guard = self.inner.lock().await;
         let ledger = guard.ledger.as_ref()?;
-        let params = candidate_sync_params(ledger)?;
+        let params = candidate_sync_params(ledger, &self.signing_key, now)?;
         Some((ledger.group_id().to_owned(), params))
     }
 
@@ -3041,6 +3307,10 @@ impl HostlessNode {
                 last_error = Some("protocol_error".to_owned());
                 break;
             };
+            let learned = protocol::parse_hints_value(result.get("hints"));
+            if !learned.peers.is_empty() {
+                self.learn_hints(&learned).await;
+            }
             ok = true;
             let merge = self.merge_records(fences, ops).await;
             let round_changed = match merge {
@@ -3097,6 +3367,48 @@ impl HostlessNode {
             .collect()
     }
 
+    /// Background presence + anti-entropy loop: every `PRESENCE_INTERVAL_MS` sync all current
+    /// peers concurrently (also warms the transport candidate cache so Activity fanout and direct
+    /// MCP calls do not pay a broker lookup). Started once by `http::serve`.
+    pub fn spawn_background(self: Arc<Self>) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                // Let the listener and mesh session come up before the first outbound round.
+                tokio::time::sleep(Duration::from_millis(1_500)).await;
+                loop {
+                    let _ = self
+                        .clone()
+                        .sync_all_concurrent(Some(12_000), 5_000)
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(protocol::PRESENCE_INTERVAL_MS)).await;
+                }
+            });
+        }
+    }
+
+    /// Sync/presence with every current member concurrently (one task per peer, bounded by the
+    /// transport's session pool), optionally within `wait_ms` overall.
+    pub async fn sync_all_concurrent(
+        self: Arc<Self>,
+        wait_ms: Option<u64>,
+        budget_ms: u64,
+    ) -> Vec<PeerOutcome> {
+        let deadline = wait_ms.map(|wait| Instant::now() + Duration::from_millis(wait.max(1)));
+        let peers = self.peers_to_sync().await;
+        let mut set = tokio::task::JoinSet::new();
+        for peer in peers {
+            let node = Arc::clone(&self);
+            set.spawn(async move { node.sync_with_peer(&peer, budget_ms, deadline).await });
+        }
+        let mut outcomes = Vec::new();
+        while let Some(result) = set.join_next().await {
+            if let Ok(outcome) = result {
+                outcomes.push(outcome);
+            }
+        }
+        outcomes
+    }
+
     /// Sync/presence with every current member (bounded), optionally within `wait_ms`.
     pub async fn sync_all(&self, wait_ms: Option<u64>, budget_ms: u64) -> Vec<PeerOutcome> {
         let deadline = wait_ms.map(|wait| Instant::now() + Duration::from_millis(wait.max(1)));
@@ -3122,7 +3434,8 @@ impl HostlessNode {
     }
 
     /// `POST /api/group/sync`: bounded refresh for Retry/manual refresh (and removal discovery).
-    pub async fn sync_now(&self, body: &Value) -> Result<Value, HostlessError> {
+    /// Peers are dialed concurrently so one slow/unreachable peer cannot eat the whole wait.
+    pub async fn sync_now(self: Arc<Self>, body: &Value) -> Result<Value, HostlessError> {
         let wait_ms = body
             .get("wait_ms")
             .and_then(Value::as_u64)
@@ -3139,8 +3452,14 @@ impl HostlessNode {
             let mut guard = self.inner.lock().await;
             guard.syncing = true;
         }
-        let per_peer = wait_ms.max(300).min(1_500);
-        let outcomes = self.sync_all(Some(wait_ms.max(1)), per_peer).await;
+        // R3: every peer may use the whole bounded wait (the caller's 3 s cap); direct candidates
+        // and the concurrent pool keep a 2.5 s peer answer inside the wait instead of a fixed
+        // 1.5 s per-peer cliff. Unreachable peers are bounded by the same deadline.
+        let budget = wait_ms.max(1);
+        let outcomes = self
+            .clone()
+            .sync_all_concurrent(Some(budget), budget)
+            .await;
         let names: BTreeMap<String, String>;
         {
             let mut guard = self.inner.lock().await;
@@ -3293,8 +3612,10 @@ impl HostlessNode {
         let have_copy_digests = id_list(params.get("fence_copies"))?;
         let have_ops = id_list(params.get("ops"))?;
         let now = self.now();
-        let guard = self.inner.lock().await;
-        let Some(ledger) = guard.ledger.as_ref() else {
+        let mut guard = self.inner.lock().await;
+        // Clone the (immutable, Arc-free) ledger so the replay cache on `guard` can be updated
+        // while the sync answer is built from a consistent snapshot.
+        let Some(ledger) = guard.ledger.clone() else {
             return Err(HostlessError::new("not_joined", "this machine has no group state"));
         };
         if group_id != ledger.group_id() {
@@ -3307,21 +3628,128 @@ impl HostlessNode {
             ));
         }
         let live = ledger.live(now)?;
+        let is_member = live.snapshot.members.iter().any(|member| member == peer);
+        let mut read_only = false;
+        if !is_member {
+            // P6: current members sync with their normal anti-entropy params. A device that is no
+            // longer a member (removed/left) must prove it was in this group with a fresh signed
+            // read-only proof bound to group_id+genesis+nonce; the answer is restricted to the
+            // canonical chain, its operations and this device's own removal evidence, so a removed
+            // device can discover its removal without receiving pending ops, invites, tokens or
+            // other members' hints. Unknown peers get the same refusal as a removed-but-unproven
+            // peer (no membership oracle).
+            let proof = params.get("proof").cloned().ok_or_else(|| {
+                HostlessError::new(
+                    "not_a_member",
+                    "only current members may sync; a removed device must present a signed read-only proof",
+                )
+            })?;
+            let signer = protocol::verify_sync_proof(
+                &proof,
+                ledger.group_id(),
+                ledger.genesis_id(),
+                now,
+            )
+            .map_err(|_| {
+                HostlessError::new(
+                    "not_a_member",
+                    "the read-only sync proof is invalid or outside its clock window",
+                )
+            })?;
+            if signer != peer {
+                return Err(HostlessError::new(
+                    "not_a_member",
+                    "the read-only sync proof was signed by another device than the requesting peer",
+                ));
+            }
+            let nonce = proof
+                .get("nonce")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            guard.sync_nonces.retain(|_, expiry| *expiry > now);
+            if guard.sync_nonces.contains_key(&nonce) {
+                return Err(HostlessError::new(
+                    "invalid_request",
+                    "the read-only sync proof nonce was already used; sign a fresh proof and retry",
+                ));
+            }
+            if guard.sync_nonces.len() >= 4096 {
+                // Bounded replay cache: drain the oldest half rather than growing without limit.
+                let drain: Vec<String> = guard.sync_nonces.keys().take(2048).cloned().collect();
+                for key in drain {
+                    guard.sync_nonces.remove(&key);
+                }
+            }
+            guard.sync_nonces.insert(nonce, now.saturating_add(300_000));
+            // Former-member evidence: appeared in a signed snapshot, authored an op, or was the
+            // target of a member_remove/leave operation. Anything else is refused alike.
+            let was_member = ledger.genesis().snapshot.members.iter().any(|m| m == peer)
+                || ledger
+                    .fences()
+                    .iter()
+                    .any(|fence| fence.snapshot.members.iter().any(|m| m == peer))
+                || ledger.ops().iter().any(|op| {
+                    op.author == peer
+                        || (op.payload.get("kind").and_then(Value::as_str) == Some("member_remove")
+                            && op.payload.get("device_id").and_then(Value::as_str) == Some(peer))
+                });
+            if !was_member {
+                return Err(HostlessError::new(
+                    "not_a_member",
+                    "only current or former group members may sync",
+                ));
+            }
+            read_only = true;
+        }
         let copies = ledger.fences();
         let ops = ledger.ops();
         let withdrawn = &guard.node.withdrawn;
+        // Read-only answers are restricted: canonical chain copies, operations referenced by those
+        // fences plus this device's own operations/removal evidence. Members receive the normal
+        // anti-entropy diff.
+        let chain_ids: BTreeSet<&str> = live.chain.iter().map(String::as_str).collect();
+        let chain_op_ids: BTreeSet<String> = if read_only {
+            let mut ids = BTreeSet::new();
+            for fence in &copies {
+                if chain_ids.contains(fence.id.as_str()) {
+                    for op_id in &fence.ops {
+                        ids.insert(op_id.clone());
+                    }
+                }
+            }
+            for op in &ops {
+                let own = op.author == peer
+                    || (op.payload.get("kind").and_then(Value::as_str) == Some("member_remove")
+                        && op.payload.get("device_id").and_then(Value::as_str) == Some(peer));
+                if own {
+                    ids.insert(op.id.clone());
+                }
+            }
+            ids
+        } else {
+            BTreeSet::new()
+        };
         let my_fence_ids: BTreeSet<&str> = copies.iter().map(|fence| fence.id.as_str()).collect();
         let my_op_ids: BTreeSet<&str> = ops.iter().map(|op| op.id.as_str()).collect();
-        let missing_fences: Vec<String> = have_fences
-            .iter()
-            .filter(|id| !my_fence_ids.contains(id.as_str()))
-            .cloned()
-            .collect();
-        let missing_ops: Vec<String> = have_ops
-            .iter()
-            .filter(|id| !my_op_ids.contains(id.as_str()))
-            .cloned()
-            .collect();
+        let missing_fences: Vec<String> = if read_only {
+            Vec::new()
+        } else {
+            have_fences
+                .iter()
+                .filter(|id| !my_fence_ids.contains(id.as_str()))
+                .cloned()
+                .collect()
+        };
+        let missing_ops: Vec<String> = if read_only {
+            Vec::new()
+        } else {
+            have_ops
+                .iter()
+                .filter(|id| !my_op_ids.contains(id.as_str()))
+                .cloned()
+                .collect()
+        };
         let have_digests: BTreeSet<&str> = have_copy_digests.iter().map(String::as_str).collect();
         let mut out_fences: Vec<FenceRecord> = Vec::new();
         let mut out_ops: Vec<OpRecord> = Vec::new();
@@ -3329,6 +3757,9 @@ impl HostlessNode {
         let mut more = false;
         for fence in copies {
             if withdrawn.contains_key(&fence.id) {
+                continue;
+            }
+            if read_only && !chain_ids.contains(fence.id.as_str()) {
                 continue;
             }
             let digest = fencebuild::fence_copy_digest(&fence);
@@ -3350,6 +3781,9 @@ impl HostlessNode {
                 if have_ops.iter().any(|id| id == &op.id) {
                     continue;
                 }
+                if read_only && !chain_op_ids.contains(&op.id) {
+                    continue;
+                }
                 let size = serde_json::to_vec(&op).map(|v| v.len()).unwrap_or(usize::MAX);
                 if out_fences.len() + out_ops.len() >= protocol::MAX_SYNC_RECORDS
                     || bytes.saturating_add(size) > protocol::MAX_SYNC_PAYLOAD_BYTES
@@ -3361,7 +3795,11 @@ impl HostlessNode {
                 out_ops.push(op);
             }
         }
-        let hints = self.effective_hints(&guard, &live);
+        let hints = if read_only {
+            json!({ "peers": [] })
+        } else {
+            self.effective_hints(&guard, &live)
+        };
         Ok(json!({
             "group_id": ledger.group_id(),
             "fences": out_fences,
@@ -3369,13 +3807,14 @@ impl HostlessNode {
             "missing_fences": missing_fences,
             "missing_ops": missing_ops,
             "more": more,
+            "read_only": read_only,
             "head": {
                 "fence_id": live.head.id,
                 "generation": live.head.generation,
                 "epoch": live.snapshot.epoch,
             },
             "hints": hints["peers"],
-            "self_name": guard.node.self_name,
+            "self_name": if read_only { Value::Null } else { json!(guard.node.self_name) },
         }))
     }
 
@@ -3432,6 +3871,14 @@ impl HostlessNode {
         let invite = live.invites.get(invite_id);
         match invite {
             Some(invite) => {
+                // P7: the one-time code is checked first. Without the correct code every existing
+                // invite (live, expired, revoked, used, bound to another device) answers the same
+                // `invite_invalid`; state is only revealed to someone who already holds the code.
+                if let Some(code) = code {
+                    if invite.code_hash != protocol::invite_hash(code) {
+                        return Err(HostlessError::new("invite_invalid", "the invite code does not match this invite"));
+                    }
+                }
                 if invite.revoked {
                     return Err(HostlessError::new("invite_revoked", "this invite was revoked"));
                 }
@@ -3444,11 +3891,6 @@ impl HostlessNode {
                 if let Some(target) = &invite.target_device_id {
                     if target != device_id {
                         return Err(HostlessError::new("invite_binding_mismatch", "this invite is bound to another device"));
-                    }
-                }
-                if let Some(code) = code {
-                    if invite.code_hash != protocol::invite_hash(code) {
-                        return Err(HostlessError::new("invite_invalid", "the invite code does not match this invite"));
                     }
                 }
                 Ok(InviteInfo {
@@ -3488,11 +3930,14 @@ impl HostlessNode {
         let group_id = params.get("group_id").and_then(Value::as_str).unwrap_or("");
         let invite_id = params.get("invite_id").and_then(Value::as_str).unwrap_or("");
         let code = params.get("code").and_then(Value::as_str).unwrap_or("");
+        let after_generation = params
+            .get("after_generation")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         if !is_hex_id(group_id) || !is_hex_id(invite_id) || !protocol::is_invite_code_hex(code) {
             return Err(HostlessError::new("invalid_invite", "the join request is malformed"));
         }
         {
-            let now = self.now();
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
                 return Err(HostlessError::new("not_joined", "this machine has no group state"));
@@ -3500,7 +3945,6 @@ impl HostlessNode {
             if group_id != ledger.group_id() {
                 return Err(HostlessError::new("wrong_group", "the invite names another group"));
             }
-            let _ = now;
         }
         let _invite = self.invite_view_for(invite_id, Some(code), peer, self.now()).await?;
         let now = self.now();
@@ -3510,45 +3954,74 @@ impl HostlessNode {
         };
         let live = ledger.live(now)?;
         let genesis = ledger.genesis().clone();
+        let withdrawn = &guard.node.withdrawn;
+        // P6 exposure: a joining device gets ONLY the genesis, the canonical chain's fence copies
+        // (paginated by generation), and the operations those canonical fences reference (which
+        // includes the invite operation and whatever ancestors the canonical state folded). Never
+        // pending ops, other invites' operations, tokens, offline proposals, hints, or self names.
+        let chain_ids: BTreeSet<&str> = live.chain.iter().map(String::as_str).collect();
+        let mut chain_fences: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|fence| {
+                chain_ids.contains(fence.id.as_str())
+                    && fence.generation > after_generation
+                    && !withdrawn.contains_key(&fence.id)
+            })
+            .collect();
+        chain_fences.sort_by_key(|fence| (fence.generation, fence.id.clone()));
+        let ops_by_id: BTreeMap<String, OpRecord> = ledger
+            .ops()
+            .into_iter()
+            .map(|op| (op.id.clone(), op))
+            .collect();
         let mut fences: Vec<FenceRecord> = Vec::new();
         let mut ops: Vec<OpRecord> = Vec::new();
         let mut bytes = 0usize;
+        let mut next_after = after_generation;
         let mut more = false;
-        for fence in ledger.fences() {
-            let size = serde_json::to_vec(&fence).map(|v| v.len()).unwrap_or(usize::MAX);
-            if fences.len() + ops.len() >= protocol::MAX_SYNC_RECORDS
-                || bytes.saturating_add(size) > protocol::MAX_SYNC_PAYLOAD_BYTES
+        for fence in &chain_fences {
+            let copies: Vec<FenceRecord> = ledger
+                .fences()
+                .into_iter()
+                .filter(|copy| copy.id == fence.id)
+                .collect();
+            let fence_ops: Vec<OpRecord> = fence
+                .ops
+                .iter()
+                .filter_map(|id| ops_by_id.get(id).cloned())
+                .collect();
+            let mut page_bytes = 0usize;
+            for copy in &copies {
+                page_bytes = page_bytes
+                    .saturating_add(serde_json::to_vec(copy).map(|v| v.len()).unwrap_or(usize::MAX));
+            }
+            for op in &fence_ops {
+                page_bytes = page_bytes
+                    .saturating_add(serde_json::to_vec(op).map(|v| v.len()).unwrap_or(usize::MAX));
+            }
+            if !fences.is_empty()
+                && (fences.len() + ops.len() + copies.len() + fence_ops.len()
+                    > protocol::MAX_SYNC_RECORDS
+                    || bytes.saturating_add(page_bytes) > protocol::MAX_SYNC_PAYLOAD_BYTES)
             {
                 more = true;
                 break;
             }
-            bytes = bytes.saturating_add(size);
-            fences.push(fence);
+            fences.extend(copies);
+            ops.extend(fence_ops);
+            bytes = bytes.saturating_add(page_bytes);
+            next_after = fence.generation;
         }
-        if !more {
-            for op in ledger.ops() {
-                let size = serde_json::to_vec(&op).map(|v| v.len()).unwrap_or(usize::MAX);
-                if fences.len() + ops.len() >= protocol::MAX_SYNC_RECORDS
-                    || bytes.saturating_add(size) > protocol::MAX_SYNC_PAYLOAD_BYTES
-                {
-                    more = true;
-                    break;
-                }
-                bytes = bytes.saturating_add(size);
-                ops.push(op);
-            }
-        }
-        let hints = self.effective_hints(&guard, &live);
-        let _ = now;
         Ok(json!({
             "group_id": group_id,
             "genesis": genesis,
             "fences": fences,
             "ops": ops,
             "more": more,
+            "next_after_generation": next_after,
             "head": { "fence_id": live.head.id, "generation": live.head.generation, "epoch": live.snapshot.epoch },
-            "hints": hints,
-            "self_name": guard.node.self_name,
+            "self_name": Value::Null,
         }))
     }
 
@@ -3869,6 +4342,14 @@ impl HostlessNode {
         fences: Vec<FenceRecord>,
         ops: Vec<OpRecord>,
     ) -> Result<MergeOutcome, HostlessError> {
+        // Admission (P1): the canonical record set only ever gains
+        //  * canonical fence copies / valid near-head fence proposals (core-inspected, at least one
+        //    eligible signature or a valid anchor signature; bounded proposal slots), and
+        //  * operations that apply/ignore under the live state (or a valid-witness rejected
+        //    member.add that consumes its invite under R3).
+        // Unauthenticated/incomplete records and missing-parent operations are never persisted into
+        // ledger.json and never consume the stored fence/op caps; pending operations are isolated
+        // in the local node.json buffer with byte bounds and re-evaluated on every merge.
         let now = (self.clock)();
         let mut guard = self.inner.lock().await;
         let Some(current) = guard.ledger.clone() else {
@@ -3880,11 +4361,20 @@ impl HostlessNode {
         let group_id = current.group_id().to_owned();
         let withdrawn = guard.node.withdrawn.clone();
 
-        let mut working = current.clone();
         let mut rejected: Vec<(String, String)> = Vec::new();
         let mut inserted_fences: Vec<FenceRecord> = Vec::new();
         let mut accepted_fences = 0usize;
 
+        // ── Fences ────────────────────────────────────────────────────────────────────────
+        let mut working = current.clone();
+        let mut proposal_ids: BTreeSet<String> = current
+            .fences()
+            .iter()
+            .filter(|fence| {
+                !old_resolved.chain.contains(&fence.id) && !withdrawn.contains_key(&fence.id)
+            })
+            .map(|fence| fence.id.clone())
+            .collect();
         for fence in fences {
             if let Err(error) = fence.verify_envelope() {
                 rejected.push((fence.id.clone(), error.code.to_string()));
@@ -3894,11 +4384,15 @@ impl HostlessNode {
                 rejected.push((fence.id.clone(), "wrong_group".to_owned()));
                 continue;
             }
-            let is_canonical = old_resolved.chain.contains(&fence.id);
-            if withdrawn.contains_key(&fence.id) && !is_canonical {
+            let canonical = old_resolved.chain.contains(&fence.id);
+            if !canonical && withdrawn.contains_key(&fence.id) {
                 continue;
             }
-            let existing: Vec<FenceRecord> = working.fences().into_iter().filter(|copy| copy.id == fence.id).collect();
+            let existing: Vec<FenceRecord> = working
+                .fences()
+                .into_iter()
+                .filter(|copy| copy.id == fence.id)
+                .collect();
             let mut merged = fence.clone();
             for old in &existing {
                 merged = fencebuild::union_fence_copies(&merged, old);
@@ -3906,8 +4400,93 @@ impl HostlessNode {
             if existing.iter().any(|old| fencebuild::same_fence_copy(old, &merged)) {
                 continue;
             }
-            if working.fences().len() >= protocol::MAX_STORED_FENCES && !existing.iter().any(|old| old.id == merged.id) {
-                rejected.push((merged.id.clone(), "cap_exceeded".to_owned()));
+            if existing.len() >= protocol::MAX_COPIES_PER_FENCE {
+                continue;
+            }
+            if !canonical {
+                // Only a near-head proposal (or an anchor recovery branch the core can re-fold) is
+                // admissible; anything else is a junk/old-branch record and is dropped.
+                let prev_in_chain = merged
+                    .prev_fence
+                    .as_deref()
+                    .is_some_and(|prev| old_resolved.chain.iter().any(|id| id == prev));
+                let near_head = merged.prev_fence.as_deref() == Some(old_head.as_str())
+                    && merged.generation == old_resolved.head.generation.saturating_add(1);
+                if merged.reason == FenceReason::Recovery {
+                    if !prev_in_chain {
+                        rejected.push((fence.id.clone(), "stale_prev_fence".to_owned()));
+                        continue;
+                    }
+                    // The anchor key is the one in the named previous fence's snapshot.
+                    let anchor_key = if merged.prev_fence.as_deref() == Some(old_head.as_str()) {
+                        old_resolved.head.snapshot.anchor_pubkey.clone()
+                    } else {
+                        match current
+                            .fences()
+                            .into_iter()
+                            .find(|copy| Some(copy.id.as_str()) == merged.prev_fence.as_deref())
+                        {
+                            Some(prev) => prev.snapshot.anchor_pubkey.clone(),
+                            None => {
+                                rejected.push((fence.id.clone(), "stale_prev_fence".to_owned()));
+                                continue;
+                            }
+                        }
+                    };
+                    if !crate::group::fence::verify_recovery_anchor(&anchor_key, &merged) {
+                        rejected.push((fence.id.clone(), "anchor_signature_invalid".to_owned()));
+                        continue;
+                    }
+                } else {
+                    if !near_head {
+                        rejected.push((fence.id.clone(), "stale_prev_fence".to_owned()));
+                        continue;
+                    }
+                    // Core candidate inspection: body, snapshot reconstruction and attached
+                    // signatures must be valid, and at least one eligible admin must have signed
+                    // (an unsigned or non-admin body is never persisted).
+                    let inspection = match fencebuild::inspect_candidate(&current, &merged, now) {
+                        Ok(inspection) => inspection,
+                        Err(error) => {
+                            rejected.push((fence.id.clone(), error.code));
+                            continue;
+                        }
+                    };
+                    if !inspection.valid_body {
+                        let code = inspection
+                            .reason
+                            .clone()
+                            .or_else(|| inspection.blocked_reason.clone())
+                            .unwrap_or_else(|| "invalid_fence".to_owned());
+                        rejected.push((fence.id.clone(), code));
+                        continue;
+                    }
+                    if inspection.collected_signers.is_empty() {
+                        rejected.push((fence.id.clone(), "not_eligible".to_owned()));
+                        continue;
+                    }
+                }
+                if existing.is_empty() {
+                    if proposal_ids.len() >= MAX_PENDING_PROPOSALS {
+                        rejected.push((fence.id.clone(), "state_cap_reached".to_owned()));
+                        continue;
+                    }
+                    proposal_ids.insert(merged.id.clone());
+                }
+                let non_canonical_copies = working
+                    .fences()
+                    .into_iter()
+                    .filter(|copy| {
+                        !old_resolved.chain.contains(&copy.id) && !withdrawn.contains_key(&copy.id)
+                    })
+                    .count();
+                if non_canonical_copies >= MAX_PENDING_PROPOSALS * protocol::MAX_COPIES_PER_FENCE {
+                    rejected.push((fence.id.clone(), "state_cap_reached".to_owned()));
+                    continue;
+                }
+            }
+            if working.fences().len() >= crate::group::fence::MAX_FENCE_RECORDS {
+                rejected.push((fence.id.clone(), "cap_exceeded".to_owned()));
                 continue;
             }
             match working.insert_fence(merged.clone()) {
@@ -3919,12 +4498,12 @@ impl HostlessNode {
             }
         }
 
-        let mut inserted_ops: Vec<OpRecord> = Vec::new();
-        let mut accepted_ops = 0usize;
+        // ── Operations: candidate set = incoming + local pending buffer ───────────────────
         let existing_ops: BTreeSet<String> = current.ops().into_iter().map(|op| op.id).collect();
-        let mut stored_ops = working.ops().len();
+        let mut incoming_ops: Vec<OpRecord> = Vec::new();
+        let mut seen: BTreeSet<String> = existing_ops.clone();
         for op in ops {
-            if existing_ops.contains(&op.id) {
+            if seen.contains(&op.id) {
                 continue;
             }
             if let Err(error) = op.verify_envelope() {
@@ -3935,75 +4514,143 @@ impl HostlessNode {
                 rejected.push((op.id.clone(), "wrong_group".to_owned()));
                 continue;
             }
-            if stored_ops >= protocol::MAX_STORED_OPS {
+            seen.insert(op.id.clone());
+            incoming_ops.push(op);
+        }
+        let mut local_pending: Vec<OpRecord> = Vec::new();
+        for value in guard.node.pending_ops.iter() {
+            if let Ok(op) = serde_json::from_value::<OpRecord>(value.clone()) {
+                if op.group_id == group_id
+                    && op.fence_id == old_head
+                    && !seen.contains(&op.id)
+                    && !existing_ops.contains(&op.id)
+                {
+                    seen.insert(op.id.clone());
+                    local_pending.push(op);
+                }
+            }
+        }
+        let mut candidate_ops: Vec<OpRecord> = local_pending;
+        candidate_ops.extend(incoming_ops.iter().cloned());
+
+        // Probe: working (with admissible fences) + candidate ops, evaluated by the core reducer.
+        let mut probe = working.clone();
+        for op in &candidate_ops {
+            if probe.ops().len() >= crate::group::fence::MAX_STORED_OPS + MAX_PENDING_OPS {
+                break;
+            }
+            let _ = probe.insert_op(op.clone());
+        }
+        let probe_live = probe.live(now)?;
+
+        let mut persist_ops: Vec<OpRecord> = Vec::new();
+        let mut new_pending: Vec<OpRecord> = Vec::new();
+        let mut pending_bytes = 0usize;
+        let head_after_fences = probe_live.head.id.clone();
+        for op in &candidate_ops {
+            let kind = op.payload.get("kind").and_then(Value::as_str);
+            let is_member_author = old_live.snapshot.members.iter().any(|m| m == &op.author);
+            let witness_ok = kind == Some("member_add")
+                && fencebuild::member_add_has_valid_witness(&current, &old_live, op);
+            if let Some(reason) = probe_live.rejected_ops.get(&op.id) {
+                if witness_ok {
+                    // R3: a valid-witness member.add that is rejected consumes its invite; keep the
+                    // record so every member observes the consumption (never a forged-witness op).
+                    if existing_ops.contains(&op.id) {
+                        continue;
+                    }
+                    persist_ops.push(op.clone());
+                } else {
+                    rejected.push((op.id.clone(), reason.clone()));
+                }
+                continue;
+            }
+            if probe_live.pending_ops.iter().any(|id| id == &op.id) {
+                // Missing parent: isolate locally (only from current members; never caps/ledger).
+                if op.fence_id != head_after_fences {
+                    rejected.push((op.id.clone(), "stale_prev_fence".to_owned()));
+                    continue;
+                }
+                if is_member_author {
+                    let size = serde_json::to_vec(op).map(|bytes| bytes.len()).unwrap_or(usize::MAX);
+                    if new_pending.len() < MAX_PENDING_OPS
+                        && size <= crate::group::fence::MAX_OP_RECORD_BYTES
+                        && pending_bytes.saturating_add(size) <= MAX_PENDING_BYTES
+                    {
+                        pending_bytes = pending_bytes.saturating_add(size);
+                        new_pending.push(op.clone());
+                    } else {
+                        rejected.push((op.id.clone(), "cap_exceeded".to_owned()));
+                    }
+                } else {
+                    rejected.push((op.id.clone(), "missing_parent".to_owned()));
+                }
+                continue;
+            }
+            if existing_ops.contains(&op.id) {
+                continue;
+            }
+            // Applied or ignored under the final head: keep in the canonical record set.
+            persist_ops.push(op.clone());
+        }
+
+        // Build the final record set (caps enforced before insert; persistence only on success).
+        let mut final_ledger = current.clone();
+        let mut final_inserted_fences: Vec<FenceRecord> = Vec::new();
+        for fence in &inserted_fences {
+            if final_ledger.fences().len() >= crate::group::fence::MAX_FENCE_RECORDS {
+                rejected.push((fence.id.clone(), "cap_exceeded".to_owned()));
+                continue;
+            }
+            match final_ledger.insert_fence(fence.clone()) {
+                Ok(()) => final_inserted_fences.push(fence.clone()),
+                Err(error) => rejected.push((fence.id.clone(), error.code.to_string())),
+            }
+        }
+        let mut stored_ops = final_ledger.ops().len();
+        let mut final_inserted_ops: Vec<OpRecord> = Vec::new();
+        for op in &persist_ops {
+            if stored_ops >= crate::group::fence::MAX_STORED_OPS {
                 rejected.push((op.id.clone(), "cap_exceeded".to_owned()));
                 continue;
             }
-            match working.insert_op(op.clone()) {
+            match final_ledger.insert_op(op.clone()) {
                 Ok(()) => {
                     stored_ops += 1;
-                    inserted_ops.push(op);
-                    accepted_ops += 1;
+                    final_inserted_ops.push(op.clone());
                 }
                 Err(error) => rejected.push((op.id.clone(), error.code.to_string())),
             }
         }
+        let final_live = final_ledger.live(now)?;
 
-        // Drop semantically rejected operations except `member.add` (whose rejection may consume
-        // the invite under R3 and must stay observable).
-        let working_live = working.live(now)?;
-        let dropped: BTreeMap<String, String> = working_live
-            .rejected_ops
-            .iter()
-            .filter(|(id, _)| {
-                !inserted_ops.iter().any(|op| {
-                    &op.id == *id
-                        && op.payload.get("kind").and_then(Value::as_str) == Some("member_add")
-                        && fencebuild::member_add_has_valid_witness(&current, &old_live, op)
-                })
-            })
-            .map(|(id, reason)| (id.clone(), reason.clone()))
-            .collect();
-
-        let (final_ledger, final_live) = if dropped.is_empty() {
-            (working, working_live)
+        // Keep only pending ops that are still pending at the final head (a fence change makes
+        // old-context pending ops stale; a newly-arrived parent turns them into applied ops on the
+        // next round).
+        let final_pending_ids: BTreeSet<&str> =
+            final_live.pending_ops.iter().map(String::as_str).collect();
+        let pending_values: Vec<Value> = if final_live.head.id == old_head {
+            new_pending
+                .iter()
+                .filter(|op| final_pending_ids.contains(op.id.as_str()))
+                .filter_map(|op| serde_json::to_value(op).ok())
+                .collect()
         } else {
-            let mut final_ledger = current.clone();
-            for fence in &inserted_fences {
-                if let Err(error) = final_ledger.insert_fence(fence.clone()) {
-                    rejected.push((fence.id.clone(), error.code.to_string()));
-                }
-            }
-            for op in &inserted_ops {
-                if let Some(reason) = dropped.get(&op.id) {
-                    rejected.push((op.id.clone(), reason.clone()));
-                    continue;
-                }
-                if let Err(error) = final_ledger.insert_op(op.clone()) {
-                    rejected.push((op.id.clone(), error.code.to_string()));
-                }
-            }
-            let live = final_ledger.live(now)?;
-            (final_ledger, live)
+            Vec::new()
         };
+        let pending_changed = pending_values != guard.node.pending_ops;
 
-        let changed = !inserted_fences.is_empty() || !inserted_ops.is_empty();
-        if !changed {
-            return Ok(MergeOutcome {
-                changed: false,
-                accepted_fences: 0,
-                accepted_ops: 0,
-                rejected,
-                missing_parents: final_live.pending_ops.clone(),
-            });
+        let records_changed = !final_inserted_fences.is_empty() || !final_inserted_ops.is_empty();
+        if records_changed {
+            // Persist atomically before adopting the in-memory state; on failure nothing changes.
+            self.store.save(&final_ledger)?;
         }
-        // Persist atomically before adopting the in-memory state.
-        self.store.save(&final_ledger)?;
 
         // Node-document transitions (never authority).
         let new_head = final_live.head.id.clone();
         let mut doc = guard.node.clone();
-        let mut node_changed = false;
+        let mut node_changed = pending_changed;
+        doc.pending_ops = pending_values;
         if new_head != old_head {
             if !old_live.invites.is_empty() {
                 doc.invite_reissue_required = true;
@@ -4018,14 +4665,13 @@ impl HostlessNode {
             if doc.invite_codes.len() != before {
                 node_changed = true;
             }
-            // Drop proposal metadata for fences that are no longer pending (canonical or stale).
-            let pending_ids: BTreeSet<&str> = final_live.invites.keys().map(String::as_str).collect();
-            let _ = pending_ids;
             if let Some(meta) = doc.proposals.get_mut(&new_head) {
                 meta.withdrawn = false;
             }
             doc.withdrawn.remove(&new_head);
-            if final_live.head.reason == FenceReason::Recovery && !old_resolved.chain.contains(&new_head) {
+            if final_live.head.reason == FenceReason::Recovery
+                && !old_resolved.chain.contains(&new_head)
+            {
                 doc.last_recovery = Some(RecoveryRecord {
                     fence_id: new_head.clone(),
                     epoch: final_live.snapshot.epoch,
@@ -4055,9 +4701,7 @@ impl HostlessNode {
                 node_changed = true;
             }
         }
-        // Detect a member.remove / leave operation that removed this machine.
-        if !old_live.snapshot.members.iter().any(|m| m == &self.device_id)
-            || old_live.snapshot.members.iter().any(|m| m == &self.device_id)
+        // A member.remove/leave operation can drop this machine without a fence head change.
         {
             let old_self_member = old_live.snapshot.members.iter().any(|m| m == &self.device_id);
             let new_self_member = final_live.snapshot.members.iter().any(|m| m == &self.device_id);
@@ -4070,11 +4714,13 @@ impl HostlessNode {
             self.node_store.save_node(&doc)?;
         }
         guard.node = doc;
-        guard.ledger = Some(final_ledger);
+        if records_changed {
+            guard.ledger = Some(final_ledger);
+        }
         Ok(MergeOutcome {
-            changed: true,
-            accepted_fences,
-            accepted_ops,
+            changed: records_changed,
+            accepted_fences: accepted_fences.min(final_inserted_fences.len()),
+            accepted_ops: final_inserted_ops.len(),
             rejected,
             missing_parents: final_live.pending_ops.clone(),
         })
@@ -4087,6 +4733,12 @@ struct InviteInfo {
     expires_at_ms: u64,
     target_device_id: Option<String>,
 }
+
+/// Isolation bounds for non-canonical fence proposals and locally-buffered pending operations.
+/// Neither consumes the canonical ledger's stored-record caps.
+const MAX_PENDING_PROPOSALS: usize = 32;
+const MAX_PENDING_OPS: usize = 64;
+const MAX_PENDING_BYTES: usize = 512 * 1024;
 
 struct MergeOutcome {
     changed: bool,
@@ -4410,7 +5062,7 @@ fn parse_sync_response(
     Ok((fences, ops, missing_fences, missing_ops, more))
 }
 
-fn candidate_sync_params(ledger: &Ledger) -> Option<Value> {
+fn candidate_sync_params(ledger: &Ledger, key: &SigningKey, now: u64) -> Option<Value> {
     let fences: Vec<String> = ledger.fences().into_iter().map(|fence| fence.id).collect();
     let fence_copies: Vec<String> = ledger
         .fences()
@@ -4418,12 +5070,24 @@ fn candidate_sync_params(ledger: &Ledger) -> Option<Value> {
         .map(|fence| fencebuild::fence_copy_digest(&fence))
         .collect();
     let ops: Vec<String> = ledger.ops().into_iter().map(|op| op.id).collect();
+    // Every sync carries a fresh signed read-only proof bound to this group/genesis/time/nonce.
+    // Current members are identified by the mesh-authenticated peer id and ignore it; a device
+    // that was removed uses it to receive the restricted removal-evidence answer (P6).
+    let proof = protocol::sign_sync_proof(
+        key,
+        ledger.group_id(),
+        ledger.genesis_id(),
+        now,
+        &fencebuild::random_hex_32(),
+    )
+    .ok()?;
     Some(json!({
         "group_id": ledger.group_id(),
         "genesis": ledger.genesis_id(),
         "fences": fences,
         "fence_copies": fence_copies,
         "ops": ops,
+        "proof": proof,
     }))
 }
 
@@ -4576,6 +5240,8 @@ fn co_sign_response(
         "proposal_id": fence_id,
         "fence_id": fence_id,
         "state": state,
+        "required_signers": candidate.eligible,
+        "required_signatures": candidate.required_signers,
         "collected_signers": candidate.collected_signers,
         "missing_signers": candidate.missing_signers,
         "target_accepted": target_accepted,

@@ -375,9 +375,17 @@ pub fn build_fence_proposal(
     change: &FenceChange,
 ) -> Result<FenceRecord, HostlessError> {
     let now = now_ms.max(1);
-    let resolved = ledger.resolve()?;
-    let prev = resolved.head;
-    let base = prev.snapshot.clone();
+    // B1: a fence's snapshot is reconstructed by the core as `reduce(prev.snapshot, fence.ops)` plus
+    // the fence change. Base the new snapshot on the *live* state (prev.snapshot + the operations
+    // applied/ignored since prev) and carry those operations in `fence.ops`, otherwise every admin
+    // fence would silently revert renames, joins, mints and revocations that landed after prev.
+    let live = ledger.live(now)?;
+    let prev = live.head.clone();
+    let base = live.snapshot.clone();
+    let mut fence_ops: Vec<String> = live.applied_ops.clone();
+    fence_ops.extend(live.ignored_ops.iter().cloned());
+    fence_ops.sort();
+    fence_ops.dedup();
     let self_id = device_id_of(key);
     if !base.admins.iter().any(|admin| admin == &self_id) {
         return Err(HostlessError::new("admin_required", "only a current admin can build a fence proposal"));
@@ -549,7 +557,7 @@ pub fn build_fence_proposal(
         as_of_ms: now,
         genesis_nonce: None,
         snapshot,
-        ops: Vec::new(),
+        ops: fence_ops,
         signatures: Vec::new(),
         admin_acceptances: Vec::new(),
         member_acceptances: Vec::new(),
