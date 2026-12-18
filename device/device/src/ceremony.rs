@@ -183,6 +183,11 @@ pub(crate) async fn one_shot(args: &[OsString]) -> Option<ExitCode> {
         println!("{}", help_text());
         return Some(ExitCode::SUCCESS);
     }
+    // The hostless migration/anchor tooling is a one-shot namespace before serving: it never
+    // binds a listener and does not touch the running 2.2.0 runtime paths.
+    if let Some(exit) = crate::group::migration::cli::one_shot(args) {
+        return Some(exit);
+    }
     if is_ceremony(args) {
         return Some(ceremony_main(args).await);
     }

@@ -84,11 +84,6 @@ use serve::{
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // The hostless migration/anchor tooling is a one-shot namespace before serving: it never
-    // binds a listener and does not touch the running 2.2.0 runtime paths.
-    if let Some(exit) = group::migration::cli::one_shot(&args) {
-        return exit;
-    }
     // `--help` and the offline custody ceremony (subkey init, holder signing, stopped-hub bump)
     // are one-shots before serving: they never bind a listener and never read `--install`.
     if let Some(exit) = ceremony::one_shot(&args).await {

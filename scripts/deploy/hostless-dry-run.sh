@@ -5,8 +5,10 @@
 # no network, no /opt or /var/lib/summrise path. It exercises the real CLI namespace
 # (`summrise-device hostless-genesis ...`) end to end:
 #
-#   export-bundle -> verify-bundle -> build -> verify -> import (refusal, then with retirement)
-#   -> member imports -> inspect -> rollback-plan -> rollback-check -> anchor-head
+#   export-bundle -> verify-bundle (pinned --host-pubkey; bare call is a usage refusal)
+#   -> build -> verify -> import (refusal, then with retirement) -> member imports -> inspect
+#   -> rollback-plan -> rollback-check -> anchor-head (plain head + chain proof)
+#   -> anchor-prepare -> anchor-sign -> anchor-verify -> anchor-blob decode
 #
 # Usage: scripts/deploy/hostless-dry-run.sh [--device-bin PATH] [--keep]
 #
@@ -77,6 +79,23 @@ match = re.match(r"^summrise-device: hostless-genesis \S+: ([a-z0-9_]+): ", text
 if match is None or match.group(1) != expected:
     raise SystemExit(f"expected refusal code {expected}, got: {text!r}")
 PY
+}
+
+# expect_usage <required-text> <args...>: missing/invalid CLI flags must be a usage error (exit 2).
+expect_usage() {
+  local pattern="$1" rc=0
+  shift
+  set +e
+  "$BIN" hostless-genesis "$@" >/dev/null 2>"$WORK/usage.err"
+  rc=$?
+  set -e
+  if [[ $rc != 2 ]]; then
+    fail "expected usage error (exit 2), got exit $rc for: $*"
+  fi
+  if ! grep -q -- "$pattern" "$WORK/usage.err"; then
+    cat "$WORK/usage.err" >&2 || true
+    fail "usage error did not mention $pattern for: $*"
+  fi
 }
 
 NOW_MS="$(python3 -c 'import time; print(int(time.time() * 1000))')"
@@ -205,16 +224,18 @@ assert not any("srm_" in json.dumps(bundle) for _ in [0])
 print("bundle:", report["bundle_hash"], "epoch", report["epoch"])
 PY
 run verify-bundle --bundle "$WORK/bundle.json" --host-pubkey "$HUB_PUB" > "$WORK/verify-bundle.json"
-run verify-bundle --bundle "$WORK/bundle.json" > "$WORK/verify-bundle-nohost.json"
+# The pinned old-host device id is mandatory: a bare verify-bundle is a usage error, never a
+# bundle that authorizes itself from its own signer.
+expect_usage "--host-pubkey" verify-bundle --bundle "$WORK/bundle.json"
 
 step "build, verify and import genesis (refuse while old authority is live, then retire it)"
-run build --bundle "$WORK/bundle.json" \
+run build --bundle "$WORK/bundle.json" --host-pubkey "$HUB_PUB" \
   --key-file "$WORK/members/hub/identity.key" \
   --key-file "$WORK/members/nine/identity.key" \
   --key-file "$WORK/members/eight/identity.key" \
   --genesis-nonce "$NONCE" --as-of-ms "$AS_OF_MS" --now-ms "$NOW_MS" \
   --out "$WORK/genesis.json" > "$WORK/build-report.json"
-run verify --genesis "$WORK/genesis.json" > "$WORK/verify-genesis.json"
+run verify --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" > "$WORK/verify-genesis.json"
 python3 - "$WORK" <<'PY'
 import json, sys
 work = sys.argv[1]
@@ -231,10 +252,11 @@ assert g["fence"]["id"] == vr["genesis_id"], (g["fence"]["id"], vr["genesis_id"]
 print("genesis:", vr["genesis_id"], "group", vr["group_id"])
 PY
 # Before retirement the old host authority is present: hostless writes must be refused.
-expect_refusal legacy_authority_present import --genesis "$WORK/genesis.json" --data "$WORK/hub-data" --now-ms "$NOW_MS"
+expect_refusal legacy_authority_present import --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" \
+  --data "$WORK/hub-data" --now-ms "$NOW_MS"
 [[ ! -e "$WORK/hub-data/group-hostless/v1/ledger.json" ]] || fail "refused import must not write a ledger"
 # Retire the old host authority into the offline backup and import as the ex-hub member.
-run import --genesis "$WORK/genesis.json" --data "$WORK/hub-data" \
+run import --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" --data "$WORK/hub-data" \
   --retire-legacy "$WORK/offline/hub-legacy" --now-ms "$NOW_MS" > "$WORK/import-hub.json"
 python3 - "$WORK" <<'PY'
 import json, os, pathlib, sys
@@ -255,9 +277,9 @@ ledger_text = (data / "group-hostless" / "v1" / "ledger.json").read_text()
 assert "host_peer_id" not in ledger_text and "hub_peer_id" not in ledger_text
 print("hub import:", r["status"], "retired", moved)
 PY
-run import --genesis "$WORK/genesis.json" --data "$WORK/members/nine" \
+run import --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" --data "$WORK/members/nine" \
   --retire-legacy "$WORK/offline/9vh-legacy" --now-ms "$NOW_MS" > "$WORK/import-nine.json"
-run import --genesis "$WORK/genesis.json" --data "$WORK/members/eight" --now-ms "$NOW_MS" > "$WORK/import-eight.json"
+run import --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" --data "$WORK/members/eight" --now-ms "$NOW_MS" > "$WORK/import-eight.json"
 python3 - "$WORK" <<'PY'
 import json, pathlib, sys
 work = pathlib.Path(sys.argv[1])
@@ -274,11 +296,13 @@ PY
 
 step "inspect, rollback plan/check, canonical head"
 run inspect --data "$WORK/hub-data" > "$WORK/inspect-hub.json"
-run rollback-plan --bundle "$WORK/bundle.json" --genesis "$WORK/genesis.json" --data "$WORK/hub-data" \
+run rollback-plan --bundle "$WORK/bundle.json" --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" --data "$WORK/hub-data" \
   --out "$WORK/rollback-plan.json" --now-ms "$NOW_MS" > "$WORK/rollback-plan-report.json"
-run rollback-check --data "$WORK/hub-data" --data "$WORK/members/nine" --data "$WORK/members/eight" \
+run rollback-check --bundle "$WORK/bundle.json" --genesis "$WORK/genesis.json" --host-pubkey "$HUB_PUB" \
+  --data "$WORK/hub-data" --data "$WORK/members/nine" --data "$WORK/members/eight" \
   > "$WORK/rollback-check.json"
-run anchor-head --data "$WORK/members/nine" --out "$WORK/head.json" > "$WORK/head-report.json"
+run anchor-head --data "$WORK/members/nine" --out "$WORK/head.json" --proof-out "$WORK/head-proof.json" \
+  > "$WORK/head-report.json"
 python3 - "$WORK" <<'PY'
 import json, pathlib, sys
 work = pathlib.Path(sys.argv[1])
@@ -306,9 +330,60 @@ assert len(check["report"]["dirs"]) == 3 and all(d["clean"] for d in check["repo
 head = json.load(open(work / "head-report.json"))
 assert head["status"] == "exported" and head["head_fence"] == plan["last_hostless_fence"] == plan["genesis_id"], (
     head["head_fence"], plan["last_hostless_fence"], plan["genesis_id"])
+assert head["proof_format"] == "summrise-hostless-canonical-head", head
+head_proof = json.load(open(work / "head-proof.json"))
+assert head_proof["format"] == head["proof_format"] and head_proof["head"]["id"] == head["head_fence"], head_proof
+assert head_proof["genesis"]["id"] == head["head_fence"], head_proof
 head_fence = json.load(open(work / "head.json"))
 assert head_fence["id"] == head["head_fence"] and head_fence["kind"] == "genesis", head_fence
 print("rollback clean; named pre-cutover tokens:", sorted(t["name"] for t in plan["revoke_on_restored_host"]))
+PY
+
+step "offline recovery-anchor ceremony (head proof -> prepare -> sign -> verify -> blob)"
+# The head proof is the chain proof a synced member exports; the plain head.json is only a
+# display and is refused as --prev-fence. anchor-prepare builds the unsigned recovery (epoch 2,
+# same members/admins/anchor: no R9 acceptances needed); the offline anchor signs; anchor-verify
+# re-checks it through the state core and writes the fresh-device wrapper and blob.
+run anchor-prepare --data "$WORK/members/nine" --epoch 2 --now-ms "$NOW_MS" \
+  --out "$WORK/recovery-proposal.json" > "$WORK/recovery-prepare-report.json"
+run anchor-sign --fence "$WORK/recovery-proposal.json" --seed-file "$WORK/offline/anchor/anchor.seed" \
+  --data "$WORK/members/nine" --out "$WORK/recovery-signed.json" > "$WORK/recovery-sign-report.json"
+run anchor-verify --fence "$WORK/recovery-signed.json" --data "$WORK/members/nine" \
+  --import-out "$WORK/recovery-import.json" --blob-out "$WORK/recovery-import.blob" \
+  > "$WORK/recovery-verify-report.json"
+run anchor-blob --decode --in "$WORK/recovery-import.blob" --out "$WORK/recovery-decoded.json" \
+  > "$WORK/recovery-blob-report.json"
+python3 - "$WORK" <<'PY'
+import json, pathlib, sys
+work = pathlib.Path(sys.argv[1])
+prepared = json.load(open(work / "recovery-prepare-report.json"))
+assert prepared["status"] == "prepared", prepared
+pr = prepared["report"]
+assert pr["ledger_validated"] is True, pr
+assert pr["prev_fence_id"] == json.load(open(work / "head.json"))["id"], pr
+assert pr["previous_epoch"] == 1 and pr["new_epoch"] == 2 and pr["generation"] == 1, pr
+assert pr["rotated"] is False and pr["retained_revocations"] == [], pr
+assert pr["acceptance_spec"]["required_admin_acceptances"] == [], pr
+assert pr["acceptance_spec"]["required_member_acceptances"] == [], pr
+signed = json.load(open(work / "recovery-sign-report.json"))
+assert signed["status"] == "signed", signed
+verified = json.load(open(work / "recovery-verify-report.json"))
+assert verified["status"] == "valid", verified
+vr = verified["report"]
+assert vr["recovery_fence_id"] == pr["recovery_fence_id"], (vr, pr)
+assert vr["new_epoch"] == 2 and vr["generation"] == 1 and vr["rotated"] is False, vr
+assert vr["signed_by_anchor"] == pr["anchor_before"] == pr["anchor_after"], vr
+wrapper = json.load(open(work / "recovery-import.json"))
+# Fresh-device proof wrapper: the new recovery fence plus the genesis/chain it extends.
+assert wrapper["fence"]["id"] == pr["recovery_fence_id"], wrapper["fence"]["id"]
+assert wrapper["genesis"]["id"] == pr["prev_fence_id"], wrapper["genesis"]["id"]
+assert all(f["id"] != wrapper["fence"]["id"] for f in wrapper["fences"]), wrapper["fences"]
+assert all(f["generation"] < wrapper["fence"]["generation"] for f in wrapper["fences"]), wrapper["fences"]
+decoded = json.load(open(work / "recovery-decoded.json"))
+assert decoded == wrapper, "anchor-blob --decode must reproduce the wrapper byte-for-byte in meaning"
+assert (work / "recovery-import.blob").read_text().strip(), "blob is non-empty"
+print("anchor ceremony: recovery", pr["recovery_fence_id"], "epoch", pr["new_epoch"],
+      "wrapper fences", len(wrapper["fences"]), "ops", len(wrapper.get("ops", [])))
 PY
 
 step "named refusals (no allowlist, tampered bundle, runtime-dir anchor)"
@@ -321,7 +396,7 @@ bundle = json.load(open(work / "bundle.json"))
 bundle["body"]["source"]["group_name"] = "Tampered"
 json.dump(bundle, open(work / "bundle-tampered.json", "w"))
 PY
-expect_refusal bundle_hash_mismatch verify-bundle --bundle "$WORK/bundle-tampered.json"
+expect_refusal bundle_hash_mismatch verify-bundle --bundle "$WORK/bundle-tampered.json" --host-pubkey "$HUB_PUB"
 expect_refusal anchor_in_runtime_dir anchor-keygen --out "$WORK/hub-data"
 
 step "record"
@@ -344,7 +419,9 @@ record = {
         "rollback_clean": True,
         "rollback_named_pre_cutover_tokens": 5,
         "anchor_head_matches_genesis": True,
+        "anchor_recovery_ceremony": True,
         "refusals": ["legacy_authority_present", "allowlist_required", "bundle_hash_mismatch", "anchor_in_runtime_dir"],
+        "usage_refusals": ["--host-pubkey"],
     },
     "hashes": {
         "bundle": sha("bundle.json"),
@@ -355,7 +432,11 @@ record = {
     "evidence_files": ["export-report.json", "verify-bundle.json", "build-report.json",
                        "verify-genesis.json", "import-hub.json", "import-nine.json",
                        "import-eight.json", "inspect-hub.json", "rollback-plan.json",
-                       "rollback-check.json", "head-report.json", "head.json",
+                       "rollback-check.json", "head-report.json", "head.json", "head-proof.json",
+                       "recovery-prepare-report.json", "recovery-proposal.json",
+                       "recovery-sign-report.json", "recovery-signed.json",
+                       "recovery-verify-report.json", "recovery-import.json",
+                       "recovery-import.blob", "recovery-decoded.json",
                        "anchor-keygen.json", "bundle.json", "genesis.json"],
 }
 text = json.dumps(record, indent=2) + "\n"

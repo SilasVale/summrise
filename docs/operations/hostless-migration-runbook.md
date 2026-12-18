@@ -73,22 +73,32 @@ the pilot's own directory. Record command lines, exit codes, JSON reports and ha
 4. **Backup the 2.2.0 host immediately before cutover.** Stop or pause writes and copy
    `control/` (`group.json`, `workspace.json`, `devices.json`, `tokens.json`, `subkey.seed`),
    the old `secrets/` custody directory, `role.json`, `audit.db` and the old topology notes to
-   the offline backup. This backup is the restore source for rollback. Record its path and file
-   digests. Keep it off the live data path.
+   the offline **rollback backup** (`<offline-rollback-backup>`). This backup is the restore
+   source for rollback. Record its path and file digests. Keep it off the live data path. It is
+   a copy: the old authority files stay in place until `import --retire-legacy` moves them into
+   a **separate** `<offline-retirement-dir>` (which must be empty or absent and outside every
+   data directory; never point `--retire-legacy` at the rollback backup or at a data directory).
 5. **Export the signed migration bundle** (read-only on the host store):
-   `export-bundle --data <hub-data> --allowlist <hub,9VH,84T> --anchor-file <offline>/anchor.pub --out bundle.json --min-admins 3`
-   and `verify-bundle --bundle bundle.json --host-pubkey <hub-id>`. Check the report:
+   `export-bundle --data <hub-data> --allowlist <hub-id,9vh-id,84t-id> --anchor-file <offline>/anchor.pub --out bundle.json --min-admins 3`
+   (the allowlist carries the members' 64-lowercase-hex device ids, not display names)
+   and `verify-bundle --bundle bundle.json --host-pubkey <hub-id>`; the pinned host id is the
+   pre-cutover 2.2.0 `control/group.json` `hub_device_id`, recorded out of band before cutover
+   (never read from the bundle being verified — every bundle/genesis command requires it, and a
+   bare `verify-bundle` is a usage refusal). Export refuses while the old host's recorded device
+   port is accepting connections. Check the report:
    members = 3 (CPH rows absent), admins = 3, `work-dsh-mcp` migrated with its `plugin.work` and
    other tools and `allow_destructive` preserved, `future-fleet` expiry preserved,
    `legacy-fleet` (`grant_epoch: None`) mapped at epoch 1, `local-84t` (`device` kind) excluded
    for re-mint as fleet/local door, `expired-fleet` excluded, and all five pre-cutover token
    ids/hashes recorded for rollback. The bundle carries token hashes only, never bearers, never
    invite codes and never old host credentials. Record the bundle hash.
-6. **Build and co-sign the genesis.** `prepare --bundle ... --out genesis-unsigned.json
+6. **Build and co-sign the genesis.** `prepare --bundle ... --host-pubkey <hub-id> --out genesis-unsigned.json
    --genesis-nonce <32 random bytes hex> --as-of-ms <ms>`; each of the three admins signs locally
-   (`sign --in <file> --key-file identity.key --out <partial>`), then assemble
-   `sign --in ... --out genesis.json --require-complete` or use `build` with all three key files.
-   `verify --genesis genesis.json`. Confirm the report: 3 admins signed, 3 tokens, epoch = E (1
+   (`sign --in <file> --host-pubkey <hub-id> --key-file identity.key --out <partial>`), then
+   assemble `sign --in ... --host-pubkey <hub-id> --out genesis.json --require-complete` or use
+   `build --bundle ... --host-pubkey <hub-id> --key-file ... --out genesis.json` with all three
+   key files. `verify --genesis genesis.json --host-pubkey <hub-id>`. Confirm the report: 3
+   admins signed, 3 tokens, epoch = E (1
    for `Local`), group id derived from the nonce, no revocations, and the genesis fence equals
    the state-core `build_genesis` result. The old host may be a member/admin only if the operator
    chose it; its bundle signature authorizes export, it is never a genesis signature by itself.
@@ -108,34 +118,52 @@ usage. Record every exit code.
 1. **Announce and freeze.** Final member set, token set, admins and anchor are frozen. Remove
    stale rows from consideration only through the allowlist; do not edit the live group store.
 2. **Back up again immediately before stopping the old host** (if anything changed since step 3
-   of §3), including the audit DB and old topology files. Record digests.
+   of §3), including the audit DB and old topology files, into the offline rollback backup.
+   Record digests. Keep the retirement directory for step 4 separate and empty/absent.
 3. **Stop the old host authority (flag-day barrier).** Stop the 2.2.0 hub/group-host service and
    verify `/mcp/all` and group RPC are not answering. The candidate does not treat 2.2.0 host
    authority as valid; do not write hostless state while the old host is serving. A maintenance
    window with all members upgraded is recommended; no dual-running authority.
 4. **Retire old authority and import genesis on the ex-hub** (this device's identity becomes a
    hostless member):
-   `import --genesis genesis.json --data <hub-data> --retire-legacy <offline-hub-backup>`.
+   `import --genesis genesis.json --host-pubkey <hub-id> --data <hub-data> --retire-legacy <offline-retirement-dir>`.
    The retirement moves `control/`, `secrets/`, `role.json`, a root `group.json` and the old
    `group-client.json` when present into the offline backup, writes a private retirement manifest,
-   and leaves `identity.key`, `audit.db`, the mesh transport pointer and `group-hostless/`.
+   and leaves `identity.key`, `audit.db`, the mesh transport pointer and `group-hostless/`. The
+   retirement target must be outside the data directory and empty or absent; the rollback backup
+   from §3.4 stays untouched as the restore source.
    Import refuses with `legacy_authority_present` if old authority is still present and no
    `--retire-legacy` was given; never bypass that by deleting files by hand. Verify `inspect
    --data <hub-data>` reports no hard legacy files and hostless state present.
-5. **Import the other members.** 9VH: `import --genesis ... --data <9vh-data> --retire-legacy
-   <offline-9vh-backup>` (its `group-client.json` moves out). 84T: `import --genesis ... --data
-   <84t-data>` (clean) or with `--retire-legacy` if an old client file exists. All members must
+5. **Import the other members.** 9VH: `import --genesis ... --host-pubkey <hub-id> --data
+   <9vh-data> --retire-legacy <offline-9vh-retirement-dir>` (its `group-client.json` moves out;
+   rollback backup and retirement dir are separate). 84T: `import --genesis ... --host-pubkey
+   <hub-id> --data <84t-data>` (clean) or with `--retire-legacy <offline-84t-retirement-dir>` if
+   an old client file exists. All members must
    leave 2.2.0 host mode (old host config/credentials removed, old `/mcp/all` host service
    disabled); the retirement report is the evidence. Import is idempotent for the same genesis
    and refuses a different genesis over an existing ledger (`hostless_state_exists`).
 6. **Plan rollback and check members.**
-   `rollback-plan --bundle bundle.json --genesis genesis.json --data <hub-data> --out rollback-plan.json`
-   and `rollback-check --data <hub-data> --data <9vh-data> --data <84t-data>`. With no hostless
+   `rollback-plan --bundle bundle.json --genesis genesis.json --host-pubkey <hub-id> --data <hub-data> --out rollback-plan.json`
+   and `rollback-check --bundle bundle.json --genesis genesis.json --host-pubkey <hub-id> --data
+   <hub-data> --data <9vh-data> --data <84t-data>`. `rollback-check` exits 1 while printing its
+   report when a data directory is missing, has no readable identity, or still carries 2.2.0
+   host-mode authority; a typo or a pre-import directory is `not_clean`, never `clean`. With no hostless
    admin writes the plan is `clean` / `clean_restore`; after any hostless admin write it is
    `lossy` / option `b`, names every pre-cutover token, the tokens revoked during the hostless
    period (with copied expiry/tombstone), hostless-minted tokens that would be lost, `device`-kind
    replacements and members to re-enroll / leave host mode. Check the rollback decision before
    declaring cutover complete.
+   **Mandatory cross-member head check:** `rollback-plan` is hub-data-centric and
+   `rollback-check` only verifies each directory's identity, legacy-authority and hostless
+   cleanliness — neither proves every member shares the hub's canonical head. For the hub and
+   every member run
+   `anchor-head --data <dir> --out <member-head.json> --proof-out <member-proof.json>` and compare
+   each canonical head fence id and epoch with the hub plan's `last_hostless_fence` (and each
+   other). Any divergence or mismatch (for example a partitioned member applied an admin write
+   the hub has not merged) means the hub plan's `hostless_admin_writes: false` is **not**
+   authoritative: stop, record the divergence, reconcile, and treat the rollback as lossy option
+   (b). Record the compared head ids/epochs in the window evidence.
 7. **Retire the canary transport workarounds and record the topology.** Only after direct
    reachability is proven with the host/hub process stopped and the old host keys retired:
    disable/remove the 84T local broker task and broker files, stop the oracle STUN/UDP forwarder,
@@ -166,18 +194,24 @@ usage. Record every exit code.
 
 Decide explicitly; record the decision and timestamp.
 
+Rollback classification is hub-data-centric; run the cross-member `anchor-head` comparison in
+§4.6 first and record it. `rollback-check` is a per-directory integrity check (directory present,
+readable identity, no legacy authority, hostless namespace), **not** a cross-member proof that
+all members share the hub's head.
+
 - **Before any hostless admin write (clean):** stop hostless, restore the 2.2.0 host backup
-  (control/secrets/role/audit) and the 2.2.0 binaries, restart the old host, restore members'
+  (control/secrets/role/audit from the offline rollback backup, not the retirement directory)
+  and the 2.2.0 binaries, restart the old host, restore members'
   old `group-client.json`/role from the same backup or re-enroll them, and reinstall/verify the
-  old process. `rollback-plan` reports `clean` / `clean_restore`, `hostlessAdminWrites: false`.
+  old process. `rollback-plan` reports `clean` / `clean_restore`, `hostless_admin_writes: false`.
   Do not restore old authority into a data directory that still has hostless state; remove/move
   the hostless ledger aside first (retry requires a clean directory).
 - **After any hostless admin write (lossy, option b selected):** hostless state is discarded;
   restore the backup and reinstall/start 2.2.0 (downgrade is not assumed automatic; test the
   reinstall path). On the restored host, **revoke each named pre-cutover token** listed in
-  `rollbackPlan.revokeOnRestoredHost` (all five for the canary fixture; every pre-cutover token so
-  nothing revoked hostless revives), including the subset revoked during the hostless period
-  (`revokedDuringHostless`, with the copied expiry/tombstone metadata). **Re-enroll every
+  `rollback_plan.revoke_on_restored_host` (all five for the canary fixture; every pre-cutover
+  token so nothing revoked hostless revives), including the subset revoked during the hostless
+  period (`revoked_during_hostless`, with the copied expiry/tombstone metadata). **Re-enroll every
   member** and require **every member to leave 2.2.0 host mode** (remove host-mode config/
   credentials, disable the old `/mcp/all` host service) before hostless is retried. Tokens minted
   hostless are lost; `device`-kind tokens must be re-minted as fleet or replaced by local `/mcp`.
@@ -301,8 +335,13 @@ Per window: preflight resource/canary records; backup manifest/digests; old topo
 workarounds; bundle JSON + report + verify; unsigned/signed genesis + reports + genesis/group ids
 and nonce; retirement manifests; member import reports and rollback-check; rollback plan and
 decision; post-cutover topology; M1–M8/A1–A8 proof; canary state statement; operator sign-off.
-The slice-5 synthetic dry run (no live host) is in
-`/mnt/build/lanes24/lf-evidence/hostless-design/slice5/`. The executable CLI safety tests are
+The slice-5 synthetic dry run (no live host) is
+`scripts/deploy/hostless-dry-run.sh`; its final record (exit 0, 2026-12-19) is
+`/mnt/build/lanes24/lf-evidence/hostless-design/slice5-fixes/dry-run-final.{log,json}` — it runs
+the pinned-host `verify-bundle` usage refusal, bundle export/verify, genesis build/verify, the
+legacy-authority refusal then retirement import, member imports, rollback plan/check, canonical
+head + chain proof, and the offline anchor prepare → sign → verify → wrapper/blob → decode
+ceremony. The executable CLI safety tests are
 `cargo test -p summrise-device --bin summrise-device group::migration` (bundle mapping/refusals,
 genesis/co-sign/import, legacy refusal/namespace isolation, anchor recovery/rotation, rollback
 clean/lossy, CLI-shaped refusal paths). They do not replace the real test-group pilot or the

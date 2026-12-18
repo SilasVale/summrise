@@ -87,7 +87,9 @@ key, a swapped bundle, or pre-cutover/excluded metadata that differs from the ad
 bundle binding is refused. export-bundle and import refuse while the old host's recorded
 device.port is accepting connections; stop the 2.2.0 host first. rollback-check exits 1 while
 printing the report when a data directory is missing, has no readable identity, or still carries
-2.2.0 host-mode authority.
+2.2.0 host-mode authority; it is a per-directory cleanliness complement to rollback-plan, not
+proof that all members share the hub's canonical head (compare each member's `anchor-head` with
+the plan's last_hostless_fence; see the migration runbook §4.6/§5).
 
 Offline recovery-anchor subcommands (run the seed steps on the offline medium, never on a runtime device):
   anchor-keygen  --out <offline-dir> [--dir <offline-dir>]

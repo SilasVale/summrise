@@ -125,13 +125,22 @@
 #   measured production count at this tip (scripts/check-monolith-ratchet.py).
 #
 # Slice-2 group baseline (2026-12-18): the group host/client/MCP hook and the mesh group
-# bridge have no earlier main-tree count. These three files are new or crossed 1500 in slice 2;
+# bridge have no earlier main-tree count. These files are new or crossed 1500 in slice 2;
 # caps are set at the measured production count (ceil10) so later work only moves them down.
-# Follow-up (status doc): split group/host.rs, http/group.rs and mesh.rs below the new-file
-# limit and drop these caps.
+# Split 2026-12-19: http/group.rs 1608 -> 1266 (the `/mcp/all` gateway moved to
+# http/group/gateway.rs; cap 1580 -> 1270) and mesh.rs 2078 -> 1425 (answer/group_bridge/
+# dial_slot moved to mesh/*.rs; mesh.rs dropped from the list, now below 1500).
+# Follow-up (status doc): split group/host.rs below the new-file limit and drop its cap.
 device/device/src/group/host.rs 1540
-device/device/src/http/group.rs 1580
-device/device/src/mesh.rs 1680
+device/device/src/http/group.rs 1270
+# Hostless candidate baseline (2026-12-19, Lead-approved for the mcp-ux integration): the hostless
+# slices introduce these new modules above the 1500-line new-file limit. Caps are set at the
+# measured production count (ceil10) at the integration tip, so later work only moves them down;
+# splitting them below 1500 is a tracked follow-up (status doc §2.2.3), not a release gate.
+device/device/src/group/direct_mcp/caller.rs 2010
+device/device/src/group/hostless/node.rs 6560
+device/device/src/group/migration/anchor.rs 1900
+device/device/src/group/migration/bundle.rs 1780
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8224
 device/device/src/http.rs 500
