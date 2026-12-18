@@ -27,7 +27,9 @@ use summrise_control::identity::{ControlIdentity, ExchangeCredential};
 use summrise_control::role::{
     ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
 };
-use summrise_control::serve::{ControlState, DayView, FleetDay, MeshRouteBroker, SelfPresence};
+use summrise_control::serve::{
+    CachedRouteBroker, ControlState, DayView, FleetDay, MeshRouteBroker, SelfPresence,
+};
 use summrise_control::workspace::WorkspaceId;
 use summrise_mesh::Identity;
 use summrise_protocol::{EntryCall, EntryReply, ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH};
@@ -367,7 +369,7 @@ fn control_state_for(
             audit: Arc::clone(&audit_index),
             now,
         }))
-        .with_route_broker(Arc::new(MeshRouteBroker))
+        .with_route_broker(Arc::new(CachedRouteBroker::new(Arc::new(MeshRouteBroker))))
         .with_fact_sink(fact_sink)
 }
 

@@ -24,8 +24,9 @@ pub use health::{health_facts, HealthFacts, HealthFeatures};
 pub use router::router;
 pub use routes::{control_paths, route_by_id, ControlAuth, ControlRoute, CONTROL_ROUTES};
 pub use state::{
-    store_role, BrokerHealth, Clock, ControlCaller, ControlState, DayView, DeviceMeshView,
-    FleetDay, MeshReadiness, MeshRouteBroker, NoFleetDay, NoMeshReadiness, NoPresence,
-    NoRouteBroker, Presence, PresenceFacts, RetryFacts, RouteBroker, RouteBrokerError,
-    SelfPresence, SystemClock, VerifiedPrincipal,
+    store_role, BrokerHealth, CachedRouteBroker, Clock, ControlCaller, ControlState, DayView,
+    DeviceMeshView, FleetDay, MeshReadiness, MeshRouteBroker, NoFleetDay, NoMeshReadiness,
+    NoPresence, NoRouteBroker, Presence, PresenceFacts, RetryFacts, RouteBroker, RouteBrokerError,
+    SelfPresence, SystemClock, VerifiedPrincipal, ROUTE_CANDIDATE_FRESH_MS,
+    ROUTE_CANDIDATE_STALE_MS,
 };

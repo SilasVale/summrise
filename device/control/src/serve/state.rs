@@ -11,6 +11,7 @@
 //! workspace's current epoch is a closed `403 stale_epoch` (the same revocation rule that makes
 //! an old token stale). No check names the other workspace or the presented credential.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -284,7 +285,7 @@ impl RouteBroker for MeshRouteBroker {
             broker,
             target,
             now_ms,
-            Duration::from_secs(3),
+            ROUTE_LOOKUP_TIMEOUT,
             trust,
         )
         .await
@@ -292,6 +293,107 @@ impl RouteBroker for MeshRouteBroker {
             Ok(candidates) => Ok(candidates),
             Err(summrise_mesh::RendezvousError::Timeout) => Err(RouteBrokerError::Timeout),
             Err(error) => Err(RouteBrokerError::Unreachable(error.to_string())),
+        }
+    }
+}
+
+/// The broker lookup timeout. The 2.2.0 canary topology measured 2.3–3.2 s per lookup across
+/// Tailscale, so the earlier 3 s cap made healthy cold lookups flap into `unavailable`.
+const ROUTE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a fresh broker answer is served for route issuance without asking the broker again.
+/// The canary measured one route lookup and one mesh-connect lookup per remote call; a short
+/// fresh window removes the duplicate while keeping a target restart exposure to seconds.
+pub const ROUTE_CANDIDATE_FRESH_MS: u64 = 15_000;
+
+/// How long the last good answer may still serve when the broker fails or times out. This keeps
+/// calls alive across a brief broker stall without hiding a dead peer indefinitely.
+pub const ROUTE_CANDIDATE_STALE_MS: u64 = 120_000;
+
+/// One cached broker answer.
+struct CachedRouteCandidates {
+    fetched_at_ms: u64,
+    candidates: Vec<summrise_mesh::Candidate>,
+}
+
+/// A [`RouteBroker`] that remembers each target's last good answer.
+///
+/// A fresh answer is served without a broker round trip; once the fresh window passes, a broker
+/// failure falls back to the last answer until the stale window expires. The cache is keyed by
+/// `(broker origin, target peer id)` so a broker change or a second target never shares an entry.
+/// Empty answers are not cached: route issuance refuses them, and a peer that registers moments
+/// after an empty lookup must be seen immediately.
+pub struct CachedRouteBroker {
+    inner: Arc<dyn RouteBroker>,
+    cache: Mutex<HashMap<(String, String), CachedRouteCandidates>>,
+}
+
+impl CachedRouteBroker {
+    /// Wrap `inner` in a candidate cache.
+    pub fn new(inner: Arc<dyn RouteBroker>) -> Self {
+        Self {
+            inner,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl std::fmt::Debug for CachedRouteBroker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedRouteBroker")
+            .field("cached_targets", &self.cache.lock().map_or(0, |cache| cache.len()))
+            .finish_non_exhaustive()
+    }
+}
+
+#[axum::async_trait]
+impl RouteBroker for CachedRouteBroker {
+    async fn candidates(
+        &self,
+        broker: &str,
+        trust: &summrise_mesh::BrokerTrust,
+        target: &str,
+        now_ms: u64,
+    ) -> Result<Vec<summrise_mesh::Candidate>, RouteBrokerError> {
+        let key = (broker.to_owned(), target.to_owned());
+        if let Some(cached) = self.cache.lock().unwrap().get(&key) {
+            let age = now_ms.saturating_sub(cached.fetched_at_ms);
+            if age < ROUTE_CANDIDATE_FRESH_MS {
+                return Ok(cached.candidates.clone());
+            }
+        }
+        match self
+            .inner
+            .candidates(broker, trust, target, now_ms)
+            .await
+        {
+            Ok(candidates) => {
+                if !candidates.is_empty() {
+                    self.cache.lock().unwrap().insert(
+                        key,
+                        CachedRouteCandidates {
+                            fetched_at_ms: now_ms,
+                            candidates: candidates.clone(),
+                        },
+                    );
+                }
+                Ok(candidates)
+            }
+            Err(error) => {
+                let stale = self
+                    .cache
+                    .lock()
+                    .unwrap()
+                    .get(&key)
+                    .filter(|cached| {
+                        now_ms.saturating_sub(cached.fetched_at_ms) < ROUTE_CANDIDATE_STALE_MS
+                    })
+                    .map(|cached| cached.candidates.clone());
+                match stale {
+                    Some(candidates) => Ok(candidates),
+                    None => Err(error),
+                }
+            }
         }
     }
 }
@@ -777,5 +879,133 @@ mod tests {
         let absent = NoPresence;
         assert_eq!(absent.facts(&workspace, HUB_ID), PresenceFacts::default());
         assert!(!absent.is_online(&workspace, HUB_ID));
+    }
+
+    /// A route broker whose answer and call count the test controls.
+    struct CountingRouteBroker {
+        answer: Mutex<Result<Vec<summrise_mesh::Candidate>, RouteBrokerError>>,
+        calls: Mutex<usize>,
+    }
+
+    impl Default for CountingRouteBroker {
+        fn default() -> Self {
+            Self {
+                answer: Mutex::new(Ok(Vec::new())),
+                calls: Mutex::new(0),
+            }
+        }
+    }
+
+    impl CountingRouteBroker {
+        fn answer(&self, candidates: Vec<summrise_mesh::Candidate>) {
+            *self.answer.lock().unwrap() = Ok(candidates);
+        }
+
+        fn fail(&self, error: RouteBrokerError) {
+            *self.answer.lock().unwrap() = Err(error);
+        }
+
+        fn calls(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+
+    #[axum::async_trait]
+    impl RouteBroker for CountingRouteBroker {
+        async fn candidates(
+            &self,
+            _broker: &str,
+            _trust: &summrise_mesh::BrokerTrust,
+            _target: &str,
+            _now_ms: u64,
+        ) -> Result<Vec<summrise_mesh::Candidate>, RouteBrokerError> {
+            *self.calls.lock().unwrap() += 1;
+            self.answer.lock().unwrap().clone()
+        }
+    }
+
+    fn route_candidate(addr: &str) -> summrise_mesh::Candidate {
+        summrise_mesh::Candidate::new(summrise_mesh::CandidateKind::Udp, addr, 1_000)
+    }
+
+    async fn route_candidates(
+        broker: &CachedRouteBroker,
+        target: &str,
+        now_ms: u64,
+    ) -> Result<Vec<summrise_mesh::Candidate>, RouteBrokerError> {
+        broker
+            .candidates(
+                "http://127.0.0.1:8080",
+                &summrise_mesh::BrokerTrust::default(),
+                target,
+                now_ms,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn cached_route_broker_serves_a_fresh_answer_without_asking_again() {
+        let inner = Arc::new(CountingRouteBroker::default());
+        inner.answer(vec![route_candidate("192.0.2.10:41000")]);
+        let broker = CachedRouteBroker::new(inner.clone());
+
+        let first = route_candidates(&broker, "target-a", 10_000).await.unwrap();
+        let second = route_candidates(&broker, "target-a", 10_000 + ROUTE_CANDIDATE_FRESH_MS - 1)
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(inner.calls(), 1, "a fresh answer is served from the cache");
+
+        // At the fresh boundary the broker is asked again.
+        route_candidates(&broker, "target-a", 10_000 + ROUTE_CANDIDATE_FRESH_MS)
+            .await
+            .unwrap();
+        assert_eq!(inner.calls(), 2, "the fresh window is bounded");
+    }
+
+    #[tokio::test]
+    async fn cached_route_broker_falls_back_to_a_stale_answer_when_the_broker_fails() {
+        let inner = Arc::new(CountingRouteBroker::default());
+        inner.answer(vec![route_candidate("192.0.2.10:41000")]);
+        let broker = CachedRouteBroker::new(inner.clone());
+        let first = route_candidates(&broker, "target-a", 10_000).await.unwrap();
+
+        inner.fail(RouteBrokerError::Timeout);
+        let stale = route_candidates(&broker, "target-a", 10_000 + ROUTE_CANDIDATE_FRESH_MS + 1)
+            .await
+            .expect("a stale answer covers a failing broker");
+        assert_eq!(stale, first);
+        assert_eq!(inner.calls(), 2);
+
+        // The stale window is bounded too: once it is past, the failure is reported.
+        let error = route_candidates(&broker, "target-a", 10_000 + ROUTE_CANDIDATE_STALE_MS + 1)
+            .await
+            .expect_err("an expired stale answer is not used");
+        assert!(matches!(error, RouteBrokerError::Timeout));
+        assert_eq!(inner.calls(), 3);
+    }
+
+    #[tokio::test]
+    async fn cached_route_broker_keeps_targets_apart_and_does_not_cache_an_empty_answer() {
+        let inner = Arc::new(CountingRouteBroker::default());
+        inner.answer(vec![route_candidate("192.0.2.10:41000")]);
+        let broker = CachedRouteBroker::new(inner.clone());
+
+        route_candidates(&broker, "target-a", 10_000).await.unwrap();
+        route_candidates(&broker, "target-b", 10_000).await.unwrap();
+        route_candidates(&broker, "target-a", 11_000).await.unwrap();
+        route_candidates(&broker, "target-b", 11_000).await.unwrap();
+        assert_eq!(inner.calls(), 2, "one lookup per target inside the fresh window");
+
+        // An empty answer is not remembered: a peer that registers moments later is seen at once.
+        inner.answer(Vec::new());
+        assert!(route_candidates(&broker, "target-c", 12_000)
+            .await
+            .unwrap()
+            .is_empty());
+        inner.answer(vec![route_candidate("192.0.2.10:42000")]);
+        let late = route_candidates(&broker, "target-c", 12_500).await.unwrap();
+        assert_eq!(late, vec![route_candidate("192.0.2.10:42000")]);
+        assert_eq!(inner.calls(), 4, "the empty answer was not cached");
     }
 }
