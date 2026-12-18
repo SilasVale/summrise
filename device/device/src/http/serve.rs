@@ -62,6 +62,14 @@ pub async fn serve(
         None,
         Some(mesh_dial.clone()),
     );
+    // Slice 3 (direct one-hop MCP/audit): when this process runs a hostless group node, install
+    // the target hooks (`mcp.call`/`audit.read`), the caller-side backend and the group audit
+    // store. A no-op without a hostless node, so legacy host mode is untouched. The hostless node
+    // itself must be installed before this line (slice 2 boot wiring).
+    crate::group::direct_mcp::wire::install_target(
+        std::sync::Arc::clone(&server),
+        config.data.clone(),
+    );
     // The router armed the mesh link; a hub with a mesh link now attaches the control-fact
     // broadcaster, which flushes the boot fact the role published into the pending sink and
     // follows every later bump/removal fact. Attached before the entry binds.

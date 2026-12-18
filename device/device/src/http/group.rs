@@ -49,6 +49,7 @@ use super::group_client::{
     load_client_config, local_group_available, mcp_budget, normalize_peer_id, save_client_config,
     GroupCallError, GroupClientConfig, ACTION_BUDGET, READ_BUDGET,
 };
+use crate::group::direct_mcp;
 use crate::mcp::MAX_BODY_BYTES;
 
 /// A group name or token name longer than this is refused before any dial.
@@ -626,6 +627,10 @@ pub(super) async fn group_audit(
             }
         },
     };
+    // Hostless groups have no host audit index: Activity fans out over the members directly.
+    if direct_mcp::enabled() {
+        return direct_mcp::caller::activity(limit).await;
+    }
     match call_group(&app, "audit", json!({ "limit": limit }), READ_BUDGET).await {
         Ok(result) => json_ok(result),
         Err(error) => group_failure(error),
@@ -1219,6 +1224,11 @@ pub(super) async fn group_mcp(
     if request.get("id").is_none() {
         return StatusCode::ACCEPTED.into_response();
     }
+    // Hostless: one direct hop to the target under a page caller grant (no host, no relay).
+    if direct_mcp::enabled() {
+        let page_holder = direct_mcp::page_holder_from_header(&headers);
+        return direct_mcp::caller::page_mcp(page_holder.as_deref(), device, request).await;
+    }
     let params = json!({ "device": device, "request": request, "page": true });
     // The request rides one group frame: refuse what cannot fit before dialing (413), rather than
     // letting the mesh frame cap surface as a retryable host outage.
@@ -1492,7 +1502,9 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
     };
 
     // Not in a group: answer before reading a token or dialing (no token oracle, no dial).
-    let joined = local_group_available() || load_client_config(&app.data).is_some();
+    let joined = direct_mcp::enabled()
+        || local_group_available()
+        || load_client_config(&app.data).is_some();
     if !joined {
         return gateway_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1554,6 +1566,10 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
         return jsonrpc_failure(StatusCode::BAD_REQUEST, id, -32600, "invalid request");
     }
 
+    // Hostless: validate the fleet token locally, resolve the target and call it directly.
+    if direct_mcp::enabled() {
+        return direct_mcp::caller::fleet_mcp(&token, &request).await;
+    }
     let budget = mcp_budget(&request);
     let params = json!({
         "fleet_token": token,

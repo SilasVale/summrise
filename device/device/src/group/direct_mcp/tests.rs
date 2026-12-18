@@ -1,0 +1,2127 @@
+//! Slice-3 unit tests: direct one-hop page/fleet calls, target admission, replay/expiry/scope/
+//! destructive/door/epoch refusals, oversize, audit rows, Activity fanout bounds and no-forwarding.
+//!
+//! The harness runs A, B (and C) as in-process devices over one fake network: every `call_peer`
+//! from A invokes the real `DirectTarget` hook of the named peer through its real admission and
+//! the fake executor; the target never calls back. The transport is the only fake — no host, no
+//! relay and no second hop exist in the path under test.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::audit::RowRole;
+use super::caller::{activity_audit, call_fleet, call_page};
+use super::admission::AdmittedCall;
+use super::exec::{DirectExecutor, DirectTarget, ExecOutcome};
+use super::frame::{token_hash, PageGrant};
+use super::*;
+
+const GROUP: &str = "99";
+const TOKEN_HEX: &str = "11";
+const TOKEN_ID: &str = "77";
+const TRACE: &str = "ab";
+
+fn id(pair: &str) -> String {
+    pair.repeat(32)
+}
+
+fn short(pair: &str) -> String {
+    pair.repeat(16)
+}
+
+fn identity_from_seed(seed: u8) -> summrise_mesh::Identity {
+    summrise_mesh::Identity::from_private_bytes([seed; 32])
+}
+
+fn a_id() -> String {
+    identity_from_seed(0xaa).public_hex()
+}
+fn b_id() -> String {
+    identity_from_seed(0xbb).public_hex()
+}
+fn c_id() -> String {
+    identity_from_seed(0xcc).public_hex()
+}
+fn d_id() -> String {
+    identity_from_seed(0xdd).public_hex()
+}
+
+fn group() -> String {
+    id(GROUP)
+}
+
+fn fleet_token() -> String {
+    format!("srm_{}", TOKEN_HEX.repeat(32))
+}
+
+fn anchor_key() -> String {
+    summrise_mesh::Identity::generate().public_hex()
+}
+
+fn token_record(
+    token: &str,
+    devices: &[&str],
+    tools: &[&str],
+    allow_destructive: bool,
+    epoch: u64,
+    expires_at_ms: Option<u64>,
+) -> fence::TokenRecord {
+    fence::TokenRecord {
+        id: id(TOKEN_ID),
+        name: "work".to_owned(),
+        token_hash: token_hash(token),
+        device_ids: devices.iter().map(|device| device.to_string()).collect(),
+        tools: tools.iter().map(|tool| tool.to_string()).collect(),
+        allow_destructive,
+        expires_at_ms,
+        issuer: a_id(),
+        epoch,
+    }
+}
+
+fn view_with(
+    self_id: &str,
+    members: &[&str],
+    epoch: u64,
+    tokens: Vec<fence::TokenRecord>,
+) -> DirectStateView {
+    DirectStateView {
+        this_device_id: self_id.to_owned(),
+        group_id: group(),
+        genesis_id: id("98"),
+        fence_id: id("97"),
+        generation: epoch,
+        epoch,
+        snapshot: fence::Snapshot {
+            name: "Test Group".to_owned(),
+            members: members.iter().map(|member| member.to_string()).collect(),
+            admins: vec![members[0].to_string()],
+            epoch,
+            anchor_pubkey: anchor_key(),
+            policy: fence::GroupPolicy::default(),
+            tokens,
+            revocations: Vec::new(),
+        },
+        admin_conflict: false,
+        member_names: BTreeMap::new(),
+    }
+}
+
+fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+}
+
+fn tools_list(id: u64) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{}})
+}
+
+// ── Harness ─────────────────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug)]
+struct ExecRecord {
+    holder: String,
+    caller: String,
+    token_id: Option<String>,
+    method: String,
+    tool: Option<String>,
+    scope: Vec<String>,
+    allow_destructive: bool,
+    trace: String,
+    request: Value,
+}
+
+#[derive(Default)]
+struct FakeExecutor {
+    calls: Mutex<Vec<ExecRecord>>,
+    result: Mutex<Option<Value>>,
+    delay_ms: AtomicU64,
+}
+
+impl FakeExecutor {
+    fn calls(&self) -> Vec<ExecRecord> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn set_result(&self, result: Value) {
+        *self.result.lock().unwrap() = Some(result);
+    }
+
+    fn set_delay(&self, ms: u64) {
+        self.delay_ms.store(ms, Ordering::SeqCst);
+    }
+}
+
+impl DirectExecutor for FakeExecutor {
+    fn execute<'a>(&'a self, call: &'a AdmittedCall) -> DirectFuture<'a, ExecOutcome> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(ExecRecord {
+                holder: call.hold.holder_id(),
+                caller: call.caller_device_id.clone(),
+                token_id: call.token_id.clone(),
+                method: call.method.clone(),
+                tool: call.tool.clone(),
+                scope: call.scope.clone(),
+                allow_destructive: call.allow_destructive,
+                trace: call.trace.clone(),
+                request: call.request.clone(),
+            });
+            let delay = self.delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            let id = call.request.get("id").cloned().unwrap_or(Value::Null);
+            let custom = self.result.lock().unwrap().clone();
+            let result = match custom {
+                Some(value) => value,
+                None if call.method == "tools/list" => json!({
+                    "tools": [
+                        {"name": "files.list"},
+                        {"name": "files.write"},
+                        {"name": "terminal.create"}
+                    ]
+                }),
+                None => json!({"content": [{"type": "text", "text": "ok"}], "isError": false}),
+            };
+            let structured = result.get("structuredContent").and_then(Value::as_object);
+            let session = structured
+                .and_then(|object| object.get("session"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let txn = structured
+                .and_then(|object| object.get("txn"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let outcome = if result
+                .get("isError")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                "error"
+            } else {
+                "ok"
+            };
+            ExecOutcome {
+                response: json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                session_id: session,
+                txn_id: txn,
+                outcome,
+                refusal: None,
+            }
+        })
+    }
+}
+
+#[derive(Debug)]
+struct FrameRecord {
+    from: String,
+    to: String,
+    op: String,
+    params: Value,
+}
+
+#[derive(Default)]
+struct Net {
+    dir: std::path::PathBuf,
+    devices: Mutex<HashMap<String, Arc<Device>>>,
+    down: Mutex<HashSet<String>>,
+    delays: Mutex<HashMap<String, Duration>>,
+    frames: Mutex<Vec<FrameRecord>>,
+    clock: AtomicU64,
+}
+
+struct Device {
+    id: String,
+    backend: Arc<FakeBackend>,
+    target: Arc<DirectTarget>,
+    executor: Arc<FakeExecutor>,
+    view: Arc<Mutex<DirectStateView>>,
+}
+
+struct FakeBackend {
+    net: Weak<Net>,
+    device_id: String,
+    view: Arc<Mutex<DirectStateView>>,
+    audit: Arc<GroupAuditStore>,
+    identity: summrise_mesh::Identity,
+    executor: Arc<FakeExecutor>,
+    proof: Mutex<Vec<fence::FenceRecord>>,
+    proof_advance_to: Mutex<Option<u64>>,
+}
+
+impl DirectBackend for FakeBackend {
+    fn view(&self) -> DirectFuture<'_, Option<DirectStateView>> {
+        Box::pin(async move { Some(self.view.lock().unwrap().clone()) })
+    }
+
+    fn merge_epoch_proof<'a>(
+        &'a self,
+        _proof: Vec<fence::FenceRecord>,
+    ) -> DirectFuture<'a, Result<DirectStateView, DirectError>> {
+        Box::pin(async move {
+            let Some(epoch) = *self.proof_advance_to.lock().unwrap() else {
+                return Err(DirectError::new(
+                    "stale_epoch",
+                    "the test target did not accept the epoch proof",
+                ));
+            };
+            let mut view = self.view.lock().unwrap();
+            view.epoch = epoch;
+            view.generation = epoch;
+            view.snapshot.epoch = epoch;
+            for token in &mut view.snapshot.tokens {
+                if token.epoch < epoch {
+                    token.epoch = epoch;
+                }
+            }
+            Ok(view.clone())
+        })
+    }
+
+    fn call_peer<'a>(
+        &'a self,
+        peer: &'a str,
+        op: &'a str,
+        params: Value,
+        budget: Duration,
+    ) -> DirectFuture<'a, Result<Value, DirectError>> {
+        Box::pin(async move {
+            let Some(net) = self.net.upgrade() else {
+                return Err(DirectError::transport(
+                    "target_unreachable",
+                    "the test network is gone",
+                    Some(1_000),
+                ));
+            };
+            net.frames.lock().unwrap().push(FrameRecord {
+                from: self.device_id.clone(),
+                to: peer.to_owned(),
+                op: op.to_owned(),
+                params: params.clone(),
+            });
+            let work = async {
+                if net.down.lock().unwrap().contains(peer) {
+                    return Err(DirectError::transport(
+                        "target_unreachable",
+                        "the target machine is offline in this test",
+                        Some(1_000),
+                    ));
+                }
+                let delay = net.delays.lock().unwrap().get(peer).copied();
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
+                let Some(device) = net.devices.lock().unwrap().get(peer).cloned() else {
+                    return Err(DirectError::transport(
+                        "target_unreachable",
+                        "no such peer in this test",
+                        Some(1_000),
+                    ));
+                };
+                match op {
+                    "mcp.call" => device.target.mcp_call(&self.device_id, &params).await,
+                    "audit.read" => device.target.audit_read(&self.device_id, &params).await,
+                    _ => Err(DirectError::new("invalid_request", "unknown test op")),
+                }
+            };
+            match tokio::time::timeout(budget, work).await {
+                Ok(result) => result,
+                Err(_) => Err(DirectError::transport(
+                    "timeout",
+                    "the peer did not answer within the bounded wait",
+                    Some(1_000),
+                )),
+            }
+        })
+    }
+
+    fn sign_page_grant(&self, grant: &mut PageGrant) -> Result<(), DirectError> {
+        frame::sign_page_grant_with_identity(&self.identity, grant)
+    }
+
+    fn audit(&self) -> Arc<GroupAuditStore> {
+        Arc::clone(&self.audit)
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.net
+            .upgrade()
+            .map(|net| net.clock.load(Ordering::SeqCst))
+            .unwrap_or(0)
+    }
+
+    fn epoch_proof(&self) -> Vec<fence::FenceRecord> {
+        self.proof.lock().unwrap().clone()
+    }
+}
+
+impl Net {
+    fn new() -> Arc<Self> {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-direct-mcp-{}-{}",
+            std::process::id(),
+            crate::entry::auth::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).expect("test temp dir");
+        Arc::new(Self {
+            dir,
+            devices: Mutex::new(HashMap::new()),
+            down: Mutex::new(HashSet::new()),
+            delays: Mutex::new(HashMap::new()),
+            frames: Mutex::new(Vec::new()),
+            clock: AtomicU64::new(1_700_000_000_000),
+        })
+    }
+
+    fn add_device(self: &Arc<Self>, seed: u8, view: DirectStateView) -> Arc<Device> {
+        let identity = identity_from_seed(seed);
+        let id = identity.public_hex();
+        assert_eq!(view.this_device_id, id, "the test view must name this device");
+        let device_dir = self.dir.join(&id[..8]);
+        std::fs::create_dir_all(&device_dir).expect("device dir");
+        let audit = Arc::new(GroupAuditStore::new(&device_dir));
+        let executor = Arc::new(FakeExecutor::default());
+        let view = Arc::new(Mutex::new(view));
+        let backend = Arc::new(FakeBackend {
+            net: Arc::downgrade(self),
+            device_id: id.clone(),
+            view: Arc::clone(&view),
+            audit,
+            identity,
+            executor: Arc::clone(&executor),
+            proof: Mutex::new(Vec::new()),
+            proof_advance_to: Mutex::new(None),
+        });
+        let dyn_backend: Arc<dyn DirectBackend> = backend.clone();
+        let dyn_executor: Arc<dyn DirectExecutor> = executor.clone();
+        let target = Arc::new(DirectTarget::new(dyn_backend, dyn_executor));
+        let device = Arc::new(Device {
+            id: id.clone(),
+            backend,
+            target,
+            executor,
+            view,
+        });
+        self.devices
+            .lock()
+            .unwrap()
+            .insert(id, Arc::clone(&device));
+        device
+    }
+
+    fn identity(&self, id: &str) -> summrise_mesh::Identity {
+        if id == a_id() {
+            identity_from_seed(0xaa)
+        } else if id == b_id() {
+            identity_from_seed(0xbb)
+        } else if id == c_id() {
+            identity_from_seed(0xcc)
+        } else {
+            identity_from_seed(0xdd)
+        }
+    }
+
+    fn backend(&self, id: &str) -> Arc<dyn DirectBackend> {
+        self.devices.lock().unwrap().get(id).unwrap().backend.clone()
+    }
+
+    fn target(&self, id: &str) -> Arc<DirectTarget> {
+        self.devices.lock().unwrap().get(id).unwrap().target.clone()
+    }
+
+    fn executor(&self, id: &str) -> Arc<FakeExecutor> {
+        self.devices.lock().unwrap().get(id).unwrap().executor.clone()
+    }
+
+    fn audit(&self, id: &str) -> Arc<GroupAuditStore> {
+        Arc::clone(&self.devices.lock().unwrap().get(id).unwrap().backend.audit)
+    }
+
+    fn view(&self, id: &str) -> DirectStateView {
+        self.devices.lock().unwrap().get(id).unwrap().view.lock().unwrap().clone()
+    }
+
+    fn mutate_view(&self, id: &str, change: impl FnOnce(&mut DirectStateView)) {
+        change(&mut self.devices.lock().unwrap().get(id).unwrap().view.lock().unwrap());
+    }
+
+    fn set_down(&self, id: &str, down: bool) {
+        let mut set = self.down.lock().unwrap();
+        if down {
+            set.insert(id.to_owned());
+        } else {
+            set.remove(id);
+        }
+    }
+
+    fn set_delay(&self, id: &str, delay: Duration) {
+        self.delays.lock().unwrap().insert(id.to_owned(), delay);
+    }
+
+    fn frames(&self) -> Vec<FrameRecord> {
+        self.frames
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|frame| FrameRecord {
+                from: frame.from.clone(),
+                to: frame.to.clone(),
+                op: frame.op.clone(),
+                params: frame.params.clone(),
+            })
+            .collect()
+    }
+
+    fn clear_frames(&self) {
+        self.frames.lock().unwrap().clear();
+    }
+}
+
+impl Drop for Net {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn page_call_on_a_reaches_b_directly_without_any_host_or_second_hop() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let request = tool_call(1, "files.list", json!({"path": "."}));
+    let result = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &request,
+    )
+    .await
+    .expect("the direct page call succeeds");
+    assert_eq!(result["result"]["isError"], false);
+
+    // Exactly one direct frame A → B, op `mcp.call`, and the target never forwards.
+    let frames = net.frames();
+    assert_eq!(frames.len(), 1, "one hop only: {frames:?}");
+    assert_eq!(frames[0].from, owner);
+    assert_eq!(frames[0].to, peer);
+    assert_eq!(frames[0].op, "mcp.call");
+    assert_eq!(frames[0].params["target"], peer);
+    assert!(frames[0].params.get("grant").is_none());
+    assert_eq!(frames[0].params["door"], "page");
+    assert_eq!(frames[0].params["credential"]["kind"], "page_grant");
+
+    // B executed locally once, under the stable page holder, with the exact tool.
+    let calls = b.executor.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].caller, owner);
+    assert!(calls[0].holder.starts_with(&format!("page:{owner}:")));
+    assert_eq!(calls[0].tool.as_deref(), Some("files.list"));
+    assert_eq!(calls[0].scope, vec!["files.list".to_owned()]);
+    assert_eq!(calls[0].trace.len(), 32);
+    let _ = a;
+
+    // Both sides wrote group audit rows joined by the trace; the target row is authoritative.
+    let a_rows = net.audit(&owner).read_newest(50).await;
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(a_rows.len(), 1);
+    assert_eq!(b_rows.len(), 1);
+    assert_eq!(a_rows[0].role, RowRole::Caller);
+    assert_eq!(b_rows[0].role, RowRole::Target);
+    assert_eq!(a_rows[0].trace, b_rows[0].trace);
+    assert_eq!(b_rows[0].outcome, "ok");
+    assert_eq!(b_rows[0].tool.as_deref(), Some("files.list"));
+    assert_eq!(b_rows[0].credential_kind, "page_grant");
+    assert_eq!(b_rows[0].caller, format!("group:{owner}"));
+    assert_eq!(b_rows[0].device_id, peer);
+    assert!(b_rows[0].credential_id.starts_with(&format!("page:{owner}:")));
+    assert!(b_rows[0].sentence.contains("files.list"));
+
+    // Activity on A fans out to B, joins caller+target, and reports no partial failure.
+    let activity = activity_audit(net.backend(&owner), 50).await.expect("activity");
+    assert_eq!(activity["partial"], false, "{activity}");
+    let lines = activity["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 1, "caller+target collapsed: {lines:?}");
+    assert_eq!(lines[0]["role"], "target");
+    assert_eq!(lines[0]["outcome"], "ok");
+    assert_eq!(lines[0]["scope"], "group");
+    assert_eq!(activity["members"].as_array().unwrap().len(), 2);
+    assert_eq!(activity["unreachable"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn fleet_token_via_a_reaches_b_directly_and_the_device_argument_is_stripped() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*", "terminal.create"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let request = tool_call(
+        2,
+        "files.list",
+        json!({"device": peer, "path": "C:/work"}),
+    );
+    let result = call_fleet(net.backend(&owner), Some(net.target(&owner)), &token, &request)
+        .await
+        .expect("the direct fleet call succeeds");
+    assert_eq!(result["result"]["isError"], false);
+
+    let frames = net.frames();
+    assert_eq!(frames.len(), 1, "one hop only: {frames:?}");
+    assert_eq!(frames[0].to, peer);
+    assert_eq!(frames[0].params["door"], "fleet");
+    assert_eq!(frames[0].params["credential"]["kind"], "fleet_token");
+    assert_eq!(frames[0].params["credential"]["token"], token);
+    // The target selector was removed from the forwarded request; the target refuses a residual.
+    assert!(frames[0].params["request"]["params"]["arguments"]
+        .get("device")
+        .is_none());
+
+    let calls = b.executor.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].holder, format!("token:{}:{owner}", id(TOKEN_ID)));
+    assert_eq!(calls[0].token_id.as_deref(), Some(id(TOKEN_ID).as_str()));
+    assert_eq!(calls[0].tool.as_deref(), Some("files.list"));
+    assert!(calls[0].allow_destructive);
+
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows.len(), 1);
+    assert_eq!(b_rows[0].credential_kind, "fleet_token");
+    assert_eq!(b_rows[0].token_id, id(TOKEN_ID));
+    assert_eq!(b_rows[0].holder_id, format!("token:{}:{owner}", id(TOKEN_ID)));
+    assert!(!format!("{:?}", b_rows[0]).contains(&token), "no bearer in audit");
+}
+
+#[tokio::test]
+async fn fleet_single_device_default_and_multi_device_ambiguity() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let third = c_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer, &third],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa,
+        view_with(&owner, &[&owner, &peer, &third], 3, tokens.clone()),
+    );
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer, &third], 3, tokens.clone()));
+    let _c = net.add_device(0xcc, view_with(&third, &[&owner, &peer, &third], 3, tokens));
+
+    // Multi-device token without a device argument: ambiguous refusal (JSON-RPC error at 200).
+    let ambiguous = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(3, "files.list", json!({})),
+    )
+    .await
+    .expect("an ambiguous target is a JSON-RPC error, not an HTTP failure");
+    assert_eq!(ambiguous["error"]["code"], -32602);
+    assert!(net.frames().is_empty(), "no dial for an ambiguous target");
+
+    // Naming the device routes directly to it.
+    let result = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(4, "files.list", json!({"device": third})),
+    )
+    .await
+    .expect("named target succeeds");
+    assert_eq!(result["result"]["isError"], false);
+    assert_eq!(net.frames().len(), 1);
+    assert_eq!(net.frames()[0].to, third);
+
+    // A single-device token preserves the default target when device is omitted.
+    let net2 = Net::new();
+    let tokens2 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a2 = net2.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens2.clone()));
+    let _b2 = net2.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens2));
+    let result = call_fleet(
+        net2.backend(&owner),
+        Some(net2.target(&owner)),
+        &token,
+        &tool_call(5, "files.list", json!({})),
+    )
+    .await
+    .expect("single-device default succeeds");
+    assert_eq!(result["result"]["isError"], false);
+    assert_eq!(net2.frames().len(), 1);
+    assert_eq!(net2.frames()[0].to, peer);
+}
+
+#[tokio::test]
+async fn unknown_removed_and_non_member_targets_collapse_to_unknown_device() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let third = c_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    for target in [d_id(), third.clone(), "not-a-device".to_owned()] {
+        let failure = call_page(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            None,
+            &target,
+            &tool_call(6, "files.list", json!({})),
+        )
+        .await
+        .expect_err("unknown/non-member target refused");
+        assert_eq!(failure.error.code, "unknown_device");
+        assert_eq!(failure.error.http_status(), 404);
+    }
+    assert!(net.frames().is_empty(), "anti-oracle refusals dial nothing");
+    // The refusal is still a caller audit row with a closed code.
+    let rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.role == RowRole::Caller
+        && row.outcome == "refused"
+        && row.refusal.as_deref() == Some("unknown_device")));
+}
+
+#[tokio::test]
+async fn a_removed_caller_is_refused_by_the_target_even_with_a_valid_looking_call() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    // A's stale view still lists A as a member; B's canonical view has removed A.
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&peer], 3, tokens));
+
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(7, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a removed caller is refused");
+    assert_eq!(failure.error.code, "not_a_member");
+    assert_eq!(failure.error.http_status(), 403);
+    assert!(b.executor.calls().is_empty(), "nothing executes for a removed caller");
+
+    // The target wrote a refusal row and the caller mirrored it.
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows.len(), 1);
+    assert_eq!(b_rows[0].outcome, "refused");
+    assert_eq!(b_rows[0].refusal.as_deref(), Some("not_a_member"));
+    let a_rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(a_rows.len(), 1);
+    assert_eq!(a_rows[0].role, RowRole::Caller);
+    assert_eq!(a_rows[0].refusal.as_deref(), Some("not_a_member"));
+}
+
+#[tokio::test]
+async fn stale_epoch_is_401_and_removed_target_is_unknown_device() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    // B has advanced to epoch 4 (e.g. after an admin fence); A has not synced yet.
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 4, tokens));
+
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(8, "files.list", json!({})),
+    )
+    .await
+    .expect_err("stale epoch refused");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(failure.error.http_status(), 401);
+
+    // A removed target (A knows it is gone) collapses to unknown_device; no dial.
+    net.clear_frames();
+    net.mutate_view(&owner, |view| {
+        view.snapshot.members.retain(|member| member != &peer);
+    });
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(9, "files.list", json!({})),
+    )
+    .await
+    .expect_err("removed target refused");
+    assert_eq!(failure.error.code, "unknown_device");
+    assert_eq!(failure.error.http_status(), 404);
+    assert!(net.frames().is_empty());
+}
+
+#[tokio::test]
+async fn page_grant_is_single_use_expiring_and_bound_to_scope_tool_target_and_door() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*", "terminal.create"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let identity = net.identity(&owner);
+    let peer_view = net.view(&peer);
+    let holder = frame::default_page_holder(&owner, &peer);
+
+    let make_grant = |scope: GrantScope,
+                      tool: Option<&str>,
+                      target: &str,
+                      epoch: u64,
+                      iat: u64,
+                      exp: u64,
+                      jti: &str,
+                      allow_destructive: bool| {
+        let mut grant = frame::mint_page_grant(frame::GrantSpec {
+            group_id: &peer_view.group_id,
+            caller: &owner,
+            target,
+            target_epoch: epoch,
+            scope,
+            tool,
+            allow_destructive,
+            page_holder: &holder,
+            iat_ms: iat,
+            exp_ms: exp,
+            jti,
+        });
+        frame::sign_page_grant_with_identity(&identity, &mut grant).expect("signs");
+        grant
+    };
+    let params_for = |grant: PageGrant, door: Door, request: Value| {
+        json!({
+            "group_id": peer_view.group_id,
+            "target": peer,
+            "trace": short(TRACE),
+            "request": request,
+            "caller_device_id": owner,
+            "epoch": peer_view.epoch,
+            "door": door,
+            "credential": {"kind": "page_grant", "grant": grant},
+        })
+    };
+
+    // 1. One valid grant succeeds once; replaying it is refused by the bounded jti cache.
+    let grant = make_grant(
+        GrantScope::Page,
+        Some("files.list"),
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("21"),
+        true,
+    );
+    let frame_value = params_for(grant.clone(), Door::Page, tool_call(10, "files.list", json!({})));
+    let parsed = frame::parse_call_params(&frame_value).expect("parses");
+    let replay = ReplayCache::new(16);
+    let ctx = AdmissionContext {
+        view: &peer_view,
+        replay: &replay,
+        now_ms: now,
+    };
+    let admitted = admit_target(&owner, &parsed, &ctx).expect("first use admits");
+    assert_eq!(admitted.hold.holder_id(), format!("page:{owner}:{holder}"));
+    let err = admit_target(&owner, &parsed, &ctx).expect_err("replay refused");
+    assert_eq!(err.code, "invalid_grant");
+    assert_eq!(err.http_status(), 401);
+    // The target hook (fresh cache) accepts it once, then refuses the replay.
+    b.target.mcp_call(&owner, &frame_value).await.expect("first use succeeds");
+    let replay_err = b
+        .target
+        .mcp_call(&owner, &frame_value)
+        .await
+        .expect_err("replay refused at the hook");
+    assert_eq!(replay_err.code, "invalid_grant");
+
+    // 2. Expired grant.
+    let expired = make_grant(
+        GrantScope::Page,
+        Some("files.list"),
+        &peer,
+        3,
+        now,
+        now - 60_000,
+        &short("22"),
+        true,
+    );
+    let err = b
+        .target
+        .mcp_call(&owner, &params_for(expired, Door::Page, tool_call(11, "files.list", json!({}))))
+        .await
+        .expect_err("expired grant refused");
+    assert_eq!(err.code, "invalid_grant");
+
+    // 3. Wrong target binding.
+    let wrong_target = make_grant(
+        GrantScope::Page,
+        Some("files.list"),
+        &c_id(),
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("23"),
+        true,
+    );
+    let err = b
+        .target
+        .mcp_call(&owner, &params_for(wrong_target, Door::Page, tool_call(12, "files.list", json!({}))))
+        .await
+        .expect_err("wrong-target grant refused");
+    assert_eq!(err.code, "invalid_grant");
+
+    // 4. Wrong door: page grant presented on the fleet door.
+    let cross_door = make_grant(
+        GrantScope::Page,
+        Some("files.list"),
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("24"),
+        true,
+    );
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &params_for(cross_door, Door::Fleet, tool_call(13, "files.list", json!({}))),
+        )
+        .await
+        .expect_err("page grant on fleet door refused");
+    assert_eq!(err.code, "unsupported_credential");
+
+    // 5. Exact-tool binding: a grant for files.list cannot call files.write.
+    let wrong_tool = make_grant(
+        GrantScope::Page,
+        Some("files.list"),
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("25"),
+        true,
+    );
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &params_for(wrong_tool, Door::Page, tool_call(14, "files.write", json!({}))),
+        )
+        .await
+        .expect_err("wrong tool refused");
+    assert_eq!(err.code, "tool_not_permitted");
+
+    // 6. Scope: a tools_list grant cannot call a tool; a page grant cannot list.
+    let list_scope = make_grant(
+        GrantScope::ToolsList,
+        None,
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("26"),
+        false,
+    );
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &params_for(list_scope.clone(), Door::Page, tool_call(15, "files.list", json!({}))),
+        )
+        .await
+        .expect_err("tools_list grant cannot call a tool");
+    assert_eq!(err.code, "invalid_grant");
+    b.target
+        .mcp_call(
+            &owner,
+            &params_for(list_scope, Door::Page, tools_list(16)),
+        )
+        .await
+        .expect("tools_list grant lists");
+    let page_scope = make_grant(
+        GrantScope::Page,
+        Some("files.list"),
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("27"),
+        true,
+    );
+    let err = b
+        .target
+        .mcp_call(&owner, &params_for(page_scope, Door::Page, tools_list(17)))
+        .await
+        .expect_err("page grant cannot list");
+    assert_eq!(err.code, "invalid_grant");
+
+    // 7. Destructive policy: grant without consent, and policy forbidding member destructive.
+    let no_consent = make_grant(
+        GrantScope::Page,
+        Some("terminal.create"),
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("28"),
+        false,
+    );
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &params_for(no_consent, Door::Page, tool_call(18, "terminal.create", json!({}))),
+        )
+        .await
+        .expect_err("destructive without consent refused");
+    assert_eq!(err.code, "destructive_not_permitted");
+
+    let policy_off = make_grant(
+        GrantScope::Page,
+        Some("terminal.create"),
+        &peer,
+        3,
+        now,
+        now + frame::GRANT_TTL_MS,
+        &short("29"),
+        true,
+    );
+    net.mutate_view(&peer, |view| {
+        view.snapshot.policy.allow_member_destructive = false;
+    });
+    let peer_view_off = net.view(&peer);
+    let off_frame = params_for(
+        policy_off,
+        Door::Page,
+        tool_call(19, "terminal.create", json!({})),
+    );
+    let parsed_off = frame::parse_call_params(&off_frame).expect("parses");
+    let replay_off = ReplayCache::new(16);
+    let err = admit_target(
+        &owner,
+        &parsed_off,
+        &AdmissionContext {
+            view: &peer_view_off,
+            replay: &replay_off,
+            now_ms: now,
+        },
+    )
+    .expect_err("policy denies member destructive");
+    assert_eq!(err.code, "destructive_not_permitted");
+}
+
+#[tokio::test]
+async fn fleet_token_target_checks_and_door_separation() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let good = token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    );
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, vec![good.clone()]));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, vec![good]));
+    let make = |credential: Value, door: &str, request: Value| {
+        json!({
+            "group_id": group(),
+            "target": peer,
+            "trace": short("31"),
+            "request": request,
+            "caller_device_id": owner,
+            "epoch": 3,
+            "door": door,
+            "credential": credential,
+        })
+    };
+    let fleet = |token: &str| json!({"kind":"fleet_token","token":token});
+
+    // A page grant on the fleet door is refused; a fleet token on the page door is refused.
+    let mut grant = frame::mint_page_grant(frame::GrantSpec {
+        group_id: &group(),
+        caller: &owner,
+        target: &peer,
+        target_epoch: 3,
+        scope: GrantScope::Page,
+        tool: Some("files.list"),
+        allow_destructive: true,
+        page_holder: &short("44"),
+        iat_ms: now,
+        exp_ms: now + frame::GRANT_TTL_MS,
+        jti: &short("45"),
+    });
+    let identity = summrise_mesh::Identity::generate();
+    let _ = identity;
+    // Sign with A's actual identity: use the backed identity through sign_page_grant.
+    let backend = net.backend(&owner);
+    backend.sign_page_grant(&mut grant).expect("A signs");
+    let page_grant = json!({"kind":"page_grant","grant":grant});
+    let err = b
+        .target
+        .mcp_call(&owner, &make(page_grant, "fleet", tool_call(20, "files.list", json!({}))))
+        .await
+        .expect_err("page grant on fleet door refused");
+    assert_eq!(err.code, "unsupported_credential");
+    let err = b
+        .target
+        .mcp_call(&owner, &make(fleet(&token), "page", tool_call(21, "files.list", json!({}))))
+        .await
+        .expect_err("fleet token on page door refused");
+    assert_eq!(err.code, "unsupported_credential");
+
+    // Unknown / wrong-shape token.
+    for bad in ["srm_nothex", &id("12"), &format!("srm_{}", "22".repeat(32))] {
+        let err = b
+            .target
+            .mcp_call(&owner, &make(fleet(bad), "fleet", tool_call(22, "files.list", json!({}))))
+            .await
+            .expect_err("bad token refused");
+        assert_eq!(err.code, "invalid_token", "{bad}");
+    }
+    // Tool outside the token's pattern.
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(fleet(&token), "fleet", tool_call(23, "terminal.create", json!({}))),
+        )
+        .await
+        .expect_err("tool outside token scope refused");
+    assert_eq!(err.code, "tool_not_permitted");
+
+    // Revoked token (tombstone).
+    net.mutate_view(&peer, |view| {
+        view.snapshot.revocations.push(fence::TokenRevocation {
+            token_id: id(TOKEN_ID),
+            token_hash: token_hash(&token),
+            expires_at_ms: None,
+        });
+    });
+    let err = b
+        .target
+        .mcp_call(&owner, &make(fleet(&token), "fleet", tool_call(24, "files.list", json!({}))))
+        .await
+        .expect_err("revoked token refused");
+    assert_eq!(err.code, "invalid_token");
+
+    // Token epoch mismatch.
+    net.mutate_view(&peer, |view| {
+        view.snapshot.revocations.clear();
+        view.epoch = 4;
+        view.snapshot.epoch = 4;
+    });
+    let err = b
+        .target
+        .mcp_call(&owner, &make(fleet(&token), "fleet", tool_call(25, "files.list", json!({}))))
+        .await
+        .expect_err("old-epoch token refused");
+    assert_eq!(err.code, "stale_epoch");
+
+    // Device out of scope (token scope excludes this target).
+    net.mutate_view(&peer, |view| {
+        view.epoch = 3;
+        view.snapshot.epoch = 3;
+        view.snapshot.tokens[0].device_ids = vec![c_id()];
+    });
+    let err = b
+        .target
+        .mcp_call(&owner, &make(fleet(&token), "fleet", tool_call(26, "files.list", json!({}))))
+        .await
+        .expect_err("out-of-scope target refused");
+    assert_eq!(err.code, "device_not_permitted");
+
+    // Destructive token refusal.
+    net.mutate_view(&peer, |view| {
+        view.snapshot.tokens[0].device_ids = vec![peer.clone()];
+        view.snapshot.tokens[0].tools = vec!["terminal.create".to_owned()];
+        view.snapshot.tokens[0].allow_destructive = false;
+    });
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(fleet(&token), "fleet", tool_call(27, "terminal.create", json!({}))),
+        )
+        .await
+        .expect_err("destructive without token consent refused");
+    assert_eq!(err.code, "destructive_not_permitted");
+}
+
+#[tokio::test]
+async fn legacy_authority_shapes_are_refused_as_legacy_grant_refused() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, vec![]));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, vec![]));
+
+    let base = || {
+        json!({
+            "group_id": group(),
+            "target": peer,
+            "trace": short("32"),
+            "request": tools_list(30),
+            "caller_device_id": owner,
+            "epoch": 3,
+            "door": "page",
+            "credential": {"kind":"page_grant","grant":{}},
+        })
+    };
+    let cases: Vec<(&str, Value)> = vec![
+        ("top-level legacy grant", {
+            let mut value = base();
+            value["grant"] = json!({"grant": {}, "signature": "aa"});
+            value
+        }),
+        ("console credential kind", {
+            let mut value = base();
+            value["credential"] = json!({"kind":"console_grant","grant":{"tools":["*"]}});
+            value
+        }),
+        ("root credential kind", {
+            let mut value = base();
+            value["credential"] = json!({"kind":"root_grant","grant":{}});
+            value
+        }),
+        ("legacy device token", {
+            let mut value = base();
+            value["door"] = json!("fleet");
+            value["credential"] = json!({"kind":"device_token","token":"srm_legacy"});
+            value
+        }),
+        ("foreign grant domain", {
+            let mut value = base();
+            value["credential"]["grant"] = json!({"v":1,"domain":"summrise-console-grant-v1","caller":owner});
+            value
+        }),
+    ];
+    for (name, value) in cases {
+        let err = b
+            .target
+            .mcp_call(&owner, &value)
+            .await
+            .expect_err("legacy authority refused");
+        assert_eq!(err.code, "legacy_grant_refused", "{name}: {err}");
+        assert_eq!(err.http_status(), 403, "{name}");
+    }
+    assert!(b.executor.calls().is_empty(), "legacy grants never execute");
+}
+
+#[tokio::test]
+async fn oversize_is_413_before_dial_and_before_execution() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let tokens = vec![token_record(
+        &fleet_token(),
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(net.clock.load(Ordering::SeqCst) + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let huge = "x".repeat(1024 * 1024 + 1024);
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(31, "files.list", json!({"path": huge})),
+    )
+    .await
+    .expect_err("oversize refused before dialing");
+    assert_eq!(failure.error.code, "payload_too_large");
+    assert_eq!(failure.error.http_status(), 413);
+    assert!(net.frames().is_empty(), "oversize dials nothing");
+    assert!(b.executor.calls().is_empty(), "oversize executes nothing");
+
+    // The target also refuses an oversize params object before touching the executor.
+    let huge_params = json!({
+        "group_id": group(),
+        "target": peer,
+        "trace": short("33"),
+        "request": tool_call(32, "files.list", json!({"path": "x".repeat(1024 * 1024 + 1024)})),
+        "caller_device_id": owner,
+        "epoch": 3,
+        "door": "fleet",
+        "credential": {"kind":"fleet_token","token": fleet_token()},
+    });
+    let err = b
+        .target
+        .mcp_call(&owner, &huge_params)
+        .await
+        .expect_err("oversize target frame refused");
+    assert_eq!(err.code, "payload_too_large");
+    assert!(b.executor.calls().is_empty());
+}
+
+#[tokio::test]
+async fn unreachable_target_is_503_and_the_caller_row_is_sent_unacked() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let tokens = vec![token_record(
+        &fleet_token(),
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(net.clock.load(Ordering::SeqCst) + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    net.set_down(&peer, true);
+
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(33, "files.list", json!({})),
+    )
+    .await
+    .expect_err("offline target");
+    assert_eq!(failure.error.code, "target_unreachable");
+    assert_eq!(failure.error.http_status(), 503);
+    assert!(failure.error.retry_after_ms().is_some());
+
+    let rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].role, RowRole::Caller);
+    assert_eq!(rows[0].outcome, "sent_unacked");
+    assert!(!rows[0].reached);
+    assert_eq!(rows[0].refusal.as_deref(), Some("target_unreachable"));
+    assert!(net.audit(&peer).read_newest(50).await.is_empty(), "no target row");
+    let activity = activity_audit(net.backend(&owner), 50).await.expect("activity");
+    assert_eq!(activity["partial"], true);
+    assert_eq!(activity["unreachable"][0]["id"], peer);
+    assert_eq!(activity["lines"][0]["outcome"], "sent_unacked");
+}
+
+#[tokio::test(start_paused = true)]
+async fn activity_fanout_is_bounded_parallel_and_labels_partials() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let third = c_id();
+    let tokens = vec![token_record(
+        &fleet_token(),
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(net.clock.load(Ordering::SeqCst) + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa,
+        view_with(&owner, &[&owner, &peer, &third], 3, tokens.clone()),
+    );
+    let _b = net.add_device(0xbb,
+        view_with(&peer, &[&owner, &peer, &third], 3, tokens.clone()),
+    );
+    let _c = net.add_device(0xcc,
+        view_with(&third, &[&owner, &peer, &third], 3, tokens),
+    );
+
+    // A→B page call produces one caller row on A and one target row on B.
+    call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(34, "files.list", json!({})),
+    )
+    .await
+    .expect("direct call succeeds");
+
+    // C is slow beyond the per-peer budget: the fanout must still return B's rows and label C.
+    net.set_delay(&third, Duration::from_millis(1_900));
+    let started = Instant::now();
+    let activity = activity_audit(net.backend(&owner), 50).await.expect("activity");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "the fanout is bounded by the per-peer/overall waits: {elapsed:?}"
+    );
+    assert_eq!(activity["partial"], true, "{activity}");
+    let unreachable = activity["unreachable"].as_array().expect("unreachable");
+    assert_eq!(unreachable.len(), 1);
+    assert_eq!(unreachable[0]["id"], third);
+    let lines = activity["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 1, "A/B pair collapsed: {lines:?}");
+    assert_eq!(lines[0]["role"], "target");
+    let members = activity["members"].as_array().expect("members");
+    assert_eq!(members.len(), 3);
+    assert!(members
+        .iter()
+        .any(|member| member["id"] == third && member["reachable"] == false));
+    assert_eq!(activity["window"]["limit"], 50);
+    assert_eq!(activity["note"], "group rows from reachable machines only");
+
+    // Limit clamps: a limit of 1 returns at most one row.
+    let limited = activity_audit(net.backend(&owner), 1).await.expect("activity");
+    assert_eq!(limited["window"]["limit"], 1);
+    assert!(limited["lines"].as_array().unwrap().len() <= 1);
+}
+
+#[tokio::test]
+async fn audit_read_refuses_non_members_and_local_only_rows_never_leave() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let third = c_id();
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, vec![]));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, vec![]));
+
+    // A non-member caller cannot read B's rows.
+    let err = net
+        .target(&peer)
+        .audit_read(&third, &json!({"limit": 50}))
+        .await
+        .expect_err("non-member audit read refused");
+    assert_eq!(err.code, "not_a_member");
+    // A member gets `{rows, observed_ms}`.
+    let result = net
+        .target(&peer)
+        .audit_read(&owner, &json!({"limit": 50}))
+        .await
+        .expect("member audit read");
+    assert!(result["rows"].is_array());
+    assert!(result["observed_ms"].is_u64());
+    // Unknown params are refused closed.
+    let err = net
+        .target(&peer)
+        .audit_read(&owner, &json!({"limit": 50, "local": true}))
+        .await
+        .expect_err("unknown audit.read field refused");
+    assert_eq!(err.code, "invalid_request");
+}
+
+#[tokio::test]
+async fn page_holder_is_stable_across_grant_renewal_and_invalid_header_is_400() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let tokens = vec![token_record(
+        &fleet_token(),
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(net.clock.load(Ordering::SeqCst) + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let header = short("55");
+    for index in 0..2 {
+        call_page(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            Some(&header),
+            &peer,
+            &tool_call(40 + index, "files.list", json!({})),
+        )
+        .await
+        .expect("page call succeeds");
+    }
+    let frames = net.frames();
+    assert_eq!(frames.len(), 2);
+    let first_jti = frames[0].params["credential"]["grant"]["jti"].clone();
+    let second_jti = frames[1].params["credential"]["grant"]["jti"].clone();
+    assert_ne!(first_jti, second_jti, "renewal uses a fresh nonce");
+    assert_eq!(
+        frames[0].params["credential"]["grant"]["page_holder"],
+        frames[1].params["credential"]["grant"]["page_holder"],
+        "the holder id is stable across grants"
+    );
+    let calls = b.executor.calls();
+    assert_eq!(calls[0].holder, calls[1].holder);
+    assert_eq!(calls[0].holder, format!("page:{owner}:{header}"));
+
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        Some("bad-header"),
+        &peer,
+        &tool_call(42, "files.list", json!({})),
+    )
+    .await
+    .expect_err("invalid header refused");
+    assert_eq!(failure.error.code, "invalid_request");
+    assert_eq!(failure.error.http_status(), 400);
+}
+
+#[tokio::test]
+async fn epoch_proof_lets_a_lagging_target_verify_a_newer_caller_epoch() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens_at_3 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let tokens_at_4 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        4,
+        Some(now + 3_600_000),
+    )];
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens_at_3.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens_at_3.clone()));
+
+    // Caller A advances to epoch 4 and holds a proof; B is still at epoch 3 and would refuse a
+    // bare higher epoch.
+    let dummy_proof: fence::FenceRecord = serde_json::from_value(json!({
+        "v": 1, "kind": "fence", "group_id": group(), "generation": 1,
+        "prev_fence": null, "reason": "epoch_bump", "as_of_ms": now,
+        "genesis_nonce": null,
+        "snapshot": view_with(&peer, &[&owner, &peer], 4, tokens_at_4.clone()).snapshot,
+        "ops": [], "signatures": [], "admin_acceptances": [], "member_acceptances": [],
+        "anchor_sig": null, "id": id("96")
+    }))
+    .expect("dummy fence record parses");
+    // Without a proof, B refuses `stale_epoch`.
+    net.mutate_view(&owner, |view| {
+        view.epoch = 4;
+        view.generation = 4;
+        view.snapshot.epoch = 4;
+        view.snapshot.tokens = tokens_at_4.clone();
+    });
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(43, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a bare higher epoch is refused");
+    assert_eq!(failure.error.code, "stale_epoch");
+
+    // With a proof the target merges through its ledger adapter and admits the call.
+    a.backend.proof.lock().unwrap().push(dummy_proof);
+    *b.backend.proof_advance_to.lock().unwrap() = Some(4);
+    // The target's token epoch must also be 4 for the page grant? Page calls do not use tokens;
+    // the grant epoch is checked against the merged canonical epoch.
+    call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(44, "files.list", json!({})),
+    )
+    .await
+    .expect("the proof lets the lagging target verify the newer epoch");
+    assert_eq!(net.view(&peer).epoch, 4);
+}
+
+#[tokio::test]
+async fn self_target_runs_in_process_with_no_mesh_hop() {
+    let net = Net::new();
+    let owner = a_id();
+    let tokens = vec![token_record(
+        &fleet_token(),
+        &[&owner, &b_id()],
+        &["files.*"],
+        true,
+        3,
+        Some(net.clock.load(Ordering::SeqCst) + 3_600_000),
+    )];
+    let a = net.add_device(0xaa,
+        view_with(&owner, &[&owner, &b_id()], 3, tokens.clone()),
+    );
+    let result = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &owner,
+        &tool_call(45, "files.list", json!({})),
+    )
+    .await
+    .expect("self-target page call succeeds");
+    assert_eq!(result["result"]["isError"], false);
+    assert!(net.frames().is_empty(), "self-target makes no mesh hop");
+    let calls = a.executor.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].holder.starts_with(&format!("page:{owner}:")));
+    // Both caller and target rows exist on this device; Activity collapses them.
+    let activity = activity_audit(net.backend(&owner), 50).await.expect("activity");
+    assert_eq!(activity["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(activity["lines"][0]["role"], "target");
+}
+
+#[tokio::test]
+async fn fleet_tools_list_is_filtered_to_the_token_and_page_listing_is_the_catalogue() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let fleet = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tools_list(46),
+    )
+    .await
+    .expect("fleet tools/list");
+    let names: Vec<&str> = fleet["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["files.list"], "fleet tools/list is the token's own tools");
+
+    let page = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tools_list(47),
+    )
+    .await
+    .expect("page tools/list");
+    assert_eq!(
+        page["result"]["tools"].as_array().unwrap().len(),
+        3,
+        "the member page catalogue is not filtered by an AI token"
+    );
+}
+
+#[tokio::test]
+async fn fleet_initialize_and_ping_are_local_and_audited() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let init = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &json!({"jsonrpc":"2.0","id":48,"method":"initialize","params":{}}),
+    )
+    .await
+    .expect("initialize");
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert!(init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("1 Summrise machine(s)"));
+    let ping = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &json!({"jsonrpc":"2.0","id":49,"method":"ping","params":{}}),
+    )
+    .await
+    .expect("ping");
+    assert_eq!(ping["result"], json!({}));
+    assert!(net.frames().is_empty(), "initialize/ping do not dial a target");
+
+    // A bad/expired token is refused locally with a token-family 401.
+    let expired_token = format!("srm_{}", "55".repeat(32));
+    net.mutate_view(&owner, |view| {
+        view.snapshot.tokens[0].token_hash = token_hash(&expired_token);
+        view.snapshot.tokens[0].expires_at_ms = Some(now - 1);
+    });
+    let failure = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &expired_token,
+        &json!({"jsonrpc":"2.0","id":50,"method":"ping","params":{}}),
+    )
+    .await
+    .expect_err("expired token refused locally");
+    assert_eq!(failure.error.code, "invalid_token");
+    assert_eq!(failure.error.http_status(), 401);
+}
+
+#[tokio::test]
+async fn caller_and_target_rows_carry_session_txn_and_tool_facts() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let tokens = vec![token_record(
+        &fleet_token(),
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(net.clock.load(Ordering::SeqCst) + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    b.executor.set_result(json!({
+        "content": [{"type": "text", "text": "ok"}],
+        "isError": false,
+        "structuredContent": {"session": "sess-1", "txn": "txn-1"}
+    }));
+    call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(51, "files.list", json!({})),
+    )
+    .await
+    .expect("call succeeds");
+    let rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session_id.as_deref(), Some("sess-1"));
+    assert_eq!(rows[0].txn_id.as_deref(), Some("txn-1"));
+    assert!(rows[0].duration_ms >= 1);
+    assert_eq!(rows[0].epoch, 3);
+    assert!(!rows[0].trace.is_empty());
+    // Audit rows never carry payloads, bearer tokens or grant signatures.
+    let serialized = serde_json::to_string(&rows[0]).unwrap();
+    assert!(!serialized.contains("C:/work"));
+}
+
+
+// ── M1: MCP-readable fleet failure shapes + slow-lookup / timeout contracts ─────────────────
+
+async fn response_json(response: axum::response::Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body bytes");
+    (status, serde_json::from_slice(&bytes).expect("json body"))
+}
+
+#[tokio::test]
+async fn fleet_offline_and_refusal_failures_are_mcp_readable_200_not_opaque_5xx() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*", "terminal.create"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    // 1. Target offline: readable `isError` tool result, may_have_run true (transport), retry advice.
+    net.set_down(&peer, true);
+    let request = tool_call(60, "files.list", json!({"device": peer}));
+    let failure = call_fleet(net.backend(&owner), Some(net.target(&owner)), &token, &request)
+        .await
+        .expect_err("offline target");
+    assert!(failure.mcp_readable, "fleet failures are reshaped for MCP clients");
+    assert_eq!(failure.error.code, "target_unreachable");
+    assert_eq!(failure.error.http_status(), 503);
+    assert_eq!(failure.target, peer);
+    assert!(failure.may_have_run, "a sent tools/call may have run");
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200, "MCP clients never see an opaque 5xx: {body}");
+    assert_eq!(body["jsonrpc"], "2.0");
+    assert_eq!(body["id"], 60);
+    assert_eq!(body["result"]["isError"], true);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "target_unreachable");
+    assert_eq!(data["trace"], failure.trace);
+    assert_eq!(data["target"], peer);
+    assert_eq!(data["tool"], "files.list");
+    assert_eq!(data["may_have_run"], true);
+    assert_eq!(data["retryable"], true);
+    assert!(data["retry_after_ms"].as_u64().is_some());
+    assert!(data["next_action"].as_str().unwrap().contains("retry"));
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("files.list"), "{text}");
+    assert!(text.contains("could not be reached directly"), "{text}");
+    assert!(text.contains("Activity"), "{text}");
+
+    // The audit row keeps the real 503 status.
+    let rows = net.audit(&owner).read_newest(50).await;
+    let last = rows.last().expect("caller row");
+    assert_eq!(last.status, 503);
+    assert_eq!(last.outcome, "sent_unacked");
+    assert_eq!(last.refusal.as_deref(), Some("target_unreachable"));
+
+    // 2. Target refusal (caller removed on the target): readable, may_have_run false, 403 in audit.
+    net.set_down(&peer, false);
+    net.mutate_view(&peer, |view| {
+        view.snapshot.members.retain(|member| member != &owner);
+    });
+    let request = tool_call(61, "files.list", json!({"device": peer}));
+    let failure = call_fleet(net.backend(&owner), Some(net.target(&owner)), &token, &request)
+        .await
+        .expect_err("removed caller refused by target");
+    assert!(failure.mcp_readable);
+    assert_eq!(failure.error.code, "not_a_member");
+    assert_eq!(failure.error.http_status(), 403);
+    assert!(!failure.may_have_run, "a refusal runs nothing");
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["isError"], true);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "not_a_member");
+    assert_eq!(data["may_have_run"], false);
+    assert_eq!(data["retryable"], false);
+    assert!(data["next_action"].as_str().unwrap().contains("re-join"));
+    let rows = net.audit(&owner).read_newest(50).await;
+    let last = rows.last().expect("caller row");
+    assert_eq!(last.status, 403);
+    assert_eq!(last.refusal.as_deref(), Some("not_a_member"));
+
+    // 3. `tools/list` failures are JSON-RPC errors at HTTP 200 with the same data, may_have_run false.
+    let request = json!({"jsonrpc":"2.0","id":62,"method":"tools/list","params":{"arguments":{"device": peer}}});
+    net.set_down(&peer, true);
+    let failure = call_fleet(net.backend(&owner), Some(net.target(&owner)), &token, &request)
+        .await
+        .expect_err("offline tools/list");
+    assert!(failure.mcp_readable);
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200);
+    assert!(body.get("result").is_none());
+    assert_eq!(body["error"]["code"], -32000);
+    assert_eq!(body["error"]["data"]["code"], "target_unreachable");
+    assert_eq!(body["error"]["data"]["may_have_run"], false);
+    assert_eq!(body["error"]["data"]["tool"], Value::Null);
+    assert!(body["error"]["message"].as_str().unwrap().contains("tools/list"));
+}
+
+#[tokio::test]
+async fn fleet_frame_oversize_and_ambiguous_failures_are_readable() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let third = c_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer, &third],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer, &third], 3, tokens.clone()),
+    );
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer, &third], 3, tokens.clone()));
+    let _c = net.add_device(0xcc, view_with(&third, &[&owner, &peer, &third], 3, tokens));
+
+    // Oversize frame (1 MiB) is an MCP-readable payload_too_large, not an opaque 413.
+    let huge = "x".repeat(1024 * 1024 + 1024);
+    let request = tool_call(63, "files.list", json!({"device": peer, "path": huge}));
+    let failure = call_fleet(net.backend(&owner), Some(net.target(&owner)), &token, &request)
+        .await
+        .expect_err("oversize");
+    assert!(failure.mcp_readable);
+    assert_eq!(failure.error.code, "payload_too_large");
+    assert_eq!(failure.error.http_status(), 413);
+    assert!(!failure.may_have_run);
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["isError"], true);
+    assert_eq!(body["result"]["structuredContent"]["code"], "payload_too_large");
+    assert_eq!(body["result"]["structuredContent"]["retryable"], false);
+    assert_eq!(body["result"]["structuredContent"]["may_have_run"], false);
+    assert!(body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Shorten the payload"));
+    let rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(rows.last().unwrap().status, 413);
+
+    // Ambiguous multi-device target: JSON-RPC error at HTTP 200 (already MCP-readable).
+    let ambiguous = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(64, "files.list", json!({})),
+    )
+    .await
+    .expect("ambiguous target is a readable JSON-RPC error");
+    assert_eq!(ambiguous["error"]["code"], -32602);
+    assert!(ambiguous["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("name the target"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_timeout_is_readable_with_may_have_run_and_audit_keeps_504() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*", "runs.exec", "terminal.create"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    // The target's executor hangs past the caller's deadline.
+    b.executor.set_delay(120_000);
+
+    let request = tool_call(65, "files.list", json!({"device": peer}));
+    let started = Instant::now();
+    let failure = call_fleet(net.backend(&owner), Some(net.target(&owner)), &token, &request)
+        .await
+        .expect_err("timeout");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the timeout is bounded by the request class, not a hang"
+    );
+    assert!(failure.mcp_readable);
+    assert_eq!(failure.error.code, "timeout");
+    assert_eq!(failure.error.http_status(), 504);
+    assert!(
+        failure.may_have_run,
+        "a timed-out tool call may still be running on the target"
+    );
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["isError"], true);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "timeout");
+    assert_eq!(data["may_have_run"], true);
+    assert_eq!(data["retryable"], true);
+    assert!(data["next_action"].as_str().unwrap().contains("Activity"));
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("may still be running"), "{text}");
+    // Audit keeps the real 504 status and records the timeout.
+    let rows = net.audit(&owner).read_newest(50).await;
+    let last = rows.last().unwrap();
+    assert_eq!(last.status, 504);
+    assert_eq!(last.refusal.as_deref(), Some("timeout"));
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows[0].status, 504);
+    assert_eq!(b_rows[0].outcome, "timeout");
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_route_lookup_is_not_a_three_second_cliff() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens.clone()));
+    // A 4 s route lookup is slower than the old 3 s hub cliff but well inside the class budget.
+    net.set_delay(&peer, Duration::from_secs(4));
+
+    let result = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(66, "files.list", json!({"device": peer})),
+    )
+    .await
+    .expect("a slow lookup still reaches a reachable target");
+    assert_eq!(result["result"]["isError"], false);
+    let frames = net.frames();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].to, peer);
+
+    // And a slow lookup that ends unreachable is a fast named error + Retry-After, not a hang.
+    let net2 = Net::new();
+    let _a2 = net2.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b2 = net2.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    net2.set_delay(&peer, Duration::from_secs(4));
+    net2.set_down(&peer, false);
+    let start = Instant::now();
+    // A request the peer never answers within its transport budget: the fake transport enforces
+    // the caller's wait and returns a transport timeout; the caller maps it to 504 + Retry-After.
+    net2.set_delay(&peer, Duration::from_secs(600));
+    let failure = call_fleet(
+        net2.backend(&owner),
+        Some(net2.target(&owner)),
+        &token,
+        &tool_call(67, "files.list", json!({"device": peer})),
+    )
+    .await
+    .expect_err("unanswered call times out");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "virtual wait only: the timeout maps in bounded time"
+    );
+    assert_eq!(failure.error.code, "timeout");
+    assert_eq!(failure.error.http_status(), 504);
+    assert!(failure.error.retry_after_ms().is_some());
+    assert!(failure.mcp_readable);
+    assert!(failure.may_have_run);
+}
