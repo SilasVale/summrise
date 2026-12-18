@@ -408,10 +408,53 @@ pub fn clear_target() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-/// Whether this process is in hostless mode: a hostless node is installed. When false the
-/// legacy host-mode handlers run unchanged.
+/// Whether a hostless node is installed in this process.
 pub fn enabled() -> bool {
     crate::group::hostless::installed().is_some()
+}
+
+/// Whether hostless state exists on disk (`<data>/group-hostless/v1/ledger.json`), even when the
+/// node could not be opened (corrupt store): a corrupt store must fail closed, never fall back
+/// to the legacy host relay (review stage-2 mode-gate blocker).
+fn ledger_present_at(data: &std::path::Path) -> bool {
+    crate::group::fence::HostlessStore::new(data)
+        .ledger_path()
+        .is_file()
+}
+
+/// Whether a legacy host/group configuration exists under `<data>` — the same rule
+/// `http::group_hostless::mode` uses.
+fn legacy_host_present_at(data: &std::path::Path) -> bool {
+    crate::mesh::installed_group_host().is_some()
+        || data.join("group-client.json").is_file()
+        || data.join("group.json").is_file()
+        || data.join("control/group.json").is_file()
+}
+
+/// The pure mode-gate rule: hostless handles a request when hostless state exists on disk (or a
+/// corrupt store must fail closed), or when a hostless node is installed and no legacy host
+/// configuration is present. A legacy host-mode device keeps the legacy relay.
+fn enabled_with(ledger_present: bool, node_installed: bool, legacy_host_present: bool) -> bool {
+    ledger_present || (node_installed && !legacy_host_present)
+}
+
+/// The mode gate for the hostless branches of `/api/group/mcp`, `/api/group/audit` and
+/// `/mcp/all` (review stage-2 blocker). Mirrors `http::group_hostless::mode`: hostless state on
+/// disk, or an installed hostless node with no legacy host config; a legacy host-mode device
+/// (e.g. `group-client.json` but no hostless ledger) stays on the legacy relay.
+pub fn enabled_for(data_dir: &std::path::Path) -> bool {
+    enabled_with(
+        ledger_present_at(data_dir),
+        enabled(),
+        legacy_host_present_at(data_dir),
+    )
+}
+
+/// Whether `/mcp/all` should consider this device joined for the early `not_joined` gate: only
+/// hostless state on disk counts here (a fresh unjoined hostless device gets `not_joined`, while
+/// the legacy host config is checked separately by the caller).
+pub fn joined_for(data_dir: &std::path::Path) -> bool {
+    ledger_present_at(data_dir)
 }
 
 /// Whether the direct MCP/audit path is both enabled and fully wired. `enabled()` with no

@@ -136,13 +136,31 @@ pub struct RowFacts<'a> {
     pub reached: bool,
 }
 
+/// Bound one stored text field and strip control characters (newlines/tabs/ANSI) so a row is
+/// always safe to render and bounded in size (review R9). Never carries a payload or secret.
+fn stored_text(value: &str, max_chars: usize) -> String {
+    value
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(max_chars)
+        .collect()
+}
+
+fn stored_opt(value: Option<&str>, max_chars: usize) -> Option<String> {
+    value.map(|value| stored_text(value, max_chars))
+}
+
 impl GroupAuditRow {
     pub fn new(facts: RowFacts<'_>) -> Self {
+        let method = stored_text(facts.method, 32);
+        let tool = stored_opt(facts.tool, 128);
+        let outcome = stored_text(facts.outcome, 32);
+        let refusal = stored_opt(facts.refusal, 64);
         let sentence = row_sentence(
-            facts.method,
-            facts.tool,
-            facts.outcome,
-            facts.refusal,
+            &method,
+            tool.as_deref(),
+            &outcome,
+            refusal.as_deref(),
             facts.status,
         );
         Self {
@@ -151,38 +169,112 @@ impl GroupAuditRow {
             role: facts.role,
             kind: "call".to_owned(),
             ts_ms: facts.ts_ms,
-            trace: facts.trace.to_owned(),
-            group_id: facts.group_id.to_owned(),
-            caller: format!("group:{}", facts.caller_device_id),
-            caller_device_id: facts.caller_device_id.to_owned(),
-            target_device_id: facts.target_device_id.to_owned(),
-            device_id: facts.target_device_id.to_owned(),
-            door: facts.door.to_owned(),
-            credential_kind: facts.credential_kind.to_owned(),
-            credential_id: facts.credential_id.to_owned(),
-            token_id: facts.token_id.to_owned(),
-            holder_id: facts.holder_id.to_owned(),
-            method: facts.method.to_owned(),
-            tool: facts.tool.map(str::to_owned),
-            session_id: facts.session_id.map(str::to_owned),
-            txn_id: facts.txn_id.map(str::to_owned),
+            trace: stored_text(facts.trace, 64),
+            group_id: stored_text(facts.group_id, 64),
+            caller: format!("group:{}", stored_text(facts.caller_device_id, 64)),
+            caller_device_id: stored_text(facts.caller_device_id, 64),
+            target_device_id: stored_text(facts.target_device_id, 64),
+            device_id: stored_text(facts.target_device_id, 64),
+            door: stored_text(facts.door, 32),
+            credential_kind: stored_text(facts.credential_kind, 32),
+            credential_id: stored_text(facts.credential_id, 256),
+            token_id: stored_text(facts.token_id, 128),
+            holder_id: stored_text(facts.holder_id, 256),
+            method,
+            tool,
+            session_id: stored_opt(facts.session_id, 128),
+            txn_id: stored_opt(facts.txn_id, 128),
             epoch: facts.epoch,
-            duration_ms: facts.duration_ms,
+            duration_ms: facts.duration_ms.min(86_400_000),
             status: facts.status,
-            outcome: facts.outcome.to_owned(),
-            refusal: facts.refusal.map(str::to_owned),
+            outcome,
+            refusal,
             sentence,
             reached: facts.reached,
         }
     }
 
-    /// The trace this row joins on; rows without one never collapse with another row.
+    /// The call identity this row joins on: `(trace, caller_device_id, target_device_id)`.
+    ///
+    /// Trace alone is caller-minted and visible to every member, so pairing is bound to the
+    /// authenticated caller and target pair: a member that copies another call's trace never
+    /// suppresses or pairs with that call's rows (review B3). Rows without a trace never collapse.
     pub fn join_key(&self, fallback: usize) -> String {
         if self.trace.is_empty() {
             format!("\u{0}{fallback}")
         } else {
-            self.trace.clone()
+            format!(
+                "{}\u{0}{}\u{0}{}",
+                self.trace, self.caller_device_id, self.target_device_id
+            )
         }
+    }
+
+    /// A stable identity for one served row, used to collapse duplicate fanout copies only.
+    fn fingerprint(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.role.as_str(),
+            self.trace,
+            self.caller_device_id,
+            self.target_device_id,
+            self.device_id,
+            self.method,
+            self.tool.as_deref().unwrap_or(""),
+            self.holder_id,
+            self.credential_id,
+            self.session_id.as_deref().unwrap_or(""),
+            self.txn_id.as_deref().unwrap_or(""),
+            self.status,
+            self.outcome,
+            self.refusal.as_deref().unwrap_or(""),
+            self.duration_ms,
+        )
+    }
+
+    /// Whether a fanout peer may have served this row: group scope, same group, well-formed
+    /// bounded fields, and the row must concern the peer that returned it (caller rows have the
+    /// peer as caller; target rows have the peer as target). Invalid rows are dropped, never
+    /// displayed or merged (review B3/R9).
+    pub fn validate_peer_row(&self, peer: &str, group_id: &str) -> bool {
+        let hex64 = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+        let hex32 = |value: &str| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+        self.scope == "group"
+            && self.kind == "call"
+            && self.group_id == group_id
+            && self.ts_ms > 0
+            && self.duration_ms <= 86_400_000
+            && (100..=599).contains(&self.status)
+            && hex64(&self.caller_device_id)
+            && hex64(&self.target_device_id)
+            && hex64(&self.device_id)
+            && self.device_id == self.target_device_id
+            && (self.trace.is_empty() || hex32(&self.trace))
+            && self.caller.len() <= 128
+            && self.caller.starts_with("group:")
+            && self.holder_id.len() <= 256
+            && self.credential_id.len() <= 256
+            && self.token_id.len() <= 128
+            && self.tool.as_deref().map_or(true, |tool| tool.len() <= 128)
+            && self.session_id.as_deref().map_or(true, |id| id.len() <= 128)
+            && self.txn_id.as_deref().map_or(true, |id| id.len() <= 128)
+            && self.refusal.as_deref().map_or(true, |code| code.len() <= 64)
+            && self.sentence.len() <= 200
+            && !self.sentence.chars().any(|ch| ch.is_control())
+            && matches!(
+                self.method.as_str(),
+                "tools/call" | "tools/list" | "initialize" | "ping"
+            )
+            && matches!(
+                self.outcome.as_str(),
+                "ok" | "error" | "refused" | "timeout" | "sent_unacked"
+            )
+            && matches!(self.door.as_str(), "page" | "fleet")
+            && matches!(self.credential_kind.as_str(), "page_grant" | "fleet_token")
+            && match self.role {
+                RowRole::Target => self.target_device_id == peer && hex64(peer),
+                RowRole::Caller => self.caller_device_id == peer && hex64(peer),
+            }
     }
 }
 
@@ -218,8 +310,12 @@ pub fn row_sentence(
             _ => "call completed".to_owned(),
         },
     };
-    let mut bounded: String = raw.chars().take(MAX_SENTENCE_CHARS).collect();
-    if raw.chars().count() > MAX_SENTENCE_CHARS {
+    let clean: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let mut bounded: String = clean.chars().take(MAX_SENTENCE_CHARS).collect();
+    if clean.chars().count() > MAX_SENTENCE_CHARS {
         bounded.push('…');
     }
     bounded
@@ -335,15 +431,21 @@ impl GroupAuditStore {
     }
 }
 
-/// Merge Activity rows from several machines and collapse caller/target pairs by `trace`.
+/// Merge Activity rows from several machines per call identity `(trace, caller, target)`.
 ///
-/// Rules (design §6.7, page contract §2.4.3):
-/// - a caller row and a target row for one trace collapse to the **target row** (authoritative
-///   for the served result);
-/// - a caller row whose target never answered (`sent_unacked`) is kept when no target row exists;
-/// - duplicate copies of the same row collapse to one;
+/// Rules (design §6.7, page contract §2.4.3; review B3):
+/// - pairing is bound to `(trace, caller_device_id, target_device_id)`, never trace alone: a
+///   member reusing another call's trace gets its own rows, and a target row can only pair with
+///   caller rows of the same caller+target;
+/// - within one pair a caller row and a target row collapse to the **target row** (authoritative
+///   for the served result); a caller row whose target never answered (`sent_unacked`) is kept
+///   when no target row exists;
+/// - duplicate identical copies of one row (fanout overlap) collapse to one; distinct rows for
+///   the same pair (e.g. a caller reusing a trace for two tools) are kept and ordered
+///   deterministically;
 /// - rows with no trace stay separate;
-/// - result is newest first and truncated to `limit` (clamped 1..=200).
+/// - result is newest first (deterministic tiebreak on trace/caller/target/role/tool) and
+///   truncated to `limit` (clamped 1..=200).
 pub fn merge_rows(rows: Vec<GroupAuditRow>, limit: usize) -> Vec<GroupAuditRow> {
     let limit = limit.clamp(1, MAX_ACTIVITY_ROWS);
     let mut grouped: BTreeMap<String, Vec<GroupAuditRow>> = BTreeMap::new();
@@ -353,32 +455,47 @@ pub fn merge_rows(rows: Vec<GroupAuditRow>, limit: usize) -> Vec<GroupAuditRow> 
             .or_default()
             .push(row);
     }
-    let mut merged: Vec<GroupAuditRow> = grouped
-        .into_values()
-        .filter_map(|rows| {
-            let target = rows
-                .iter()
-                .filter(|row| row.role == RowRole::Target)
-                .max_by(|left, right| {
-                    (left.reached, left.ts_ms)
-                        .cmp(&(right.reached, right.ts_ms))
-                        .then_with(|| left.duration_ms.cmp(&right.duration_ms))
-                })
-                .cloned();
-            if target.is_some() {
-                return target;
+    let mut merged: Vec<GroupAuditRow> = Vec::new();
+    for mut group in grouped.into_values() {
+        // Stable order inside a pair so the chosen rows are deterministic.
+        group.sort_by(|left, right| {
+            left.ts_ms
+                .cmp(&right.ts_ms)
+                .then_with(|| left.duration_ms.cmp(&right.duration_ms))
+                .then_with(|| left.tool.cmp(&right.tool))
+                .then_with(|| left.status.cmp(&right.status))
+                .then_with(|| left.outcome.cmp(&right.outcome))
+        });
+        let targets: Vec<GroupAuditRow> = group
+            .iter()
+            .filter(|row| row.role == RowRole::Target)
+            .cloned()
+            .collect();
+        let chosen = if targets.is_empty() {
+            group
+                .into_iter()
+                .filter(|row| row.role == RowRole::Caller)
+                .collect::<Vec<_>>()
+        } else {
+            targets
+        };
+        let mut seen = std::collections::HashSet::new();
+        for row in chosen {
+            if seen.insert(row.fingerprint()) {
+                merged.push(row);
             }
-            rows.into_iter().max_by(|left, right| {
-                (left.reached, left.ts_ms).cmp(&(right.reached, right.ts_ms))
-            })
-        })
-        .collect();
+        }
+    }
     merged.sort_by(|left, right| {
         right
             .ts_ms
             .cmp(&left.ts_ms)
             .then_with(|| left.trace.cmp(&right.trace))
+            .then_with(|| left.caller_device_id.cmp(&right.caller_device_id))
+            .then_with(|| left.target_device_id.cmp(&right.target_device_id))
             .then_with(|| left.role.as_str().cmp(right.role.as_str()))
+            .then_with(|| left.tool.cmp(&right.tool))
+            .then_with(|| left.status.cmp(&right.status))
     });
     merged.truncate(limit);
     merged
@@ -467,8 +584,19 @@ mod tests {
         untraced2.ts_ms = 999;
         let merged = merge_rows(vec![untraced, untraced2], 50);
         assert_eq!(merged.len(), 2);
-        let merged = merge_rows(vec![row(RowRole::Caller, "a", 5, "ok", true); 5], 2);
+        // Five distinct caller rows (different timestamps/tools) truncated to the limit.
+        let rows: Vec<GroupAuditRow> = (0..5)
+            .map(|index| {
+                let mut row = row(RowRole::Caller, "a", 5 + index, "ok", true);
+                row.tool = Some(format!("files.list"));
+                row.duration_ms = 40 + index;
+                row
+            })
+            .collect();
+        let merged = merge_rows(rows, 2);
         assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].ts_ms, 9);
+        assert_eq!(merged[1].ts_ms, 8);
     }
 
     #[test]
@@ -479,7 +607,7 @@ mod tests {
             crate::entry::auth::random_hex(6)
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let store = GroupAuditStore::with_cap(&dir, 1024);
+        let store = GroupAuditStore::with_cap(&dir, 64 * 1024);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -495,7 +623,164 @@ mod tests {
             assert_eq!(rows[0].ts_ms, 1_007);
             assert!(rows.iter().all(|row| row.scope == "group"));
             assert!(std::fs::metadata(store.path()).is_ok());
+
+            // A foreign-scope line appended directly is skipped by the reader.
+            let mut foreign = row(RowRole::Target, &"ff".repeat(16), 2_000, "ok", true);
+            foreign.scope = "local".to_owned();
+            let mut line = serde_json::to_vec(&foreign).unwrap();
+            line.push(b'\n');
+            use tokio::io::AsyncWriteExt;
+            let mut options = tokio::fs::OpenOptions::new();
+            options.append(true);
+            #[cfg(unix)]
+            {
+                options.mode(0o600);
+            }
+            options.open(store.path()).await.unwrap().write_all(&line).await.unwrap();
+            let rows = store.read_newest(200).await;
+            assert_eq!(rows.len(), 8);
+            assert!(rows.iter().all(|row| row.scope == "group"));
         });
         let _ = std::fs::remove_dir_all(&dir);
+
+        // Rotation bounded: a tiny cap keeps only the newest rows, never grows without bound.
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-group-audit-rot-{}-{}",
+            std::process::id(),
+            crate::entry::auth::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = GroupAuditStore::with_cap(&dir, 1024);
+        runtime.block_on(async {
+            for index in 0..12u64 {
+                store
+                    .append(&row(RowRole::Target, &format!("{index:032x}"), 1_000 + index, "ok", true))
+                    .await;
+            }
+            let rows = store.read_newest(200).await;
+            assert!(!rows.is_empty(), "the newest rows survive rotation");
+            assert_eq!(rows[0].ts_ms, 1_011, "newest row is kept");
+            assert!(rows.len() <= 4, "tiny cap bounds retained rows: {}", rows.len());
+            let current = std::fs::metadata(store.path()).map(|meta| meta.len()).unwrap_or(0);
+            assert!(current <= 2048, "the live file stays near the cap: {current}");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn paired(
+        role: RowRole,
+        trace: &str,
+        caller: &str,
+        target: &str,
+        ts: u64,
+        tool: &str,
+    ) -> GroupAuditRow {
+        GroupAuditRow::new(RowFacts {
+            role,
+            ts_ms: ts,
+            trace,
+            group_id: &"33".repeat(32),
+            caller_device_id: caller,
+            target_device_id: target,
+            door: "fleet",
+            credential_kind: "fleet_token",
+            credential_id: "77",
+            token_id: "77",
+            holder_id: &format!("token:77:{caller}"),
+            method: "tools/call",
+            tool: Some(tool),
+            session_id: None,
+            txn_id: None,
+            epoch: 3,
+            duration_ms: 10,
+            status: 200,
+            outcome: "ok",
+            refusal: None,
+            reached: true,
+        })
+    }
+
+    #[test]
+    fn a_reused_trace_never_suppresses_or_pairs_another_callers_rows() {
+        let trace = "ab".repeat(16);
+        let a = "11".repeat(32);
+        let b = "44".repeat(32);
+        let t = "22".repeat(32);
+        let rows = vec![
+            // A -> T: caller row + authoritative target row.
+            paired(RowRole::Caller, &trace, &a, &t, 1_000, "files.list"),
+            paired(RowRole::Target, &trace, &a, &t, 1_010, "files.list"),
+            // B copies A's trace and calls the same target: its own caller row must survive.
+            paired(RowRole::Caller, &trace, &b, &t, 1_020, "files.list"),
+        ];
+        let merged = merge_rows(rows, 50);
+        assert_eq!(merged.len(), 2, "A pair collapses to target; B caller row stays: {merged:?}");
+        let target_a = merged
+            .iter()
+            .find(|row| row.role == RowRole::Target)
+            .expect("target row for A");
+        assert_eq!(target_a.caller_device_id, a);
+        let caller_b = merged
+            .iter()
+            .find(|row| row.role == RowRole::Caller)
+            .expect("caller row for B");
+        assert_eq!(caller_b.caller_device_id, b);
+        // Both target rows (A and B reuse) pair only with their own callers.
+        let rows = vec![
+            paired(RowRole::Caller, &trace, &a, &t, 1_000, "files.list"),
+            paired(RowRole::Target, &trace, &a, &t, 1_010, "files.list"),
+            paired(RowRole::Target, &trace, &b, &t, 1_020, "files.list"),
+        ];
+        let merged = merge_rows(rows, 50);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.iter().filter(|row| row.role == RowRole::Target).count(), 2);
+    }
+
+    #[test]
+    fn distinct_reused_trace_rows_are_kept_and_identical_copies_collapse() {
+        let trace = "cd".repeat(16);
+        let a = "11".repeat(32);
+        let t = "22".repeat(32);
+        let rows = vec![
+            paired(RowRole::Caller, &trace, &a, &t, 1_000, "files.list"),
+            paired(RowRole::Caller, &trace, &a, &t, 1_000, "files.list"),
+            paired(RowRole::Target, &trace, &a, &t, 1_010, "files.list"),
+            paired(RowRole::Target, &trace, &a, &t, 1_010, "files.list"),
+            paired(RowRole::Target, &trace, &a, &t, 1_020, "terminal.create"),
+        ];
+        let merged = merge_rows(rows, 50);
+        assert_eq!(merged.len(), 2, "two distinct target tools, one copy each: {merged:?}");
+        assert!(merged.iter().all(|row| row.role == RowRole::Target));
+    }
+
+    #[test]
+    fn peer_rows_must_be_well_formed_and_concern_the_returning_peer() {
+        let trace = "ef".repeat(16);
+        let peer = "22".repeat(32);
+        let caller = "11".repeat(32);
+        let group = "33".repeat(32);
+        let target_row = paired(RowRole::Target, &trace, &caller, &peer, 1_000, "files.list");
+        assert!(target_row.validate_peer_row(&peer, &group));
+        let caller_row = paired(RowRole::Caller, &trace, &peer, &caller, 1_000, "files.list");
+        assert!(caller_row.validate_peer_row(&peer, &group));
+        // A row about another device is dropped.
+        let other = paired(RowRole::Target, &trace, &caller, &caller, 1_000, "files.list");
+        assert!(!other.validate_peer_row(&peer, &group));
+        // Foreign scope/group, malformed ids, unknown outcome, control chars in sentence are dropped.
+        let mut foreign = target_row.clone();
+        foreign.scope = "local".to_owned();
+        assert!(!foreign.validate_peer_row(&peer, &group));
+        let mut wrong_group = target_row.clone();
+        wrong_group.group_id = "44".repeat(32);
+        assert!(!wrong_group.validate_peer_row(&peer, &group));
+        let mut bad_id = target_row.clone();
+        bad_id.caller_device_id = "not-a-device".to_owned();
+        assert!(!bad_id.validate_peer_row(&peer, &group));
+        let mut bad_outcome = target_row.clone();
+        bad_outcome.outcome = "maybe".to_owned();
+        assert!(!bad_outcome.validate_peer_row(&peer, &group));
+        let mut markup = target_row.clone();
+        markup.sentence = "ok\n<script>alert(1)</script>".to_owned();
+        assert!(!markup.validate_peer_row(&peer, &group));
     }
 }

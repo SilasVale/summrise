@@ -157,6 +157,20 @@ fn jsonrpc_error_body(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+fn jsonrpc_error_body_data(id: Value, code: i64, message: &str, data: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message, "data": data },
+    })
+}
+
+/// The anti-oracle sentence for an unavailable fleet target: unknown, removed, non-member and
+/// out-of-scope all read identically (review B1/R6); only the local audit row keeps the real cause.
+fn unavailable_device_message(device: &str) -> String {
+    format!("unknown device: {device} is not in this token's scope; check the id and the token's devices")
+}
+
 fn request_method(request: &Value) -> String {
     request
         .get("method")
@@ -302,7 +316,7 @@ fn fleet_initialize_result(devices: &[String]) -> Value {
     let device_argument = if devices.len() == 1 {
         "Every tool takes a `device` argument: the device id. With one machine in scope it may be omitted and defaults to that machine."
     } else {
-        "Every tool takes a required `device` argument: the device id."
+        "Every tool takes a required `device` argument: the device id. Because this token reaches more than one machine, pass `params.arguments.device` on `tools/list` to choose which machine's catalogue to list (or mint one token per machine)."
     };
     json!({
         "protocolVersion": "2025-06-18",
@@ -343,23 +357,35 @@ fn take_device_argument(request: &mut Value) -> TakenDevice {
     }
 }
 
-/// Resolve a fleet-token target: explicit `device`, or the single-device default. Unknown/removed
-/// targets collapse to `unknown_device`; a member outside the token's scope is
-/// `device_not_permitted`; an absent device with a multi-device scope is an ambiguous refusal
-/// (JSON-RPC error at HTTP 200, matching how a client sees request-level MCP errors).
+/// Resolve a fleet-token target: explicit `device`, or the single-device default.
+///
+/// Anti-oracle (review B1/R6): unknown, removed, non-member and out-of-scope targets all return
+/// the same `Unavailable` refusal, which the caller renders as a byte-identical HTTP 200 JSON-RPC
+/// -32602 with `data.device`; only the local audit row records the real cause (`unknown_device`
+/// or `device_not_permitted`). An absent device with a multi-device scope is a named ambiguous
+/// refusal (HTTP 200 JSON-RPC -32602); no dial happens on any refusal.
 fn resolve_fleet_target(
     taken: TakenDevice,
     record: &fence::TokenRecord,
     view: &DirectStateView,
+    method: &str,
 ) -> Result<String, FleetTargetRefusal> {
     match taken {
-        TakenDevice::Invalid => Err(FleetTargetRefusal::Invalid("invalid params: tools/call requires params.arguments.device to be a device id")),
+        TakenDevice::Invalid => Err(FleetTargetRefusal::Invalid(
+            "invalid params: params.arguments.device must be a non-empty machine id",
+        )),
         TakenDevice::Named(device) => {
             if !device_is_valid_id(&device) || !view.is_member(&device) {
-                return Err(FleetTargetRefusal::Unknown);
+                return Err(FleetTargetRefusal::Unavailable {
+                    device,
+                    cause: "unknown_device",
+                });
             }
             if !record.device_ids.iter().any(|id| id == &device) {
-                return Err(FleetTargetRefusal::NotPermitted);
+                return Err(FleetTargetRefusal::Unavailable {
+                    device,
+                    cause: "device_not_permitted",
+                });
             }
             Ok(device)
         }
@@ -372,8 +398,9 @@ fn resolve_fleet_target(
             match in_scope.as_slice() {
                 [only] => Ok((*only).clone()),
                 [] => Err(FleetTargetRefusal::Invalid(
-                    "invalid params: tools/call omitted params.arguments.device, and no machine is in this token's scope",
+                    "invalid params: omitted params.arguments.device, and no machine is in this token's scope",
                 )),
+                _ if method == "tools/list" => Err(FleetTargetRefusal::AmbiguousList),
                 _ => Err(FleetTargetRefusal::Ambiguous),
             }
         }
@@ -381,38 +408,49 @@ fn resolve_fleet_target(
 }
 
 enum FleetTargetRefusal {
-    Unknown,
-    NotPermitted,
+    /// Anti-oracle: rendered identically for unknown/removed/non-member/out-of-scope targets.
+    Unavailable {
+        device: String,
+        cause: &'static str,
+    },
     Ambiguous,
+    /// Multi-device `tools/list` without a selector: name the documented extension.
+    AmbiguousList,
     Invalid(&'static str),
 }
 
 impl FleetTargetRefusal {
-    fn into_error(self) -> DirectError {
+    fn jsonrpc_message(&self) -> &'static str {
         match self {
-            FleetTargetRefusal::Unknown => DirectError::new(
-                "unknown_device",
-                "that machine is not a member of this group",
-            ),
-            FleetTargetRefusal::NotPermitted => DirectError::new(
-                "device_not_permitted",
-                "the fleet token does not include that machine",
-            ),
-            FleetTargetRefusal::Ambiguous => DirectError::new(
-                "ambiguous_device",
-                "this fleet token reaches more than one machine; name the target in params.arguments.device",
-            ),
-            FleetTargetRefusal::Invalid(message) => DirectError::new("invalid_request", message),
+            FleetTargetRefusal::Ambiguous => {
+                "invalid params: this fleet token reaches more than one machine; pass params.arguments.device on tools/call to choose the target"
+            }
+            FleetTargetRefusal::AmbiguousList => {
+                "invalid params: this fleet token reaches more than one machine; pass params.arguments.device on tools/list to choose which machine's catalogue to list (or mint one token per machine)"
+            }
+            FleetTargetRefusal::Invalid(message) => message,
+            FleetTargetRefusal::Unavailable { .. } => "",
         }
     }
 
-    fn jsonrpc_message(&self) -> Option<&'static str> {
+    fn audit_code(&self) -> &'static str {
         match self {
-            FleetTargetRefusal::Ambiguous => Some(
-                "invalid params: this fleet token reaches more than one machine; name the target in params.arguments.device",
-            ),
-            FleetTargetRefusal::Invalid(message) => Some(message),
-            _ => None,
+            FleetTargetRefusal::Ambiguous | FleetTargetRefusal::AmbiguousList => "ambiguous_device",
+            FleetTargetRefusal::Invalid(_) => "invalid_params",
+            FleetTargetRefusal::Unavailable { cause, .. } => cause,
+        }
+    }
+
+    fn audit_status(&self) -> u16 {
+        match self {
+            FleetTargetRefusal::Unavailable { cause, .. } => {
+                if *cause == "unknown_device" {
+                    404
+                } else {
+                    403
+                }
+            }
+            _ => 400,
         }
     }
 }
@@ -709,6 +747,24 @@ pub async fn call_page(
     };
     match result {
         Ok(response) => {
+            if let Err(error) = validate_target_response(request, &response) {
+                let status = error.http_status();
+                audit!(
+                    device,
+                    &holder_id,
+                    &holder_id,
+                    &method,
+                    tool.as_deref(),
+                    "error",
+                    Some(error.code.as_str()),
+                    status,
+                    true,
+                    started,
+                    None,
+                    None
+                );
+                return Err(CallError::new(error, trace));
+            }
             let (outcome, session, txn) = response_facts(&response, &method, tool.as_deref());
             audit!(
                 device,
@@ -771,6 +827,137 @@ pub async fn call_page(
 
 fn epoch_now(backend: &dyn DirectBackend) -> u64 {
     backend.now_ms()
+}
+
+/// Validate the target's JSON-RPC answer before relaying or auditing it as served (review B4):
+/// one object, `jsonrpc: "2.0"`, the request's exact id echoed, exactly one of `result`/`error`,
+/// well-formed error object / result object, and within the 1 MiB mesh frame bound. A malformed
+/// answer is a closed `bad_gateway`, never a relayed "ok"; there is no automatic retry.
+fn validate_target_response(request: &Value, response: &Value) -> Result<(), DirectError> {
+    let malformed = |why: &str| {
+        DirectError::new(
+            "bad_gateway",
+            format!("the target's answer could not be trusted: {why}; nothing can be concluded from this call"),
+        )
+    };
+    let Some(object) = response.as_object() else {
+        return Err(malformed("the answer was not a JSON object"));
+    };
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(malformed("jsonrpc was not 2.0"));
+    }
+    let Some(expected_id) = request.get("id") else {
+        return Err(malformed("the request carried no id"));
+    };
+    if object.get("id") != Some(expected_id) {
+        return Err(malformed("the answer id did not echo the request id"));
+    }
+    let has_result = object.contains_key("result");
+    let has_error = object.contains_key("error");
+    if has_result == has_error {
+        return Err(malformed("the answer must carry exactly one of result or error"));
+    }
+    if let Some(error) = object.get("error") {
+        let valid_error = error.as_object().is_some_and(|error| {
+            error.get("code").and_then(Value::as_i64).is_some()
+                && error.get("message").and_then(Value::as_str).is_some()
+        });
+        if !valid_error {
+            return Err(malformed("the error object needs a numeric code and a message"));
+        }
+    }
+    if let Some(result) = object.get("result") {
+        let Some(result_object) = result.as_object() else {
+            return Err(malformed("the result was not an object"));
+        };
+        match request.get("method").and_then(Value::as_str) {
+            Some("tools/list") => {
+                if !result_object.get("tools").is_some_and(Value::is_array) {
+                    return Err(malformed("the tools/list result had no tools array"));
+                }
+            }
+            Some("tools/call") => {
+                if let Some(content) = result_object.get("content") {
+                    if !content.is_array() {
+                        return Err(malformed("the tools/call content was not an array"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let size = serde_json::to_vec(response).map(|bytes| bytes.len()).unwrap_or(usize::MAX);
+    if size > summrise_mesh::frame::MAX_FRAME_BYTES {
+        return Err(malformed("the answer exceeded the 1 MiB mesh frame limit"));
+    }
+    Ok(())
+}
+
+/// Keep only tools the token's `tools` allowlist covers (exact names and patterns via the core's
+/// `permits`; the control-plane exemption lives there too). The target applies the same filter,
+/// and the gateway re-applies it before presenting the catalogue (review R6).
+fn filter_fleet_tools_list(response: &mut Value, patterns: &[String]) {
+    if let Some(tools) = response
+        .pointer_mut("/result/tools")
+        .and_then(Value::as_array_mut)
+    {
+        tools.retain(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .map(|name| summrise_core::auth::permits(patterns, name))
+                .unwrap_or(false)
+        });
+    }
+}
+
+/// Advertise the gateway's `device` selector on every fleet `tools/list` tool, matching host-mode
+/// `entry::mcp::present::add_device_argument` (optional for a one-machine token, required when
+/// the token reaches several machines). Also makes the selector discoverable to AI clients.
+fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
+    let mut description = format!(
+        "The device: the target machine id in this token's scope ({}).",
+        scope_devices.join(", ")
+    );
+    let optional = scope_devices.len() == 1;
+    if optional {
+        description.push_str(" Optional here: it defaults to the only machine in scope.");
+    } else {
+        description.push_str(" Required when this token reaches several machines: pass params.arguments.device on tools/list to choose the machine to list.");
+    }
+    let Some(tools) = response
+        .get_mut("result")
+        .and_then(|result| result.get_mut("tools"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for tool in tools {
+        let Some(tool) = tool.as_object_mut() else {
+            continue;
+        };
+        let schema = tool
+            .entry("inputSchema")
+            .or_insert_with(|| json!({ "type": "object" }));
+        let Some(schema) = schema.as_object_mut() else {
+            continue;
+        };
+        schema.entry("type").or_insert_with(|| json!("object"));
+        let properties = schema.entry("properties").or_insert_with(|| json!({}));
+        if let Some(properties) = properties.as_object_mut() {
+            properties.insert(
+                "device".to_owned(),
+                json!({ "type": "string", "description": description.clone() }),
+            );
+        }
+        if !optional {
+            let required = schema.entry("required").or_insert_with(|| json!([]));
+            if let Some(required) = required.as_array_mut() {
+                if !required.iter().any(|value| value == "device") {
+                    required.push(json!("device"));
+                }
+            }
+        }
+    }
 }
 
 /// `POST /mcp/all` direct path: validate the fleet token locally, resolve the target, call it
@@ -1013,27 +1200,10 @@ pub async fn call_fleet(
     // Target selection: explicit device argument, or the single-device default.
     let mut forwarded = request.clone();
     let taken = take_device_argument(&mut forwarded);
-    let target = match resolve_fleet_target(taken, record, &view) {
+    let target = match resolve_fleet_target(taken, record, &view, &method) {
         Ok(target) => target,
-        Err(refusal) => {
-            if let Some(message) = refusal.jsonrpc_message() {
-                audit!(
-                    "",
-                    &token_id,
-                    &holder_id,
-                    &method,
-                    tool.as_deref(),
-                    "refused",
-                    Some("ambiguous_device"),
-                    200,
-                    false,
-                    started,
-                    None,
-                    None
-                );
-                return Ok(jsonrpc_error_body(id, -32602, message));
-            }
-            let error = refusal.into_error();
+        Err(FleetTargetRefusal::Unavailable { device, cause }) => {
+            let status = if cause == "unknown_device" { 404 } else { 403 };
             audit!(
                 "",
                 &token_id,
@@ -1041,14 +1211,39 @@ pub async fn call_fleet(
                 &method,
                 tool.as_deref(),
                 "refused",
-                Some(error.code.as_str()),
-                error.http_status(),
+                Some(cause),
+                status,
                 false,
                 started,
                 None,
                 None
             );
-            return Err(CallError::fleet(error, trace, "", true, &method));
+            return Ok(jsonrpc_error_body_data(
+                id,
+                -32602,
+                &unavailable_device_message(&device),
+                json!({ "device": device }),
+            ));
+        }
+        Err(refusal) => {
+            let message = refusal.jsonrpc_message();
+            let cause = refusal.audit_code();
+            let status = refusal.audit_status();
+            audit!(
+                "",
+                &token_id,
+                &holder_id,
+                &method,
+                tool.as_deref(),
+                "refused",
+                Some(cause),
+                status,
+                false,
+                started,
+                None,
+                None
+            );
+            return Ok(jsonrpc_error_body(id, -32602, message));
         }
     };
 
@@ -1125,6 +1320,24 @@ pub async fn call_fleet(
     };
     match result {
         Ok(response) => {
+            if let Err(error) = validate_target_response(request, &response) {
+                let status = error.http_status();
+                audit!(
+                    &target,
+                    &token_id,
+                    &holder_id,
+                    &method,
+                    tool.as_deref(),
+                    "error",
+                    Some(error.code.as_str()),
+                    status,
+                    true,
+                    started,
+                    None,
+                    None
+                );
+                return Err(CallError::fleet(error, trace, &target, true, &method));
+            }
             let (outcome, session, txn) = response_facts(&response, &method, tool.as_deref());
             audit!(
                 &target,
@@ -1140,6 +1353,11 @@ pub async fn call_fleet(
                 session.as_deref(),
                 txn.as_deref()
             );
+            let mut response = response;
+            if method == "tools/list" {
+                filter_fleet_tools_list(&mut response, &record.tools);
+                present_fleet_tools_list(&mut response, &scope_devices);
+            }
             Ok(response)
         }
         Err(mut error) => {
@@ -1187,8 +1405,10 @@ pub async fn call_fleet(
 
 /// Member-authorized Activity fanout: read this device's group rows and each other canonical
 /// member's over `audit.read`, in parallel with bounded waits (5 s overall, 1.5 s per peer,
-/// ≤200 rows/peer/page). Merge by trace (target authoritative), label unreachable members and
-/// return `partial` when any observation failed. Request-driven only; never a 1 Hz loop.
+/// ≤200 rows/peer/page). Peer rows are strictly validated (group scope, this group, bounded
+/// fields, concerns the returning peer) before merging by `(trace, caller, target)` (target
+/// authoritative within the pair); label unreachable members and return `partial` when any
+/// observation failed. Request-driven only; never a 1 Hz loop.
 pub async fn activity_audit(
     backend: Arc<dyn DirectBackend>,
     limit: usize,
@@ -1292,7 +1512,7 @@ pub async fn activity_audit(
                     .map(|rows| {
                         rows.iter()
                             .filter_map(|row| serde_json::from_value::<GroupAuditRow>(row.clone()).ok())
-                            .filter(|row| row.scope == "group")
+                            .filter(|row| row.validate_peer_row(peer, &view.group_id))
                             .take(limit)
                             .collect::<Vec<_>>()
                     })

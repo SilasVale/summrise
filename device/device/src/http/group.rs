@@ -628,7 +628,7 @@ pub(super) async fn group_audit(
         },
     };
     // Hostless groups have no host audit index: Activity fans out over the members directly.
-    if direct_mcp::enabled() {
+    if direct_mcp::enabled_for(&app.data) {
         return direct_mcp::caller::activity(limit).await;
     }
     match call_group(&app, "audit", json!({ "limit": limit }), READ_BUDGET).await {
@@ -1225,7 +1225,7 @@ pub(super) async fn group_mcp(
         return StatusCode::ACCEPTED.into_response();
     }
     // Hostless: one direct hop to the target under a page caller grant (no host, no relay).
-    if direct_mcp::enabled() {
+    if direct_mcp::enabled_for(&app.data) {
         let page_holder = direct_mcp::page_holder_from_header(&headers);
         return direct_mcp::caller::page_mcp(page_holder.as_deref(), device, request).await;
     }
@@ -1502,7 +1502,7 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
     };
 
     // Not in a group: answer before reading a token or dialing (no token oracle, no dial).
-    let joined = direct_mcp::enabled()
+    let joined = direct_mcp::joined_for(&app.data)
         || local_group_available()
         || load_client_config(&app.data).is_some();
     if !joined {
@@ -1567,7 +1567,7 @@ pub(super) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
     }
 
     // Hostless: validate the fleet token locally, resolve the target and call it directly.
-    if direct_mcp::enabled() {
+    if direct_mcp::enabled_for(&app.data) {
         return direct_mcp::caller::fleet_mcp(&token, &request).await;
     }
     let budget = mcp_budget(&request);

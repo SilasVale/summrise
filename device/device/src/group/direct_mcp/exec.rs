@@ -21,6 +21,51 @@ use super::{DirectBackend, DirectError, DirectFuture, DirectHold, DirectStateVie
 pub const REPLAY_CACHE_CAP: usize = 4096;
 /// The largest execution deadline the target will honor (O10 long class + margin).
 pub const MAX_EXEC_DEADLINE_MS: u64 = 650_000;
+/// Per-peer `mcp.call` budget (frames per minute): bounds proof/parse/Ed25519 work a hostile or
+/// broken member can force on a target even before admission (review R5).
+pub const MAX_CALLS_PER_MIN: usize = 240;
+/// Per-peer epoch-proof merges per minute (review R5).
+pub const MAX_PROOF_MERGES_PER_MIN: usize = 30;
+/// Per-peer `audit.read` requests per minute (review R9).
+pub const MAX_AUDIT_READS_PER_MIN: usize = 60;
+
+/// A tiny fixed-window per-peer limiter (bounded key set, no unbounded growth).
+struct PeerRateLimit {
+    limit: usize,
+    window_ms: u64,
+    hits: std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<u64>>>,
+}
+
+impl PeerRateLimit {
+    fn new(limit: usize, window_ms: u64) -> Self {
+        Self {
+            limit,
+            window_ms,
+            hits: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Record one hit for `peer` at `now_ms`; false when the window is exhausted.
+    fn allow(&self, peer: &str, now_ms: u64) -> bool {
+        let mut hits = self.hits.lock().unwrap();
+        if hits.len() > 4096 {
+            hits.clear();
+        }
+        let queue = hits.entry(peer.to_owned()).or_default();
+        while let Some(front) = queue.front() {
+            if now_ms.saturating_sub(*front) >= self.window_ms {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if queue.len() >= self.limit {
+            return false;
+        }
+        queue.push_back(now_ms);
+        true
+    }
+}
 
 /// What one local execution answered.
 pub struct ExecOutcome {
@@ -170,13 +215,17 @@ fn filter_tools_list(response: &mut Value, patterns: &[String]) {
     }
 }
 
+/// The execution deadline the target honors: `min(caller deadline, the request class budget)`
+/// (review R11). The class budget is the O10 `dial_wait` minus the same one-second margin the
+/// caller uses, so a caller cannot extend past the class ceiling and a shorter caller deadline
+/// is always respected; `MAX_EXEC_DEADLINE_MS` is the absolute bound.
 fn deadline_ms_for(call: &DirectCallParams) -> u64 {
+    let class_ms = (crate::entry::mcp::forward::dial_wait(&call.request).as_millis() as u64)
+        .saturating_sub(1_000)
+        .clamp(1_000, MAX_EXEC_DEADLINE_MS);
     match call.deadline_ms {
-        Some(ms) => ms.clamp(1, MAX_EXEC_DEADLINE_MS),
-        None => {
-            let budget = crate::entry::mcp::forward::dial_wait(&call.request);
-            (budget.as_millis() as u64).clamp(1, MAX_EXEC_DEADLINE_MS)
-        }
+        Some(ms) => ms.clamp(1, class_ms),
+        None => class_ms,
     }
 }
 
@@ -186,6 +235,9 @@ pub struct DirectTarget {
     backend: Arc<dyn DirectBackend>,
     executor: Arc<dyn DirectExecutor>,
     replay: ReplayCache,
+    call_limit: PeerRateLimit,
+    proof_limit: PeerRateLimit,
+    audit_limit: PeerRateLimit,
 }
 
 impl DirectTarget {
@@ -194,6 +246,9 @@ impl DirectTarget {
             backend,
             executor,
             replay: ReplayCache::new(REPLAY_CACHE_CAP),
+            call_limit: PeerRateLimit::new(MAX_CALLS_PER_MIN, 60_000),
+            proof_limit: PeerRateLimit::new(MAX_PROOF_MERGES_PER_MIN, 60_000),
+            audit_limit: PeerRateLimit::new(MAX_AUDIT_READS_PER_MIN, 60_000),
         }
     }
 
@@ -214,6 +269,17 @@ impl DirectTarget {
                 return Err(error);
             }
         };
+        // Review R5: per-peer call rate limit runs before view lookup/proof merge/Ed25519 work.
+        if !self.call_limit.allow(peer, now) {
+            let error = DirectError::retry(
+                "rate_limited",
+                "too many direct group MCP calls from this peer; wait briefly and retry",
+                1_000,
+            );
+            self.record_raw_refusal(peer, params, Some(&parsed), None, &error, now, started)
+                .await;
+            return Err(error);
+        }
         let Some(mut view) = self.backend.view().await else {
             return Err(DirectError::retry(
                 "group_unavailable",
@@ -222,9 +288,27 @@ impl DirectTarget {
             ));
         };
 
-        // Epoch proofs: a caller may carry canonical fence copies proving a newer epoch. Only the
-        // node's ledger verifies/merges them; a bare higher epoch number is never accepted.
-        if parsed.epoch > view.epoch {
+        // Epoch proofs (review R5): a caller may carry canonical fence copies proving newer
+        // state, including same-epoch fences such as a member removal. Any non-empty proof is
+        // verified/merged by the node's ledger before admission; a bare higher epoch number is
+        // never accepted. Admission below always runs on the post-merge canonical view, and the
+        // verified epoch must still match the caller's claim (a proof that advances past the
+        // claimed epoch means the caller is stale: sync and retry).
+        let proof_present = parsed
+            .epoch_proof
+            .as_deref()
+            .is_some_and(|proof| !proof.is_empty());
+        if parsed.epoch > view.epoch || proof_present {
+            if !self.proof_limit.allow(peer, now) {
+                let error = DirectError::retry(
+                    "rate_limited",
+                    "too many epoch-proof merges from this peer; wait briefly and retry",
+                    1_000,
+                );
+                self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
+                    .await;
+                return Err(error);
+            }
             let Some(proof) = parsed.epoch_proof.as_deref() else {
                 let error = DirectError::new(
                     "stale_epoch",
@@ -253,6 +337,15 @@ impl DirectTarget {
                         .await;
                     return Err(error);
                 }
+            }
+            if parsed.epoch != view.epoch {
+                let error = DirectError::new(
+                    "stale_epoch",
+                    "the caller's claimed group epoch does not match the verified canonical state; sync and retry",
+                );
+                self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
+                    .await;
+                return Err(error);
             }
         }
 
@@ -334,6 +427,15 @@ impl DirectTarget {
     /// Handle one member-authorized `audit.read` request: only this device's group-scope rows,
     /// never local-only rows, bounded to 200.
     pub async fn audit_read(&self, peer: &str, params: &Value) -> Result<Value, DirectError> {
+        let started = Instant::now();
+        let now = self.backend.now_ms();
+        if !self.audit_limit.allow(peer, now) {
+            return Err(DirectError::retry(
+                "rate_limited",
+                "too many Activity reads from this peer; wait briefly and retry",
+                1_000,
+            ));
+        }
         let object = params
             .as_object()
             .ok_or_else(|| DirectError::new("invalid_request", "audit.read params must be one object"))?;
@@ -375,6 +477,7 @@ impl DirectTarget {
                 ));
             }
         }
+        let _ = started;
         let rows = self.backend.audit().read_newest(limit).await;
         let rows = serde_json::to_value(&rows).unwrap_or_else(|_| json!([]));
         Ok(json!({
@@ -591,6 +694,41 @@ mod tests {
             .filter_map(|tool| tool["name"].as_str())
             .collect();
         assert_eq!(names, vec!["files.list", "files.read"]);
+    }
+
+    fn params_for_deadline(request: Value, deadline_ms: Option<u64>) -> DirectCallParams {
+        DirectCallParams {
+            group_id: "33".repeat(32),
+            target: "22".repeat(32),
+            trace: "ab".repeat(16),
+            request,
+            caller_device_id: "11".repeat(32),
+            epoch: 1,
+            door: crate::group::direct_mcp::frame::Door::Fleet,
+            credential: crate::group::direct_mcp::frame::DirectCredential::FleetToken {
+                token: "srm_".to_owned(),
+            },
+            deadline_ms,
+            epoch_proof: None,
+        }
+    }
+
+    #[test]
+    fn target_deadline_is_the_smaller_of_the_caller_and_class_budget() {
+        // Class budgets: tools/list 25 s, ordinary call 55 s, runs.* 625 s (O10 dial_wait), minus
+        // the one-second margin the caller reserves for a structured timeout.
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        let run = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"runs.exec","arguments":{}}});
+        assert_eq!(deadline_ms_for(&params_for_deadline(list.clone(), None)), 24_000);
+        assert_eq!(deadline_ms_for(&params_for_deadline(list.clone(), Some(5_000))), 5_000);
+        assert_eq!(deadline_ms_for(&params_for_deadline(list, Some(9_999_999))), 24_000);
+        assert_eq!(deadline_ms_for(&params_for_deadline(run.clone(), None)), 624_000);
+        assert_eq!(deadline_ms_for(&params_for_deadline(run.clone(), Some(10_000))), 10_000);
+        assert_eq!(
+            deadline_ms_for(&params_for_deadline(run, Some(650_000))),
+            624_000,
+            "a caller cannot extend a runs.* call past the class ceiling"
+        );
     }
 
     #[test]
