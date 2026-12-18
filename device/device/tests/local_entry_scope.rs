@@ -1184,10 +1184,26 @@ async fn the_local_entry_cannot_reach_another_device() {
     // is returned.
     let (status, _headers, body) = get_raw(&http, &format!("{base}/api/group/status")).await;
     assert_eq!(status, 200, "GET /api/group/status on a local-only device");
+    let group_status = json_of(&body);
     assert_eq!(
-        json_of(&body),
-        json!({"joined": false}),
-        "status names no group"
+        group_status["joined"], false,
+        "status names no group: {group_status}"
+    );
+    assert!(
+        group_status.get("group").is_none()
+            && group_status.get("host").is_none()
+            && group_status.get("host_peer_id").is_none()
+            && group_status.get("members").is_none(),
+        "an unjoined local status carries no group, host or member data: {group_status}"
+    );
+    assert_eq!(
+        group_status["this_device_id"],
+        json!(local_device_id(&data)),
+        "the local-only status names only this device: {group_status}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&body).contains(other.as_str()),
+        "the local-only status returns no other-device data: {group_status}"
     );
 
     let (status, _headers, body) = get_raw(&http, &format!("{base}/api/group/fleet")).await;

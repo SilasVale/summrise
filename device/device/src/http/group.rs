@@ -1226,6 +1226,19 @@ pub(super) async fn group_mcp(
     }
     // Hostless: one direct hop to the target under a page caller grant (no host, no relay).
     if direct_mcp::enabled_for(&app.data) {
+        // An unjoined device has no canonical group state to route a page call: answer the
+        // local-only contract's 409 `not_joined` before the direct path (no token read, no
+        // dial), matching the legacy no-config answer. `/mcp/all` keeps its own 503 refusal.
+        let joined = direct_mcp::joined_for(&app.data)
+            || local_group_available()
+            || load_client_config(&app.data).is_some();
+        if !joined {
+            return group_error(
+                StatusCode::CONFLICT,
+                "not_joined",
+                "this device is not in a group; use /api/local/mcp for this machine",
+            );
+        }
         let page_holder = direct_mcp::page_holder_from_header(&headers);
         return direct_mcp::caller::page_mcp(page_holder.as_deref(), device, request).await;
     }

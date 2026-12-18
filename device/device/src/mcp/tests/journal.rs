@@ -254,8 +254,7 @@ async fn journal_read_without_a_journal_answers_that_there_is_none() {
 }
 #[tokio::test]
 async fn journal_read_refuses_a_window_it_cannot_serve() {
-    let (server, _config, _bus, _dir) = journaled_server("mcp-journal-read-malformed");
-    for arguments in [
+    for (index, arguments) in [
         json!({}),
         json!({ "limit": 0 }),
         json!({ "limit": 201 }),
@@ -264,7 +263,15 @@ async fn journal_read_refuses_a_window_it_cannot_serve() {
         json!({ "limit": 5, "before_seq": 0 }),
         json!({ "limit": 5, "before_seq": "7" }),
         json!({ "limit": 5, "traces": ["call-1"] }),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // O9 refusal storm control budgets five refused calls per caller and tool per minute.
+        // These cases pin the parser's JSON-RPC `-32602` refusals, not the budget, so each gets a
+        // fresh device and its own budget; the budget itself is pinned by `mcp::refusal`.
+        let (server, _config, _bus, _dir) =
+            journaled_server(&format!("mcp-journal-read-malformed-{index}"));
         let reply = tools_call(&server, "journal.read", arguments.clone()).await;
         let error = reply
             .get("error")
@@ -369,10 +376,9 @@ async fn journal_get_without_a_journal_answers_that_there_is_none() {
 }
 #[tokio::test]
 async fn journal_get_refuses_a_malformed_trace_list() {
-    let (server, _config, _bus, _dir) = journaled_server("mcp-journal-get-malformed");
     let too_long = "a".repeat(129);
     let too_many = vec!["a"; 513];
-    for arguments in [
+    for (index, arguments) in [
         json!({}),
         json!({ "traces": "call-1" }),
         json!({ "traces": [] }),
@@ -380,7 +386,15 @@ async fn journal_get_refuses_a_malformed_trace_list() {
         json!({ "traces": [""] }),
         json!({ "traces": [too_long] }),
         json!({ "traces": too_many }),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // O9 refusal storm control budgets five refused calls per caller and tool per minute;
+        // a fresh device per malformed case keeps the protocol error under test from being
+        // pre-empted by the budget after the fifth refused call.
+        let (server, _config, _bus, _dir) =
+            journaled_server(&format!("mcp-journal-get-malformed-{index}"));
         let reply = tools_call(&server, "journal.get", arguments.clone()).await;
         assert!(
             reply.get("result").is_none(),

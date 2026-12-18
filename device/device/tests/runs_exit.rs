@@ -962,10 +962,17 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
     );
 
     // A fresh registry over the same data dir has no live/status entry for the real or any
-    // fabricated id, and no child reservation masquerading as a run.
+    // fabricated id, and no child reservation masquerading as a run. O9 refusal storm control
+    // budgets five refused calls per caller and tool per minute: probe the refused id and four
+    // fabricated ids under that budget, then pin the sixth same-window refusal as the named
+    // `rate_limited` answer rather than a fabricated status. The remaining fabricated ids are
+    // covered by the journal and `runs.list` checks below.
     let second = fixture.start("after");
     let mut client = second.connect().await;
-    for probe in std::iter::once(id.clone()).chain(fabricated.iter().cloned()) {
+    let under_budget: Vec<String> = std::iter::once(id.clone())
+        .chain(fabricated.iter().take(4).cloned())
+        .collect();
+    for probe in &under_budget {
         let status = call(&client, "runs.status", json!({ "id": probe, "cursor": 0 })).await;
         assert_eq!(
             status.is_error,
@@ -979,6 +986,23 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
             text_of(&status)
         );
     }
+    let limited = call(
+        &client,
+        "runs.status",
+        json!({ "id": fabricated[4], "cursor": 0 }),
+    )
+    .await;
+    assert_eq!(
+        limited.is_error,
+        Some(true),
+        "the sixth refused probe is still an error: {}",
+        text_of(&limited)
+    );
+    assert!(
+        text_of(&limited).contains("rate_limited"),
+        "the sixth refused runs.status call in one window is named rate_limited, not answered: {}",
+        text_of(&limited)
+    );
     let got = call(&client, "runs.get", json!({ "id": id })).await;
     if got.is_error != Some(true) {
         let row = json_of(&got);

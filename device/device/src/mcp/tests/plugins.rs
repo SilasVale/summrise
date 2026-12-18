@@ -101,9 +101,15 @@ async fn a_console_token_must_name_the_plugin_tool_and_an_unknown_plugin_tool_is
 
     // A token that names it calls it: no plugin-specific authorization exists. A token is a
     // client credential, so the work rides a session-bound transaction (round 27), and the
-    // plugin tool names no session of its own — passing `txn` is the whole contract.
+    // plugin tool names no session of its own — passing `txn` is the whole contract. O9: the
+    // transaction must be begun by the token's own holder; another holder's umbrella is
+    // `txn_not_author`, so the fixture session and transaction belong to `token:tok-8`.
     let scopes = vec!["hello.greet".to_owned()];
-    let txn = fixture_session_txn(&server).await;
+    let token_holder = summrise_core::Holder {
+        kind: summrise_core::HolderKind::Token,
+        token_id: Some("tok-8".to_owned()),
+    };
+    let txn = fixture_session_txn_for(&server, token_holder).await;
     let reply = server
         .handle(
             &json!({

@@ -104,13 +104,16 @@ fn hostless_status(code: &str) -> StatusCode {
         "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
         // Storage/internal (closed errors, never a silent reset).
         "storage_error" | "internal_error" => StatusCode::INTERNAL_SERVER_ERROR,
+        // Not joined is a state conflict the page renders as the local-only state, matching the
+        // legacy page group handlers' `NoConfig` answer (409 `not_joined`). The `/mcp/all`
+        // gateway keeps its own 503 `not_joined` refusal before token auth.
+        "not_joined" => StatusCode::CONFLICT,
         // Peer/availability.
         "target_unreachable"
         | "no_peer_route"
         | "join_unreachable"
         | "invite_not_synced"
         | "group_service_unavailable"
-        | "not_joined"
         | "unreachable"
         | "no_mesh"
         | "hostless_unavailable"

@@ -91,10 +91,20 @@ pub(crate) fn fixture_txn(server: &DeviceServer) -> String {
         .to_owned()
 }
 pub(crate) async fn fixture_session_txn(server: &DeviceServer) -> String {
+    fixture_session_txn_for(server, summrise_core::Holder::install()).await
+}
+/// One fixture session and its session-bound transaction, both owned by `holder`.
+///
+/// O9: only the holder that began a transaction may ride it, so a test calling as a client
+/// credential (for example a console token) uses this to give its caller its own umbrella.
+pub(crate) async fn fixture_session_txn_for(
+    server: &DeviceServer,
+    holder: summrise_core::Holder,
+) -> String {
     let session = server
         .terminal_registry()
         .create(
-            summrise_core::Holder::install(),
+            holder.clone(),
             None,
             terminal::CreateTarget::Pty { shell: None },
             24,
@@ -105,7 +115,7 @@ pub(crate) async fn fixture_session_txn(server: &DeviceServer) -> String {
     server
         .txns()
         .begin(
-            summrise_core::Holder::install(),
+            holder,
             "test fixture session work",
             Some(summrise_core::SessionRef::new(session.as_str())),
             None,
