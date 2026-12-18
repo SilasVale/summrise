@@ -1022,11 +1022,13 @@ async fn w1_w9_genesis_and_anchor_boundary() {
     assert_eq!(err.code, "anchor_key_collision");
 }
 
-/// B2: `revoke_token` builds the revoke without the mint op as a causal parent (node.rs:2931-2936).
-/// When the empty-parent revoke's record id sorts before the mint's, the reducer rejects both:
-/// the revoke with `unknown_token` and the mint by the concurrent-revoke veto (`token_revoked`).
-/// The token is gone from live state but **no revocation tombstone is recorded**, so the same
-/// bearer immediately mints again — R5 (monotonic revocation) is broken without any fence.
+/// Regression for B2: `revoke_token`/`revoke_invite` used to build the revoke without its
+/// creation op as a causal parent. When the empty-parent revoke's record id sorted before the
+/// mint's, the reducer rejected both (revoke `unknown_token`, mint vetoed `token_revoked`): the
+/// token was gone from live state but **no revocation tombstone was recorded**, so the same
+/// bearer could mint again (R5). Creation ops are now causal parents and a pre-pass-applied
+/// revoke no longer vetoes its target, so the mint and revoke both apply and the tombstone
+/// refuses a fresh re-mint `token_revoked`.
 #[tokio::test]
 async fn b2_concurrent_mint_and_revoke_leave_tombstone() {
     let admin_key = device_key(0x7b);
