@@ -34,9 +34,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::chain::Ledger;
-use super::model::{
-    FenceRecord, OpRecord, MAX_FENCE_RECORDS, MAX_LEDGER_BYTES, MAX_STORED_OPS,
-};
+use super::model::{FenceRecord, OpRecord, MAX_FENCE_RECORDS, MAX_LEDGER_BYTES, MAX_STORED_OPS};
 
 /// First path component of the hostless namespace under a device's data directory.
 pub const HOSTLESS_NAMESPACE: &str = "group-hostless";
@@ -494,12 +492,7 @@ mod tests {
         genesis_with_members(admins, &[])
     }
 
-    fn invite_op(
-        admin: &SigningKey,
-        group_id: &str,
-        fence_id: &str,
-        code_number: u32,
-    ) -> OpRecord {
+    fn invite_op(admin: &SigningKey, group_id: &str, fence_id: &str, code_number: u32) -> OpRecord {
         let code = format!("{code_number:032x}");
         OpRecord::sign(
             admin,
@@ -830,7 +823,8 @@ mod tests {
         ensure_private_dir(&big.namespace()).expect("namespace");
         {
             let file = fs::File::create(big.ledger_path()).expect("create");
-            file.set_len(MAX_LEDGER_BYTES as u64 + 1).expect("sparse size");
+            file.set_len(MAX_LEDGER_BYTES as u64 + 1)
+                .expect("sparse size");
         }
         #[cfg(unix)]
         {

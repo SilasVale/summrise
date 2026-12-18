@@ -10,8 +10,8 @@ use super::codec::{
 };
 use super::model::{
     build_genesis, derive_group_id, invite_code_hash, sign_invite_witness, sign_recovery_anchor,
-    verify_invite_witness, FenceKind, FenceReason, FenceRecord, GroupPolicy, InviteWitness, OpRecord,
-    SignatureEntry, Snapshot, TokenRecord, TokenRevocation, MAX_FENCE_COPIES_PER_ID,
+    verify_invite_witness, FenceKind, FenceReason, FenceRecord, GroupPolicy, InviteWitness,
+    OpRecord, SignatureEntry, Snapshot, TokenRecord, TokenRevocation, MAX_FENCE_COPIES_PER_ID,
     MAX_FENCE_RECORDS, MAX_FENCE_RECORD_BYTES, MAX_FENCE_SIGNATURES, MAX_LEDGER_BYTES,
     MAX_OP_BODY_BYTES, MAX_OP_RECORD_BYTES, MAX_STORED_OPS,
 };
@@ -353,12 +353,7 @@ fn remove_member(admin: &SigningKey, prev: &FenceRecord, device: &str) -> OpReco
 }
 
 fn rename_op(key: &SigningKey, prev: &FenceRecord, parents: &[String], name: &str) -> OpRecord {
-    op(
-        key,
-        prev,
-        parents,
-        json!({"kind": "rename", "name": name}),
-    )
+    op(key, prev, parents, json!({"kind": "rename", "name": name}))
 }
 
 fn resolve(ledger: &Ledger) -> Snapshot {
@@ -2084,7 +2079,8 @@ fn duplicate_and_wrong_group_records_are_handled() {
     // they are valid records but change no state.
     let unknown_kind = OpRecord::sign(&a, &g.group_id, &bump.id, &[], json!({"kind": "future_op"}))
         .expect("unknown future op kind is retained");
-    led.insert_op(unknown_kind.clone()).expect("insert unknown kind");
+    led.insert_op(unknown_kind.clone())
+        .expect("insert unknown kind");
     let state = live(&led, T0 + 100);
     assert!(state.ignored_ops.contains(&unknown_kind.id));
 
@@ -2412,13 +2408,7 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                         .get((rng_next(&mut rng) as usize) % known_invites.len().max(1))
                         .cloned()
                         .unwrap_or_else(|| (hid(0xaa), 0));
-                    let witness = witness(
-                        &pool[0],
-                        &g,
-                        &invite_id,
-                        code_number,
-                        author,
-                    );
+                    let witness = witness(&pool[0], &g, &invite_id, code_number, author);
                     OpRecord::sign(
                         author,
                         &g.group_id,
@@ -2773,7 +2763,11 @@ fn pending_operation_parent_and_invite_code_shape_are_enforced() {
         state.rejected_ops.get(&forged.id).map(String::as_str),
         Some("invalid_witness")
     );
-    assert!(state.invites.get(&real_invite.id).expect("invite").is_live(T0 + 100));
+    assert!(state
+        .invites
+        .get(&real_invite.id)
+        .expect("invite")
+        .is_live(T0 + 100));
 
     // A valid witness signature with a mismatched device binding is refused as well.
     let c_witness = super::model::sign_invite_witness(
@@ -2803,7 +2797,11 @@ fn pending_operation_parent_and_invite_code_shape_are_enforced() {
         state.rejected_ops.get(&wrong_device.id).map(String::as_str),
         Some("invalid_witness")
     );
-    assert!(state.invites.get(&real_invite.id).expect("invite").is_live(T0 + 100));
+    assert!(state
+        .invites
+        .get(&real_invite.id)
+        .expect("invite")
+        .is_live(T0 + 100));
 
     // The right witness admits b and uses the invite.
     let add_b = add_member(&a, &b, &g, &real_invite, 41);
@@ -2891,7 +2889,10 @@ fn admin_remove_can_drop_membership_in_the_same_fence() {
     insert_all(&mut led, &[remove_c]);
     ledger_insert(&mut led, with_op.clone());
     let resolved = led.resolve().expect("resolve");
-    assert_eq!(resolved.head.id, with_op.id, "member_remove(target) is accepted");
+    assert_eq!(
+        resolved.head.id, with_op.id,
+        "member_remove(target) is accepted"
+    );
     assert!(!resolved.snapshot.members.contains(&dev(3)));
     assert!(!resolved.snapshot.admins.contains(&dev(3)));
 
@@ -2961,7 +2962,14 @@ fn admin_remove_can_drop_membership_in_the_same_fence() {
         Vec::new(),
         Vec::new(),
     );
-    let ok4 = fence(&g4, FenceReason::AdminRemove, T0, snap4.clone(), vec![], &[&a, &b, &c]);
+    let ok4 = fence(
+        &g4,
+        FenceReason::AdminRemove,
+        T0,
+        snap4.clone(),
+        vec![],
+        &[&a, &b, &c],
+    );
     let mut led = ledger(g4.clone());
     ledger_insert(&mut led, ok4.clone());
     assert_eq!(led.resolve().expect("resolve").head.id, ok4.id);
@@ -3015,7 +3023,14 @@ fn admin_leave_can_drop_membership_and_rejects_coercive_removal() {
         Vec::new(),
     );
     // c leaves from admins and members, target omitted, leaver + one other sign.
-    let omit = fence(&g, FenceReason::AdminLeave, T0, leaving.clone(), vec![], &[&a, &c]);
+    let omit = fence(
+        &g,
+        FenceReason::AdminLeave,
+        T0,
+        leaving.clone(),
+        vec![],
+        &[&a, &c],
+    );
     let mut led = ledger(g.clone());
     ledger_insert(&mut led, omit.clone());
     let resolved = led.resolve().expect("resolve");
@@ -3037,7 +3052,12 @@ fn admin_leave_can_drop_membership_and_rejects_coercive_removal() {
     insert_all(&mut led, &[leave]);
     ledger_insert(&mut led, with_op.clone());
     assert_eq!(led.resolve().expect("resolve").head.id, with_op.id);
-    assert!(!led.resolve().expect("resolve").snapshot.members.contains(&dev(3)));
+    assert!(!led
+        .resolve()
+        .expect("resolve")
+        .snapshot
+        .members
+        .contains(&dev(3)));
 
     // A coercive member_remove(target) cannot express admin leave.
     let remove_c = remove_member(&a, &g, &dev(3));
@@ -3080,7 +3100,10 @@ fn admin_remove_without_member_removal_still_demotes_and_keeps_quorum() {
     ledger_insert(&mut led, f.clone());
     let resolved = led.resolve().expect("resolve");
     assert_eq!(resolved.head.id, f.id);
-    assert!(resolved.snapshot.members.contains(&dev(3)), "demotion keeps membership");
+    assert!(
+        resolved.snapshot.members.contains(&dev(3)),
+        "demotion keeps membership"
+    );
     assert!(!resolved.snapshot.admins.contains(&dev(3)));
 }
 
@@ -3111,7 +3134,12 @@ fn pending_invite_and_token_revokes_do_not_veto_valid_operations() {
         "a pending orphan revoke must not retract an applied member"
     );
     assert!(state.pending_ops.contains(&orphan_revoke.id));
-    assert!(state.invites.get(&inv.id).expect("invite").used_by.is_some());
+    assert!(state
+        .invites
+        .get(&inv.id)
+        .expect("invite")
+        .used_by
+        .is_some());
 
     // Arrival order does not matter: orphan inserted before the invite+add.
     let mut led = ledger(g.clone());
@@ -3119,7 +3147,12 @@ fn pending_invite_and_token_revokes_do_not_veto_valid_operations() {
     insert_all(&mut led, &[inv.clone(), add.clone()]);
     let state = live(&led, T0 + 100);
     assert!(state.snapshot.members.contains(&dev(2)));
-    assert!(state.invites.get(&inv.id).expect("invite").used_by.is_some());
+    assert!(state
+        .invites
+        .get(&inv.id)
+        .expect("invite")
+        .used_by
+        .is_some());
     assert!(state.pending_ops.contains(&orphan_revoke.id));
 
     // Pending orphan token_revoke does not veto a minted token.
@@ -3134,7 +3167,11 @@ fn pending_invite_and_token_revokes_do_not_veto_valid_operations() {
     let mut led = ledger(g3.clone());
     insert_all(&mut led, &[mint.clone(), orphan_token_revoke.clone()]);
     let state = live(&led, T0 + 100);
-    assert_eq!(state.snapshot.tokens.len(), 1, "pending token revoke must not retract");
+    assert_eq!(
+        state.snapshot.tokens.len(),
+        1,
+        "pending token revoke must not retract"
+    );
     assert!(state.pending_ops.contains(&orphan_token_revoke.id));
     assert!(state.rejected_ops.is_empty());
 }
@@ -3163,7 +3200,12 @@ fn rejected_revokes_do_not_veto_valid_operations() {
         state.snapshot.members.contains(&dev(2)),
         "a rejected revoke must not retract the invite or member.add"
     );
-    assert!(state.invites.get(&inv.id).expect("invite").used_by.is_some());
+    assert!(state
+        .invites
+        .get(&inv.id)
+        .expect("invite")
+        .used_by
+        .is_some());
     assert!(state
         .rejected_ops
         .get(&rejected_revoke.id)
@@ -3209,7 +3251,10 @@ fn rejected_revokes_do_not_veto_valid_operations() {
         json!({"kind": "invite_revoke", "invite_id": inv3.id}),
     );
     let mut led = ledger(g3);
-    insert_all(&mut led, &[inv3.clone(), add3, orphan.clone(), concurrent.clone()]);
+    insert_all(
+        &mut led,
+        &[inv3.clone(), add3, orphan.clone(), concurrent.clone()],
+    );
     let state = live(&led, T0 + 100);
     assert!(!state.snapshot.members.contains(&dev(2)));
     assert!(state.pending_ops.contains(&orphan.id));
@@ -3223,7 +3268,12 @@ fn applied_concurrent_revoke_still_wins_over_create_and_add() {
     let g = genesis("Local", &[&a], &[&a]);
     let inv = invite(&a, &g, &[], 0x56, T0 + 600_000, None);
     let add = add_member(&a, &b, &g, &inv, 0x56);
-    let revoke = op(&a, &g, &[], json!({"kind": "invite_revoke", "invite_id": inv.id}));
+    let revoke = op(
+        &a,
+        &g,
+        &[],
+        json!({"kind": "invite_revoke", "invite_id": inv.id}),
+    );
     let mut led = ledger(g);
     insert_all(&mut led, &[inv, add, revoke]);
     let state = live(&led, T0 + 100);
@@ -3306,13 +3356,34 @@ fn witness_forgery_and_binding_are_refused() {
 
     // Valid witness verifies and binds all fields.
     let good = witness(&a, &g, &inv.id, 0x2b, &c);
-    assert!(verify_invite_witness(&good, &g.group_id, &g.id, &inv.id, &code_hash, &dev(3)));
-    assert!(!verify_invite_witness(&good, &g.group_id, &g.id, &inv.id, &code_hash, &dev(2)));
-    assert!(!verify_invite_witness(&good, &g.group_id, &hid(0x77), &inv.id, &code_hash, &dev(3)));
+    assert!(verify_invite_witness(
+        &good,
+        &g.group_id,
+        &g.id,
+        &inv.id,
+        &code_hash,
+        &dev(3)
+    ));
+    assert!(!verify_invite_witness(
+        &good,
+        &g.group_id,
+        &g.id,
+        &inv.id,
+        &code_hash,
+        &dev(2)
+    ));
+    assert!(!verify_invite_witness(
+        &good,
+        &g.group_id,
+        &hid(0x77),
+        &inv.id,
+        &code_hash,
+        &dev(3)
+    ));
 
     // Non-admin witness is refused and leaves the invite live.
-    let non_admin = sign_invite_witness(&b, &g.group_id, &g.id, &inv.id, &code_hash, &dev(3))
-        .expect("witness");
+    let non_admin =
+        sign_invite_witness(&b, &g.group_id, &g.id, &inv.id, &code_hash, &dev(3)).expect("witness");
     let add_non_admin = op(
         &c,
         &g,
@@ -3323,10 +3394,17 @@ fn witness_forgery_and_binding_are_refused() {
     insert_all(&mut led, &[inv.clone(), add_non_admin.clone()]);
     let state = live(&led, T0 + 100);
     assert_eq!(
-        state.rejected_ops.get(&add_non_admin.id).map(String::as_str),
+        state
+            .rejected_ops
+            .get(&add_non_admin.id)
+            .map(String::as_str),
         Some("invalid_witness")
     );
-    assert!(state.invites.get(&inv.id).expect("invite").is_live(T0 + 100));
+    assert!(state
+        .invites
+        .get(&inv.id)
+        .expect("invite")
+        .is_live(T0 + 100));
 
     // Forged signature bytes.
     let mut forged = good.clone();
@@ -3344,7 +3422,11 @@ fn witness_forgery_and_binding_are_refused() {
         state.rejected_ops.get(&add_forged.id).map(String::as_str),
         Some("invalid_witness")
     );
-    assert!(state.invites.get(&inv.id).expect("invite").is_live(T0 + 100));
+    assert!(state
+        .invites
+        .get(&inv.id)
+        .expect("invite")
+        .is_live(T0 + 100));
 
     // A witness for another invite / code hash does not match this invite.
     let other = invite(&a, &g, &[], 0x2c, T0 + 600_000, None);
@@ -3361,10 +3443,17 @@ fn witness_forgery_and_binding_are_refused() {
     insert_all(&mut led, &[inv.clone(), other, add_wrong_hash.clone()]);
     let state = live(&led, T0 + 100);
     assert_eq!(
-        state.rejected_ops.get(&add_wrong_hash.id).map(String::as_str),
+        state
+            .rejected_ops
+            .get(&add_wrong_hash.id)
+            .map(String::as_str),
         Some("invalid_witness")
     );
-    assert!(state.invites.get(&inv.id).expect("invite").is_live(T0 + 100));
+    assert!(state
+        .invites
+        .get(&inv.id)
+        .expect("invite")
+        .is_live(T0 + 100));
 
     // The genuine witness still admits c afterwards.
     let add_good = add_member(&a, &c, &g, &inv, 0x2b);
@@ -3410,7 +3499,10 @@ fn compact_keeps_unexpired_tombstones_and_refuses_remint() {
     insert_all(&mut led, &[mint.clone(), revoke.clone()]);
     ledger_insert(&mut led, bump.clone());
     assert_eq!(led.resolve().expect("resolve").head.id, bump.id);
-    assert_eq!(led.resolve().expect("resolve").snapshot.revocations, vec![tombstone.clone()]);
+    assert_eq!(
+        led.resolve().expect("resolve").snapshot.revocations,
+        vec![tombstone.clone()]
+    );
 
     // A compact fence at any later time must keep the never-expiring tombstone.
     let compact_snap = snapshot(
@@ -3504,7 +3596,10 @@ fn compact_prunes_expired_tombstones_but_keeps_unexpired_ones() {
     let mut led = ledger(g.clone());
     insert_all(&mut led, &[mint.clone(), revoke.clone()]);
     ledger_insert(&mut led, bump.clone());
-    assert_eq!(led.resolve().expect("resolve").snapshot.revocations, vec![tombstone.clone()]);
+    assert_eq!(
+        led.resolve().expect("resolve").snapshot.revocations,
+        vec![tombstone.clone()]
+    );
 
     // Before expiry: compact keeps the tombstone.
     let keep = fence(
@@ -3529,7 +3624,10 @@ fn compact_prunes_expired_tombstones_but_keeps_unexpired_ones() {
     ledger_insert(&mut before, bump.clone());
     ledger_insert(&mut before, keep.clone());
     assert_eq!(before.resolve().expect("resolve").head.id, keep.id);
-    assert_eq!(before.resolve().expect("resolve").snapshot.revocations, vec![tombstone]);
+    assert_eq!(
+        before.resolve().expect("resolve").snapshot.revocations,
+        vec![tombstone]
+    );
 
     // At/after expiry: compact prunes the tombstone.
     let prune = fence(
@@ -3555,7 +3653,10 @@ fn compact_prunes_expired_tombstones_but_keeps_unexpired_ones() {
     ledger_insert(&mut after, prune.clone());
     let resolved = after.resolve().expect("resolve");
     assert_eq!(resolved.head.id, prune.id);
-    assert!(resolved.snapshot.revocations.is_empty(), "expired tombstone is pruned");
+    assert!(
+        resolved.snapshot.revocations.is_empty(),
+        "expired tombstone is pruned"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3736,7 +3837,12 @@ fn admin_add_cannot_promote_a_brand_new_member_in_the_same_fence() {
     insert_all(&mut led, &[inv, add_c]);
     ledger_insert(&mut led, ok.clone());
     assert_eq!(led.resolve().expect("resolve").head.id, ok.id);
-    assert!(led.resolve().expect("resolve").snapshot.admins.contains(&dev(2)));
+    assert!(led
+        .resolve()
+        .expect("resolve")
+        .snapshot
+        .admins
+        .contains(&dev(2)));
 }
 
 // ---------------------------------------------------------------------------
@@ -3831,7 +3937,10 @@ fn recovery_promotes_existing_members_without_admin_acceptance() {
     let mut led = ledger(g3.clone());
     ledger_insert(&mut led, rec3.clone());
     assert_eq!(led.resolve().expect("resolve").head.id, rec3.id);
-    assert_eq!(led.resolve().expect("resolve").snapshot.admins, ids(&[&a, &b]));
+    assert_eq!(
+        led.resolve().expect("resolve").snapshot.admins,
+        ids(&[&a, &b])
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3855,7 +3964,11 @@ fn inspect_fence_candidate_reports_missing_signers_and_acceptances() {
     );
     let mut candidate = fence(&g, FenceReason::AdminAdd, T0, snap, vec![], &[]);
     let report = inspect_fence_candidate(&led, &candidate);
-    assert!(report.valid, "unsigned candidate body is valid: {:?}", report.reason);
+    assert!(
+        report.valid,
+        "unsigned candidate body is valid: {:?}",
+        report.reason
+    );
     assert!(!report.recovery);
     assert_eq!(report.eligible_signers, ids(&[&a, &b]));
     assert_eq!(report.required_signatures, 2);
@@ -3882,7 +3995,8 @@ fn inspect_fence_candidate_reports_missing_signers_and_acceptances() {
     assert!(report.missing_signers.is_empty());
     assert!(report.missing_admin_acceptances.is_empty());
     let mut led2 = led.clone();
-    led2.insert_fence(candidate.clone()).expect("insert candidate");
+    led2.insert_fence(candidate.clone())
+        .expect("insert candidate");
     assert_eq!(led2.resolve().expect("resolve").head.id, candidate.id);
 
     // Wrong prev_fence is invalid without touching the ledger.
@@ -3893,7 +4007,10 @@ fn inspect_fence_candidate_reports_missing_signers_and_acceptances() {
     sign_admin_acceptances(&mut stale, &[&c]);
     let report = inspect_fence_candidate(&led, &stale);
     assert!(!report.valid);
-    assert_eq!(report.reason.as_ref().map(|e| e.code), Some("stale_prev_fence"));
+    assert_eq!(
+        report.reason.as_ref().map(|e| e.code),
+        Some("stale_prev_fence")
+    );
 
     // Snapshot mismatch (claims an extra admin without ops) is invalid.
     let mut mismatch = candidate.clone();
@@ -3941,7 +4058,11 @@ fn inspect_fence_candidate_handles_recovery_without_anchor() {
     // added (member acceptance needed), anchor signature absent.
     let candidate = fence(&g, FenceReason::Recovery, T0, snap, vec![], &[]);
     let report = inspect_fence_candidate(&led, &candidate);
-    assert!(report.valid, "recovery without anchor is a valid candidate body: {:?}", report.reason);
+    assert!(
+        report.valid,
+        "recovery without anchor is a valid candidate body: {:?}",
+        report.reason
+    );
     assert!(report.recovery);
     assert_eq!(report.required_signatures, 0);
     assert!(report.eligible_signers.is_empty());
@@ -3966,10 +4087,17 @@ fn inspect_fence_candidate_handles_recovery_without_anchor() {
 
     let mut wrong_anchor = candidate.clone();
     let payload = wrong_anchor.signing_payload().expect("payload");
-    wrong_anchor.anchor_sig = Some(sign_domain(&alt_anchor(), super::codec::DOMAIN_RECOVERY, &payload));
+    wrong_anchor.anchor_sig = Some(sign_domain(
+        &alt_anchor(),
+        super::codec::DOMAIN_RECOVERY,
+        &payload,
+    ));
     let report = inspect_fence_candidate(&led, &wrong_anchor);
     assert!(!report.valid);
-    assert_eq!(report.reason.as_ref().map(|e| e.code), Some("bad_anchor_signature"));
+    assert_eq!(
+        report.reason.as_ref().map(|e| e.code),
+        Some("bad_anchor_signature")
+    );
 }
 
 #[test]
@@ -4118,7 +4246,10 @@ fn insert_fence_requires_authentication_and_bounded_signature_lists() {
             sig: "00".repeat(64),
         })
         .collect();
-    assert!(maxed.verify_envelope().is_ok(), "envelope checks shape only");
+    assert!(
+        maxed.verify_envelope().is_ok(),
+        "envelope checks shape only"
+    );
     assert_eq!(
         led.insert_fence(maxed).expect_err("bad sigs").code,
         "bad_signature"
@@ -4136,7 +4267,10 @@ fn insert_fence_requires_authentication_and_bounded_signature_lists() {
         .admin_acceptances
         .sort_by(|l, r| l.signer.cmp(&r.signer));
     assert_eq!(
-        acceptances.verify_envelope().expect_err("acceptance cap").code,
+        acceptances
+            .verify_envelope()
+            .expect_err("acceptance cap")
+            .code,
         "cap_exceeded"
     );
 
@@ -4176,7 +4310,10 @@ fn operation_envelopes_enforce_field_lengths_and_record_caps() {
         &[],
         json!({"kind": "rename", "name": "x".repeat(10 * 1024 * 1024)}),
     );
-    assert_eq!(huge_rename.expect_err("huge name").code, "invalid_group_name");
+    assert_eq!(
+        huge_rename.expect_err("huge name").code,
+        "invalid_group_name"
+    );
     let huge_token = OpRecord::sign(
         &a,
         &g.group_id,
@@ -4193,7 +4330,10 @@ fn operation_envelopes_enforce_field_lengths_and_record_caps() {
             "expires_at_ms": null,
         }),
     );
-    assert_eq!(huge_token.expect_err("huge token name").code, "invalid_token_name");
+    assert_eq!(
+        huge_token.expect_err("huge token name").code,
+        "invalid_token_name"
+    );
 
     // Field-length/format checks in the envelope.
     let bad_invite = OpRecord::sign(
@@ -4211,7 +4351,10 @@ fn operation_envelopes_enforce_field_lengths_and_record_caps() {
         &[],
         json!({"kind": "rename", "name": "x".repeat(65)}),
     );
-    assert_eq!(bad_rename.expect_err("long name").code, "invalid_group_name");
+    assert_eq!(
+        bad_rename.expect_err("long name").code,
+        "invalid_group_name"
+    );
     let bad_witness = OpRecord::sign(
         &a,
         &g.group_id,
@@ -4219,7 +4362,10 @@ fn operation_envelopes_enforce_field_lengths_and_record_caps() {
         &[],
         json!({"kind": "member_add", "invite_id": hid(0x21), "witness": {"signer": "zz", "sig": "00"}}),
     );
-    assert_eq!(bad_witness.expect_err("bad witness").code, "invalid_witness");
+    assert_eq!(
+        bad_witness.expect_err("bad witness").code,
+        "invalid_witness"
+    );
     let bad_tools = OpRecord::sign(
         &a,
         &g.group_id,
@@ -4257,7 +4403,12 @@ fn ledger_growth_caps_bound_ops_copies_records_and_bytes() {
     // Operation count cap.
     let mut led = ledger(g.clone());
     for n in 0..MAX_STORED_OPS {
-        let record = op(&a, &g, &[], json!({"kind": "rename", "name": format!("n{n}")}));
+        let record = op(
+            &a,
+            &g,
+            &[],
+            json!({"kind": "rename", "name": format!("n{n}")}),
+        );
         led.insert_op(record).expect("insert under cap");
     }
     assert_eq!(led.ops().len(), MAX_STORED_OPS);
@@ -4325,14 +4476,7 @@ fn ledger_growth_caps_bound_ops_copies_records_and_bytes() {
         }
     }
     assert_eq!(stored, MAX_FENCE_RECORDS);
-    let last = fence(
-        &g,
-        FenceReason::EpochBump,
-        T0 + 10_000,
-        snap,
-        vec![],
-        &[&a],
-    );
+    let last = fence(&g, FenceReason::EpochBump, T0 + 10_000, snap, vec![], &[&a]);
     assert_eq!(
         led.insert_fence(last).expect_err("record cap").code,
         "cap_exceeded"
@@ -4358,7 +4502,10 @@ fn ledger_growth_caps_bound_ops_copies_records_and_bytes() {
             }
         }
     }
-    assert!(hit_cap, "stored-bytes cap must be reached before 400 large ops");
+    assert!(
+        hit_cap,
+        "stored-bytes cap must be reached before 400 large ops"
+    );
     assert!(inserted < 400);
     assert_eq!(led.ops().len(), inserted);
     assert!(led.ops().len() * 30_000 <= MAX_LEDGER_BYTES);

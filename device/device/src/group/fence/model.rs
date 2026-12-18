@@ -420,10 +420,7 @@ impl FenceRecord {
                 if generation >= 1 && reason != FenceReason::Genesis =>
             {
                 if self.genesis_nonce.is_some() {
-                    return err(
-                        "unexpected_genesis_nonce",
-                        "only genesis carries a nonce",
-                    );
+                    return err("unexpected_genesis_nonce", "only genesis carries a nonce");
                 }
                 if !is_id(previous) {
                     return err("invalid_prev_fence", "prev_fence must be a 64-hex id");
@@ -581,7 +578,10 @@ impl OpRecord {
             return err("invalid_group_id", "group_id must be 64-hex");
         }
         if !is_id(&self.author) || decode_key(&self.author).is_none() {
-            return err("invalid_author", "author must be a 64-hex Ed25519 device key");
+            return err(
+                "invalid_author",
+                "author must be a 64-hex Ed25519 device key",
+            );
         }
         if !is_id(&self.fence_id) {
             return err("invalid_fence_id", "fence_id must be 64-hex");

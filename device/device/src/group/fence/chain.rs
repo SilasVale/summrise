@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::codec::{verify_domain, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT};
 use super::model::{
-    verify_acceptance, verify_fence_signature, FenceKind, FenceReason, FenceRecord, InviteView, OpBody, OpRecord, Snapshot,
-    TokenRecord, TokenRevocation, MAX_FENCE_COPIES_PER_ID, MAX_FENCE_OPS, MAX_FENCE_RECORDS,
-    MAX_LEDGER_BYTES, MAX_SNAPSHOT_BYTES, MAX_STORED_OPS,
+    verify_acceptance, verify_fence_signature, FenceKind, FenceReason, FenceRecord, InviteView,
+    OpBody, OpRecord, Snapshot, TokenRecord, TokenRevocation, MAX_FENCE_COPIES_PER_ID,
+    MAX_FENCE_OPS, MAX_FENCE_RECORDS, MAX_LEDGER_BYTES, MAX_SNAPSHOT_BYTES, MAX_STORED_OPS,
 };
 use super::reduce::{reduce_ops, AdminRemovalAllowance};
 use super::{err, FenceError, Result};
@@ -235,10 +235,7 @@ impl Ledger {
                 format!("ledger would exceed {MAX_LEDGER_BYTES} stored bytes"),
             );
         }
-        self.fences
-            .entry(fence.id.clone())
-            .or_default()
-            .push(fence);
+        self.fences.entry(fence.id.clone()).or_default().push(fence);
         self.stored_bytes = self.stored_bytes.saturating_add(bytes);
         Ok(())
     }
@@ -253,7 +250,10 @@ impl Ledger {
             return Ok(()); // idempotent replay: no growth
         }
         if self.ops.len() >= MAX_STORED_OPS {
-            return err("cap_exceeded", format!("ledger stores {MAX_STORED_OPS} operations"));
+            return err(
+                "cap_exceeded",
+                format!("ledger stores {MAX_STORED_OPS} operations"),
+            );
         }
         let bytes = record_bytes(&op)?;
         if self.stored_bytes.saturating_add(bytes) > MAX_LEDGER_BYTES {
@@ -301,12 +301,7 @@ impl Ledger {
                 );
             }
             for entry in &fence.member_acceptances {
-                if !verify_domain(
-                    &entry.signer,
-                    &entry.sig,
-                    DOMAIN_MEMBER_ACCEPT,
-                    &payload,
-                ) {
+                if !verify_domain(&entry.signer, &entry.sig, DOMAIN_MEMBER_ACCEPT, &payload) {
                     return err("bad_signature", "member acceptance does not verify");
                 }
                 if !fence.snapshot.members.iter().any(|m| m == &entry.signer) {
@@ -341,7 +336,12 @@ impl Ledger {
                     "fence signature does not verify at insertion",
                 );
             }
-            if fence.snapshot.admins.iter().any(|admin| admin == &entry.signer) {
+            if fence
+                .snapshot
+                .admins
+                .iter()
+                .any(|admin| admin == &entry.signer)
+            {
                 signed_by_snapshot_admin = true;
             }
         }
@@ -757,7 +757,10 @@ fn analyze_admin_fence(
             }
             let target = removed[0];
             (
-                prev_admins.iter().map(|admin| (*admin).to_owned()).collect(),
+                prev_admins
+                    .iter()
+                    .map(|admin| (*admin).to_owned())
+                    .collect(),
                 AdminRemovalAllowance {
                     member_remove: None,
                     leave: Some(target),
@@ -772,7 +775,10 @@ fn analyze_admin_fence(
                 return Err(side_error("admin_add", "admin_add must add an admin"));
             }
             (
-                prev_admins.iter().map(|admin| (*admin).to_owned()).collect(),
+                prev_admins
+                    .iter()
+                    .map(|admin| (*admin).to_owned())
+                    .collect(),
                 AdminRemovalAllowance::default(),
             )
         }
@@ -793,7 +799,10 @@ fn analyze_admin_fence(
                 ));
             }
             (
-                prev_admins.iter().map(|admin| (*admin).to_owned()).collect(),
+                prev_admins
+                    .iter()
+                    .map(|admin| (*admin).to_owned())
+                    .collect(),
                 AdminRemovalAllowance::default(),
             )
         }
@@ -808,7 +817,10 @@ fn analyze_admin_fence(
                 return Err(side_error("epoch_bump", "epoch_bump must bump the epoch"));
             }
             (
-                prev_admins.iter().map(|admin| (*admin).to_owned()).collect(),
+                prev_admins
+                    .iter()
+                    .map(|admin| (*admin).to_owned())
+                    .collect(),
                 AdminRemovalAllowance::default(),
             )
         }
@@ -820,7 +832,10 @@ fn analyze_admin_fence(
                 ));
             }
             (
-                prev_admins.iter().map(|admin| (*admin).to_owned()).collect(),
+                prev_admins
+                    .iter()
+                    .map(|admin| (*admin).to_owned())
+                    .collect(),
                 AdminRemovalAllowance::default(),
             )
         }
@@ -1038,9 +1053,7 @@ fn analyze_recovery(
     if snap.epoch <= prev.snapshot.epoch {
         return Err(side_error("recovery", "recovery must bump the epoch"));
     }
-    if snap.revocations
-        != retained_revocations(prev.snapshot.revocations.clone(), fence.as_of_ms)
-    {
+    if snap.revocations != retained_revocations(prev.snapshot.revocations.clone(), fence.as_of_ms) {
         return Err(side_error(
             "recovery",
             "recovery must carry only the unexpired prior revocations",
@@ -1100,12 +1113,7 @@ fn check_recovery(
 
     // Every attached acceptance must verify; all required ones must be present.
     for entry in &fence.member_acceptances {
-        if !verify_domain(
-            &entry.signer,
-            &entry.sig,
-            DOMAIN_MEMBER_ACCEPT,
-            &payload,
-        ) {
+        if !verify_domain(&entry.signer, &entry.sig, DOMAIN_MEMBER_ACCEPT, &payload) {
             return Err(side_error(
                 "member_acceptance",
                 format!("member acceptance for {} does not verify", entry.signer),

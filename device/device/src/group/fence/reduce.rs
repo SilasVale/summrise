@@ -504,7 +504,10 @@ fn poisoned_invites(
 ) -> BTreeMap<String, (String, String)> {
     let mut invites: BTreeMap<String, (String, Option<String>, u64)> = BTreeMap::new();
     for (id, op) in ops {
-        if inspect_op_body(&op.payload).ok().is_some_and(|body| matches!(body, OpBody::Invite(_))) {
+        if inspect_op_body(&op.payload)
+            .ok()
+            .is_some_and(|body| matches!(body, OpBody::Invite(_)))
+        {
             if let Ok(OpBody::Invite(body)) = inspect_op_body(&op.payload) {
                 invites.insert(
                     id.clone(),
@@ -528,7 +531,10 @@ fn poisoned_invites(
         if invite_op.group_id != op.group_id || invite_op.fence_id != op.fence_id {
             continue;
         }
-        let witness_valid = base.admins.iter().any(|admin| admin == &body.witness.signer)
+        let witness_valid = base
+            .admins
+            .iter()
+            .any(|admin| admin == &body.witness.signer)
             && verify_invite_witness(
                 &body.witness,
                 &op.group_id,
@@ -819,15 +825,14 @@ fn apply_op(
             }
             // From here on the code was matched. Every rejection consumes the invite so a
             // rejected attempt can never leave it live for a fresh key to redeem (R3).
-            let reject = |work: &mut Work,
-                          reason: &'static str|
-             -> std::result::Result<Outcome, String> {
-                if let Some(invite) = work.invites.get_mut(&body.invite_id) {
-                    invite.consumed_by = Some(op.id.clone());
-                    invite.consumed_reason = Some(reason.to_owned());
-                }
-                Err(reason.to_owned())
-            };
+            let reject =
+                |work: &mut Work, reason: &'static str| -> std::result::Result<Outcome, String> {
+                    if let Some(invite) = work.invites.get_mut(&body.invite_id) {
+                        invite.consumed_by = Some(op.id.clone());
+                        invite.consumed_reason = Some(reason.to_owned());
+                    }
+                    Err(reason.to_owned())
+                };
             // The invite is the sole parent: every valid `member.add` for one invite
             // becomes ready together, so ascending record_id is the lowest-id winner.
             if op.parents.as_slice() != [body.invite_id.as_str()] {
