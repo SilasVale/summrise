@@ -1133,6 +1133,132 @@ export async function revokeFleetToken(id: string, fetchFn: FetchLike = defaultF
   return hostlessAction(`/api/group/tokens/${encodeURIComponent(id)}`, {}, fetchFn, "DELETE");
 }
 
+// ── Recovery anchor ceremony helpers (raw fence JSON ↔ base64url blob) ────────────────────────
+
+const RECOVERY_IMPORT_NOT_JSON =
+  "That looks like JSON but is not valid JSON. Paste the signed recovery fence JSON from anchor-sign, or the base64url recovery blob. Nothing was imported.";
+const RECOVERY_IMPORT_NOT_FENCE =
+  "That JSON is not a signed recovery fence. Paste the signed recovery fence JSON from anchor-sign, or the base64url recovery blob. Nothing was imported.";
+const RECOVERY_IMPORT_NOT_BLOB =
+  "That is neither a signed recovery fence JSON nor a base64url recovery blob. Paste the JSON file anchor-sign wrote, or the blob. Nothing was imported.";
+const BASE64URL_TEXT = /^[A-Za-z0-9_\-+/]+={0,2}$/;
+
+/** Encode UTF-8 JSON text the way the node's `decode_blob` expects (URL-safe, no padding). */
+function base64UrlEncodeUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Decode a base64url (or standard base64) UTF-8 blob; null when it is not decodable text. */
+function base64UrlDecodeUtf8(blob: string): string | null {
+  const text = blob.trim();
+  if (text === "" || !BASE64URL_TEXT.test(text)) return null;
+  const normalized = text.replace(/-/g, "+").replace(/_/g, "/");
+  if (normalized.length % 4 === 1) return null;
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let at = 0; at < binary.length; at += 1) bytes[at] = binary.charCodeAt(at);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export type RecoveryImportEncoding =
+  | { ok: true; blob: string; shape: "fence" | "wrapper" | "blob" }
+  | {
+      ok: false;
+      code: "recovery_import_json_invalid" | "recovery_import_not_fence" | "recovery_import_not_blob";
+      message: string;
+    };
+
+/**
+ * Normalize what the operator pastes into the Recovery import sheet into the `{blob}` body the
+ * node's `/api/group/recovery/import` decodes.
+ *
+ * `anchor-sign` writes a plain signed recovery fence JSON; the node expects base64url JSON (or a
+ * raw JSON body). The minimal compatible path is to UTF-8/base64url-encode a JSON fence here, so
+ * the wire body stays `{blob}` for every build. A recovery wrapper that already carries the chain
+ * proof (`{fence, genesis, fences}`) is encoded the same way, and a blob the operator already has
+ * is sent through unchanged. Malformed input is refused locally with a named sentence.
+ */
+export function encodeRecoveryImport(input: string): RecoveryImportEncoding {
+  const text = input.trim();
+  if (text === "") {
+    return { ok: false, code: "recovery_import_not_blob", message: RECOVERY_IMPORT_NOT_BLOB };
+  }
+  if (text.startsWith("{") || text.startsWith("[")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, code: "recovery_import_json_invalid", message: RECOVERY_IMPORT_NOT_JSON };
+    }
+    const object = isObject(parsed) ? parsed : null;
+    const wrapped = object !== null && isObject(object.fence) ? object.fence : null;
+    const wrapper = wrapped !== null && (isObject(wrapped.snapshot) || typeof wrapped.id === "string");
+    const fence = object !== null && isObject(object.snapshot);
+    if (object === null || (!wrapper && !fence)) {
+      return { ok: false, code: "recovery_import_not_fence", message: RECOVERY_IMPORT_NOT_FENCE };
+    }
+    return {
+      ok: true,
+      blob: base64UrlEncodeUtf8(JSON.stringify(parsed)),
+      shape: wrapper ? "wrapper" : "fence"
+    };
+  }
+  if (!BASE64URL_TEXT.test(text) || text.replace(/=+$/, "").length % 4 === 1) {
+    return { ok: false, code: "recovery_import_not_blob", message: RECOVERY_IMPORT_NOT_BLOB };
+  }
+  return { ok: true, blob: text, shape: "blob" };
+}
+
+export type RecoveryHeadJson =
+  | { ok: true; json: string; fenceId: string | null }
+  | { ok: false; message: string };
+
+/**
+ * Decode the `recovery_head` export blob into the plain canonical-head fence JSON that
+ * `anchor-sign --prev-fence` and `anchor-prepare` take. The page only decodes public data; the
+ * anchor seed never enters this path.
+ */
+export function recoveryHeadJsonFromBlob(blob: string): RecoveryHeadJson {
+  const text = base64UrlDecodeUtf8(blob);
+  if (text === null) {
+    return {
+      ok: false,
+      message:
+        "The exported head blob could not be decoded on this page. Copy the blob and decode it offline as JSON, or export again from an honest member."
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      ok: false,
+      message: "The exported head blob did not contain JSON. Copy the blob and decode it offline, or export again."
+    };
+  }
+  const object = isObject(parsed) ? parsed : null;
+  const fence = object === null ? null : isObject(object.fence) ? object.fence : isObject(object.snapshot) ? object : null;
+  if (fence === null) {
+    return {
+      ok: false,
+      message: "The exported head blob did not carry a head fence. Copy the blob and decode it offline, or export again."
+    };
+  }
+  return {
+    ok: true,
+    json: `${JSON.stringify(fence, null, 2)}\n`,
+    fenceId: typeof fence.id === "string" ? fence.id : null
+  };
+}
+
 export async function exportRecovery(fetchFn: FetchLike = defaultFetch): Promise<HostlessRead<RecoveryExport>> {
   const answer = await hostlessRaw("/api/group/recovery/export", { method: "POST", body: JSON.stringify({}) }, fetchFn, GROUP_ACTION_REQUEST_MS);
   if (answer.kind !== "ok") return answer;
@@ -1144,10 +1270,19 @@ export async function exportRecovery(fetchFn: FetchLike = defaultFetch): Promise
 }
 
 export async function importRecovery(
-  blob: string,
+  input: string,
   fetchFn: FetchLike = defaultFetch
 ): Promise<HostlessRead<RecoveryImportResult>> {
-  const answer = await hostlessRaw("/api/group/recovery/import", { method: "POST", body: JSON.stringify({ blob }) }, fetchFn, GROUP_ACTION_REQUEST_MS);
+  const encoded = encodeRecoveryImport(input);
+  if (!encoded.ok) {
+    return { kind: "failed", status: 0, reason: encoded.message, code: encoded.code, retryAfterMs: null };
+  }
+  const answer = await hostlessRaw(
+    "/api/group/recovery/import",
+    { method: "POST", body: JSON.stringify({ blob: encoded.blob }) },
+    fetchFn,
+    GROUP_ACTION_REQUEST_MS
+  );
   if (answer.kind !== "ok") return answer;
   return { kind: "ok", value: parseRecoveryImport(answer.value) };
 }

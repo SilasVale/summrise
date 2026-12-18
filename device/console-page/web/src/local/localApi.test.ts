@@ -11,6 +11,7 @@ import {
   createGroup,
   createInvite,
   declineProposal,
+  encodeRecoveryImport,
   exportRecovery,
   groupErrorOf,
   groupAction,
@@ -41,6 +42,7 @@ import {
   readHostlessTokens,
   readLocalSnapshot,
   readLocalToolList,
+  recoveryHeadJsonFromBlob,
   removeMachine,
   renameGroup,
   revokeFleetToken,
@@ -834,6 +836,93 @@ describe("hostless action adapters", () => {
     expect(accepted.kind).toBe("ok");
     if (accepted.kind === "ok") expect(accepted.value.accepted).toBe(true);
     expect(JSON.parse(String(acceptFn.mock.calls[0]![1]?.body))).toEqual({ fence_id: FENCE });
+  });
+
+  it("normalizes raw signed recovery fence JSON and chain-proof wrappers into blob bodies", async () => {
+    const fence = {
+      id: FENCE,
+      group_id: PEER,
+      kind: "fence",
+      reason: "recovery",
+      generation: 5,
+      prev_fence: ANCHOR,
+      snapshot: { epoch: 3, name: "home", members: [DEVICE], admins: [DEVICE], tokens: [], revocations: [] }
+    };
+    const importFn = vi.fn<FetchLike>(async () =>
+      reply(200, { applied: false, state: "awaiting_acceptance", fence_id: FENCE, needs_acceptance_from: [] })
+    );
+    // The plain signed fence JSON `anchor-sign --out` writes, pretty-printed with a trailing newline.
+    const raw = await importRecovery(`${JSON.stringify(fence, null, 2)}\n`, importFn);
+    expect(raw.kind).toBe("ok");
+    const rawBody = JSON.parse(String(importFn.mock.calls[0]![1]?.body)) as { blob: string };
+    expect(Object.keys(rawBody)).toEqual(["blob"]);
+    expect(JSON.parse(Buffer.from(rawBody.blob, "base64url").toString("utf8"))).toEqual(fence);
+
+    // Non-ASCII JSON (a group name) survives the UTF-8 base64url round trip.
+    const unicodeFence = { ...fence, snapshot: { ...fence.snapshot, name: "小组" } };
+    await importRecovery(JSON.stringify(unicodeFence), importFn);
+    const unicodeBody = JSON.parse(String(importFn.mock.calls[1]![1]?.body)) as { blob: string };
+    expect(JSON.parse(Buffer.from(unicodeBody.blob, "base64url").toString("utf8"))).toEqual(unicodeFence);
+
+    // A wrapper carrying the chain proof for a fresh machine (`{fence, genesis, fences}`) encodes as-is.
+    const wrapper = { fence, genesis: { id: "0".repeat(64), group_id: PEER }, fences: [{ id: ANCHOR, group_id: PEER }] };
+    const wrapped = await importRecovery(JSON.stringify(wrapper), importFn);
+    expect(wrapped.kind).toBe("ok");
+    const wrappedBody = JSON.parse(String(importFn.mock.calls[2]![1]?.body)) as { blob: string };
+    expect(JSON.parse(Buffer.from(wrappedBody.blob, "base64url").toString("utf8"))).toEqual(wrapper);
+  });
+
+  it("refuses malformed recovery import input locally with a named error and no request", async () => {
+    const importFn = vi.fn<FetchLike>(async () => reply(200, { applied: true }));
+    const cases: [string, string, RegExp][] = [
+      ["{not json", "recovery_import_json_invalid", /not valid JSON/],
+      ['{"hello":"world"}', "recovery_import_not_fence", /not a signed recovery fence/],
+      ['{"fence":{"bad":"shape"}}', "recovery_import_not_fence", /not a signed recovery fence/],
+      ["not a recovery blob!", "recovery_import_not_blob", /neither a signed recovery fence JSON nor a base64url recovery blob/],
+      ["", "recovery_import_not_blob", /neither a signed recovery fence JSON nor a base64url recovery blob/]
+    ];
+    for (const [input, code, pattern] of cases) {
+      const result = await importRecovery(input, importFn);
+      expect(result.kind, input).toBe("failed");
+      if (result.kind === "failed") {
+        expect(result.code, input).toBe(code);
+        expect(result.reason, input).toMatch(pattern);
+        expect(result.status, input).toBe(0);
+      }
+    }
+    expect(importFn).not.toHaveBeenCalled();
+  });
+
+  it("decodes an export blob into the plain canonical-head fence JSON the CLI takes", () => {
+    const fence = { id: FENCE, group_id: PEER, generation: 4, snapshot: { epoch: 2, name: "home", members: [DEVICE] } };
+    const envelope = { v: 1, kind: "recovery_head", fence, genesis: { id: "0".repeat(64) }, fences: [], created_ms: 1 };
+    const blob = Buffer.from(JSON.stringify(envelope)).toString("base64url");
+    const decoded = recoveryHeadJsonFromBlob(blob);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(JSON.parse(decoded.json)).toEqual(fence);
+      expect(decoded.fenceId).toBe(fence.id);
+      expect(decoded.json.endsWith("\n")).toBe(true);
+    }
+    expect(recoveryHeadJsonFromBlob("not base64!").ok).toBe(false);
+    const jsonWithoutFence = Buffer.from(JSON.stringify({ kind: "recovery_head", chain: [] })).toString("base64url");
+    expect(recoveryHeadJsonFromBlob(jsonWithoutFence).ok).toBe(false);
+    const notJson = Buffer.from("not json").toString("base64url");
+    expect(recoveryHeadJsonFromBlob(notJson).ok).toBe(false);
+  });
+
+  it("classifies inputs without sending and names blob-shaped inputs as blobs", () => {
+    const fence = { snapshot: { epoch: 2 } };
+    const raw = encodeRecoveryImport(JSON.stringify(fence));
+    expect(raw.ok && raw.shape).toBe("fence");
+    const wrapper = encodeRecoveryImport(JSON.stringify({ fence: { id: FENCE, snapshot: { epoch: 2 } } }));
+    expect(wrapper.ok && wrapper.shape).toBe("wrapper");
+    const blob = encodeRecoveryImport("cmVjb3Zlcnk");
+    expect(blob.ok).toBe(true);
+    if (blob.ok) {
+      expect(blob.blob).toBe("cmVjb3Zlcnk");
+      expect(blob.shape).toBe("blob");
+    }
   });
 
   it("clamps the sync wait and surfaces a join refusal as a named error", async () => {

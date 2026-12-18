@@ -18,6 +18,12 @@ import {
   reply,
   stubClipboard
 } from "./LocalGroupTestKit";
+import {
+  ANCHOR_HEAD_COMMAND,
+  ANCHOR_PREPARE_COMMAND,
+  ANCHOR_SIGN_COMMAND,
+  ANCHOR_VERIFY_COMMAND
+} from "./LocalGroupShared";
 
 const HEAD = {
   fence_id: FENCE_1,
@@ -49,8 +55,52 @@ const CONFLICT = {
   ]
 };
 
+/** The canonical head fence the offline tools take (`anchor-prepare` / `anchor-sign --prev-fence`). */
+const HEAD_FENCE = {
+  id: FENCE_1,
+  group_id: GROUP_ID,
+  generation: 4,
+  snapshot: { epoch: 2, name: "Local", members: [DEV_A], admins: [DEV_A], anchor_pubkey: ANCHOR_PUB, tokens: [], revocations: [] }
+};
+
+/** The plain signed recovery fence `anchor-sign` writes. */
+const SIGNED_FENCE = {
+  id: FENCE_2,
+  group_id: GROUP_ID,
+  kind: "fence",
+  reason: "recovery",
+  generation: 5,
+  prev_fence: FENCE_1,
+  snapshot: { epoch: 3, name: "Local", members: [DEV_A, DEV_B], admins: [DEV_A], anchor_pubkey: ANCHOR_PUB, tokens: [], revocations: [] }
+};
+
+function b64url(value: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function unb64url(blob: string): string {
+  const normalized = blob.replace(/-/g, "+").replace(/_/g, "/");
+  return atob(normalized + "=".repeat((4 - (normalized.length % 4)) % 4));
+}
+
+const EXPORT_ENVELOPE = {
+  v: 1,
+  kind: "recovery_head",
+  group_id: GROUP_ID,
+  group_name: "Local",
+  anchor_pubkey: ANCHOR_PUB,
+  fence: HEAD_FENCE,
+  genesis: { id: "0".repeat(64), group_id: GROUP_ID },
+  fences: [],
+  chain: [FENCE_1],
+  created_ms: NOW_MS
+};
+
 const EXPORTED = {
-  blob: "ZXhwb3J0ZWQtaGVhZA",
+  blob: b64url(EXPORT_ENVELOPE),
   kind: "recovery_head",
   created_ms: NOW_MS,
   head: HEAD,
@@ -58,6 +108,8 @@ const EXPORTED = {
   group_id: GROUP_ID,
   group_name: "Local"
 };
+
+const EXPORTED_HEAD_JSON = `${JSON.stringify(HEAD_FENCE, null, 2)}\n`;
 
 const ADMIN = parsedStatus({ admins: [DEV_A] });
 
@@ -96,7 +148,15 @@ describe("recovery facts and anchor", () => {
     expect(hook("[data-lf-recovery-head]")).toHaveTextContent("Local");
     expect(document.body.textContent).toMatch(/The page never holds the anchor private key\./);
     expect(document.body.textContent).toMatch(/Only an anchor-signed recovery change can resolve a deadlock or reset members and admins; admin quorum cannot rotate the anchor\./);
-    expect(document.body.textContent).toMatch(/anchor-sign/);
+    // The offline ceremony names the real producer/signer/verifier order; anchor-sign only signs.
+    const text = document.body.textContent ?? "";
+    for (const command of [ANCHOR_HEAD_COMMAND, ANCHOR_PREPARE_COMMAND, ANCHOR_SIGN_COMMAND, ANCHOR_VERIFY_COMMAND]) {
+      expect(text).toContain(command);
+    }
+    expect(hook("[data-lf-anchor-flow]")).toHaveTextContent(/anchor-head.*anchor-prepare.*anchor-sign.*anchor-verify/);
+    expect(hook("[data-lf-recovery-flow]")).toHaveTextContent(/anchor-prepare builds the unsigned recovery fence; anchor-sign only signs that prepared proposal; anchor-verify checks the signed fence/);
+    expect(text).not.toMatch(/build and sign the recovery change/);
+    expect(text).not.toMatch(/anchor-sign builds the fence/);
     expect(screen.getAllByRole("link", { name: /Offline anchor tool and runbook/ })[0].getAttribute("href")).toContain("QUICKSTART.md");
     expect(document.querySelectorAll("input")).toHaveLength(0);
     for (const field of Array.from(document.querySelectorAll("textarea"))) {
@@ -142,7 +202,9 @@ describe("recovery facts and anchor", () => {
       fetchFn
     });
     await waitFor(() => expect(hook("[data-lf-recovery-needed='true']")).toHaveTextContent(/The admins needed for this change are lost or offline/));
-    expect(document.body.textContent).toMatch(/Export the recovery head, sign it with the anchor offline, and import the signed change\./);
+    expect(document.body.textContent).toMatch(
+      /Export the canonical head JSON under Recovery, prepare and sign a recovery proposal offline with the anchor tools, and import the signed change\./
+    );
   });
 
   it("says break-glass recovery is unavailable when no anchor is on record, and disables export", async () => {
@@ -197,7 +259,7 @@ describe("recovery facts and anchor", () => {
 });
 
 describe("export the recovery head", () => {
-  it("exports a head blob, offers copy, keeps it in memory only and logs nothing", async () => {
+  it("exports the plain head fence JSON and the blob, offers copy and download, keeps it in memory only and logs nothing", async () => {
     const clipboard = stubClipboard();
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -211,10 +273,20 @@ describe("export the recovery head", () => {
       await waitFor(() => expect(hook("[data-lf-recovery-exported]")).toBeInTheDocument());
       expect(calls.find((call) => call.url === "/api/group/recovery/export")?.body).toEqual({});
       expect(hook("[data-lf-recovery-exported]")).toHaveTextContent(/head 111111111111/);
-      expect(document.querySelector("[data-lf-recovery-blob]")).toHaveValue("ZXhwb3J0ZWQtaGVhZA");
+      // The plain canonical-head fence JSON is decoded from the blob for anchor-prepare / --prev-fence.
+      expect(hook("[data-lf-recovery-head-json]")).toHaveValue(EXPORTED_HEAD_JSON);
+      expect(JSON.parse((hook("[data-lf-recovery-head-json]") as HTMLTextAreaElement).value)).toEqual(HEAD_FENCE);
+      const download = hook("[data-lf-recovery-head-download]");
+      expect(download).toHaveAttribute("download", "canonical-head.json");
+      expect(download.getAttribute("href")).toContain("data:application/json");
+      expect(decodeURIComponent((download.getAttribute("href") ?? "").split(",")[1] ?? "")).toBe(EXPORTED_HEAD_JSON);
+      expect(document.querySelector("[data-lf-recovery-blob]")).toHaveValue(EXPORTED.blob);
+      expect(document.body.textContent).toMatch(/Copy the plain head JSON for anchor-prepare\/anchor-sign/);
       expect(document.body.textContent).toMatch(/Move this blob to the offline anchor medium/);
+      fireEvent.click(screen.getByRole("button", { name: "Copy head JSON" }));
+      await waitFor(() => expect(clipboard.written).toEqual([EXPORTED_HEAD_JSON]));
       fireEvent.click(screen.getByRole("button", { name: "Copy head blob" }));
-      await waitFor(() => expect(clipboard.written).toEqual(["ZXhwb3J0ZWQtaGVhZA"]));
+      await waitFor(() => expect(clipboard.written).toEqual([EXPORTED_HEAD_JSON, EXPORTED.blob]));
       expect(harness.onChanged).not.toHaveBeenCalled();
       expect(setItem).not.toHaveBeenCalled();
       expect(localStorage.length).toBe(0);
@@ -222,6 +294,29 @@ describe("export the recovery head", () => {
     } finally {
       clipboard.restore();
     }
+  });
+
+  it("shows a named decode failure when the exported blob is malformed, while still offering the blob", async () => {
+    const { fetchFn } = recoveryRoutes(BASE_VIEW, {
+      "POST /api/group/recovery/export": () => reply(200, { ...EXPORTED, blob: "not base64!" })
+    });
+    renderPanel({ view: "recovery", status: ADMIN, fetchFn });
+    await waitFor(() => expect(hook("[data-lf-recovery-export]")).toBeEnabled());
+    fireEvent.click(hook("[data-lf-recovery-export]"));
+    await waitFor(() => expect(hook("[data-lf-recovery-head-json-error]")).toHaveTextContent(/could not be decoded on this page/));
+    expect(document.querySelector("[data-lf-recovery-head-json]")).toBeNull();
+    expect(hook("[data-lf-recovery-blob]")).toHaveValue("not base64!");
+  });
+
+  it("shows a named decode failure when the exported blob is JSON without a head fence", async () => {
+    const { fetchFn } = recoveryRoutes(BASE_VIEW, {
+      "POST /api/group/recovery/export": () => reply(200, { ...EXPORTED, blob: b64url({ kind: "recovery_head", chain: [] }) })
+    });
+    renderPanel({ view: "recovery", status: ADMIN, fetchFn });
+    await waitFor(() => expect(hook("[data-lf-recovery-export]")).toBeEnabled());
+    fireEvent.click(hook("[data-lf-recovery-export]"));
+    await waitFor(() => expect(hook("[data-lf-recovery-head-json-error]")).toHaveTextContent(/did not carry a head fence/));
+    expect(document.querySelector("[data-lf-recovery-head-json]")).toBeNull();
   });
 
   it("offers Retry after a 503 storage_error on export", async () => {
@@ -270,6 +365,103 @@ describe("export the recovery head", () => {
 });
 
 describe("import a signed recovery change", () => {
+  it("wraps a pasted signed fence JSON as a blob, posts {blob}, applies it and refreshes", async () => {
+    const { fetchFn, calls } = recoveryRoutes(BASE_VIEW, {
+      "POST /api/group/recovery/import": () =>
+        reply(200, {
+          applied: true,
+          state: "applied",
+          fence_id: FENCE_2,
+          generation: 5,
+          epoch: 3,
+          joined: true,
+          removed: false,
+          needs_acceptance_from: [],
+          group: { id: GROUP_ID, name: "Local" }
+        })
+    });
+    const harness = renderPanel({ view: "recovery", status: ADMIN, fetchFn });
+    // The exact plain file `anchor-sign --out` writes, pretty-printed with a trailing newline.
+    fireEvent.change(screen.getByLabelText("Signed recovery change"), {
+      target: { value: `${JSON.stringify(SIGNED_FENCE, null, 2)}\n` }
+    });
+    fireEvent.click(hook("[data-lf-recovery-import]"));
+    await waitFor(() => {
+      const posted = calls.find((call) => call.url === "/api/group/recovery/import");
+      expect(posted).toBeDefined();
+      const body = posted?.body as { blob: string };
+      expect(Object.keys(body)).toEqual(["blob"]);
+      expect(JSON.parse(unb64url(body.blob))).toEqual(SIGNED_FENCE);
+    });
+    await waitFor(() => expect(hook("[data-lf-recovery-applied]")).toHaveTextContent(/Recovery change applied\. This machine is back in the group/));
+    expect(hook("[data-lf-recovery-result]")).toHaveAttribute("data-lf-recovery-import-state", "applied");
+    expect(screen.getByLabelText("Signed recovery change")).toHaveValue("");
+    expect(harness.onChanged).toHaveBeenCalled();
+  });
+
+  it("accepts a chain-proof wrapper JSON (signed fence + genesis + fences) for a fresh machine", async () => {
+    const wrapper = {
+      fence: SIGNED_FENCE,
+      genesis: { id: "0".repeat(64), group_id: GROUP_ID },
+      fences: [{ id: FENCE_1, group_id: GROUP_ID, generation: 4 }]
+    };
+    const { fetchFn, calls } = recoveryRoutes(BASE_VIEW, {
+      "POST /api/group/recovery/import": () =>
+        reply(200, {
+          applied: false,
+          state: "awaiting_acceptance",
+          fence_id: FENCE_2,
+          generation: 5,
+          epoch: 3,
+          joined: false,
+          needs_acceptance_from: [{ id: DEV_A, name: "workshop" }]
+        })
+    });
+    renderPanel({ view: "recovery", status: localOnlyStatus(), fetchFn });
+    fireEvent.change(screen.getByLabelText("Signed recovery change"), { target: { value: JSON.stringify(wrapper) } });
+    fireEvent.click(hook("[data-lf-recovery-import]"));
+    await waitFor(() => {
+      const posted = calls.find((call) => call.url === "/api/group/recovery/import");
+      const body = posted?.body as { blob: string };
+      expect(JSON.parse(unb64url(body.blob))).toEqual(wrapper);
+    });
+    await waitFor(() => expect(hook("[data-lf-recovery-awaiting]")).toHaveTextContent(/waiting for acceptance from: workshop/));
+  });
+
+  it.each([
+    ["{not json", /looks like JSON but is not valid JSON/],
+    ['{"hello":"world"}', /not a signed recovery fence/],
+    ['{"fence":{"bad":"shape"}}', /not a signed recovery fence/],
+    ["not a recovery blob!", /neither a signed recovery fence JSON nor a base64url recovery blob/]
+  ])("refuses malformed recovery input %s locally and posts nothing", async (value, pattern) => {
+    const { fetchFn, calls } = recoveryRoutes(BASE_VIEW);
+    renderPanel({ view: "recovery", status: ADMIN, fetchFn });
+    fireEvent.change(screen.getByLabelText("Signed recovery change"), { target: { value } });
+    fireEvent.click(hook("[data-lf-recovery-import]"));
+    await waitFor(() => expect(hook("[data-lf-group-error='recovery-error']")).toHaveTextContent(pattern));
+    expect(calls.filter((call) => call.url === "/api/group/recovery/import")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(document.querySelector("[data-lf-recovery-result]")).toBeNull();
+    // The pasted text stays so the operator can correct it.
+    expect(screen.getByLabelText("Signed recovery change")).toHaveValue(value);
+  });
+
+  it("explains that a fresh machine needs a chain-proof blob, not just the signed fence JSON", async () => {
+    const { fetchFn } = recoveryRoutes(BASE_VIEW, {
+      "POST /api/group/recovery/import": () =>
+        failReply(400, "invalid_recovery_blob", "this machine has no group state and the blob carries no chain proof")
+    });
+    renderPanel({ view: "recovery", status: localOnlyStatus(), fetchFn });
+    fireEvent.change(screen.getByLabelText("Signed recovery change"), { target: { value: JSON.stringify(SIGNED_FENCE) } });
+    fireEvent.click(hook("[data-lf-recovery-import]"));
+    await waitFor(() =>
+      expect(hook("[data-lf-group-error='recovery-error']")).toHaveTextContent(
+        /This machine has no group state yet, so a raw signed fence alone cannot be verified here\. Paste the base64url recovery blob that carries the chain proof from the anchor operator, or join with a fresh invite\. Nothing was applied\./
+      )
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("applies a signed change, reports applied and refreshes", async () => {
     const { fetchFn, calls } = recoveryRoutes(BASE_VIEW, {
       "POST /api/group/recovery/import": () =>
