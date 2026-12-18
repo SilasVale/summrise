@@ -3414,7 +3414,6 @@ async fn production_backend_exports_epoch_proof_and_a_lagging_target_advances() 
     assert_eq!(mapped.code, "stale_epoch");
     assert_eq!(mapped.cause, Some("target_behind"));
 
-    crate::group::hostless::clear_installed();
     let _ = std::fs::remove_dir_all(&data);
 }
 
