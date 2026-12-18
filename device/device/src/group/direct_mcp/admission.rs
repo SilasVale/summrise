@@ -517,9 +517,9 @@ fn admit_fleet_token(
 /// Extract the bounded audit hints from an epoch-proof frame: verify shape and parse through the
 /// slice-1 record codec; the node's ledger is the only verifier of signatures/quorum.
 /// Parse the caller-supplied epoch-proof array up to [`MAX_EPOCH_PROOF_RECORDS`]. Order and
-/// contents are untrusted here: the target's `mcp_call` sorts records by generation, refuses
-/// duplicate generations, and never infers a no-op from caller order before the ledger merges or
-/// skips (review R8).
+/// contents are untrusted here: the target's `mcp_call` requires strictly increasing generation
+/// order, refuses unordered or duplicate-generation proofs before any skip/merge, and never
+/// infers a no-op from caller order (review R8).
 pub fn parse_epoch_proof(proof: &[Value]) -> Result<Vec<fence::FenceRecord>, DirectError> {
     if proof.is_empty() || proof.len() > MAX_EPOCH_PROOF_RECORDS {
         return Err(stale_epoch());

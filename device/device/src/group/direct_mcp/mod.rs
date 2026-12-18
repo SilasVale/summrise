@@ -341,9 +341,9 @@ pub trait DirectBackend: Send + Sync {
 
     /// Verify and merge caller-carried canonical fence copies through the node's ledger; returns
     /// the new canonical view. A proof that does not advance the canonical head is refused.
-    /// Callers pass records sorted by generation (duplicate generations are refused before this
-    /// call; review R8); implementations verify the record contents/signatures themselves and
-    /// must not treat record order as authority.
+    /// Callers pass records in strictly increasing generation order; unordered/duplicate-generation
+    /// proofs are refused before this call (review R8). Implementations verify the record
+    /// contents/signatures themselves and must not treat record order as authority.
     fn merge_epoch_proof<'a>(
         &'a self,
         proof: Vec<fence::FenceRecord>,

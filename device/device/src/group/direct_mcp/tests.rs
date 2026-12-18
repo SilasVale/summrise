@@ -4083,8 +4083,9 @@ async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
     );
     assert!(!net.view(&peer).snapshot.members.contains(&owner));
 
-    // Reordered [removal(gen4), head(gen3)]: the highest-generation record is not the target
-    // head, so the skip must not fire; it goes through merge and is refused not_a_member.
+    // Reordered [removal(gen4), head(gen3)]: not a canonical chain order, so it is refused as a
+    // closed proof error before any skip or merge — the caller is not admitted, nothing executes,
+    // and the target state is untouched.
     let (net, owner, peer, a, b) = setup();
     *a.backend.proof.lock().unwrap() = vec![removal.clone(), head.clone()];
     *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
@@ -4096,8 +4097,8 @@ async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
         &tool_call(1101, "files.list", json!({})),
     )
     .await
-    .expect_err("a reordered removal proof must not be skipped");
-    blocked(&failure, "not_a_member");
+    .expect_err("a reordered removal proof must not be skipped or merged");
+    blocked(&failure, "stale_epoch");
     assert!(
         b.executor.calls().is_empty(),
         "the reordered proof never executes"
@@ -4105,15 +4106,20 @@ async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
     assert_eq!(net.view(&peer).epoch, 3, "no epoch advance");
     assert_eq!(
         net.view(&peer).fence_id,
-        id("95"),
-        "the merged removal became the head"
+        id("97"),
+        "no state change for an unordered proof"
+    );
+    assert!(
+        net.view(&peer).snapshot.members.contains(&owner),
+        "membership is untouched by a refused unordered proof"
     );
 
-    // Forged head-id stub hiding the higher-generation removal: still merged/refused.
+    // Forged head-id stub hiding the higher-generation removal in the same unordered position:
+    // refused before the ledger, nothing executes, no state change.
     let (net, owner, peer, a, b) = setup();
     let mut stub = head.clone();
     stub.id = id("97"); // the target's public head id, forged onto a stub record
-    *a.backend.proof.lock().unwrap() = vec![removal.clone(), stub];
+    *a.backend.proof.lock().unwrap() = vec![removal.clone(), stub.clone()];
     *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
     let failure = call_page(
         net.backend(&owner),
@@ -4124,15 +4130,43 @@ async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
     )
     .await
     .expect_err("a head-id stub must not hide a higher-generation removal");
-    blocked(&failure, "not_a_member");
+    blocked(&failure, "stale_epoch");
     assert!(
         b.executor.calls().is_empty(),
         "the stub-hidden proof never executes"
     );
     assert_eq!(net.view(&peer).epoch, 3);
+    assert_eq!(net.view(&peer).fence_id, id("97"), "no state change");
+    assert!(net.view(&peer).snapshot.members.contains(&owner));
 
-    // The same reordered proof on a target with no pending removal is no longer skipped: it goes
-    // through the ledger, which rejects it as a closed stale_epoch refusal with no state change.
+    // The stub placed ahead of the removal in canonical order is not a shortcut either: the
+    // proof is ordered, so the ledger merge runs and refuses the removed caller.
+    let (net, owner, peer, a, b) = setup();
+    *a.backend.proof.lock().unwrap() = vec![stub, removal.clone()];
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1106, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a head-id stub before the removal still merges the removal");
+    blocked(&failure, "not_a_member");
+    assert!(
+        b.executor.calls().is_empty(),
+        "the stub-before-removal proof never executes"
+    );
+    assert_eq!(net.view(&peer).epoch, 3);
+    assert_eq!(
+        net.view(&peer).fence_id,
+        id("95"),
+        "the removal became the head"
+    );
+
+    // The same reordered proof on a target with no pending removal is refused the same way as a
+    // closed stale_epoch error with no state change (it is never skipped).
     let (net, owner, peer, a, b) = setup();
     *a.backend.proof.lock().unwrap() = vec![removal.clone(), head.clone()];
     let failure = call_page(
@@ -4143,7 +4177,7 @@ async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
         &tool_call(1103, "files.list", json!({})),
     )
     .await
-    .expect_err("a reordered proof goes through the ledger");
+    .expect_err("a reordered proof is refused before the ledger");
     blocked(&failure, "stale_epoch");
     assert!(b.executor.calls().is_empty());
     assert_eq!(net.view(&peer).epoch, 3);

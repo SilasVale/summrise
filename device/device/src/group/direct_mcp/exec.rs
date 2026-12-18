@@ -347,9 +347,10 @@ impl DirectTarget {
         // strictly older than the target — is skipped before the merge budget and before the
         // node's action lock. In steady state every call carries such a proof, so only genuinely
         // new/differing proofs (a lagging target, or a same-epoch removal fence) are merged and
-        // counted. The skip decision never trusts caller order (review R8): records are sorted by
-        // generation first, duplicate generations are refused, and the highest-generation record
-        // must match the target's own head before anything is skipped.
+        // counted. The skip decision never trusts caller order (review R8): a canonical proof is
+        // strictly increasing in generation (oldest first, newest last); anything else is refused
+        // as a closed proof error before any skip or merge, so a reordered `[removal(gen+1),
+        // head(gen)]` proof cannot bypass the removal merge and leaves the target state untouched.
         let proof_present = parsed
             .epoch_proof
             .as_deref()
@@ -374,7 +375,7 @@ impl DirectTarget {
                 .await;
                 return Err(error);
             };
-            let mut records = match parse_epoch_proof(proof) {
+            let records = match parse_epoch_proof(proof) {
                 Ok(records) => records,
                 Err(error) => {
                     let error = proof_direction(parsed.epoch, view.epoch, &error.message);
@@ -391,14 +392,14 @@ impl DirectTarget {
                     return Err(error);
                 }
             };
-            // R8: caller order is untrusted. Normalise by generation before the ledger sees the
-            // proof (the ledger still verifies envelopes, parent links and signatures), and refuse
-            // duplicate generations, which cannot be one canonical chain. The no-op skip below
-            // then reasons about the highest-generation record, never the caller's last position:
-            // a reordered `[removal(gen+1), head(gen)]` proof has a newest record that is not the
-            // target's head and goes through the merge/refusal path; a forged head-id stub hiding
-            // a higher-generation record cannot short-circuit it.
-            records.sort_by_key(|record| record.generation);
+            // R8: caller order is untrusted. A canonical chain is strictly increasing in
+            // generation (oldest first, newest last). Do not sort or reinterpret an unordered
+            // proof before deciding to skip/merge: refuse it as a closed stale_epoch error before
+            // any ledger work. A reordered `[removal(gen+1), head(gen)]` proof or a head-id stub
+            // hiding a higher-generation record therefore neither skips the removal merge nor
+            // mutates the target; the ledger only ever receives a strictly ordered chain and
+            // still verifies envelopes, parent links and signatures. Duplicate generations are
+            // refused by the same strict-order check.
             if !records
                 .windows(2)
                 .all(|pair| pair[0].generation < pair[1].generation)
@@ -406,7 +407,7 @@ impl DirectTarget {
                 let error = proof_direction(
                     parsed.epoch,
                     view.epoch,
-                    "the epoch proof is not a strictly ordered canonical chain",
+                    "the epoch proof is not in canonical chain order (strictly increasing generation, newest last)",
                 );
                 self.record_raw_refusal(
                     peer,
