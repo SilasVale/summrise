@@ -1,14 +1,17 @@
-# Hostless (decentralized) group architecture — proposal (DRAFT)
+# Hostless (decentralized) group architecture — approved design (2026-12-18)
 
-**Status: DRAFT for independent review and operator approval (2026-12-18). Not approved, not
-implemented.** The approved fixed-host architecture, the published `v2.2.0` tag/mirror and the
-running 2.2.0 canary are unchanged. On operator approval this record supersedes the fixed
-"one group host" parts of
-[2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md);
-the local-first page, private mesh, one data plane, no public console/vendor dependency and no
-sign-in stay as approved. Product copy in [../PRODUCT.md](../PRODUCT.md) is not edited until this
-proposal is approved. Operator decision (2026-12-18): **keep Electron and the embedded React page
-unchanged in this cycle**; no Rune UI/Tauri/native-UI rewrite is bundled with hostless group work.
+**Status: APPROVED for implementation by the operator on 2026-12-18** (after two independent
+reviews and two narrow re-check rounds reporting no remaining approval blockers). Implementation
+is in progress starting with Slice 1; **not yet implemented or validated**. The operator
+confirmed all 13 decisions in §13. This record supersedes the fixed "one group host" parts of
+[2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md)
+as the design for the post-2.2.0 hostless candidate; the shipped 2.2.0 runtime, its published
+`v2.2.0` tag/mirror and the running canary stay unchanged until the replacement is proven and
+migrated. The local-first page, private mesh, one data plane, no public console/vendor
+dependency and no sign-in stay as approved. Product copy in
+[../PRODUCT.md](../PRODUCT.md) may now be changed in the approved copy slice (not Slice 1).
+Operator decision (2026-12-18): **keep Electron and the embedded React page unchanged in this
+cycle**; no Rune UI/Tauri/native-UI rewrite is bundled with hostless group work.
 
 Two independent reviews (security/distributed-systems and product/implementation-fit) and two
 narrow re-check rounds reviewed this record on 2026-12-18. The first round's blockers (hard
@@ -18,8 +21,8 @@ record-id conflict arbitration, anchor scope/rotation, pre-removal invite re-adm
 resolved; the final delta re-checks report **no remaining approval blockers**. Non-blocking
 pins from the delta checks (re-fold on conflicting fences, canonical-head source for anchor
 recovery, page deadlock state, `/mcp/all` vs `/api/group/mcp`, token-scope copy) are applied.
-**Operator approval is still pending; this draft is not approved and not implemented.** The
-review record and remaining operator decisions are in §13–§14.
+**Operator approval was recorded on 2026-12-18 (§13–§14); implementation has started with Slice
+1, subject to its independent security review before merge.**
 
 ## 1. Intent
 
@@ -931,7 +934,28 @@ the state core happens before/during slice 1, not at the end):
   review sign-offs (state core + final);
   operator approval recorded before implementation.
 
-## 13. Open operator decisions before implementation
+## 13. Operator decisions (resolved 2026-12-18)
+
+The operator confirmed the approach and all 13 decisions one by one on 2026-12-18; the choices
+below are binding for implementation. The original decision brief is kept in §13.1 for context.
+
+| # | Decision | Operator choice (2026-12-18) |
+|---|---|---|
+| 1 | Approach | **Approve B**: fenced checkpoints + direct peer MCP, with the revisions in this record. |
+| 2 | Admin count and quorum | **3 admins: hub + 9VH + 84T.** Promote 9VH and 84T on the 2.2.0 host before migration. Quorum/conflict/anchor rules as in §6.2/§9 (at most one removal per fence; `q(A)` from non-targets; leave includes leaver; same-eligible tie by `record_id`; different eligible sets deadlock until anchor; sole admin can bump/normal ops). |
+| 3 | Recovery anchor | **Adopted.** Offline Ed25519 anchor; **only an anchor-signed recovery fence can set/rotate it**; recovery resets member/admin sets with acceptance from newly added/re-admitted devices, removes rogue members, restores removed honest devices, bumps epoch, carries no tokens; anchor compromise = root compromise; losing it removes break-glass. Operator generates and holds the private key offline + keeps an offline backup; runtime stores only the public key. |
+| 4 | Co-signing UX | **Both** online mesh proposals with pending/sign/withdraw/expiry page states **and** offline signed-blob exchange; no privileged proposer. |
+| 5 | Admission/pairing | **Recommended model**: single-use member-only admin invite; joiner-signed `member.add`; every fence clears outstanding invites; re-join after removal needs a fresh invite causally after the removal/leave; invite-to-device binding optional; admin promotion via target acceptance + current-admin `q(A)`; pairing code only as correlation UX, never authority. |
+| 6 | Removal/token/epoch coupling | **As designed**: non-admin removal tombstones scoped tokens, blocks pre-removal invites for that device, no global epoch bump; admin removal/demotion/leave, policy change and recovery bump epoch and invalidate old tokens; re-add needs fresh invite/tokens; **explicit non-empty device scope lists (no all-machines wildcard)**; migration materializes a legacy all-machines scope only to explicitly confirmed allowlist ids, otherwise re-mints. |
+| 7 | Members' page authority and sessions | **Keep 2.2.0 behavior**: members may invoke destructive tools on group targets from their own page with page caller grants; stable page-holder id survives grant renewal; holder-bound sessions/txns; `tools/list` member catalogue; moving a token to another gateway loses its sessions. |
+| 8 | Tokens/metadata | **As designed**: `device` tokens/host-private `/mcp/<device>` retired for hostless (excluded from migration; re-mint as fleet or use local `/mcp`); Access admin-only; replicated metadata visible to members' devices; `last_used` dropped/relabelled (not replicated per call); audit metadata (token/tool names, trace) visible to members in group Activity. |
+| 9 | Migration/cutover | **Flag-day**; promote 9VH+84T to admins on 2.2.0 first; stop old host before hostless writes; genesis epoch = bundle epoch E; `None` epoch mapping and plugin tool names preserved; `device`-kind excluded; **pilot migration + rollback on a new test group first, then migrate `Local`**; anchor recovery canonical-head source in the runbook. **Rollback choice (b):** restore 2.2.0 backup/reinstall, revoke the named pre-cutover tokens revoked during the hostless period, and require every member to leave 2.2.0 host mode and re-enroll; no dependency on `E+1` B7 custody. |
+| 10 | Transport/broker | **Direct private mesh first** (Tailscale/LAN/direct addresses) + **optional untrusted broker/relay** for NAT fallback; invite/config hints carry 2–3 peer ids plus direct addresses or broker URL(s) with TLS pin/trust; hints are not truth. Keep the temporary 84T broker/oracle forwarder until hostless direct reachability is proven, then retire it; the work bridge stays untouched. |
+| 11 | Size/caps | **16 members, 16 live invites, 64 tokens including tombstones, snapshot ≤1 MiB**; compaction fence; one group per machine; all-to-all sessions/fanout at 16. |
+| 12 | Page/product copy scope | **Approved copy scope**: `docs/PRODUCT.md` first, then README/QUICKSTART/CONNECT-MCP/ARCHITECTURE/page/tray/onboarding/panel/footer/Access/Activity strings and landing EN + `lang-zh` fingerprint; remove the "all group machines" scope label; add admin-conflict deadlock, invite-reissue and recovery states. **Electron and embedded React page unchanged.** |
+| 13 | Acceptance/review gates | **As designed**: new hostless acceptance checklist supersedes host-shaped rows; independent security review sign-off of the state core **before merge** of Slice 1 + final-candidate review; O8/O9/O10 and 2 s/4 s budget fixes are prerequisites/gates; pilot before `Local`; `v2.2.0` tag/mirror and canary untouched. |
+
+### 13.1 Decision brief (pre-approval context)
 
 1. **Approach:** approve B (fenced checkpoints + direct peer MCP) with the revisions here; or
    choose an alternative/adjust scope.
@@ -1026,9 +1050,16 @@ the state core happens before/during slice 1, not at the end):
   co-sign/anchor flow; §6.5 target predicate/sessions/deadlines; §6.6–§6.7 token/audit semantics;
   §7 page read model/state table/copy inventory; §10 migration/fence/rollback; §11 reuse map/
   slices/gates incl. security review before slice 1; §12 hostless acceptance gates; §13 decisions.
-- **Approval status:** operator approval is **pending** and no implementation starts before it.
-  Product copy changes and landing fingerprint wait for approval. `v2.2.0` tag `b4bf79e1` and
-  mirror remain untouched; the 2.2.0 canary stays as-is.
+- **Operator approval (2026-12-18): APPROVED.** After the final delta re-checks reported no
+  remaining approval blockers, the operator confirmed the design and all 13 decisions in §13
+  (3 admins = hub + 9VH + 84T; offline anchor held by operator; member destructive tools keep
+  2.2.0 behavior; explicit token scopes/device-token retirement; pilot-first migration; rollback
+  via named revocations + all members leaving 2.2.0 host mode; mesh + offline co-sign; direct
+  mesh + optional broker; 16/16/64 caps; copy scope; security/acceptance gates). Slice 1
+  implementation starts under the state-core security-review gate.
+- **Baseline invariants:** `v2.2.0` tag `b4bf79e1`, mirror and the running 2.2.0 canary stay
+  untouched; product copy changes start in the approved copy slice (not Slice 1); Electron and
+  the embedded React page stay unchanged.
 - **Re-check round (same reviewers, revised draft):** security re-check
   (`recheck-security.md`, 2026-12-18) verdict: do not approve until the fence arbitration is
   fixed — P0-1/P0-2 partially resolved: `E = A\T` allowed one admin to remove all others in one
@@ -1064,4 +1095,5 @@ the state core happens before/during slice 1, not at the end):
   "all group machines" token-scope label; add anchor-fence reorg wording. **All applied in this
   revision** (§6.2 re-fold/canonical-head text, §6.5 door table, §7 state/copy, §9 co-sign,
   §10 runbook, §12 tests, §13 decisions). Both reviewers' final verdicts: no approval blockers;
-  operator approval remains pending and no implementation starts before it.
+  operator approval was recorded on 2026-12-18 (§13), Slice 1 implementation started, and
+  `v2.2.0`/mirror/canary remain untouched.

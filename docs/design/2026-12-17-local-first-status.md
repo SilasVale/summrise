@@ -457,15 +457,18 @@ local token copies deleted. Evidence: `2.2.0-acceptance/canary-closeout.md`.
 
 ## 3. Next steps (in order)
 
-- **Next architecture (operator direction, 2026-12-18):** the operator chose a **fully hostless
-  (decentralized) group** — no single fixed group host — as the next direction, not migrating the
-  host to a physical machine. A draft design is in
-  [2026-12-18-hostless-group-architecture.md](2026-12-18-hostless-group-architecture.md) (not
-  approved, not implemented): replicated admin-signed group records, direct peer MCP,
-  target-side verification, admin quorum + offline recovery anchor, eventual revocation,
-  local-observation presence and fanout audit, migration/rollback from 2.2.0, open decisions.
-  Independent review and operator approval come first; implement only after approval. The
-  running 2.2.0 host-based canary stays as-is until then.
+- **Hostless architecture (approved 2026-12-18; implementation started):** the operator chose a
+  **fully hostless (decentralized) group** — no single fixed group host — as the next
+  architecture and approved
+  [2026-12-18-hostless-group-architecture.md](2026-12-18-hostless-group-architecture.md) with
+  all 13 decisions (§13): 3 admins = hub + 9VH + 84T; offline Ed25519 recovery anchor held by
+  the operator; member destructive tools keep 2.2.0 behavior; explicit device token scopes and
+  `device`-token retirement; pilot-first flag-day migration; rollback via named pre-cutover
+  revocations + all members leaving 2.2.0 host mode; mesh + offline co-sign; direct mesh +
+  optional untrusted broker/relay; 16/16/64 caps; copy scope (Electron/React unchanged);
+  security/acceptance gates. **Slice 1 (state core) is in progress and must pass its
+  independent security review before merge; no hostless candidate is implemented or validated
+  yet.** The running 2.2.0 host-based canary and `v2.2.0` tag/mirror stay as-is.
 1. **2.2.0 canary acceptance (in progress):** the candidate is published and vm2/9VH/84T are joined
    with remote-MCP proof (§2.2.2); finish the remaining acceptance rows including Windows
    interactive tray/titlebar checks and a real joined-group browser run, then fix the 2 s budget
