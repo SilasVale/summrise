@@ -102,7 +102,11 @@ impl RevokeCandidates {
         let mut veto = VetoSet::default();
         for (id, (kind, target)) in &self.targets {
             let eligible = match statuses.get(id) {
-                Some(Status::Applied) | Some(Status::Ignored) => true,
+                // A revoke that already applied in the pre-pass ran after its target (the reducer
+                // waits for concurrent creates before applying a revoke). Vetoing that target in
+                // the second pass would reject the create and leave the revoke with nothing to
+                // revoke (no tombstone): keep the pre-pass outcome.
+                Some(Status::Applied) | Some(Status::Ignored) => false,
                 // A revoke that lost the pre-pass race to a concurrent create/add is still
                 // an applicable revoke and must win over that concurrent create. A revoke
                 // rejected because its own ancestry is invalid (parent_rejected, ...) or

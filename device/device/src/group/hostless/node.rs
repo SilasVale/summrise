@@ -1419,6 +1419,9 @@ impl HostlessNode {
             }
         }
         let parsed = parse_join_fields(body).map_err(|error| error)?;
+        // R8: the invite's signed bootstrap hints are seeded before the first fetch dial, so a
+        // joiner with direct addresses never pays a broker lookup for the chain fetch.
+        self.transport.seed_hints(&parsed.hints.peers);
         let expected_device_id = body
             .get("expected_device_id")
             .and_then(Value::as_str)
@@ -1587,6 +1590,7 @@ impl HostlessNode {
             }
         }
         hints = hints.sanitize();
+        self.transport.seed_hints(&hints.peers);
         let mut known_peers: Vec<String> = peer_ids.clone();
         for hint in &hints.peers {
             if !known_peers.contains(&hint.id) {
@@ -2706,7 +2710,10 @@ impl HostlessNode {
             }
             _ => fence.clone(),
         };
-        let candidate = fencebuild::inspect_candidate(&base, &merged_fence, now)?;
+        // Inspect against the fence the recovery names (a same-generation branch or an ancestor),
+        // not against the current head, which may be past it or on the conflicting branch.
+        let inspect_base = recovery_inspect_base(&base, &merged_fence).unwrap_or_else(|_| base.clone());
+        let candidate = fencebuild::inspect_candidate(&inspect_base, &merged_fence, now)?;
         if !candidate.valid_body {
             let code = candidate
                 .blocked_reason
@@ -2862,7 +2869,6 @@ impl HostlessNode {
             }
         };
         let resolved_now = ledger.resolve()?;
-        let prev_head = resolved_now.head.clone();
         let prev_known = fence
             .prev_fence
             .as_deref()
@@ -2873,7 +2879,10 @@ impl HostlessNode {
                 "the pending recovery fence names a previous fence that is not on this machine's canonical chain; import the honest head first",
             ));
         }
-        let candidate = fencebuild::inspect_candidate(&ledger, &fence, now)?;
+        // Inspect/sign against the fence the recovery names (P5 re-fold), not the current head.
+        let inspect_base = recovery_inspect_base(&ledger, &fence).unwrap_or_else(|_| ledger.clone());
+        let prev_head = inspect_base.resolve()?.head;
+        let candidate = fencebuild::inspect_candidate(&inspect_base, &fence, now)?;
         if !candidate.valid_body {
             let code = candidate.blocked_reason.clone().or(candidate.reason.clone()).unwrap_or_else(|| "invalid_recovery_blob".to_owned());
             return Err(map_candidate_error(&code));
@@ -2904,7 +2913,7 @@ impl HostlessNode {
         });
         self.node_store.save_node(&doc)?;
         guard.node = doc;
-        let candidate = fencebuild::inspect_candidate(&ledger, &fence, now)?;
+        let candidate = fencebuild::inspect_candidate(&inspect_base, &fence, now)?;
         let needs: Vec<Value> = candidate
             .missing_acceptances
             .iter()
@@ -3718,6 +3727,12 @@ impl HostlessNode {
                     }
                 }
             }
+            // The head fence context is folded from operations referencing the head, not only the
+            // operations listed in fence envelopes; include the applied/ignored head ops so the
+            // removed device can replay the state (invites/removals) that its proof refers to.
+            for id in live.applied_ops.iter().chain(live.ignored_ops.iter()) {
+                ids.insert(id.clone());
+            }
             for op in &ops {
                 let own = op.author == peer
                     || (op.payload.get("kind").and_then(Value::as_str) == Some("member_remove")
@@ -3986,11 +4001,28 @@ impl HostlessNode {
                 .into_iter()
                 .filter(|copy| copy.id == fence.id)
                 .collect();
-            let fence_ops: Vec<OpRecord> = fence
-                .ops
-                .iter()
-                .filter_map(|id| ops_by_id.get(id).cloned())
-                .collect();
+            // Operations needed to replay this fence: the operations its envelope folds, plus for
+            // the head page the applied/ignored operations folded at the head context (on a
+            // genesis head these are free ops such as the invite creation the joining device must
+            // verify; they are not listed in any fence envelope).
+            let mut fence_ops: Vec<OpRecord> = Vec::new();
+            let mut seen_ops: BTreeSet<String> = BTreeSet::new();
+            for id in &fence.ops {
+                if seen_ops.insert(id.clone()) {
+                    if let Some(op) = ops_by_id.get(id) {
+                        fence_ops.push(op.clone());
+                    }
+                }
+            }
+            if fence.generation == live.head.generation {
+                for id in live.applied_ops.iter().chain(live.ignored_ops.iter()) {
+                    if seen_ops.insert(id.clone()) {
+                        if let Some(op) = ops_by_id.get(id) {
+                            fence_ops.push(op.clone());
+                        }
+                    }
+                }
+            }
             let mut page_bytes = 0usize;
             for copy in &copies {
                 page_bytes = page_bytes
@@ -4012,6 +4044,19 @@ impl HostlessNode {
             ops.extend(fence_ops);
             bytes = bytes.saturating_add(page_bytes);
             next_after = fence.generation;
+        }
+        // On a genesis head the head operations are not referenced by any fence envelope; include
+        // the applied/ignored head ops so a joiner can replay the state (e.g. the invite it must
+        // verify). A non-genesis head carries them on its head page.
+        if live.head.id == ledger.genesis_id() && after_generation == 0 {
+            let mut seen_ids: BTreeSet<String> = ops.iter().map(|op| op.id.clone()).collect();
+            for id in live.applied_ops.iter().chain(live.ignored_ops.iter()) {
+                if seen_ids.insert(id.clone()) {
+                    if let Some(op) = ops_by_id.get(id) {
+                        ops.push(op.clone());
+                    }
+                }
+            }
         }
         Ok(json!({
             "group_id": group_id,
@@ -4420,6 +4465,8 @@ impl HostlessNode {
                     // The anchor key is the one in the named previous fence's snapshot.
                     let anchor_key = if merged.prev_fence.as_deref() == Some(old_head.as_str()) {
                         old_resolved.head.snapshot.anchor_pubkey.clone()
+                    } else if merged.prev_fence.as_deref() == Some(current.genesis_id()) {
+                        current.genesis().snapshot.anchor_pubkey.clone()
                     } else {
                         match current
                             .fences()
@@ -4532,6 +4579,14 @@ impl HostlessNode {
         }
         let mut candidate_ops: Vec<OpRecord> = local_pending;
         candidate_ops.extend(incoming_ops.iter().cloned());
+        // Operations an admitted/held fence folds are kept even though they reference the previous
+        // head; any other operation naming a fence that is no longer the head is stale and must
+        // not consume stored-op caps.
+        let fence_owned_ops: BTreeSet<String> = working
+            .fences()
+            .into_iter()
+            .flat_map(|fence| fence.ops.into_iter())
+            .collect();
 
         // Probe: working (with admissible fences) + candidate ops, evaluated by the core reducer.
         let mut probe = working.clone();
@@ -4548,6 +4603,10 @@ impl HostlessNode {
         let mut pending_bytes = 0usize;
         let head_after_fences = probe_live.head.id.clone();
         for op in &candidate_ops {
+            if op.fence_id != head_after_fences && !fence_owned_ops.contains(&op.id) {
+                rejected.push((op.id.clone(), "stale_prev_fence".to_owned()));
+                continue;
+            }
             let kind = op.payload.get("kind").and_then(Value::as_str);
             let is_member_author = old_live.snapshot.members.iter().any(|m| m == &op.author);
             let witness_ok = kind == Some("member_add")
@@ -5060,6 +5119,54 @@ fn parse_sync_response(
         .unwrap_or_default();
     let more = result.get("more").and_then(Value::as_bool).unwrap_or(false);
     Ok((fences, ops, missing_fences, missing_ops, more))
+}
+
+/// Build the ledger view whose canonical head is the fence named by a recovery fence's
+/// `prev_fence` (all fences at or before that generation). A recovery that re-folds a
+/// same-generation branch or names an ancestor must be inspected against the fence it names, not
+/// against the current canonical head (whose generation may already be past it or on the losing
+/// branch); the core `resolve` on the full ledger then decides whether the recovery becomes
+/// canonical (P5).
+fn recovery_inspect_base(base: &Ledger, fence: &FenceRecord) -> Result<Ledger, HostlessError> {
+    let Some(prev_id) = fence.prev_fence.as_deref() else {
+        return Err(HostlessError::new(
+            "invalid_recovery_blob",
+            "the recovery fence names no previous fence",
+        ));
+    };
+    // `Ledger::fences()` lists persisted non-genesis copies; the genesis is the base case.
+    let cap_generation = if prev_id == base.genesis_id() {
+        0
+    } else {
+        match base
+            .fences()
+            .into_iter()
+            .find(|copy| copy.id == prev_id && copy.group_id == base.group_id())
+        {
+            Some(prev_copy) => prev_copy.generation,
+            None => {
+                return Err(HostlessError::new(
+                    "stale_prev_fence",
+                    "the recovery fence names a fence this machine does not hold",
+                ));
+            }
+        }
+    };
+    let mut trimmed = Ledger::new(base.genesis().clone())?;
+    for copy in base.fences() {
+        if copy.generation > cap_generation {
+            continue;
+        }
+        let _ = trimmed.insert_fence(copy);
+    }
+    let resolved = trimmed.resolve()?;
+    if resolved.head.id != prev_id {
+        return Err(HostlessError::new(
+            "stale_prev_fence",
+            "the recovery fence names a previous fence that is not canonical on this machine's chain",
+        ));
+    }
+    Ok(trimmed)
 }
 
 fn candidate_sync_params(ledger: &Ledger, key: &SigningKey, now: u64) -> Option<Value> {

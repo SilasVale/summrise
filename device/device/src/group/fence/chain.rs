@@ -701,17 +701,6 @@ fn analyze_admin_fence(
     let removed: Vec<&str> = prev_admins.difference(&new_admins).copied().collect();
     let added: Vec<&str> = new_admins.difference(&prev_admins).copied().collect();
 
-    // R8: a non-recovery admin fence may promote only current members. Anchor recovery
-    // (which explicitly resets the sets) is the only path that can add a brand-new admin.
-    for device in &added {
-        if !prev.snapshot.members.iter().any(|member| member == device) {
-            return Err(side_error(
-                "admin_add",
-                format!("admin {device} was not a current member before this fence"),
-            ));
-        }
-    }
-
     let (eligible, allowance): (Vec<String>, AdminRemovalAllowance<'_>) = match fence.reason {
         FenceReason::AdminRemove => {
             if removed.len() != 1 {
@@ -847,6 +836,20 @@ fn analyze_admin_fence(
     let selected = validate_ops_for_fence(prev, fence, ops)?;
     let reduction = reduce_ops(&prev.snapshot, selected, fence.as_of_ms, true, allowance)
         .map_err(|reason| side_error("invalid_operation", reason))?;
+
+    // R8: a non-recovery admin fence may promote only current members. "Current" is the state
+    // folded from this fence's operations, not the previous fence's raw snapshot: a device that
+    // joined (or was otherwise applied) since the previous fence is a current member and may be
+    // promoted. Anchor recovery (which explicitly resets the sets) is the only path that can add
+    // a brand-new admin.
+    for device in &added {
+        if !reduction.members.iter().any(|member| member == device) {
+            return Err(side_error(
+                "admin_add",
+                format!("admin {device} was not a current member before this fence"),
+            ));
+        }
+    }
 
     if snap.name != reduction.name {
         return Err(side_error(
