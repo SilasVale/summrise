@@ -1109,6 +1109,39 @@ and must not be run for 2.2.0. The release tooling still carries the 2.1.0 asset
 `console.saisi.online` mirror/pointer references in places — [RELEASE.md](RELEASE.md) owns the
 tooling state; treat every old command as historical until a 2.2.0 runbook replaces it.
 
+## 2.2.0 canary runtime notes (2026-12-18, temporary)
+
+The first 2.2.0 canary runs vm2 as the group host with 9VH/84T joined under group `Local`. The
+canonical record is `docs/design/2026-12-17-local-first-status.md` §2.2.2; evidence is
+`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`. These are canary workarounds, not product
+features:
+
+- **84T local mesh broker.** Windows broker built from the 2.2.0 tree (`cargo xwin`, sha256
+  `691161b3…`) at `C:\ProgramData\Summrise\broker`, identity `broker.key`, pin
+  `fe8fbed727555903e4da1552d932195fbede50cb7d41c4cdfc7755b2d62efb43`; scheduled task
+  `SummriseLocalBroker` (SYSTEM, AtStartup) binds `0.0.0.0:9443 --allow-public-bind`; firewall
+  rule `Summrise Local Broker 9443` allows 100.64.0.0/10 + 127.0.0.1. 84T and 9VH `console.json`
+  and the vm2 hub drop-in/workspace mesh record all point at it. Backups: `console.json.bak-20261218-localbroker`
+  on both Windows nodes; `/var/backups/summrise-hub-rebroker-20261218T060102Z/` and
+  `/var/backups/summrise-hub-stun-20261218T061231Z/` on vm2.
+- **Hub mesh candidate via oracle.** Hub drop-in has `--mesh-stun 100.79.21.110:3479`; oracle runs
+  `/home/ubuntu/mesh_stun.py` (advertises `100.79.21.110:45000`) and `mesh_proxy.py` (forwards to
+  the hub QUIC port in `/home/ubuntu/hub_mesh_target.txt`, currently `100.85.163.159:51774`).
+  **After any hub restart, update that target file to the new hub UDP listener port** (read it
+  from `ss -lunp | grep summrise-device` on vm2) and wait ~1 s; the broker candidate stays
+  `100.79.21.110:45000`. Logs: `/home/ubuntu/mesh_forward.log`.
+- **84T work MCP tunnel.** `C:\ProgramData\SummriseBridge\bridge.ps1` starts
+  `-R 127.0.0.1:18080:127.0.0.1:18080` to `zhengsaisi@10.10.61.83` (`Start-WorkMcpSsh` + watchdog;
+  backup `bridge.ps1.bak-20261218-work-mcp`, hash changed `43906a68…` → `6efaa5e7…`).
+  Work's `~/.dsh/profiles/web/cordis.patch.yml` uses `http://127.0.0.1:18080/mcp/all` with the
+  dedicated fleet token `work-dsh-mcp` (id `8ab7f27a…`; backup `cordis.patch.yml.bak-20261218-work-mcp`).
+  Existing 7738 forward and 7736/7735/7734 reverse forwards and nginx `bridge.conf` are unchanged.
+- **Known 2.2.0 defects.** `READ_BUDGET`/`HEARTBEAT_BUDGET` 2 s and `ACTION_BUDGET` 4 s are too
+  tight on DERP (occasional `reachable:false` cached read, join timeout, stale presence); upgraded
+  nodes report `last_version: 2.0.50`; a desktop launched before join keeps onboarding until
+  restarted; 84T Setup needed an Administrators ACL grant on `workspace\scp_mr17` and runs on
+  port 18080. Fix in 2.2.1; do not treat this topology as the 2.2.0 architecture.
+
 ## Where operations live
 
 | Operation | Document |
@@ -1124,6 +1157,6 @@ tooling state; treat every old command as historical until a 2.2.0 runbook repla
 | build-host maintenance | [MAINTENANCE.md](MAINTENANCE.md) |
 | versioned wire shapes | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) |
 | the product UX rules (design rules, page shape, visual tests) | [PRODUCT.md](PRODUCT.md), [AGENTS.md](../AGENTS.md) |
-| 2.2.0 deployment, migration, teardown and rollback | **pending** (not written) |
+| 2.2.0 canary runtime workarounds/notes; full deployment/teardown/rollback runbook | §"2.2.0 canary runtime notes" above; full runbook **pending** |
 | old designs, release notes, 2.1.0 release procedure and M6 deploy runbooks | git history only (removed in the 2026-12-17 cleanup) |
 | the documentation index and the current-versus-record rule | [README.md](README.md) |

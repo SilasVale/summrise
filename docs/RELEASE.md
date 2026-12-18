@@ -1,6 +1,6 @@
 # Release status
 
-> **Current as of 2026-12-18, after slice 2, the R0-D/F/I canary-readiness work and the operator's release decisions.** This page replaces the 1,500-line 2.1.0/M6
+> **Current as of 2026-12-18 ~14:20 CST, after the 2.2.0 canary publication and the first vm2/9VH/84T acceptance work.** This page replaces the 1,500-line 2.1.0/M6
 > release manual that lived here; the old manual (and `RELEASE-FINALIZE.md`, the release notes and
 > the M6 deploy runbooks) is in git history only and must not be run as the 2.2.0 procedure.
 
@@ -9,8 +9,47 @@
 | Stream | State |
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
-| **2.2.0 canary** | **Target; not released.** Slice 1 (local-first page, local MCP, desktop shell, light brand and landing) is committed on `main` as `d86a90e8` and pushed; the landing is live (`0d46451d…`). Slice 2 (group backend on the real mesh, mesh client-dial fix, page group contract, desktop tray group state, real-process group e2e and test retirement) is landed on `main` in the slice-2 commits (`git log --oneline 7e5bb167..main`). R0-D (retired public console origin ignored/not reported) is fixed in `c5e39850`; the R0-F mesh-facts/workspace-pin runbook is in `OPERATIONS.md`; R0-I is covered by the legacy-data boot test (`docs/design/2026-12-17-local-first-status.md` §2.2.1). The 2.1.0 Root finalizer lane was removed (see below). **Operator decisions (2026-12-18):** publish the unsigned GitHub release and accept the R1 unsigned exception (no paid Authenticode certificate; SignPath not pursued); advance the 2.0.50 pointer/mirror to 2.2.0 so existing 2.0.50/2.1.0 devices auto-update to the unsigned 2.2.0; for the two stale CPH rows, choose **A** — keep the epoch-1 control store untouched and exclude them from the first group migration via the new allowlist, rather than a live epoch rotation. No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened yet; no candidate installer has been built or installed. The vm2 CPH rows stay in the control store by design (allowlist); the first group-host boot is still held until the candidate is ready. |
-| **2.0.50** | Last published release still served by the public pointer; untouched. |
+| **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary underway.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, workarounds and evidence are in `docs/design/2026-12-17-local-first-status.md` §2.2.2. `main` is ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test and this record. |
+| **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.0 (D3). |
+
+### 2.2.0 canary record (2026-12-18)
+
+- **Release and pointer:** published release `487308970` (prerelease, 22 assets; evidence
+  `/mnt/build/lanes24/lf-evidence/2.2.0-release/`); pointer/mirror verified; R1 unsigned exception
+  (D2) and D3 pointer advance executed and recorded there. The mirror probe exposed a real
+  `mirror-pointer.py` bug: `origin_get` read only 8 MiB, so hashing the ~37 MiB device leaf
+  failed a correct mirror; fixed to a 512 MiB bound with regression test
+  `test_origin_reads_device_leaf_larger_than_old_8mib_prefix`; full
+  `python3 scripts/deploy/test-python-tools.py` = 51 tests OK.
+- **84T install:** Setup first failed because `C:\ProgramData\Summrise\workspace\scp_mr17` was
+  readable only by SYSTEM; granting `BUILTIN\Administrators:(R)` let Setup finish (exit 0). 84T runs
+  on **port 18080** (canary override from default 18090); desktop is 2.2.0.0.
+- **Join and remote proof:** vm2 hub (admin) + 9VH + 84T joined group `Local`; hub `/api/group/status`
+  reported `online:3 total:3`; a hub `/mcp/all` call on 84T ran `cmd /c hostname` and returned
+  `DESKTOP-84T3LIN` (evidence `2.2.0-acceptance/84t-remote-proof.json` and `work-mcp-fix.md`).
+- **Canary-only reachability workaround:** 84T↔vm2 is DERP-only (600–800 ms RTT), so the 2 s
+  READ/HEARTBEAT budgets timed out. A local Windows broker on 84T (`C:\ProgramData\Summrise\broker`,
+  pin `fe8fbed7…`, scheduled task `SummriseLocalBroker`) now serves the group; the hub's mesh
+  candidate is published through a temporary STUN/UDP forwarder on oracle
+  (`100.79.21.110:3479` → `100.79.21.110:45000` → hub UDP port). 84T local status reads then
+  returned `reachable:true, online:3` in 1.4–1.9 s (7/8 reads; one cold read still hit 2 s) and 9VH
+  in 1.4–2.0 s. This is a canary workaround, **not** a 2.2.0 feature; details/caveats are in the
+  status document and `2.2.0-acceptance/84t-local-broker-oracle-path.md`.
+- **work.saisi.online MCP:** the work box profile pointed at dead `127.0.0.1:7736`; `bridge.ps1`
+  (backup `bridge.ps1.bak-20261218-work-mcp`) now also runs
+  `-R 127.0.0.1:18080:127.0.0.1:18080`, work's `cordis.patch.yml` points at
+  `http://127.0.0.1:18080/mcp/all` with the dedicated `work-dsh-mcp` fleet token (57 tools,
+  `allow_destructive`, id `8ab7f27a…`), legacy CF headers removed, work pm2 `dsh` restarted.
+  Verified from work: `tools/list` HTTP 200 (114 tool entries, includes `host.facts`); public
+  `https://work.saisi.online/` 200. `bridge.ps1` SHA256 changed `43906a68…` → `6efaa5e7…`
+  (`2.2.0-acceptance/work-mcp-fix.md`).
+- **Open defects/follow-ups (2.2.1 candidates):** 2 s `READ_BUDGET`/`HEARTBEAT_BUDGET` (and 4 s
+  join) are too tight over DERP and locally caused the intermittent page/desktop "host unreachable"
+  state; `last_version` stays `2.0.50` for upgraded 9VH/84T; the desktop launched before join kept
+  first-run onboarding until restarted in the RDP session; the oracle forwarder's hub UDP port
+  target must be updated after a hub restart; 84T Setup ACL/port change; the canary topology
+  (84T local broker + oracle STUN/proxy) is temporary. Acceptance rows not yet run/signed off are
+  listed in the status document §3.
 
 The 2.2.0 canary boundaries are recorded in
 [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) and
@@ -42,9 +81,10 @@ Verified on 2026-12-18 after the deletion: `python3 scripts/test-release-role-co
 built `summrise-release`), `cargo test --manifest-path device/Cargo.toml -p summrise-release`
 (10 test binaries/suites, all ok) and `cargo clippy -p summrise-release --all-targets -- -D warnings`
 all pass; `cargo fmt --check` is clean. `scripts/rehearse-release.sh` still needs `makensis` and a
-Linux build host, so it was not run in this pass. The 2.2.0 release procedure and host/upgrade runbook
-still need to be executed and recorded before the canary is accepted; treat every old command as
-historical.
+Linux build host, so it was not run in this pass. The 2.2.0 candidate was separately built, verified,
+published and deployed (release `487308970`, tag `v2.2.0`); the release and pointer evidence is in
+`/mnt/build/lanes24/lf-evidence/2.2.0-release/`. Canary acceptance itself is not complete; treat old
+commands as historical.
 
 **Signing exception (operator decision D2, 2026-12-18):** the Actions repository has
 `SUMMRISE_LAUNCHER_SEED` and `SUMMRISE_RELEASE_SEED` (Ed25519 sidecars) but no
@@ -66,11 +106,12 @@ recorded in the release and acceptance records.
    2067 passed / 1 ignored, mesh 284 passed, clippy and architecture clean, page 183 files / 4333
    passed with eight `gate:local` fixture legs, desktop 231 tests. Not rerun in slice 2: the page's
    `--only real` leg and a real joined-group browser run.
-3. 2.2.0 release tooling and candidate — **old finalize lane removed; candidate pending:** the
-   role/verify/stage/freeze checks pass and the 2.1.0 finalizer lane is deleted; build and prove the
-   candidate (8 roles / 22 assets) with its upgrade evidence and ledger, publish it as the approved
-   unsigned GitHub release and advance the pointer/mirror (D2/D3).
-4. `vm2` CPH-row handling — **operator chose A (no epoch rotation); implemented, migration pending.**
+3. 2.2.0 release tooling and candidate — **published 2026-12-18:** the 22-asset candidate was built
+   and verified (unsigned R1/D2), GitHub release `487308970` / tag `v2.2.0` (`b4bf79e1`) published,
+   and the mirror/pointer advanced (D3); see §2.2.0 canary record above and
+   `lf-evidence/2.2.0-release/`. `main` carries the follow-up mirror-pointer origin-cap fix + test.
+4. `vm2` CPH-row handling — **operator chose A (no epoch rotation); implemented and applied on the
+   first group-host boot.**
    OPS-1 found two stale `DESKTOP-CPH4KB2` rows in the five-row 2.1.0 control store. Removing a
    device through the old hub control API (`DELETE /fleet/:id`) advances the workspace
    `grant_epoch` (1 → 2 → 3 for two rows); only the epoch-1 and epoch-2 subkey custody files exist,
@@ -83,7 +124,8 @@ recorded in the release and acceptance records.
    tests are in the same 2026-12-18 release-tooling commit. The first group-host boot must set that
    allowlist and record `group.json` (three roles) plus the unchanged `devices.json` (five rows).
 5. `vm2` migrated to the group host (loopback-only listener; no nginx console vhost change yet),
-   `9VH`/`84T` upgraded and joined, acceptance checklist executed with evidence, `2.1.0` still held.
+   `9VH`/`84T` upgraded and joined, remote-MCP proof done; **acceptance checklist partially executed,
+   not signed off** (see status §2.2.2/§3), `2.1.0` still held.
    R0-D is fixed (`c5e39850`); the R0-F pre-join provisioning and workspace/registry preflight
    rules are in `OPERATIONS.md`; R0-I is covered by the Linux legacy-data boot test and still needs
    the Windows `--install-version` proof on the candidate.

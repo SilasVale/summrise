@@ -1,12 +1,14 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-18 ~00:45 CST.** This is the living status document for the 2.2.0 local-first
+**Status as of 2026-12-18 ~14:20 CST.** This is the living status document for the 2.2.0 local-first
 work. Slice 1 (local page, local MCP door, desktop shell, brand, landing, static gates) is finished,
 gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice 1); the landing is deployed
 (`0d46451d…`) and verified live. Slice 2 (group backend on the real mesh, mesh client-dial fix, page
 group contract, desktop tray group state, real-process group e2e and test retirement) is **landed
-on `main` in the slice-2 commits** (`git log --oneline 7e5bb167..main`). 2.2.0 itself is not released
-or deployed: the canary remains the next step (§2.3, §3).
+on `main` in the slice-2 commits** (`git log --oneline 7e5bb167..main`). **2.2.0 is published**
+(prerelease `487308970`, tag `v2.2.0` = `b4bf79e1`, 22 assets, R1 unsigned exception); vm2 is the
+group host and 9VH/84T joined and were proven remotely. The canary record, current topology,
+defects and evidence are in **§2.2.2**; acceptance is partial and not signed off (§3).
 
 **Read first:** [PRODUCT.md](../PRODUCT.md) (the product statement), the approved architecture
 [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md), the
@@ -317,6 +319,76 @@ is covered by a real-boot test and still needs the candidate proof:
   real-machine evidence plus an explicitly recorded Lead acceptance (or a new Windows CI case)
   before sign-off.
 
+### 2.2.2 2.2.0 canary execution record (2026-12-18 ~14:20 CST)
+
+**Release and pointer.** GitHub release `487308970` (prerelease, **22 assets**) was published at tag
+`v2.2.0` = `b4bf79e1` under the operator's R1 unsigned exception (D2); the mirror and public update
+pointer were advanced to 2.2.0 (D3) and verified. Evidence:
+`/mnt/build/lanes24/lf-evidence/2.2.0-release/` (`verify-release.json`, `candidate-check.json`,
+`mirror-pointer-pre.json`, `mirror-pointer-post.json`, `release-published.json`). `mirror-pointer.py`
+had a real origin-read bug — `origin_get` read an 8 MiB prefix, so the ~37 MiB device leaf hashed
+wrongly and failed a correct mirror; fixed to `MAX_ORIGIN_BODY_BYTES = 512 MiB` with regression test
+`test_origin_reads_device_leaf_larger_than_old_8mib_prefix`. `python3 scripts/deploy/test-python-tools.py`
+passes 51 tests; this fix, test and record are the only commits ahead of the tag.
+
+**84T install and identity.** Setup first failed because
+`C:\ProgramData\Summrise\workspace\scp_mr17` was readable only by SYSTEM; granting
+`BUILTIN\Administrators:(R)` let the already-downloaded Setup finish (exit 0). 84T runs the 2.2.0
+desktop (2.2.0.0) and the device on **port 18080** (canary override from the default 18090; service
+`SummriseLaunch`). 9VH and 84T joined group `Local` as members; the hub is admin. Remote-MCP proof:
+hub `/mcp/all` token call on 84T ran `cmd /c hostname` → `DESKTOP-84T3LIN`
+(`2.2.0-acceptance/84t-remote-proof.json`); `/api/group/status` on the hub reported `online:3 total:3`.
+
+**Current reachability topology (temporary canary workaround).** 84T↔vm2 tailnet is DERP-only
+(600–800 ms RTT) and vm2 is behind double NAT like 9VH/CPH; 2 s `READ_BUDGET`/`HEARTBEAT_BUDGET`
+timed out. v1 canary path:
+
+- 84T runs a local Windows mesh broker (x86_64-pc-windows-msvc built from the 2.2.0 tree via
+  `cargo xwin`, sha256 `691161b3…`, pin `fe8fbed727555903e4da1552d932195fbede50cb7d41c4cdfc7755b2d62efb43`)
+  at `C:\ProgramData\Summrise\broker`, scheduled task `SummriseLocalBroker` (bound `0.0.0.0:9443`,
+  firewall scoped to 100.64/10 + 127.0.0.1).
+- 84T and 9VH `console.json` point at `https://127.0.0.1:9443` / `https://100.112.30.125:9443`;
+  hub drop-in `40-group-host-2.2.0.conf` and `workspace.json` mesh record point at
+  `https://100.112.30.125:9443` with the new pin. Backups on vm2 under
+  `/var/backups/summrise-hub-rebroker-20261218T060102Z/` and
+  `/var/backups/summrise-hub-stun-20261218T061231Z/`; on 84T/9VH beside `console.json`
+  (`.bak-20261218-localbroker`).
+- The hub publishes a faster candidate through oracle: `--mesh-stun 100.79.21.110:3479` reaches
+  `mesh_stun.py` (replies `100.79.21.110:45000`) and `mesh_proxy.py` forwards per-client UDP to the
+  hub's mesh QUIC port. **Current target** `/home/ubuntu/hub_mesh_target.txt` =
+  `100.85.163.159:51774`; **after any hub restart the target must be updated to the new hub UDP
+  port**. Logs: `/home/ubuntu/mesh_forward.log`.
+- Result: 84T local `/api/group/status` reads 1.4–1.9 s with `reachable:true, online:3` (7/8 reads;
+  a cold first read still hit 2 s and returned cached `reachable:false`); 9VH reads 1.4–2.0 s all
+  true. Hub group status `online:3 total:3`. Details:
+  `2.2.0-acceptance/84t-local-broker-oracle-path.md`.
+
+**work.saisi.online MCP.** Work's web profile pointed at `http://127.0.0.1:7736/mcp/all` (a reverse
+SSH forward to the retired 9VH hub-entry). 84T `bridge.ps1` now also starts
+`-R 127.0.0.1:18080:127.0.0.1:18080` to work (`Start-WorkMcpSsh` + watchdog; backup
+`bridge.ps1.bak-20261218-work-mcp`, SHA256 `43906a68…` → `6efaa5e7…`; `bridge.conf` and nginx
+unchanged). Work `~/.dsh/profiles/web/cordis.patch.yml` now has
+`url: http://127.0.0.1:18080/mcp/all` and the dedicated fleet token `work-dsh-mcp`
+(id `8ab7f27a6358b4066fd2bc97b24eff3addbe0740dd7f6d4c71ec738b48d01e02`, 57 tools,
+`allow_destructive`), legacy CF-Access headers removed; backup beside the config. Work pm2 `dsh`
+restarted (13:54 CST); from work, `/mcp/all` `tools/list` = HTTP 200 (114 tool entries incl.
+`host.facts`), work web `127.0.0.1:7738` 200, public `https://work.saisi.online/` 200
+(`2.2.0-acceptance/work-mcp-fix.md`).
+
+**Desktop/onboarding finding.** 84T desktop processes were launched at 12:35, before the 13:02 join,
+so the Electron window kept the pre-join "Set up" onboarding; restarting the desktop in RDP session 2
+(13:56 and again 14:16 after the broker fix) cleared it and loaded the current joined page. Until the
+2 s budget defect is fixed, an occasional status read can still fall back to the cached
+"host unreachable" bar; clicking Retry succeeds.
+
+**Open defects/follow-ups.** (1) 2 s `READ_BUDGET`/`HEARTBEAT_BUDGET` and 4 s `ACTION_BUDGET` are
+too tight over DERP; this is the root 2.2.1 code fix, and the current local-broker + oracle-forwarder
+path is a canary workaround, not a feature. (2) `last_version` stays `2.0.50` for upgraded 9VH/84T.
+(3) Desktop launch before join needs a restart (or live state refresh). (4) 84T Setup ACL/port
+override. (5) The oracle forwarder target must be updated on hub restart. (6) Acceptance rows in §3
+and the linked acceptance checklist are only partially executed; no sign-off yet. (7) Temporary
+ops tokens were revoked after this record; `work-dsh-mcp` is kept for the work config.
+
 ### 2.3 Commit, push and deploy state
 
 - Slice 1 is committed on `main` as `d86a90e8` on top of `4e44ad5e` (541 files: page, local MCP,
@@ -336,7 +408,8 @@ is covered by a real-boot test and still needs the candidate proof:
   `/mnt/build/lanes24/lf-evidence/2.2.0-preflight/phase0-2.1.0-before.json`. The old 2.1.0
   finalize lane was removed in the 2026-12-18 release-tooling cleanup commit on `main` (see
   `docs/RELEASE.md`); the release test suites and `cargo test -p summrise-release` pass on that
-  tree. The 2.2.0 candidate has **not** been tagged, built or published yet.
+  tree. The 2.2.0 candidate was built, verified and **published** (release `487308970`, tag
+  `v2.2.0` = `b4bf79e1`); see §2.2.2.
 - **Landing: deployed and verified live.** Worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`
   (previous `c88104a1…`) serves `https://summrise.saisi.online`: live index `sha256 c783accc…`
   byte-identical to `landing/public/index.html`, references `favicon.f14f542bed.svg` and
@@ -345,17 +418,18 @@ is covered by a real-boot test and still needs the candidate proof:
   (`/mnt/build/lanes24/lf-evidence/landing-redeploy-light.txt` and
   `landing-redeploy-light-verify.txt`). The 2.2.0 canary release itself is still pending; the
   landing copy describes the local-first product ahead of the published release.
-- **2.2.0 canary:** not released, not deployed; vm2 is still on its previous state and 9VH/84T are
-  untouched. No candidate installer has been built or installed and no acceptance row has run.
-  `2.1.0` stays held/obsolete.
+- **2.2.0 canary:** published and deployed to vm2/9VH/84T; group `Local` has 3/3 online and a
+  remote-MCP proof passed. Acceptance is partial and the 2 s-budget/onboarding/`last_version`
+  defects remain open (§2.2.2); `2.1.0` stays held/obsolete.
 
 ## 3. Next steps (in order)
 
-1. **2.2.0 canary release and acceptance (next):** produce and verify the 2.2.0 candidate under the
-   2.2.0 release tooling, migrate vm2 to the group host (loopback-only, no nginx console change),
-   upgrade 9VH and 84T as existing identities, execute every acceptance row including Windows
-   interactive tray/titlebar checks and a real joined-group browser run; `2.1.0` is deleted and
-   must not be revived; only then plan console teardown (`:443` default-deny guard first). See
+1. **2.2.0 canary acceptance (in progress):** the candidate is published and vm2/9VH/84T are joined
+   with remote-MCP proof (§2.2.2); finish the remaining acceptance rows including Windows
+   interactive tray/titlebar checks and a real joined-group browser run, then fix the 2 s budget
+   defect (`READ_BUDGET`/`HEARTBEAT_BUDGET`, 2.2.1), the stale `last_version`, and the desktop
+   pre-join stale render. `2.1.0` is deleted and must not be revived; only after full acceptance
+   plan console teardown (`:443` default-deny guard first). See
    [the acceptance checklist](2026-12-17-local-first-acceptance.md). R0-D is fixed in the tree and
    the 84T mesh-facts/workspace-pin runbook is in `docs/OPERATIONS.md` (§2.2.1); the operator window
    and Windows access are still required for the actual candidate, upgrade, preflight and evidence.
@@ -372,11 +446,11 @@ is covered by a real-boot test and still needs the candidate proof:
    `device/device/src/group/store.rs`; see `OPERATIONS.md`). On the first 2.2.0 boot set the
    allowlist to hub + 9VH + 84T and record `group.json` (three roles) plus unchanged
    `devices.json` (five rows). See §2.2.1 and `/mnt/build/lanes24/operator-decisions-2.2.0.md`.
-2. **Release publication (decided, to execute):** the old finalize lane is deleted; build and
-   verify the 2.2.0 candidate bundle (8 roles / 22 assets), publish the **unsigned GitHub release**
-   under the operator's R1 exception (D2), then advance the mirror and pointer to 2.2.0 (D3). Record
-   the unsigned exception, the SmartScreen risk and the auto-update decision in the release and
-   acceptance records; confirm the live mirror/pointer paths before the first mutation.
+2. **Release publication (done 2026-12-18):** release `487308970` (22 assets, tag `v2.2.0` =
+   `b4bf79e1`) was published unsigned under R1/D2 and the mirror/pointer advanced (D3); the release
+   record and evidence are in §2.2.2 and `docs/RELEASE.md`. Keep the 2.0.50 rollback window; any
+   further fix (e.g. `mirror-pointer.py` origin cap, 2.2.1 code) ships as a new candidate/tag, not
+   by moving `v2.2.0`.
 3. **Retire the legacy entry/page mode when safe:** old hub-entry runtime/routes/page and the 19
    `check-no-console` allowlist exemptions; adapt or retire the remaining old-entry tests; keep
    `--enroll` only as the `/devices` bootstrap.

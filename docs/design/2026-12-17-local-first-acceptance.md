@@ -418,3 +418,19 @@ appropriate evidence file).
   pre-check for a group frame over 1 MiB; `WIN-2`/`D8` record the wired tray group slot
   (`GET /api/group/status`, `Group: <name>`/`Local`, keep-last on failed read) with real Windows
   observation still required at canary; status remains "no row executed", 44 rows A–I unchanged.
+- **2026-12-18 (2.2.0 canary execution, partial; not signed off):** release `487308970` / tag
+  `v2.2.0` (`b4bf79e1`) published with 22 assets (unsigned R1/D2) and pointer/mirror advanced (D3);
+  vm2 is the group host and 9VH/84T joined group `Local` (hub admin, 9VH/84T members); hub
+  `/api/group/status` reported `online:3 total:3` and a remote-MCP `runs.exec` on 84T returned
+  `DESKTOP-84T3LIN` (`lf-evidence/2.2.0-acceptance/84t-remote-proof.json`). 84T's desktop had
+  launched before join and kept first-run onboarding until restarted in RDP session 2; its page
+  then showed "group host not answering" because the 2 s READ/HEARTBEAT budgets exceed the
+  DERP-only 84T↔vm2 path. A temporary local broker on 84T plus an oracle STUN/UDP proxy path
+  restored `reachable:true, online:3` (84T 1.4–1.9 s reads, one cold 2 s cached false; 9VH
+  1.4–2.0 s; details status §2.2.2 and `84t-local-broker-oracle-path.md`). `work.saisi.online`'s
+  MCP profile was moved to a new 84T→work tunnel and verified (`tools/list` 200; `work-mcp-fix.md`).
+  `mirror-pointer.py` origin-cap bug (8 MiB prefix vs ~37 MiB device leaf) was fixed with a
+  regression test and the 51-test deploy suite passes. Remaining defects: 2 s budgets (2.2.1),
+  `last_version` staying `2.0.50`, desktop pre-join stale render, 84T Setup ACL/port override,
+  oracle-forwarder target after hub restart. **No acceptance row is claimed PASS and sign-off is
+  still open**; the full checklist execution remains the next step.
