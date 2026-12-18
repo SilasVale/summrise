@@ -59,7 +59,11 @@
   first-run onboarding until restarted in the RDP session; the oracle forwarder's hub UDP port
   target must be updated after a hub restart; 84T Setup ACL/port change; the canary topology
   (84T local broker + oracle STUN/proxy) is temporary; **O8** local page missing anti-framing/CSP/
-  no-store headers. Acceptance rows not yet run/signed off are listed in the status document §3.
+  no-store headers; **O9/O10** from the MCP call-log review: local page's 1 Hz denied
+  `terminal.read` poll loop (5,234 `txn_required` denies; 36 MB audit) and remote-MCP latency/502
+  timeout mismatch (hub `mcp.aggregate` p50 4.0 s, p95 15.1 s; 43 s run vs 31 s gateway 502) —
+  see `2.2.0-acceptance/mcp-call-log-review.md`. Acceptance rows not yet run/signed off are listed
+  in the status document §3.
   Next architecture direction chosen by the operator: fully hostless/decentralized group, starting
   with design + independent review (not a host migration).
 

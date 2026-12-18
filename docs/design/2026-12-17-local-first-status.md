@@ -394,6 +394,20 @@ the entry `door` header middleware is not mounted on the local router). (9) The 
 was fixed to the hub loopback with `local-dsh-mcp`, but the running 18081 session needs a DSH
 reload/restart to pick it up.
 
+**MCP call-log review (2026-12-18 ~14:50 CST).** See
+`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/mcp-call-log-review.md`. New findings:
+**(O9)** 84T audit today shows **5,234 denied loopback `terminal.read` calls** (`txn_required`,
+~1 Hz from 13:17:10, no txn) — the local page attached to a remote-created session (`session-1`)
+and keeps polling a session it cannot read; 84T loopback journal = 5,666 calls / 5,237 failed
+(92%) and its audit file is 36 MB / 262k lines. **(O10)** Hub `mcp.aggregate` 258 calls: p50
+4,004 ms, p95 15,082 ms, max 47,298 ms, 2×502; 84T target p50 5,009 ms even though a remote
+`runs.exec` itself took 228 ms; one 9VH `runs.exec` ran 43.2 s while the gateway returned 502 at
+31.4 s (timeout mismatch). 9VH journal's last 200 rows show repeated `txn_ended` (5),
+`txn_unknown` (2), `session_required` (3), `approval_required` (2), `executed_failure` (4).
+Loopback audit rows have no caller identity and audit `end` rows omit tool/duration; fix page
+ownership/backoff, server-side refusal rate-limiting, end-to-end timeouts with stage timings,
+session/txn lifecycle ergonomics and log-schema signal (details and priorities in the review).
+
 **Closeout (2026-12-18 ~14:40 CST).** Canary execution is wrapped up (full 44-row sign-off is
 still not claimed). `main` also carries `c5eae799` (mirror-pointer origin-cap fix + test) and
 `fab60385` (publication/canary record) plus the closeout docs; the release-freeze lock was ended
