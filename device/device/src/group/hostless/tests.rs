@@ -292,7 +292,10 @@ async fn b1_fence_preserves_live_ops_and_promotes_post_fence_member() {
         v2.snapshot.members.contains(&join_id),
         "compact dropped the post-fence member"
     );
-    assert_eq!(v2.snapshot.members, vec![admin_id.clone(), join_id.clone()]);
+    // Members are stored sorted (the newly joined id sorts before the creator's id here).
+    let mut expected_members = vec![admin_id.clone(), join_id.clone()];
+    expected_members.sort();
+    assert_eq!(v2.snapshot.members, expected_members);
 }
 
 /// B1/R5: a `token_revoke` tombstone is a live op; a following `compact` fence built from
@@ -1076,7 +1079,8 @@ async fn b2_concurrent_mint_and_revoke_leave_tombstone() {
         "B2: no tombstone appeared for the concurrent revoke"
     );
 
-    // The tombstone refuses a re-mint of the same (id, hash).
+    // A *fresh* mint op (different payload/op id; re-sending the identical earlier mint op is an
+    // idempotent replay) is refused by the tombstone.
     let remint = fencebuild::build_token_mint_op(
         &admin_key,
         &v1.group_id,
@@ -1084,7 +1088,7 @@ async fn b2_concurrent_mint_and_revoke_leave_tombstone() {
         &[],
         &token_id,
         &token_hash,
-        "b2",
+        "b2-remint",
         &[admin_id],
         &tools,
         false,
