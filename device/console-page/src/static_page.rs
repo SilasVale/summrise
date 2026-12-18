@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, Uri};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
@@ -138,13 +138,30 @@ async fn react_page(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> 
 }
 
 /// The page as a compressed answer, negotiated against the client's `Accept-Encoding`.
+///
+/// The HTML response itself carries the page's anti-framing and no-store policy, so every door
+/// that mounts the static router — the local entry, which has no entry `door` header layer, and
+/// the retained operator entry — sends it. The CSP is deliberately only `frame-ancestors 'none'`:
+/// the page is one embedded file with inline scripts/wasm and an EventSource, and a restrictive
+/// `default-src`/`script-src` policy would be a page change, not an O8 header fix.
 fn page_response(page: &StaticPage, headers: &HeaderMap) -> Response {
-    compression::respond(
+    let mut response = compression::respond(
         &page.variants,
         "text/html; charset=utf-8",
         page.page_html().as_bytes(),
         headers,
-    )
+    );
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    response_headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// `GET /favicon.ico`: the brand mark, as PNG, at the path a browser asks for on its own.
@@ -248,6 +265,108 @@ mod tests {
                 "{path}: the entry owns it, not the static page role"
             );
         }
+    }
+
+    /// **O8: THE PAGE HTML IS NEVER FRAMED AND NEVER STORED.**
+    ///
+    /// `GET /` and `GET /app` carry `X-Frame-Options: DENY`, the `frame-ancestors 'none'` CSP and
+    /// `Cache-Control: no-store` on the response itself, so the local entry (which mounts no entry
+    /// `door` header layer) sends them too. The CSP is frame-ancestors only: the embedded page's
+    /// inline scripts/wasm and EventSource have no `default-src`/`script-src` policy to satisfy.
+    #[tokio::test]
+    async fn the_page_html_refuses_framing_and_is_never_stored() {
+        let page = Arc::new(StaticPage::new(""));
+
+        for path in ["/", "/app"] {
+            let response = static_request(Arc::clone(&page), path, &[]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8",
+                "{path} is still the embedded HTML page"
+            );
+            assert_page_policy(&response, path);
+        }
+
+        // Compression chooses the transfer coding; the page policy stays on the answer.
+        let compressed =
+            static_request(Arc::clone(&page), "/", &[("accept-encoding", "gzip")]).await;
+        assert_eq!(
+            compressed.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert_page_policy(&compressed, "/ gzip");
+
+        // A revalidating 304 is still a page answer: it must not become frameable or storable.
+        let etag = compressed.headers().get(header::ETAG).unwrap().clone();
+        let not_modified = static_request(
+            Arc::clone(&page),
+            "/",
+            &[("if-none-match", etag.to_str().unwrap())],
+        )
+        .await;
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        assert_page_policy(&not_modified, "/ 304");
+
+        // The brand assets are not the page: they keep their own day-long cache and gain no page
+        // anti-framing policy.
+        for asset in [
+            "/favicon.ico",
+            "/assets/icon.png",
+            "/assets/icon-16.png",
+            "/assets/icon-32.png",
+        ] {
+            let response = static_request(Arc::clone(&page), asset, &[]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{asset}");
+            assert!(
+                response.headers().get("x-frame-options").is_none(),
+                "{asset} is an image, not a framed page: {:?}",
+                response.headers()
+            );
+            assert!(
+                response.headers().get("content-security-policy").is_none(),
+                "{asset} carries no HTML CSP: {:?}",
+                response.headers()
+            );
+            if asset.starts_with("/assets/icon") {
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(header::CACHE_CONTROL)
+                        .and_then(|value| value.to_str().ok()),
+                    Some("public, max-age=86400"),
+                    "{asset} keeps its own asset cache policy"
+                );
+            }
+        }
+    }
+
+    /// The three O8 headers, asserted together so a test cannot pass with only one of them.
+    fn assert_page_policy(response: &Response, label: &str) {
+        assert_eq!(
+            response
+                .headers()
+                .get("x-frame-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("DENY"),
+            "{label}: the page refuses framing"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("content-security-policy")
+                .and_then(|value| value.to_str().ok()),
+            Some("frame-ancestors 'none'"),
+            "{label}: the page refuses framing through CSP frame-ancestors only"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "{label}: the page is never stored"
+        );
     }
 
     /// The body of a response, read to the end.

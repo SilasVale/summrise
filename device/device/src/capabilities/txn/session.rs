@@ -36,7 +36,8 @@ pub(super) fn live_session(
         return Err(declined(
             "txn.begin",
             "unknown_session",
-            "that session is unknown or has been closed",
+            "that session is unknown or has been closed; if the machine restarted, its sessions \
+             were reset — open a new session with `terminal.create`",
         ));
     }
     Ok(id)

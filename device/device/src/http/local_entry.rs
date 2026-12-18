@@ -171,4 +171,69 @@ mod tests {
             "the host machine reports a non-empty name on the test host: {session}"
         );
     }
+
+    /// **O8: THE LOCAL PAGE CARRIES ANTI-FRAMING AND NO-STORE; THE JSON PROBES DO NOT.**
+    ///
+    /// The local router mounts no `entry::door` header layer, so the page response itself carries
+    /// the headers on `/` and `/app`. The page's JSON/health probes keep their existing answer
+    /// shape and do not gain an HTML policy.
+    #[tokio::test]
+    async fn the_local_page_sends_the_anti_framing_and_no_store_headers() {
+        let fixture = fixture("local-page-headers", Some(&token_hex()));
+        for path in ["/", "/app"] {
+            let response = fixture
+                .app()
+                .oneshot(get(path, None))
+                .await
+                .expect("the router answers");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8",
+                "{path} still serves the embedded page"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get("x-frame-options")
+                    .and_then(|value| value.to_str().ok()),
+                Some("DENY"),
+                "{path}: the page refuses framing"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get("content-security-policy")
+                    .and_then(|value| value.to_str().ok()),
+                Some("frame-ancestors 'none'"),
+                "{path}: the CSP is the frame-ancestors rule only"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-store"),
+                "{path}: the page is never stored"
+            );
+        }
+        for path in ["/health", "/api/health", "/api/status", "/session"] {
+            let response = fixture
+                .app()
+                .oneshot(get(path, None))
+                .await
+                .expect("the router answers");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(
+                response.headers().get("x-frame-options").is_none(),
+                "{path} does not gain the page's X-Frame-Options: {:?}",
+                response.headers()
+            );
+            assert!(
+                response.headers().get("content-security-policy").is_none(),
+                "{path} does not gain the page's CSP: {:?}",
+                response.headers()
+            );
+        }
+    }
 }

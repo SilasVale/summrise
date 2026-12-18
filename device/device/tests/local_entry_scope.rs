@@ -656,6 +656,7 @@ async fn local_state_get(device: &LocalDevice) -> Value {
 async fn assert_embedded_page(http: &reqwest::Client, base: &str, version: &str) {
     let (status, headers, root_body) = get_raw(http, &format!("{base}/")).await;
     assert_eq!(status, 200, "GET / on the local entry");
+    assert_page_policy(&headers, "GET /");
     assert!(
         headers.get("set-cookie").is_none(),
         "the local page sets no cookie: {headers:?}"
@@ -678,6 +679,7 @@ async fn assert_embedded_page(http: &reqwest::Client, base: &str, version: &str)
     );
     let (app_status, app_headers, app_body) = get_raw(http, &format!("{base}/app")).await;
     assert_eq!(app_status, 200, "GET /app on the local entry");
+    assert_page_policy(&app_headers, "GET /app");
     assert!(
         app_headers.get("set-cookie").is_none(),
         "GET /app sets no cookie: {app_headers:?}"
@@ -722,6 +724,49 @@ async fn assert_embedded_page(http: &reqwest::Client, base: &str, version: &str)
             body.len()
         );
     }
+
+    // The page's JSON probes are not the HTML page: they do not gain its anti-framing policy.
+    for path in ["/health", "/api/status"] {
+        let (status, headers, _body) = get_raw(http, &format!("{base}{path}")).await;
+        assert_eq!(status, 200, "GET {path} on the local entry");
+        assert!(
+            headers.get("x-frame-options").is_none(),
+            "GET {path} does not gain the HTML page's X-Frame-Options: {headers:?}"
+        );
+        assert!(
+            headers.get("content-security-policy").is_none(),
+            "GET {path} does not gain the HTML page's CSP: {headers:?}"
+        );
+    }
+}
+
+/// O8: the local page HTML refuses framing and is never stored.
+///
+/// The local entry mounts no `entry::door` header layer, so these headers must come from the page
+/// response itself; the CSP is `frame-ancestors 'none'` only (the embedded inline page, wasm and
+/// EventSource have no script policy to satisfy).
+fn assert_page_policy(headers: &reqwest::header::HeaderMap, label: &str) {
+    assert_eq!(
+        headers
+            .get("x-frame-options")
+            .and_then(|value| value.to_str().ok()),
+        Some("DENY"),
+        "{label}: the local page refuses framing: {headers:?}"
+    );
+    assert_eq!(
+        headers
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok()),
+        Some("frame-ancestors 'none'"),
+        "{label}: the local page's CSP is frame-ancestors only: {headers:?}"
+    );
+    assert_eq!(
+        headers
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "{label}: the local page is never stored: {headers:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

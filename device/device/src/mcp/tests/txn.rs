@@ -656,6 +656,48 @@ async fn a_session_less_call_without_any_transaction_is_refused_and_told_the_fix
         );
     }
 }
+/// **BEGINNING ON AN UNKNOWN SESSION SAYS A RESTART RESETS SESSIONS.**
+///
+/// The `txn.begin` capability's own `unknown_session` decline keeps its code and adds the restart
+/// hint and the next action.
+#[tokio::test]
+async fn beginning_on_an_unknown_session_carries_the_restart_hint() {
+    let device = start("mcp-txn-begin-unknown-session").await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+
+    let refused = client
+        .call_raw(
+            "txn.begin",
+            json!({ "session": "session-999999", "purpose": "after the restart" }),
+        )
+        .await;
+
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let sentence = text_of(&refused);
+    assert!(
+        sentence.starts_with("txn.begin: unknown_session: "),
+        "the refusal keeps its code: {sentence}"
+    );
+    assert!(
+        sentence.contains("that session is unknown or has been closed"),
+        "the refusal still explains the session is gone: {sentence}"
+    );
+    assert!(
+        sentence.contains("if the machine restarted, its sessions were reset"),
+        "the refusal explains a restart resets sessions: {sentence}"
+    );
+    assert!(
+        sentence.contains("open a new session with `terminal.create`"),
+        "the refusal names the next action: {sentence}"
+    );
+    let lines = audit_lines(&device);
+    let end = audit_half(&lines, "txn.begin", "end");
+    assert_eq!(
+        end["error_kind"], "unknown_session",
+        "the audit error kind is unchanged: {end}"
+    );
+}
 #[tokio::test]
 async fn a_call_under_an_unknown_transaction_is_refused() {
     let device = start("mcp-gate-unknown").await;
@@ -670,10 +712,18 @@ async fn a_call_under_an_unknown_transaction_is_refused() {
         .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let sentence = text_of(&refused);
     assert!(
-        text_of(&refused).contains("no transaction with that id"),
-        "the refusal says the id is unknown: {}",
-        text_of(&refused)
+        sentence.starts_with("files.write: txn_unknown: "),
+        "the refusal keeps its code and names the id as unknown: {sentence}"
+    );
+    assert!(
+        sentence.contains("if the machine restarted, its transactions were reset"),
+        "the refusal explains a restart resets transactions: {sentence}"
+    );
+    assert!(
+        sentence.contains("begin a new transaction"),
+        "the refusal names the fix after a restart: {sentence}"
     );
     assert!(
         !device.config.files_root.join("unknown.txt").exists(),
@@ -686,6 +736,37 @@ async fn a_call_under_an_unknown_transaction_is_refused() {
         end["txn"],
         json!("txn-999"),
         "the denial carries the id the caller named: {end}"
+    );
+}
+/// **A RESTART RESETS TRANSACTIONS: `txn.commit`/`txn.abort` ON A GONE ID SAY SO TOO.**
+///
+/// The capability's own `txn_unknown` path (not the gate's) carries the same restart hint; the
+/// code and the audit `error_kind` stay `txn_unknown`.
+#[tokio::test]
+async fn committing_an_unknown_transaction_carries_the_restart_hint() {
+    let device = start("mcp-txn-commit-unknown").await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+
+    let refused = client
+        .call_raw("txn.commit", json!({ "txn": "txn-before-the-restart-1" }))
+        .await;
+
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let sentence = text_of(&refused);
+    assert!(
+        sentence.starts_with("txn.commit: txn_unknown: "),
+        "the refusal keeps its code: {sentence}"
+    );
+    assert!(
+        sentence.contains("if the machine restarted, its transactions were reset"),
+        "the refusal explains a restart resets transactions: {sentence}"
+    );
+    let lines = audit_lines(&device);
+    let end = audit_half(&lines, "txn.commit", "end");
+    assert_eq!(
+        end["error_kind"], "txn_unknown",
+        "the audit error kind is unchanged: {end}"
     );
 }
 #[tokio::test]

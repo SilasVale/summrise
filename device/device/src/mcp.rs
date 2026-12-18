@@ -134,7 +134,8 @@ fn session_required(name: &str) -> String {
     format!(
         "{name}: session_required: this call must ride a session: create one with \
          `terminal.create`, then `txn.begin {{session, purpose}}` and pass `txn` on calls that \
-         name no session"
+         name no session; if the machine restarted, its sessions and transactions were reset — \
+         create a new session and transaction"
     )
 }
 

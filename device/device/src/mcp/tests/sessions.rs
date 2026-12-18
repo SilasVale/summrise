@@ -959,6 +959,14 @@ async fn a_clients_session_less_call_is_refused_with_the_session_fix() {
         );
     }
     assert!(
+        sentence.contains("if the machine restarted, its sessions and transactions were reset"),
+        "the refusal explains a restart resets both: {sentence:?}"
+    );
+    assert!(
+        sentence.contains("create a new session and transaction"),
+        "the refusal says what to do after a restart: {sentence:?}"
+    );
+    assert!(
         !sentence.contains("txn.begin {purpose}"),
         "a client is not offered the machine's form: {sentence:?}"
     );
@@ -978,5 +986,44 @@ async fn a_clients_session_less_call_is_refused_with_the_session_fix() {
         audit_half(&lines, "files.write", "end")["error_kind"],
         "session_required",
         "the kind is the rule's name, not a missing transaction"
+    );
+}
+
+/// **AN UNKNOWN TERMINAL SESSION SAYS A RESTART RESETS SESSIONS.**
+///
+/// The capability's own refusal keeps its `refused` error kind and the existing unknown-session
+/// wording, and appends the restart hint with the next action.
+#[tokio::test]
+async fn an_unknown_terminal_session_names_the_restart_reset() {
+    let device = start("mcp-terminal-unknown-restart").await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+
+    let refused = client
+        .call_raw(
+            "terminal.goal",
+            json!({ "id": "session-999999", "action": "set", "goal": "after the restart" }),
+        )
+        .await;
+
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let sentence = text_of(&refused);
+    assert!(
+        sentence.starts_with("terminal.goal: session session-999999 is unknown or has been closed"),
+        "the refusal still names the unknown session: {sentence}"
+    );
+    assert!(
+        sentence.contains("if the machine restarted, its sessions were reset"),
+        "the refusal explains a restart resets sessions: {sentence}"
+    );
+    assert!(
+        sentence.contains("open a new session with `terminal.create`"),
+        "the refusal names the next action: {sentence}"
+    );
+    let lines = audit_lines(&device);
+    let end = audit_half(&lines, "terminal.goal", "end");
+    assert_eq!(
+        end["error_kind"], "refused",
+        "the error kind is unchanged: {end}"
     );
 }

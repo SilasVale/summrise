@@ -28,11 +28,15 @@
 //! `None` when this process serves no group host, in which case the client falls back to the
 //! configured host dial.
 //!
-//! Every call is bounded: status, fleet, audit, tokens, epoch and heartbeat give the host two
-//! seconds, mutating actions four (the page abandons a request at five), and remote MCP calls
-//! `30`/`60`/`630` seconds depending on the request (see [`mcp_budget`], the same rule the host's
-//! target dial uses: [`crate::entry::mcp::forward::call_budget`]). A silent host is a typed
-//! timeout, never a hung page.
+//! Every call is bounded: status, fleet, audit, tokens, epoch and heartbeat give the host five
+//! seconds and mutating actions eight (re-derived from the 2.2.0 canary measurements: host status
+//! reads took 1.4–2.1 s and the old 2 s budget flapped to cached `reachable:false`), while the
+//! page waits 7 s for a read and 10 s for an action (`GROUP_READ_REQUEST_MS` /
+//! `GROUP_ACTION_REQUEST_MS` in `console-page/web/src/localApi.ts`), so the page reads the
+//! device's named answer instead of aborting silently. Remote MCP calls keep `30`/`60`/`630`
+//! seconds depending on the request (see [`mcp_budget`], the same rule the host's target dial
+//! uses: [`crate::entry::mcp::forward::call_budget`]). A silent host is a typed timeout, never a
+//! hung page.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,14 +51,29 @@ use super::app_state::AppState;
 /// The group client document under `<data>`.
 pub(crate) const GROUP_CLIENT_FILE: &str = "group-client.json";
 
-/// Read budgets: status, fleet, audit, tokens, epoch (the page's own request bound is 5 s).
-pub(crate) const READ_BUDGET: Duration = Duration::from_secs(2);
+/// Read budgets: status, fleet, audit, tokens, epoch.
+///
+/// Re-derived from the 2026-12-18 2.2.0 canary closeout: host `/api/group/status` reads over the
+/// mesh path took 1.4–2.1 s (84T: 2080/2002/1825/1521/1556 ms; 9VH: 1934/1855/1456/1511/2002 ms),
+/// and the old 2 s budget timed out at the tail and flapped to cached `reachable:false`. Five
+/// seconds is the measured worst case plus ~2.4 s of margin for a cold first read, and stays
+/// under the page's 7 s group read bound (`GROUP_READ_REQUEST_MS`) so the page receives the
+/// device's named answer (cached `reachable:false` / `503 host_unreachable`) rather than aborting.
+pub(crate) const READ_BUDGET: Duration = Duration::from_secs(5);
 /// Mutating action budget: join, create, enroll, pair, pair.redeem, rename, leave, token
-/// create/revoke, machine remove. Kept under the page's 5 s abandonment so the page always gets
-/// a named answer rather than a silent abort.
-pub(crate) const ACTION_BUDGET: Duration = Duration::from_secs(4);
-/// One heartbeat: presence only, so it never waits long.
-pub(crate) const HEARTBEAT_BUDGET: Duration = Duration::from_secs(2);
+/// create/revoke, machine remove.
+///
+/// Re-derived from the same measured 1.4–2.1 s host RPC path: eight seconds covers a cold or
+/// slow host with room for the host-side mutation, stays bounded so a dead action is reported
+/// promptly, and stays under the page's 10 s group action bound (`GROUP_ACTION_REQUEST_MS`) so
+/// the page always gets a named answer instead of abandoning a mutation with an unknown outcome.
+pub(crate) const ACTION_BUDGET: Duration = Duration::from_secs(8);
+/// One heartbeat: presence only.
+///
+/// Five seconds clears the measured 1.4–2.1 s host RPC with the same margin as a status read and
+/// is well under [`HEARTBEAT_INTERVAL`], so a dead host is noticed within the next tick rather
+/// than queueing heartbeats behind each other.
+pub(crate) const HEARTBEAT_BUDGET: Duration = Duration::from_secs(5);
 /// How often the presence heartbeat runs while this machine has a confirmed group.
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -876,6 +895,59 @@ mod tests {
         assert_eq!(
             mcp_budget(&run),
             crate::entry::mcp::forward::call_budget(&run)
+        );
+    }
+
+    /// **THE GROUP BUDGETS ARE MEASURED-PLUS-MARGIN, AND THE PAGE WAITS ABOVE THEM.**
+    ///
+    /// The 2.2.0 canary measured host status RPCs at 1.4–2.1 s (84T 2080/2002/1825/1521/1556 ms,
+    /// 9VH 1934/1855/1456/1511/2002 ms); the old 2 s budget timed out at the tail and flapped to
+    /// cached `reachable:false`. The re-derived budgets clear that measurement, and each stays
+    /// under the page's own bound so the page reads the device's named answer instead of
+    /// aborting (7 s read / 10 s action in `console-page/web/src/localApi.ts`).
+    #[test]
+    fn the_group_budgets_clear_the_measured_rpc_and_stay_under_the_page_bounds() {
+        let measured_worst = Duration::from_millis(2_080);
+        assert_eq!(READ_BUDGET, Duration::from_secs(5));
+        assert_eq!(ACTION_BUDGET, Duration::from_secs(8));
+        assert_eq!(HEARTBEAT_BUDGET, Duration::from_secs(5));
+
+        // Measured-plus-margin: each budget clears the measured worst case with at least 2× room
+        // for a cold first read or a busy host, rather than sitting just above the measurement.
+        for (name, budget) in [
+            ("READ_BUDGET", READ_BUDGET),
+            ("ACTION_BUDGET", ACTION_BUDGET),
+            ("HEARTBEAT_BUDGET", HEARTBEAT_BUDGET),
+        ] {
+            assert!(
+                budget >= measured_worst * 2,
+                "{name} {budget:?} must keep at least 2× the measured {measured_worst:?}"
+            );
+        }
+        assert!(
+            ACTION_BUDGET > READ_BUDGET,
+            "a mutating action gets more time than a read"
+        );
+
+        // The page's bounds (GROUP_READ_REQUEST_MS 7 s / GROUP_ACTION_REQUEST_MS 10 s) must stay
+        // above the device's, so the device's named answer reaches the page before it aborts. If
+        // either page constant changes, this test is the place that forces the hierarchy to be
+        // re-checked.
+        let page_read = Duration::from_secs(7);
+        let page_action = Duration::from_secs(10);
+        assert!(
+            READ_BUDGET < page_read,
+            "the page read bound {page_read:?} must stay above READ_BUDGET {READ_BUDGET:?}"
+        );
+        assert!(
+            ACTION_BUDGET < page_action,
+            "the page action bound {page_action:?} must stay above ACTION_BUDGET {ACTION_BUDGET:?}"
+        );
+
+        // A heartbeat timeout cannot outlast the interval that schedules the next one.
+        assert!(
+            HEARTBEAT_BUDGET < HEARTBEAT_INTERVAL,
+            "HEARTBEAT_BUDGET {HEARTBEAT_BUDGET:?} must stay under HEARTBEAT_INTERVAL {HEARTBEAT_INTERVAL:?}"
         );
     }
 

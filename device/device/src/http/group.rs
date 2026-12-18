@@ -23,8 +23,9 @@
 //! `{joined:true, group:{id,name,host,role,this_device_id,members,mcp}}`; fleet is
 //! `{machines,online,total}`; audit is `{lines,...}`; tokens `{tokens:[...]}`; epoch an object.
 //! When the host is down and the membership was previously confirmed, status answers `200
-//! {joined:true, reachable:false, …}` inside the read budget (2 s), never a hang; an auto-join
-//! candidate with no confirmed membership answers `{joined:false}`.
+//! {joined:true, reachable:false, …}` inside the read budget (5 s, measured-plus-margin for the
+//! 1.4–2.1 s canary reads), never a hang; an auto-join candidate with no confirmed membership
+//! answers `{joined:false}`.
 //!
 //! # Ops
 //!
@@ -1783,8 +1784,8 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert!(
-            elapsed < Duration::from_secs(2),
-            "the unreachable status is bounded by the 2 s read budget: {elapsed:?}"
+            elapsed < READ_BUDGET,
+            "the unreachable status is bounded by the read budget: {elapsed:?} >= {READ_BUDGET:?}"
         );
         assert_eq!(answer["joined"], true, "{answer}");
         assert_eq!(answer["reachable"], false, "{answer}");

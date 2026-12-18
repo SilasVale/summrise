@@ -61,7 +61,9 @@ fn working(txns: &TxnRegistry, tool: &str, id: &TxnId) -> Result<Txn, ToolError>
         return Err(declined(
             tool,
             "txn_unknown",
-            "no transaction with that id is open on this device",
+            "no transaction with that id is open on this device; if the machine restarted, its \
+             transactions were reset — begin a new transaction (create a new terminal session \
+             first if you need one)",
         ));
     };
     if txn.state().is_ended() {

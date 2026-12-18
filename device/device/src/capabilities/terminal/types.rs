@@ -474,7 +474,11 @@ impl fmt::Display for PtyError {
                 )
             }
             PtyError::UnknownSession { id } => {
-                write!(f, "session {id} is unknown or has been closed")
+                write!(
+                    f,
+                    "session {id} is unknown or has been closed; if the machine restarted, its \
+                     sessions were reset — open a new session with `terminal.create`"
+                )
             }
             PtyError::UnsupportedKind { kind, supported } => write!(
                 f,

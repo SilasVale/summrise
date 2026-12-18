@@ -48,3 +48,27 @@ fn a_kind_this_build_cannot_create_is_a_typed_refusal() {
         Kind::Serial
     );
 }
+
+/// **AN UNKNOWN SESSION'S REFUSAL NAMES THE RESTART RESET AND THE NEXT ACTION.**
+///
+/// `terminal.read`/`write`/`resize`/`close` render this sentence through `PtyError::UnknownSession`;
+/// the existing prefix stays and the restart hint says the sessions were reset and how to open one.
+#[test]
+fn an_unknown_session_refusal_names_the_restart_reset() {
+    let text = PtyError::UnknownSession {
+        id: "session-999999".to_owned(),
+    }
+    .to_string();
+    assert!(
+        text.starts_with("session session-999999 is unknown or has been closed"),
+        "the refusal still names the session: {text}"
+    );
+    assert!(
+        text.contains("if the machine restarted, its sessions were reset"),
+        "the refusal explains a restart resets sessions: {text}"
+    );
+    assert!(
+        text.contains("open a new session with `terminal.create`"),
+        "the refusal names the next action: {text}"
+    );
+}

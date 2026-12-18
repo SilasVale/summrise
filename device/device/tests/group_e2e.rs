@@ -584,8 +584,8 @@ async fn the_group_host_routes_page_and_gateway_calls_over_the_real_mesh() {
     let elapsed = started.elapsed();
     assert_eq!(status.status(), 200, "host-down status: {}", status.text());
     assert!(
-        elapsed < Duration::from_secs(6),
-        "the host-down status is bounded (READ_BUDGET 2 s), took {elapsed:?}"
+        elapsed < Duration::from_secs(7),
+        "the host-down status is bounded (READ_BUDGET 5 s + 2 s process margin), took {elapsed:?}"
     );
     let body = status.json();
     assert_eq!(body["joined"], true, "cached membership survives: {body}");
@@ -605,8 +605,8 @@ async fn the_group_host_routes_page_and_gateway_calls_over_the_real_mesh() {
     let started = Instant::now();
     let fleet = node_get(&fx, "/api/group/fleet").await;
     assert!(
-        started.elapsed() < Duration::from_secs(6),
-        "a host-down Fleet read is bounded by the read budget"
+        started.elapsed() < Duration::from_secs(7),
+        "a host-down Fleet read is bounded by the read budget (5 s + 2 s margin)"
     );
     assert_eq!(fleet.status(), 503, "host-down fleet: {}", fleet.text());
     assert_eq!(

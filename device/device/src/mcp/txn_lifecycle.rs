@@ -227,7 +227,11 @@ impl DeviceServer {
         let Some(txn) = self.txns.get(id) else {
             return Err((
                 "txn_unknown",
-                format!("{name}: txn_unknown: no transaction with that id is open on this device"),
+                format!(
+                    "{name}: txn_unknown: no transaction with that id is open on this device; if \
+                     the machine restarted, its transactions were reset — begin a new transaction \
+                     (create a new terminal session first if you need one)"
+                ),
             ));
         };
         if !txn.is_working() {
