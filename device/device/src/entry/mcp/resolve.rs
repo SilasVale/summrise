@@ -123,6 +123,15 @@ impl JsonRpcRefusal {
     pub(crate) fn into_response(self, id: Value) -> Response {
         jsonrpc_error(self.status, id, self.code, &self.message, self.data)
     }
+
+    /// Render the refusal for an MCP client: the same JSON-RPC error at HTTP 200.
+    ///
+    /// MCP clients report a non-2xx status as a transport failure and hide the error's message;
+    /// the 200 status lets the client surface the machine, the reason and the next action. Doors
+    /// that are not MCP clients (and tests pinning HTTP semantics) keep `into_response`.
+    pub(crate) fn into_mcp_response(self, id: Value) -> Response {
+        jsonrpc_error(StatusCode::OK, id, self.code, &self.message, self.data)
+    }
 }
 
 /// The one unknown-device answer (`404 -32602`): a machine that does not exist in the fleet.

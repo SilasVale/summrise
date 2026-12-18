@@ -257,6 +257,36 @@ refusal carries a `next` step (`txn_ended` names `txn.begin`; `session_required`
 HTTP 502 `transaction_unavailable`. All of this is target contract to preserve and test when the
 group backend lands; it is not exercised at the pause.
 
+## Backend failures and retries
+
+`POST /mcp/all` answers every request-level failure at HTTP 200, so an MCP client shows the
+sentence instead of a transport error. DSH 0.3.0's streamable-HTTP client, for example, reports
+any non-2xx status except 401 and a 403 scope step-up as `CLIENT_HTTP_NOT_IMPLEMENTED` and hides
+the body.
+
+- A target resolution refusal (`unknown device`, workspace policy, ambiguity, wrong door) is a
+  JSON-RPC error (`-32602` / `-32001`) with the same `message` and `data`, moved from 400/403/404
+  to 200.
+- A backend failure — the gateway could not prepare a route (`unavailable`), the mesh dial or
+  answer failed (`unreachable`), the target answered an unusable shape (`bad_gateway`), or the
+  request exceeds one 1 MiB frame (`payload_too_large`) — is an `isError: true` result for
+  `tools/call`. Its text names the machine and the tool, says whether the tool could have run,
+  and gives the next action; a `tools/call` parameter error or refusal is a JSON-RPC error as
+  above. `tools/list` and `initialize` backend failures are JSON-RPC errors with code `-32000`
+  and `data {code, target, retryable, retry_after_ms}`.
+- `unavailable` and `bad_gateway` mean no tool ran; `unreachable` means the call was sent and the
+  answer did not arrive, so the tool may or may not have run — check the machine's Activity
+  before retrying a non-idempotent call.
+- The target and ingress audit rows keep the transport outcome the forward path measured (`502`
+  for a failed dial or an unusable answer, `413` for an oversized frame), so Activity separates a
+  gateway failure from a tool result. A refusal before the dial (route unavailable, resolution
+  denied) writes no ingress row; control records the denial.
+- HTTP statuses remain at the transport and protocol boundaries: 401 with `WWW-Authenticate` for
+  a missing or unknown bearer, 403 for a non-aggregate token on `/mcp/all`, 415/406 for
+  content-type/accept, 400 for a malformed JSON-RPC envelope, 413 for a body over 8 MiB, and 503
+  `host_unreachable` / `not_joined` from a node gateway before the group host has the request.
+  On a node gateway, the 503 is a transport answer: the request never reached the host.
+
 ## A fixed DeepSeek Harness configuration
 
 ### This machine (current; local `/mcp`)

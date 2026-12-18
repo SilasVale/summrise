@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, Request};
 use serde_json::{json, Value};
 
 use super::super::aggregate;
-use super::super::control::{DeviceRef, Resolution};
+use super::super::control::{DeviceRef, PrepareRefusal, Resolution};
 use super::super::wire::{MAX_BODY_BYTES, PROTOCOL_VERSION};
 use super::{
     device, directory_has, fleet_facts, hex_encode, read_response, request, token_string,
@@ -395,11 +395,11 @@ async fn ping_notification_unknown_method_and_bad_envelopes_are_local() {
 }
 
 #[tokio::test]
-async fn tools_list_with_no_online_device_is_503_with_retry_hint_and_no_row() {
+async fn tools_list_with_no_online_device_is_a_200_jsonrpc_error_with_retry_hint_and_no_row() {
     let env = Env::new();
     *env.control.online.lock().unwrap() = None;
     let token = armed(&env, "e1", &["files.read"]);
-    let (status, headers, bytes) = reply(
+    let (status, _headers, bytes) = reply(
         &env,
         with_bearer(
             request(
@@ -410,14 +410,22 @@ async fn tools_list_with_no_online_device_is_503_with_retry_hint_and_no_row() {
         ),
     )
     .await;
-    assert_eq!(status, 503);
-    assert_eq!(headers.get("retry-after").unwrap(), "1");
+    // HTTP 200 so an MCP client surfaces the JSON-RPC error instead of a transport failure.
+    assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_slice::<Value>(&bytes).unwrap(),
         json!({
-            "error": "devices not connected",
-            "message": "no machine in this token's fleet is connected; connect one of them, then try again",
-            "retry_after_ms": 1000
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32000,
+                "message": "no machine in this token's fleet is connected; connect one of them, then try again",
+                "data": {
+                    "code": "devices not connected",
+                    "retryable": true,
+                    "retry_after_ms": 1000
+                }
+            }
         })
     );
     assert!(env.dialer.calls().is_empty());
@@ -563,7 +571,7 @@ async fn tools_list_malformed_group_filter_is_local_200_minus_32602_with_no_row(
 }
 
 #[tokio::test]
-async fn tools_list_over_1024_tools_is_502_bad_gateway_with_one_row_and_no_partial_list() {
+async fn tools_list_over_1024_tools_is_a_200_jsonrpc_bad_gateway_with_one_row_and_no_partial_list() {
     let env = Env::new();
     let tools: Vec<String> = (0..1025).map(|index| format!("files.t{index}")).collect();
     let names: Vec<&str> = tools.iter().map(String::as_str).collect();
@@ -580,11 +588,16 @@ async fn tools_list_over_1024_tools_is_502_bad_gateway_with_one_row_and_no_parti
         ),
     )
     .await;
-    assert_eq!(status, 502);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
-        json!({"error":"bad_gateway"})
-    );
+    assert_eq!(status, 200);
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert_eq!(body["id"], 8);
+    assert_eq!(body["error"]["code"], -32000);
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("could not trust"));
+    assert_eq!(body["error"]["data"]["code"], "bad_gateway");
+    assert_eq!(body["error"]["data"]["target"], env.target.wire_id);
     assert_eq!(env.dialer.calls().len(), 1);
     assert_eq!(env.ingress_rows().len(), 1);
     assert_eq!(env.ingress_rows()[0]["status"], 502);
@@ -695,7 +708,8 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
     assert_eq!(status, 200);
     assert_eq!(env.dialer.calls()[0].mcp["params"]["name"], "files.read");
 
-    // Two devices in scope: omitted device is refused 400 -32602, with a denied row and no row.
+    // Two devices in scope: omitted device is refused as a 200 -32602 JSON-RPC error, with a denied
+    // row recorded at 400 and no ingress row.
     let env2 = Env::new();
     let second = device("dd", "ee", Some("Delta"));
     *env2.control.scoped.lock().unwrap() = vec![env2.target.clone(), second];
@@ -708,7 +722,7 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
         ),
     )
     .await;
-    assert_eq!(status, 400);
+    assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32602);
     assert!(body["error"]["message"]
         .as_str()
@@ -721,7 +735,7 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
     assert!(env2.dialer.calls().is_empty());
     assert!(env2.ingress_rows().is_empty());
 
-    // Invalid device value (empty) is 400 the same way.
+    // Invalid device value (empty) is refused the same way.
     let (status, body) = reply_json(
         &env,
         with_bearer(
@@ -730,7 +744,7 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
         ),
     )
     .await;
-    assert_eq!(status, 400);
+    assert_eq!(status, 200);
     assert_eq!(
         body["error"]["message"],
         "invalid params: tools/call requires params.arguments.device"
@@ -738,7 +752,7 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
 }
 
 #[tokio::test]
-async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identical_404s() {
+async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identical_200_jsonrpc_errors() {
     let requested = "missing-device";
     type Recorded = (Vec<u8>, Vec<(Option<String>, String)>);
     let mut raw: Vec<Recorded> = Vec::new();
@@ -765,7 +779,7 @@ async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identi
             ),
         )
         .await;
-        assert_eq!(status, 404);
+        assert_eq!(status, 200);
         raw.push((bytes.to_vec(), env.control.denied()));
     }
     // Same body bytes regardless of which of the three control answers came back.
@@ -792,7 +806,7 @@ async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identi
 }
 
 #[tokio::test]
-async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_32001_with_denials() {
+async fn resolution_ambiguous_policy_and_ambiguous_service_render_200_minus_32001_with_denials() {
     let env = Env::new();
     let token = armed(&env, "n1", &["files.read"]);
 
@@ -811,7 +825,7 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
         ),
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32001);
     assert_eq!(body["error"]["data"]["next"]["action"], "use_machine_id");
     assert_eq!(
@@ -835,7 +849,7 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
         ),
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32001);
     assert_eq!(
         body["error"]["message"],
@@ -866,7 +880,7 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
         ),
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32001);
     assert!(body["error"]["message"]
         .as_str()
@@ -883,7 +897,7 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
 }
 
 #[tokio::test]
-async fn wrong_door_and_malformed_uri_are_400_minus_32602_denied_pre_control() {
+async fn wrong_door_and_malformed_uri_are_200_minus_32602_denied_pre_control() {
     let env = Env::new();
     let token = armed(&env, "o1", &["files.read"]);
     let (status, body) = reply_json(
@@ -894,7 +908,7 @@ async fn wrong_door_and_malformed_uri_are_400_minus_32602_denied_pre_control() {
         ),
     )
     .await;
-    assert_eq!(status, 400);
+    assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32602);
     assert_eq!(
         body["error"]["message"],
@@ -921,7 +935,7 @@ async fn wrong_door_and_malformed_uri_are_400_minus_32602_denied_pre_control() {
         ),
     )
     .await;
-    assert_eq!(status, 400);
+    assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32602);
     assert!(body["error"]["message"]
         .as_str()
@@ -974,7 +988,7 @@ async fn tools_call_to_the_hub_itself_uses_self_execution_with_one_row_and_no_di
 }
 
 #[tokio::test]
-async fn overdial_frame_budget_is_413_with_no_row_and_no_dial() {
+async fn overdial_frame_budget_is_a_200_tool_error_with_no_row_and_no_dial() {
     let env = Env::new();
     let token = armed(&env, "q1", &["files.read"]);
     env.control.resolutions.lock().unwrap().insert(
@@ -996,11 +1010,14 @@ async fn overdial_frame_budget_is_413_with_no_row_and_no_dial() {
         ),
     )
     .await;
-    assert_eq!(status, 413);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
-        json!({"error":"payload_too_large"})
-    );
+    assert_eq!(status, 200);
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a text tool error");
+    assert!(text.contains("too large for one mesh frame"), "{text}");
+    assert!(text.contains("nothing was sent"), "{text}");
     assert!(
         env.dialer.calls().is_empty(),
         "budget failure dials nothing"
@@ -1020,7 +1037,7 @@ async fn overdial_frame_budget_is_413_with_no_row_and_no_dial() {
 }
 
 #[tokio::test]
-async fn dial_failure_is_502_unreachable_with_one_ingress_row_and_no_target_pair() {
+async fn dial_failure_is_a_200_tool_error_with_one_ingress_502_row_and_no_target_pair() {
     let env = Env::new();
     let token = armed(&env, "r1", &["files.read"]);
     env.control.resolutions.lock().unwrap().insert(
@@ -1036,11 +1053,13 @@ async fn dial_failure_is_502_unreachable_with_one_ingress_row_and_no_target_pair
         ),
     )
     .await;
-    assert_eq!(status, 502);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
-        json!({"error":"unreachable"})
-    );
+    assert_eq!(status, 200);
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a text tool error");
+    assert!(text.contains("may or may not have run"), "{text}");
     let ingress = env.ingress_rows();
     assert_eq!(ingress.len(), 1);
     assert_eq!(ingress[0]["status"], 502);
@@ -1053,7 +1072,7 @@ async fn dial_failure_is_502_unreachable_with_one_ingress_row_and_no_target_pair
 }
 
 #[tokio::test]
-async fn a_broken_peer_answer_is_502_bad_gateway_with_one_row() {
+async fn a_broken_peer_answer_is_a_200_tool_error_with_one_502_row() {
     let env = Env::new();
     let token = armed(&env, "s1", &["files.read"]);
     env.control.resolutions.lock().unwrap().insert(
@@ -1069,11 +1088,9 @@ async fn a_broken_peer_answer_is_502_bad_gateway_with_one_row() {
         ),
     )
     .await;
-    assert_eq!(status, 502);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
-        json!({"error":"bad_gateway"})
-    );
+    assert_eq!(status, 200);
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert_eq!(body["result"]["isError"], true);
     assert_eq!(env.ingress_rows().len(), 1);
     assert_eq!(env.ingress_rows()[0]["status"], 502);
     assert_eq!(env.mcp_rows().len(), 1);
@@ -1105,4 +1122,128 @@ async fn inbound_body_over_8_mib_is_413_after_auth_with_no_row() {
     );
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
+}
+
+/// A backend failure the gateway cannot carry out must reach an MCP client as a readable tool
+/// error. A bare HTTP 502/503 is rendered by the DSH client as `CLIENT_HTTP_NOT_IMPLEMENTED`, which
+/// hides both the machine and what happened.
+#[tokio::test]
+async fn a_dial_failure_is_a_200_tool_error_that_names_the_machine_and_the_uncertain_outcome() {
+    let env = Env::new();
+    let token = armed(&env, "r2", &["files.read"]);
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
+    env.dialer.set_reply(Err(()));
+    let (status, body) = reply_json(
+        &env,
+        with_bearer(
+            request(DOOR, Some(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"files.read","arguments":{"device": env.target.wire_id}}}))),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["id"], 6);
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a text tool error");
+    assert!(text.contains("Beta"), "the message names the machine: {text}");
+    assert!(
+        text.contains("may or may not have run"),
+        "the message is honest about a dial that may have delivered the call: {text}"
+    );
+    // The audit keeps the transport outcome, so Activity still shows the failed dial.
+    assert_eq!(env.ingress_rows().len(), 1);
+    assert_eq!(env.ingress_rows()[0]["status"], 502);
+    assert_eq!(env.mcp_rows()[0]["status"], 502);
+}
+
+/// A route that could not be prepared means the target was never dialled: the error says so
+/// instead of inviting an uncertain retry.
+#[tokio::test]
+async fn a_prepare_refusal_is_a_200_tool_error_that_says_no_tool_ran() {
+    let env = Env::new();
+    let token = armed(&env, "r3", &["files.read"]);
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
+    *env.control.prepare_override.lock().unwrap() = Some(Err(PrepareRefusal::Unavailable));
+    let (status, body) = reply_json(
+        &env,
+        with_bearer(
+            request(DOOR, Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"files.read","arguments":{"device": env.target.wire_id}}}))),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a text tool error");
+    assert!(text.contains("Beta"), "the message names the machine: {text}");
+    assert!(text.contains("No tool ran"), "the message says nothing ran: {text}");
+    assert!(text.contains("Retry in about 1 second"), "the message gives a next action: {text}");
+    assert!(env.dialer.calls().is_empty());
+    assert!(env.ingress_rows().is_empty());
+}
+
+/// `tools/list` cannot answer with a tool result, so the same backend failure arrives as a
+/// JSON-RPC server error with the machine and retry hint in `data`.
+#[tokio::test]
+async fn a_tools_list_backend_failure_is_a_200_jsonrpc_error_with_machine_and_retry_hint() {
+    let env = Env::new();
+    let token = armed(&env, "l9", &["files.read"]);
+    *env.control.prepare_override.lock().unwrap() = Some(Err(PrepareRefusal::Unavailable));
+    let (status, body) = reply_json(
+        &env,
+        with_bearer(
+            request(DOOR, Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}))),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["id"], 9);
+    assert_eq!(body["error"]["code"], -32000);
+    let text = body["error"]["message"].as_str().expect("a message");
+    assert!(text.contains("Beta"), "the message names the machine: {text}");
+    assert!(text.contains("Retry in about 1 second"), "the message gives a next action: {text}");
+    assert_eq!(body["error"]["data"]["code"], "unavailable");
+    assert_eq!(body["error"]["data"]["retryable"], true);
+    assert_eq!(body["error"]["data"]["retry_after_ms"], 1000);
+    assert_eq!(body["error"]["data"]["target"], env.target.wire_id);
+}
+
+/// A broken target answer is not retryable in the same way as an offline machine: the error
+/// still reaches the client as a tool error and points at the machine's version.
+#[tokio::test]
+async fn a_broken_target_answer_is_a_200_tool_error_naming_the_bad_answer() {
+    let env = Env::new();
+    let token = armed(&env, "s2", &["files.read"]);
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
+    env.dialer.set_raw_payload(json!({"id": 1}));
+    let (status, body) = reply_json(
+        &env,
+        with_bearer(
+            request(DOOR, Some(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"files.read","arguments":{"device": env.target.wire_id}}}))),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a text tool error");
+    assert!(text.contains("Beta"), "the message names the machine: {text}");
+    assert!(text.contains("could not trust"), "the message says the answer was unusable: {text}");
+    assert_eq!(env.ingress_rows()[0]["status"], 502);
 }

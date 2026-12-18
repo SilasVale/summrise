@@ -7,8 +7,17 @@
 //! The door never authorizes a tool: the token becomes a short-lived child grant, and the target's
 //! one admission runs. `out_of_scope` and `revoked` are byte-identical to `unknown` on the wire;
 //! only control's denial detail tells them apart.
+//!
+//! Every request-level failure of `tools/list` and `tools/call` is an MCP answer at HTTP 200:
+//! a JSON-RPC error (target resolution, `tools/list`, `initialize`), or an `isError` tool result
+//! naming the machine, whether a tool could have run, and the next action (`tools/call` backend
+//! failure). Common MCP clients, including DSH 0.3.0, turn a non-2xx status into a protocol or
+//! transport failure (`CLIENT_HTTP_NOT_IMPLEMENTED`) and hide the body; auth, transport and
+//! malformed-envelope statuses (401/403, 413/415/406, 400 parse/invalid) stay HTTP. The forward
+//! path writes the target/ingress audit rows with the transport outcome before the answer is
+//! reshaped, so Activity still distinguishes an offline machine from a tool that ran and failed.
 
-use axum::body::{Body, Bytes};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -43,6 +52,152 @@ fn aggregate_route() -> crate::entry::routes::RouteId {
     crate::entry::routes::classify(&Method::POST, DOOR)
         .expect("mcp.aggregate is a matrix row")
         .id
+}
+
+/// The JSON-RPC server-error code for a call the aggregate door could not carry out. The closed
+/// wire code stays in `data.code`, so a client or log reader can still tell offline from broken.
+const GATEWAY_ERROR_CODE: i64 = -32000;
+
+/// The largest closed error body the door reads back to reshape it.
+const MAX_FAILURE_BODY_BYTES: usize = 64 * 1024;
+
+/// The closed gateway failure read from a non-2xx forward answer.
+struct WireFailure {
+    code: String,
+    retryable: bool,
+    retry_after_ms: u64,
+}
+
+impl WireFailure {
+    fn from_answer(status: StatusCode, body: &Value) -> Self {
+        let code = body
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                body.get("error")
+                    .and_then(|error| error.get("data"))
+                    .and_then(|data| data.get("code"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| default_failure_code(status).to_owned());
+        let retry_after_ms = body
+            .get("retry_after_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(RETRY_AFTER_MS);
+        let retryable = !matches!(
+            code.as_str(),
+            "payload_too_large" | "bad_request" | "forbidden" | "not_found"
+        );
+        Self {
+            code,
+            retryable,
+            retry_after_ms,
+        }
+    }
+}
+
+fn default_failure_code(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        StatusCode::BAD_GATEWAY => "bad_gateway",
+        StatusCode::GATEWAY_TIMEOUT => "timeout",
+        _ => "unavailable",
+    }
+}
+
+/// A sentence an MCP client can act on: what was attempted, whether a tool could have run, and
+/// what to do next. A bare HTTP 5xx is rendered by the DSH client as
+/// `CLIENT_HTTP_NOT_IMPLEMENTED`, which hides all three.
+fn backend_failure_text(failure: &WireFailure, tool: Option<&str>, target: &str) -> String {
+    let call = match tool {
+        Some(tool) => format!("{tool} on {target}"),
+        None => format!("tools/list from {target}"),
+    };
+    match failure.code.as_str() {
+        "unavailable" => format!(
+            "{call} did not run: the gateway has no route to that machine right now (it may be \
+             offline or restarting). No tool ran. Retry in about 1 second."
+        ),
+        "unreachable" if tool.is_some() => format!(
+            "{call} did not complete: the mesh dial failed or the machine did not answer in time. \
+             The tool may or may not have run; check {target}'s Activity before retrying."
+        ),
+        "unreachable" => format!(
+            "{call} did not complete: the mesh dial failed or the machine did not answer in time. \
+             Retry in about 1 second."
+        ),
+        "bad_gateway" if tool.is_some() => format!(
+            "{call} got an answer the gateway could not trust, so nothing can be concluded from \
+             this call. The tool may have run. Retry; if it repeats, check {target}'s version."
+        ),
+        "bad_gateway" => format!(
+            "{call} got an answer the gateway could not trust, so nothing can be concluded from \
+             this call. Retry; if it repeats, check {target}'s version."
+        ),
+        "payload_too_large" => format!(
+            "{call} is too large for one mesh frame (1 MiB); nothing was sent. Shorten the \
+             payload and retry."
+        ),
+        other => format!(
+            "{call} failed before reaching the machine ({other}). Retry in about 1 second."
+        ),
+    }
+}
+
+/// Reshape a non-2xx forward answer into an MCP answer.
+///
+/// A refusal that already speaks JSON-RPC keeps its code, message and data; only its status moves
+/// to 200, because MCP clients report a non-2xx status as a transport failure and hide the refusal.
+/// A closed gateway failure becomes an `isError` tool result for `tools/call` or a JSON-RPC error
+/// for `tools/list`. The forward path has already written the target/ingress audit rows with the
+/// transport outcome, so Activity still shows the 502/503; only the client-facing shape changes.
+async fn shape_backend_answer(
+    response: Response,
+    id: &Value,
+    tool: Option<&str>,
+    target: &super::control::DeviceRef,
+) -> Response {
+    if response.status().is_success() {
+        return response;
+    }
+    let status = response.status();
+    let body = match to_bytes(response.into_body(), MAX_FAILURE_BODY_BYTES).await {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    if body.get("jsonrpc").is_some() && body.get("error").is_some() {
+        // A refusal already names its id, code and data; keep the body byte-for-byte and only
+        // move the status to 200 so the client surfaces it.
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    let failure = WireFailure::from_answer(status, &body);
+    let target_name = target
+        .name
+        .clone()
+        .unwrap_or_else(|| target.wire_id.clone());
+    let text = backend_failure_text(&failure, tool, &target_name);
+    if tool.is_some() {
+        let result = json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": true,
+        });
+        return (StatusCode::OK, Json(jsonrpc_result(id.clone(), result))).into_response();
+    }
+    let data = json!({
+        "code": failure.code,
+        "target": target.wire_id,
+        "retryable": failure.retryable,
+        "retry_after_ms": failure.retry_after_ms,
+    });
+    jsonrpc_error(
+        StatusCode::OK,
+        id.clone(),
+        GATEWAY_ERROR_CODE,
+        &text,
+        Some(data),
+    )
 }
 
 /// Handle one `POST /mcp/all` request.
@@ -128,7 +283,14 @@ fn initialize(
 ) -> Response {
     let devices = control.scoped_devices(facts, state.now_ms());
     if !scope_within_cap(&devices) {
-        return WireError::bad_gateway().into_response();
+        return jsonrpc_error(
+            StatusCode::OK,
+            id,
+            GATEWAY_ERROR_CODE,
+            "this token reaches more devices than the aggregate door can describe (cap 64); \
+             narrow the token's device scope",
+            Some(json!({"code": "bad_gateway", "retryable": false})),
+        );
     }
     (
         StatusCode::OK,
@@ -151,13 +313,27 @@ async fn tools_list(
 ) -> Response {
     let scope = control.scoped_devices(facts, state.now_ms());
     if !scope_within_cap(&scope) {
-        return WireError::bad_gateway().into_response();
+        return jsonrpc_error(
+            StatusCode::OK,
+            id,
+            GATEWAY_ERROR_CODE,
+            "this token reaches more devices than the aggregate door can describe (cap 64); \
+             narrow the token's device scope",
+            Some(json!({"code": "bad_gateway", "retryable": false})),
+        );
     }
     let Some(target) = control.online_target(facts, state.now_ms()) else {
-        return WireError::unavailable("devices not connected")
-            .saying("no machine in this token's fleet is connected; connect one of them, then try again")
-            .retrying(RETRY_AFTER_MS)
-            .into_response();
+        return jsonrpc_error(
+            StatusCode::OK,
+            id,
+            GATEWAY_ERROR_CODE,
+            "no machine in this token's fleet is connected; connect one of them, then try again",
+            Some(json!({
+                "code": "devices not connected",
+                "retryable": true,
+                "retry_after_ms": RETRY_AFTER_MS,
+            })),
+        );
     };
     let mut mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
@@ -169,7 +345,9 @@ async fn tools_list(
     };
     let prepared = match prepare_target(state, control, facts, &target, state.now_ms()).await {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => {
+            return shape_backend_answer(response, &id, None, &target).await;
+        }
     };
     let allowed = facts.tools.clone();
     let workspace = facts.workspace_hex.clone();
@@ -205,7 +383,8 @@ async fn tools_list(
         tool: None,
         actor,
     };
-    forward_grant_with(state, call, shape).await
+    let answer = forward_grant_with(state, call, shape).await;
+    shape_backend_answer(answer, &id, None, &prepared.target).await
 }
 
 /// Forward `tools/call`: resolve the device argument, shape aliases, prepare, forward.
@@ -237,7 +416,7 @@ async fn tools_call(
                 Some(Caller::Client),
                 actor,
             );
-            return jsonrpc_error(StatusCode::BAD_REQUEST, id, -32602, &message, None);
+            return jsonrpc_error(StatusCode::OK, id, -32602, &message, None);
         }
     };
     let service_uri = match aggregate_service_uri(&requested) {
@@ -253,7 +432,7 @@ async fn tools_call(
                 Some(Caller::Client),
                 actor,
             );
-            return service_uri_refusal(&requested, None, &error.to_string()).into_response(id);
+            return service_uri_refusal(&requested, None, &error.to_string()).into_mcp_response(id);
         }
     };
     if let Some(uri) = &service_uri {
@@ -268,7 +447,7 @@ async fn tools_call(
                 Some(Caller::Client),
                 actor,
             );
-            return wrong_door_refusal(&requested, uri).into_response(id);
+            return wrong_door_refusal(&requested, uri).into_mcp_response(id);
         }
     }
     let resolution = control.resolve(facts, &requested, now);
@@ -278,7 +457,7 @@ async fn tools_call(
             let detail = control_denial_detail(&resolution);
             let trace = mint_trace();
             control.record_denied(&trace, Some(&facts.id), detail).await;
-            return refusal.into_response(id);
+            return refusal.into_mcp_response(id);
         }
     };
     // Alias rewrite is shaping, not authorization: exact names are never rewritten.
@@ -286,7 +465,9 @@ async fn tools_call(
     let tool = crate::remote::requested_tool(&mcp).map(str::to_owned);
     let prepared = match prepare_target(state, control, facts, &target, now).await {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => {
+            return shape_backend_answer(response, &id, tool.as_deref(), &target).await;
+        }
     };
     let call = GrantCall {
         target: &prepared.target,
@@ -300,5 +481,6 @@ async fn tools_call(
         tool: tool.as_deref(),
         actor,
     };
-    super::forward::forward_grant(state, call).await
+    let answer = super::forward::forward_grant(state, call).await;
+    shape_backend_answer(answer, &id, tool.as_deref(), &prepared.target).await
 }
