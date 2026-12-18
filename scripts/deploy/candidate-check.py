@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only candidate-before-pointer gate for a 2.2.0 canary candidate asset directory.
 
-Checks a candidate bundle/draft asset directory **before** any pointer advance or S4 finalize:
+Checks a candidate bundle/draft asset directory **before** any pointer advance or GitHub release publication:
 
   - the expected asset set for the chosen roles (default 8 roles / 22 assets; `--expected-roles`
     parameterizes the fallback shape, 6 roles / 18 assets = launch,device,setup,hub,broker,relay),
@@ -27,13 +27,13 @@ Checks a candidate bundle/draft asset directory **before** any pointer advance o
   - no `summrise-console*` / `summrise-shell*` asset exists anywhere;
   - the public pointer is still at the previous release (`--previous-version`, default 2.0.50) with
     the optional `--previous-pointer-sha`; the candidate is NOT the published pointer yet.
-    A 2.2.0 canary is side-loaded/private by default: point `--pointer-file` at the recorded
-    previous pointer snapshot (or pass `--pointer-url` against an approved private origin);
+    The 2.2.0 release may be published and then move the pointer: point `--pointer-file` at the
+    recorded previous pointer snapshot (or pass `--pointer-url` against the approved origin);
     `--skip-pointer-check` is an offline-rehearsal escape hatch only, never acceptance.
 
-This is a deploy-side precondition/evidence gate. It does not replace the release lane's finalizer
-or verifier (`finalize-release.py` / `verify-release.py` / S4/S6); candidate mode and the role list
-are owned there (D3/D10/D16). Release R1 switches the release assets after P1/P2/C5e; both the
+This is a deploy-side precondition/evidence gate. It does not replace the release verifier
+(`verify-release.py`) or the mirror/pointer check (`mirror-pointer.py`); candidate mode and the
+role list are owned there (D3/D10/D16). Release R1 switches the release assets after P1/P2/C5e; both the
 8-role/22-asset and 6-role/18-asset shapes are supported through `--expected-roles` (and asset names
 are the canonical `release-impl-taskbook.md` §1.2 table). No network mutation; only GET on the
 pointer URL (or `--pointer-file`).

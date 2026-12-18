@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Rehearse one 2.2.0 canary candidate entirely on loopback: build the signer and a real Linux
-# verifier, use a clearly-labelled FAKE desktop/helper payload, publish the complete 8-role /
+# verifier, use a clearly-labelled FAKE desktop/helper payload, stage the complete 8-role /
 # 22-asset bundle with the revision-9 helper, serve it from a loopback mirror/hub-origin fixture,
 # and prove it with verify-release.sh --hub, verify-release.py --manifest, candidate-check (8/22
 # and the D3 6/18 fallback; pointer SKIP) and mirror-pointer (8/22 and 6/18, rollback 2.0.50).
+# The 2.1.0 Root finalizer (finalize-release.py / build-finalize-config.py / finalize_validate) was
+# removed for 2.2.0; GitHub release publication, mirror copy and the pointer CAS use the verified
+# candidate-check / mirror-pointer tools with the release lane's documented commands.
 #
 #   scripts/rehearse-release.sh [--version 2.2.0] [--keys DIR] [--out DIR] [--port 18099]
 #
@@ -373,83 +376,6 @@ python3 scripts/deploy/candidate-check.py --candidate-dir "$cand18" --version "$
 python3 scripts/deploy/mirror-pointer.py --mirror-root "$serve18" --channel canary --version "$version" \
     --roles launch,device,setup,hub,broker,relay --expect-assets 18 --previous-version "" \
     --out "$work/mirror-pointer-6-18.json"
-
-# The finalizer currently pins the legacy production origin/base
-# (https://console.saisi.online/installers/releases/<tag>/<channel>; scripts/finalize-release.py and
-# device/release/src/finalize_validate.rs) while this loopback candidate records the loopback
-# mirror. 2.2.0 canary is side-loaded/private and the public console origin is retired; the
-# distribution origin is Lead decision D1 (lf-release-plan §13). This offline proof therefore
-# keeps validating against the current pin from a production-origin COPY: the inventory's mirror
-# field is the only change, its sidecar is re-signed with the real release key, and SHA256SUMS/READY
-# are recomputed over the new bytes. The staged loopback bundle above is not modified, and no
-# finalize phase is executed. Do not run S4/S6 until D1 is ruled and the pin is updated.
-echo "== finalize-config offline proof from a production-origin copy of the staged 22"
-prod="$work/finalize-prod"
-rm -rf "$prod"
-mkdir -p "$prod"
-python3 - "$out" "$prod" "$version" "canary" "$signer" "$keys/release.seed" <<'PY'
-import hashlib
-import json
-import shutil
-import subprocess
-import sys
-from pathlib import Path
-
-out, dst, version, channel, signer, release_key = (Path(sys.argv[1]), Path(sys.argv[2]),
-                                                   sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
-for path in out.iterdir():
-    shutil.copy2(path, dst / path.name)
-mirror = f"https://console.saisi.online/installers/releases/v{version}/{channel}"
-inventory = json.loads((dst / "inventory.json").read_text(encoding="utf-8"))
-inventory["mirror"] = mirror
-(dst / "inventory.json").write_text(json.dumps(inventory, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-subprocess.run([signer, "sidecar", "--key-file", release_key, "--artifact", str(dst / "inventory.json"),
-                "--version", version, "--channel", channel, "--out", str(dst / "inventory.sidecar.json")],
-               check=True, capture_output=True, text=True)
-names = [line.split("  ", 1)[1] for line in (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines()]
-sums = "".join(f"{hashlib.sha256((dst / n).read_bytes()).hexdigest()}  {n}\n" for n in names)
-(dst / "SHA256SUMS").write_text(sums, encoding="utf-8")
-(dst / "READY").write_text(hashlib.sha256(sums.encode()).hexdigest() + "\n", encoding="utf-8")
-PY
-python3 - "$prod" "$work/draft-assets.json" <<'PY'
-import hashlib
-import json
-import sys
-from pathlib import Path
-
-out, dst = Path(sys.argv[1]), Path(sys.argv[2])
-rows = []
-for index, path in enumerate(sorted(p for p in out.iterdir() if p.is_file()), 1):
-    rows.append({"id": index, "name": path.name, "size": path.stat().st_size,
-                 "state": "uploaded", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-dst.write_text(json.dumps(rows, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-PY
-mkdir -p "$work/artifact-root"
-printf 'previous pointer fixture\n' > "$work/previous-pointer.json"
-printf '{"root_author":"lead","confirmed":true,"artifact_root":"%s","artifact_origin":"https://console.saisi.online/installers/releases"}\n' "$work/artifact-root" > "$work/mapping-receipt.json"
-python3 scripts/build-finalize-config.py --version "$version" --channel canary --source-sha "$fixture_sha" \
-    --repository fixture/release --release-id 1 --ci-run-id 2 --installer-run-id 3 \
-    --launcher-public-key "$SUMMRISE_LAUNCHER_PUBKEY" --release-public-key "$SUMMRISE_RELEASE_PUBKEY" \
-    --inventory "$prod/inventory.json" --assets "$work/draft-assets.json" \
-    --sha256-map "$prod/SHA256SUMS" --release-cli "$signer" \
-    --checkout "$root" --release-source-root "$root/device/release" \
-    --authority-from-source-sha --skip-authority-precheck \
-    --receipt "$work/mapping-receipt.json" --artifact-root "$work/artifact-root" \
-    --pointer-path "$work/pointer.json" --pointer-previous-file "$work/previous-pointer.json" \
-    --config "$work/finalize-config.json" --config-sha256-out "$work/finalize-config.sha256"
-python3 - "$work/finalize-config.json" "$root/scripts/finalize-release.py" <<'PY'
-import importlib.util
-import json
-import sys
-from pathlib import Path
-
-config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-spec = importlib.util.spec_from_file_location("finalize_release_rehearsal", sys.argv[2])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-module.validate_config(config, skip_authority_precheck=True)
-print(f"FINALIZE_CONFIG_OK {len(config['expected_assets'])} assets / {len(config['expected_assets'])} names")
-PY
 
 elapsed=$(( $(date +%s) - start ))
 echo "PASS: $version staged 22 assets, mirrored and verified on loopback in ${elapsed}s"

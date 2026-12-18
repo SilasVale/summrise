@@ -16,8 +16,6 @@
 
 #![forbid(unsafe_code)]
 
-#[path = "summrise-stage/finalize_check.rs"]
-mod finalize_check;
 #[path = "summrise-stage/release_bundle.rs"]
 mod release_bundle;
 
@@ -27,11 +25,10 @@ use std::process::ExitCode;
 
 use summrise_release::{check_pe_file, VersionInfo};
 
-const USAGE: &str =
-    "usage: summrise-stage <check-versioninfo|stage|verify|authority|finalize-check> [options]";
+const USAGE: &str = "usage: summrise-stage <check-versioninfo|stage|verify|authority> [options]";
 
 const HELP: &str = "\
-usage: summrise-stage <check-versioninfo|stage|verify|authority|finalize-check> [options]
+usage: summrise-stage <check-versioninfo|stage|verify|authority> [options]
 
 Staging-side ports of the scripts/*.py release helpers.
 
@@ -40,7 +37,6 @@ check-versioninfo    Assert every Windows PE carries a non-empty
 stage               stage a signed release bundle
 verify              verify a staged release bundle
 authority           validate release authority receipts
-finalize-check      run one offline finalize validator on a JSON envelope
 -h, --help          show this help and exit
 ";
 
@@ -166,10 +162,6 @@ fn main() -> ExitCode {
             let rest: Vec<String> = args[1..].iter().map(lossy).collect();
             release_bundle::run("authority", &rest)
         }
-        Some(first) if first == "finalize-check" => {
-            let rest: Vec<String> = args[1..].iter().map(lossy).collect();
-            finalize_check::run(&rest)
-        }
         Some(first) if first == "-h" || first == "--help" => {
             print!("{HELP}");
             ExitCode::SUCCESS
@@ -177,7 +169,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("{USAGE}");
             eprintln!(
-                "summrise-stage: error: expected subcommand check-versioninfo, stage, verify, authority, or finalize-check"
+                "summrise-stage: error: expected subcommand check-versioninfo, stage, verify, or authority"
             );
             ExitCode::from(2)
         }

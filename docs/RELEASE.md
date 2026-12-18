@@ -1,6 +1,6 @@
 # Release status
 
-> **Current as of 2026-12-18, after slice 2 and the R0-D/F/I canary-readiness work.** This page replaces the 1,500-line 2.1.0/M6
+> **Current as of 2026-12-18, after slice 2, the R0-D/F/I canary-readiness work and the operator's release decisions.** This page replaces the 1,500-line 2.1.0/M6
 > release manual that lived here; the old manual (and `RELEASE-FINALIZE.md`, the release notes and
 > the M6 deploy runbooks) is in git history only and must not be run as the 2.2.0 procedure.
 
@@ -8,8 +8,8 @@
 
 | Stream | State |
 |---|---|
-| **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **HELD and obsolete.** Never published. Do not publish, finalize or deploy it; its evidence is marked obsolete. |
-| **2.2.0 canary** | **Target; not released.** Slice 1 (local-first page, local MCP, desktop shell, light brand and landing) is committed on `main` as `d86a90e8` and pushed; the landing is live (`0d46451d…`). Slice 2 (group backend on the real mesh, mesh client-dial fix, page group contract, desktop tray group state, real-process group e2e and test retirement) is landed on `main` in the slice-2 commits (`git log --oneline 7e5bb167..main`). R0-D (retired public console origin ignored/not reported) is fixed in `c5e39850`; the R0-F mesh-facts/workspace-pin runbook is in `OPERATIONS.md`; R0-I is covered by the legacy-data boot test (`docs/design/2026-12-17-local-first-status.md` §2.2.1). No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened; no candidate installer has been built or installed. |
+| **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
+| **2.2.0 canary** | **Target; not released.** Slice 1 (local-first page, local MCP, desktop shell, light brand and landing) is committed on `main` as `d86a90e8` and pushed; the landing is live (`0d46451d…`). Slice 2 (group backend on the real mesh, mesh client-dial fix, page group contract, desktop tray group state, real-process group e2e and test retirement) is landed on `main` in the slice-2 commits (`git log --oneline 7e5bb167..main`). R0-D (retired public console origin ignored/not reported) is fixed in `c5e39850`; the R0-F mesh-facts/workspace-pin runbook is in `OPERATIONS.md`; R0-I is covered by the legacy-data boot test (`docs/design/2026-12-17-local-first-status.md` §2.2.1). The 2.1.0 Root finalizer lane was removed (see below). **Operator decisions (2026-12-18):** publish the unsigned GitHub release and accept the R1 unsigned exception (no paid Authenticode certificate; SignPath not pursued), and advance the 2.0.50 pointer/mirror to 2.2.0 so existing 2.0.50/2.1.0 devices auto-update to the unsigned 2.2.0. No 2.2.0 tag, installer workflow run, draft, pointer move or host migration has happened yet; no candidate installer has been built or installed. The vm2 CPH-row cleanup and epoch question are unresolved (see below), so the first group-host boot is still held. |
 | **2.0.50** | Last published release still served by the public pointer; untouched. |
 
 The 2.2.0 canary boundaries are recorded in
@@ -21,37 +21,40 @@ the local `/mcp/all` gateway landed, legacy hub-entry runtime/page and its 19 st
 exemptions still present until retired, 2.1.0 held, and `console.saisi.online` kept only
 transitionally until the canary proves.
 
-The release asset shape is unchanged from 2.1.0: **8 roles / 22-asset** set. The 2.2.0
-release tooling and evidence still have to be re-verified under the 2.2.0 behaviour.
+The release asset shape is unchanged from 2.1.0: **8 roles / 22-asset** set.
 
 ## Release tooling state (do not assume complete)
 
-The 2.1.0 release lane (`scripts/finalize-release.py`, `scripts/build-finalize-config.py`,
-`scripts/stage-release-bundle.py`, `device/release/**`, `.github/workflows/installer.yml`) still
-carries the 2.1.0 asset set (8 roles / 22 assets) and legacy `console.saisi.online` mirror/pointer
-references in places. A partial release-tooling pass updated the defaults in
-`scripts/verify-release.py`, `scripts/deploy/candidate-check.py`, `scripts/deploy/mirror-pointer.py`
-and `scripts/rehearse-release.sh` towards 2.2.0.
+**The old 2.1.0 Root finalizer lane was deleted on 2026-12-18 (operator decision D6).** Removed:
+`scripts/finalize-release.py`, `scripts/build-finalize-config.py`, `scripts/test-finalize-release.py`,
+`scripts/test-build-finalize-config.py`, the Rust `device/release/src/finalize_validate/**` module,
+the `summrise-stage finalize-check` subcommand, its CLI test and fixtures, and the finalize-config
+offline proof in `scripts/rehearse-release.sh`. The 2.2.0 release flow uses the staged 22-asset
+bundle with `scripts/deploy/candidate-check.py`, `scripts/verify-release.py`,
+`scripts/deploy/mirror-pointer.py`, the GitHub API (release draft/publish) and the controlled
+mirror/pointer steps — not the retired finalizer. `scripts/stage-release-bundle.py` and
+`device/release/src/release_bundle/**` remain as the staging/verification layer.
 
-Verified on 2026-12-18: `test-release-role-contract.py`, `test-verify-release.py`,
-`test-release-freeze.sh`, `test-release-hub-mode.sh` and `test-stage-release-bundle.py` (with
-`SUMMRISE_RELEASE_TEST_SIGNER` pointing at the built `summrise-release`) pass. Still failing from
-the 2026-12-17 cleanup: `test-finalize-release.py` (1 error: `finalize-release.py` pins a removed
-`.superpowers/.../mirror_adapter.py`) and `test-build-finalize-config.py` (10/12 failures:
-`finalize-release.py` and `build-finalize-config.py` pin removed `.superpowers/...` helper copies).
-Those two Root finalizer scripts are still 2.1.0/console-origin bound and must be rewritten or
-deleted before a **published** 2.2.0 release; a side-loaded canary does not run them (no draft
-publication, no pointer move). The 2.2.0 release procedure, asset proof and host/upgrade runbook
-still need to be written and verified before any tag is cut. Treat every old command as historical
-until a 2.2.0 runbook replaces it here.
+Verified on 2026-12-18 after the deletion: `python3 scripts/test-release-role-contract.py`
+(`ROLE_CONTRACT_OK 8 roles / 22 assets`), `python3 scripts/test-verify-release.py`,
+`bash scripts/test-release-freeze.sh`, `bash scripts/test-release-hub-mode.sh`,
+`python3 scripts/test-stage-release-bundle.py` (with `SUMMRISE_RELEASE_TEST_SIGNER` pointing at the
+built `summrise-release`), `cargo test --manifest-path device/Cargo.toml -p summrise-release`
+(10 test binaries/suites, all ok) and `cargo clippy -p summrise-release --all-targets -- -D warnings`
+all pass; `cargo fmt --check` is clean. `scripts/rehearse-release.sh` still needs `makensis` and a
+Linux build host, so it was not run in this pass. The 2.2.0 release procedure and host/upgrade runbook
+still need to be executed and recorded before the canary is accepted; treat every old command as
+historical.
 
-**Signing blocker:** the Actions repository currently has `SUMMRISE_LAUNCHER_SEED` and
-`SUMMRISE_RELEASE_SEED` (Ed25519 sidecars) but no `WINDOWS_SIGNING_PFX` /
-`WINDOWS_SIGNING_PFX_PASSWORD`; `installer.yml` therefore builds an unsigned installer and payload
-and prints "no signing certificate configured". R1 says a build without both Ed25519 and
-Authenticode is not a released artifact. The operator must either provide the Authenticode
-certificate to Actions or explicitly accept an unsigned **side-loaded** canary exception (recorded
-in the release record; no GitHub release publication).
+**Signing exception (operator decision D2, 2026-12-18):** the Actions repository has
+`SUMMRISE_LAUNCHER_SEED` and `SUMMRISE_RELEASE_SEED` (Ed25519 sidecars) but no
+`WINDOWS_SIGNING_PFX` / `WINDOWS_SIGNING_PFX_PASSWORD`; `installer.yml` therefore builds an
+unsigned installer and payload. The operator explicitly declined a paid Authenticode certificate,
+did not pursue SignPath, and accepted an **unsigned GitHub release exception** under R1. This
+exception must be recorded in the release record; Windows may show "Unknown publisher" in
+SmartScreen. The operator also approved (D3) advancing the update pointer/mirror to 2.2.0 so
+existing 2.0.50/2.1.0 devices auto-update to the unsigned 2.2.0; the risk is accepted and must be
+recorded in the release and acceptance records.
 
 ## What the 2.2.0 canary must prove first
 
@@ -63,17 +66,27 @@ in the release record; no GitHub release publication).
    2067 passed / 1 ignored, mesh 284 passed, clippy and architecture clean, page 183 files / 4333
    passed with eight `gate:local` fixture legs, desktop 231 tests. Not rerun in slice 2: the page's
    `--only real` leg and a real joined-group browser run.
-3. 2.2.0 release tooling and candidate — **partly verified, pending:** role/verify/stage/freeze
-   tests pass; the 2.1.0-bound `finalize-release.py` / `build-finalize-config.py` and their two
-   failing suites still need rewriting (or deletion for a side-loaded-only canary); build and prove
-   the candidate (8 roles / 22 assets) with its upgrade evidence and ledger. Signing: Authenticode
-   is not configured in Actions (see above).
-4. `vm2` migrated to the group host (loopback-only listener; no nginx console vhost change yet),
+3. 2.2.0 release tooling and candidate — **old finalize lane removed; candidate pending:** the
+   role/verify/stage/freeze checks pass and the 2.1.0 finalizer lane is deleted; build and prove the
+   candidate (8 roles / 22 assets) with its upgrade evidence and ledger, publish it as the approved
+   unsigned GitHub release and advance the pointer/mirror (D2/D3).
+4. `vm2` CPH-row cleanup and epoch decision — **blocked, awaiting operator decision.** OPS-1 found
+   two stale `DESKTOP-CPH4KB2` rows in the five-row 2.1.0 control store. Removing a device through
+   the old hub control API (`DELETE /fleet/:id`) advances the workspace `grant_epoch` (1 → 2 → 3
+   for two rows). Only the epoch-1 and epoch-2 subkey custody files exist; the old hub's `role.json`
+   points at the epoch-1 subkey, so after the first removal the old hub could not mint an epoch-2
+   assertion and the second removal failed (`stale_epoch`). The pre-removal backup was restored:
+   vm2 is healthy at `grant_epoch:1` with the five original rows. The operator must choose between
+   (a) excluding the two CPH rows during group migration without touching the control store/epoch
+   (recommended under the "no live epoch rotation" decision), or (b) providing/authorising the
+   next-epoch custody material and a live epoch rotation. Do not boot the first group host until
+   this is settled.
+5. `vm2` migrated to the group host (loopback-only listener; no nginx console vhost change yet),
    `9VH`/`84T` upgraded and joined, acceptance checklist executed with evidence, `2.1.0` still held.
    R0-D is fixed (`c5e39850`); the R0-F pre-join provisioning and workspace/registry preflight
    rules are in `OPERATIONS.md`; R0-I is covered by the Linux legacy-data boot test and still needs
    the Windows `--install-version` proof on the candidate.
-5. Console teardown (`:443` default-deny guard first, then the public origin) only after the canary
+6. Console teardown (`:443` default-deny guard first, then the public origin) only after the canary
    is accepted; `84T`'s `work.saisi.online` bridge stays untouched throughout.
 
 For build/test commands and the runtime map see [OPERATIONS.md](OPERATIONS.md) and

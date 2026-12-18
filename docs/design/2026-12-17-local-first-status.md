@@ -91,10 +91,14 @@ PRODUCT rule-8 skip-link sentence); a docs-only follow-up corrects it. Report:
   part of 2.2.0 canary acceptance on 9VH/84T.
 - `icon.ico` stays at 7 sizes; 20/40 px parity with the installer was skipped for slice 1.
 - The activity crop on the landing page is still the retained pre-local-first redacted render.
-- The two 2.1.0 finalize Python suites that read the removed `.superpowers/` evidence still fail
-  (non-CI): `scripts/test-build-finalize-config.py` (10/12) and `scripts/test-finalize-release.py`
-  (1 error). The 2.2.0 release-tooling slice rewrites or deletes them; `cargo test -p summrise-release`,
-  `test-release-role-contract.py` and `test-verify-release.py` pass.
+- The 2.1.0 finalize lane and its two failing suites were **deleted** on 2026-12-18 (operator
+  decision D6): `scripts/finalize-release.py`, `scripts/build-finalize-config.py`,
+  `scripts/test-finalize-release.py`, `scripts/test-build-finalize-config.py`, the
+  `finalize_validate` Rust module/`finalize-check` subcommand, its fixtures/tests and the
+  finalize-config proof in `scripts/rehearse-release.sh`. The release tests now run are
+  `test-release-role-contract.py`, `test-verify-release.py`, `test-stage-release-bundle.py`,
+  `test-release-freeze.sh`, `test-release-hub-mode.sh` and `cargo test -p summrise-release`; all
+  pass. See §2.3 and `docs/RELEASE.md`.
 
 ### 2.2 Slice 2 — group backend landed on `main` in the slice-2 commits (2026-12-18)
 
@@ -276,21 +280,35 @@ is covered by a real-boot test and still needs the candidate proof:
   9VH `4c718d…`, 84T `fe209f…` (all with token hashes), plus **two stale `DESKTOP-CPH4KB2` rows**
   (`34451a54…`, last version 2.0.49; `99dab2e4…`, last version 2.0.0). Group-store migration turns
   every control device row into a `Member`, so both CPH rows would become members. **OPS-1 is not
-  met yet:** the window must STOP before the first group-host boot until the operator decides to
-  remove both stale CPH rows through a supported operator path (never a hand edit) or explicitly
-  accept them as offline members (CPH itself stays untouched). 84T's row is present, so a
-  `not_enrolled` outcome depends on its credential hash matching; a read-only node preflight
-  script (`lf-node-preflight.ps1` beside the evidence) reports the credential hash prefix for
-  comparison (`fe209f…` row prefix `4db5f21a7dd7`, 9VH `87155b2f6d44`).
+  met yet; the first group-host boot must stay held.** The operator chose removal through the old
+  hub control API (D1). On 2026-12-18 the hub data directory was backed up to
+  `/var/backups/summrise-hub-pre-2.2.0-20261218T012101Z/` (tar sha256 `aa265e39…`), the correct
+  old route was found to be `DELETE /fleet/:id` (`fleet.remove`; `/members/:id/remove` removes
+  workspace principals, not device rows), and the first CPH row was removed. That removal
+  **advanced `grant_epoch` 1 → 2**. The old hub's `role.json` still names the epoch-1 subkey files,
+  so it could not mint an epoch-2 assertion and the second removal failed (`stale_epoch`; 403).
+  Removing the second row would advance the epoch to 3, but only epoch-1 and epoch-2 custody files
+  exist. The pre-removal backup was restored (snapshot of the partial state kept at
+  `/var/backups/summrise-hub-partial-cph-20261218T012900Z/`): vm2 is healthy at `grant_epoch:1`
+  with the original five rows, and the old hub control login works again. Evidence:
+  `ops1-cph-remove.py`, `ops1-cph-remove-execute*.log`, `ops1-cph-rollback.log` beside the
+  preflight evidence. The operator must decide: (a) exclude the two CPH rows during group
+  migration / group-only removal without an epoch bump (recommended under D7 "no live epoch
+  rotation"; requires a small reviewed migration exclusion and leaves the control registry rows
+  in place), or (b) authorise the next-epoch custody material and a live epoch rotation (covers
+  D1 but overrides D7). 84T's row is present, so a `not_enrolled` outcome depends on its
+  credential hash matching; the read-only node preflight script (`lf-node-preflight.ps1` beside
+  the evidence) reports the credential hash prefix for comparison (`fe209f…` row prefix
+  `4db5f21a7dd7`, 9VH `87155b2f6d44`).
 - **Still open for the canary (not code):** the operator window and Windows RDP/interactive access;
-  OPS-1 device-row/token-hash check on vm2 before the first group-host boot (including whether
-  84T's 2.0.50 identity is in the host registry); the Authenticode certificate
-  (`WINDOWS_SIGNING_PFX` / `WINDOWS_SIGNING_PFX_PASSWORD` are absent from GitHub Actions, so an
-  Actions build is unsigned and is not a released 2.2.0 artifact under R1); the stale 2.1.0
-  finalize/build-finalize-config scripts and their failing tests (a side-loaded canary does not run
-  them; a published release must rewrite or delete them); D9 evidence owner/reviewer/signoff; the
-  real joined-group browser run and `gate:local --only real`; the B7 epoch-rotation decision (D5
-  default: no live rotation); Windows lifecycle CI still has no real `2.0.50 → 2.2.0` /
+  OPS-1 CPH-row/epoch decision and the token-hash check on vm2 before the first group-host boot
+  (including whether 84T's 2.0.50 identity is in the host registry); **signing exception:** the
+  operator declined a paid Authenticode certificate, did not pursue SignPath, and accepted an
+  unsigned GitHub release under R1 (D2), with the pointer/mirror advanced to 2.2.0 (D3); the
+  exception and its SmartScreen risk must be recorded in the release record; D9 evidence
+  owner/reviewer/signoff; the real joined-group browser run and `gate:local --only real`; the B7
+  epoch-rotation decision (D7: no live rotation; conflicts with D1's old-hub removal path, see
+  OPS-1 above); Windows lifecycle CI still has no real `2.0.50 → 2.2.0` /
   `2.1.0-draft → 2.2.0` Setup upgrade cases (`lf-windows-upgrade.md` §2 H), so `UPG-5` needs the
   real-machine evidence plus an explicitly recorded Lead acceptance (or a new Windows CI case)
   before sign-off.
@@ -308,6 +326,13 @@ is covered by a real-boot test and still needs the candidate proof:
   fast-forward; do not assume it before then.
 - Canary-readiness R0-D/F/I work is committed on `main` as `c5e39850` (`fix(device): retire the
   public console origin from 2.2.0 state and docs`) and pushed to `origin/main`.
+- **2.1.0 cleanup (2026-12-18):** the unpublished `v2.1.0` GitHub release draft (`486080015`, 22
+  assets) and the `v2.1.0` tag ref were deleted (both API calls returned 204; the tag is absent
+  from `origin` and locally); the pre-deletion release summary is kept at
+  `/mnt/build/lanes24/lf-evidence/2.2.0-preflight/phase0-2.1.0-before.json`. The old 2.1.0
+  finalize lane was removed in the 2026-12-18 release-tooling cleanup commit on `main` (see
+  `docs/RELEASE.md`); the release test suites and `cargo test -p summrise-release` pass on that
+  tree. The 2.2.0 candidate has **not** been tagged, built or published yet.
 - **Landing: deployed and verified live.** Worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`
   (previous `c88104a1…`) serves `https://summrise.saisi.online`: live index `sha256 c783accc…`
   byte-identical to `landing/public/index.html`, references `favicon.f14f542bed.svg` and
@@ -323,10 +348,10 @@ is covered by a real-boot test and still needs the candidate proof:
 ## 3. Next steps (in order)
 
 1. **2.2.0 canary release and acceptance (next):** produce and verify the 2.2.0 candidate under the
-   2.2.0 release tooling, migrate vm2 to the group host (`deploy-hub.sh --deploy`, loopback-only, no
-   nginx console change), upgrade 9VH and 84T as existing identities, execute every acceptance row
-   including Windows interactive tray/titlebar checks and a real joined-group browser run, keep
-   `2.1.0` held, and only then plan console teardown (`:443` default-deny guard first). See
+   2.2.0 release tooling, migrate vm2 to the group host (loopback-only, no nginx console change),
+   upgrade 9VH and 84T as existing identities, execute every acceptance row including Windows
+   interactive tray/titlebar checks and a real joined-group browser run; `2.1.0` is deleted and
+   must not be revived; only then plan console teardown (`:443` default-deny guard first). See
    [the acceptance checklist](2026-12-17-local-first-acceptance.md). R0-D is fixed in the tree and
    the 84T mesh-facts/workspace-pin runbook is in `docs/OPERATIONS.md` (§2.2.1); the operator window
    and Windows access are still required for the actual candidate, upgrade, preflight and evidence.
@@ -335,17 +360,17 @@ is covered by a real-boot test and still needs the candidate proof:
    promotes every device row to `Member`, so a stale/CPH/bridge row would become a member. Back up
    the workspace first and record the row list before and after. The 2026-12-18 read-only
    preflight found **two stale `DESKTOP-CPH4KB2` rows** in the five-row store (`34451a54…`
-   2.0.49 and `99dab2e4…` 2.0.0), so OPS-1 currently blocks: the operator must decide whether to
-   remove both rows through a supported path before the first group-host boot or explicitly accept
-   them as offline members (CPH untouched). See §2.2.1 and
-   `/mnt/build/lanes24/operator-packet-2.2.0.md`.
-2. **Release tooling and signing:** rewrite or delete the 2.1.0 finalize/stage/mirror scripts, the
-   two failing Python finalize suites and the installer mirror references; produce the 2.2.0
-   candidate bundle, upgrade evidence and ledger; update `docs/RELEASE.md`. **Signing blocker:** the
-   Actions repository has `SUMMRISE_LAUNCHER_SEED`/`SUMMRISE_RELEASE_SEED` but no
-   `WINDOWS_SIGNING_PFX`/`WINDOWS_SIGNING_PFX_PASSWORD`, so an Actions build is unsigned; R1 says a
-   build without both Ed25519 and Authenticode is not released. The operator must supply a
-   certificate or explicitly choose the side-loaded canary route and record the exception.
+   2.0.49 and `99dab2e4…` 2.0.0), so OPS-1 currently blocks. The first old-hub removal attempt
+   advanced `grant_epoch` 1 → 2 and could not complete (no epoch-3 custody); the pre-removal backup
+   was restored (epoch 1, five rows). The operator must decide between excluding the CPH rows from
+   group migration without an epoch bump (recommended; keeps D7 no-live-rotation and the control
+   registry rows in place) and supplying next-epoch custody for a live rotation. See §2.2.1 and
+   `/mnt/build/lanes24/operator-decisions-2.2.0.md`.
+2. **Release publication (decided, to execute):** the old finalize lane is deleted; build and
+   verify the 2.2.0 candidate bundle (8 roles / 22 assets), publish the **unsigned GitHub release**
+   under the operator's R1 exception (D2), then advance the mirror and pointer to 2.2.0 (D3). Record
+   the unsigned exception, the SmartScreen risk and the auto-update decision in the release and
+   acceptance records; confirm the live mirror/pointer paths before the first mutation.
 3. **Retire the legacy entry/page mode when safe:** old hub-entry runtime/routes/page and the 19
    `check-no-console` allowlist exemptions; adapt or retire the remaining old-entry tests; keep
    `--enroll` only as the `/devices` bootstrap.

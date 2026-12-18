@@ -100,7 +100,7 @@ DEFAULT_EXPECTED_COUNT = 22
 # Built-in expected values for the live 2.0.42 release, used only by the self-test
 # (--version 2.0.42 with no --manifest). Sources: draft-2.0.42-inventory.json,
 # draft-2.0.42-SHA256SUMS, draft-2.0.42-READY, tag-2.0.42-verify.log,
-# finalize-config-2.0.42.json, and the public pointer/health console probes.
+# draft-2.0.42-manifest.json, and the public pointer/health console probes.
 BUILTIN_2042 = {
     "version": "2.0.42",
     "tag": "v2.0.42",

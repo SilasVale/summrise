@@ -35,7 +35,7 @@ with these documents, these documents win.
 | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) | The versioned wire shapes (`device/protocol`). |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |
-| [RELEASE.md](RELEASE.md) | Current release status: 2.2.0 canary pending, 2.1.0 held/obsolete; the old 2.1.0 finalize/deploy procedures are in git history only. |
+| [RELEASE.md](RELEASE.md) | Current release status: 2.2.0 canary pending (operator accepted unsigned GitHub release and pointer advance on 2026-12-18); 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
 | [../examples/plugins/hello/README.md](../examples/plugins/hello/README.md) | The reference plugin. |
 | [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | Optional Kiln plugin example. |
 
