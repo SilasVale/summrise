@@ -1,6 +1,7 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-19 ~02:00 CST (hostless candidate closeout).** This is the living status
+**Status as of 2026-12-19 ~02:45 CST (hostless candidate merged to `main` at `5ef77ce9`; not pushed
+or released).** This is the living status
 document for the 2.2.0 local-first work. Slice 1 (local page, local MCP door, desktop shell, brand,
 landing, static gates) is finished, gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice
 1); the landing is deployed (`0d46451d…`) and verified live. Slice 2 (group backend on the real mesh,
@@ -14,8 +15,9 @@ current topology, defects and evidence are in **§2.2.2**; acceptance is partial
 **Hostless candidate (2026-12-18/19, merged to `main` 2026-12-19):** the operator approved the
 hostless (decentralized) group architecture and implementation was carried on branch `mcp-ux` as
 Slices 1–5 plus the MCP usability/reliability incident work, independently reviewed and
-fast-forwarded into `main` on 2026-12-19 (**not pushed, not released, not deployed, no tag
-chosen**; §2.2.3). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer are untouched. Live
+fast-forwarded into `main` on 2026-12-19 at **`5ef77ce9`** (**local merge: not pushed, not
+released, not deployed, no tag chosen**; §2.2.3). The running 2.2.0 canary and `v2.2.0` tag/
+mirror/pointer are untouched. Live
 2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not
 changed further; the candidate is the fix path.
 
@@ -434,7 +436,8 @@ local token copies deleted. Evidence: `2.2.0-acceptance/canary-closeout.md`.
 
 **Status:** Slices 1–5 and the MCP incident/O8/O9/O10 fixes were implemented on branch `mcp-ux`
 (off `main` `6af122a3`), independently reviewed, and **fast-forwarded into `main` on 2026-12-19**
-(code closeout `78a712ca`; merge commit and gates in `release-checklist.md`). **Nothing from this
+(final code HEAD **`5ef77ce9`**, 78 commits after `6af122a3`; 196 files changed, +80,177/−5,468 at
+the closeout; merge hash and gates in `release-checklist.md`). **Nothing from this
 work is pushed, released, deployed, tagged, or reflected in the 2.2.0 service/mirror/pointer.**
 The live `v2.2.0` canary remains as recorded in §2.2.2; its remote MCP path through the vm2 hub is
 unreliable and is not being changed further.
@@ -461,21 +464,39 @@ unreliable and is not being changed further.
   (`scripts/deploy/hostless-dry-run.sh`).
 - **Independent review verdicts:** Slice 1 **SIGN OFF** at `6d652502` (`reviews/slice1-delta-signoff.md`,
   `slice1-delta-review.md`, Lead residual acceptance `slice1-lead-acceptance.md`); Slice 2 **APPROVE**
-  at `1cf28a96` (`reviews/slice2-review.md`, T1 `9d74f786`, T1b `7e0077ca`, mint-parent B10
-  `1cf28a96`, mesh split `4a8a39c3` and clippy delta `7046eeb1` checked at `78a712ca`); Slice 3
-  **APPROVE** at `0fcb97cf` (`reviews/slice3-review-stage3.md` §9–§10; R-1..R-8 closed, R-7
-  `de683dbe`, R-8 `42627581`/`0fcb97cf`; clippy delta confirmed at `7046eeb1`); Slice 5 **final
-  re-review at `78a712ca`** (`reviews/slice5-review-stage2.md` and its final section; P1-1
-  `c4857767`, P1-2 `26904477`, P1-3 `78a712ca`, P1-4 committed dry-run script, P1-5 clippy
-  `7046eeb1`/`b5fefdda`). O8/O9/O10 (`65aeef02`, `bdd4b65f`) and the page copy alignment
-  (`f12208bf` + P1-3 ops copy) are recorded in the same evidence tree.
+  at `78a712ca` / final HEAD `5ef77ce9` (`reviews/slice2-review.md`; clean archive + 11 PoCs:
+  hostless **42/0**, mesh 96/0, caller_dial 11/0, fsutil 6/0, hostless_e2e 4/4, fence 75/0,
+  http::group 30/0; T1 `9d74f786`, T1b `7e0077ca`, mint-parent B10 `1cf28a96`, mesh split
+  `4a8a39c3`, clippy `7046eeb1`/`b5fefdda`, mesh tls `e76792ba` all checked); Slice 3 **APPROVE**
+  at `0fcb97cf` / final HEAD `5ef77ce9` (`reviews/slice3-review-stage3.md` §9–§11; direct 61/61,
+  R-9 PoCs 4/4, http::group 44/44, aggregate 28/28; R-1..R-8 closed, R-7 `de683dbe`, R-8
+  `42627581`/`0fcb97cf`; clippy `7046eeb1` and test-only `mcp_hub` `5ef77ce9` deltas confirmed);
+  Slice 5 **APPROVE at `5ef77ce9`** (`reviews/slice5-review-final.md`; P1-1 `c4857767`, P1-2
+  `26904477`, P1-3 `78a712ca`, P1-4 committed dry-run script, P1-5 clippy `7046eeb1`/`b5fefdda`;
+  P1-3 PoCs 2/2, migration 44/0, final dry run 0, page 4579 passed | 2 expected fail, gate:local
+  PASS). O8/O9/O10 (`65aeef02`, `bdd4b65f`), the page copy alignment (`f12208bf` + P1-3 ops copy
+  `8d573106`) and e2e (`9d74f786`, `7e0077ca`, `4a8a39c3`) are recorded in the same evidence tree.
 - **Key fixes in the closeout:** P1-3 (the page recovery blob/wrapper now carries `ops`, so a fresh
   or wiped removed device can re-import after an ops-bearing head, including pending acceptance and
   restart; `create_private_dir` creates missing intermediate directories owner-only); R-8 (unordered,
   duplicate or forged epoch proofs are refused before skip/merge with zero executor effect); mint
   causal parents (freshly joined scopes); real-process e2e client-join and Dialer client-only fixes;
   O8 anti-framing/no-store headers, O9 page polling/backoff and holder ownership, O10 deadline
-  hierarchy.
+  hierarchy. Two blockers found by the final full-workspace run were fixed before merge:
+  `e76792ba` restores a **30 s QUIC idle bound with the 10 s keep-alive** (the `357d070f` 900 s
+  idle let a dead/restarted node look alive for up to 900 s, so the hub's kept control-broadcast
+  channel never re-dialed it and the M5 pin-write drill timed out; live quiet calls stay alive via
+  the PINGs, dead peers are detected in ~30 s; tls 3/0, m5 drill 4/0); and `5ef77ce9` aligns two
+  legacy `mcp_hub` expectations to the documented M1 HTTP-200 aggregate failure shapes (15/0;
+  test-only). `adcd7c9e` refreshes the console-logic source stamp after the rustfmt pass (wasm
+  byte-identical; `build-web --check` exit 0).
+- **Closeout gates at `5ef77ce9`:** full CI workspace test list `CARGO_TEST_EXIT=0` (89 result
+  lines, 0 failed; `mcp_hub` 15/0, `m5_drill` 4/0 41.58 s, `hostless_e2e` 1/0 4.82 s, `group_e2e`
+  1/0 11.28 s); exact CI clippy `-D warnings` exit 0; rustfmt 0 (device + console-logic); monolith
+  ratchet ok (869 production files, 15 caps); committed migration dry run exit 0 on the final
+  binary (`1ced0c3e…`, 8 steps, all checks true); `scripts/build-web.sh --check` exit 0; page
+  typecheck/tests/build/gate:local green; `./scripts/check.sh --fast` exit 0; clean e2e 4/4 at
+  `4a8a39c3` and final e2e in the workspace run. Logs: `release-checklist.md` Closeout.
 - **Evidence and living record:** commit table, independent review verdicts (slice 1, 2, 3, 5,
   O10, page/O9), gate exit codes, operator decisions and remaining work are tracked in
   `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`; design record
@@ -498,9 +519,11 @@ unreliable and is not being changed further.
 ### 2.3 Commit, push and deploy state
 
 - **Hostless candidate merged to `main` (2026-12-19):** `mcp-ux` (branched from `main` `6af122a3`;
-  final closeout at `78a712ca` plus the page-copy and docs commits) was fast-forwarded into `main`
-  after the independent verdicts and the Lead closeout gates. The merge commit, gate exit codes and
-  evidence paths are in the Closeout section of `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`.
+  final code HEAD `5ef77ce9`, with P1-3 `78a712ca`, page copy `8d573106`, docs `898343c1`,
+  console-logic stamp `adcd7c9e`, QUIC idle fix `e76792ba`, `mcp_hub` tests `5ef77ce9`) was
+  **fast-forwarded into `main` at `5ef77ce9`** after the independent verdicts and the Lead closeout
+  gates (fast-forward, no merge commit). The merge hash, gate exit codes and evidence paths are in
+  the Closeout section of `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`.
   **The merge is local: `main` has not been pushed, tagged or released, and `v2.2.0` tag / mirror /
   update pointer / canary remain untouched.** `origin/main` stays at `6af122a3` until a push is
   recorded separately.

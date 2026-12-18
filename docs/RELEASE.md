@@ -10,7 +10,7 @@
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
 | **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. `main` is ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs. |
-| **2.2.1 / hostless candidate** (merged to `main`) | **Merged to `main` 2026-12-19 (local fast-forward; not pushed) — not released, not deployed, no tag/version chosen.** Implements the approved hostless (decentralized) group design in Slices 1–5 plus the MCP usability/reliability incident work (M1–M8) and O8/O9/O10. Independent slice verdicts are recorded (Slice 1 SIGN OFF, Slice 2 APPROVE, Slice 3 APPROVE, Slice 5 final at `78a712ca`), Lead closeout gates are logged in `/mnt/build/lanes24/lf-evidence/hostless-design/integration/`, and the merge/gate table is in `release-checklist.md` (Closeout). Still required before release: the real test-group pilot, a real-browser hostless joined-group run, Windows lifecycle/upgrade, M1–M8/S5 acceptance and operator sign-off (`docs/design/2026-12-18-hostless-acceptance-checklist.md`). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer stay untouched; **live 2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not being changed further** (incident: `2.2.1-mcp-ux/vm2-route-lookup-incident.md`). |
+| **2.2.1 / hostless candidate** (merged to `main`) | **Merged to `main` 2026-12-19 at `5ef77ce9` (local fast-forward; not pushed) — not released, not deployed, no tag/version chosen.** Implements the approved hostless (decentralized) group design in Slices 1–5 plus the MCP usability/reliability incident work (M1–M8) and O8/O9/O10. Independent slice verdicts are recorded (Slice 1 SIGN OFF, Slice 2 APPROVE, Slice 3 APPROVE, Slice 5 APPROVE at `5ef77ce9`), Lead closeout gates are logged in `/mnt/build/lanes24/lf-evidence/hostless-design/integration/`, and the merge/gate table is in `release-checklist.md` (Closeout). Closeout fixes after the first reviews: `e76792ba` (QUIC idle 900 s → 30 s while keeping the 10 s keep-alive; fixes an M5 drill regression from `357d070f`), `5ef77ce9` (`mcp_hub` M1 HTTP-200 expectations), `adcd7c9e` (console-logic stamp after rustfmt). Still required before release: the real test-group pilot, a real-browser hostless joined-group run, Windows lifecycle/upgrade, M1–M8/S5 acceptance and operator sign-off (`docs/design/2026-12-18-hostless-acceptance-checklist.md`). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer stay untouched; **live 2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not being changed further** (incident: `2.2.1-mcp-ux/vm2-route-lookup-incident.md`). |
 | **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.0 (D3). |
 
 ### 2.2.0 canary record (2026-12-18)
@@ -88,10 +88,18 @@
   one-hop `/api/group/mcp` + `/mcp/all` with audit join and MCP-readable failures; slice 4 page
   (hostless group/fleet/access/recovery), tray, copy/landing; slice 5 genesis/migration/
   rollback/anchor tooling, runbook and acceptance checklist, and the committed dry-run script.
-  Review verdicts (Slice 1 SIGN OFF `6d652502`; Slice 2 APPROVE `1cf28a96`; Slice 3 APPROVE
-  `0fcb97cf`; Slice 5 final `78a712ca`), the commit table, closeout gates and open items are the
+  Review verdicts (Slice 1 SIGN OFF `6d652502`; Slice 2 APPROVE `78a712ca`; Slice 3 APPROVE
+  `0fcb97cf`; Slice 5 APPROVE `5ef77ce9`), the commit table, closeout gates and open items are the
   living Lead record
   `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`.
+- **Closeout at `5ef77ce9` (merged to `main`):** full CI workspace tests `CARGO_TEST_EXIT=0` (89
+  result lines, 0 failed; `mcp_hub` 15/0, `m5_drill` 4/0, `hostless_e2e` 1/0, `group_e2e` 1/0);
+  exact CI clippy `-D warnings` exit 0; rustfmt/ratchet ok; committed migration dry run exit 0 on
+  the final binary; `build-web --check` exit 0; page suite 4579 passed | 2 expected fail and
+  `gate:local` PASS. Two post-review blockers were fixed before merge: `e76792ba` (mesh QUIC idle
+  900 s → 30 s while keeping the 10 s keep-alive, so a restarted node is detected and the M5
+  pin-write drill passes) and `5ef77ce9` (`mcp_hub` expectations aligned to the documented M1
+  HTTP-200 shapes). See the Closeout section of `release-checklist.md`.
 - **Not yet done (release-blocking):** real-group pilot and `Local` cutover, real-browser
   joined-group run, Windows lifecycle/upgrade, pure-cold/low-load and 16-member/43 s-class runs,
   M1–M8/S5 acceptance, operator decisions (version/tag, migration window, admin set, anchor

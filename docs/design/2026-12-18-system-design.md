@@ -2,8 +2,9 @@
 
 **Status:** design consolidation, 2026-12-18; candidate closeout 2026-12-19. Not a release record,
 acceptance record or claim of a release. Repository `summrise-product`; the hostless candidate was
-integrated on `mcp-ux` (off `main` `6af122a3`) and fast-forwarded into `main` on 2026-12-19 (closeout
-commit and merge hash recorded in `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`).
+integrated on `mcp-ux` (off `main` `6af122a3`) and fast-forwarded into `main` at **`5ef77ce9`** on
+2026-12-19 (final code HEAD; merge hash and gates recorded in
+`/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`).
 
 | Tag | Meaning |
 |---|---|
@@ -17,9 +18,14 @@ remote MCP through the `vm2` hub has been unreliable since about 20:00 CST 2026-
 host-relayed path is what the hostless candidate replaces. No hostless candidate and no final
 MCP-UX build is deployed or tagged. Independent verdicts on the candidate: Slice 1 SIGN OFF,
 Slice 2 APPROVE (at `1cf28a96`, mesh-split and clippy deltas checked at `78a712ca`), Slice 3 APPROVE
-(at `0fcb97cf`, clippy delta checked at `7046eeb1`), Slice 5 final at `78a712ca`; P1-3 (page
+(at `0fcb97cf`, clippy delta checked at `7046eeb1`), Slice 5 **APPROVE at `5ef77ce9`**; P1-3 (page
 ops/recovery blob, fresh-device pending recovery), R-7 effective proof-merge and R-8 strict order
-are fixed in the candidate. The candidate was merged to `main` 2026-12-19 after the Lead gates; the
+are fixed in the candidate. Final closeout fixes before merge: `e76792ba` (mesh QUIC idle 900 s →
+30 s while keeping the 10 s keep-alive, so quiet calls survive and a restarted node's stale kept
+channel is detected; fixes the M5 pin-write drill regression from `357d070f`) and `5ef77ce9`
+(`mcp_hub` M1 HTTP-200 expectations) + `adcd7c9e` (console-logic stamp). The candidate was
+fast-forwarded into `main` at `5ef77ce9` on 2026-12-19 after the Lead gates (full CI workspace
+tests exit 0, clippy `-D warnings` 0, dry run 0, page/build-web gates 0); the
 migration CLI dry run is the only end-to-end migration evidence (no pilot, no `Local` cutover).
 `docs/RELEASE.md` and `docs/design/2026-12-17-local-first-status.md` own release truth.
 
