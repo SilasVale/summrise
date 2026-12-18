@@ -82,6 +82,10 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
         },
         HolderKind::Grant => "a console grant".to_owned(),
         HolderKind::Mesh => "a mesh peer".to_owned(),
+        HolderKind::Page => match holder.caller_device_id() {
+            Some(caller) => format!("a page on {}", token_attribution(caller)),
+            None => "a page".to_owned(),
+        },
     }
 }
 

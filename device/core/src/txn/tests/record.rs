@@ -71,7 +71,9 @@ fn a_session_refusal_names_the_fix() {
     assert_eq!(
         TxnError::SessionRequired.to_string(),
         "a client must work inside a session: create one with `terminal.create`, then \
-             `txn.begin {session, purpose}`"
+             `txn.begin {session, purpose}` and pass `txn` on the calls that name no session; if \
+             the machine restarted, its sessions and transactions were reset — create a new \
+             session and transaction"
     );
 }
 

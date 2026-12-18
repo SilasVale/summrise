@@ -10,6 +10,7 @@ use rmcp::model::{CallToolResult, ContentBlock, ErrorCode};
 use serde_json::{json, Value};
 
 use super::{jsonrpc_error, jsonrpc_result, Answer, Call, CallFailure, Caller, DeviceServer};
+use crate::remote::CallControl;
 
 impl DeviceServer {
     /// One tool call, after the door has parsed whatever carried it.
@@ -18,8 +19,18 @@ impl DeviceServer {
     /// and the mesh turns its admitted request into this. Everything after is the same: policy,
     /// the journal pair, the capability or plugin, and the answer.
     pub(crate) async fn dispatch(&self, call: Call<'_>) -> Answer {
+        self.dispatch_controlled(call, None).await
+    }
+
+    /// [`DeviceServer::dispatch`] with a target-side deadline/cancel control (O10). The local
+    /// doors pass `None`; the mesh answer path passes the control it computed from the frame.
+    pub(crate) async fn dispatch_controlled(
+        &self,
+        call: Call<'_>,
+        control: Option<CallControl>,
+    ) -> Answer {
         let (outcome, journal_seq) = self
-            .execute_call(call.tool, call.arguments, call.caller)
+            .execute_call(call.tool, call.arguments, call.caller, control)
             .await;
         Answer {
             outcome,
@@ -31,10 +42,29 @@ impl DeviceServer {
         self.handle_acknowledged(request, caller).await.0
     }
 
+    /// [`DeviceServer::handle`] with a target-side deadline/cancel control (O10).
+    pub(crate) async fn handle_controlled(
+        &self,
+        request: &Value,
+        caller: Caller<'_>,
+        control: Option<CallControl>,
+    ) -> Value {
+        self.handle_acknowledged_controlled(request, caller, control).await.0
+    }
+
     pub(crate) async fn handle_acknowledged(
         &self,
         request: &Value,
         caller: Caller<'_>,
+    ) -> (Value, Option<u64>) {
+        self.handle_acknowledged_controlled(request, caller, None).await
+    }
+
+    pub(crate) async fn handle_acknowledged_controlled(
+        &self,
+        request: &Value,
+        caller: Caller<'_>,
+        control: Option<CallControl>,
     ) -> (Value, Option<u64>) {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request.get("method").and_then(Value::as_str);
@@ -91,11 +121,14 @@ impl DeviceServer {
                     outcome,
                     journal_seq,
                 } = self
-                    .dispatch(Call {
-                        tool: name,
-                        arguments,
-                        caller,
-                    })
+                    .dispatch_controlled(
+                        Call {
+                            tool: name,
+                            arguments,
+                            caller,
+                        },
+                        control,
+                    )
                     .await;
                 let response = match outcome {
                     Ok(result) => match serde_json::to_value(&result) {

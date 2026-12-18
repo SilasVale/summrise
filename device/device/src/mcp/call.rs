@@ -8,16 +8,18 @@ use rmcp::model::CallToolResult;
 use serde_json::{json, Map, Value};
 use summrise_core::grant::CLOCK_SKEW_MS;
 use summrise_core::{
-    authorize, registry, ApprovalState, Ctx, Decision, Holder, RowKind, Subject, ToolCall, TxnId,
-    TxnPolicy, WORKING_TXN_ARG,
+    authorize, registry, ApprovalState, Ctx, Decision, Holder, RowKind, SessionRef, Subject,
+    ToolCall, TxnId, TxnPolicy, WORKING_TXN_ARG,
 };
 
 #[cfg(test)]
 use super::record_authorize_call;
+use super::refusal::{RefusalCheck, RefusalKey, RefusalRecord};
 use super::{
-    alias_target, row_kind_name, summarize_args, token_id_of, Arrival, CallFailure, Caller,
-    DeviceServer, TxnResolution,
+    alias_target, rate_limited_data, rate_limited_message, row_kind_name, summarize_args,
+    Arrival, AuditIdentity, CallFailure, Caller, DeviceServer, RefusalFacts, TxnResolution,
 };
+use crate::remote::CallControl;
 
 /// The per-call fields every audit row repeats.
 #[derive(Clone, Copy)]
@@ -29,6 +31,13 @@ pub(super) struct CallAudit<'a> {
     pub(super) token_id: Option<&'a str>,
     pub(super) args_summary: Option<&'a str>,
     pub(super) trace: &'a str,
+    /// The authenticated holder this call is bound to (O9): the ownership check and the refusal
+    /// limiter read it, never a value from the wire.
+    pub(super) holder: &'a Holder,
+    /// The additive O9 audit facts (holder, caller, credential, session, scope, trace join key).
+    pub(super) identity: AuditIdentity<'a>,
+    /// The call's start on the device clock, for `duration_ms` on the end row.
+    pub(super) started_ms: i64,
 }
 
 /// A gate's refusal answer: the tool answer and the audit sequence it was written at.
@@ -37,12 +46,41 @@ pub(super) struct CallAudit<'a> {
 /// unboxed pair puts that size on every success path's frame too (`clippy::result_large_err`).
 type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
 
+/// What one pre-dispatch denial produced: an audited pair, or a `rate_limited` answer with no
+/// per-call audit pair (O9 refusal storm control).
+enum Denial {
+    Audited(Option<u64>),
+    RateLimited(String, Value),
+}
+
+impl Denial {
+    /// The refusal answer for a gate whose ordinary failure is `ordinary`.
+    fn into_answer(self, ordinary: CallFailure) -> Box<GateAnswer> {
+        match self {
+            Denial::Audited(seq) => Box::new((Err(ordinary), seq)),
+            Denial::RateLimited(message, data) => {
+                Box::new((Err(CallFailure::RefusedNamed(message, data)), None))
+            }
+        }
+    }
+}
+
+/// The safe attribution a limiter aggregate row carries.
+pub(super) fn refusal_facts(identity: &AuditIdentity<'_>) -> RefusalFacts {
+    RefusalFacts {
+        holder_kind: identity.holder_kind.unwrap_or("unknown"),
+        holder_id: identity.holder_id.unwrap_or("").to_owned(),
+        caller_device_id: identity.caller_device_id.map(str::to_owned),
+    }
+}
+
 impl DeviceServer {
     pub(super) async fn execute_call(
         &self,
         name: &str,
         mut arguments: Map<String, Value>,
         caller: Caller<'_>,
+        control: Option<CallControl>,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
         let name = self.resolve_tool_name(name);
         let now_ms = crate::http::now_ms();
@@ -67,20 +105,66 @@ impl DeviceServer {
             _ => format!("call-{id}"),
         };
         let subject = caller.subject();
-        // The record id of the permanent token that authenticated this call, when one did. It is
-        // what an operator revokes and what the console's own audit names; without it a token call
-        // is indistinguishable from a console-signed grant in the device's log.
-        let token_id = token_id_of(caller);
+        // O9: the audit identity, derived once from the authenticated caller. `token_id` keeps its
+        // legacy meaning (the permanent token record id, when one authenticated the call); the
+        // holder/caller/credential/session/scope facts are additive and safe to log.
+        let credential = caller.credential(&holder);
+        let holder_id = credential.holder_id;
+        let credential_id = credential.credential_id;
+        let caller_device_id = credential.caller_device_id;
+        let token_id = credential.token_id;
+        let named_session = registry::session_arg(name)
+            .and_then(|argument| arguments.get(argument))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let identity = AuditIdentity {
+            tool: Some(name),
+            call: Some(&trace),
+            holder_kind: Some(credential.holder_kind),
+            holder_id: Some(&holder_id),
+            caller_device_id: caller_device_id.as_deref(),
+            credential_kind: Some(credential.credential_kind),
+            credential_id: Some(&credential_id),
+            session: named_session.as_deref(),
+            scope: Some(credential.scope),
+        };
         // The per-call fields every audit row below repeats, gathered once.
         let call_audit = CallAudit {
             id,
             name,
             arrival,
             peer,
-            token_id,
+            token_id: token_id.as_deref(),
             args_summary,
             trace: &trace,
+            holder: &holder,
+            identity,
+            started_ms: now_ms,
         };
+        // O9 refusal storm control: a caller that already spent its refusal budget for this tool
+        // is answered `rate_limited` immediately, without dispatching or writing a per-call audit
+        // pair; the suppressed refusal is folded into a bounded aggregate row instead. A caller
+        // that has not been refused this heavily is always allowed through.
+        let refusal_key = RefusalKey::for_holder(&holder, name);
+        match self.refusals.check(&refusal_key, now_ms) {
+            RefusalCheck::Allow { aggregates } => {
+                self.audit_refusal_aggregates(name, aggregates).await;
+            }
+            RefusalCheck::RateLimited {
+                retry_after_ms,
+                aggregates,
+            } => {
+                self.audit_refusal_aggregates(name, aggregates).await;
+                let facts = refusal_facts(&identity);
+                return (
+                    Err(CallFailure::RefusedNamed(
+                        rate_limited_message(name, retry_after_ms),
+                        rate_limited_data(name, retry_after_ms, &facts),
+                    )),
+                    None,
+                );
+            }
+        }
         // **RESOLUTION COMES BEFORE `authorize`.** The explicit argument, the named session's
         // working transaction and the caller's device-scope transaction are looked up first, so a
         // call the grant denies, a call the gate refuses and a call that never reaches a capability
@@ -176,7 +260,14 @@ impl DeviceServer {
             .and_then(|id| self.txns.get(id))
             .and_then(|txn| txn.work_session().map(|id| id.as_str().to_owned()));
         let result = self
-            .invoke(name, arguments, &holder, session.clone(), work_session)
+            .invoke(
+                name,
+                arguments,
+                &holder,
+                session.clone(),
+                work_session,
+                control.as_ref(),
+            )
             .await;
         self.finish_invocation(
             &call_audit,
@@ -221,8 +312,8 @@ impl DeviceServer {
                         "row_kind": row_kind_name(RowKind::of_row(name, action, "call.started")),
                     }),
                 );
-                let seq = self.deny(audit, "deny", kind, None, None, subject).await;
-                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
+                let denial = self.deny(audit, "deny", kind, None, None, subject).await;
+                Err(denial.into_answer(CallFailure::Refused(message)))
             }
         }
     }
@@ -240,7 +331,7 @@ impl DeviceServer {
         match self.admit_txn(name, resolution, holder) {
             Ok(admitted) => Ok((admitted, subject)),
             Err((kind, message)) => {
-                let seq = self
+                let denial = self
                     .deny(
                         audit,
                         "deny",
@@ -250,7 +341,7 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
+                Err(denial.into_answer(CallFailure::Refused(message)))
             }
         }
     }
@@ -276,7 +367,7 @@ impl DeviceServer {
                 Some(destructive) => destructive,
                 None => {
                     let message = format!("unknown tool: {name}");
-                    let seq = self
+                    let denial = self
                         .deny(
                             audit,
                             "deny",
@@ -286,7 +377,7 @@ impl DeviceServer {
                             subject,
                         )
                         .await;
-                    return Err(Box::new((Err(CallFailure::Arguments(message)), seq)));
+                    return Err(denial.into_answer(CallFailure::Arguments(message)));
                 }
             },
         };
@@ -300,7 +391,7 @@ impl DeviceServer {
             Decision::Allow => {}
             Decision::Deny { reason } => {
                 let detail = reason.to_string();
-                let seq = self
+                let denial = self
                     .deny(
                         audit,
                         "deny",
@@ -310,10 +401,10 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                return Err(Box::new((Err(CallFailure::Denied(detail)), seq)));
+                return Err(denial.into_answer(CallFailure::Denied(detail)));
             }
             Decision::Ask { prompt } => {
-                let seq = self
+                let denial = self
                     .deny(
                         audit,
                         "ask",
@@ -324,7 +415,7 @@ impl DeviceServer {
                     )
                     .await;
                 let prompt = Self::approval_prompt(caller, prompt);
-                return Err(Box::new((Err(CallFailure::Approval(prompt)), seq)));
+                return Err(denial.into_answer(CallFailure::Approval(prompt)));
             }
         }
         Ok(subject)
@@ -350,9 +441,25 @@ impl DeviceServer {
             token_id,
             args_summary,
             trace,
+            identity,
+            ..
         } = *audit;
+        // The trace join key is on both halves; when the call names no session but rides a
+        // session-bound transaction, the end row and begin row both carry the transaction's
+        // session so an operator can join the call to the session it worked on.
+        let carried_session: Option<String> = resolution
+            .carried
+            .as_ref()
+            .and_then(|txn| self.txns.get(txn))
+            .and_then(|txn| txn.session().map(|session| session.as_str().to_owned()));
+        let mut begin_identity = identity;
+        if begin_identity.session.is_none() {
+            begin_identity.session = carried_session
+                .as_deref()
+                .or_else(|| resolution.session.as_ref().map(SessionRef::as_str));
+        }
         if !self
-            .audit_begin(
+            .audit_begin_enriched(
                 id,
                 now_ms,
                 name,
@@ -364,6 +471,7 @@ impl DeviceServer {
                 resolution.carried.as_ref(),
                 Some(trace),
                 resolution.policy == TxnPolicy::Bootstrap,
+                &begin_identity,
             )
             .await
         {
@@ -412,6 +520,17 @@ impl DeviceServer {
             // authenticated channel carried it. The expiry is the console's to enforce: a token has
             // no console-side frame deadline, and the device has no clock for it.
             Caller::Console {
+                scopes,
+                allow_destructive,
+                ..
+            } => Some(summrise_core::Grant {
+                tool_patterns: scopes.to_vec(),
+                expires_at_ms: i64::MAX,
+                auto_for_destructive: allow_destructive,
+            }),
+            // The direct path verified the signed page grant or fleet token; the exact tool scope
+            // and destructive consent it admitted feed the same `authorize` rules as any credential.
+            Caller::Direct {
                 scopes,
                 allow_destructive,
                 ..
@@ -470,6 +589,20 @@ impl DeviceServer {
                 approval: ApprovalState::NotRequired,
                 now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
             },
+            Caller::Direct {
+                holder,
+                scopes,
+                ..
+            } => Ctx {
+                subject: Subject::Key {
+                    id: holder.identity(),
+                    scopes: scopes.to_vec(),
+                },
+                grant: policy.as_ref(),
+                transport: arrival.transport(),
+                approval: ApprovalState::NotRequired,
+                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
+            },
             Caller::Principal { principal, .. } => Ctx {
                 subject: Subject::Key {
                     id: principal.principal.clone(),
@@ -507,6 +640,10 @@ impl DeviceServer {
                 "{prompt}; this token did not consent to destructive tools, so mark it \
                  allow_destructive"
             ),
+            Caller::Direct { .. } => format!(
+                "{prompt}; this caller credential did not consent to destructive tools, so \
+                 allow destructive tools for it (page policy or the token's allow_destructive)"
+            ),
             Caller::Principal { .. } => format!(
                 "{prompt}; this assertion did not consent to destructive tools, so mint \
                  one with allow_destructive=true"
@@ -542,22 +679,53 @@ impl DeviceServer {
         counted: Option<&TxnId>,
         carried: Option<&TxnId>,
         subject: Option<Value>,
-    ) -> Option<u64> {
-        self.audit_denial(
-            audit.id,
-            audit.name,
-            decision,
+    ) -> Denial {
+        // O9 refusal storm control: count the refusal against this caller+tool. Within budget the
+        // real refusal is answered and audited; over budget it becomes one `rate_limited` answer
+        // with no per-call pair (the suppressed storm is folded into aggregate rows).
+        let key = RefusalKey::for_holder(audit.holder, audit.name);
+        let facts = refusal_facts(&audit.identity);
+        let now_ms = crate::http::now_ms();
+        match self.refusals.record_refusal(
+            &key,
             kind,
-            audit.arrival,
-            audit.peer,
-            audit.token_id,
-            audit.args_summary,
-            counted,
-            carried,
-            audit.trace,
-            subject,
-        )
-        .await
+            facts.clone(),
+            audit.identity.scope.unwrap_or("local"),
+            now_ms,
+        ) {
+            RefusalRecord::Audited { aggregates } => {
+                self.audit_refusal_aggregates(audit.name, aggregates).await;
+                let seq = self
+                    .audit_denial(
+                        audit.id,
+                        audit.name,
+                        decision,
+                        kind,
+                        audit.arrival,
+                        audit.peer,
+                        audit.token_id,
+                        audit.args_summary,
+                        counted,
+                        carried,
+                        audit.trace,
+                        subject,
+                        &audit.identity,
+                        audit.started_ms,
+                    )
+                    .await;
+                Denial::Audited(seq)
+            }
+            RefusalRecord::RateLimited {
+                retry_after_ms,
+                aggregates,
+            } => {
+                self.audit_refusal_aggregates(audit.name, aggregates).await;
+                Denial::RateLimited(
+                    rate_limited_message(audit.name, retry_after_ms),
+                    rate_limited_data(audit.name, retry_after_ms, &facts),
+                )
+            }
+        }
     }
 
     /// The refusal when the authorization line could not be written.

@@ -158,15 +158,17 @@ pub async fn call(
         "terminal.write" => {
             let arguments: PtyWriteArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
+            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
             let written = terminal
                 .write(&id, arguments.data.as_bytes())
                 .await
-                .map_err(|error| refused(tool, error))?;
+                .map_err(|error| session_refused(tool, error))?;
             Ok(json!({ "written": written }).to_string())
         }
         "terminal.read" => {
             let arguments: PtyReadArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
+            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
             let wait = Duration::from_millis(arguments.wait_ms.unwrap_or(0).min(30_000));
             let limit = match arguments.limit {
                 Some(0) => {
@@ -180,7 +182,7 @@ pub async fn call(
             let answer = terminal
                 .read_wait_with_limit(&id, arguments.cursor.unwrap_or(0), wait, limit)
                 .await
-                .map_err(|error| refused(tool, error))?;
+                .map_err(|error| session_refused(tool, error))?;
             Ok(json!({
                 "data": String::from_utf8_lossy(&answer.data),
                 "data_base64": BASE64.encode(&answer.data),
@@ -194,10 +196,11 @@ pub async fn call(
         "terminal.resize" => {
             let arguments: PtyResizeArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
+            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
             terminal
                 .resize(&id, arguments.rows, arguments.cols)
                 .await
-                .map_err(|error| refused(tool, error))?;
+                .map_err(|error| session_refused(tool, error))?;
             Ok(json!({
                 "resized": true,
                 "rows": arguments.rows,
@@ -208,10 +211,11 @@ pub async fn call(
         "terminal.close" => {
             let arguments: PtyIdArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
+            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
             let txn_aborted = terminal
                 .close_with_txn(&id)
                 .await
-                .map_err(|error| refused(tool, error))?;
+                .map_err(|error| session_refused(tool, error))?;
             Ok(json!({
                 "closed": true,
                 "txn_aborted": txn_aborted.map(|txn| txn.as_str().to_owned()),
@@ -228,6 +232,7 @@ pub async fn call(
                         "kind": session.kind.as_str(),
                         "started_at_ms": session.started_at_ms,
                         "holder": holder_json(&session.holder),
+                        "owner_label": owner_label(&session.holder),
                         "goal": session.goal.as_ref().map(goal_json),
                     })
                 })
@@ -270,13 +275,14 @@ pub async fn call(
         "terminal.screen" => {
             let arguments: ScreenArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
+            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
             let lines = arguments
                 .lines
                 .unwrap_or(DEFAULT_SCREEN_LINES)
                 .min(MAX_SCREEN_LINES);
             let text = terminal
                 .screen(&id, lines)
-                .map_err(|error| refused(tool, error))?;
+                .map_err(|error| session_refused(tool, error))?;
             Ok(json!({
                 "id": arguments.id,
                 "text": text,
@@ -292,6 +298,40 @@ pub async fn call(
 
 fn refused(tool: &str, error: impl std::fmt::Display) -> ToolError {
     ToolError::Refused(format!("{tool}: {error}"))
+}
+
+/// The ownership refusal (O9): a session belongs to its holder alone.
+///
+/// The gate refuses a foreign session before transaction resolution (`session_not_owned`, not
+/// `txn_required`); this is the same rule for a caller that reaches the capability directly (an
+/// in-process panel path or a unit-level call). An unknown id stays [`PtyError::UnknownSession`].
+fn require_owner(
+    terminal: &PtyRegistry,
+    id: &SessionId,
+    holder: &Holder,
+) -> Result<(), PtyError> {
+    match terminal.holder_of(id) {
+        Some(owner) if may_operate_session(&owner, holder) => Ok(()),
+        Some(_) => Err(PtyError::NotOwner {
+            id: id.as_str().to_owned(),
+        }),
+        None => Err(PtyError::UnknownSession {
+            id: id.as_str().to_owned(),
+        }),
+    }
+}
+
+/// A capability refusal with the closed kind the audit and the client both name: ownership is
+/// `session_not_owned`; everything else keeps the capability's `refused` kind.
+fn session_refused(tool: &str, error: PtyError) -> ToolError {
+    match error {
+        PtyError::NotOwner { .. } => ToolError::Declined {
+            kind: "session_not_owned",
+            message: format!("{tool}: session_not_owned: {error}"),
+            data: None,
+        },
+        other => refused(tool, other),
+    }
 }
 
 /// A refusal from a goal-writing path.
@@ -314,24 +354,66 @@ fn goal_or_refused(tool: &str, error: PtyError) -> ToolError {
     }
 }
 
-/// The wire spelling of a holder's door.
-fn holder_kind_name(kind: HolderKind) -> &'static str {
-    match kind {
-        HolderKind::Install => "install",
-        HolderKind::Panel => "panel",
-        HolderKind::Console => "console",
-        HolderKind::Token => "token",
-        HolderKind::Grant => "grant",
-        HolderKind::Mesh => "mesh",
+/// One holder as `terminal.list`, `terminal.goal` and receipts answer it.
+///
+/// Legacy doors keep their exact `{kind, token_id}` object (the wire shape existing readers and
+/// tests pin). A hostless page or direct fleet-token holder adds `holder_id` (the stable O9
+/// identity) and `caller_device_id`; its `token_id` stays label-friendly (the real token record
+/// id for a fleet token, the stable page holder id for a page), never a secret. Page slice 4
+/// recognises its own remote sessions by `kind == "page" && holder_id == page:<this>:<tab>`.
+pub(crate) fn holder_json(holder: &Holder) -> Value {
+    let hostless = holder.kind == HolderKind::Page || holder.caller_device_id().is_some();
+    let wire_token_id: Option<&str> = match holder.kind {
+        HolderKind::Page => holder.token_id.as_deref(),
+        HolderKind::Token if holder.caller_device_id().is_some() => holder.token_record_id(),
+        _ => holder.token_id.as_deref(),
+    };
+    let mut object = Map::new();
+    object.insert("kind".to_owned(), json!(holder.kind.as_str()));
+    object.insert("token_id".to_owned(), json!(wire_token_id));
+    if hostless {
+        object.insert("holder_id".to_owned(), json!(holder.identity()));
+        if let Some(caller) = holder.caller_device_id() {
+            object.insert("caller_device_id".to_owned(), json!(caller));
+        }
     }
+    Value::Object(object)
 }
 
-/// One holder as `terminal.list` and `terminal.goal` answer it.
-pub(crate) fn holder_json(holder: &Holder) -> Value {
-    json!({
-        "kind": holder_kind_name(holder.kind),
-        "token_id": holder.token_id,
-    })
+/// A short person-readable owner label for `terminal.list` (never a secret).
+///
+/// The holder object already carries the structured facts; this is the one-line label a row can
+/// print without re-deriving words. Legacy holders keep the page's existing wording.
+pub(crate) fn owner_label(holder: &Holder) -> String {
+    let short = |id: &str| -> String {
+        if id.chars().count() > 8 {
+            id.chars().take(8).collect()
+        } else {
+            id.to_owned()
+        }
+    };
+    match holder.kind {
+        HolderKind::Install => "the install door".to_owned(),
+        HolderKind::Panel => "the panel".to_owned(),
+        HolderKind::Console => "the console operator".to_owned(),
+        HolderKind::Token => match holder.caller_device_id() {
+            Some(caller) => format!(
+                "token {} from {}",
+                short(holder.token_record_id().unwrap_or("unknown")),
+                short(caller)
+            ),
+            None => match holder.token_record_id() {
+                Some(id) => format!("token {id}"),
+                None => "a client token".to_owned(),
+            },
+        },
+        HolderKind::Grant => "a console grant".to_owned(),
+        HolderKind::Mesh => "a mesh peer".to_owned(),
+        HolderKind::Page => match holder.caller_device_id() {
+            Some(caller) => format!("a page on {}", short(caller)),
+            None => "a page".to_owned(),
+        },
+    }
 }
 
 /// One goal as `terminal.list` and `terminal.goal` answer it: the sentence, its author, its time.

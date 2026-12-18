@@ -62,7 +62,7 @@ impl ServerHandler for DeviceServer {
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref().to_owned();
         let arguments = request.arguments.unwrap_or_default();
-        match self.execute_call(&name, arguments, Caller::Owner).await {
+        match self.execute_call(&name, arguments, Caller::Owner, None).await {
             (Ok(result), _) => Ok(result.into()),
             (Err(CallFailure::Refused(message)), _) => {
                 Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())

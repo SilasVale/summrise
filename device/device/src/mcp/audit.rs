@@ -18,6 +18,30 @@ use super::{audit_tool, row_kind_name, Arrival, DeviceServer};
 /// The largest the audit file may become before it is rotated to `events.1.jsonl`.
 const AUDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Additive O9 facts on one audit row: the stable holder, caller, credential, session, scope and
+/// trace join key. Every field is an id or a closed kind (never a secret, never a payload).
+///
+/// The same facts are written on the `begin` and `end` halves so either row answers "who called,
+/// under which credential, on which session, in which scope"; `call` is the trace the group-scope
+/// audit row joins on. Legacy rows built by [`Audit::begin`] / [`Audit::end`] carry none of these
+/// (all `skip_serializing_if = None`), so their JSON is byte-for-byte what it always was.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AuditIdentity<'a> {
+    /// The tool name (the `begin` row already carries it; the `end` row gains it).
+    pub(crate) tool: Option<&'a str>,
+    /// The per-call trace (`trace.call`), written on both halves so a reader joins them and the
+    /// group-scope audit row without guessing.
+    pub(crate) call: Option<&'a str>,
+    pub(crate) holder_kind: Option<&'static str>,
+    pub(crate) holder_id: Option<&'a str>,
+    pub(crate) caller_device_id: Option<&'a str>,
+    pub(crate) credential_kind: Option<&'static str>,
+    pub(crate) credential_id: Option<&'a str>,
+    pub(crate) session: Option<&'a str>,
+    /// `"local"` (page/local MCP) or `"group"` (group MCP served/forwarded).
+    pub(crate) scope: Option<&'static str>,
+}
+
 /// One `begin` line: the authorization decision was made and the capability is about to run.
 #[derive(Serialize)]
 struct AuditBegin<'a> {
@@ -53,6 +77,21 @@ struct AuditBegin<'a> {
     /// The closed reason a call was refused before dispatch; absent on every row that ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     refused: Option<&'a str>,
+    /// O9 additive identity facts; absent on legacy rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_device_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'a str>,
 }
 
 /// One `end` line: the call returned. `error_kind` is a closed set of names, never a message and
@@ -83,6 +122,32 @@ struct AuditEnd<'a> {
     /// reader never has to pair the halves to learn it.
     #[serde(skip_serializing_if = "Option::is_none")]
     txn: Option<&'a str>,
+    /// O9 additive facts for one end row: tool, trace join key, holder/caller, credential,
+    /// session, duration and the closed result word. All absent on legacy rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_device_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    /// Closed outcome word: `"ok"`, `"refused"` or `"error"`. `ok`/`error_kind` keep their exact
+    /// legacy meaning; the bounded one-line summary stays in `outcome`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<&'a str>,
 }
 
 /// The append-only event log at `<data>/events.jsonl`.
@@ -150,6 +215,12 @@ impl Audit {
         self.append_line(row).await
     }
 
+    /// Append one `mcp_stage` row: bounded phase timings for one MCP call (O10). Additive to the
+    /// begin/end and ingress rows; carries no payload and no credential.
+    pub(crate) async fn record_stage(&self, row: &crate::entry::audit::McpStageRow<'_>) -> bool {
+        self.append_line(row).await
+    }
+
     /// Append one control-role action row (`enroll`, `token`, `register`, `auth`, ...) to the
     /// same `events.jsonl`. The running hub's control state writes to the audit index instead
     /// (S4b); the offline ceremony and designate paths still record their one-shot action rows
@@ -197,6 +268,41 @@ impl Audit {
         call: Option<&str>,
         bootstrap: bool,
     ) -> bool {
+        self.begin_enriched(
+            id,
+            ts_ms,
+            tool,
+            decision,
+            arrival,
+            peer,
+            token_id,
+            args,
+            txn,
+            call,
+            bootstrap,
+            &AuditIdentity::default(),
+        )
+        .await
+    }
+
+    /// The O9 begin spelling: the legacy line plus the identity facts that join the call to the
+    /// group-scope audit row (holder, caller, credential, session, scope).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn begin_enriched(
+        &self,
+        id: u64,
+        ts_ms: i64,
+        tool: &str,
+        decision: &str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        args: Option<&str>,
+        txn: Option<&str>,
+        call: Option<&str>,
+        bootstrap: bool,
+        identity: &AuditIdentity<'_>,
+    ) -> bool {
         self.append_line(&AuditBegin {
             id,
             ts_ms,
@@ -211,6 +317,13 @@ impl Audit {
             call,
             bootstrap: bootstrap.then_some(true),
             refused: None,
+            holder_kind: identity.holder_kind,
+            holder_id: identity.holder_id,
+            caller_device_id: identity.caller_device_id,
+            credential_kind: identity.credential_kind,
+            credential_id: identity.credential_id,
+            session: identity.session,
+            scope: identity.scope,
         })
         .await
     }
@@ -239,6 +352,13 @@ impl Audit {
             call,
             bootstrap: None,
             refused: Some(reason),
+            holder_kind: None,
+            holder_id: None,
+            caller_device_id: None,
+            credential_kind: None,
+            credential_id: None,
+            session: None,
+            scope: None,
         })
         .await
     }
@@ -257,6 +377,52 @@ impl Audit {
         run_id: Option<&str>,
         txn: Option<&str>,
     ) {
+        self.end_enriched(
+            id,
+            ts_ms,
+            ok,
+            error_kind,
+            arrival,
+            peer,
+            token_id,
+            outcome,
+            run_id,
+            txn,
+            &AuditIdentity::default(),
+            None,
+            None,
+        )
+        .await;
+    }
+
+    /// The O9 end spelling: the legacy line plus holder/caller, credential, session, duration,
+    /// trace join key, tool and the closed result word.
+    ///
+    /// On a failed call with no one-line outcome summary, `outcome` falls back to the closed
+    /// result word ("refused" / "error") so every end row names its outcome without changing any
+    /// successful row's summary.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn end_enriched(
+        &self,
+        id: u64,
+        ts_ms: i64,
+        ok: bool,
+        error_kind: Option<&str>,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        outcome: Option<&str>,
+        run_id: Option<&str>,
+        txn: Option<&str>,
+        identity: &AuditIdentity<'_>,
+        duration_ms: Option<u64>,
+        result: Option<&'static str>,
+    ) {
+        let outcome = match outcome {
+            Some(outcome) => Some(outcome),
+            None if !ok => result,
+            None => None,
+        };
         let _written = self
             .append_line(&AuditEnd {
                 id,
@@ -270,8 +436,28 @@ impl Audit {
                 token_id,
                 outcome,
                 txn,
+                tool: identity.tool,
+                call: identity.call,
+                holder_kind: identity.holder_kind,
+                holder_id: identity.holder_id,
+                caller_device_id: identity.caller_device_id,
+                credential_kind: identity.credential_kind,
+                credential_id: identity.credential_id,
+                session: identity.session,
+                scope: identity.scope,
+                duration_ms,
+                result,
             })
             .await;
+    }
+
+    /// Append one bounded `refusal.aggregate` row: the audit record of suppressed refusals the
+    /// O9 limiter folded together (never a per-request pair).
+    pub(crate) async fn record_refusal_aggregate(
+        &self,
+        row: &super::refusal::RefusalAggregateRow,
+    ) -> bool {
+        self.append_line(row).await
     }
 
     async fn append_line<T: Serialize>(&self, entry: &T) -> bool {
@@ -343,6 +529,15 @@ impl Audit {
 }
 
 impl DeviceServer {
+    /// Append one target-side `mcp_stage` row (O10): admission, execution and encoding times for
+    /// one mesh-forwarded MCP call, with its trace and cause.
+    pub(crate) async fn record_target_stage(
+        &self,
+        row: &crate::entry::audit::McpStageRow<'_>,
+    ) -> bool {
+        self.audit.record_stage(row).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn audit_begin(
         &self,
@@ -371,6 +566,41 @@ impl DeviceServer {
                 txn.map(TxnId::as_str),
                 call,
                 bootstrap,
+            )
+            .await
+    }
+
+    /// The O9 begin half: the legacy `audit_begin` plus the identity facts.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit_begin_enriched(
+        &self,
+        id: u64,
+        ts_ms: i64,
+        tool: &str,
+        decision: &str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        args: Option<&str>,
+        txn: Option<&TxnId>,
+        call: Option<&str>,
+        bootstrap: bool,
+        identity: &AuditIdentity<'_>,
+    ) -> bool {
+        self.audit
+            .begin_enriched(
+                id,
+                ts_ms,
+                tool,
+                decision,
+                arrival,
+                peer,
+                token_id,
+                args,
+                txn.map(TxnId::as_str),
+                call,
+                bootstrap,
+                identity,
             )
             .await
     }
@@ -430,6 +660,59 @@ impl DeviceServer {
                 txn.map(TxnId::as_str),
             )
             .await;
+    }
+
+    /// The O9 end half: the legacy `audit_end` plus holder/caller, credential, session, duration,
+    /// trace join key, tool and the closed result word.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit_end_enriched(
+        &self,
+        id: u64,
+        ok: bool,
+        error_kind: Option<&'static str>,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        outcome: Option<&str>,
+        run_id: Option<&str>,
+        txn: Option<&TxnId>,
+        identity: &AuditIdentity<'_>,
+        duration_ms: u64,
+        result: &'static str,
+    ) {
+        self.audit
+            .end_enriched(
+                id,
+                crate::http::now_ms(),
+                ok,
+                error_kind,
+                arrival,
+                peer,
+                token_id,
+                outcome,
+                run_id,
+                txn.map(TxnId::as_str),
+                identity,
+                Some(duration_ms),
+                Some(result),
+            )
+            .await;
+    }
+
+    /// Write the aggregate rows the O9 refusal limiter produced for one tool (best effort: a failed
+    /// aggregate write must not turn a refusal into a different answer).
+    pub(super) async fn audit_refusal_aggregates(
+        &self,
+        tool: &str,
+        mut rows: Vec<super::refusal::RefusalAggregateRow>,
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        super::refusal::name_aggregates(&mut rows, tool);
+        for row in &rows {
+            let _ = self.audit.record_refusal_aggregate(row).await;
+        }
     }
 
     pub(super) fn next_call_id(&self) -> u64 {
@@ -589,7 +872,7 @@ impl DeviceServer {
     /// Write the refusal pair, count it against the resolved transaction, and publish the denied
     /// half. One path for every denial before dispatch, so no branch can lose the transaction.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn audit_denial(
+    pub(super) async fn audit_denial<'a>(
         &self,
         id: u64,
         tool: &str,
@@ -601,15 +884,22 @@ impl DeviceServer {
         args: Option<&str>,
         counted: Option<&TxnId>,
         audit_txn: Option<&TxnId>,
-        trace: &str,
+        trace: &'a str,
         subject: Option<Value>,
+        identity: &AuditIdentity<'a>,
+        started_ms: i64,
     ) -> Option<u64> {
         let now_ms = crate::http::now_ms();
+        let duration_ms = now_ms.saturating_sub(started_ms).max(0) as u64;
+        let end_identity = AuditIdentity {
+            call: Some(trace),
+            ..*identity
+        };
         if let Some(txn) = counted {
             self.txns.touch(txn, now_ms);
             self.txns.record_refusal(txn);
         }
-        self.audit_begin(
+        self.audit_begin_enriched(
             id,
             now_ms,
             tool,
@@ -621,9 +911,10 @@ impl DeviceServer {
             audit_txn,
             Some(trace),
             false,
+            identity,
         )
         .await;
-        self.audit_end(
+        self.audit_end_enriched(
             id,
             false,
             Some(kind),
@@ -633,6 +924,9 @@ impl DeviceServer {
             None,
             None,
             audit_txn,
+            &end_identity,
+            duration_ms,
+            "refused",
         )
         .await;
         self.publish_call_event(

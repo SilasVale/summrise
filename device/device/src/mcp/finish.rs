@@ -9,10 +9,12 @@ use summrise_core::{RowKind, TxnId};
 
 use super::audit_summary::EndLineFacts;
 use super::call::CallAudit;
+use super::refusal::{RefusalKey, RefusalRecord};
 use super::{
-    close_browser_session_on_end, end_line_facts, row_kind_name, Arrival, CallFailure,
-    DeviceServer, ToolError, TxnResolution,
+    close_browser_session_on_end, end_line_facts, rate_limited_data, rate_limited_message,
+    row_kind_name, Arrival, AuditIdentity, CallFailure, DeviceServer, ToolError, TxnResolution,
 };
+use super::call::refusal_facts;
 
 impl DeviceServer {
     /// Write the outcome of the one capability call: its audit half, its journal row and answer.
@@ -35,10 +37,24 @@ impl DeviceServer {
             peer,
             token_id,
             trace,
+            started_ms,
             ..
         } = *audit;
+        let now_ms = crate::http::now_ms();
+        let duration_ms = now_ms.saturating_sub(started_ms).max(0) as u64;
         match result {
             Ok(text) => {
+                let mut end_identity = audit.identity;
+                let created_session: Option<String> = if name == "terminal.create" {
+                    serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|answer| answer.get("id").and_then(Value::as_str).map(str::to_owned))
+                } else {
+                    None
+                };
+                if end_identity.session.is_none() {
+                    end_identity.session = session.or(created_session.as_deref());
+                }
                 let (facts, ended_txn) = self
                     .finish_call(
                         id,
@@ -49,6 +65,8 @@ impl DeviceServer {
                         peer,
                         token_id,
                         resolution.carried.as_ref(),
+                        &end_identity,
+                        duration_ms,
                     )
                     .await;
                 let payload = Self::finished_payload(
@@ -71,16 +89,36 @@ impl DeviceServer {
                 message,
                 data,
             }) => {
+                let mut end_identity = audit.identity;
+                if end_identity.session.is_none() {
+                    end_identity.session = session;
+                }
+                // O9 refusal storm control: the capability declined before any side effect. Count
+                // the refusal; over budget the answer becomes `rate_limited` (the begin line is
+                // already on disk, so the end row carries `rate_limited` and the pair stays whole).
+                let (written_kind, limited) = self
+                    .count_refusal_or_limit(
+                        audit,
+                        kind,
+                        &end_identity,
+                        now_ms,
+                    )
+                    .await;
                 self.record_failed_call(
                     id,
-                    kind,
+                    written_kind,
                     arrival,
                     peer,
                     token_id,
                     resolution.carried.as_ref(),
                     admitted.as_ref(),
+                    &end_identity,
+                    duration_ms,
                 )
                 .await;
+                if let Some((message, data)) = limited {
+                    return (Err(CallFailure::RefusedNamed(message, data)), None);
+                }
                 let seq = self.publish_call_event(
                     "call.denied",
                     trace,
@@ -116,16 +154,34 @@ impl DeviceServer {
                     }
                     ToolError::Declined { .. } => unreachable!("handled above"),
                 };
+                let mut end_identity = audit.identity;
+                if end_identity.session.is_none() {
+                    end_identity.session = session;
+                }
+                // An executed failure ran a side effect: its end row is always audited (never
+                // folded into the refusal limiter) and `internal` is not a caller refusal. Every
+                // other failure is counted against the caller+tool refusal budget.
+                let (written_kind, limited) = if matches!(kind, "executed_failure" | "internal") {
+                    (kind, None)
+                } else {
+                    self.count_refusal_or_limit(audit, kind, &end_identity, now_ms)
+                        .await
+                };
                 self.record_failed_call(
                     id,
-                    kind,
+                    written_kind,
                     arrival,
                     peer,
                     token_id,
                     resolution.carried.as_ref(),
                     admitted.as_ref(),
+                    &end_identity,
+                    duration_ms,
                 )
                 .await;
+                if let Some((message, data)) = limited {
+                    return (Err(CallFailure::RefusedNamed(message, data)), None);
+                }
                 let seq = self.publish_call_event(
                     "call.denied",
                     trace,
@@ -141,6 +197,44 @@ impl DeviceServer {
         }
     }
 
+    /// Record a capability refusal against the caller+tool budget, or turn it into a
+    /// `rate_limited` answer when the budget is already spent.
+    async fn count_refusal_or_limit(
+        &self,
+        audit: &CallAudit<'_>,
+        kind: &'static str,
+        identity: &AuditIdentity<'_>,
+        now_ms: i64,
+    ) -> (&'static str, Option<(String, Value)>) {
+        let key = RefusalKey::for_holder(audit.holder, audit.name);
+        let facts = refusal_facts(identity);
+        match self.refusals.record_refusal(
+            &key,
+            kind,
+            facts.clone(),
+            identity.scope.unwrap_or("local"),
+            now_ms,
+        ) {
+            RefusalRecord::Audited { aggregates } => {
+                self.audit_refusal_aggregates(audit.name, aggregates).await;
+                (kind, None)
+            }
+            RefusalRecord::RateLimited {
+                retry_after_ms,
+                aggregates,
+            } => {
+                self.audit_refusal_aggregates(audit.name, aggregates).await;
+                (
+                    "rate_limited",
+                    Some((
+                        rate_limited_message(audit.name, retry_after_ms),
+                        rate_limited_data(audit.name, retry_after_ms, &facts),
+                    )),
+                )
+            }
+        }
+    }
+
     /// The audit end line and transaction bookkeeping one failed capability call shares.
     #[allow(clippy::too_many_arguments)]
     async fn record_failed_call(
@@ -152,12 +246,14 @@ impl DeviceServer {
         token_id: Option<&str>,
         carried: Option<&TxnId>,
         admitted: Option<&TxnId>,
+        identity: &AuditIdentity<'_>,
+        duration_ms: u64,
     ) {
         if let Some(txn) = admitted {
             self.txns.touch(txn, crate::http::now_ms());
             self.txns.record_failure(txn);
         }
-        self.audit_end(
+        self.audit_end_enriched(
             id,
             false,
             Some(kind),
@@ -167,6 +263,9 @@ impl DeviceServer {
             None,
             None,
             carried,
+            identity,
+            duration_ms,
+            result_word(Some(kind)),
         )
         .await;
     }
@@ -186,10 +285,12 @@ impl DeviceServer {
         peer: Option<&str>,
         token_id: Option<&str>,
         carried: Option<&TxnId>,
+        identity: &AuditIdentity<'_>,
+        duration_ms: u64,
     ) -> (EndLineFacts, Option<TxnId>) {
         let facts = end_line_facts(name, text);
         let ended_txn = Self::ended_txn(name, text, carried);
-        self.audit_end(
+        self.audit_end_enriched(
             id,
             facts.ok,
             facts.error_kind,
@@ -199,6 +300,9 @@ impl DeviceServer {
             facts.outcome.as_deref(),
             facts.run_id.as_deref(),
             ended_txn.as_ref(),
+            identity,
+            duration_ms,
+            result_word(facts.error_kind),
         )
         .await;
         // The real transaction end path: a session-bound `txn.commit`/`txn.abort` closes
@@ -264,5 +368,19 @@ impl DeviceServer {
             }
         }
         payload
+    }
+}
+
+/// The closed outcome word one `end` row carries: `"ok"`, `"refused"` or `"error"`.
+///
+/// A refusal is a closed call-level answer (`session_not_owned`, `txn_*`, `session_required`,
+/// `not_goal_writer`, `unknown_session`, `rate_limited`, ...); an error is an argument, internal
+/// or executed failure. The bounded one-line `outcome` summary is unchanged for every row that
+/// has one; on failures with no summary it falls back to this word.
+fn result_word(error_kind: Option<&str>) -> &'static str {
+    match error_kind {
+        None => "ok",
+        Some("arguments" | "internal" | "executed_failure" | "timeout") => "error",
+        Some(_) => "refused",
     }
 }

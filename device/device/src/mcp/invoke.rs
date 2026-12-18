@@ -16,6 +16,7 @@ impl DeviceServer {
         holder: &Holder,
         session: Option<String>,
         work_session: Option<String>,
+        control: Option<&crate::remote::CallControl>,
     ) -> Result<String, ToolError> {
         // **A CAPABILITY THAT DECLARES ITSELF IS ROUTED BY ITS MODULE (round 15).** The
         // declaration in `summrise_core::capabilities` is the one list; a capability that migrated
@@ -43,6 +44,7 @@ impl DeviceServer {
                 plugins: &self.plugins,
                 store: &self.store,
                 release_version: &self.release.version,
+                control,
             };
             return crate::capabilities::call(name, arguments, &ctx).await;
         }

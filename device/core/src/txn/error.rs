@@ -38,21 +38,37 @@ pub enum TxnError {
 impl fmt::Display for TxnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TxnError::Unknown => write!(f, "no transaction with that id is open on this device"),
-            TxnError::Ended => write!(f, "that transaction has ended; begin a new one"),
+            TxnError::Unknown => write!(
+                f,
+                "no transaction with that id is open on this device; if the machine restarted, its \
+                 transactions were reset — begin a new transaction"
+            ),
+            TxnError::Ended => write!(
+                f,
+                "that transaction has ended; begin a new one with `txn.begin {{session, purpose}}` \
+                 (or `txn.begin {{purpose}}` on the machine)"
+            ),
             TxnError::NotAuthor => write!(
                 f,
-                "only the transaction's author (or an Owner door) may end it"
+                "only the transaction's author (or an Owner door) may end it; a transaction belongs \
+                 to the holder that began it — begin your own with `txn.begin`"
             ),
             TxnError::AlreadyOpen => write!(
                 f,
-                "a transaction is already open for that scope; commit or abort it first"
+                "a transaction is already open for that scope; end it with `txn.commit`/`txn.abort` \
+                 first, or pass that `txn` id on the calls that ride it"
             ),
-            TxnError::SessionMismatch => write!(f, "that transaction belongs to another session"),
+            TxnError::SessionMismatch => write!(
+                f,
+                "that transaction belongs to another session; pass the transaction of the session \
+                 this call names, or begin one with `txn.begin {{session, purpose}}`"
+            ),
             TxnError::SessionRequired => write!(
                 f,
                 "a client must work inside a session: create one with `terminal.create`, then \
-                 `txn.begin {{session, purpose}}`"
+                 `txn.begin {{session, purpose}}` and pass `txn` on the calls that name no session; \
+                 if the machine restarted, its sessions and transactions were reset — create a new \
+                 session and transaction"
             ),
             TxnError::ScopeMismatch => write!(
                 f,

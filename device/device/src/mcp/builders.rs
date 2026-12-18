@@ -65,6 +65,7 @@ impl DeviceServer {
             runs: Arc::new(runs::Runs::new(&config.data, &config.files_root)),
             audit,
             txns: Arc::new(TxnRegistry::new("test")),
+            refusals: Arc::new(super::refusal::RefusalLimiter::default()),
             nonces: crate::remote::NonceLog::new(),
             principal_replay: crate::principal::ReplayLog::new(),
             supervised: config.supervised,

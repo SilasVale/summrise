@@ -346,6 +346,12 @@ pub enum PtyError {
         /// The id the caller sent.
         id: String,
     },
+    /// The session is live but belongs to another holder (O9): only the holder that opened it may
+    /// read, write, resize, close or screen it.
+    NotOwner {
+        /// The id the caller sent.
+        id: String,
+    },
     /// The requested kind is a session kind, but this build cannot create it yet.
     UnsupportedKind {
         /// The kind the caller asked for.
@@ -480,6 +486,11 @@ impl fmt::Display for PtyError {
                      sessions were reset — open a new session with `terminal.create`"
                 )
             }
+            PtyError::NotOwner { id } => write!(
+                f,
+                "session {id} belongs to another holder; only the caller that opened it may use \
+                 it — open your own session with `terminal.create` and use that id"
+            ),
             PtyError::UnsupportedKind { kind, supported } => write!(
                 f,
                 "session kind {kind:?} is not supported by this build; this device supports: {supported}"

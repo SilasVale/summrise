@@ -4,7 +4,7 @@ use serde_json::json;
 use summrise_core::txn::{Txn, TxnId};
 use summrise_core::{Holder, SessionRef};
 
-use crate::capabilities::terminal::{goal_json, PtyError, PtyRegistry};
+use crate::capabilities::terminal::{goal_json, holder_json, PtyError, PtyRegistry};
 use crate::mcp::ToolError;
 use crate::txns::{BeginError, TxnRegistry};
 
@@ -40,7 +40,7 @@ pub(super) fn begin(
     let session = arguments.session.as_deref().map(SessionRef::new);
     let id = match &session {
         Some(session) => {
-            let id = live_session(terminal, session)?;
+            let id = live_session(terminal, session, by)?;
             // Keep the preflight's refusal order, but reserve nothing here: admission is checked
             // again under the guard that also obtains the goal and inserts the record.
             if let Err(error) = txns.check_begin(by, Some(session)) {
@@ -81,6 +81,7 @@ pub(super) fn begin(
     Ok(json!({
         "txn": txn.id().as_str(),
         "started_at_ms": txn.started_at_ms(),
+        "holder": holder_json(by),
         "goal_at_start": txn.goal_at_start().map(goal_json),
     })
     .to_string())

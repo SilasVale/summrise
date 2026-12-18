@@ -46,12 +46,13 @@ mod dispatch;
 mod door;
 mod finish;
 mod invoke;
+mod refusal;
 mod registry;
 mod server;
 mod service;
 mod txn_lifecycle;
 
-pub(crate) use audit::Audit;
+pub(crate) use audit::{Audit, AuditIdentity};
 use audit_summary::audit_tool;
 #[cfg(test)]
 use audit_summary::forward_list_keys;
@@ -60,6 +61,7 @@ pub(crate) use body_limit::{limit_request_body, MAX_BODY_BYTES};
 pub(crate) use call_failure::CallFailure;
 use call_failure::{jsonrpc_error, jsonrpc_result, named_field};
 pub(crate) use door::{Arrival, Caller};
+pub(crate) use refusal::{rate_limited_data, rate_limited_message, RefusalFacts};
 use registry::alias_target;
 #[cfg(test)]
 use registry::{input_schema, registry_tools, with_working_txn_arg};
@@ -92,15 +94,6 @@ const TXN_IDLE_REASON: &str = "the transaction was idle for 24 hours";
 /// Registry names are short; only an unknown name can be long, and the body limit bounds it. Capping
 /// the recorded name keeps one line bounded even then, so the audit file's own cap means something.
 const MAX_AUDIT_TOOL_BYTES: usize = 128;
-
-/// The record id of the permanent token that authenticated this call, when one did.
-fn token_id_of(caller: Caller<'_>) -> Option<&str> {
-    match caller {
-        Caller::Console { token_id, .. } => Some(token_id),
-        Caller::Owner | Caller::Granted { .. } => None,
-        Caller::Principal { .. } => None,
-    }
-}
 
 /// The wire spelling of a classified row, so the live feed carries the closed set's answer instead
 /// of making a renderer parse arguments for meaning.

@@ -9,12 +9,56 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use summrise_core::registry as core_registry;
-use summrise_core::{Holder, SessionRef, TxnId, TxnPolicy, WORKING_TXN_ARG};
+use summrise_core::{
+    may_operate_session, Holder, SessionRef, TxnId, TxnPolicy, WORKING_TXN_ARG,
+};
 
 use crate::capabilities::browser;
+use crate::capabilities::terminal::SessionId;
 use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
 
 use super::{session_required, Arrival, Audit, DeviceServer, TxnResolution, TXN_IDLE_REASON};
+
+/// Whether a tool's named session is ownership-checked before transaction resolution (O9).
+///
+/// Every tool that operates on a live session is: `terminal.read`/`write`/`resize`/`close`/
+/// `screen` and `txn.begin {session}`. `terminal.goal` keeps its own writer rule
+/// (`not_goal_writer`, so the existing goal tests and the Owner-door claim stay unchanged); a
+/// foreign goal write is refused by `may_write_goal`, never silently allowed.
+fn ownership_checked(name: &str) -> bool {
+    matches!(
+        name,
+        "terminal.read"
+            | "terminal.write"
+            | "terminal.resize"
+            | "terminal.close"
+            | "terminal.screen"
+            | "txn.begin"
+    )
+}
+
+/// Whether a call may run for the owner without a working transaction (O9).
+///
+/// `terminal.close` and the diagnostic reads (`terminal.read`, `terminal.screen`) work for the
+/// session's owner without forcing a new transaction; side-effecting writes and resizes still
+/// require one. An explicit ended/unknown/mismatched transaction is still refused through the
+/// normal gate (the exemption only applies when nothing was explicitly named and no session
+/// transaction is working).
+fn owner_diagnostic(name: &str) -> bool {
+    matches!(name, "terminal.read" | "terminal.screen" | "terminal.close")
+}
+
+/// The refusal for a session another holder owns (O9): distinct from `txn_required`.
+fn session_not_owned(name: &str, session: &str) -> (&'static str, String) {
+    (
+        "session_not_owned",
+        format!(
+            "{name}: session_not_owned: session {session} belongs to another holder; only the \
+             caller that opened it may read, write, resize, close or screen it — open your own \
+             session with `terminal.create` and use that id"
+        ),
+    )
+}
 
 /// Start the device's idle-transaction reaper.
 ///
@@ -139,6 +183,21 @@ impl DeviceServer {
             .and_then(|argument| arguments.get(argument))
             .and_then(Value::as_str)
             .map(SessionRef::new);
+        // O9: a foreign session is refused BEFORE any transaction is resolved, so the answer is
+        // `session_not_owned` (a distinct, actionable refusal) rather than `txn_required` or
+        // `session_required`. An unknown id is not foreign: it keeps the normal gate/capability
+        // answers (`unknown_session` / `txn_required` / `session_required`).
+        if ownership_checked(name) {
+            if let Some(session) = &session {
+                if let Some(id) = SessionId::parse(session.as_str()) {
+                    if let Some(owner) = self.terminal.holder_of(&id) {
+                        if !may_operate_session(&owner, holder) {
+                            return Err(session_not_owned(name, session.as_str()));
+                        }
+                    }
+                }
+            }
+        }
         if policy != TxnPolicy::Required {
             // `txn.commit`/`txn.abort` name the record they end; the row is grouped under it even
             // though the call itself needs no transaction (or it could not end the one it ends).
@@ -155,6 +214,7 @@ impl DeviceServer {
                 candidate: None,
                 counted: None,
                 carried,
+                explicit: false,
             });
         }
         let explicit = match arguments.get(WORKING_TXN_ARG) {
@@ -169,6 +229,7 @@ impl DeviceServer {
                 ))
             }
         };
+        let explicit_arg = explicit.is_some();
         let candidate = match explicit {
             Some(txn) => Some(txn),
             None => match &session {
@@ -185,6 +246,7 @@ impl DeviceServer {
             candidate: candidate.clone(),
             counted: candidate.clone(),
             carried: candidate,
+            explicit: explicit_arg,
         })
     }
 
@@ -211,6 +273,33 @@ impl DeviceServer {
             return Ok(None);
         }
         let client = holder.kind.is_client_credential();
+        // O9: `terminal.close` and the diagnostic reads (`terminal.read`, `terminal.screen`) work
+        // for the session's owner without forcing a new transaction. The exemption is only for
+        // an inherited/absent transaction: an explicit ended, unknown or mismatched `txn` still
+        // goes through the normal gate and keeps its `txn_ended`/`txn_unknown`/`txn_*` answer.
+        if owner_diagnostic(name) {
+            if let Some(session) = &resolution.session {
+                if let Some(id) = SessionId::parse(session.as_str()) {
+                    if let Some(owner) = self.terminal.holder_of(&id) {
+                        if may_operate_session(&owner, holder) {
+                            let exempt = match &resolution.candidate {
+                                None => true,
+                                Some(id) => {
+                                    !resolution.explicit
+                                        && self
+                                            .txns
+                                            .get(id)
+                                            .is_some_and(|txn| txn.is_device_scope())
+                                }
+                            };
+                            if exempt {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let Some(id) = &resolution.candidate else {
             if client {
                 return Err(("session_required", session_required(name)));
@@ -237,13 +326,29 @@ impl DeviceServer {
         if !txn.is_working() {
             return Err((
                 "txn_ended",
-                format!("{name}: txn_ended: that transaction has ended; begin a new one"),
+                format!(
+                    "{name}: txn_ended: that transaction has ended; begin a new one with \
+                     `txn.begin {{session, purpose}}` (or `txn.begin {{purpose}}` on the machine)"
+                ),
             ));
         }
         if client && txn.is_device_scope() {
             // A working device-scope record is still not this caller's to ride: the refusal names
             // the session the work belongs in, not the id it passed.
             return Err(("session_required", session_required(name)));
+        }
+        // O9: only the holder that began a transaction may ride it. A client/remote holder cannot
+        // pass another holder's session-bound transaction as the umbrella for a session-less call;
+        // the machine's own Owner doors keep their legacy access (`may_end`/`may_write_goal`).
+        if txn.by() != holder {
+            return Err((
+                "txn_not_author",
+                format!(
+                    "{name}: txn_not_author: that transaction belongs to another holder; pass the \
+                     `txn` id your own `txn.begin` returned, or begin your own with \
+                     `txn.begin {{session, purpose}}`"
+                ),
+            ));
         }
         match txn.admits(resolution.session.as_ref()) {
             Ok(()) => Ok(Some(id.clone())),
@@ -260,7 +365,9 @@ impl DeviceServer {
             Err(summrise_core::TxnError::SessionMismatch) => Err((
                 "txn_session_mismatch",
                 format!(
-                    "{name}: txn_session_mismatch: that transaction belongs to another session"
+                    "{name}: txn_session_mismatch: that transaction belongs to another session; \
+                     pass the transaction of the session this call names, or begin one with \
+                     `txn.begin {{session, purpose}}`"
                 ),
             )),
             Err(summrise_core::TxnError::ScopeMismatch) => Err((

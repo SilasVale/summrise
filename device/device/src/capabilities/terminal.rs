@@ -65,8 +65,8 @@ use nix::unistd::Pid;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serialport::{DataBits, Parity as SerialParity, SerialPort, StopBits};
 use summrise_core::{
-    may_write_goal, Goal, GoalError, Holder, HolderKind, SessionKind, SessionRef, SessionRow,
-    SessionState, TxnId,
+    may_operate_session, may_write_goal, Goal, GoalError, Holder, HolderKind, SessionKind,
+    SessionRef, SessionRow, SessionState, TxnId,
 };
 
 use crate::capabilities::ssh;

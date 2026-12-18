@@ -17,6 +17,8 @@ pub(crate) struct DeviceServer {
     pub(super) runs: Arc<runs::Runs>,
     pub(super) audit: Arc<Audit>,
     pub(super) txns: Arc<TxnRegistry>,
+    /// The per-caller/tool refusal rate limiter (O9): bounded, in-memory, process-scoped.
+    pub(super) refusals: Arc<refusal::RefusalLimiter>,
     pub(super) nonces: crate::remote::NonceLog,
     /// Single-use holder proofs, shared with the ops/panel doors.
     pub(super) principal_replay: crate::principal::ReplayLog,
@@ -55,6 +57,10 @@ pub(crate) struct TxnResolution {
     pub(super) candidate: Option<TxnId>,
     pub(super) counted: Option<TxnId>,
     pub(super) carried: Option<TxnId>,
+    /// Whether the caller named the transaction explicitly (a `txn` argument), as opposed to
+    /// inheriting it from the session or the caller's device-scope slot. O9's owner close/diagnostic
+    /// exemption applies only when nothing was named explicitly.
+    pub(super) explicit: bool,
 }
 
 /// What the dispatch path answered, and the journal row the answer belongs to.

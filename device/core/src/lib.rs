@@ -34,8 +34,8 @@ pub use registry::{
     CAPABILITIES, EXEMPT_READ_TXNS, WORKING_TXN_ARG,
 };
 pub use session::{
-    may_write_goal, transition, validate_goal, Goal, GoalError, Holder, HolderKind,
-    TransitionError, GOAL_MAX_CHARS,
+    may_operate_session, may_write_goal, transition, validate_goal, Goal, GoalError, Holder,
+    HolderKind, TransitionError, GOAL_MAX_CHARS,
 };
 pub use state::{
     Baseline, Install, LastVerdict, RolledBackArtifact, Service, ServiceState, SessionKind,
