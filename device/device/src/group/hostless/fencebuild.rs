@@ -8,17 +8,20 @@
 //! The genesis group id is derived by the core from the unsigned genesis body (which includes a
 //! random nonce covered by the record id); the nonce is kept in `node.json` only as a diagnostic.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ed25519_dalek::SigningKey;
 use rand_core::{OsRng, RngCore};
 use serde_json::{json, Value};
 
 use crate::group::fence::{
     build_genesis as core_build_genesis, canonical_json, decode_key, derive_group_id, encode_hex,
-    inspect_fence_candidate, invite_code_hash, normalize_group_name, normalize_token_name,
-    sha256_hex, sign_invite_witness, verify_domain, verify_invite_witness, verify_recovery_anchor,
-    FenceKind, FenceReason, FenceRecord, GroupPolicy, InviteWitness, Ledger, Live, MemberAddBody,
-    OpRecord, SignatureEntry, Snapshot, TokenRevocation, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE,
-    DOMAIN_MEMBER_ACCEPT, MAX_MEMBERS, RECORD_VERSION,
+    fold_operations, inspect_fence_candidate, invite_code_hash, normalize_group_name,
+    normalize_token_name, sha256_hex, sign_invite_witness, verify_domain, verify_invite_witness,
+    verify_recovery_anchor, FenceKind, FenceReason, FenceRecord, GroupPolicy, InviteWitness,
+    Ledger, Live, MemberAddBody, OpRecord, SignatureEntry, Snapshot, TokenRevocation,
+    DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT, MAX_FENCE_OPS, MAX_MEMBERS,
+    RECORD_VERSION,
 };
 
 use super::protocol::is_hex_id;
@@ -385,6 +388,120 @@ fn sorted_unique(mut values: Vec<String>) -> Vec<String> {
     values
 }
 
+/// Select a deterministic, parent-closed subset of the live operations that fits `max_ops`.
+///
+/// Applied operations are preferred over ignored ones; within each group operations are taken by
+/// ascending record id. A dependent operation is included only together with its live ancestors,
+/// so the selected set folds cleanly over the previous snapshot with no pending or rejected op.
+fn bounded_live_ops(ledger: &Ledger, live: &Live, max_ops: usize) -> Vec<String> {
+    let by_id: BTreeMap<String, OpRecord> = ledger
+        .ops()
+        .into_iter()
+        .map(|op| (op.id.clone(), op))
+        .collect();
+    let live_ids: BTreeSet<&str> = live
+        .applied_ops
+        .iter()
+        .chain(live.ignored_ops.iter())
+        .map(String::as_str)
+        .collect();
+    let mut order: Vec<&str> = live.applied_ops.iter().map(String::as_str).collect();
+    order.sort_unstable();
+    let mut ignored: Vec<&str> = live.ignored_ops.iter().map(String::as_str).collect();
+    ignored.sort_unstable();
+    order.extend(ignored);
+    let mut chosen: BTreeSet<String> = BTreeSet::new();
+    for id in order {
+        if chosen.len() >= max_ops || chosen.contains(id) {
+            continue;
+        }
+        let mut chain: Vec<String> = Vec::new();
+        let mut stack: Vec<String> = vec![id.to_owned()];
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut closed = true;
+        while let Some(current) = stack.pop() {
+            if chosen.contains(current.as_str()) || !seen.insert(current.clone()) {
+                continue;
+            }
+            let Some(op) = by_id.get(&current) else {
+                closed = false;
+                break;
+            };
+            chain.push(current.clone());
+            for parent in &op.parents {
+                if !chosen.contains(parent.as_str()) {
+                    if !live_ids.contains(parent.as_str()) {
+                        closed = false;
+                        break;
+                    }
+                    stack.push(parent.clone());
+                }
+            }
+            if !closed {
+                break;
+            }
+        }
+        if closed && chosen.len() + chain.len() <= max_ops {
+            chosen.extend(chain);
+        }
+    }
+    chosen.into_iter().collect()
+}
+
+/// Fold at most `MAX_FENCE_OPS` live operations into a base snapshot for an existing ledger whose
+/// live set is already over the core fence cap. The selection is parent-closed and prefers applied
+/// operations; if folding the bounded subset rejects or leaves pending an operation whose outcome
+/// depended on an excluded concurrent peer (for example an unparented revoke whose mint fell
+/// outside the bound), that operation is dropped and the subset is re-folded until every selected
+/// operation resolves.
+fn bounded_fold_base(
+    ledger: &Ledger,
+    live: &Live,
+    prev: &FenceRecord,
+    now: u64,
+) -> Result<(Snapshot, Vec<String>), HostlessError> {
+    let records: BTreeMap<String, OpRecord> = ledger
+        .ops()
+        .into_iter()
+        .map(|op| (op.id.clone(), op))
+        .collect();
+    let mut ids = bounded_live_ops(ledger, live, MAX_FENCE_OPS);
+    loop {
+        let selected: Vec<OpRecord> = ids
+            .iter()
+            .filter_map(|id| records.get(id).cloned())
+            .collect();
+        let folded = fold_operations(&prev.snapshot, &selected, now, None)?;
+        if folded.pending.is_empty() && folded.rejected.is_empty() {
+            let snapshot = Snapshot {
+                name: folded.name,
+                members: folded.members,
+                admins: prev.snapshot.admins.clone(),
+                epoch: prev.snapshot.epoch,
+                anchor_pubkey: prev.snapshot.anchor_pubkey.clone(),
+                policy: prev.snapshot.policy.clone(),
+                tokens: folded.tokens,
+                revocations: folded.revocations,
+            };
+            return Ok((snapshot, ids));
+        }
+        let bad: BTreeSet<String> = folded
+            .rejected
+            .keys()
+            .chain(folded.pending.iter())
+            .cloned()
+            .collect();
+        let before = ids.len();
+        ids.retain(|id| !bad.contains(id));
+        if ids.len() == before || ids.is_empty() {
+            return Err(HostlessError::new(
+                "cap_exceeded",
+                "too many live operations to fold into one fence; anchor recovery is required",
+            ));
+        }
+    }
+}
+
 /// Build the unsigned candidate for `change` on top of the canonical head.
 ///
 /// Every formula below mirrors the core's fence analysis: admin removal/leave, policy and epoch
@@ -406,11 +523,21 @@ pub fn build_fence_proposal(
     // fence would silently revert renames, joins, mints and revocations that landed after prev.
     let live = ledger.live(now)?;
     let prev = live.head.clone();
-    let base = live.snapshot.clone();
     let mut fence_ops: Vec<String> = live.applied_ops.clone();
     fence_ops.extend(live.ignored_ops.iter().cloned());
     fence_ops.sort();
     fence_ops.dedup();
+    // B1-cap: the core accepts at most MAX_FENCE_OPS operations in one fence. The node's live-op
+    // admission cap keeps ordinary operation sets below the limit; if a pre-existing/legacy ledger
+    // already carries more live operations, fold a bounded parent-closed subset (never more than
+    // the core cap) so compact and admin fences stay possible instead of wedging the group.
+    let base = if fence_ops.len() <= MAX_FENCE_OPS {
+        live.snapshot.clone()
+    } else {
+        let (base, bounded) = bounded_fold_base(ledger, &live, &prev, now)?;
+        fence_ops = bounded;
+        base
+    };
     let self_id = device_id_of(key);
     if !base.admins.iter().any(|admin| admin == &self_id) {
         return Err(HostlessError::new(

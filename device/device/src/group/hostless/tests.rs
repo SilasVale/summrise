@@ -947,7 +947,8 @@ async fn r3_sync_budget_covers_slow_peer() {
     );
     assert!(view(&admin).await.snapshot.members.contains(&join_id));
 
-    // 2.5 s peer answer, above the 1500 ms per-peer cap: sync_now times out at ~1.5 s.
+    // 2.5 s peer answer: the bounded wait covers it (no 1.5 s per-peer cap) and the peer is dialed
+    // concurrently with the rest of the round.
     net.set_delay(&join_id, 2_500);
     let started = Instant::now();
     let out = admin
@@ -1097,12 +1098,16 @@ async fn b2_concurrent_mint_and_revoke_leave_tombstone() {
     );
 
     // A *fresh* mint op (different payload/op id; re-sending the identical earlier mint op is an
-    // idempotent replay) is refused by the tombstone.
+    // idempotent replay) is refused by the tombstone. Cite the applied revoke as its causal parent
+    // so the refusal is deterministic (`token_revoked`), as in the core tests. A concurrent,
+    // unparented crafted re-mint can instead apply in the pre-pass and then be revoked (the
+    // designed revoke-wins outcome, tombstone intact); that ordering is only reachable through
+    // crafted/peer records, not the public mint API, which generates a fresh random id/hash.
     let remint = fencebuild::build_token_mint_op(
         &admin_key,
         &v1.group_id,
         &v1.fence_id,
-        &[],
+        &[revoke.id.clone()],
         &token_id,
         &token_hash,
         "b2-remint",
@@ -1218,4 +1223,989 @@ async fn w1_join_then_promote_and_compact_keep_member() {
         2,
         "compact dropped the promoted admin: {v2:?}"
     );
+}
+
+// ── Stage-3 fix regressions (B4, B7 remove/leave, B8, P1 pending, B1-cap, B9) ───────────────
+
+fn make_single_dir(tag: &str, key: SigningKey) -> (Arc<HostlessNode>, PathBuf) {
+    let data = data_dir(tag);
+    let node = Arc::new(
+        HostlessNode::new_with_clock(&data, key, Arc::new(NoPeer), 0, clock())
+            .expect("open hostless node"),
+    );
+    (node, data)
+}
+
+fn read_json(path: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).expect("read json")).expect("parse json")
+}
+
+fn node_json_path(data: &std::path::Path) -> PathBuf {
+    data.join("group-hostless").join("v1").join("node.json")
+}
+
+fn ledger_json_path(data: &std::path::Path) -> PathBuf {
+    data.join("group-hostless").join("v1").join("ledger.json")
+}
+
+fn unsigned_epoch_fence(v: &CanonicalView, as_of_ms: u64) -> FenceRecord {
+    let mut snapshot = v.snapshot.clone();
+    snapshot.epoch += 1;
+    snapshot.tokens.clear();
+    snapshot.revocations.clear();
+    let mut fence = FenceRecord {
+        v: RECORD_VERSION,
+        kind: FenceKind::Fence,
+        group_id: v.group_id.clone(),
+        generation: v.generation + 1,
+        prev_fence: Some(v.fence_id.clone()),
+        reason: FenceReason::EpochBump,
+        as_of_ms,
+        genesis_nonce: None,
+        snapshot,
+        ops: Vec::new(),
+        signatures: Vec::new(),
+        admin_acceptances: Vec::new(),
+        member_acceptances: Vec::new(),
+        anchor_sig: None,
+        id: String::new(),
+    };
+    fence.id = fence.compute_id().unwrap();
+    fence
+}
+
+fn signed_epoch_fence(v: &CanonicalView, key: &SigningKey, as_of_ms: u64) -> FenceRecord {
+    let mut fence = unsigned_epoch_fence(v, as_of_ms);
+    fencebuild::sign_fence_admin(&mut fence, key).unwrap();
+    fence.verify_envelope().expect("valid fence envelope");
+    fence
+}
+
+/// Admin-signed invite plus a witnessed, member-signed `member_add`, both in the fence context
+/// named by `group_id`/`fence_id` (not pushed).
+fn invite_and_add_ops(
+    admin_key: &SigningKey,
+    group_id: &str,
+    fence_id: &str,
+    member_key: &SigningKey,
+    code: &str,
+) -> (OpRecord, OpRecord) {
+    let member_id = fencebuild::device_id_of(member_key);
+    let invite = fencebuild::build_invite_op(
+        admin_key,
+        group_id,
+        fence_id,
+        &[],
+        code,
+        NOW + 600_000,
+        None,
+    )
+    .unwrap();
+    let witness = fencebuild::build_invite_witness(
+        admin_key, group_id, fence_id, &invite.id, code, &member_id,
+    )
+    .unwrap();
+    let add = fencebuild::build_member_add_op(member_key, group_id, fence_id, &invite.id, &witness)
+        .unwrap();
+    (invite, add)
+}
+
+/// Regression for B4: public `mint_token` → `compact` (the mint folds into F1) → public
+/// `revoke_token`. The revoke used to cite the folded mint as parent, so the reducer marked it
+/// pending while the API reported `state: "applied"` and the token stayed live. The revoke now
+/// applies over the snapshot when the mint is folded, writes the tombstone, the next compact keeps
+/// the tombstone, and a fresh mint of the same id/hash is refused `token_revoked`.
+#[tokio::test]
+async fn b4_revoke_after_compact_applies_and_keeps_tombstone() {
+    let admin_key = device_key(0x35);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let node = make_single("b4-revoke-compact", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa2)), None)
+        .await
+        .expect("create");
+    let minted = node
+        .mint_token(&json!({
+            "name": "b4",
+            "device_ids": [admin_id.clone()],
+            "tools": ["runs.exec"],
+        }))
+        .await
+        .expect("mint");
+    let token_id = minted["token_record"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
+    let token_plain = minted["token"].as_str().expect("token bearer").to_owned();
+    let token_hash = protocol::sha256_hex_str(token_plain.as_bytes());
+    assert_eq!(view(&node).await.snapshot.tokens.len(), 1);
+
+    let first = node.compact().await.expect("compact folds the mint");
+    assert_eq!(first["applied"], true, "first compact: {first}");
+    assert_eq!(
+        view(&node).await.snapshot.tokens.len(),
+        1,
+        "compact dropped the live token"
+    );
+
+    let revoked = node
+        .revoke_token(&token_id)
+        .await
+        .expect("revoke token after compact");
+    assert_eq!(revoked["state"], "applied", "revoke response: {revoked}");
+    let v = view(&node).await;
+    assert!(
+        v.snapshot.tokens.is_empty(),
+        "B4: revoke reported applied but the token is still live: {:?}",
+        v.snapshot.tokens
+    );
+    assert_eq!(
+        v.snapshot.revocations.len(),
+        1,
+        "B4: revoke wrote no tombstone: {:?}",
+        v.snapshot.revocations
+    );
+
+    let second = node
+        .compact()
+        .await
+        .expect("compact after post-compact revoke");
+    assert_eq!(second["applied"], true, "second compact: {second}");
+    let v2 = view(&node).await;
+    assert!(v2.snapshot.tokens.is_empty());
+    assert_eq!(
+        v2.snapshot.revocations.len(),
+        1,
+        "B4: compact lost the tombstone: {v2:?}"
+    );
+
+    let remint = fencebuild::build_token_mint_op(
+        &admin_key,
+        &v2.group_id,
+        &v2.fence_id,
+        &[],
+        &token_id,
+        &token_hash,
+        "b4-remint",
+        &[admin_id],
+        &["runs.exec".to_owned()],
+        false,
+        None,
+    )
+    .unwrap();
+    let r = push(&node, vec![], vec![serde_json::to_value(&remint).unwrap()]).await;
+    let rejected = r["rejected"].as_array().unwrap();
+    assert_eq!(
+        rejected.len(),
+        1,
+        "re-mint after tombstone was not refused: {r}"
+    );
+    assert_eq!(
+        rejected[0]["code"], "token_revoked",
+        "unexpected re-mint refusal: {r}"
+    );
+}
+
+/// Regression for B4 on the other admin-fence path that folds a mint while keeping the token: an
+/// `admin_add` (promote) fence preserves active tokens when the epoch does not change. The public
+/// revoke after that fence must again apply over the snapshot (not cite the folded mint) and write
+/// the tombstone; the live tombstone refuses a re-mint.
+#[tokio::test]
+async fn b4_revoke_after_admin_add_fence_applies() {
+    let admin_key = device_key(0x38);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let member_key = device_key(0x39);
+    let member_id = fencebuild::device_id_of(&member_key);
+    let (node, data) = make_single_dir("b4-admin-add", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa5)), None)
+        .await
+        .expect("create");
+    let v = view(&node).await;
+    let (invite, add) = invite_and_add_ops(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &member_key,
+        &"7".repeat(32),
+    );
+    let r = push(
+        &node,
+        vec![],
+        vec![
+            serde_json::to_value(&invite).unwrap(),
+            serde_json::to_value(&add).unwrap(),
+        ],
+    )
+    .await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "invite/member_add rejected: {r}"
+    );
+    assert!(view(&node).await.snapshot.members.contains(&member_id));
+
+    let minted = node
+        .mint_token(&json!({
+            "name": "b4f",
+            "device_ids": [admin_id.clone()],
+            "tools": ["runs.exec"],
+        }))
+        .await
+        .expect("mint");
+    let token_id = minted["token_record"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
+    let token_plain = minted["token"].as_str().expect("token bearer").to_owned();
+    let token_hash = protocol::sha256_hex_str(token_plain.as_bytes());
+
+    // Promoting the member folds invite + member_add + token_mint into the fence snapshot; the
+    // token survives because the epoch does not change. Fulfil the target's admin acceptance with
+    // the member key and push the completed copy.
+    let promoted = node
+        .promote(&json!({ "device_id": member_id.clone() }), false)
+        .await
+        .expect("promote");
+    assert_eq!(
+        promoted["proposal"]["state"], "pending_acceptance",
+        "promote response: {promoted}"
+    );
+    let fence_id = promoted["proposal"]["proposal_id"]
+        .as_str()
+        .expect("proposal id")
+        .to_owned();
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    let mut fence: FenceRecord = serde_json::from_value(
+        ledger_doc["fences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fence| fence["id"].as_str() == Some(fence_id.as_str()))
+            .expect("promotion fence in ledger")
+            .clone(),
+    )
+    .expect("parse promotion fence");
+    fencebuild::sign_fence_admin_acceptance(&mut fence, &member_key).unwrap();
+    let r = push(&node, vec![serde_json::to_value(&fence).unwrap()], vec![]).await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "accepted promotion rejected: {r}"
+    );
+    let v1 = view(&node).await;
+    assert_eq!(
+        v1.fence_id, fence_id,
+        "promotion did not become canonical: {r}"
+    );
+    assert!(v1.snapshot.admins.contains(&member_id));
+    assert_eq!(
+        v1.snapshot.tokens.len(),
+        1,
+        "admin_add fence dropped the live token"
+    );
+    assert!(
+        v1.applied_ops.is_empty(),
+        "admin_add fence left live operations: {:?}",
+        v1.applied_ops
+    );
+
+    let revoked = node
+        .revoke_token(&token_id)
+        .await
+        .expect("revoke token after admin_add fence");
+    assert_eq!(revoked["state"], "applied", "revoke response: {revoked}");
+    let v2 = view(&node).await;
+    assert!(
+        v2.snapshot.tokens.is_empty(),
+        "B4: token still live after revoke: {:?}",
+        v2.snapshot.tokens
+    );
+    assert_eq!(
+        v2.snapshot.revocations.len(),
+        1,
+        "B4: revoke after admin_add wrote no tombstone"
+    );
+    // The revoke is a live operation at the admin_add head; cite it as the re-mint's causal parent
+    // so the refusal is deterministically `token_revoked`. Without the parent the re-mint races
+    // the tombstone-creating revoke and can instead be refused `duplicate_token` (the token is
+    // still in the base snapshot at the pre-pass); the final state is the tombstone either way.
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    let revoke_id = ledger_doc["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| {
+            op["payload"]["kind"].as_str() == Some("token_revoke")
+                && op["payload"]["token_id"].as_str() == Some(token_id.as_str())
+        })
+        .and_then(|op| op["id"].as_str())
+        .expect("token_revoke op in ledger")
+        .to_owned();
+    let remint = fencebuild::build_token_mint_op(
+        &admin_key,
+        &v2.group_id,
+        &v2.fence_id,
+        &[revoke_id],
+        &token_id,
+        &token_hash,
+        "b4-admin-add-remint",
+        &[admin_id],
+        &["runs.exec".to_owned()],
+        false,
+        None,
+    )
+    .unwrap();
+    let r = push(&node, vec![], vec![serde_json::to_value(&remint).unwrap()]).await;
+    let rejected = r["rejected"].as_array().unwrap();
+    assert_eq!(rejected.len(), 1, "re-mint not refused: {r}");
+    assert_eq!(rejected[0]["code"], "token_revoked", "unexpected: {r}");
+}
+
+/// Regression for B7 (remove): removing a member immediately after they joined used to build
+/// `member_remove` with no parent, so when the removal's record id sorted before the `member_add`
+/// the reducer rejected it `not_member`. The removal now cites the target's live `member_add`.
+/// Group ids are random per `create`, so the test searches member keys for one whose parentless
+/// removal would sort before its add; the failure is therefore deterministic, not a ~50% race.
+#[tokio::test]
+async fn b7_remove_after_join_same_context_is_ordered() {
+    let admin_key = device_key(0x61);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let (node, data) = make_single_dir("b7-remove", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa6)), None)
+        .await
+        .expect("create");
+    let v = view(&node).await;
+    let anchor_id = fencebuild::device_id_of(&device_key(0xa6));
+
+    let mut chosen = None;
+    for seed in 1u8..=250 {
+        if seed == 0x61 {
+            continue;
+        }
+        let member_key = device_key(seed);
+        let member_id = fencebuild::device_id_of(&member_key);
+        if member_id == admin_id || member_id == anchor_id {
+            continue;
+        }
+        let parentless = fencebuild::build_member_remove_op(
+            &admin_key,
+            &v.group_id,
+            &v.fence_id,
+            &[],
+            &member_id,
+        )
+        .unwrap();
+        let code = format!("{:032x}", u32::from(seed) + 1);
+        let (invite, add) =
+            invite_and_add_ops(&admin_key, &v.group_id, &v.fence_id, &member_key, &code);
+        if parentless.id < add.id {
+            chosen = Some((member_id, invite, add, parentless));
+            break;
+        }
+    }
+    let (member_id, invite, add, parentless) = chosen.expect("no adversarial ordering found");
+    assert!(
+        parentless.id < add.id,
+        "test setup did not pick an adversarial ordering"
+    );
+
+    let r = push(
+        &node,
+        vec![],
+        vec![
+            serde_json::to_value(&invite).unwrap(),
+            serde_json::to_value(&add).unwrap(),
+        ],
+    )
+    .await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "invite/member_add rejected: {r}"
+    );
+    assert!(
+        view(&node).await.snapshot.members.contains(&member_id),
+        "join did not apply"
+    );
+
+    let removed = node
+        .remove_machine(&member_id, &json!({}))
+        .await
+        .expect("B7: remove immediately after join");
+    assert_eq!(removed["state"], "applied", "remove response: {removed}");
+    assert!(
+        !view(&node).await.snapshot.members.contains(&member_id),
+        "member still present after removal"
+    );
+    let ledger = read_json(&ledger_json_path(&data));
+    let removal = ledger["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["payload"]["kind"].as_str() == Some("member_remove"))
+        .expect("member_remove op in ledger");
+    assert!(
+        removal["parents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|parent| parent.as_str() == Some(add.id.as_str())),
+        "member_remove did not cite the live member_add: {removal}"
+    );
+}
+
+/// Regression for B7 (leave): a member leaving immediately after joining used to build `leave`
+/// with no parent, racing their own `member_add`. The ledger is seeded directly and the invite
+/// code chosen so the parentless `leave` would sort before the `member_add`; the test therefore
+/// failed deterministically before the fix. `leave` now cites the member's live `member_add`.
+#[tokio::test]
+async fn b7_leave_after_join_same_context_is_ordered() {
+    let admin_key = device_key(0x63);
+    let member_key = device_key(0x64);
+    let member_id = fencebuild::device_id_of(&member_key);
+    let anchor = fencebuild::device_id_of(&device_key(0xaf));
+    let (genesis, _) = fencebuild::build_genesis(&admin_key, "Alpha", &anchor, NOW).unwrap();
+    let group_id = genesis.group_id.clone();
+    let mut seeded = None;
+    for attempt in 1u32..=1024 {
+        let code = format!("{attempt:032x}");
+        let (invite, add) =
+            invite_and_add_ops(&admin_key, &group_id, &genesis.id, &member_key, &code);
+        let parentless =
+            fencebuild::build_leave_op(&member_key, &group_id, &genesis.id, &[]).unwrap();
+        if parentless.id < add.id {
+            seeded = Some((invite, add, parentless));
+            break;
+        }
+    }
+    let (invite, add, parentless) = seeded.expect("no adversarial leave ordering found");
+    assert!(
+        parentless.id < add.id,
+        "test setup did not pick an adversarial ordering"
+    );
+
+    let data = data_dir("b7-leave");
+    let mut ledger = Ledger::new(genesis).unwrap();
+    ledger.insert_op(invite).unwrap();
+    ledger.insert_op(add.clone()).unwrap();
+    let seeded_live = ledger.live(NOW).expect("seeded live state");
+    assert!(
+        seeded_live.snapshot.members.contains(&member_id),
+        "seeded member not live: {:?}",
+        seeded_live.snapshot.members
+    );
+    crate::group::fence::HostlessStore::new(&data)
+        .save(&ledger)
+        .expect("seed ledger");
+    let node = Arc::new(
+        HostlessNode::new_with_clock(&data, member_key, Arc::new(NoPeer), 0, clock())
+            .expect("open seeded node"),
+    );
+
+    let left = node
+        .leave()
+        .await
+        .expect("B7: leave immediately after join");
+    assert_eq!(left["state"], "applied", "leave response: {left}");
+    assert!(
+        !view(&node).await.snapshot.members.contains(&member_id),
+        "member still present after leave"
+    );
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    let leave = ledger_doc["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["payload"]["kind"].as_str() == Some("leave"))
+        .expect("leave op in ledger");
+    assert!(
+        leave["parents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|parent| parent.as_str() == Some(add.id.as_str())),
+        "leave did not cite the live member_add: {leave}"
+    );
+}
+
+/// Regression for B8: `op_propose` with a fence that admission rejects (here an unsigned
+/// near-head fence) used to re-read `ledger.fences()` for the id and index `copies[0]`, panicking
+/// with an index-out-of-bounds and storing proposal metadata first. It now refuses the fence
+/// cleanly and stores nothing for it; an admitted signed proposal still stores its metadata.
+#[tokio::test]
+async fn b8_propose_rejected_fence_is_a_clean_refusal() {
+    let admin_key = device_key(0x7e);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let (node, data) = make_single_dir("b8-propose", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xae)), None)
+        .await
+        .expect("create");
+    let v = view(&node).await;
+
+    let unsigned = unsigned_epoch_fence(&v, NOW + 1);
+    let result = node
+        .handle_op(
+            &admin_id,
+            "propose",
+            &json!({
+                "group_id": v.group_id,
+                "fence": serde_json::to_value(&unsigned).unwrap(),
+                "proposed_by": "ab".repeat(32),
+                "pairing_code": "AAAA-BBBB",
+            }),
+        )
+        .await;
+    let error = match result {
+        Err(error) => error,
+        Ok(value) => panic!("unsigned proposal was admitted unexpectedly: {value}"),
+    };
+    assert_ne!(
+        error.code, "internal_error",
+        "unsigned proposal must be refused cleanly: {error:?}"
+    );
+    let doc = read_json(&node_json_path(&data));
+    assert!(
+        doc["proposals"]
+            .as_object()
+            .is_some_and(|proposals| !proposals.contains_key(unsigned.id.as_str())),
+        "metadata stored for a rejected fence: {}",
+        doc["proposals"]
+    );
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    assert!(
+        ledger_doc["fences"].as_array().is_some_and(|fences| fences
+            .iter()
+            .all(|fence| fence["id"].as_str() != Some(unsigned.id.as_str()))),
+        "rejected fence stored in the ledger: {ledger_doc}"
+    );
+    assert_eq!(
+        view(&node).await.fence_id,
+        v.fence_id,
+        "rejected proposal changed the canonical head"
+    );
+
+    // An admitted signed proposal still stores metadata and applies (P8 behavior preserved).
+    let signed = signed_epoch_fence(&v, &admin_key, NOW + 2);
+    let result = node
+        .handle_op(
+            &admin_id,
+            "propose",
+            &json!({
+                "group_id": v.group_id,
+                "fence": serde_json::to_value(&signed).unwrap(),
+            }),
+        )
+        .await
+        .expect("signed proposal admitted");
+    assert_eq!(result["applied"], true, "proposal response: {result}");
+    let doc = read_json(&node_json_path(&data));
+    assert!(
+        doc["proposals"]
+            .as_object()
+            .is_some_and(|proposals| proposals.contains_key(signed.id.as_str())),
+        "admitted proposal metadata missing: {}",
+        doc["proposals"]
+    );
+}
+
+/// Regression for P1-pending: the 64-op member pending buffer used to be silently dropped because
+/// `pending_values` filtered `new_pending` by the ledger's pending set (always empty). Member orphan
+/// ops are now persisted in `node.json.pending_ops` (bounded at 64, the 65th refused
+/// `cap_exceeded`, non-member orphans refused `missing_parent`) and never enter `ledger.json`.
+#[tokio::test]
+async fn p1_pending_buffer_persists_and_is_bounded() {
+    let admin_key = device_key(0x84);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let (node, data) = make_single_dir("p1-pending", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa9)), None)
+        .await
+        .expect("create");
+    let v = view(&node).await;
+
+    let mut orphan_ops = Vec::new();
+    for i in 0..64u64 {
+        let parent = protocol::sha256_hex_str(format!("p1-missing-{i}").as_bytes());
+        let payload = json!({
+            "kind": "member_add",
+            "invite_id": parent,
+            "witness": { "signer": admin_id.clone(), "sig": "ab".repeat(64) },
+        });
+        let op = OpRecord::sign(&admin_key, &v.group_id, &v.fence_id, &[parent], payload).unwrap();
+        orphan_ops.push(serde_json::to_value(&op).unwrap());
+    }
+    let r = push(&node, vec![], orphan_ops).await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "pending batch rejected: {r}"
+    );
+    assert_eq!(r["accepted"]["ops"], 0, "pending ops counted accepted: {r}");
+    assert_eq!(
+        r["missing_parents"].as_array().unwrap().len(),
+        64,
+        "missing_parents: {r}"
+    );
+    let doc = read_json(&node_json_path(&data));
+    assert_eq!(
+        doc["pending_ops"].as_array().unwrap().len(),
+        64,
+        "P1: member orphan ops were not kept in node.json pending_ops: {r}"
+    );
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    assert_eq!(
+        ledger_doc["ops"].as_array().unwrap().len(),
+        0,
+        "P1: pending ops leaked into ledger.json"
+    );
+
+    // The 65th member orphan is refused `cap_exceeded`; the buffer stays at 64.
+    let parent = protocol::sha256_hex_str(b"p1-missing-64");
+    let extra = OpRecord::sign(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &[parent.clone()],
+        json!({
+            "kind": "member_add",
+            "invite_id": parent,
+            "witness": { "signer": admin_id.clone(), "sig": "ab".repeat(64) },
+        }),
+    )
+    .unwrap();
+    let r = push(&node, vec![], vec![serde_json::to_value(&extra).unwrap()]).await;
+    assert!(
+        r["rejected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["code"] == "cap_exceeded"),
+        "P1: 65th pending op was not bounded: {r}"
+    );
+    assert_eq!(
+        read_json(&node_json_path(&data))["pending_ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+
+    // A non-member orphan is refused `missing_parent` and never buffered.
+    let attacker_key = device_key(0x85);
+    let parent = protocol::sha256_hex_str(b"p1-attacker-parent");
+    let attacker_op = OpRecord::sign(
+        &attacker_key,
+        &v.group_id,
+        &v.fence_id,
+        &[parent.clone()],
+        json!({
+            "kind": "member_add",
+            "invite_id": parent,
+            "witness": { "signer": admin_id.clone(), "sig": "ab".repeat(64) },
+        }),
+    )
+    .unwrap();
+    let r = push(
+        &node,
+        vec![],
+        vec![serde_json::to_value(&attacker_op).unwrap()],
+    )
+    .await;
+    assert!(
+        r["rejected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["code"] == "missing_parent"),
+        "P1: non-member orphan accepted: {r}"
+    );
+    assert_eq!(
+        read_json(&node_json_path(&data))["pending_ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+
+    // A valid token mint on the current head still applies; buffer and ledger stay separate.
+    let mint = fencebuild::build_token_mint_op(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &[],
+        &"0c".repeat(32),
+        &protocol::sha256_hex_str(b"p1-token"),
+        "p1",
+        &[admin_id],
+        &["runs.exec".to_owned()],
+        false,
+        None,
+    )
+    .unwrap();
+    let r = push(&node, vec![], vec![serde_json::to_value(&mint).unwrap()]).await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "valid mint rejected: {r}"
+    );
+    assert_eq!(r["accepted"]["ops"], 1, "valid mint not accepted: {r}");
+    assert_eq!(view(&node).await.snapshot.tokens.len(), 1);
+    assert_eq!(
+        read_json(&ledger_json_path(&data))["ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "P1: pending ops leaked into ledger.json"
+    );
+    assert_eq!(
+        read_json(&node_json_path(&data))["pending_ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64,
+        "P1: pending buffer not preserved across another merge"
+    );
+}
+
+/// Regression for P1-pending: buffered operations are re-evaluated on every merge, so a member op
+/// that arrived before its parent applies on the later merge that delivers the parent.
+#[tokio::test]
+async fn p1_buffered_pending_op_applies_when_parent_arrives() {
+    let admin_key = device_key(0x86);
+    let (node, data) = make_single_dir("p1-resolve", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xaa)), None)
+        .await
+        .expect("create");
+    let v = view(&node).await;
+    let code = "e".repeat(32);
+    let invite = fencebuild::build_invite_op(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &[],
+        &code,
+        NOW + 600_000,
+        None,
+    )
+    .unwrap();
+    let revoke = fencebuild::build_invite_revoke_op(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &[invite.id.clone()],
+        &invite.id,
+    )
+    .unwrap();
+
+    // The revoke arrives first: it waits in the member pending buffer for its invite parent.
+    let r = push(&node, vec![], vec![serde_json::to_value(&revoke).unwrap()]).await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "pending revoke rejected: {r}"
+    );
+    assert_eq!(
+        r["accepted"]["ops"], 0,
+        "revoke applied without parent: {r}"
+    );
+    assert_eq!(
+        r["missing_parents"],
+        json!([revoke.id.clone()]),
+        "missing_parents: {r}"
+    );
+    assert_eq!(
+        read_json(&node_json_path(&data))["pending_ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Delivering the invite parent resolves both operations in one merge.
+    let r = push(&node, vec![], vec![serde_json::to_value(&invite).unwrap()]).await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "invite rejected: {r}"
+    );
+    assert_eq!(
+        r["accepted"]["ops"], 2,
+        "invite + buffered revoke not both applied: {r}"
+    );
+    let v1 = view(&node).await;
+    assert!(
+        v1.invites.get(&invite.id).is_some_and(|view| view.revoked),
+        "invite not revoked after parent arrived: {:?}",
+        v1.invites
+    );
+    assert_eq!(
+        read_json(&node_json_path(&data))["pending_ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "pending buffer not cleared after resolution"
+    );
+    assert_eq!(
+        read_json(&ledger_json_path(&data))["ops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+/// Regression for B1-cap: once the live operation set reaches `MAX_LIVE_OPS` (chosen below the
+/// core's `MAX_FENCE_OPS` with headroom), further operations are refused `cap_exceeded` ("compact
+/// first") instead of admitting a live set that no admin fence can carry. At the threshold an
+/// admin can still compact and then run further admin fences.
+#[tokio::test]
+async fn b1_cap_refuses_ops_at_threshold_and_compact_works() {
+    let admin_key = device_key(0x36);
+    let node = make_single("b1-cap", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa3)), None)
+        .await
+        .expect("create");
+    let v0 = view(&node).await;
+    let limit = super::node::MAX_LIVE_OPS;
+    assert!(
+        limit < crate::group::fence::MAX_FENCE_OPS,
+        "live-op threshold must leave fence headroom"
+    );
+
+    let mut ops: Vec<Value> = Vec::new();
+    for i in 0..limit {
+        let op = fencebuild::build_rename_op(
+            &admin_key,
+            &v0.group_id,
+            &v0.fence_id,
+            &[],
+            &format!("N{i}"),
+        )
+        .unwrap();
+        ops.push(serde_json::to_value(&op).unwrap());
+    }
+    let r = push(&node, vec![], ops).await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "operations up to the threshold were rejected: {r}"
+    );
+    assert_eq!(
+        r["accepted"]["ops"].as_u64().unwrap() as usize,
+        limit,
+        "accepted count: {r}"
+    );
+    assert!(
+        view(&node).await.snapshot.name.starts_with('N'),
+        "rename chain did not apply"
+    );
+
+    // Over-threshold operations are refused clearly, both from a peer push and locally.
+    let over =
+        fencebuild::build_rename_op(&admin_key, &v0.group_id, &v0.fence_id, &[], "Over").unwrap();
+    let r = push(&node, vec![], vec![serde_json::to_value(&over).unwrap()]).await;
+    let rejected = r["rejected"].as_array().unwrap();
+    assert_eq!(rejected.len(), 1, "over-threshold push not refused: {r}");
+    assert_eq!(
+        rejected[0]["code"], "cap_exceeded",
+        "unexpected over-threshold refusal: {r}"
+    );
+    assert_eq!(r["accepted"]["ops"], 0, "over-threshold op accepted: {r}");
+    let local = node.rename("OverLocal").await.unwrap_err();
+    assert_eq!(local.code, "cap_exceeded", "local refusal: {local:?}");
+    assert!(
+        local.message.contains("compact"),
+        "refusal must name compact: {local:?}"
+    );
+
+    // Compacting at the threshold still builds a valid fence (all live ops fit under the core cap).
+    let compacted = node.compact().await.expect("compact at threshold");
+    assert_eq!(
+        compacted["applied"], true,
+        "compact at threshold: {compacted}"
+    );
+    let v1 = view(&node).await;
+    assert_eq!(
+        Some(v1.fence_id.as_str()),
+        compacted["proposal_id"].as_str(),
+        "compact fence is not canonical: {compacted}"
+    );
+    assert!(
+        v1.applied_ops.is_empty(),
+        "compact left live operations: {:?}",
+        v1.applied_ops
+    );
+    assert!(
+        v1.snapshot.name.starts_with('N'),
+        "compact dropped the live rename: {:?}",
+        v1.snapshot.name
+    );
+
+    // An admin fence works again after compacting.
+    node.rename("AfterCompact")
+        .await
+        .expect("rename after compact");
+    assert_eq!(view(&node).await.snapshot.name, "AfterCompact");
+}
+
+/// Regression for B1-cap (legacy/oversize ledger): if a stored ledger already carries more live
+/// operations than the core accepts in one fence (`MAX_FENCE_OPS`), the builder folds a bounded
+/// parent-closed subset instead of failing every admin fence; compact succeeds and the next admin
+/// fence applies normally.
+#[tokio::test]
+async fn b1_cap_compacts_legacy_oversize_live_set() {
+    let admin_key = device_key(0x37);
+    let (node, data) = make_single_dir("b1-cap-legacy", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa4)), None)
+        .await
+        .expect("create");
+    let v0 = view(&node).await;
+
+    // Bypass admission to model a ledger written before the live-op cap: 270 live renames.
+    let store = crate::group::fence::HostlessStore::new(&data);
+    let mut ledger = store.load().expect("load ledger").expect("ledger exists");
+    for i in 0..270u64 {
+        let op = fencebuild::build_rename_op(
+            &admin_key,
+            &v0.group_id,
+            &v0.fence_id,
+            &[],
+            &format!("L{i}"),
+        )
+        .unwrap();
+        ledger.insert_op(op).expect("seed live rename");
+    }
+    assert_eq!(
+        ledger.live(NOW).expect("seeded live").applied_ops.len(),
+        270
+    );
+    store.save(&ledger).expect("save seeded ledger");
+    drop(node);
+
+    let node = Arc::new(
+        HostlessNode::new_with_clock(&data, admin_key.clone(), Arc::new(NoPeer), 0, clock())
+            .expect("reopen oversized ledger"),
+    );
+    let compacted = node.compact().await.expect("compact oversized live set");
+    assert_eq!(compacted["applied"], true, "compact fallback: {compacted}");
+    let v1 = view(&node).await;
+    assert!(
+        v1.applied_ops.is_empty(),
+        "compact fallback left live ops: {:?}",
+        v1.applied_ops
+    );
+    assert!(
+        v1.snapshot.name.starts_with('L'),
+        "compact fallback lost the folded renames: {:?}",
+        v1.snapshot.name
+    );
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    let compact_fence = ledger_doc["fences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|fence| fence["id"].as_str() == Some(v1.fence_id.as_str()))
+        .expect("compact fence in ledger");
+    let fence_ops = compact_fence["ops"].as_array().unwrap().len();
+    assert!(
+        fence_ops <= crate::group::fence::MAX_FENCE_OPS,
+        "oversize compact fence has {fence_ops} ops"
+    );
+
+    node.rename("AfterLegacyCompact")
+        .await
+        .expect("admin fence after legacy compact");
+    assert_eq!(view(&node).await.snapshot.name, "AfterLegacyCompact");
 }

@@ -24,7 +24,7 @@ use crate::group::fence::{
     OpRecord, Snapshot,
 };
 
-use super::client::{HostlessFuture, Transport};
+use super::client::Transport;
 use super::fencebuild::{self, CandidateState, FenceChange};
 use super::protocol::{
     self, build_invite_token, build_invite_uri, decode_blob, encode_blob, frame_meta, is_hex_id,
@@ -33,11 +33,11 @@ use super::protocol::{
     OP_SYNC, OP_WITHDRAW, PRESENCE_WINDOW_MS, PROPOSAL_TTL_MS, PUSH_BUDGET_MS,
     RATE_DECLINE_PER_MIN, RATE_JOIN_FETCH_PER_INVITE_PER_MIN, RATE_JOIN_FETCH_PER_MIN,
     RATE_JOIN_SUBMIT_PER_MIN, RATE_PING_PER_MIN, RATE_PROPOSE_PER_MIN, RATE_PUSH_PER_MIN,
-    RATE_SYNC_PER_MIN, RATE_WITHDRAW_PER_MIN, SYNC_BUDGET_MS, SYNC_PAGE_MAX_WAIT_MS,
+    RATE_SYNC_PER_MIN, RATE_WITHDRAW_PER_MIN, SYNC_PAGE_MAX_WAIT_MS,
 };
 use super::store::{
-    LocalInvite, NodeDocument, NodeStore, PeerObservation, PendingRecovery, PresenceDocument,
-    ProposalMeta, RecoveryRecord,
+    LocalInvite, NodeDocument, NodeStore, PendingRecovery, PresenceDocument, ProposalMeta,
+    RecoveryRecord,
 };
 use super::{audit_hook, installed, mcp_hook, HostlessError};
 
@@ -1413,6 +1413,7 @@ impl HostlessNode {
                 "the group already has the maximum 16 live invites",
             ));
         }
+        ensure_live_op_room(&live)?;
         let code = fencebuild::random_invite_code();
         let op = fencebuild::build_invite_op(
             &self.signing_key,
@@ -1512,6 +1513,7 @@ impl HostlessNode {
         if invite.revoked {
             return Ok(json!({ "revoked": true, "id": invite_id, "already": true }));
         }
+        ensure_live_op_room(&live)?;
         // B2: the invite operation is the revoke's causal parent, so the revoke always applies
         // after the creation it targets (tombstone/consumed state), independent of record-id order.
         let parents = vec![invite_id.to_owned()];
@@ -2122,8 +2124,16 @@ impl HostlessNode {
                     })
                 });
         }
-        let op =
-            fencebuild::build_leave_op(&self.signing_key, ledger.group_id(), &live.head.id, &[])?;
+        ensure_live_op_room(&live)?;
+        // B7: cite the live `member_add` that admitted this device so leaving right after joining
+        // applies after the add regardless of record-id order.
+        let parents = member_add_parents_for(&ledger, &live, &self.device_id);
+        let op = fencebuild::build_leave_op(
+            &self.signing_key,
+            ledger.group_id(),
+            &live.head.id,
+            &parents,
+        )?;
         let mut next = ledger.clone();
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
@@ -2210,11 +2220,16 @@ impl HostlessNode {
                     })
                 });
         }
+        ensure_live_op_room(&live)?;
+        // B7: cite the target's live `member_add` so removing a member right after they joined
+        // applies after the add regardless of record-id order; a member already folded into the
+        // fence snapshot needs no parent.
+        let parents = member_add_parents_for(&ledger, &live, target);
         let op = fencebuild::build_member_remove_op(
             &self.signing_key,
             ledger.group_id(),
             &live.head.id,
-            &[],
+            &parents,
             target,
         )?;
         let scoped: Vec<String> = live
@@ -2349,8 +2364,9 @@ impl HostlessNode {
             ));
         }
         let mut fence = fencebuild::build_fence_proposal(ledger, &self.signing_key, now, &change)?;
-        // A proposal that carries membership removal needs the removal op in its ops list so the
-        // snapshot folds; build_fence_proposal already added it.
+        // B1: the builder folds the live state and carries the live operations in `fence.ops`; for
+        // an admin removal/leave the snapshot uses the R1 omission form, which the core accepts
+        // with or without an included `member_remove`/`leave` operation.
         fencebuild::sign_fence_admin(&mut fence, &self.signing_key)?;
         let target = change.target().map(str::to_owned);
         let kind = change.kind().to_owned();
@@ -3479,6 +3495,7 @@ impl HostlessNode {
                 "only a group admin can rename the group",
             ));
         }
+        ensure_live_op_room(&live)?;
         let op = fencebuild::build_rename_op(
             &self.signing_key,
             ledger.group_id(),
@@ -3628,6 +3645,7 @@ impl HostlessNode {
                 "only a group admin can mint tokens",
             ));
         }
+        ensure_live_op_room(&live)?;
         let name = body
             .get("name")
             .and_then(Value::as_str)
@@ -3803,17 +3821,23 @@ impl HostlessNode {
                 "no such token in the current state",
             ));
         }
-        // B2: when the mint operation is in this ledger, make it the revoke's causal parent so the
-        // revoke applies after the mint and leaves a tombstone regardless of record ids.
-        let mint_id = ledger
+        ensure_live_op_room(&live)?;
+        // B2/B4: cite the mint as the revoke's causal parent only while that mint is a live
+        // applied operation at the current head. A fence (compact/admin change) folds the mint
+        // into the base snapshot: the token is then part of the snapshot and the revoke must apply
+        // directly over it with no parent, otherwise the reducer marks the revoke pending (its
+        // parent is outside the head's operation set) and the token stays live.
+        let applied: BTreeSet<&str> = live.applied_ops.iter().map(String::as_str).collect();
+        let mint_parent = ledger
             .ops()
             .into_iter()
             .find(|op| {
-                op.payload.get("kind").and_then(Value::as_str) == Some("token_mint")
+                applied.contains(op.id.as_str())
+                    && op.payload.get("kind").and_then(Value::as_str) == Some("token_mint")
                     && op.payload.get("token_id").and_then(Value::as_str) == Some(token_id)
             })
             .map(|op| op.id);
-        let parents: Vec<String> = mint_id.into_iter().collect();
+        let parents: Vec<String> = mint_parent.into_iter().collect();
         let op = fencebuild::build_token_revoke_op(
             &self.signing_key,
             ledger.group_id(),
@@ -3831,6 +3855,29 @@ impl HostlessNode {
                 .cloned()
                 .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
+        }
+        if next_live.pending_ops.iter().any(|id| id == &op.id) {
+            return Err(HostlessError::new(
+                "pending_sync",
+                "the token revocation is waiting for a causal parent; sync and retry",
+            )
+            .with_retry_after_ms(2_000));
+        }
+        // Never report `applied` unless the token is really gone and its tombstone was written.
+        if next_live
+            .snapshot
+            .tokens
+            .iter()
+            .any(|token| token.id == token_id)
+            || !next_live
+                .snapshot
+                .revocations
+                .iter()
+                .any(|revocation| revocation.token_id == token_id)
+        {
+            return Err(HostlessError::internal(
+                "the token revocation did not take effect",
+            ));
         }
         self.persist_after_action(&mut guard, &next).await?;
         guard.ledger = Some(next);
@@ -5058,16 +5105,46 @@ impl HostlessNode {
                 );
             }
         }
-        // Merge the copy (union with existing), then inspect.
-        self.merge_records(vec![fence.clone()], Vec::new()).await?;
-        // Store meta (proposed_by, pairing code) for page display if not already present.
-        {
+        // Merge the copy (union with existing). A fence that admission rejects (unsigned, no
+        // eligible signature, stale base, ...) is not stored: refuse it cleanly here and write no
+        // proposal metadata for it (B8). Re-inspecting an unadmitted id used to index an empty
+        // copy list and panic the request.
+        let merge = self.merge_records(vec![fence.clone()], Vec::new()).await?;
+        if let Some((_, code)) = merge.rejected.iter().find(|(id, _)| id == &fence.id) {
+            return Err(map_candidate_error(code));
+        }
+        let candidate = {
             let mut guard = self.inner.lock().await;
+            let copies: Vec<FenceRecord> = {
+                let Some(ledger) = guard.ledger.as_ref() else {
+                    return Err(HostlessError::new(
+                        "not_joined",
+                        "this machine has no group state",
+                    ));
+                };
+                ledger
+                    .fences()
+                    .into_iter()
+                    .filter(|f| f.id == fence.id)
+                    .collect()
+            };
+            let Some(first) = copies.first() else {
+                return Err(HostlessError::new(
+                    "not_admitted",
+                    "the fence proposal was not admitted into the group ledger",
+                ));
+            };
+            let merged = copies.iter().skip(1).fold(first.clone(), |acc, copy| {
+                fencebuild::union_fence_copies(&acc, copy)
+            });
+            // Store meta (proposed_by, pairing code) for page display only for an admitted fence.
             let pairing_code = params
                 .get("pairing_code")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if pairing_code.is_some() || !guard.node.proposals.contains_key(&fence.id) {
+            let meta_changed =
+                pairing_code.is_some() || !guard.node.proposals.contains_key(&fence.id);
+            if meta_changed {
                 let entry = guard.node.proposals.entry(fence.id.clone()).or_default();
                 if entry.created_ms == 0 {
                     entry.created_ms = fence.as_of_ms.max(now);
@@ -5087,35 +5164,21 @@ impl HostlessNode {
                 if let Some(code) = pairing_code {
                     entry.pairing_code = Some(code);
                 }
+                // `merge_records` already persisted the ledger change; only the metadata is new.
+                self.node_store.save_node(&guard.node)?;
             }
-            let ledger_now = guard.ledger.clone();
-            if let Some(ledger_now) = ledger_now {
-                self.store.save(&ledger_now)?;
-            }
-            self.node_store.save_node(&guard.node)?;
-        }
-        let view = self.canonical_view().await;
-        let applied = view
-            .as_ref()
-            .is_some_and(|view| view.chain.contains(&fence.id));
-        let candidate = {
-            let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
                 return Err(HostlessError::new(
                     "not_joined",
                     "this machine has no group state",
                 ));
             };
-            let copies: Vec<FenceRecord> = ledger
-                .fences()
-                .into_iter()
-                .filter(|f| f.id == fence.id)
-                .collect();
-            let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
-                fencebuild::union_fence_copies(&acc, copy)
-            });
             fencebuild::inspect_candidate(ledger, &merged, now)
         }?;
+        let view = self.canonical_view().await;
+        let applied = view
+            .as_ref()
+            .is_some_and(|view| view.chain.contains(&fence.id));
         {
             let peers = self.peers_to_sync().await;
             let group_id = view
@@ -5499,6 +5562,87 @@ impl HostlessNode {
             persist_ops.push(op.clone());
         }
 
+        // Live-op admission cap (B1-cap). Every admin fence carries the live applied/ignored
+        // operations, and the core accepts at most MAX_FENCE_OPS in one fence. Keep a deterministic,
+        // parent-closed subset of the live candidates that fits the remaining budget; excess
+        // operations are refused `cap_exceeded` so an admin can compact first.
+        let probe_live_ids: BTreeSet<&str> = probe_live
+            .applied_ops
+            .iter()
+            .chain(probe_live.ignored_ops.iter())
+            .map(String::as_str)
+            .collect();
+        let existing_live_ids: BTreeSet<&str> = probe_live_ids
+            .iter()
+            .copied()
+            .filter(|id| existing_ops.contains(*id))
+            .collect();
+        let live_candidate_count = persist_ops
+            .iter()
+            .filter(|op| probe_live_ids.contains(op.id.as_str()))
+            .count();
+        let live_budget = MAX_LIVE_OPS.saturating_sub(existing_live_ids.len());
+        if live_candidate_count > live_budget {
+            let mut ordered: Vec<&OpRecord> = persist_ops
+                .iter()
+                .filter(|op| probe_live_ids.contains(op.id.as_str()))
+                .collect();
+            ordered.sort_by(|left, right| left.id.cmp(&right.id));
+            let mut kept: BTreeSet<String> = BTreeSet::new();
+            let mut dropped: BTreeSet<String> = BTreeSet::new();
+            loop {
+                let mut progress = false;
+                for op in &ordered {
+                    if kept.contains(&op.id) || dropped.contains(&op.id) {
+                        continue;
+                    }
+                    let parents_ready = op.parents.iter().all(|parent| {
+                        existing_live_ids.contains(parent.as_str()) || kept.contains(parent)
+                    });
+                    if !parents_ready {
+                        continue;
+                    }
+                    if kept.len() < live_budget {
+                        kept.insert(op.id.clone());
+                    } else {
+                        dropped.insert(op.id.clone());
+                    }
+                    progress = true;
+                }
+                if !progress {
+                    break;
+                }
+            }
+            // A candidate whose parent was dropped (or never resolvable) cannot stay live; refuse
+            // it too so no unprobed operation enters the canonical ledger.
+            for op in &ordered {
+                if !kept.contains(&op.id) {
+                    dropped.insert(op.id.clone());
+                }
+            }
+            // A witness-verified rejected op (R3 invite consumption) whose parent was dropped
+            // would become pending in the canonical ledger; refuse it with the same named cap.
+            let mut dropped_by_parent: Vec<String> = Vec::new();
+            persist_ops.retain(|op| {
+                if dropped.contains(&op.id) {
+                    return false;
+                }
+                if !probe_live_ids.contains(op.id.as_str())
+                    && op.parents.iter().any(|parent| dropped.contains(parent))
+                {
+                    dropped_by_parent.push(op.id.clone());
+                    return false;
+                }
+                true
+            });
+            for id in &dropped {
+                rejected.push((id.clone(), "cap_exceeded".to_owned()));
+            }
+            for id in dropped_by_parent {
+                rejected.push((id, "cap_exceeded".to_owned()));
+            }
+        }
+
         // Build the final record set (caps enforced before insert; persistence only on success).
         let mut final_ledger = current.clone();
         let mut final_inserted_fences: Vec<FenceRecord> = Vec::new();
@@ -5529,21 +5673,24 @@ impl HostlessNode {
         }
         let final_live = final_ledger.live(now)?;
 
-        // Keep only pending ops that are still pending at the final head (a fence change makes
-        // old-context pending ops stale; a newly-arrived parent turns them into applied ops on the
-        // next round).
-        let final_pending_ids: BTreeSet<&str> =
-            final_live.pending_ops.iter().map(String::as_str).collect();
+        // Persist the pending buffer while the head is unchanged; a fence change makes every
+        // old-head pending operation stale. `new_pending` is exactly the set the probe classified
+        // pending at the final head; it is never inserted into the canonical ledger, so the buffer
+        // must be derived from `new_pending` rather than from `final_live.pending_ops` (which is
+        // always empty because `final_ledger` never holds buffered operations).
         let pending_values: Vec<Value> = if final_live.head.id == old_head {
             new_pending
                 .iter()
-                .filter(|op| final_pending_ids.contains(op.id.as_str()))
                 .filter_map(|op| serde_json::to_value(op).ok())
                 .collect()
         } else {
             Vec::new()
         };
         let pending_changed = pending_values != guard.node.pending_ops;
+        let pending_ids: Vec<String> = pending_values
+            .iter()
+            .filter_map(|value| value.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
 
         let records_changed = !final_inserted_fences.is_empty() || !final_inserted_ops.is_empty();
         if records_changed {
@@ -5653,7 +5800,7 @@ impl HostlessNode {
             accepted_fences: accepted_fences.min(final_inserted_fences.len()),
             accepted_ops: final_inserted_ops.len(),
             rejected,
-            missing_parents: final_live.pending_ops.clone(),
+            missing_parents: pending_ids,
         })
     }
 }
@@ -5670,6 +5817,35 @@ struct InviteInfo {
 const MAX_PENDING_PROPOSALS: usize = 32;
 const MAX_PENDING_OPS: usize = 64;
 const MAX_PENDING_BYTES: usize = 512 * 1024;
+
+/// Maximum number of live (`applied` + `ignored`) operations admitted at one canonical head.
+///
+/// Every admin fence carries the live operations so a fence never silently drops live state (B1),
+/// and the core accepts at most `MAX_FENCE_OPS` operations in one fence. Keep enough headroom for
+/// an admin-change operation a fence may need, and refuse further live operations with
+/// `cap_exceeded` ("compact first") until an admin folds the live set into a fence.
+pub(crate) const MAX_LIVE_OPS: usize = crate::group::fence::MAX_FENCE_OPS - 8;
+
+fn live_ops_len(live: &Live) -> usize {
+    live.applied_ops
+        .len()
+        .saturating_add(live.ignored_ops.len())
+}
+
+fn live_op_cap_error() -> HostlessError {
+    HostlessError::new(
+        "cap_exceeded",
+        "too many live operations in this fence context; compact the group state before adding more",
+    )
+}
+
+fn ensure_live_op_room(live: &Live) -> Result<(), HostlessError> {
+    if live_ops_len(live) >= MAX_LIVE_OPS {
+        Err(live_op_cap_error())
+    } else {
+        Ok(())
+    }
+}
 
 struct MergeOutcome {
     changed: bool,
@@ -5869,6 +6045,29 @@ fn removal_parents_for(ledger: &Ledger, live: &Live, target: &str) -> Vec<String
             parents.push(op.id);
         }
     }
+    parents.sort();
+    parents.dedup();
+    if parents.len() > crate::group::fence::MAX_PARENTS {
+        parents = parents[parents.len() - crate::group::fence::MAX_PARENTS..].to_vec();
+    }
+    parents
+}
+
+/// Causal parents for a member removal or leave: every live `member_add` that admitted `target`
+/// in the current fence context. Citing them orders the removal after the join regardless of
+/// record-id order (B7); a device already present in the fence snapshot needs no parent.
+fn member_add_parents_for(ledger: &Ledger, live: &Live, target: &str) -> Vec<String> {
+    let applied: BTreeSet<&str> = live.applied_ops.iter().map(String::as_str).collect();
+    let mut parents: Vec<String> = ledger
+        .ops()
+        .into_iter()
+        .filter(|op| {
+            applied.contains(op.id.as_str())
+                && op.author == target
+                && op.payload.get("kind").and_then(Value::as_str) == Some("member_add")
+        })
+        .map(|op| op.id)
+        .collect();
     parents.sort();
     parents.dedup();
     if parents.len() > crate::group::fence::MAX_PARENTS {
