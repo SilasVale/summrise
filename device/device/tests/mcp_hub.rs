@@ -244,33 +244,41 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
 
 // ---------------------------------------------------------------------------------------------
 // 2. Presence: the hub entry attaches self presence, so its own row is online and remote rows
-// are offline. An aggregate token whose scope holds no online device (node B only) still gets
-// the closed 503 + Retry-After and writes no row.
+// are offline. An aggregate token whose scope holds no online device (node B only) gets the
+// readable MCP error (HTTP 200, -32000 `devices not connected`, `retry_after_ms`) as documented
+// in docs/CONNECT-MCP.md, and writes no row.
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn fleet_tools_list_without_an_online_scoped_device_is_closed_503_with_retry_after() {
+async fn fleet_tools_list_without_an_online_scoped_device_is_a_readable_mcp_error() {
     let fx = Fixture::start().await;
     let before = row_counts(&fx);
     let body = jsonrpc("tools/list", Some(1), json!({}));
     let response = fx
         .mcp(ALL, Some(&fx.fleet_b_only), &[], body.to_string())
         .await;
-    assert_eq!(response.status(), 503, "{}", response.text());
+    // A non-2xx answer is hidden by streamable-HTTP clients as a transport error; /mcp/all
+    // answers request-level failures at HTTP 200 with a readable JSON-RPC error instead.
+    assert_eq!(response.status(), 200, "{}", response.text());
     let json = response.json();
-    assert_eq!(json["error"], "devices not connected");
+    assert_eq!(json["error"]["code"], -32000, "{json}");
+    assert_eq!(
+        json["error"]["data"]["code"], "devices not connected",
+        "{json}"
+    );
+    assert_eq!(json["error"]["data"]["retryable"], true, "{json}");
     assert!(
-        json["message"]
+        json["error"]["message"]
             .as_str()
             .is_some_and(|message| message.contains("connected")),
-        "the closed refusal says no machine is connected: {json}"
+        "the refusal says no machine is connected: {json}"
     );
-    let retry = response
-        .header("retry-after")
-        .expect("the closed aggregate tools/list carries Retry-After");
+    let retry = json["error"]["data"]["retry_after_ms"]
+        .as_u64()
+        .expect("the aggregate tools/list error names a retry delay");
     assert!(
-        retry.parse::<u64>().is_ok_and(|seconds| seconds >= 1),
-        "Retry-After is a positive integer: {retry:?}"
+        retry >= 1,
+        "the retry delay is a positive number of milliseconds: {retry}"
     );
     assert_no_new_rows("no online scoped device", &fx, &before).await;
 }
@@ -675,11 +683,12 @@ async fn token_refusals_are_401_with_zero_ingress_and_zero_pairs() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 10. Unknown device 404, out-of-scope bytes equal unknown bytes, zero rows.
+// 10. Unknown device 404 on its own door; out-of-scope and unknown on /mcp/all answer the same
+// HTTP-200 -32602 bytes, zero rows.
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn unknown_device_is_404_and_out_of_scope_bytes_equal_unknown_bytes() {
+async fn unknown_device_and_out_of_scope_share_the_same_aggregate_error() {
     let fx = Fixture::start().await;
     let before = row_counts(&fx);
 
@@ -694,9 +703,10 @@ async fn unknown_device_is_404_and_out_of_scope_bytes_equal_unknown_bytes() {
     assert_no_new_rows("ghost device", &fx, &before).await;
 
     // The fleet B-only token calling the hub (registered, out of scope) and a nonexistent id
-    // (unknown) answer the same closed 404 shape and refusal template: the only difference is
-    // the requested id the caller itself sent, echoed in `data.device` and the sentence. The
-    // anti-oracle invariant is that no other fact differs; normalize the echoed id and compare.
+    // (unknown) answer the same HTTP-200 -32602 JSON-RPC error shape and refusal template: the
+    // only difference is the requested id the caller itself sent, echoed in `data.device` and
+    // the sentence. The anti-oracle invariant is that no other fact differs; normalize the
+    // echoed id and compare.
     let out_of_scope = tools_call(2, "state.get", json!({"device": fx.hub_id}));
     let response_out = fx
         .mcp(ALL, Some(&fx.fleet_b_only), &[], out_of_scope.to_string())
@@ -706,10 +716,10 @@ async fn unknown_device_is_404_and_out_of_scope_bytes_equal_unknown_bytes() {
     let response_unknown = fx
         .mcp(ALL, Some(&fx.fleet_b_only), &[], unknown.to_string())
         .await;
-    assert_eq!(response_out.status(), 404, "{}", response_out.text());
+    assert_eq!(response_out.status(), 200, "{}", response_out.text());
     assert_eq!(
         response_unknown.status(),
-        404,
+        200,
         "{}",
         response_unknown.text()
     );
