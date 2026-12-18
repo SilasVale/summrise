@@ -17,11 +17,15 @@
 //! path writes the target/ingress audit rows with the transport outcome before the answer is
 //! reshaped, so Activity still distinguishes an offline machine from a tool that ran and failed.
 
+use std::time::Instant;
+
 use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+
+use crate::entry::audit::{record_stages, McpStageRow, McpStageTimings, MCP_STAGE_KIND};
 
 use super::audit::Caller;
 use super::control::McpControl;
@@ -29,7 +33,9 @@ use super::credentials::{
     aggregate_token_unauthorized, aggregate_wrong_door, bearer_from_headers, bearer_problem,
     bearer_unauthorized, grant_on_aggregate, token_door, BearerKind,
 };
-use super::forward::{forward_grant_with, mint_trace, prepare_target, GrantCall};
+use super::forward::{
+    forward_grant_with_stages, mint_trace, prepare_target, GatewayPreStages, GrantCall,
+};
 use super::present::{
     add_device_argument, add_tool_aliases, aggregate_initialize_result, filter_tools_by_groups,
     filter_tools_for, scope_within_cap, take_tool_groups, target_tools_within_cap,
@@ -66,6 +72,12 @@ struct WireFailure {
     code: String,
     retryable: bool,
     retry_after_ms: u64,
+    /// The trace the forward path carried, when the closed body names one.
+    trace: Option<String>,
+    /// The closed failure cause, when the body names one.
+    cause: Option<String>,
+    /// Whether the target may have executed the tool, when the body names one.
+    may_have_run: Option<bool>,
 }
 
 impl WireFailure {
@@ -94,6 +106,9 @@ impl WireFailure {
             code,
             retryable,
             retry_after_ms,
+            trace: body.get("trace").and_then(Value::as_str).map(str::to_owned),
+            cause: body.get("cause").and_then(Value::as_str).map(str::to_owned),
+            may_have_run: body.get("may_have_run").and_then(Value::as_bool),
         }
     }
 }
@@ -119,6 +134,21 @@ fn backend_failure_text(failure: &WireFailure, tool: Option<&str>, target: &str)
         "unavailable" => format!(
             "{call} did not run: the gateway has no route to that machine right now (it may be \
              offline or restarting). No tool ran. Retry in about 1 second."
+        ),
+        "timeout" if tool.is_some() => format!(
+            "{call} did not answer before its mesh deadline; the tool may still be running (the \
+             target stops it at its own budget and kills a run's process group). Check {target}'s \
+             Activity before retrying."
+        ),
+        "timeout" => format!(
+            "{call} did not answer before its mesh deadline; retry in about 1 second."
+        ),
+        "cancelled" if tool.is_some() => format!(
+            "{call} was cancelled before it answered. The tool may have run; check {target}'s \
+             Activity before retrying."
+        ),
+        "cancelled" => format!(
+            "{call} was cancelled before it answered; retry in about 1 second."
         ),
         "unreachable" if tool.is_some() => format!(
             "{call} did not complete: the mesh dial failed or the machine did not answer in time. \
@@ -152,7 +182,7 @@ fn backend_failure_text(failure: &WireFailure, tool: Option<&str>, target: &str)
 /// to 200, because MCP clients report a non-2xx status as a transport failure and hide the refusal.
 /// A closed gateway failure becomes an `isError` tool result for `tools/call` or a JSON-RPC error
 /// for `tools/list`. The forward path has already written the target/ingress audit rows with the
-/// transport outcome, so Activity still shows the 502/503; only the client-facing shape changes.
+/// transport outcome, so Activity still shows the 502/503/504; only the client-facing shape changes.
 async fn shape_backend_answer(
     response: Response,
     id: &Value,
@@ -178,26 +208,73 @@ async fn shape_backend_answer(
         .clone()
         .unwrap_or_else(|| target.wire_id.clone());
     let text = backend_failure_text(&failure, tool, &target_name);
-    if tool.is_some() {
-        let result = json!({
-            "content": [{ "type": "text", "text": text }],
-            "isError": true,
-        });
-        return (StatusCode::OK, Json(jsonrpc_result(id.clone(), result))).into_response();
-    }
-    let data = json!({
+    let mut structured = json!({
         "code": failure.code,
         "target": target.wire_id,
         "retryable": failure.retryable,
         "retry_after_ms": failure.retry_after_ms,
     });
+    if let Some(trace) = &failure.trace {
+        structured["trace"] = json!(trace);
+    }
+    if let Some(cause) = &failure.cause {
+        structured["cause"] = json!(cause);
+    }
+    if let Some(may_have_run) = failure.may_have_run {
+        structured["may_have_run"] = json!(may_have_run);
+    }
+    if tool.is_some() {
+        let result = json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": true,
+            "structuredContent": structured,
+        });
+        return (StatusCode::OK, Json(jsonrpc_result(id.clone(), result))).into_response();
+    }
     jsonrpc_error(
         StatusCode::OK,
         id.clone(),
         GATEWAY_ERROR_CODE,
         &text,
-        Some(data),
+        Some(structured),
     )
+}
+
+/// Write one gateway `mcp_stage` row for a call that failed before the forward attempt started
+/// (target resolution, grant/route preparation): the trace, cause and the phases measured so far.
+#[allow(clippy::too_many_arguments)]
+async fn record_gateway_refusal(
+    state: &McpState,
+    trace: &str,
+    target: Option<&super::control::DeviceRef>,
+    tool: Option<&str>,
+    status: u16,
+    cause: &str,
+    total_ms: u64,
+    stages: McpStageTimings,
+) {
+    record_stages(
+        &state.ingress,
+        &McpStageRow {
+            ts_ms: crate::http::now_ms(),
+            kind: MCP_STAGE_KIND,
+            side: "gateway",
+            trace,
+            target: target.map(|target| target.peer_id.as_str()),
+            tool,
+            status,
+            cause: Some(cause),
+            may_have_run: Some(false),
+            total_ms,
+            admission_ms: None,
+            execute_ms: None,
+            encode_ms: None,
+            auth_ms: stages.auth_ms,
+            lookup_ms: stages.lookup_ms,
+            prepare_ms: stages.prepare_ms,
+        },
+    )
+    .await;
 }
 
 /// Handle one `POST /mcp/all` request.
@@ -237,6 +314,7 @@ pub(crate) async fn handle_as(
     };
 
     let now = state.now_ms();
+    let auth_started = Instant::now();
     let facts = match control.authenticate_token(&secret, now) {
         Ok(facts) => facts,
         Err(refusal) => {
@@ -253,6 +331,7 @@ pub(crate) async fn handle_as(
         return aggregate_wrong_door(DOOR, &token_door(&facts)).into_response();
     }
     control.record_used(&facts.id, now);
+    let auth_ms = elapsed_ms(auth_started);
 
     let body = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
         Ok(body) => body,
@@ -268,10 +347,19 @@ pub(crate) async fn handle_as(
     match envelope.method.as_str() {
         "initialize" => initialize(state, control.as_ref(), &facts, id),
         "ping" => (StatusCode::OK, Json(jsonrpc_result(id, json!({})))).into_response(),
-        "tools/list" => tools_list(state, control.as_ref(), &facts, id, body, actor).await,
-        "tools/call" => tools_call(state, control.as_ref(), &facts, id, body, now, actor).await,
+        "tools/list" => {
+            tools_list(state, control.as_ref(), &facts, id, body, actor, auth_ms).await
+        }
+        "tools/call" => {
+            tools_call(state, control.as_ref(), &facts, id, body, now, actor, auth_ms).await
+        }
         _ => method_not_found(id),
     }
+}
+
+/// Milliseconds as `u64` (saturating).
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Local `initialize`: the token's registered scope, capped and never truncated.
@@ -310,7 +398,9 @@ async fn tools_list(
     id: Value,
     body: Bytes,
     actor: Option<&str>,
+    auth_ms: u64,
 ) -> Response {
+    let lookup_started = Instant::now();
     let scope = control.scoped_devices(facts, state.now_ms());
     if !scope_within_cap(&scope) {
         return jsonrpc_error(
@@ -335,6 +425,7 @@ async fn tools_list(
             })),
         );
     };
+    let lookup_ms = elapsed_ms(lookup_started);
     let mut mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
         Err(_) => return super::wire::parse_error(),
@@ -343,12 +434,38 @@ async fn tools_list(
         Ok(groups) => groups,
         Err(message) => return jsonrpc_error(StatusCode::OK, id, -32602, &message, None),
     };
+    let prepare_started = Instant::now();
     let prepared = match prepare_target(state, control, facts, &target, state.now_ms()).await {
         Ok(prepared) => prepared,
         Err(response) => {
+            let status = response.status().as_u16();
+            let cause = match response.status() {
+                StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+                _ => "bad_gateway",
+            };
+            let trace = mint_trace();
+            record_gateway_refusal(
+                state,
+                &trace,
+                Some(&target),
+                None,
+                status,
+                cause,
+                auth_ms
+                    .saturating_add(lookup_ms)
+                    .saturating_add(elapsed_ms(prepare_started)),
+                McpStageTimings {
+                    auth_ms: Some(auth_ms),
+                    lookup_ms: Some(lookup_ms),
+                    prepare_ms: Some(elapsed_ms(prepare_started)),
+                    ..Default::default()
+                },
+            )
+            .await;
             return shape_backend_answer(response, &id, None, &target).await;
         }
     };
+    let prepare_ms = elapsed_ms(prepare_started);
     let allowed = facts.tools.clone();
     let workspace = facts.workspace_hex.clone();
     let shape_id = id.clone();
@@ -383,7 +500,17 @@ async fn tools_list(
         tool: None,
         actor,
     };
-    let answer = forward_grant_with(state, call, shape).await;
+    let answer = forward_grant_with_stages(
+        state,
+        call,
+        shape,
+        Some(GatewayPreStages {
+            auth_ms,
+            lookup_ms,
+            prepare_ms,
+        }),
+    )
+    .await;
     shape_backend_answer(answer, &id, None, &prepared.target).await
 }
 
@@ -396,11 +523,13 @@ async fn tools_call(
     body: Bytes,
     now: u64,
     actor: Option<&str>,
+    auth_ms: u64,
 ) -> Response {
     let mut mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
         Err(_) => return super::wire::parse_error(),
     };
+    let lookup_started = Instant::now();
     let taken = take_aggregate_device(&mut mcp);
     let scope = control.scoped_devices(facts, now);
     let requested = match aggregate_call_device(taken, &scope) {
@@ -457,18 +586,60 @@ async fn tools_call(
             let detail = control_denial_detail(&resolution);
             let trace = mint_trace();
             control.record_denied(&trace, Some(&facts.id), detail).await;
+            let tool = crate::remote::requested_tool(&mcp).map(str::to_owned);
+            record_gateway_refusal(
+                state,
+                &trace,
+                None,
+                tool.as_deref(),
+                403,
+                "unknown_device",
+                auth_ms.saturating_add(elapsed_ms(lookup_started)),
+                McpStageTimings {
+                    auth_ms: Some(auth_ms),
+                    lookup_ms: Some(elapsed_ms(lookup_started)),
+                    ..Default::default()
+                },
+            )
+            .await;
             return refusal.into_mcp_response(id);
         }
     };
+    let lookup_ms = elapsed_ms(lookup_started);
     // Alias rewrite is shaping, not authorization: exact names are never rewritten.
     super::present::resolve_tool_alias(&mut mcp, &facts.tools);
     let tool = crate::remote::requested_tool(&mcp).map(str::to_owned);
+    let prepare_started = Instant::now();
     let prepared = match prepare_target(state, control, facts, &target, now).await {
         Ok(prepared) => prepared,
         Err(response) => {
+            let status = response.status().as_u16();
+            let cause = match response.status() {
+                StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+                _ => "bad_gateway",
+            };
+            let prepare_ms = elapsed_ms(prepare_started);
+            let trace = mint_trace();
+            record_gateway_refusal(
+                state,
+                &trace,
+                Some(&target),
+                tool.as_deref(),
+                status,
+                cause,
+                auth_ms.saturating_add(lookup_ms).saturating_add(prepare_ms),
+                McpStageTimings {
+                    auth_ms: Some(auth_ms),
+                    lookup_ms: Some(lookup_ms),
+                    prepare_ms: Some(prepare_ms),
+                    ..Default::default()
+                },
+            )
+            .await;
             return shape_backend_answer(response, &id, tool.as_deref(), &target).await;
         }
     };
+    let prepare_ms = elapsed_ms(prepare_started);
     let call = GrantCall {
         target: &prepared.target,
         route_id: aggregate_route(),
@@ -481,6 +652,16 @@ async fn tools_call(
         tool: tool.as_deref(),
         actor,
     };
-    let answer = super::forward::forward_grant(state, call).await;
+    let answer = forward_grant_with_stages(
+        state,
+        call,
+        Ok,
+        Some(GatewayPreStages {
+            auth_ms,
+            lookup_ms,
+            prepare_ms,
+        }),
+    )
+    .await;
     shape_backend_answer(answer, &id, tool.as_deref(), &prepared.target).await
 }

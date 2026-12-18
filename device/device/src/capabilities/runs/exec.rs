@@ -113,6 +113,7 @@ impl Runs {
                     stderr: String::new(),
                     truncated: page.truncated,
                     history_recorded,
+                    cancelled: false,
                 })
             }
         }
@@ -122,8 +123,20 @@ impl Runs {
     /// original synchronous answer; `wait: false` answers with the accepted id at once while a
     /// blocking worker that owns a clone of this registry reaps the child and writes the row.
     pub(crate) fn exec_with_key(&self, request: ExecRequest) -> Result<ExecOutcome, RunsError> {
+        self.exec_with_key_cancellable(request, None)
+    }
+
+    /// [`Runs::exec_with_key`] with a target-side deadline/cancel control (O10). A synchronous
+    /// (`wait: true`) run observes the control and kills its process group on cancel; a
+    /// `wait: false` run does not carry it, so an async run continues after the caller leaves.
+    pub(crate) fn exec_with_key_cancellable(
+        &self,
+        request: ExecRequest,
+        control: Option<crate::remote::CallControl>,
+    ) -> Result<ExecOutcome, RunsError> {
         let wait = request.wait.unwrap_or(true);
-        match self.accept(request)? {
+        let control = if wait { control } else { None };
+        match self.accept_controlled(request, control)? {
             AcceptDecision::Replayed { id, state } => Ok(ExecOutcome::Replayed { id, state }),
             AcceptDecision::Started(started) if wait => {
                 Ok(ExecOutcome::Completed(self.finish(started)))

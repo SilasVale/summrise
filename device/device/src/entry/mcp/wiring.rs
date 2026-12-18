@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::audit::McpAuditSink;
 use super::control::McpControl;
-use super::forward::{Dialed, GrantDialer};
+use super::forward::{DialFailure, Dialed, GrantDialer};
 use super::production::ProductionControl;
 use super::self_device::{SelfDevice, SelfExecutor};
 use super::state::McpState;
@@ -79,8 +79,10 @@ impl GrantDialer for ProductionDialer {
         mcp: serde_json::Value,
         trace: &str,
         answer_timeout: Duration,
-    ) -> Result<Dialed, ()> {
-        let key = self.route_key(route_subkey, route.route_grant.grant_epoch)?;
+    ) -> Result<Dialed, DialFailure> {
+        let key = self
+            .route_key(route_subkey, route.route_grant.grant_epoch)
+            .map_err(|_| DialFailure::Unreachable)?;
         let mut dialer = self.dialer.lock().await;
         let dialed = dialer
             .dial_grant_for_entry(
@@ -94,9 +96,11 @@ impl GrantDialer for ProductionDialer {
                 answer_timeout,
             )
             .await
-            .map_err(|_| ())?;
+            .map_err(dial_failure)?;
         Ok(Dialed {
             payload: dialed.answer,
+            connect_ms: dialed.connect_ms,
+            wait_ms: dialed.wait_ms,
         })
     }
 
@@ -109,8 +113,10 @@ impl GrantDialer for ProductionDialer {
         mcp: serde_json::Value,
         trace: &str,
         answer_timeout: Duration,
-    ) -> Result<Dialed, ()> {
-        let key = self.route_key(route_subkey, route.route_grant.grant_epoch)?;
+    ) -> Result<Dialed, DialFailure> {
+        let key = self
+            .route_key(route_subkey, route.route_grant.grant_epoch)
+            .map_err(|_| DialFailure::Unreachable)?;
         let mut dialer = self.dialer.lock().await;
         let dialed = dialer
             .dial_principal_for_entry_with_trace(
@@ -124,10 +130,21 @@ impl GrantDialer for ProductionDialer {
                 answer_timeout,
             )
             .await
-            .map_err(|_| ())?;
+            .map_err(dial_failure)?;
         Ok(Dialed {
             payload: dialed.answer,
+            connect_ms: dialed.connect_ms,
+            wait_ms: dialed.wait_ms,
         })
+    }
+}
+
+/// Map one mesh dial failure to the MCP forward path's closed failure: the answer wait expiring is
+/// the structured timeout (the target may still be running), everything else is unreachable.
+fn dial_failure(error: crate::mesh::DialError) -> DialFailure {
+    match error {
+        crate::mesh::DialError::Timeout => DialFailure::Timeout,
+        _ => DialFailure::Unreachable,
     }
 }
 

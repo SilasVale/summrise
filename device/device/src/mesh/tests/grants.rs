@@ -102,11 +102,33 @@ async fn a_mesh_frame_trace_reaches_the_callee_audit_row() {
         "the granted read runs: {reply}"
     );
     let lines = audit_lines(&pair.target.config);
-    assert_eq!(lines.len(), 2, "one call is a begin and an end: {lines:?}");
+    let call_lines: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] != "mcp_stage")
+        .collect();
     assert_eq!(
-        lines[0]["call"], trace,
+        call_lines.len(),
+        2,
+        "one call is a begin and an end: {lines:?}"
+    );
+    assert_eq!(
+        call_lines[0]["call"], trace,
         "the begin row carries the frame's trace, not one this device minted: {lines:?}"
     );
+    // The target also records its execute stage under the same trace (O10), so a slow or
+    // cancelled call can be read without guessing which layer held it.
+    let stage = lines
+        .iter()
+        .find(|line| line["kind"] == "mcp_stage")
+        .unwrap_or_else(|| panic!("the target records an execute stage for a traced call: {lines:?}"));
+    assert_eq!(stage["trace"], trace);
+    assert_eq!(stage["side"], "target");
+    assert_eq!(stage["tool"], "state.get");
+    assert_eq!(stage["may_have_run"], true);
+    assert_eq!(stage["status"], 200);
+    assert!(stage["admission_ms"].as_u64().is_some());
+    assert!(stage["execute_ms"].as_u64().is_some());
+    assert!(stage["encode_ms"].as_u64().is_some());
 }
 
 #[tokio::test]

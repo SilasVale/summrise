@@ -28,6 +28,22 @@ impl Runs {
     /// can be answered before the command finishes. Every refusal (validation, cwd, key, spawn)
     /// happens here and leaves no live run behind.
     pub(super) fn accept(&self, request: ExecRequest) -> Result<AcceptDecision, RunsError> {
+        self.accept_controlled(request, None)
+    }
+
+    /// [`Runs::accept`] with a target-side deadline/cancel control: a call that is already
+    /// cancelled or past its deadline is refused before any validation, spawn or reservation, so
+    /// no process and no run id exist (O10 "not-yet-started tool refused").
+    pub(super) fn accept_controlled(
+        &self,
+        request: ExecRequest,
+        control: Option<crate::remote::CallControl>,
+    ) -> Result<AcceptDecision, RunsError> {
+        if let Some(control) = control.as_ref() {
+            if control.reason().is_some() || control.deadline_passed(now_ms()) {
+                return Err(RunsError::Cancelled);
+            }
+        }
         validate(&request, &self.limits)?;
         let cwd = files::resolve_dir(
             &self.files_root,
@@ -171,7 +187,17 @@ impl Runs {
             pid,
             stdout_reader,
             stderr_reader,
+            control,
         }))
+    }
+
+    /// The cancel reason a control reports now, if any: an explicit cancel first, then a passed
+    /// deadline. `now_ms` is this device's clock.
+    fn observed_cancel(control: Option<&crate::remote::CallControl>) -> Option<crate::remote::CancelReason> {
+        let control = control?;
+        control
+            .reason()
+            .or_else(|| control.deadline_passed(now_ms()).then_some(crate::remote::CancelReason::Deadline))
     }
 
     /// The blocking half of a run: reap the child (killing its process group on timeout), join the
@@ -190,10 +216,12 @@ impl Runs {
             pid: _pid,
             stdout_reader,
             stderr_reader,
+            control,
         } = run;
 
         let deadline = started + Duration::from_millis(timeout_ms);
         let mut timed_out = false;
+        let mut cancelled: Option<crate::remote::CancelReason> = None;
         let status = loop {
             // Borrow the shared child only for one operation. A shutdown drain takes the same
             // lock between polls, so it can kill a still-live group without owning this worker.
@@ -208,6 +236,10 @@ impl Runs {
             match observed {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) => {
+                    if let Some(reason) = Self::observed_cancel(control.as_ref()) {
+                        cancelled = Some(reason);
+                        break None;
+                    }
                     if Instant::now() >= deadline {
                         timed_out = true;
                         break None;
@@ -225,7 +257,7 @@ impl Runs {
             }
         };
 
-        if timed_out {
+        if timed_out || cancelled.is_some() {
             kill_and_reap(&child);
         }
 
@@ -245,7 +277,11 @@ impl Runs {
             self.live.append_output(&id, &stdout.bytes);
             self.live.append_output(&id, &stderr.bytes);
         };
-        let terminal = if timed_out {
+        let terminal = if cancelled.is_some() {
+            // The caller's deadline or disconnect stopped the run: the process group was killed
+            // above and the live row says so honestly.
+            RunState::Cancelled
+        } else if timed_out {
             RunState::TimedOut
         } else {
             match status {
@@ -299,6 +335,7 @@ impl Runs {
             stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
             truncated: stdout.truncated || stderr.truncated,
             history_recorded,
+            cancelled: cancelled.is_some(),
         }
     }
 }

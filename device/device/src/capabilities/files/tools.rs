@@ -301,6 +301,7 @@ mod write_baseline_tests {
                 store: &self.store,
                 release_version: &self.release.version,
                 baselines: &self.baselines,
+                control: None,
             }
         }
     }

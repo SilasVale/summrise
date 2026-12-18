@@ -222,7 +222,7 @@ mod tools;
 
 #[cfg(test)]
 pub use tools::names;
-pub use tools::{call, owns};
+pub use tools::{call, call_with_control, owns};
 
 #[cfg(all(test, unix))]
 pub(crate) mod open_pipe_fixture {

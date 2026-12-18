@@ -169,6 +169,9 @@ async fn measure_and_record(
                 status: status.as_u16(),
                 bytes: bytes.len() as u64,
                 latency_ms: elapsed_ms,
+                tool: None,
+                cause: None,
+                stages: None,
             },
         )
         .await;

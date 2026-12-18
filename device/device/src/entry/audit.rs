@@ -45,7 +45,88 @@ pub(crate) struct EntryRouteRow<'a> {
     pub(crate) bytes: u64,
     /// How long the upstream exchange took.
     pub(crate) latency_ms: u64,
+    /// The `tools/call` tool name when the route is an MCP forward; absent for other routes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tool: Option<&'a str>,
+    /// The closed failure cause when the attempt failed (`timeout`, `unreachable`, `bad_gateway`,
+    /// `cancelled`); absent on success. A 5xx row without a cause cannot be diagnosed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cause: Option<&'a str>,
+    /// The bounded per-stage timings for an MCP forward attempt (O10); absent on other rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stages: Option<McpStageTimings>,
 }
+
+/// The bounded phase timings of one forwarded MCP call (O10). Every field is milliseconds and
+/// absent when the phase did not apply (a pre-dial refusal has no dial/wait; a fake dialer has no
+/// split connect/wait). One row, no payloads.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub(crate) struct McpStageTimings {
+    /// Gateway: token/credential authentication and scope checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_ms: Option<u64>,
+    /// Gateway: target resolution (device -> peer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lookup_ms: Option<u64>,
+    /// Gateway: child grant and one-shot route preparation, plus route verification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prepare_ms: Option<u64>,
+    /// Gateway: mesh connect (channel open) to the target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) dial_ms: Option<u64>,
+    /// Gateway: frame send and waiting for the target's answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) wait_ms: Option<u64>,
+    /// Gateway: shaping the target answer and writing the audit rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_ms: Option<u64>,
+    /// Target: admission and authorization before the tool is invoked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) admission_ms: Option<u64>,
+    /// Target: the tool execution up to the tool's answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) execute_ms: Option<u64>,
+    /// Target: serializing the answer for the mesh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) encode_ms: Option<u64>,
+}
+
+/// One target-side MCP stage row: how long admission, execution and encoding took, with the
+/// trace, tool, outcome/cause and whether the tool may have run.
+#[derive(Debug, Serialize)]
+pub(crate) struct McpStageRow<'a> {
+    pub(crate) ts_ms: i64,
+    /// Always [`MCP_STAGE_KIND`]; additive to the existing audit rows.
+    pub(crate) kind: &'static str,
+    /// `gateway` or `target`.
+    pub(crate) side: &'static str,
+    pub(crate) trace: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tool: Option<&'a str>,
+    pub(crate) status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cause: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) may_have_run: Option<bool>,
+    pub(crate) total_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) admission_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) execute_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) encode_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lookup_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prepare_ms: Option<u64>,
+}
+
+/// The one additive row kind for target-side (and pre-dial gateway) stage timings.
+pub(crate) const MCP_STAGE_KIND: &str = "mcp_stage";
 
 /// The facts one ingress row names, before bounding.
 pub(crate) struct Ingress<'a> {
@@ -61,6 +142,12 @@ pub(crate) struct Ingress<'a> {
     pub(crate) bytes: u64,
     /// How long the upstream exchange took.
     pub(crate) latency_ms: u64,
+    /// The `tools/call` tool name, when the route is an MCP forward.
+    pub(crate) tool: Option<&'a str>,
+    /// The closed failure cause, when the attempt failed.
+    pub(crate) cause: Option<&'a str>,
+    /// The bounded per-stage timings, when recorded.
+    pub(crate) stages: Option<McpStageTimings>,
 }
 
 /// Write the entry's one ingress row for a relayed request.
@@ -70,7 +157,7 @@ pub(crate) struct Ingress<'a> {
 /// exception to "bound, never refuse": it is the join key, so a row that could not carry it
 /// exactly would be worse than no row.
 pub(crate) async fn record(audit: &Audit, ingress: Ingress<'_>) -> bool {
-    record_route(
+    record_route_with(
         audit,
         ingress.request_id,
         ingress.target,
@@ -78,6 +165,9 @@ pub(crate) async fn record(audit: &Audit, ingress: Ingress<'_>) -> bool {
         ingress.status,
         ingress.bytes,
         ingress.latency_ms,
+        ingress.tool,
+        ingress.cause,
+        ingress.stages,
     )
     .await
 }
@@ -93,6 +183,34 @@ pub(crate) async fn record_route(
     bytes: u64,
     latency_ms: u64,
 ) -> bool {
+    record_route_with(
+        audit,
+        request_id,
+        target,
+        route,
+        status,
+        bytes,
+        latency_ms,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_route_with(
+    audit: &Audit,
+    request_id: &str,
+    target: &str,
+    route: &str,
+    status: u16,
+    bytes: u64,
+    latency_ms: u64,
+    tool: Option<&str>,
+    cause: Option<&str>,
+    stages: Option<McpStageTimings>,
+) -> bool {
     if !is_request_id(request_id) {
         return false;
     }
@@ -105,8 +223,16 @@ pub(crate) async fn record_route(
         status,
         bytes,
         latency_ms,
+        tool,
+        cause,
+        stages,
     };
     audit.record_entry_route(&row).await
+}
+
+/// Write one `mcp_stage` row (target phase timings, or a gateway pre-dial failure).
+pub(crate) async fn record_stages(audit: &Audit, row: &McpStageRow<'_>) -> bool {
+    audit.record_stage(row).await
 }
 
 /// Exactly 32 lowercase hex: the wire's request id, which both rows join on.
@@ -163,6 +289,9 @@ mod tests {
             status: 200,
             bytes: 42,
             latency_ms: 3,
+            tool: None,
+            cause: None,
+            stages: None,
         }
     }
 

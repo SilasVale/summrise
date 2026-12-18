@@ -42,7 +42,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
@@ -391,6 +391,10 @@ pub(crate) struct Dialed {
     pub(crate) direct: bool,
     /// The answer frame's payload, today's `{id,result|error}` shape.
     pub(crate) answer: Value,
+    /// Milliseconds spent opening the mesh channel (peer lookup and dial), when measured.
+    pub(crate) connect_ms: Option<u64>,
+    /// Milliseconds spent sending the request frame and waiting for the answer, when measured.
+    pub(crate) wait_ms: Option<u64>,
 }
 
 /// One opened stream dial (C5a-S3): the split channel to the target that admitted
@@ -587,6 +591,9 @@ impl Dialer {
             envelope: route.clone(),
             subkey: route_subkey.cloned(),
         };
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let deadline_ms = crate::entry::mcp::forward::forward_deadline_ms(&mcp, now_ms)
+            .min(now_ms.saturating_add(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)));
         let payload = crate::entry::mcp::forward::grant_frame_payload(
             &mcp,
             grant,
@@ -594,6 +601,7 @@ impl Dialer {
             &issued,
             trace,
             frame_id,
+            Some(deadline_ms),
         )
         .map_err(|_| DialError::UnexpectedAnswer)?;
         self.dial_entry_payload_timed(route, key, frame_id, payload, answer_timeout)
@@ -623,6 +631,9 @@ impl Dialer {
             envelope: route.clone(),
             subkey: route_subkey.cloned(),
         };
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let deadline_ms = crate::entry::mcp::forward::forward_deadline_ms(&mcp, now_ms)
+            .min(now_ms.saturating_add(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)));
         let payload = crate::entry::mcp::forward::principal_frame_payload(
             &mcp,
             principal,
@@ -630,6 +641,7 @@ impl Dialer {
             &issued,
             trace,
             frame_id,
+            Some(deadline_ms),
         )
         .map_err(|_| DialError::UnexpectedAnswer)?;
         self.dial_entry_payload_timed(route, key, frame_id, payload, answer_timeout)
@@ -666,9 +678,11 @@ impl Dialer {
         payload: Value,
         answer_timeout: Duration,
     ) -> Result<Dialed, DialError> {
+        let connect_started = std::time::Instant::now();
         let (mut channel, peer_id) = self
             .open_channel_for_route(route, key, "mcp", false)
             .await?;
+        let connect_ms = Some(u64::try_from(connect_started.elapsed().as_millis()).unwrap_or(u64::MAX));
         self.next_frame = self.next_frame.saturating_add(1);
         let direct = channel.is_direct();
         let request = Frame {
@@ -676,6 +690,7 @@ impl Dialer {
             id: frame_id,
             payload,
         };
+        let wait_started = std::time::Instant::now();
         channel
             .send_frame(&request)
             .await
@@ -684,6 +699,7 @@ impl Dialer {
             .await
             .map_err(|_| DialError::Timeout)?
             .map_err(DialError::Session)?;
+        let wait_ms = Some(u64::try_from(wait_started.elapsed().as_millis()).unwrap_or(u64::MAX));
         if answer.kind != Kind::Res {
             return Err(DialError::UnexpectedAnswer);
         }
@@ -691,6 +707,8 @@ impl Dialer {
             peer_id,
             direct,
             answer: answer.payload,
+            connect_ms,
+            wait_ms,
         })
     }
 
@@ -950,9 +968,11 @@ impl Dialer {
         ingress: bool,
         answer_timeout: Duration,
     ) -> Result<Dialed, DialError> {
+        let connect_started = std::time::Instant::now();
         let (mut channel, peer_id) = self
             .open_channel_for_route(route, key, call, ingress)
             .await?;
+        let connect_ms = Some(u64::try_from(connect_started.elapsed().as_millis()).unwrap_or(u64::MAX));
         let direct = channel.is_direct();
 
         // Today's `{id,mcp,grant}` plus the optional `route` member; an absent grant is omitted,
@@ -998,6 +1018,7 @@ impl Dialer {
             id: frame_id,
             payload: Value::Object(payload),
         };
+        let wait_started = std::time::Instant::now();
         channel
             .send_frame(&request)
             .await
@@ -1006,6 +1027,7 @@ impl Dialer {
             .await
             .map_err(|_| DialError::Timeout)?
             .map_err(DialError::Session)?;
+        let wait_ms = Some(u64::try_from(wait_started.elapsed().as_millis()).unwrap_or(u64::MAX));
         if answer.kind != Kind::Res {
             return Err(DialError::UnexpectedAnswer);
         }
@@ -1013,6 +1035,8 @@ impl Dialer {
             peer_id,
             direct,
             answer: answer.payload,
+            connect_ms,
+            wait_ms,
         })
     }
 }
@@ -1339,6 +1363,9 @@ pub(crate) async fn serve(
     let revocations = server.revocations().clone();
     let filter: summrise_mesh::PeerFilter =
         std::sync::Arc::new(move |peer: &str| !revocations.is_revoked(peer));
+    // One in-flight call registry per served mesh session, so an explicit cancel arriving on a
+    // different channel (or a channel close) can reach the running call's `CallControl` (O10).
+    let calls = Arc::new(CallRegistry::default());
     half.serve_with_cap_and_filter(
         HANDSHAKE_TIMEOUT,
         filter,
@@ -1346,7 +1373,8 @@ pub(crate) async fn serve(
             let server = server.clone();
             let device_id = device_id.clone();
             let key = key;
-            async move { handle_channel(&server, &key, &device_id, peer, channel).await }
+            let calls = Arc::clone(&calls);
+            async move { handle_channel(&server, &key, &device_id, peer, channel, calls).await }
         },
         summrise_mesh::MAX_SERVED_SESSIONS,
     )
@@ -1364,6 +1392,7 @@ async fn handle_channel(
     device_id: &str,
     peer: String,
     channel: Channel,
+    calls: Arc<CallRegistry>,
 ) {
     // A revoked peer is closed at handler entry, before any frame is read: the channel is
     // authenticated but the identity behind it is revoked, and nothing it sends is worth parsing.
@@ -1385,6 +1414,10 @@ async fn handle_channel(
     // the channel ends (the entry went away mid-stream).
     let mut producers: HashMap<u64, (JoinHandle<()>, Arc<std::sync::atomic::AtomicBool>)> =
         HashMap::new();
+    // Channel close is the caller-disconnect signal: every in-flight generic call observes it and
+    // cancels its tool; a group-RPC handler is dropped so the forward to the target is cancelled
+    // and the target sees its channel close (O10).
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
     while let Ok(frame) = recv_half.recv_frame().await {
         producers.retain(|_, (handle, _)| !handle.is_finished());
         match frame.kind {
@@ -1398,8 +1431,18 @@ async fn handle_channel(
                 let frame_id = frame.id;
                 let peer = peer.clone();
                 let send = Arc::clone(&send);
+                let mut closed = closed_rx.clone();
                 tokio::spawn(async move {
-                    let reply = answer_hostless_frame(&peer, &payload).await;
+                    let reply = tokio::select! {
+                        reply = answer_hostless_frame(&peer, &payload) => reply,
+                        _ = async {
+                            while closed.changed().await.is_ok() {
+                                if *closed.borrow() {
+                                    return;
+                                }
+                            }
+                        } => return,
+                    };
                     let response = Frame {
                         kind: Kind::Res,
                         id: frame_id,
@@ -1413,11 +1456,54 @@ async fn handle_channel(
             // mixed one) is answered here and never reaches stream/MCP admission, the audit
             // log or `remote::admit`. The peer is the channel's authenticated identity.
             Kind::Req if is_group_payload(&frame.payload) => {
-                let reply = answer_group_frame(&peer, &frame.payload).await;
+                let payload = frame.payload.clone();
+                let frame_id = frame.id;
+                let peer = peer.clone();
+                let send = Arc::clone(&send);
+                let mut closed = closed_rx.clone();
+                tokio::spawn(async move {
+                    // A caller that disconnected mid-RPC gets no answer; dropping this future
+                    // cancels the forward it was awaiting (and the target sees its channel close).
+                    let reply = tokio::select! {
+                        reply = answer_group_frame(&peer, &payload) => reply,
+                        _ = async {
+                            while closed.changed().await.is_ok() {
+                                if *closed.borrow() {
+                                    return;
+                                }
+                            }
+                        } => return,
+                    };
+                    let response = Frame {
+                        kind: Kind::Res,
+                        id: frame_id,
+                        payload: reply,
+                    };
+                    let _ = send.lock().await.send_frame(&response).await;
+                });
+            }
+            // An explicit best-effort cancel frame: `{id, cancel: {trace, reason?}}`. It is not an
+            // MCP call and needs no grant: it can only stop work a caller already started, and the
+            // trace is a 128-bit unguessable join key. A cancel for an unknown or finished trace
+            // answers `cancelled: false`, so a caller can tell a hit from a miss.
+            Kind::Req if frame.payload.get("cancel").is_some() => {
+                let cancel = frame.payload.get("cancel");
+                let trace = cancel
+                    .and_then(|cancel| cancel.get("trace"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let reason = match cancel.and_then(|cancel| cancel.get("reason")).and_then(Value::as_str) {
+                    Some("disconnect") => remote::CancelReason::CallerDisconnected,
+                    _ => remote::CancelReason::CallerCancelled,
+                };
+                let cancelled = calls.cancel(trace, reason);
                 let response = Frame {
                     kind: Kind::Res,
                     id: frame.id,
-                    payload: reply,
+                    payload: serde_json::json!({
+                        "id": frame.id,
+                        "result": { "cancelled": cancelled, "trace": trace },
+                    }),
                 };
                 if send.lock().await.send_frame(&response).await.is_err() {
                     break;
@@ -1484,41 +1570,59 @@ async fn handle_channel(
                 }
             }
             Kind::Req => {
-                // The route is a member of the payload this transport authenticated, so it is read
-                // here with the peer the channel proved. S5 P4 retired `SUMMRISE_P5_MESH`: a frame
-                // carrying a route binds it (and a bad or foreign route is refused), always.
-                let route = frame.payload.get("route").map(|value| RouteDoor {
-                    route: value,
-                    peer: &peer,
-                    pin: crate::node::current_pin(),
+                // Each generic request runs in its own task so the receive loop keeps reading: it
+                // sees the channel close (caller disconnect) and an explicit cancel frame while a
+                // long tool still executes, and can cancel that tool's control (O10). Every reply
+                // echoes the frame id, so concurrent answers stay correlated.
+                let payload = frame.payload.clone();
+                let frame_id = frame.id;
+                let server = server.clone();
+                let device_id = device_id.to_owned();
+                let peer = peer.clone();
+                let key = *key;
+                let send = Arc::clone(&send);
+                let calls = Arc::clone(&calls);
+                let closed = closed_rx.clone();
+                tokio::spawn(async move {
+                    // The route is a member of the payload this transport authenticated, so it is
+                    // read here with the peer the channel proved. S5 P4 retired `SUMMRISE_P5_MESH`:
+                    // a frame carrying a route binds it (and a bad or foreign route is refused),
+                    // always.
+                    let route = payload.get("route").map(|value| RouteDoor {
+                        route: value,
+                        peer: &peer,
+                        pin: crate::node::current_pin(),
+                    });
+                    // The principal door is built here, once, from the process facts a test cannot
+                    // inject through the frame: the target this device serves, the boot's pin and
+                    // the replay log. S5 P4 retired `SUMMRISE_C1_VERIFY`: the principal credential
+                    // is verified, always.
+                    let target = format!("mcp:{device_id}");
+                    let principal =
+                        remote::PrincipalDoor::new(&target, server.principal_replay(), Some(key));
+                    let mut closed = Some(closed);
+                    let Some(reply) = answer_inner(
+                        &server,
+                        &key,
+                        &device_id,
+                        &peer,
+                        &payload,
+                        route.as_ref(),
+                        Some(&principal),
+                        Some(&calls),
+                        closed.as_mut(),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let response = Frame {
+                        kind: Kind::Res,
+                        id: frame_id,
+                        payload: reply,
+                    };
+                    let _ = send.lock().await.send_frame(&response).await;
                 });
-                // The principal door is built here, once, from the process facts a test cannot inject
-                // through the frame: the target this device serves, the boot's pin and the replay log.
-                // S5 P4 retired `SUMMRISE_C1_VERIFY`: the principal credential is verified, always.
-                let target = format!("mcp:{device_id}");
-                let principal =
-                    remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key));
-                let Some(reply) = answer(
-                    server,
-                    key,
-                    device_id,
-                    &peer,
-                    &frame.payload,
-                    route.as_ref(),
-                    Some(&principal),
-                )
-                .await
-                else {
-                    continue;
-                };
-                let response = Frame {
-                    kind: Kind::Res,
-                    id: frame.id,
-                    payload: reply,
-                };
-                if send.lock().await.send_frame(&response).await.is_err() {
-                    break;
-                }
             }
             // Any other frame is ignored rather than refused: the session's own
             // frames (a challenge, a hello, a response) are the transport's
@@ -1526,8 +1630,10 @@ async fn handle_channel(
             _ => {}
         }
     }
-    // The channel ended: cancel every producer so each writes its audit end
-    // instead of hanging on a write half nobody reads.
+    // The channel ended: signal the in-flight calls first so a running tool cancels itself
+    // (caller disconnect, O10), then cancel every producer so each writes its audit end instead
+    // of hanging on a write half nobody reads.
+    let _ = closed_tx.send(true);
     for (_, cancelled) in producers.values() {
         cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -1536,10 +1642,69 @@ async fn handle_channel(
     }
 }
 
+/// How long a cancelled asynchronous tool gets to stop cleanly (e.g. `runs.exec` killing its
+/// process group and returning its structured cancel) before the target answers anyway. The class
+/// table leaves 5 s between the tool budget and the gateway's answer wait; 2 s fits inside it.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// The in-flight forwarded calls on one served mesh session, keyed by their 32-hex trace, so an
+/// explicit cancel frame (or a test) can reach the running call's [`remote::CallControl`].
+#[derive(Default)]
+struct CallRegistry {
+    calls: Mutex<HashMap<String, remote::CallControl>>,
+}
+
+impl CallRegistry {
+    fn insert(&self, trace: &str, control: remote::CallControl) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.insert(trace.to_owned(), control);
+        }
+    }
+
+    fn remove(&self, trace: &str) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.remove(trace);
+        }
+    }
+
+    /// Cancel the call with `trace`; returns whether a live call was found. A finished or unknown
+    /// trace is `false`, never an error.
+    fn cancel(&self, trace: &str, reason: remote::CancelReason) -> bool {
+        let control = self
+            .calls
+            .lock()
+            .ok()
+            .and_then(|calls| calls.get(trace).cloned());
+        match control {
+            Some(control) => {
+                control.cancel(reason);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Wait until the caller's mesh channel reports closed; pending forever when there is no channel
+/// watcher (the direct test seam).
+async fn channel_closed(closed: Option<&mut tokio::sync::watch::Receiver<bool>>) {
+    match closed {
+        Some(receiver) => {
+            while receiver.changed().await.is_ok() {
+                if *receiver.borrow() {
+                    return;
+                }
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 /// Admit one request frame's grant and run its request, or answer the refusal.
 ///
 /// `None` means the payload was not a remote frame at all, so there is nothing to correlate an
-/// answer with; the connection stays open for the next frame.
+/// answer with; the connection stays open for the next frame. This is the test seam; the served
+/// channel calls [`answer_inner`] with its close watcher and in-flight registry.
 async fn answer(
     server: &DeviceServer,
     key: &VerifyingKey,
@@ -1549,6 +1714,26 @@ async fn answer(
     route: Option<&RouteDoor<'_>>,
     principal: Option<&remote::PrincipalDoor<'_>>,
 ) -> Option<Value> {
+    answer_inner(
+        server, key, device_id, peer, payload, route, principal, None, None,
+    )
+    .await
+}
+
+/// [`answer`] with the served channel's close watcher and in-flight call registry (O10).
+#[allow(clippy::too_many_arguments)]
+async fn answer_inner(
+    server: &DeviceServer,
+    key: &VerifyingKey,
+    device_id: &str,
+    peer: &str,
+    payload: &Value,
+    route: Option<&RouteDoor<'_>>,
+    principal: Option<&remote::PrincipalDoor<'_>>,
+    calls: Option<&Arc<CallRegistry>>,
+    mut closed: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> Option<Value> {
+    let admission_started = Instant::now();
     let frame: RemoteFrame = match serde_json::from_value(payload.clone()) {
         Ok(frame) => frame,
         Err(error) => {
@@ -1668,12 +1853,149 @@ async fn answer(
         // The mesh carries MCP exchanges only; a frame without one is malformed for this transport.
         return None;
     };
-    let response = server.handle(mcp, caller).await;
+    let admission_ms = elapsed_ms(admission_started);
+    // The target-side deadline/cancel control (O10). The gateway's answer-wait end rides in the
+    // frame; an older gateway sends none and the class budget is derived from the request. The
+    // tool budget inside the target is always below the gateway's wait, so a structured
+    // timeout/cancel reaches the gateway before it would give up — never a 502 while the tool runs.
+    let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+    let frame_deadline = payload.get("deadline_ms").and_then(Value::as_u64);
+    let deadline_ms =
+        crate::entry::mcp::forward::target_execution_deadline_ms(mcp, frame_deadline, now_ms);
+    let control = remote::CallControl::new(deadline_ms);
+    let trace = frame.trace.clone().filter(|trace| !trace.is_empty());
+    if let (Some(calls), Some(trace)) = (calls, trace.as_deref()) {
+        calls.insert(trace, control.clone());
+    }
+    let execute_started = Instant::now();
+    let tool_started;
+    let response = if let Some(reason) = control
+        .reason()
+        .or_else(|| control.deadline_passed(now_ms).then_some(remote::CancelReason::Deadline))
+    {
+        // The deadline passed before the tool started (or a cancel beat the dispatch): refuse
+        // honestly without running anything.
+        tool_started = false;
+        remote::cancelled_answer(
+            mcp,
+            tool.as_deref(),
+            trace.as_deref(),
+            device_id,
+            reason,
+            false,
+            json!({ "tool_started": false }),
+        )
+    } else {
+        // Arm the deadline timer: one sleep until the target's tool deadline, then cancel.
+        let timer = {
+            let control = control.clone();
+            let wait = Duration::from_millis(deadline_ms.saturating_sub(now_ms));
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                control.cancel(remote::CancelReason::Deadline);
+            })
+        };
+        let handle = server.handle_controlled(mcp, caller, Some(control.clone()));
+        tokio::pin!(handle);
+        let mut finished: Option<Value> = None;
+        let mut cancel_reason: Option<remote::CancelReason> = None;
+        tokio::select! {
+            response = &mut handle => finished = Some(response),
+            reason = control.cancelled() => cancel_reason = Some(reason),
+            _ = channel_closed(closed.as_deref_mut()) => {
+                control.cancel(remote::CancelReason::CallerDisconnected);
+                cancel_reason = Some(remote::CancelReason::CallerDisconnected);
+            }
+        }
+        if let Some(reason) = cancel_reason {
+            // Give the tool a bounded grace to stop cleanly: `runs.exec` kills its process group
+            // and returns its structured cancel with the run id; a tool that cannot stop is
+            // answered with the structured timeout/cancel below while it is dropped.
+            match tokio::time::timeout(CANCEL_GRACE, &mut handle).await {
+                Ok(response) => finished = Some(response),
+                Err(_) => {
+                    let _ = reason;
+                }
+            }
+        }
+        timer.abort();
+        tool_started = true;
+        match finished {
+            Some(response) => response,
+            None => {
+                let reason = control
+                    .reason()
+                    .unwrap_or(remote::CancelReason::Deadline);
+                remote::cancelled_answer(
+                    mcp,
+                    tool.as_deref(),
+                    trace.as_deref(),
+                    device_id,
+                    reason,
+                    true,
+                    json!({ "tool_started": true }),
+                )
+            }
+        }
+    };
+    let execute_ms = elapsed_ms(execute_started);
+    let encode_started = Instant::now();
+    // The answer is serialized once more when the mesh frame is written; measuring one encoding
+    // pass keeps the stage honest without changing the wire.
+    let _ = serde_json::to_vec(&response);
+    let encode_ms = elapsed_ms(encode_started);
+    if let (Some(calls), Some(trace)) = (calls, trace.as_deref()) {
+        calls.remove(trace);
+    }
+    if let Some(trace) = trace.as_deref() {
+        let outcome = response.get("result").or_else(|| response.get("error"));
+        let code = outcome
+            .and_then(|outcome| outcome.get("structuredContent"))
+            .and_then(|data| data.get("code"))
+            .or_else(|| {
+                outcome
+                    .and_then(|outcome| outcome.get("data"))
+                    .and_then(|data| data.get("code"))
+            })
+            .and_then(Value::as_str);
+        let cause = match code {
+            Some("timeout") => Some("timeout"),
+            Some("cancelled") => Some("cancelled"),
+            _ => None,
+        };
+        server
+            .record_target_stage(&crate::entry::audit::McpStageRow {
+                ts_ms: crate::http::now_ms(),
+                kind: crate::entry::audit::MCP_STAGE_KIND,
+                side: "target",
+                trace,
+                target: Some(device_id),
+                tool: tool.as_deref(),
+                status: 200,
+                cause,
+                may_have_run: Some(tool_started),
+                total_ms: admission_ms
+                    .saturating_add(execute_ms)
+                    .saturating_add(encode_ms),
+                admission_ms: Some(admission_ms),
+                execute_ms: Some(execute_ms),
+                encode_ms: Some(encode_ms),
+                auth_ms: None,
+                lookup_ms: None,
+                prepare_ms: None,
+            })
+            .await;
+    }
     if response.get("error").is_some() {
         Some(json!({ "id": frame.id, "error": response }))
     } else {
         Some(json!({ "id": frame.id, "result": response }))
     }
+}
+
+/// Milliseconds as `u64` (saturating).
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Start the mesh link: join, serve, and re-join on failure until the task is aborted.

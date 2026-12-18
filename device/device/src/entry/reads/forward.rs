@@ -360,6 +360,9 @@ async fn record_attempt(
             status,
             bytes,
             latency_ms,
+            tool: None,
+            cause: None,
+            stages: None,
         },
     )
     .await;

@@ -75,6 +75,9 @@ pub struct Ctx<'a> {
     pub store: &'a crate::store::Store,
     /// The release version the health answer reports.
     pub release_version: &'a str,
+    /// The target-side deadline/cancel control for a forwarded MCP call (O10); `None` on local
+    /// doors and in tests. A capability that can be cancelled (`runs.exec`) consults it.
+    pub control: Option<&'a crate::remote::CallControl>,
 }
 
 /// Whether a migrated capability declares `tool`.
@@ -139,7 +142,7 @@ pub async fn call(
         return monitor::call(ctx.monitor, tool, arguments).await;
     }
     if runs::owns(tool) {
-        return runs::call(ctx.runs, tool, arguments).await;
+        return runs::call_with_control(ctx.runs, tool, arguments, ctx.control).await;
     }
     if system::owns(tool) {
         return system::call(tool, arguments).await;

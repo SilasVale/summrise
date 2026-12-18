@@ -102,6 +102,11 @@ pub struct ExecResult {
     /// Whether the history row was written. A false means the command ran and was captured but its
     /// row could not be appended; the failure is in `<data>/events.jsonl` as `runs_history_failed`.
     pub history_recorded: bool,
+    /// Whether the caller's deadline/disconnect cancelled the run: the process group was killed
+    /// and the live state is `cancelled`. Additive and omitted when false, so every existing wire
+    /// result is byte-identical.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 /// What the executor's keyed entry point returns.

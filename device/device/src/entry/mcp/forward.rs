@@ -37,6 +37,32 @@ pub(crate) const MCP_LONG_BUDGET: Duration = Duration::from_secs(630);
 /// The margin the host keeps below the caller's budget so the answer still crosses the
 /// member → host hop (and the page's own wait) before the caller's timeout fires.
 const DIAL_BUDGET_MARGIN: Duration = Duration::from_secs(5);
+/// The target must have returned its answer this long before the gateway's answer wait ends, so
+/// encoding and the return hop fit inside the class budget.
+pub(crate) const TARGET_RETURN_MARGIN_MS: u64 = 500;
+
+/// Which deadline class one MCP request falls in (O10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallClass {
+    /// A non-`tools/call` request (`initialize`, `tools/list`, `ping`): 30 s gateway / 25 s target
+    /// return / 20 s tool budget.
+    Short,
+    /// An ordinary `tools/call`: 60 s gateway / 55 s target return / 50 s tool budget.
+    Call,
+    /// A `runs.*` call: 630 s gateway / 625 s target return / 620 s tool budget.
+    Runs,
+}
+
+impl CallClass {
+    /// The closed class name in stage/audit rows.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            CallClass::Short => "short",
+            CallClass::Call => "ordinary",
+            CallClass::Runs => "runs",
+        }
+    }
+}
 
 /// Mint one 32-hex trace for a forward attempt (the join key shared by the ingress row, the
 /// frame and the target audit pair).
@@ -49,9 +75,19 @@ pub(crate) fn mint_trace() -> String {
 /// the page's margin). Both ends of the group hop use this one rule: the member → host client
 /// (`http::group_client::mcp_budget`) and the host → target dial wait below.
 pub(crate) fn call_budget(mcp: &Value) -> Duration {
+    match call_class(mcp) {
+        CallClass::Short => MCP_SHORT_BUDGET,
+        CallClass::Call => MCP_CALL_BUDGET,
+        CallClass::Runs => MCP_LONG_BUDGET,
+    }
+}
+
+/// The deadline class of one MCP request: 30 s for a non-`tools/call`, 60 s for an ordinary
+/// `tools/call`, 630 s for `runs.*` (the design §6.5 class table).
+pub(crate) fn call_class(mcp: &Value) -> CallClass {
     let method = mcp.get("method").and_then(Value::as_str).unwrap_or("");
     if method != "tools/call" {
-        return MCP_SHORT_BUDGET;
+        return CallClass::Short;
     }
     let tool = mcp
         .get("params")
@@ -59,10 +95,50 @@ pub(crate) fn call_budget(mcp: &Value) -> Duration {
         .and_then(Value::as_str)
         .unwrap_or("");
     if tool.starts_with("runs.") {
-        MCP_LONG_BUDGET
+        CallClass::Runs
     } else {
-        MCP_CALL_BUDGET
+        CallClass::Call
     }
+}
+
+/// The most a target may spend executing the tool inside its own budget, by class: 20 s / 50 s /
+/// 620 s. The target returns its result or a structured timeout by this point, never after the
+/// gateway's answer wait.
+pub(crate) fn tool_budget(mcp: &Value) -> Duration {
+    match call_class(mcp) {
+        CallClass::Short => Duration::from_secs(20),
+        CallClass::Call => Duration::from_secs(50),
+        CallClass::Runs => Duration::from_secs(620),
+    }
+}
+
+/// The target's execution deadline for one request, in Unix milliseconds.
+///
+/// `frame_deadline_ms` is the absolute deadline the gateway put in the forwarded frame (its answer
+/// wait end); an older gateway sends none and the target derives the return point from the class
+/// table. The tool budget is the tighter bound in the normal case: 20/50/620 s inside a
+/// 25/55/625 s return point. A late-arriving call whose deadline already passed gets a deadline in
+/// the past and is refused without running.
+pub(crate) fn target_execution_deadline_ms(
+    mcp: &Value,
+    frame_deadline_ms: Option<u64>,
+    now_ms: u64,
+) -> u64 {
+    let tool_budget_ms = u64::try_from(tool_budget(mcp).as_millis()).unwrap_or(u64::MAX);
+    let derived = now_ms.saturating_add(tool_budget_ms);
+    match frame_deadline_ms {
+        Some(deadline) => derived.min(deadline.saturating_sub(TARGET_RETURN_MARGIN_MS)),
+        None => derived.min(
+            now_ms.saturating_add(
+                u64::try_from(dial_wait(mcp).as_millis()).unwrap_or(u64::MAX),
+            ),
+        ),
+    }
+}
+
+/// The absolute deadline one forward frame carries: the gateway's answer-wait end.
+pub(crate) fn forward_deadline_ms(mcp: &Value, now_ms: u64) -> u64 {
+    now_ms.saturating_add(u64::try_from(dial_wait(mcp).as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The host → target dial answer wait for one request: the request's own [`call_budget`] less
@@ -98,6 +174,7 @@ pub(crate) fn grant_frame_payload(
     route: &IssuedRoute,
     trace: &str,
     frame_id: u64,
+    deadline_ms: Option<u64>,
 ) -> Result<Value, serde_json::Error> {
     let mut payload = Map::new();
     payload.insert(
@@ -111,6 +188,9 @@ pub(crate) fn grant_frame_payload(
     }
     payload.insert("route".to_owned(), route_value(route)?);
     payload.insert("trace".to_owned(), Value::String(trace.to_owned()));
+    if let Some(deadline_ms) = deadline_ms {
+        payload.insert("deadline_ms".to_owned(), Value::from(deadline_ms));
+    }
     let _ = frame_id;
     Ok(Value::Object(payload))
 }
@@ -127,7 +207,8 @@ pub(crate) fn read_frame_payload(
     frame_id: u64,
     read_route: &str,
 ) -> Result<Value, serde_json::Error> {
-    let mut payload = grant_frame_payload(mcp, grant, grant_subkey, route, trace, frame_id)?;
+    let mut payload =
+        grant_frame_payload(mcp, grant, grant_subkey, route, trace, frame_id, None)?;
     if let Some(member) = payload.as_object_mut() {
         member.insert(
             "read".to_owned(),
@@ -145,6 +226,7 @@ pub(crate) fn principal_frame_payload(
     route: &IssuedRoute,
     trace: &str,
     frame_id: u64,
+    deadline_ms: Option<u64>,
 ) -> Result<Value, serde_json::Error> {
     let mut payload = Map::new();
     payload.insert(
@@ -158,6 +240,9 @@ pub(crate) fn principal_frame_payload(
     }
     payload.insert("route".to_owned(), route_value(route)?);
     payload.insert("trace".to_owned(), Value::String(trace.to_owned()));
+    if let Some(deadline_ms) = deadline_ms {
+        payload.insert("deadline_ms".to_owned(), Value::from(deadline_ms));
+    }
     let _ = frame_id;
     Ok(Value::Object(payload))
 }
@@ -198,6 +283,19 @@ pub(crate) enum ForwardError {
     /// The peer answered a shape that is not one `{id, result|error}` envelope: one ingress row at
     /// 502, closed `bad_gateway`.
     BadAnswer,
+    /// The target did not answer before the gateway's answer wait ended: the call is answered as a
+    /// structured 504 timeout (never a 502 while the tool may still be running), and the client
+    /// sees an MCP timeout result naming the machine and whether the tool may have run.
+    TargetTimeout,
+}
+
+/// Why one mesh dial did not produce an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialFailure {
+    /// The answer wait expired: the target may still be executing the tool.
+    Timeout,
+    /// The channel could not open, send, or closed before an answer.
+    Unreachable,
 }
 
 /// What one dial returned, as the shared forward path sees it.
@@ -205,6 +303,12 @@ pub(crate) enum ForwardError {
 pub(crate) struct Dialed {
     /// The raw `{id, result|error}` payload from the peer.
     pub payload: Value,
+    /// Gateway stage: milliseconds spent opening the mesh channel (peer lookup/dial), when the
+    /// dialer measured it.
+    pub connect_ms: Option<u64>,
+    /// Gateway stage: milliseconds spent sending the frame and waiting for the answer, when the
+    /// dialer measured it.
+    pub wait_ms: Option<u64>,
 }
 
 /// The mesh dial seam: open one unary channel, send one grant- or principal-authority frame, and
@@ -224,7 +328,7 @@ pub(crate) trait GrantDialer: Send + Sync {
         mcp: Value,
         trace: &str,
         answer_timeout: Duration,
-    ) -> Result<Dialed, ()>;
+    ) -> Result<Dialed, DialFailure>;
 
     /// Dial one target with the portable principal credential and the one-shot route.
     async fn dial_principal(
@@ -236,7 +340,7 @@ pub(crate) trait GrantDialer: Send + Sync {
         mcp: Value,
         trace: &str,
         answer_timeout: Duration,
-    ) -> Result<Dialed, ()>;
+    ) -> Result<Dialed, DialFailure>;
 }
 
 /// One forward attempt: its trace, target, route id and audit facts.
@@ -244,6 +348,29 @@ pub(crate) trait GrantDialer: Send + Sync {
 /// The attempt is created immediately before the dial (after every pre-dial refusal and budget
 /// check). [`Attempt::finish`] writes exactly one `entry_route` row and one `mcp` audit row, so a
 /// handler cannot write two ingress rows or drop the pair.
+/// The gateway phases that ran before the dial, measured by the aggregate door so the ingress row
+/// carries one end-to-end breakdown (O10).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GatewayPreStages {
+    /// Token/credential authentication and scope checks.
+    pub(crate) auth_ms: u64,
+    /// Target resolution (device -> peer).
+    pub(crate) lookup_ms: u64,
+    /// Child grant and one-shot route preparation, plus route verification.
+    pub(crate) prepare_ms: u64,
+}
+
+/// The gateway phases measured around the dial itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ForwardTiming {
+    /// Mesh connect (channel open), when the dialer measured it.
+    pub(crate) dial_ms: Option<u64>,
+    /// Frame send and answer wait, when the dialer measured it.
+    pub(crate) wait_ms: Option<u64>,
+    /// Shaping the answer and writing the audit rows.
+    pub(crate) response_ms: u64,
+}
+
 pub(crate) struct Attempt<'a> {
     /// The 32-hex trace minted for this attempt.
     pub(crate) trace: String,
@@ -258,6 +385,7 @@ pub(crate) struct Attempt<'a> {
     tool: Option<&'a str>,
     actor: Option<&'a str>,
     started: Instant,
+    pre: Option<GatewayPreStages>,
 }
 
 impl<'a> Attempt<'a> {
@@ -284,7 +412,14 @@ impl<'a> Attempt<'a> {
             tool,
             actor,
             started: Instant::now(),
+            pre: None,
         }
+    }
+
+    /// Attach the pre-dial phases measured by the aggregate door.
+    pub(crate) fn with_pre(mut self, pre: GatewayPreStages) -> Self {
+        self.pre = Some(pre);
+        self
     }
 
     /// Write the one ingress row and the paired `mcp` audit row.
@@ -292,7 +427,35 @@ impl<'a> Attempt<'a> {
     /// `bytes` is the response body length (`0` on a dial failure); `detail` is the console's
     /// bounded reason where one exists. Never fails the caller: audit loss is not a retry reason.
     pub(crate) async fn finish(self, status: u16, bytes: u64, detail: Option<&str>) {
+        self.finish_with(status, bytes, detail, None, None).await;
+    }
+
+    /// [`Attempt::finish`] with the closed failure cause and the O10 stage timings: the ingress row
+    /// carries `tool`, `cause` and the per-phase milliseconds, so a 5xx/timeout is diagnosable from
+    /// the same row a reader already joins on `trace`.
+    pub(crate) async fn finish_with(
+        self,
+        status: u16,
+        bytes: u64,
+        detail: Option<&str>,
+        cause: Option<&str>,
+        timing: Option<ForwardTiming>,
+    ) {
         let latency_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let stages = timing.map(|timing| {
+            let pre = self.pre.unwrap_or_default();
+            crate::entry::audit::McpStageTimings {
+                auth_ms: self.pre.map(|_| pre.auth_ms),
+                lookup_ms: self.pre.map(|_| pre.lookup_ms),
+                prepare_ms: self.pre.map(|_| pre.prepare_ms),
+                dial_ms: timing.dial_ms,
+                wait_ms: timing.wait_ms,
+                response_ms: Some(timing.response_ms),
+                admission_ms: None,
+                execute_ms: None,
+                encode_ms: None,
+            }
+        });
         crate::entry::audit::record(
             self.ingress_audit,
             crate::entry::audit::Ingress {
@@ -302,6 +465,9 @@ impl<'a> Attempt<'a> {
                 status,
                 bytes,
                 latency_ms,
+                tool: self.tool,
+                cause,
+                stages,
             },
         )
         .await;
@@ -356,31 +522,6 @@ pub(crate) fn record_denied(
 /// Unwrap one mesh answer, turning a broken envelope into the closed `bad_gateway` refusal.
 pub(crate) fn unwrap_answer(answer: Value) -> Result<Value, ForwardError> {
     unpack_mesh_answer(answer).map_err(|_| ForwardError::BadAnswer)
-}
-
-/// One dial attempt through the seam, returning the unwrapped JSON-RPC body.
-pub(crate) async fn dial_and_unwrap(
-    dialer: &dyn GrantDialer,
-    route: &IssuedRoute,
-    grant: &GrantEnvelope,
-    grant_subkey: Option<&SubkeyCertificate>,
-    mcp: Value,
-    trace: &str,
-    answer_timeout: Duration,
-) -> Result<Value, ForwardError> {
-    let dialed = dialer
-        .dial_grant(
-            &route.envelope,
-            grant,
-            grant_subkey,
-            route.subkey.as_ref(),
-            mcp,
-            trace,
-            answer_timeout,
-        )
-        .await
-        .map_err(|_| ForwardError::Unreachable)?;
-    unwrap_answer(dialed.payload)
 }
 
 /// Check one issued route as a fact before forwarding: signature/epoch/expiry against the pinned
@@ -547,7 +688,7 @@ pub(crate) struct PrincipalCall<'a> {
     pub tool: Option<&'a str>,
 }
 
-/// The closed wire answer for a forward failure.
+/// The closed wire answer for a forward failure with no trace/target context.
 fn failure_response(error: ForwardError) -> Response {
     match error {
         ForwardError::Unavailable => {
@@ -556,7 +697,98 @@ fn failure_response(error: ForwardError) -> Response {
         ForwardError::TooLarge => super::wire::WireError::payload_too_large().into_response(),
         ForwardError::Unreachable => super::wire::WireError::unreachable().into_response(),
         ForwardError::BadAnswer => super::wire::WireError::bad_gateway().into_response(),
+        ForwardError::TargetTimeout => target_timeout_response(None, None, None),
     }
+}
+
+/// The structured 504 for a call whose target did not answer before the gateway's answer wait.
+///
+/// This is deliberately not a 502: the tool may still be running, so the body names the machine,
+/// the tool, the trace and `may_have_run`, and the MCP doors reshape it into a readable tool
+/// result / JSON-RPC error instead of a bare HTTP failure.
+fn target_timeout_response(
+    trace: Option<&str>,
+    target: Option<&DeviceRef>,
+    tool: Option<&str>,
+) -> Response {
+    let name = target.map(|target| {
+        target
+            .name
+            .clone()
+            .unwrap_or_else(|| target.wire_id.clone())
+    });
+    let text = match (tool, &name) {
+        (Some(tool), Some(name)) => format!(
+            "{tool} on {name} did not answer before its mesh call deadline; the target may still \
+             be executing it (it stops the tool at its own budget). Check {name}'s Activity before \
+             retrying."
+        ),
+        (Some(tool), None) => format!(
+            "{tool} did not answer before its mesh call deadline; the target may still be \
+             executing it. Check its Activity before retrying."
+        ),
+        (None, Some(name)) => format!(
+            "tools/list from {name} did not answer before its mesh call deadline; retry in about \
+             1 second."
+        ),
+        (None, None) => {
+            "the target did not answer before the mesh call deadline; retry in about 1 second."
+                .to_owned()
+        }
+    };
+    let body = serde_json::json!({
+        "error": "timeout",
+        "message": text,
+        "trace": trace,
+        "target": target.map(|target| target.wire_id.clone()),
+        "tool": tool,
+        "may_have_run": tool.is_some(),
+        "cause": "gateway_answer_wait",
+        "retryable": true,
+        "retry_after_ms": super::wire::RETRY_AFTER_MS,
+    });
+    (axum::http::StatusCode::GATEWAY_TIMEOUT, Json(body)).into_response()
+}
+
+/// One forward failure's closed response, ingress status and audit cause.
+fn failure_parts(
+    error: ForwardError,
+    trace: &str,
+    target: &DeviceRef,
+    tool: Option<&str>,
+) -> (Response, u16, &'static str) {
+    match error {
+        ForwardError::Unavailable => (
+            super::wire::WireError::unavailable("unavailable").into_response(),
+            503,
+            "unavailable",
+        ),
+        ForwardError::TooLarge => (
+            super::wire::WireError::payload_too_large().into_response(),
+            413,
+            "payload_too_large",
+        ),
+        ForwardError::Unreachable => (
+            super::wire::WireError::unreachable().into_response(),
+            502,
+            "unreachable",
+        ),
+        ForwardError::BadAnswer => (
+            super::wire::WireError::bad_gateway().into_response(),
+            502,
+            "bad_gateway",
+        ),
+        ForwardError::TargetTimeout => (
+            target_timeout_response(Some(trace), Some(target), tool),
+            504,
+            "timeout",
+        ),
+    }
+}
+
+/// Milliseconds as `u64` (saturating; no clock can overflow the row).
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The byte length of a JSON body the caller receives (for the ingress `bytes` field).
@@ -580,12 +812,28 @@ pub(crate) async fn forward_grant_with<F>(
 where
     F: FnOnce(Value) -> Result<Value, (axum::http::StatusCode, Value)>,
 {
+    forward_grant_with_stages(state, call, shape, None).await
+}
+
+/// [`forward_grant_with`] carrying the gateway phases measured before the dial, so the ingress row
+/// records auth, target lookup and grant/route preparation beside the dial/send/wait/response
+/// timings (O10). A pre-dial refusal still writes no ingress row; the aggregate door records its
+/// own `mcp_stage` row for that case.
+pub(crate) async fn forward_grant_with_stages<F>(
+    state: &McpState,
+    call: GrantCall<'_>,
+    shape: F,
+    pre: Option<GatewayPreStages>,
+) -> Response
+where
+    F: FnOnce(Value) -> Result<Value, (axum::http::StatusCode, Value)>,
+{
     let is_self = call.target.peer_id == state.own_peer.as_ref();
     if is_self {
         let Some(executor) = state.self_device.as_ref() else {
             return failure_response(ForwardError::Unavailable);
         };
-        let attempt = Attempt::begin(
+        let mut attempt = Attempt::begin(
             call.target,
             call.route_id,
             &state.ingress,
@@ -595,7 +843,11 @@ where
             call.tool,
             call.actor,
         );
+        if let Some(pre) = pre {
+            attempt = attempt.with_pre(pre);
+        }
         let trace = attempt.trace.clone();
+        let response_started = Instant::now();
         match executor
             .execute_grant(call.mcp, call.grant, call.grant_subkey, &trace)
             .await
@@ -603,18 +855,40 @@ where
             Ok(body) => match shape(body) {
                 Ok(body) => {
                     let bytes = json_len(&body);
-                    attempt.finish(200, bytes, None).await;
+                    let timing = pre.map(|_| ForwardTiming {
+                        dial_ms: None,
+                        wait_ms: None,
+                        response_ms: elapsed_ms(response_started),
+                    });
+                    attempt.finish_with(200, bytes, None, None, timing).await;
                     (axum::http::StatusCode::OK, Json(body)).into_response()
                 }
                 Err((status, body)) => {
                     let bytes = json_len(&body);
-                    attempt.finish(status.as_u16(), bytes, None).await;
+                    let cause = (status.is_server_error()).then_some("bad_gateway");
+                    let timing = pre.map(|_| ForwardTiming {
+                        dial_ms: None,
+                        wait_ms: None,
+                        response_ms: elapsed_ms(response_started),
+                    });
+                    attempt
+                        .finish_with(status.as_u16(), bytes, None, cause, timing)
+                        .await;
                     (status, Json(body)).into_response()
                 }
             },
             Err(error) => {
-                attempt.finish(502, 0, None).await;
-                failure_response(error)
+                let (response, status, cause) =
+                    failure_parts(error, &trace, call.target, call.tool);
+                let timing = pre.map(|_| ForwardTiming {
+                    dial_ms: None,
+                    wait_ms: None,
+                    response_ms: elapsed_ms(response_started),
+                });
+                attempt
+                    .finish_with(status, 0, Some(cause), Some(cause), timing)
+                    .await;
+                response
             }
         }
     } else {
@@ -624,7 +898,7 @@ where
         let Some(dialer) = state.dialer.as_deref() else {
             return failure_response(ForwardError::Unavailable);
         };
-        let attempt = Attempt::begin(
+        let mut attempt = Attempt::begin(
             call.target,
             call.route_id,
             &state.ingress,
@@ -634,8 +908,13 @@ where
             call.tool,
             call.actor,
         );
+        if let Some(pre) = pre {
+            attempt = attempt.with_pre(pre);
+        }
         let trace = attempt.trace.clone();
         let frame_id = grant_frame_id(&call.mcp, 0);
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let deadline_ms = forward_deadline_ms(&call.mcp, now_ms);
         let payload = match grant_frame_payload(
             &call.mcp,
             call.grant,
@@ -643,6 +922,7 @@ where
             route,
             &trace,
             frame_id,
+            Some(deadline_ms),
         ) {
             Ok(payload) => payload,
             Err(_) => {
@@ -656,32 +936,81 @@ where
             return failure_response(ForwardError::TooLarge);
         }
         let answer_timeout = dial_wait(&call.mcp);
-        match dial_and_unwrap(
-            dialer,
-            route,
-            call.grant,
-            call.grant_subkey,
-            call.mcp,
-            &trace,
-            answer_timeout,
-        )
-        .await
-        {
+        let dial_started = Instant::now();
+        let dialed = dialer
+            .dial_grant(
+                &route.envelope,
+                call.grant,
+                call.grant_subkey,
+                route.subkey.as_ref(),
+                call.mcp,
+                &trace,
+                answer_timeout,
+            )
+            .await;
+        let dial_elapsed = elapsed_ms(dial_started);
+        let dialed = match dialed {
+            Ok(dialed) => dialed,
+            Err(failure) => {
+                let (error, wait_ms) = match failure {
+                    // The answer wait expired: the wait phase consumed its whole budget. The
+                    // wall clock is not used here so a scaled/virtual test clock records the
+                    // budget it exercised rather than ~0 ms.
+                    DialFailure::Timeout => (
+                        ForwardError::TargetTimeout,
+                        Some(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)),
+                    ),
+                    DialFailure::Unreachable => (ForwardError::Unreachable, Some(dial_elapsed)),
+                };
+                let (response, status, cause) =
+                    failure_parts(error, &trace, call.target, call.tool);
+                let timing = ForwardTiming {
+                    dial_ms: None,
+                    wait_ms,
+                    response_ms: 0,
+                };
+                attempt
+                    .finish_with(status, 0, Some(cause), Some(cause), Some(timing))
+                    .await;
+                return response;
+            }
+        };
+        let dial_ms = dialed.connect_ms;
+        let wait_ms = dialed
+            .wait_ms
+            .or_else(|| Some(dial_elapsed.saturating_sub(dialed.connect_ms.unwrap_or(0))));
+        let response_started = Instant::now();
+        let timing = || ForwardTiming {
+            dial_ms,
+            wait_ms,
+            response_ms: elapsed_ms(response_started),
+        };
+        match unwrap_answer(dialed.payload) {
             Ok(body) => match shape(body) {
                 Ok(body) => {
                     let bytes = json_len(&body);
-                    attempt.finish(200, bytes, None).await;
+                    let stages = timing();
+                    attempt.finish_with(200, bytes, None, None, Some(stages)).await;
                     (axum::http::StatusCode::OK, Json(body)).into_response()
                 }
                 Err((status, body)) => {
                     let bytes = json_len(&body);
-                    attempt.finish(status.as_u16(), bytes, None).await;
+                    let cause = status.is_server_error().then_some("bad_gateway");
+                    let stages = timing();
+                    attempt
+                        .finish_with(status.as_u16(), bytes, None, cause, Some(stages))
+                        .await;
                     (status, Json(body)).into_response()
                 }
             },
             Err(error) => {
-                attempt.finish(502, 0, None).await;
-                failure_response(error)
+                let (response, status, cause) =
+                    failure_parts(error, &trace, call.target, call.tool);
+                let stages = timing();
+                attempt
+                    .finish_with(status, 0, Some(cause), Some(cause), Some(stages))
+                    .await;
+                response
             }
         }
     }
@@ -743,6 +1072,8 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
         );
         let trace = attempt.trace.clone();
         let frame_id = grant_frame_id(&call.mcp, 0);
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let deadline_ms = forward_deadline_ms(&call.mcp, now_ms);
         let payload = match principal_frame_payload(
             &call.mcp,
             call.principal,
@@ -750,6 +1081,7 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
             route,
             &trace,
             frame_id,
+            Some(deadline_ms),
         ) {
             Ok(payload) => payload,
             Err(_) => {
@@ -762,6 +1094,7 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
             return failure_response(ForwardError::TooLarge);
         }
         let answer_timeout = dial_wait(&call.mcp);
+        let dial_started = Instant::now();
         let dialed = dialer
             .dial_principal(
                 &route.envelope,
@@ -773,21 +1106,55 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
                 answer_timeout,
             )
             .await;
-        match dialed {
-            Ok(dialed) => match unwrap_answer(dialed.payload) {
-                Ok(body) => {
-                    let bytes = json_len(&body);
-                    attempt.finish(200, bytes, None).await;
-                    (axum::http::StatusCode::OK, Json(body)).into_response()
-                }
-                Err(error) => {
-                    attempt.finish(502, 0, None).await;
-                    failure_response(error)
-                }
-            },
-            Err(()) => {
-                attempt.finish(502, 0, None).await;
-                failure_response(ForwardError::Unreachable)
+        let dial_elapsed = elapsed_ms(dial_started);
+        let dialed = match dialed {
+            Ok(dialed) => dialed,
+            Err(failure) => {
+                let (error, wait_ms) = match failure {
+                    DialFailure::Timeout => (
+                        ForwardError::TargetTimeout,
+                        Some(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)),
+                    ),
+                    DialFailure::Unreachable => (ForwardError::Unreachable, Some(dial_elapsed)),
+                };
+                let (response, status, cause) =
+                    failure_parts(error, &trace, call.target, call.tool);
+                let timing = ForwardTiming {
+                    dial_ms: None,
+                    wait_ms,
+                    response_ms: 0,
+                };
+                attempt
+                    .finish_with(status, 0, Some(cause), Some(cause), Some(timing))
+                    .await;
+                return response;
+            }
+        };
+        let dial_ms = dialed.connect_ms;
+        let wait_ms = dialed
+            .wait_ms
+            .or_else(|| Some(dial_elapsed.saturating_sub(dialed.connect_ms.unwrap_or(0))));
+        let response_started = Instant::now();
+        let timing = || ForwardTiming {
+            dial_ms,
+            wait_ms,
+            response_ms: elapsed_ms(response_started),
+        };
+        match unwrap_answer(dialed.payload) {
+            Ok(body) => {
+                let bytes = json_len(&body);
+                let stages = timing();
+                attempt.finish_with(200, bytes, None, None, Some(stages)).await;
+                (axum::http::StatusCode::OK, Json(body)).into_response()
+            }
+            Err(error) => {
+                let (response, status, cause) =
+                    failure_parts(error, &trace, call.target, call.tool);
+                let stages = timing();
+                attempt
+                    .finish_with(status, 0, Some(cause), Some(cause), Some(stages))
+                    .await;
+                response
             }
         }
     }
@@ -879,7 +1246,7 @@ mod tests {
     fn the_grant_frame_is_the_exact_wire_shape_with_the_trace() {
         let grant = grant();
         let route = route();
-        let payload = grant_frame_payload(&mcp(), &grant, None, &route, &mint_trace(), 7).unwrap();
+        let payload = grant_frame_payload(&mcp(), &grant, None, &route, &mint_trace(), 7, None).unwrap();
         assert_eq!(payload["id"], 7);
         assert_eq!(payload["mcp"]["method"], "tools/call");
         assert_eq!(payload["grant"]["grant"]["device_id"], "bb".repeat(32));
@@ -903,7 +1270,8 @@ mod tests {
         let mut route = route();
         route.subkey = Some(cert.clone());
         let payload =
-            grant_frame_payload(&mcp(), &grant(), Some(&cert), &route, &mint_trace(), 7).unwrap();
+            grant_frame_payload(&mcp(), &grant(), Some(&cert), &route, &mint_trace(), 7, None)
+                .unwrap();
         assert_eq!(payload["subkey"]["epoch"], 3);
         assert_eq!(payload["route"]["subkey"]["epoch"], 3);
         assert!(payload["route"]["route_grant"].get("subkey").is_none());
@@ -949,6 +1317,7 @@ mod tests {
             &route(),
             &mint_trace(),
             7,
+            None,
         )
         .unwrap();
         assert!(payload.get("grant").is_none());
@@ -970,8 +1339,16 @@ mod tests {
         let mut small = mcp();
         small["params"]["arguments"]["pad"] = json!("x".repeat(1024));
         let frame_id = grant_frame_id(&small, 0);
-        let payload =
-            grant_frame_payload(&small, &grant(), None, &route(), &mint_trace(), frame_id).unwrap();
+        let payload = grant_frame_payload(
+            &small,
+            &grant(),
+            None,
+            &route(),
+            &mint_trace(),
+            frame_id,
+            None,
+        )
+        .unwrap();
         let bytes = check_frame_budget(&payload, frame_id).unwrap();
         let frame = summrise_mesh::Frame {
             kind: summrise_mesh::Kind::Req,
@@ -988,8 +1365,16 @@ mod tests {
         // A payload whose serialized frame is over the 1 MiB cap.
         large["params"]["arguments"]["pad"] = json!("x".repeat(MAX_FRAME_BYTES));
         let frame_id = grant_frame_id(&large, 0);
-        let payload =
-            grant_frame_payload(&large, &grant(), None, &route(), &mint_trace(), frame_id).unwrap();
+        let payload = grant_frame_payload(
+            &large,
+            &grant(),
+            None,
+            &route(),
+            &mint_trace(),
+            frame_id,
+            None,
+        )
+        .unwrap();
         let error = check_frame_budget(&payload, frame_id).unwrap_err();
         assert!(error.bytes > MAX_FRAME_BYTES);
         assert_eq!(MAX_FRAME_BYTES, 1024 * 1024);
@@ -1173,6 +1558,225 @@ mod tests {
         assert_eq!(row["detail"], "unknown");
         assert_eq!(row["trace"], trace);
         assert_eq!(row["caller"], "console");
+    }
+
+    #[test]
+    fn the_class_table_and_target_deadline_follow_the_design() {
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let state = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "state.get", "arguments": {} }
+        });
+        let run = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "runs.exec", "arguments": {} }
+        });
+        // Gateway 30/60/630; target return 25/55/625; tool budget 20/50/620.
+        assert_eq!(call_class(&list), CallClass::Short);
+        assert_eq!(call_class(&state), CallClass::Call);
+        assert_eq!(call_class(&run), CallClass::Runs);
+        assert_eq!(tool_budget(&list), Duration::from_secs(20));
+        assert_eq!(tool_budget(&state), Duration::from_secs(50));
+        assert_eq!(tool_budget(&run), Duration::from_secs(620));
+        let now = 1_000_000u64;
+        // The tighter of the class tool budget and (frame deadline - return margin) wins.
+        assert_eq!(
+            target_execution_deadline_ms(&list, Some(now + 25_000), now),
+            now + 20_000
+        );
+        assert_eq!(
+            target_execution_deadline_ms(&state, Some(now + 55_000), now),
+            now + 50_000
+        );
+        assert_eq!(
+            target_execution_deadline_ms(&run, Some(now + 625_000), now),
+            now + 620_000
+        );
+        // A frame whose answer-wait end is closer than the class budget tightens the tool budget.
+        assert_eq!(
+            target_execution_deadline_ms(&run, Some(now + 30_000), now),
+            now + 29_500
+        );
+        // A late arrival (deadline already within the return margin) gets a past deadline.
+        let late = target_execution_deadline_ms(&run, Some(now + 100), now);
+        assert!(late <= now, "a late frame is refused without running: {late}");
+        // An older gateway sends no deadline: the target derives the class return point.
+        assert_eq!(
+            target_execution_deadline_ms(&run, None, now),
+            now + 620_000
+        );
+    }
+
+    #[test]
+    fn the_forwarded_frame_carries_the_answer_wait_deadline() {
+        let run = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "runs.exec", "arguments": {} }
+        });
+        let now = 1_000_000u64;
+        assert_eq!(forward_deadline_ms(&run, now), now + 625_000);
+        let payload = grant_frame_payload(
+            &run,
+            &grant(),
+            None,
+            &route(),
+            &mint_trace(),
+            1,
+            Some(forward_deadline_ms(&run, now)),
+        )
+        .unwrap();
+        assert_eq!(payload["deadline_ms"], now + 625_000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_43_second_runs_exec_is_not_cut_at_the_old_thirty_second_default() {
+        use crate::entry::mcp::tests::{device_facts, Env};
+
+        let env = Env::new();
+        let tool = "runs.exec";
+        // The canary's slow 9VH call: the target executes for 43.2 s before answering.
+        env.dialer.set_delay(Duration::from_millis(43_200));
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": {} }
+        });
+        let facts = device_facts("tok", &env.target, &[tool]);
+        let grant = env.control.grant_for(&env.target, &facts, env.now);
+        let route = env.control.route_for(&env.target, env.now);
+        let call = GrantCall {
+            target: &env.target,
+            route_id: route_id(),
+            grant: &grant,
+            grant_subkey: None,
+            route: Some(&route),
+            mcp: request,
+            caller: Caller::Client,
+            token_id: None,
+            tool: Some(tool),
+            actor: None,
+        };
+        let started = tokio::time::Instant::now();
+        let response = forward_grant_with(&env.state, call, Ok).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_millis(43_200),
+            "the 43.2 s answer is awaited, not cut at 30 s"
+        );
+        let calls = env.dialer.calls();
+        let last = calls.last().expect("the dial ran");
+        assert_eq!(last.timeout, Duration::from_secs(625));
+        assert!(
+            last.timeout > Duration::from_secs(43),
+            "the runs.* answer wait outlasts the 43 s run and the old 30 s default"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ordinary_call_43_seconds_long_is_not_cut_at_the_old_thirty_second_default() {
+        use crate::entry::mcp::tests::{device_facts, Env};
+
+        let env = Env::new();
+        let tool = "state.get";
+        env.dialer.set_delay(Duration::from_millis(43_200));
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": {} }
+        });
+        let facts = device_facts("tok", &env.target, &[tool]);
+        let grant = env.control.grant_for(&env.target, &facts, env.now);
+        let route = env.control.route_for(&env.target, env.now);
+        let call = GrantCall {
+            target: &env.target,
+            route_id: route_id(),
+            grant: &grant,
+            grant_subkey: None,
+            route: Some(&route),
+            mcp: request,
+            caller: Caller::Client,
+            token_id: None,
+            tool: Some(tool),
+            actor: None,
+        };
+        let response = forward_grant_with(&env.state, call, Ok).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let calls = env.dialer.calls();
+        assert_eq!(
+            calls.last().expect("the dial ran").timeout,
+            Duration::from_secs(55)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_over_budget_runs_exec_returns_a_structured_timeout_not_a_502() {
+        use crate::entry::mcp::tests::{device_facts, Env};
+        use axum::body::to_bytes;
+
+        let env = Env::new();
+        let tool = "runs.exec";
+        // Longer than the 625 s answer wait: the gateway deadline fires first.
+        env.dialer.set_delay(Duration::from_secs(700));
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": {} }
+        });
+        let facts = device_facts("tok", &env.target, &[tool]);
+        let grant = env.control.grant_for(&env.target, &facts, env.now);
+        let route = env.control.route_for(&env.target, env.now);
+        let call = GrantCall {
+            target: &env.target,
+            route_id: route_id(),
+            grant: &grant,
+            grant_subkey: None,
+            route: Some(&route),
+            mcp: request,
+            caller: Caller::Client,
+            token_id: None,
+            tool: Some(tool),
+            actor: None,
+        };
+        let pre = GatewayPreStages {
+            auth_ms: 11,
+            lookup_ms: 22,
+            prepare_ms: 33,
+        };
+        let response = forward_grant_with_stages(&env.state, call, Ok, Some(pre)).await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "an over-budget call is a timeout, never a 502"
+        );
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "timeout");
+        assert_eq!(body["may_have_run"], true);
+        assert_eq!(body["tool"], tool);
+        assert_eq!(body["retryable"], true);
+        assert_eq!(
+            body["trace"].as_str().map(str::len),
+            Some(32),
+            "the timeout carries its trace"
+        );
+        // The ingress row carries the 504, the cause and the stage timings measured by the
+        // aggregate door before the dial plus the dial/wait/response phases.
+        let events = std::fs::read_to_string(env.dir.join("events.jsonl")).unwrap_or_default();
+        let rows: Vec<Value> = events
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let row = rows
+            .iter()
+            .find(|row| row["kind"] == "entry_route")
+            .expect("one ingress row");
+        assert_eq!(row["status"], 504);
+        assert_eq!(row["cause"], "timeout");
+        assert_eq!(row["tool"], tool);
+        assert_eq!(row["stages"]["wait_ms"], 625_000);
+        assert_eq!(row["stages"]["auth_ms"], 11);
+        assert_eq!(row["stages"]["lookup_ms"], 22);
+        assert_eq!(row["stages"]["prepare_ms"], 33);
+        assert_eq!(row["stages"]["response_ms"], 0);
+        assert!(row["trace"].as_str().is_some());
     }
 
     #[test]

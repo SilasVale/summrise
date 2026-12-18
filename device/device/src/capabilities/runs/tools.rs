@@ -34,11 +34,27 @@ pub async fn call(
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<String, ToolError> {
+    call_with_control(runs, tool, arguments, None).await
+}
+
+/// [`call`] with a target-side deadline/cancel control for a forwarded call (O10); a local door
+/// passes `None`. Only `runs.exec` consults it, and only for synchronous (`wait: true`) runs.
+pub async fn call_with_control(
+    runs: &Arc<Runs>,
+    tool: &str,
+    arguments: Map<String, Value>,
+    control: Option<&crate::remote::CallControl>,
+) -> Result<String, ToolError> {
     match tool {
         "runs.exec" => {
             let arguments: RunsExecArgs = parse(arguments, tool)?;
             // The run is a blocking wait for a child process; it belongs on the blocking pool, not
-            // on a reactor worker that other MCP calls share.
+            // on a reactor worker that other MCP calls share. A synchronous call carries the
+            // target deadline/cancel control; an async (`wait: false`) run is detached from the
+            // caller and continues after a disconnect.
+            let wait = arguments.wait.unwrap_or(true);
+            let control = if wait { control.cloned() } else { None };
+            let code_reason = control.clone();
             let runs = Arc::clone(runs);
             let request = ExecRequest {
                 command: arguments.command,
@@ -50,8 +66,9 @@ pub async fn call(
                 idempotency_key: arguments.idempotency_key,
                 wait: arguments.wait,
             };
-            let outcome = tokio::task::spawn_blocking(move || runs.exec_with_key(request))
-                .await
+            let outcome =
+                tokio::task::spawn_blocking(move || runs.exec_with_key_cancellable(request, control))
+                    .await
                 .map_err(|error| {
                     ToolError::Internal(format!("{tool}: the run task failed: {error}"))
                 })?
@@ -83,6 +100,26 @@ pub async fn call(
                         message: format!("{tool}: {error}"),
                         data: None,
                     },
+                    RunsError::Cancelled => {
+                        let reason = code_reason
+                            .as_ref()
+                            .and_then(|control| control.reason())
+                            .unwrap_or(crate::remote::CancelReason::CallerCancelled);
+                        let code = reason.code();
+                        ToolError::Declined {
+                            kind: if code == "timeout" { "timeout" } else { "cancelled" },
+                            message: format!(
+                                "{tool}: the call was cancelled before the command started; no run was created ({})",
+                                reason.cause()
+                            ),
+                            data: Some(json!({
+                                "code": code,
+                                "cause": reason.cause(),
+                                "may_have_run": false,
+                                "cancelled": true,
+                            })),
+                        }
+                    }
                     other => ToolError::Declined {
                         kind: "run_not_started",
                         message: format!("{tool}: {other}"),
@@ -91,6 +128,33 @@ pub async fn call(
                 })?;
             match outcome {
                 ExecOutcome::Completed(result) => {
+                    // A run stopped by the caller's deadline/disconnect is a structured
+                    // timeout/cancel, not a generic nonzero exit: the process group was killed and
+                    // the structured facts name the run so the caller can read its history.
+                    if result.cancelled {
+                        let reason = code_reason
+                            .as_ref()
+                            .and_then(|control| control.reason())
+                            .unwrap_or(crate::remote::CancelReason::Deadline);
+                        let code = reason.code();
+                        return Err(ToolError::Declined {
+                            kind: if code == "timeout" { "timeout" } else { "cancelled" },
+                            message: format!(
+                                "{tool}: run {} was stopped ({}) and its process group was killed; the run may have produced side effects before it stopped",
+                                result.id,
+                                reason.cause()
+                            ),
+                            data: Some(json!({
+                                "code": code,
+                                "cause": reason.cause(),
+                                "may_have_run": true,
+                                "cancelled": true,
+                                "process_group_killed": true,
+                                "run_id": result.id,
+                                "state": "cancelled",
+                            })),
+                        });
+                    }
                     // **A RUN THAT DID NOT EXIT ZERO IS A FAILURE, EVEN WHEN THE TOOL RETURNED A
                     // VALUE.** The run happened (its history row is written), but the call's
                     // outcome is the process's, and the "failed" word the console draws comes

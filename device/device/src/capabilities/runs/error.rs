@@ -72,6 +72,9 @@ pub enum RunsError {
     PendingUnavailable,
     /// No worker could be reserved for the run. Retry the call; no run was started.
     WorkerUnavailable,
+    /// The call was cancelled (or its target deadline passed) before the command was spawned.
+    /// Nothing ran and no run id exists.
+    Cancelled,
     /// The private idempotency ledger could not be opened or written. Nothing was started.
     ///
     /// Named apart from [`RunsError::Io`] so a caller can tell a ledger failure from a history
@@ -119,6 +122,10 @@ impl fmt::Display for RunsError {
             RunsError::PendingUnavailable => write!(
                 f,
                 "the run was not accepted: the pending acceptance could not be recorded; retry the call — no run was started"
+            ),
+            RunsError::Cancelled => write!(
+                f,
+                "the call was cancelled before the command started; no run was created"
             ),
             RunsError::WorkerUnavailable => write!(
                 f,

@@ -68,4 +68,8 @@ pub(super) struct StartedRun {
     pub(super) pid: u32,
     pub(super) stdout_reader: Option<CaptureTask>,
     pub(super) stderr_reader: Option<CaptureTask>,
+    /// The target-side deadline/cancel control of the forwarded call, when this run is a
+    /// synchronous (`wait: true`) call. An async run carries `None` so a caller disconnect never
+    /// cancels it.
+    pub(super) control: Option<crate::remote::CallControl>,
 }

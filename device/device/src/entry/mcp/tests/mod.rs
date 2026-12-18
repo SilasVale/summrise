@@ -27,7 +27,7 @@ use super::control::{
     BridgeMintRefusal, DeviceRef, GrantRefusalCode, IssuedRoute, McpControl, MintedAssertion,
     PageAuthority, PrepareRefusal, Prepared, Resolution, TokenFacts, TokenRefusal, WireRefusal,
 };
-use super::forward::{Dialed, ForwardError, GrantDialer};
+use super::forward::{DialFailure, Dialed, ForwardError, GrantDialer};
 use super::self_device::SelfExecutor;
 use super::state::McpState;
 use crate::entry::subkey::SubkeyTrust;
@@ -113,6 +113,12 @@ pub(crate) struct FakeDialer {
     pub reply: Mutex<Option<Result<Value, ()>>>,
     /// A raw payload override (already the `{id, result|error}` envelope), for malformed-answer tests.
     pub raw_payload: Mutex<Option<Value>>,
+    /// A typed dial failure (the answer wait expiring is `Timeout`, not `Unreachable`).
+    pub failure: Mutex<Option<DialFailure>>,
+    /// How long the simulated target takes to answer; the dial is cut at `answer_timeout` like the
+    /// production `tokio::time::timeout` around `recv_frame`. Tests run on a paused clock, so a
+    /// 43 s answer costs no real time.
+    pub delay: Mutex<Option<Duration>>,
 }
 
 impl FakeDialer {
@@ -128,20 +134,52 @@ impl FakeDialer {
         *self.raw_payload.lock().unwrap() = Some(payload);
     }
 
+    /// Make every dial fail with a typed failure (timeout vs unreachable).
+    pub(crate) fn set_failure(&self, failure: DialFailure) {
+        *self.failure.lock().unwrap() = Some(failure);
+    }
+
+    /// Simulate a target that takes `delay` to answer; the dial times out if it exceeds the wait.
+    pub(crate) fn set_delay(&self, delay: Duration) {
+        *self.delay.lock().unwrap() = Some(delay);
+    }
+
     pub(crate) fn calls(&self) -> Vec<DialRecord> {
         self.calls.lock().unwrap().clone()
     }
 
-    fn answer(&self, mcp: &Value) -> Result<Dialed, ()> {
+    async fn answer(&self, mcp: &Value, answer_timeout: Duration) -> Result<Dialed, DialFailure> {
+        if let Some(failure) = *self.failure.lock().unwrap() {
+            return Err(failure);
+        }
+        let delay = *self.delay.lock().unwrap();
+        let wait_ms = match delay {
+            Some(delay) => {
+                if tokio::time::timeout(answer_timeout, tokio::time::sleep(delay))
+                    .await
+                    .is_err()
+                {
+                    return Err(DialFailure::Timeout);
+                }
+                Some(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+            }
+            None => None,
+        };
         let id = mcp.get("id").cloned().unwrap_or(Value::Null);
         if let Some(payload) = self.raw_payload.lock().unwrap().clone() {
-            return Ok(Dialed { payload });
+            return Ok(Dialed {
+                payload,
+                connect_ms: Some(0),
+                wait_ms,
+            });
         }
         let configured = self.reply.lock().unwrap().clone();
         match configured {
-            Some(Err(())) => Err(()),
+            Some(Err(())) => Err(DialFailure::Unreachable),
             Some(Ok(body)) => Ok(Dialed {
                 payload: json!({"id": id, "result": body}),
+                connect_ms: Some(0),
+                wait_ms,
             }),
             None => Ok(Dialed {
                 payload: json!({
@@ -152,6 +190,8 @@ impl FakeDialer {
                         "result": { "content": [{ "type": "text", "text": "ok" }] }
                     }
                 }),
+                connect_ms: Some(0),
+                wait_ms,
             }),
         }
     }
@@ -168,7 +208,7 @@ impl GrantDialer for FakeDialer {
         mcp: Value,
         trace: &str,
         answer_timeout: Duration,
-    ) -> Result<Dialed, ()> {
+    ) -> Result<Dialed, DialFailure> {
         self.calls.lock().unwrap().push(DialRecord {
             target: route.route_grant.target.clone(),
             caller: "grant".to_owned(),
@@ -179,7 +219,7 @@ impl GrantDialer for FakeDialer {
             grant: Some(grant.clone()),
             principal: None,
         });
-        self.answer(&mcp)
+        self.answer(&mcp, answer_timeout).await
     }
 
     async fn dial_principal(
@@ -191,7 +231,7 @@ impl GrantDialer for FakeDialer {
         mcp: Value,
         trace: &str,
         answer_timeout: Duration,
-    ) -> Result<Dialed, ()> {
+    ) -> Result<Dialed, DialFailure> {
         self.calls.lock().unwrap().push(DialRecord {
             target: route.route_grant.target.clone(),
             caller: "principal".to_owned(),
@@ -202,7 +242,7 @@ impl GrantDialer for FakeDialer {
             grant: None,
             principal: Some(principal.clone()),
         });
-        self.answer(&mcp)
+        self.answer(&mcp, answer_timeout).await
     }
 }
 
@@ -633,11 +673,25 @@ impl Env {
     }
 
     /// The ingress rows written to this env's `events.jsonl`.
+    /// The `entry_route` ingress rows: one per executed forward attempt. Newer `mcp_stage` rows
+    /// (gateway refusals and target execute stages, O10) share the file but are not ingress rows.
     pub(crate) fn ingress_rows(&self) -> Vec<Value> {
         let contents = std::fs::read_to_string(self.dir.join("events.jsonl")).unwrap_or_default();
         contents
             .lines()
             .map(|line| serde_json::from_str(line).expect("an ingress row is JSON"))
+            .filter(|row: &Value| row["kind"] != "mcp_stage")
+            .collect()
+    }
+
+    /// The `mcp_stage` rows recorded in the ingress audit file: gateway refusals and target
+    /// execute stages (O10).
+    pub(crate) fn stage_rows(&self) -> Vec<Value> {
+        let contents = std::fs::read_to_string(self.dir.join("events.jsonl")).unwrap_or_default();
+        contents
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a stage row is JSON"))
+            .filter(|row: &Value| row["kind"] == "mcp_stage")
             .collect()
     }
 
