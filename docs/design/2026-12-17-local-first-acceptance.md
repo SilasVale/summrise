@@ -434,3 +434,14 @@ appropriate evidence file).
   `last_version` staying `2.0.50`, desktop pre-join stale render, 84T Setup ACL/port override,
   oracle-forwarder target after hub restart. **No acceptance row is claimed PASS and sign-off is
   still open**; the full checklist execution remains the next step.
+- **2026-12-18 ~14:40 CST (canary closeout probes; still not signed off):** 84T status 5 reads =
+  2080 ms false, 2002 ms false, 1825/1521/1556 ms true 3/3; 9VH = 1934/1855/1456/1511 ms true,
+  2002 ms false; 84T remote `runs.exec hostname` 200/228 ms `DESKTOP-84T3LIN`; transient group-MCP
+  `503 unavailable` succeeded on retry (`host.facts`, and one earlier probe); 84T `POST
+  /api/local/mcp` 403 without Origin and 200 `initialize` + `tools/list` with same-origin headers;
+  `GET /` 200, 1,557,041 bytes, no console origin and no `Set-Cookie`, **but no `X-Frame-Options`,
+  CSP `frame-ancestors 'none'` or `Cache-Control: no-store`** (O8; local router does not mount the
+  entry `door` security-header middleware — a real gap for the anti-framing/no-store expectation).
+  Closeout evidence: `lf-evidence/2.2.0-acceptance/canary-closeout.md`. Operator chose the fully
+  hostless (decentralized) group architecture as the next design-and-review direction; no row is
+  signed off and the 2 s-budget/`last_version`/desktop-stale/O8 fixes remain open.

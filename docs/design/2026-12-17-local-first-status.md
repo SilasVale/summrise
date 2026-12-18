@@ -387,7 +387,25 @@ path is a canary workaround, not a feature. (2) `last_version` stays `2.0.50` fo
 (3) Desktop launch before join needs a restart (or live state refresh). (4) 84T Setup ACL/port
 override. (5) The oracle forwarder target must be updated on hub restart. (6) Acceptance rows in §3
 and the linked acceptance checklist are only partially executed; no sign-off yet. (7) Temporary
-ops tokens were revoked after this record; `work-dsh-mcp` is kept for the work config.
+ops tokens were revoked after this record; `work-dsh-mcp` is kept for the work config. (8) O8:
+the local page `GET /` sends no `X-Frame-Options`, CSP `frame-ancestors 'none'` or
+`Cache-Control: no-store` (headers observed at closeout are only content-type/etag/vary/length/date;
+the entry `door` header middleware is not mounted on the local router). (9) The local DSH profile
+was fixed to the hub loopback with `local-dsh-mcp`, but the running 18081 session needs a DSH
+reload/restart to pick it up.
+
+**Closeout (2026-12-18 ~14:40 CST).** Canary execution is wrapped up (full 44-row sign-off is
+still not claimed). `main` also carries `c5eae799` (mirror-pointer origin-cap fix + test) and
+`fab60385` (publication/canary record) plus the closeout docs; the release-freeze lock was ended
+after the push; tag `v2.2.0` stays `b4bf79e1`. Hub `/api/group/status` = online 3/3. Closeout
+probes: 84T status 5 reads = 2080 ms false, 2002 ms false, 1825/1521/1556 ms true 3/3; 9VH =
+1934/1855/1456/1511 ms true, 2002 ms false; 84T remote `runs.exec hostname` 200/228 ms
+`DESKTOP-84T3LIN`; 84T `host.facts` first 503 then 200, 9VH first 200 (transient unavailable);
+84T `/api/local/mcp` 403 without Origin, 200 initialize + tools/list with same-origin headers;
+page `GET /` 200, 1,557,041 bytes, no console origin, no cookie, but no anti-framing/CSP/no-store
+headers (O8). Local DSH profile now `http://127.0.0.1:7737/mcp/all` with `local-dsh-mcp`; work
+token `work-dsh-mcp` kept. `canary-closeout`, `canary-ops-2` and `lead-canary-*` tokens revoked;
+local token copies deleted. Evidence: `2.2.0-acceptance/canary-closeout.md`.
 
 ### 2.3 Commit, push and deploy state
 
@@ -419,11 +437,19 @@ ops tokens were revoked after this record; `work-dsh-mcp` is kept for the work c
   `landing-redeploy-light-verify.txt`). The 2.2.0 canary release itself is still pending; the
   landing copy describes the local-first product ahead of the published release.
 - **2.2.0 canary:** published and deployed to vm2/9VH/84T; group `Local` has 3/3 online and a
-  remote-MCP proof passed. Acceptance is partial and the 2 s-budget/onboarding/`last_version`
-  defects remain open (§2.2.2); `2.1.0` stays held/obsolete.
+  remote-MCP proof passed. Execution was wrapped up on 2026-12-18 ~14:40 CST; full acceptance is
+  still partial and the 2 s-budget/onboarding/`last_version` defects plus new O8 (local-page
+  anti-framing/no-store headers missing) remain open (§2.2.2); `2.1.0` stays deleted/obsolete.
 
 ## 3. Next steps (in order)
 
+- **Next architecture (operator direction, 2026-12-18):** the operator chose a **fully hostless
+  (decentralized) group** — no single fixed group host — as the next direction, not migrating the
+  host to a physical machine. First run a new architecture design + independent review cycle
+  (membership/join, distributed presence, control and remote-MCP routing, identity/device auth,
+  token/grant and B7 epoch custody, audit, partitions/conflicts, Sybil/replay/security limits,
+  mesh discovery/relay, migration/rollback from the 2.2.0 host group, non-goals); implement only
+  after operator approval. The running 2.2.0 host-based canary stays as-is until then.
 1. **2.2.0 canary acceptance (in progress):** the candidate is published and vm2/9VH/84T are joined
    with remote-MCP proof (§2.2.2); finish the remaining acceptance rows including Windows
    interactive tray/titlebar checks and a real joined-group browser run, then fix the 2 s budget

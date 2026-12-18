@@ -9,7 +9,7 @@
 | Stream | State |
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
-| **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary underway.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, workarounds and evidence are in `docs/design/2026-12-17-local-first-status.md` §2.2.2. `main` is ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test and this record. |
+| **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. `main` is ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs. |
 | **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.0 (D3). |
 
 ### 2.2.0 canary record (2026-12-18)
@@ -43,13 +43,25 @@
   Verified from work: `tools/list` HTTP 200 (114 tool entries, includes `host.facts`); public
   `https://work.saisi.online/` 200. `bridge.ps1` SHA256 changed `43906a68…` → `6efaa5e7…`
   (`2.2.0-acceptance/work-mcp-fix.md`).
+- **Closeout (2026-12-18 ~14:40 CST):** canary execution was wrapped up at operator request before
+  starting the hostless (decentralized) group design. Hub group status online 3/3; closeout probes
+  recorded 84T status 5 reads (2 cold/timeout false at 2.0–2.1 s, 3 true 1.5–1.8 s), 9VH 4/5 true,
+  84T remote `runs.exec hostname` 200/228 ms `DESKTOP-84T3LIN`, transient MCP `503 unavailable`
+  that succeeds on retry, and `/api/local/mcp` 403 without Origin / 200 initialize+tools/list with
+  same-origin headers. **New finding O8:** the local page `GET /` carries no `X-Frame-Options`, CSP
+  `frame-ancestors 'none'` or `Cache-Control: no-store`. Local DSH `ssh-ws` profile was moved to
+  `http://127.0.0.1:7737/mcp/all` with `local-dsh-mcp` (backup beside the config; running 18081
+  session needs reload/restart). Frozen lock ended after push; `v2.2.0` remains `b4bf79e1`.
+  Evidence: `2.2.0-acceptance/canary-closeout.md`.
 - **Open defects/follow-ups (2.2.1 candidates):** 2 s `READ_BUDGET`/`HEARTBEAT_BUDGET` (and 4 s
   join) are too tight over DERP and locally caused the intermittent page/desktop "host unreachable"
   state; `last_version` stays `2.0.50` for upgraded 9VH/84T; the desktop launched before join kept
   first-run onboarding until restarted in the RDP session; the oracle forwarder's hub UDP port
   target must be updated after a hub restart; 84T Setup ACL/port change; the canary topology
-  (84T local broker + oracle STUN/proxy) is temporary. Acceptance rows not yet run/signed off are
-  listed in the status document §3.
+  (84T local broker + oracle STUN/proxy) is temporary; **O8** local page missing anti-framing/CSP/
+  no-store headers. Acceptance rows not yet run/signed off are listed in the status document §3.
+  Next architecture direction chosen by the operator: fully hostless/decentralized group, starting
+  with design + independent review (not a host migration).
 
 The 2.2.0 canary boundaries are recorded in
 [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) and

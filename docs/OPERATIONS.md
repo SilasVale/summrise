@@ -1140,7 +1140,12 @@ features:
   tight on DERP (occasional `reachable:false` cached read, join timeout, stale presence); upgraded
   nodes report `last_version: 2.0.50`; a desktop launched before join keeps onboarding until
   restarted; 84T Setup needed an Administrators ACL grant on `workspace\scp_mr17` and runs on
-  port 18080. Fix in 2.2.1; do not treat this topology as the 2.2.0 architecture.
+  port 18080; O8: the local page `GET /` lacks `X-Frame-Options`, CSP `frame-ancestors 'none'` and
+  `Cache-Control: no-store`. Fix in 2.2.1; do not treat this topology as the 2.2.0 architecture.
+- **Local DSH profile (`ssh-ws`, 18081).** Pointed from the dead 9VH tunnel
+  `http://100.74.250.98:7736/mcp/all` to `http://127.0.0.1:7737/mcp/all` with the dedicated
+  `local-dsh-mcp` fleet token (backup `cordis.patch.yml.bak-20261218-local-mcp` beside the
+  profile). The running 18081 session needs a DSH reload/restart to pick it up.
 
 ## Where operations live
 
