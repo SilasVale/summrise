@@ -5,7 +5,7 @@
   "deviceTabs": 6,
   "railGroups": 2,
   "tsxFiles": 65,
-  "maxTsxLines": 3084,
+  "maxTsxLines": 3149,
   "unlocks": [
     {
       "metric": "tsxFiles",
@@ -14,8 +14,8 @@
     },
     {
       "metric": "maxTsxLines",
-      "reason": "Re-measured on the merged tree (main 9cb99627 + integration/stage1 1b3be0f5): TerminalWorkspace.tsx was the largest .tsx at 3066 lines (App.tsx next at 2796), grown by 57 from terminal-quick-open and 1 from main 4254f0d2. Re-measured for the local-first page slice (design 2026-12-17): TerminalWorkspace.tsx is 3084 lines — the +18 are the local-origin transport changes in the same workspace (the local door polls terminal.read instead of opening the hub SSE feed, and the presets read skips the hub-only /fleet/<id>/connections route when the transport is not the hub). App.tsx is 2802 (its +6 net are the local-scope branch and the hub-effect guards). No new workspace component was added.",
-      "replaces": "Nothing second: the existing single TerminalWorkspace serves both origins through the same Grant; the local-door branches are transport switches inside it (localDoor.transportFor), not a parallel terminal. The earlier stage4 lines stand: 83 from 5a9ae480→19e0574a, 57 from terminal-quick-open, 1 from main 4254f0d2."
+      "reason": "Re-measured on the merged tree (main 9cb99627 + integration/stage1 1b3be0f5): TerminalWorkspace.tsx was the largest .tsx at 3066 lines (App.tsx next at 2796), grown by 57 from terminal-quick-open and 1 from main 4254f0d2. Re-measured for the local-first page slice (design 2026-12-17): TerminalWorkspace.tsx is 3084 lines — the +18 are the local-origin transport changes in the same workspace (the local door polls terminal.read instead of opening the hub SSE feed, and the presets read skips the hub-only /fleet/<id>/connections route when the transport is not the hub). App.tsx is 2802 (its +6 net are the local-scope branch and the hub-effect guards). No new workspace component was added. Re-measured for the O9 page half (2026-12-18): TerminalWorkspace.tsx is 3149 lines — the +65 are the `access` fault kind (`stopped`) with its fail/diagnose/poll/write/feed guards, the auto-attach filter that skips client-held sessions, and passing token names to both session pickers; the holder words live in sessionRows.tsx and the access-refusal helpers in terminalWorkspaceHelpers.ts. App.tsx is 2809 at this base, unchanged by this lane.",
+      "replaces": "Nothing second: the existing single TerminalWorkspace serves both origins through the same Grant; the local-door branches are transport switches inside it (localDoor.transportFor), not a parallel terminal. The O9 growth is not a second surface either: it adds one fault kind and its guards to the existing workspace, filters client-held sessions out of the existing auto-attach, and adds holder labels to the existing pickers. The earlier stage4 lines stand: 83 from 5a9ae480→19e0574a, 57 from terminal-quick-open, 1 from main 4254f0d2."
     }
   ]
 }

@@ -54,6 +54,7 @@ import {
   documentIsVisible,
   endedSentence,
   filterPageSessions,
+  isClientOwnedSession,
   NEW_CONNECT,
   NEW_PRESET,
   openTerminalSession,
@@ -61,6 +62,7 @@ import {
   useReleasePageTxnOnUnmount,
   safeSession,
   searchDecorations,
+  sessionAccessRefusal,
   sessionRefusal,
   shortSession,
   shouldPollSessions,
@@ -107,9 +109,11 @@ type Instance = {
  * `closed` is the session being gone: the device no longer has it, or its reader saw it end.
  * `unreachable` is the device not answering; `refused` is the console or the device refusing this
  * console session. `read` and `write` are a single call failing while the device still lists the
- * session, and they say which half failed.
+ * session, and they say which half failed. `access` is the machine refusing this page's session or
+ * transaction (`session_not_owned`, `txn_required`, ...): no read, write or probe is sent again
+ * until the operator presses Try again, detaches or closes.
  */
-type FaultKind = "closed" | "unreachable" | "refused" | "read" | "write";
+type FaultKind = "closed" | "unreachable" | "refused" | "read" | "write" | "access";
 
 type Fault = {
   kind: FaultKind;
@@ -127,7 +131,8 @@ const FAULT_LABELS: Record<FaultKind, string> = {
   unreachable: "offline",
   refused: "refused",
   read: "read failed",
-  write: "not sent"
+  write: "not sent",
+  access: "stopped"
 };
 
 /**
@@ -924,6 +929,13 @@ export function TerminalWorkspace({
   const diagnose = useCallback(
     async (tab: Tab, source: "read" | "write", cause: unknown) => {
       const note = source === "write" ? " Your keystrokes were not sent." : "";
+      // A refused session or transaction is the machine's answer about ownership, not about the
+      // link: a list probe cannot change it, and retrying the same call repeats the refusal.
+      const access = sessionAccessRefusal(cause);
+      if (access) {
+        setFault(tab.key, { kind: "access", sentence: access.sentence + note });
+        return;
+      }
       const refused = sessionRefusal(cause);
       if (refused) {
         setFault(tab.key, { kind: "refused", sentence: refused + note });
@@ -967,12 +979,20 @@ export function TerminalWorkspace({
               }
         );
       } catch (probeCause) {
-        const probeRefused = sessionRefusal(probeCause);
-        if (probeRefused) {
-          setFault(tab.key, { kind: "refused", sentence: probeRefused + note });
-          grantRefusedRef.current?.();
+        const probeAccess = sessionAccessRefusal(probeCause);
+        if (probeAccess) {
+          setFault(tab.key, { kind: "access", sentence: probeAccess.sentence + note });
         } else {
-          setFault(tab.key, { kind: "unreachable", sentence: unreachableSentence(probeCause) + note });
+          const probeRefused = sessionRefusal(probeCause);
+          if (probeRefused) {
+            setFault(tab.key, { kind: "refused", sentence: probeRefused + note });
+            grantRefusedRef.current?.();
+          } else {
+            setFault(tab.key, {
+              kind: "unreachable",
+              sentence: unreachableSentence(probeCause) + note
+            });
+          }
         }
       } finally {
         diagnosing.current.delete(tab.key);
@@ -988,11 +1008,27 @@ export function TerminalWorkspace({
    * that episode's kind (so an unreachable tab is not relabelled by every retry) and only refresh the
    * sentence; the one exception is a device-spoken refusal, which may mean the session has since
    * closed, so it earns a new probe at most every ten seconds.
+   *
+   * A session or transaction access refusal is not that kind of episode: it stops the tab at once,
+   * with no list probe, no grant refresh and no later retries until the operator acts.
    */
   const fail = useCallback(
     (tab: Tab, source: "read" | "write", cause: unknown) => {
       const current = faultRef.current.get(tab.key);
-      if (current && (current.kind === "closed" || current.kind === "refused")) return;
+      if (
+        current &&
+        (current.kind === "closed" || current.kind === "refused" || current.kind === "access")
+      ) {
+        return;
+      }
+      // A refused session or transaction stops the page wherever it arrived. It is not a grant
+      // problem and does not call for a list probe: the same call would be refused again.
+      const access = sessionAccessRefusal(cause);
+      if (access) {
+        const note = source === "write" ? " Your keystrokes were not sent." : "";
+        setFault(tab.key, { kind: "access", sentence: access.sentence + note });
+        return;
+      }
       // A grant refusal answers the question by itself, whatever the tab's previous fault was: the
       // permission is the reason, not the link the earlier sentence described.
       const refused = sessionRefusal(cause);
@@ -1048,7 +1084,7 @@ export function TerminalWorkspace({
   const write = useCallback(
     (tab: Tab, data: string) => {
       const current = faultRef.current.get(tab.key);
-      if (current && (current.kind === "closed" || current.kind === "refused")) return;
+      if (current && (current.kind === "closed" || current.kind === "refused" || current.kind === "access")) return;
       let batch = batches.current.get(tab.key);
       if (!batch) {
         batch = createTerminalWriteBatcher(
@@ -1094,7 +1130,7 @@ export function TerminalWorkspace({
       if (!instance) return;
       if (reading.current.has(tab.key)) return;
       const current = faultRef.current.get(tab.key);
-      if (current && (current.kind === "closed" || current.kind === "refused")) return;
+      if (current && (current.kind === "closed" || current.kind === "refused" || current.kind === "access")) return;
       reading.current.add(tab.key);
       try {
         // The feed's own tick is a poll; Try again is a person asking the same read, so it records.
@@ -1120,13 +1156,19 @@ export function TerminalWorkspace({
           setFault(tab.key, { kind: "closed", sentence: endedSentence(read) });
           return;
         }
-        // A read that works clears a fault about the link or about reading. It does not clear "your
-        // keystrokes were not sent": that sentence stays until a write succeeds (or the tab is
-        // retried), because a working read says nothing about the keystroke that was dropped. Nor
-        // does it clear a sentence about bytes the device no longer retains: fresh output cannot
-        // bring those bytes back.
+        // A read that works clears a fault about the link, about reading, or an access refusal that
+        // arrived while this read was already in flight. It does not clear "your keystrokes were not
+        // sent": that sentence stays until a write succeeds (or the tab is retried), because a
+        // working read says nothing about the keystroke that was dropped. Nor does it clear a
+        // sentence about bytes the device no longer retains: fresh output cannot bring those bytes
+        // back.
         const fault = faultRef.current.get(tab.key);
-        if (fault && (fault.kind === "unreachable" || (fault.kind === "read" && !fault.loss))) {
+        if (
+          fault &&
+          (fault.kind === "unreachable" ||
+            fault.kind === "access" ||
+            (fault.kind === "read" && !fault.loss))
+        ) {
           clearFault(tab.key);
         }
       } catch (cause) {
@@ -1341,6 +1383,9 @@ export function TerminalWorkspace({
       let timer: number | null = null;
       let retry: number | null = null;
       let attempt = 0;
+      // A refused session or transaction stops every path this feed can take to the device: the
+      // polling tick, a stream retry and the paging/tail recovery reads all check it first.
+      const accessStopped = () => faultRef.current.get(tab.key)?.kind === "access";
       // A cursor-too-old refusal is a recoverable event, not a dead tab: the feed pages the bytes
       // the device still retains and opens the stream at the cursor those pages reached. `lostFrom`
       // is the cursor the recovery started at, so the bytes a cut leaves behind can be counted;
@@ -1364,7 +1409,7 @@ export function TerminalWorkspace({
       const startPolling = () => {
         if (stopped || timer !== null) return;
         const tick = () => {
-          if (stopped || activeRef.current !== tab.key) return;
+          if (stopped || accessStopped() || activeRef.current !== tab.key) return;
           // Try again is a person asking the same read; the feed's own tick is a poll.
           void poll(tab, retryAsks.current.delete(tab.key), () => !stopped);
         };
@@ -1472,7 +1517,7 @@ export function TerminalWorkspace({
           });
         };
 
-        while (!stopped) {
+        while (!stopped && !accessStopped()) {
           if (pages >= RETAINED_PAGES) {
             // The cap is a cut, not an end: the tab continues from the newest retained output and
             // says how much of the ring was left between here and that tail.
@@ -1483,7 +1528,7 @@ export function TerminalWorkspace({
           try {
             read = await readPage(cursor);
           } catch (cause) {
-            if (stopped) return;
+            if (stopped || accessStopped()) return;
             const newer = earliestCursor(message(cause));
             if (newer !== null) {
               if (newer > cursor) {
@@ -1504,10 +1549,11 @@ export function TerminalWorkspace({
               return;
             }
             fail(tab, "read", cause);
+            if (stopped || accessStopped()) return;
             startPolling();
             return;
           }
-          if (stopped) return;
+          if (stopped || accessStopped()) return;
           if (read === null) {
             // The guard expired while the page was in flight; that page is abandoned, not drawn.
             await degradeToRetained(sentence, cursor, cursor);
@@ -1548,6 +1594,7 @@ export function TerminalWorkspace({
        * recovery is now: the tail read never starts before it, so paging does not replay bytes.
        */
       const degradeToRetained = async (sentence: string, lossFrom: number, reached: number) => {
+        if (stopped || accessStopped()) return;
         // The connection this opens is not a catch-up at the moving start, so it must not be
         // timed out into another degrade: it resumes at the end of the newest tail.
         recovering = false;
@@ -1558,7 +1605,7 @@ export function TerminalWorkspace({
           } catch (cause) {
             end = endCursor(message(cause));
           }
-          if (stopped) return;
+          if (stopped || accessStopped()) return;
           if (end === null) {
             throw new ToolError("the machine did not name where the session ends", 200, null, true);
           }
@@ -1567,7 +1614,7 @@ export function TerminalWorkspace({
           const read = await readOnce(tab, true, from);
           // The tab may have closed while the tail read was in flight; its instance is gone with
           // it, so there is nothing to draw and no cursor left to continue.
-          if (stopped) return;
+          if (stopped || accessStopped()) return;
           const at = typeof read.cursor === "number" ? read.cursor : from;
           cursors.current.set(tab.key, at);
           if (read.data && instance) pumpFor(tab, instance).push(read.data);
@@ -1577,6 +1624,7 @@ export function TerminalWorkspace({
           // The tail could not be read either: let the polling loop ask at whatever cursor the
           // refusal names, at its own pace, instead of spinning on one offset.
           fail(tab, "read", cause);
+          if (stopped || accessStopped()) return;
           startPolling();
         }
       };
@@ -1611,7 +1659,8 @@ export function TerminalWorkspace({
       };
 
       const connect = () => {
-        if (stopped || !instance) {
+        if (stopped || accessStopped()) return;
+        if (!instance) {
           startPolling();
           return;
         }
@@ -1677,7 +1726,7 @@ export function TerminalWorkspace({
             error: () => {
               stream = null;
               clearCatchUp();
-              if (stopped) return;
+              if (stopped || accessStopped()) return;
               attempt += 1;
               // A console from before this route answers 404, and an EventSource cannot see the
               // status of a failed connection. Two attempts is where the polling loop — the path
@@ -2086,19 +2135,27 @@ export function TerminalWorkspace({
     [attachTo]
   );
 
-  // **A SESSION THAT EXISTS SHOULD BE ON SCREEN, NOT BEHIND AN ATTACH CLICK.** The panel attaches the
-  // newest live session on load; the console's Terminal page is the default tab, so a person who
-  // opens it with a shell already running should see that shell, not a session count and a button.
+  // **A SESSION THIS PAGE MAY USE SHOULD BE ON SCREEN, NOT BEHIND AN ATTACH CLICK.** The panel
+  // attaches the newest live session on load; the console's Terminal page is the default tab, so a
+  // person who opens it with a shell already running should see that shell, not a session count and
+  // a button.
+  //
+  // **THE PAGE NEVER AUTO-ATTACHES OR POLLS A CLIENT-HELD SESSION (O9).** A session whose holder is
+  // a mesh peer, a token or a grant belongs to that client, so attaching would turn every feed tick
+  // into a refused `terminal.read`. Those sessions stay in the Sessions list with their holder in
+  // words and can still be attached by hand; the machine then answers with the named state and the
+  // page stops. A session with no holder is an older device's row and stays attachable.
   //
   // Only a session this page has never listed can trigger it. Without that rule a detach — or the
   // close of the last tab — would be undone by the next list read, which still names the other
-  // shells on the machine; and a session an AI client starts later is exactly the kind of new thing
-  // that should take the screen by itself.
+  // shells on the machine.
   useEffect(() => {
     const fresh = available.filter((entry) => !known.current.has(entry.id));
     for (const entry of available) known.current.add(entry.id);
     if (!visible || active !== null || tabs.length > 0) return;
-    const candidate = fresh.find((entry) => !detached.current.has(entry.id));
+    const candidate = fresh.find(
+      (entry) => !detached.current.has(entry.id) && !isClientOwnedSession(entry)
+    );
     if (!candidate) return;
     attachTo(candidate.id, candidate.kind, candidate.started_at_ms);
   }, [visible, active, tabs.length, available, attachTo]);
@@ -2408,7 +2465,7 @@ export function TerminalWorkspace({
             {listError ? (
               <p className="error" role="alert" title={listError.detail}>{listError.text}</p>
             ) : available.length > 0 ? (
-              <SessionPicker entries={available} onAttach={attachTo} />
+              <SessionPicker entries={available} onAttach={attachTo} tokenNames={tokenNames} />
             ) : listing ? (
               <p className="hint">Reading this machine's sessions…</p>
             ) : offline ? (
@@ -2687,7 +2744,9 @@ export function TerminalWorkspace({
           <p>{activeFault.sentence}</p>
           <div className="terminal-fault-actions">
             <span className="hint">
-              {activeFault.kind === "closed" || activeFault.kind === "refused"
+              {activeFault.kind === "closed" ||
+              activeFault.kind === "refused" ||
+              activeFault.kind === "access"
                 ? "No keystrokes are sent from this tab while it is in this state."
                 : `Tab ${tabLabel(activeTab, Date.now())}`}
             </span>
@@ -3070,7 +3129,13 @@ export function TerminalWorkspace({
           {available.length === 0 ? (
             <p className="hint">No other session is running on this machine.</p>
           ) : (
-            <SessionPicker entries={available} onAttach={attachFromModal} showAge now={Date.now()} />
+            <SessionPicker
+              entries={available}
+              onAttach={attachFromModal}
+              showAge
+              now={Date.now()}
+              tokenNames={tokenNames}
+            />
           )}
           <div className="modal-actions">
             <button type="button" onClick={() => setSessionsOpen(false)}>

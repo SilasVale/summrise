@@ -11,14 +11,19 @@
  * - `SessionPicker` and `SessionRow` are memoized, so React skips a row whose props are equal by
  *   identity. Only a row whose revision changed gets a new object and renders again.
  *
- * The revision covers what a row draws: its id, kind and start time. Fields the row does not draw
- * (`holder`, `goal`) stay on the fresh entry in TerminalWorkspace's `sessionsById`, which is what the
- * session card reads, so a stale picker row cannot stale the card.
+ * The revision covers what a row draws and what can change: its id, kind and start time. The holder
+ * is drawn too, but a session's holder never changes for the life of the session, so it stays out of
+ * the revision. `goal` is not drawn by a row and stays on the fresh entry in TerminalWorkspace's
+ * `sessionsById`, which is what the session card reads, so a stale picker row cannot stale the card.
  */
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { FocusEvent as ReactFocusEvent, UIEvent as ReactUIEvent } from "react";
 import { age } from "./age";
-import type { SessionListEntry } from "./sessionActivity";
+import { holderLabel, type SessionListEntry } from "./sessionActivity";
+import { isClientOwnedSession } from "./terminalWorkspaceHelpers";
+
+/** No token names known: holder words fall back to the record's short ids. */
+const NO_TOKEN_NAMES: ReadonlyMap<string, string> = new Map();
 
 /** A list this long, or shorter, is drawn whole: there is no window to move. */
 export const WINDOW_MIN_ROWS = 40;
@@ -61,7 +66,8 @@ export const SessionRow = memo(function SessionRow({
   onAttach,
   showAge = false,
   now,
-  index
+  index,
+  tokenNames = NO_TOKEN_NAMES
 }: {
   entry: SessionListEntry;
   onAttach: SessionAttach;
@@ -70,11 +76,21 @@ export const SessionRow = memo(function SessionRow({
   now?: number;
   /** Position in the full list, drawn only by the windowed picker so focus can be tracked. */
   index?: number;
+  /** The operator's names for token ids, so a token holder is named rather than shortened. */
+  tokenNames?: ReadonlyMap<string, string>;
 }) {
+  const clientOwned = isClientOwnedSession(entry);
   return (
     <li data-row-index={index}>
       <span className="mono">{entry.kind}</span>
       <span className="mono muted">{entry.id}</span>
+      {entry.holder && (
+        <span className="hint">
+          {`owned by ${holderLabel(entry.holder, tokenNames)}${
+            clientOwned ? "; only its owner can use it" : ""
+          }`}
+        </span>
+      )}
       {showAge && typeof entry.started_at_ms === "number" && (
         <span className="hint">opened {age((now ?? Date.now()) - entry.started_at_ms)} ago</span>
       )}
@@ -107,12 +123,14 @@ function WindowedSessionPicker({
   entries,
   onAttach,
   showAge = false,
-  now
+  now,
+  tokenNames = NO_TOKEN_NAMES
 }: {
   entries: readonly SessionListEntry[];
   onAttach: SessionAttach;
   showAge?: boolean;
   now?: number;
+  tokenNames?: ReadonlyMap<string, string>;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scroll, setScroll] = useState({ top: 0, height: 0 });
@@ -216,7 +234,15 @@ function WindowedSessionPicker({
   for (let index = start; index < end; index += 1) {
     const entry = entries[index];
     rows.push(
-      <SessionRow key={entry.id} index={index} entry={entry} onAttach={onAttach} showAge={showAge} now={now} />
+      <SessionRow
+        key={entry.id}
+        index={index}
+        entry={entry}
+        onAttach={onAttach}
+        showAge={showAge}
+        now={now}
+        tokenNames={tokenNames}
+      />
     );
   }
   return (
@@ -238,20 +264,37 @@ export const SessionPicker = memo(function SessionPicker({
   entries,
   onAttach,
   showAge = false,
-  now
+  now,
+  tokenNames = NO_TOKEN_NAMES
 }: {
   entries: readonly SessionListEntry[];
   onAttach: SessionAttach;
   showAge?: boolean;
   now?: number;
+  tokenNames?: ReadonlyMap<string, string>;
 }) {
   if (entries.length > WINDOW_MIN_ROWS) {
-    return <WindowedSessionPicker entries={entries} onAttach={onAttach} showAge={showAge} now={now} />;
+    return (
+      <WindowedSessionPicker
+        entries={entries}
+        onAttach={onAttach}
+        showAge={showAge}
+        now={now}
+        tokenNames={tokenNames}
+      />
+    );
   }
   return (
     <ul className="picker">
       {entries.map((entry) => (
-        <SessionRow key={entry.id} entry={entry} onAttach={onAttach} showAge={showAge} now={now} />
+        <SessionRow
+          key={entry.id}
+          entry={entry}
+          onAttach={onAttach}
+          showAge={showAge}
+          now={now}
+          tokenNames={tokenNames}
+        />
       ))}
     </ul>
   );

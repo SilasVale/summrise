@@ -9,7 +9,7 @@
 // A row render is counted without a test-only hook: `kind` is read exactly once per rendered row,
 // through a getter on the entry, so the number of getter reads IS the number of row renders.
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionListEntry } from "./sessionActivity";
 import { reconcileSessionRows, SessionPicker, sessionRowRev } from "./sessionRows";
 
@@ -18,7 +18,13 @@ function entry(id: string, startedAtMs: number, kind = "pty"): SessionListEntry 
 }
 
 /** An entry whose `kind` read is counted: one read per row render, none when React bails out. */
-function counted(id: string, startedAtMs: number, reads: Map<string, number>, kind = "pty"): SessionListEntry {
+function counted(
+  id: string,
+  startedAtMs: number,
+  reads: Map<string, number>,
+  kind = "pty",
+  holder?: SessionListEntry["holder"]
+): SessionListEntry {
   return {
     get id() {
       return id;
@@ -29,7 +35,8 @@ function counted(id: string, startedAtMs: number, reads: Map<string, number>, ki
     },
     get started_at_ms() {
       return startedAtMs;
-    }
+    },
+    ...(holder ? { holder } : {})
   };
 }
 
@@ -115,6 +122,128 @@ describe("SessionPicker", () => {
     const rows: SessionListEntry[] = [{ id: "a", kind: "pty" }, entry("b", Date.now() - 60_000)];
     render(<SessionPicker entries={rows} onAttach={() => {}} showAge />);
     expect(screen.getAllByText(/^opened /)).toHaveLength(1);
+  });
+});
+
+describe("session holder words", () => {
+  const tokenNames = new Map([["token-1234", "gate-laptop"]]);
+
+  it.each([
+    {
+      label: "token, named by the operator",
+      holder: { kind: "token", token_id: "token-1234" },
+      text: "owned by gate-laptop; only its owner can use it",
+      clientOwned: true
+    },
+    {
+      label: "token, unnamed",
+      holder: { kind: "token", token_id: "tok-9" },
+      text: "owned by tok-9; only its owner can use it",
+      clientOwned: true
+    },
+    {
+      label: "grant",
+      holder: { kind: "grant" },
+      text: "owned by a grant; only its owner can use it",
+      clientOwned: true
+    },
+    {
+      label: "mesh",
+      holder: { kind: "mesh" },
+      text: "owned by a paired machine; only its owner can use it",
+      clientOwned: true
+    },
+    {
+      label: "install",
+      holder: { kind: "install" },
+      text: "owned by the install door",
+      clientOwned: false
+    },
+    {
+      label: "console",
+      holder: { kind: "console", token_id: "operator" },
+      text: "owned by you",
+      clientOwned: false
+    },
+    {
+      label: "panel",
+      holder: { kind: "panel" },
+      text: "owned by the panel",
+      clientOwned: false
+    }
+  ])("draws the holder in words for a $label session", ({ holder, text, clientOwned }) => {
+    const rows: SessionListEntry[] = [{ id: "s1", kind: "pty", started_at_ms: 1_000, holder }];
+    render(<SessionPicker entries={rows} onAttach={() => {}} tokenNames={tokenNames} />);
+    const hint = screen.getByText(text);
+    expect(hint).toBeInTheDocument();
+    if (clientOwned) expect(hint).toHaveTextContent(/only its owner can use it/);
+    else expect(hint).not.toHaveTextContent(/only its owner/);
+    // The row stays attachable: the machine decides, and a manual attach names the refusal.
+    expect(screen.getByRole("button", { name: "Attach" })).toBeEnabled();
+  });
+
+  it("draws nothing about a holder on an older device's row", () => {
+    render(<SessionPicker entries={[entry("old", 1_000)]} onAttach={() => {}} />);
+    expect(screen.queryByText(/owned by/)).not.toBeInTheDocument();
+  });
+
+  it("keeps Attach working for a client-held session", () => {
+    const onAttach = vi.fn();
+    const row: SessionListEntry = {
+      id: "session-9",
+      kind: "pty",
+      started_at_ms: 1_234,
+      holder: { kind: "mesh" }
+    };
+    render(<SessionPicker entries={[row]} onAttach={onAttach} tokenNames={tokenNames} />);
+    const attach = screen.getByRole("button", { name: "Attach" });
+    expect(attach).toBeEnabled();
+    fireEvent.click(attach);
+    expect(onAttach).toHaveBeenCalledWith("session-9", "pty", 1_234);
+  });
+
+  it("keeps the row memoized when the same token names are passed", () => {
+    const reads = new Map<string, number>();
+    const onAttach = () => {};
+    const rows = [
+      counted("a", 1, reads, "pty", { kind: "token", token_id: "token-1234" }),
+      counted("b", 2, reads)
+    ];
+    const { rerender } = render(
+      <SessionPicker entries={rows} onAttach={onAttach} tokenNames={tokenNames} />
+    );
+    expect(total(reads)).toBe(2);
+    expect(screen.getByText("owned by gate-laptop; only its owner can use it")).toBeInTheDocument();
+    reads.clear();
+    // A poll hands over a new array of the same rows and the same names: no row renders.
+    rerender(<SessionPicker entries={[...rows]} onAttach={onAttach} tokenNames={tokenNames} />);
+    expect(total(reads)).toBe(0);
+  });
+
+  it("re-renders the rows when the operator renames a token", () => {
+    const reads = new Map<string, number>();
+    const onAttach = () => {};
+    const rows = [counted("a", 1, reads, "pty", { kind: "token", token_id: "token-1234" })];
+    const { rerender } = render(
+      <SessionPicker entries={rows} onAttach={onAttach} tokenNames={tokenNames} />
+    );
+    reads.clear();
+    rerender(
+      <SessionPicker
+        entries={rows}
+        onAttach={onAttach}
+        tokenNames={new Map([["token-1234", "laptop-renamed"]])}
+      />
+    );
+    expect(total(reads)).toBe(1);
+    expect(screen.getByText("owned by laptop-renamed; only its owner can use it")).toBeInTheDocument();
+  });
+
+  it("passes the token names through the windowed picker too", () => {
+    const rows = longCorpus();
+    rows[0] = { ...rows[0], holder: { kind: "token", token_id: "token-1234" } };
+    render(<SessionPicker entries={rows} onAttach={() => {}} tokenNames={tokenNames} />);
+    expect(screen.getByText("owned by gate-laptop; only its owner can use it")).toBeInTheDocument();
   });
 });
 

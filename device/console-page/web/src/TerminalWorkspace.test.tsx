@@ -2880,6 +2880,327 @@ describe("TerminalWorkspace session goal", () => {
   });
 });
 
+describe("TerminalWorkspace client-held sessions (O9)", () => {
+  const TICKS_MS = 800;
+
+  function callCount(name: string): number {
+    return callToolMock.mock.calls.filter(([, called]) => called === name).length;
+  }
+
+  async function ticks(ms = TICKS_MS): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function tabSession(tab: HTMLElement): string | null {
+    return tab.querySelector(".tab-session")?.getAttribute("title") ?? null;
+  }
+
+  /** Answer the terminal calls for one listed session whose reads behave as `read` says. */
+  function serveSession(
+    listed: Record<string, unknown>[],
+    read: (args: Record<string, unknown> | undefined) => string | Promise<string>
+  ): void {
+    callToolMock.mockImplementation(async (_grant, name, args) => {
+      if (name === "terminal.list") return JSON.stringify(listed);
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.read") return read(args as Record<string, unknown> | undefined);
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+  }
+
+  it("attaches the older install-owned session and never reads the newer client-held one", async () => {
+    const readIds: string[] = [];
+    serveSession(
+      [
+        { id: "mesh-new", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } },
+        { id: "install-old", kind: "pty", started_at_ms: 1_000, holder: { kind: "install" } }
+      ],
+      (args) => {
+        readIds.push(String(args?.id));
+        return JSON.stringify({ data: "", cursor: 0 });
+      }
+    );
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    const tab = await screen.findByRole("tab", { name: /pty · / });
+    expect(tabSession(tab)).toBe("install-old");
+    await waitFor(() => expect(readIds.length).toBeGreaterThan(0));
+    expect(readIds.every((id) => id === "install-old")).toBe(true);
+
+    // Several feed ticks later the client-held session is still untouched.
+    await ticks();
+    expect(readIds.every((id) => id === "install-old")).toBe(true);
+    expect(readIds).not.toContain("mesh-new");
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    // It stays visible in the Sessions list with its holder in words, for a manual attach.
+    fireEvent.click(screen.getByLabelText("Session tools"));
+    fireEvent.click(await screen.findByRole("button", { name: "Sessions (1)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Sessions on this machine" });
+    expect(within(dialog).getByText("mesh-new")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("owned by a paired machine; only its owner can use it")
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Attach" })).toBeEnabled();
+  });
+
+  it("never auto-attaches or reads a client-held session, and names its holder in the picker", async () => {
+    const onGrantRefused = vi.fn();
+    serveSession(
+      [{ id: "ai-shell", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } }],
+      () => JSON.stringify({ data: "", cursor: 0 })
+    );
+    render(<TerminalWorkspace grant={GRANT} onGrantRefused={onGrantRefused} />);
+
+    // The empty state offers the session with its holder in words, not a tab that would poll it.
+    expect(
+      await screen.findByText("owned by a paired machine; only its owner can use it")
+    ).toBeInTheDocument();
+    expect(screen.getByText("ai-shell")).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Attach" })).toBeEnabled();
+
+    await ticks(650);
+    expect(callCount("terminal.read")).toBe(0);
+    expect(reads()).toBe(0);
+    expect(callCount("terminal.list")).toBe(1);
+    expect(callCount("terminal.write")).toBe(0);
+    expect(onGrantRefused).not.toHaveBeenCalled();
+  });
+
+  it("stops with the named txn_required state on a manual attach, without probing or retrying", async () => {
+    const onGrantRefused = vi.fn();
+    let readCalls = 0;
+    serveSession(
+      [{ id: "foreign-1", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } }],
+      () => {
+        readCalls += 1;
+        throw new ToolError(
+          "terminal.read: txn_required: this machine call needs a working transaction",
+          200,
+          null,
+          true
+        );
+      }
+    );
+    render(<TerminalWorkspace grant={GRANT} onGrantRefused={onGrantRefused} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      /This session has no working transaction the page can use \(txn_required\)\. Another client may own it, or its transaction ended\. The page stopped using it\. Open a new session, or try again\./
+    );
+    expect(screen.getByRole("tab", { name: /stopped/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(onGrantRefused).not.toHaveBeenCalled();
+
+    // A keystroke is not sent from a stopped tab either.
+    await waitFor(() => expect(mockedXterm.instances[0]?.onData).toHaveBeenCalled());
+    const onData = mockedXterm.instances[0].onData.mock.calls[0][0] as (data: string) => void;
+    act(() => onData("x"));
+    await ticks(100);
+    expect(callCount("terminal.write")).toBe(0);
+
+    // No refusal loop, no list probe and no grant refresh: three 250 ms ticks later the count holds.
+    expect(readCalls).toBe(1);
+    const lists = callCount("terminal.list");
+    await ticks();
+    expect(readCalls).toBe(1);
+    expect(callCount("terminal.list")).toBe(lists);
+    expect(onGrantRefused).not.toHaveBeenCalled();
+  });
+
+  it("stops with the named session_not_owned state when another client owns the session", async () => {
+    const onGrantRefused = vi.fn();
+    let readCalls = 0;
+    serveSession(
+      [{ id: "foreign-1", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } }],
+      () => {
+        readCalls += 1;
+        throw new ToolError(
+          "terminal.read: session_not_owned: session foreign-1 belongs to another holder",
+          200,
+          null,
+          true
+        );
+      }
+    );
+    render(<TerminalWorkspace grant={GRANT} onGrantRefused={onGrantRefused} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      /Only the client that opened this session can read or change it \(session_not_owned\)\. The page stopped using it\. Open a new session, or detach this tab\./
+    );
+    expect(screen.getByRole("tab", { name: /stopped/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(onGrantRefused).not.toHaveBeenCalled();
+
+    expect(readCalls).toBe(1);
+    const lists = callCount("terminal.list");
+    await ticks();
+    expect(readCalls).toBe(1);
+    expect(callCount("terminal.list")).toBe(lists);
+    expect(onGrantRefused).not.toHaveBeenCalled();
+  });
+
+  it("resumes when the operator presses Try again and the read then works", async () => {
+    let attempts = 0;
+    serveSession(
+      [{ id: "foreign-1", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } }],
+      () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new ToolError(
+            "terminal.read: txn_required: this machine call needs a working transaction",
+            200,
+            null,
+            true
+          );
+        }
+        return JSON.stringify({ data: "", cursor: 0, alive: true });
+      }
+    );
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/txn_required/);
+    expect(attempts).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    await waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2));
+    // The first read after Try again is the person's own call, not a poll; the feed then resumes.
+    const readOptions = callToolMock.mock.calls
+      .filter(([, name]) => name === "terminal.read")
+      .map(([, , , options]) => options);
+    expect(readOptions[attempts - 1]).toMatchObject({ poll: false });
+    await waitFor(() => expect(attempts).toBeGreaterThan(2), { timeout: 1_500 });
+  });
+
+  it("clears an access refusal raised by a write when the read already in flight answers", async () => {
+    let releaseRead!: (value: string) => void;
+    let readCalls = 0;
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        return JSON.stringify([
+          { id: "foreign-1", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } }
+        ]);
+      }
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.read") {
+        readCalls += 1;
+        if (readCalls === 1) {
+          return new Promise<string>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return JSON.stringify({ data: "", cursor: 0, alive: true });
+      }
+      if (name === "terminal.write") {
+        throw new ToolError(
+          "terminal.write: txn_required: this machine call needs a working transaction",
+          200,
+          null,
+          true
+        );
+      }
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
+    await waitFor(() => expect(readCalls).toBe(1));
+    await waitFor(() => expect(mockedXterm.instances[0]?.onData).toHaveBeenCalled());
+    const onData = mockedXterm.instances[0].onData.mock.calls[0][0] as (data: string) => void;
+    act(() => onData("x"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/no working transaction the page can use \(txn_required\)/);
+    expect(alert).toHaveTextContent(/Your keystrokes were not sent\./);
+    expect(screen.getByRole("tab", { name: /stopped/ })).toBeInTheDocument();
+
+    // The read that was already in flight succeeds: a working read answers the access question and
+    // the feed resumes on the next tick.
+    await act(async () => {
+      releaseRead(JSON.stringify({ data: "", cursor: 0, alive: true }));
+    });
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    await waitFor(() => expect(readCalls).toBeGreaterThan(1), { timeout: 1_500 });
+  });
+
+  it("stops the page's own session too when the device reports its transaction gone", async () => {
+    const onGrantRefused = vi.fn();
+    let readCalls = 0;
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") return JSON.stringify([]);
+      if (name === "terminal.create") return JSON.stringify({ id: "own-1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-1" });
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.read") {
+        readCalls += 1;
+        throw new ToolError(
+          "terminal.read: txn_required: this machine call needs a working transaction",
+          200,
+          null,
+          true
+        );
+      }
+      if (name === "terminal.close") return JSON.stringify({ closed: true });
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} onGrantRefused={onGrantRefused} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/no working transaction the page can use \(txn_required\)/);
+    expect(alert).toHaveTextContent(/Another client may own it, or its transaction ended/);
+    expect(screen.getByRole("tab", { name: /stopped/ })).toBeInTheDocument();
+    expect(onGrantRefused).not.toHaveBeenCalled();
+
+    expect(readCalls).toBe(1);
+    const lists = callCount("terminal.list");
+    await ticks();
+    expect(readCalls).toBe(1);
+    expect(callCount("terminal.list")).toBe(lists);
+    expect(onGrantRefused).not.toHaveBeenCalled();
+  });
+
+  it("stops a manual attach's stream on an access refusal without falling back to polling", async () => {
+    const onGrantRefused = vi.fn();
+    serveSession(
+      [{ id: "foreign-stream", kind: "pty", started_at_ms: 2_000, holder: { kind: "mesh" } }],
+      () => JSON.stringify({ data: "", cursor: 0 })
+    );
+    vi.stubGlobal("EventSource", TestTerminalSource);
+    render(<TerminalWorkspace grant={GRANT} onGrantRefused={onGrantRefused} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
+    await waitFor(() => expect(TestTerminalSource.instances).toHaveLength(1));
+    const source = TestTerminalSource.instances[0];
+    const lists = callCount("terminal.list");
+
+    act(() => {
+      source.emit("fault", {
+        sentence:
+          "terminal.read: session_not_owned: session foreign-stream belongs to another holder",
+        status: 200
+      });
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/session_not_owned/);
+    expect(source.closed).toBe(true);
+    expect(screen.getByRole("tab", { name: /stopped/ })).toBeInTheDocument();
+
+    // No poll fallback, no reconnect, no list probe and no grant refresh.
+    await ticks(700);
+    expect(callCount("terminal.read")).toBe(0);
+    expect(TestTerminalSource.instances).toHaveLength(1);
+    expect(callCount("terminal.list")).toBe(lists);
+    expect(onGrantRefused).not.toHaveBeenCalled();
+  });
+});
+
 describe("rev-delta session list", () => {
   const first = [
     { id: "a", kind: "pty", started_at_ms: 100 },

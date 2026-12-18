@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { callTool, ToolError, type Grant } from "./terminal";
 import { releasePageTxn } from "./terminalTxn";
 import { message } from "./format";
+import type { SessionListEntry } from "./sessionActivity";
 
 export { filterPageSessions } from "./terminalTxn";
 
@@ -300,6 +301,78 @@ export function sessionRefusal(cause: unknown): string | null {
     return `This session does not consent to destructive calls: ${cause.message}. Nothing ran.`;
   }
   return null;
+}
+
+/** The holder kinds that make a session a client's rather than this page's. */
+const CLIENT_HOLDER_KINDS: ReadonlySet<string> = new Set(["mesh", "token", "grant"]);
+
+/**
+ * Whether a session belongs to a client rather than to this page.
+ *
+ * A session's holder names the door that opened it. `mesh` (a paired machine's page or another
+ * client), `token` (an AI client's token) and `grant` (a signed grant) are client-held, so the page
+ * never auto-attaches or polls one. `install`, `panel` and `console` are the machine's own doors and
+ * the operator's page; a missing or unknown holder is an older device's row, which stays attachable.
+ * The device still decides whether a manual attach is allowed; this keeps the page from trying one
+ * on its own.
+ */
+export function isClientOwnedSession(entry: Pick<SessionListEntry, "holder">): boolean {
+  return entry.holder?.kind !== undefined && CLIENT_HOLDER_KINDS.has(entry.holder.kind);
+}
+
+/** A refused session or transaction the page stops on, named by the device's code word. */
+export type SessionAccessCode =
+  | "session_not_owned"
+  | "txn_required"
+  | "session_required"
+  | "txn_session_mismatch"
+  | "txn_unknown"
+  | "txn_ended";
+
+const SESSION_ACCESS_WORDS =
+  /\b(session_not_owned|txn_required|session_required|txn_session_mismatch|txn_unknown|txn_ended)\b/;
+
+/**
+ * What the page says when the machine refuses this session or its transaction.
+ *
+ * Every sentence names the condition and the next action. They are distinct from a console or grant
+ * refusal (`sessionRefusal`): a fresh grant does not give the page a session another client owns or a
+ * transaction that ended, so the page stops rather than retrying.
+ */
+const SESSION_ACCESS_SENTENCES: Record<SessionAccessCode, string> = {
+  session_not_owned:
+    "Only the client that opened this session can read or change it (session_not_owned). The page stopped using it. Open a new session, or detach this tab.",
+  txn_required:
+    "This session has no working transaction the page can use (txn_required). Another client may own it, or its transaction ended. The page stopped using it. Open a new session, or try again.",
+  session_required:
+    "This session has no working transaction the page can use (session_required). Another client may own it, or its transaction ended. The page stopped using it. Open a new session, or try again.",
+  txn_unknown:
+    "The session's transaction is gone (txn_unknown). The machine may have restarted. The page stopped using it. Open a new session.",
+  txn_ended:
+    "The session's transaction is gone (txn_ended). The machine may have restarted. The page stopped using it. Open a new session.",
+  txn_session_mismatch:
+    "This session's transaction belongs to another session (txn_session_mismatch). The page stopped using it. Open a new session, or try again."
+};
+
+/**
+ * The sentence a refused session or transaction deserves, or `null` for any other failure.
+ *
+ * Sessions and transactions are bound to their holder (O9): the page cannot read or change a session
+ * another client owns, and cannot use a transaction that ended or belongs to another session. The
+ * device answers these with its own tool refusal (`fromDevice`) whose message carries one code word
+ * (`terminal.read: txn_required: ...`). Unlike a console or grant refusal, the remedy is not a fresh
+ * grant: repeating the same call only repeats the refusal, so the caller stops and says what
+ * happened. A console or grant refusal and every non-device failure return `null` and take their own
+ * path.
+ */
+export function sessionAccessRefusal(
+  cause: unknown
+): { code: SessionAccessCode; sentence: string } | null {
+  if (!(cause instanceof ToolError) || !cause.fromDevice) return null;
+  const found = SESSION_ACCESS_WORDS.exec(cause.message);
+  if (!found) return null;
+  const code = found[1] as SessionAccessCode;
+  return { code, sentence: SESSION_ACCESS_SENTENCES[code] };
 }
 
 /** A failure that is the link, not the permission and not the session. */

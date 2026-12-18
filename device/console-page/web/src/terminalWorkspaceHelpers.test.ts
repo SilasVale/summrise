@@ -6,7 +6,15 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { searchDecorations, terminalTheme } from "./terminalWorkspaceHelpers";
+import { ToolError } from "./terminal";
+import {
+  isClientOwnedSession,
+  searchDecorations,
+  sessionAccessRefusal,
+  sessionRefusal,
+  terminalTheme,
+  type SessionAccessCode
+} from "./terminalWorkspaceHelpers";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tokensCss = readFileSync(path.join(here, "tokens.css"), "utf8");
@@ -54,5 +62,128 @@ describe("the terminal fallback palette", () => {
     for (const [field, token] of Object.entries(DECORATIONS)) {
       expect(decorations[field], field).toBe(resolved(token));
     }
+  });
+});
+
+describe("isClientOwnedSession", () => {
+  const cases: {
+    label: string;
+    holder: Parameters<typeof isClientOwnedSession>[0]["holder"];
+    owned: boolean;
+  }[] = [
+    { label: "mesh", holder: { kind: "mesh" }, owned: true },
+    { label: "mesh without a token id", holder: { kind: "mesh", token_id: null }, owned: true },
+    { label: "token", holder: { kind: "token", token_id: "tok-1" }, owned: true },
+    { label: "grant", holder: { kind: "grant" }, owned: true },
+    { label: "install", holder: { kind: "install" }, owned: false },
+    { label: "panel", holder: { kind: "panel" }, owned: false },
+    { label: "console", holder: { kind: "console", token_id: "operator" }, owned: false },
+    { label: "absent holder", holder: undefined, owned: false },
+    { label: "empty holder", holder: {}, owned: false },
+    { label: "empty kind", holder: { kind: "" }, owned: false },
+    { label: "unknown kind", holder: { kind: "unknown-door" }, owned: false }
+  ];
+
+  it.each(cases)("$label is client-owned: $owned", ({ holder, owned }) => {
+    expect(isClientOwnedSession({ holder })).toBe(owned);
+  });
+});
+
+describe("sessionAccessRefusal", () => {
+  const cases: {
+    code: SessionAccessCode;
+    message: string;
+    mentions: string[];
+    nextAction: RegExp;
+  }[] = [
+    {
+      code: "session_not_owned",
+      message: "terminal.read: session_not_owned: session s1 belongs to another holder",
+      mentions: ["Only the client that opened this session can read or change it"],
+      nextAction: /Open a new session, or detach this tab\./
+    },
+    {
+      code: "txn_required",
+      message: "terminal.read: txn_required: this machine call needs a working transaction",
+      mentions: ["no working transaction the page can use", "Another client may own it, or its transaction ended"],
+      nextAction: /Open a new session, or try again\./
+    },
+    {
+      code: "session_required",
+      message: "terminal.read: session_required: this call must ride a session",
+      mentions: ["no working transaction the page can use", "Another client may own it, or its transaction ended"],
+      nextAction: /Open a new session, or try again\./
+    },
+    {
+      code: "txn_session_mismatch",
+      message: "terminal.read: txn_session_mismatch: that transaction belongs to another session",
+      mentions: ["transaction belongs to another session"],
+      nextAction: /Open a new session, or try again\./
+    },
+    {
+      code: "txn_unknown",
+      message: "terminal.read: txn_unknown: no transaction with that id is open on this device",
+      mentions: ["transaction is gone", "The machine may have restarted"],
+      nextAction: /Open a new session\./
+    },
+    {
+      code: "txn_ended",
+      message: "terminal.read: txn_ended: that transaction has ended; begin a new one",
+      mentions: ["transaction is gone", "The machine may have restarted"],
+      nextAction: /Open a new session\./
+    }
+  ];
+
+  it.each(cases)("names $code and its next action", ({ code, message, mentions, nextAction }) => {
+    const refusal = sessionAccessRefusal(new ToolError(message, 200, null, true));
+    expect(refusal).not.toBeNull();
+    expect(refusal!.code).toBe(code);
+    expect(refusal!.sentence).toContain(`(${code})`);
+    for (const mention of mentions) expect(refusal!.sentence).toContain(mention);
+    expect(refusal!.sentence).toMatch(/stopped/);
+    expect(refusal!.sentence).toMatch(nextAction);
+    // The same device refusal is not a console or grant refusal, so it never invokes that path.
+    expect(sessionRefusal(new ToolError(message, 200, null, true))).toBeNull();
+  });
+
+  it("accepts a code word at the start or end of the device sentence", () => {
+    expect(sessionAccessRefusal(new ToolError("txn_required", 200, null, true))?.code).toBe(
+      "txn_required"
+    );
+    expect(
+      sessionAccessRefusal(new ToolError("terminal.read refused: txn_ended", 200, null, true))?.code
+    ).toBe("txn_ended");
+  });
+
+  it("ignores a code word embedded in a longer word", () => {
+    const embedded = new ToolError(
+      "terminal.read: txn_required_extra: not a code word; my_txn_required is a name",
+      200,
+      null,
+      true
+    );
+    expect(sessionAccessRefusal(embedded)).toBeNull();
+  });
+
+  it("returns null for a console or grant refusal", () => {
+    expect(sessionAccessRefusal(new ToolError("grant_expired", 403))).toBeNull();
+    expect(sessionAccessRefusal(new ToolError("grant_expired", 403, null, true))).toBeNull();
+    expect(sessionAccessRefusal(new ToolError("grant_device_mismatch", 403))).toBeNull();
+    expect(
+      sessionAccessRefusal(new ToolError("terminal.read: txn_required: ...", 403, null, false))
+    ).toBeNull();
+  });
+
+  it("returns null for a non-device ToolError or a plain Error with the same words", () => {
+    expect(
+      sessionAccessRefusal(new ToolError("terminal.read: txn_required: ...", 200, null, false))
+    ).toBeNull();
+    expect(sessionAccessRefusal(new Error("terminal.read: txn_required: ..."))).toBeNull();
+  });
+
+  it("keeps grant refusals on sessionRefusal's path", () => {
+    expect(sessionRefusal(new ToolError("grant_expired", 403))).toBe(
+      "The console session expired before the call reached the machine. Reload and sign in again."
+    );
   });
 });
