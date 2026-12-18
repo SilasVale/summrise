@@ -246,19 +246,19 @@ all members share the hub's head.
   different head, is rejected (`stale_prev_fence`/`prev_fence_not_canonical`). Never take the
   head from a device you are recovering from. **Operation-carrying heads:** when the canonical
   head fence includes operations (for example a committed token revocation), the state core
-  needs those operations to re-resolve the chain. The `anchor-head --proof-out` proof and the
-  `--data` ledger path carry them; the page `recovery_head` blob carries `genesis`/`fences`
-  only, so the anchor tools refuse it with a `prev_fence_invalid` message naming the missing
-  operations. In that case export `canonical-head-proof.json` on an honest member with
-  `anchor-head --data <synced-member-data> --proof-out canonical-head-proof.json` and use that
-  as `--prev-fence`. `anchor-verify --import-out`/`--blob-out` writes those operations into the
-  wrapper/blob: a member that already holds the ledger can import the plain signed fence
-  directly; importing an operation-carrying wrapper/blob into a machine that has **no** ledger
-  yet is a node-side follow-up (the runtime recovery export/import does not carry operations
-  yet), so re-admission after an operation-carrying head currently requires the machine to
-  hold the ledger first (for example a removed member that kept its state, or an
-  operator-assisted restore). A pure epoch-bump / membership head needs no operations and
-  imports on a fresh machine from the wrapper/blob as before.
+  needs those operations to re-resolve the chain. The `anchor-head --proof-out` proof, the
+  `--data` ledger path, and the page `recovery_head` blob all carry them (the page export
+  includes the stored `ops`); `anchor-verify --import-out`/`--blob-out` writes them into the
+  wrapper/blob. `recovery_import` parses wrapper/raw/blob `ops` and inserts them before resolving
+  `prev_fence`, so a fresh or wiped removed machine can import an operation-carrying wrapper or
+  blob directly: `--allow-pending-acceptances` stores the wrapper and its operations in the
+  pending proof, and `recovery_accept` rebuilds the base chain with them (including across a
+  restart). An older page blob, or a proof exported without `--data`, may still lack operations;
+  the anchor tools then refuse it with a message naming the missing operations — re-export the
+  head on an honest synced member with `anchor-head --data <synced-member-data> --proof-out
+  canonical-head-proof.json` and use that as `--prev-fence` / import source. A pure epoch-bump /
+  membership head needs no operations and imports on a fresh machine from the wrapper/blob as
+  before.
 - **Recovery proposal (`anchor-prepare`):** build the unsigned recovery fence from the verified
   canonical head; no record id is computed by hand:
 
@@ -311,7 +311,7 @@ all members share the hub's head.
     the page wraps it as `{blob}` for `/api/group/recovery/import`. A base64url blob works too.
   - A fresh or removed machine with no usable ledger (or whose last head is not the recovery's
     `prev_fence`) needs the chain proof: paste `recovery-import.blob` (base64url) or the
-    `{fence, genesis, fences}` wrapper JSON written by `anchor-verify --blob-out`/`--import-out`
+    `{fence, genesis, fences[, ops]}` wrapper JSON written by `anchor-verify --blob-out`/`--import-out`
     (the same helper is `anchor-blob --in signed-recovery-fence.json --prev-fence
     recovery-head.blob --out recovery-import.blob [--json-out recovery-import.json]`). A plain
     signed fence alone on a fresh device is refused (`invalid_recovery_blob`). For an offline

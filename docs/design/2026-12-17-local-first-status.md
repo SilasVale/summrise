@@ -1,21 +1,23 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-18 ~14:20 CST.** This is the living status document for the 2.2.0 local-first
-work. Slice 1 (local page, local MCP door, desktop shell, brand, landing, static gates) is finished,
-gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice 1); the landing is deployed
-(`0d46451d…`) and verified live. Slice 2 (group backend on the real mesh, mesh client-dial fix, page
-group contract, desktop tray group state, real-process group e2e and test retirement) is **landed
-on `main` in the slice-2 commits** (`git log --oneline 7e5bb167..main`). **2.2.0 is published**
-(prerelease `487308970`, tag `v2.2.0` = `b4bf79e1`, 22 assets, R1 unsigned exception); vm2 is the
-group host and 9VH/84T joined and were proven remotely. The canary record, current topology,
-defects and evidence are in **§2.2.2**; acceptance is partial and not signed off (§3).
+**Status as of 2026-12-19 ~02:00 CST (hostless candidate closeout).** This is the living status
+document for the 2.2.0 local-first work. Slice 1 (local page, local MCP door, desktop shell, brand,
+landing, static gates) is finished, gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice
+1); the landing is deployed (`0d46451d…`) and verified live. Slice 2 (group backend on the real mesh,
+mesh client-dial fix, page group contract, desktop tray group state, real-process group e2e and test
+retirement) is **landed on `main` in the slice-2 commits** (`git log --oneline 7e5bb167..main`).
+**2.2.0 is published** (prerelease `487308970`, tag `v2.2.0` = `b4bf79e1`, 22 assets, R1 unsigned
+exception); vm2 is the group host and 9VH/84T joined and were proven remotely. The canary record,
+current topology, defects and evidence are in **§2.2.2**; acceptance is partial and not signed off
+(§3).
 
-**Hostless candidate (2026-12-18, in integration on branch `mcp-ux`):** the operator approved the
-hostless (decentralized) group architecture and implementation is on branch `mcp-ux` as Slices 1–5
-plus the MCP usability/reliability incident work (**not released, not deployed, no tag chosen**;
-§2.2.3). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer are untouched. Live 2.2.0 canary
-remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not changed further;
-the candidate is the fix path.
+**Hostless candidate (2026-12-18/19, merged to `main` 2026-12-19):** the operator approved the
+hostless (decentralized) group architecture and implementation was carried on branch `mcp-ux` as
+Slices 1–5 plus the MCP usability/reliability incident work, independently reviewed and
+fast-forwarded into `main` on 2026-12-19 (**not pushed, not released, not deployed, no tag
+chosen**; §2.2.3). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer are untouched. Live
+2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not
+changed further; the candidate is the fix path.
 
 **Read first:** [PRODUCT.md](../PRODUCT.md) (the product statement), the approved architecture
 [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md), the
@@ -428,13 +430,14 @@ headers (O8). Local DSH profile now `http://127.0.0.1:7737/mcp/all` with `local-
 token `work-dsh-mcp` kept. `canary-closeout`, `canary-ops-2` and `lead-canary-*` tokens revoked;
 local token copies deleted. Evidence: `2.2.0-acceptance/canary-closeout.md`.
 
-### 2.2.3 Hostless candidate on branch `mcp-ux` (2026-12-18, in integration — not released)
+### 2.2.3 Hostless candidate (2026-12-18/19, merged to `main` — not released)
 
-**Status:** implementation of Slices 1–5 and the MCP incident/O8/O9/O10 fixes is on branch `mcp-ux`
-(off `main` `6af122a3`), under independent review and Lead integration; **nothing from this branch
-is released, deployed, tagged, or reflected in the 2.2.0 service/mirror/pointer.** The live
-`v2.2.0` canary remains as recorded in §2.2.2; its remote MCP path through the vm2 hub is unreliable
-and is not being changed further.
+**Status:** Slices 1–5 and the MCP incident/O8/O9/O10 fixes were implemented on branch `mcp-ux`
+(off `main` `6af122a3`), independently reviewed, and **fast-forwarded into `main` on 2026-12-19**
+(code closeout `78a712ca`; merge commit and gates in `release-checklist.md`). **Nothing from this
+work is pushed, released, deployed, tagged, or reflected in the 2.2.0 service/mirror/pointer.**
+The live `v2.2.0` canary remains as recorded in §2.2.2; its remote MCP path through the vm2 hub is
+unreliable and is not being changed further.
 
 - **MCP usability incident (top priority):** the 84T/work failures are **both** transport/network
   (2.2.0's per-call 3 s broker route lookup over DERP/TLS; 30 s QUIC idle close without keep-alive
@@ -449,25 +452,58 @@ and is not being changed further.
 - **Slices 1–5:** slice 1 hostless state core (`group/fence/**`: admin membership, invite witnesses,
   order-independent invite/token revokes, caps/auth, fsync, nonce-derived group id, co-sign
   inspection); slice 2 membership node/peer protocol/store/transport (`group/hostless/**`,
-  `http/group_hostless.rs`, mesh/session candidate seeding); slice 3 direct one-hop MCP/audit
-  (`group/direct_mcp/**`, `/api/group/mcp` + `/mcp/all`, audit join key, reply validation);
-  slice 4 page group/fleet/access/recovery UI, desktop tray, copy/landing, holder label;
-  slice 5 genesis/migration/rollback/offline anchor tooling, draft operator runbook
-  (`docs/operations/hostless-migration-runbook.md`) and draft acceptance checklist.
+  `http/group_hostless.rs`, mesh/session candidate seeding, real-process 3-node e2e); slice 3 direct
+  one-hop MCP/audit (`group/direct_mcp/**`, `/api/group/mcp` + `/mcp/all`, audit join key, reply
+  validation, R-7 effective proof-merge, R-8 strict epoch order); slice 4 page group/fleet/access/
+  recovery UI, desktop tray, copy/landing, holder label; slice 5 genesis/migration/rollback/offline
+  anchor tooling, committed operator runbook (`docs/operations/hostless-migration-runbook.md`) and
+  acceptance checklist, and the committed migration dry-run script
+  (`scripts/deploy/hostless-dry-run.sh`).
+- **Independent review verdicts:** Slice 1 **SIGN OFF** at `6d652502` (`reviews/slice1-delta-signoff.md`,
+  `slice1-delta-review.md`, Lead residual acceptance `slice1-lead-acceptance.md`); Slice 2 **APPROVE**
+  at `1cf28a96` (`reviews/slice2-review.md`, T1 `9d74f786`, T1b `7e0077ca`, mint-parent B10
+  `1cf28a96`, mesh split `4a8a39c3` and clippy delta `7046eeb1` checked at `78a712ca`); Slice 3
+  **APPROVE** at `0fcb97cf` (`reviews/slice3-review-stage3.md` §9–§10; R-1..R-8 closed, R-7
+  `de683dbe`, R-8 `42627581`/`0fcb97cf`; clippy delta confirmed at `7046eeb1`); Slice 5 **final
+  re-review at `78a712ca`** (`reviews/slice5-review-stage2.md` and its final section; P1-1
+  `c4857767`, P1-2 `26904477`, P1-3 `78a712ca`, P1-4 committed dry-run script, P1-5 clippy
+  `7046eeb1`/`b5fefdda`). O8/O9/O10 (`65aeef02`, `bdd4b65f`) and the page copy alignment
+  (`f12208bf` + P1-3 ops copy) are recorded in the same evidence tree.
+- **Key fixes in the closeout:** P1-3 (the page recovery blob/wrapper now carries `ops`, so a fresh
+  or wiped removed device can re-import after an ops-bearing head, including pending acceptance and
+  restart; `create_private_dir` creates missing intermediate directories owner-only); R-8 (unordered,
+  duplicate or forged epoch proofs are refused before skip/merge with zero executor effect); mint
+  causal parents (freshly joined scopes); real-process e2e client-join and Dialer client-only fixes;
+  O8 anti-framing/no-store headers, O9 page polling/backoff and holder ownership, O10 deadline
+  hierarchy.
 - **Evidence and living record:** commit table, independent review verdicts (slice 1, 2, 3, 5,
   O10, page/O9), gate exit codes, operator decisions and remaining work are tracked in
   `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`; design record
-  `2026-12-18-hostless-group-architecture.md`; implementation plan/readiness and slice plans beside
-  it. The 2.2.0 canary remains the only published release.
-- **Not done yet / release-blocking:** final review sign-off of every security-relevant slice,
-  Lead integration gates (cargo workspace tests/clippy/fmt, page typecheck/tests/build,
-  `gate:local`, release-bundle regressions, static gates), real-group pilot and real-browser
-  joined-group run, operator decisions (version/tag, migration window/admin set/anchor custody/
-  rollback option/token re-mint/deployment/root actions), and install/cutover/canary acceptance.
-  Until those complete, the hostless candidate is **not** released or deployed.
+  `2026-12-18-hostless-group-architecture.md` and consolidation `2026-12-18-system-design.md`;
+  implementation plan/readiness and slice plans beside them. The 2.2.0 canary remains the only
+  published release.
+- **Not done yet / release-blocking:** a real 3-member test-group pilot and `Local` cutover, a
+  real-browser hostless joined-group run, Windows lifecycle/upgrade, pure-cold/low-load and
+  16-member/43 s-class runs, M1–M8/S5 acceptance, operator decisions (version/tag, migration window/
+  admin set/anchor custody/rollback option/token re-mint/deployment/root actions), and the actual
+  install/cutover/canary acceptance. Accepted review residuals are listed in the review reports
+  (metadata spoof, export >1 MiB, legacy >256 fallback, co-sign transition window, rate-limiter
+  concurrency approximation, per-invite oracle, merge/fsync atomicity, no dedicated hostless HTTP
+  handler on the page path, and an already-0755 old data directory not being narrowed). Follow-ups:
+  `group/host.rs` still exceeds the new-file limit, legacy hub-entry cleanup and `check-no-console`
+  exemptions, local-page palette token contract, in-repo screenshot tool. The final MCP/UI contract
+  (`mcp-api.md`, external; direction approved, boundaries/final confirmation pending) is **not
+  started**. **Do not describe the hostless candidate as released or deployed.**
 
 ### 2.3 Commit, push and deploy state
 
+- **Hostless candidate merged to `main` (2026-12-19):** `mcp-ux` (branched from `main` `6af122a3`;
+  final closeout at `78a712ca` plus the page-copy and docs commits) was fast-forwarded into `main`
+  after the independent verdicts and the Lead closeout gates. The merge commit, gate exit codes and
+  evidence paths are in the Closeout section of `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`.
+  **The merge is local: `main` has not been pushed, tagged or released, and `v2.2.0` tag / mirror /
+  update pointer / canary remain untouched.** `origin/main` stays at `6af122a3` until a push is
+  recorded separately.
 - Slice 1 is committed on `main` as `d86a90e8` on top of `4e44ad5e` (541 files: page, local MCP,
   desktop, brand/landing, static gates/CI, docs and the obsolete-record cleanup), followed by the
   docs follow-up that records the landing deployment; it is pushed to `origin/main`
@@ -502,7 +538,7 @@ and is not being changed further.
 
 ## 3. Next steps (in order)
 
-- **Hostless candidate (top priority; in integration on `mcp-ux`, not released):** the operator
+- **Hostless candidate (merged to `main` 2026-12-19; not released or deployed):** the operator
   chose a **fully hostless (decentralized) group** — no single fixed group host — and approved
   [2026-12-18-hostless-group-architecture.md](2026-12-18-hostless-group-architecture.md) with
   all 13 decisions (§13): 3 admins = hub + 9VH + 84T; offline Ed25519 recovery anchor held by

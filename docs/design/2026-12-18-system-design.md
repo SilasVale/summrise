@@ -1,21 +1,27 @@
 # System design: the Summrise local-first product (2026-12-18)
 
-**Status:** design consolidation for review, 2026-12-18. Not a release record, acceptance record or
-claim of a release. Repository `summrise-product`, branch `mcp-ux` (off `main` `6af122a3`).
+**Status:** design consolidation, 2026-12-18; candidate closeout 2026-12-19. Not a release record,
+acceptance record or claim of a release. Repository `summrise-product`; the hostless candidate was
+integrated on `mcp-ux` (off `main` `6af122a3`) and fast-forwarded into `main` on 2026-12-19 (closeout
+commit and merge hash recorded in `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`).
 
 | Tag | Meaning |
 |---|---|
 | **[L]** | Landed on `main`: local-first slice 1, the host-based group slice 2, the published `v2.2.0` canary. |
-| **[C]** | Hostless candidate on `mcp-ux` (Slices 1–5 plus O8/O9/O10/MCP-usability fixes), in integration under review; **not released, deployed, tagged or reflected in the 2.2.0 mirror/pointer**. |
+| **[C]** | Hostless candidate (Slices 1–5 plus O8/O9/O10/MCP-usability fixes), implemented and independently reviewed on `mcp-ux` and merged to `main` 2026-12-19; **not released, deployed, tagged or reflected in the 2.2.0 mirror/pointer**. |
 | **[F]** | Final-direction from the operator-directed 2026-12-18 MCP/UI contract (`mcp-api.md`, external local note; direction approved, boundaries/final confirmation pending): **not implemented**; no `task.*`, pending approval, observation or pause/takeover/handover code or route exists yet. |
 | unmarked | Applies across the design or states a boundary; not a claim that a feature ships. |
 
 **Honest state.** The `v2.2.0` canary (`b4bf79e1`) is published and deployed to vm2/9VH/84T; its
 remote MCP through the `vm2` hub has been unreliable since about 20:00 CST 2026-12-18, and that
 host-relayed path is what the hostless candidate replaces. No hostless candidate and no final
-MCP-UX build is deployed. The P1-3 anchor ceremony and R-7 effective proof-merge fixes are
-candidate work in integration, not released or deployed. `docs/RELEASE.md` and
-`docs/design/2026-12-17-local-first-status.md` own release truth.
+MCP-UX build is deployed or tagged. Independent verdicts on the candidate: Slice 1 SIGN OFF,
+Slice 2 APPROVE (at `1cf28a96`, mesh-split and clippy deltas checked at `78a712ca`), Slice 3 APPROVE
+(at `0fcb97cf`, clippy delta checked at `7046eeb1`), Slice 5 final at `78a712ca`; P1-3 (page
+ops/recovery blob, fresh-device pending recovery), R-7 effective proof-merge and R-8 strict order
+are fixed in the candidate. The candidate was merged to `main` 2026-12-19 after the Lead gates; the
+migration CLI dry run is the only end-to-end migration evidence (no pilot, no `Local` cutover).
+`docs/RELEASE.md` and `docs/design/2026-12-17-local-first-status.md` own release truth.
 
 **Authorities.** [PRODUCT.md](../PRODUCT.md) (statement, model, page shape, design rules);
 [hostless architecture](2026-12-18-hostless-group-architecture.md) (approved; decisions §13);
@@ -502,12 +508,12 @@ architecture and code.
 
 | Area | Landed on `main` | Candidate on `mcp-ux` | Final direction |
 |---|---|---|---|
-| Local page, local doors | Local-first slice 1 page, `/mcp`, `/api/local/mcp` | O8 headers, O9 page stop/backoff, hostless Fleet/group UI | AI-operations page, Task sidebar, observation, pause/takeover UI |
+| Local page, local doors | Local-first slice 1 page, `/mcp`, `/api/local/mcp` | O8 headers, O9 page stop/backoff, hostless Fleet/group UI, P1-3 page recovery ops | AI-operations page, Task sidebar, observation, pause/takeover UI |
 | Group | 2.2.0 host-based group (slice 2); canary deployed, hub MCP unreliable | Hostless fence core, node/transport, direct MCP, page/Fleet, migration tooling | Final MCP-UX sits on hostless base |
 | MCP semantics | txn/legacy flow, token scope, 2.2.0 doors | Direct one-hop `/mcp/all` + `/api/group/mcp`, O9 holder, O10 deadlines, M1 failures, refusal controls | `task.*`, approvals, observation, pause/takeover/handover, `browser.click/type`, clientInfo, txn aliases |
-| Migration / release | `v2.2.0` canary published | Bundle/genesis/anchor/rollback CLI and dry run; not executed; not released or deployed | Not built |
+| Migration / release | `v2.2.0` canary published | Bundle/genesis/anchor/rollback CLI and dry run; merged to `main`; not executed; not released or deployed | Not built |
 
-**Open gaps and residuals (high level).** Candidate slices are under independent review and Lead integration; final-candidate review sign-offs, a real 3-member test-group pilot, a real-browser hostless joined-group run, Windows lifecycle/upgrade, low-load runs and M1–M8/S5 acceptance are not done or signed off. Pending operator decisions: migration window, admin set, anchor custody, rollback option, token re-mint, deployment and root actions. The final MCP-UX capability is not implemented. Legacy cleanup remains: hub-entry code and old-mode tests, `check-no-console` allowlist exemptions, monolith splits (`group/host.rs`, `http/group.rs`, `mesh.rs` below 1500 lines), local-page palette token contract and no in-repo screenshot tool. `Local` migration has not run; the 2.2.0 canary's remote MCP is not fixed. A real-process 3-node hostless e2e exposed a client-session broker-registration overwrite bug (fixed via an unregistered client join) that in-process PoCs missed; real-process hostless e2e and final review sign-offs are pending.
+**Open gaps and residuals (high level).** Independent slice reviews are complete and the candidate is merged to `main`; **no hostless release/deploy/tag** and no final-candidate acceptance sign-off. Remaining: a real 3-member test-group pilot and `Local` cutover, a real-browser hostless joined-group run, Windows lifecycle/upgrade, pure-cold/low-load runs (16-member/43 s-class evidence), M1–M8/S5 acceptance, and operator decisions (migration window, admin set, anchor custody, rollback option, token re-mint, deployment and root actions). The final MCP-UX capability is not implemented. Legacy cleanup remains: hub-entry code and old-mode tests, `check-no-console` allowlist exemptions, `group/host.rs` split below 1500 lines (`http/group.rs` and `mesh.rs` are split as of 2026-12-19; monolith ratchet baseline includes the new `group/direct_mcp/caller.rs`, `group/hostless/node.rs`, `group/migration/{anchor,bundle}.rs`), local-page palette token contract and no in-repo screenshot tool. A real-process 3-node hostless e2e exposed a client-session broker-registration overwrite bug (fixed via an unregistered client join) and a mint-parent ordering bug (fixed in `1cf28a96`) that in-process PoCs missed; clean-head e2e is now 4/4 and the 3-node e2e is a committed test. Accepted review residuals include metadata spoof of provider names, page export >1 MiB, legacy >256-client fallback, co-sign transition window, rate-limiter concurrency approximation, per-invite oracle, merge/fsync atomicity, and no dedicated hostless HTTP handler on the page path; see `reviews/slice{1,2,3,5}-*.md` for the authoritative lists. P1-3's fix carries `ops` in the page recovery blob/wrapper and stores them through pending acceptance; `create_private_dir` now creates missing intermediates owner-only (an already-0755 directory from an older build is not narrowed automatically).
 
 **Flag-day boundaries.** One-way, operator-run cutover after approval and pilot; no hostless state written while the old host answers; `v2.2.0` tag/mirror/pointer/canary untouched; rollback decision recorded before cutover, option (b) selected; old-host files retired into offline backup; hostless state isolated in `group-hostless/v1/`; fresh invites only after cutover; no release claim until acceptance and operator sign-off.
 
@@ -521,8 +527,8 @@ architecture and code.
 | FR-L7, FR-M7–M13, FR-F6; final AI-ops page, Task API, approvals, observation, pause/takeover/handover, clientInfo | 2026-12-18 MCP/UI final contract `mcp-api.md`; PRODUCT.md rules where applicable | None yet: implementation, jsdom/browser/gate tests, design-contract synchronization and security reviews are final-direction work | [F] |
 | FR-M2, O8/O9 | hostless design §6.5; acceptance checklist §3; status §2.2.1/2.2.3 | O8 header regressions (`36f1061c`/`f6f8b769` line); holder ownership/refusal tests; `gate:local` backoff assertions; O9 review | [C] |
 | FR-G1–G8, FR-F3–F4 | hostless design §6.2–6.8, §7, §9, §13; PRODUCT.md group definition | `group::fence` tests (quorum, conflict, re-fold, invite race, recovery, caps); `hostless` node tests (B1/B2/P1/P5); `group_e2e`; `gate:local` joined-group legs; `check-hostless-copy.mjs`; page group tests | [C] |
-| FR-M1, M3–M6; API doors, direct MCP, deadlines, failures, audit, txn compat | hostless design §6.5–6.7; CONNECT-MCP; mcp-endpoint | `direct_mcp` tests (admission, R5/R12, grants, timeout, fanout, 43 s); `mcp/refusal` tests; O9/O10 evidence; M1–M6; R-7 effective proof-merge fix under way (candidate behavior) | [C] |
-| FR-X1–X6, FR-E3; migration, anchor, rollback, durability | hostless design §10; migration runbook §3–6; acceptance checklist S5.1–S5.9 | `cargo test -p summrise-device --bin summrise-device group::migration`; `scripts/deploy/hostless-dry-run.sh`; `hostless-genesis.sh`; anchor ceremony P1-3 tests (`anchor-head --proof-out`, `anchor-prepare`, `anchor-sign`, `anchor-verify --import-out/--blob-out`, `anchor-blob`; page raw-fence/wrapper/blob import); S5.1–S5.9 rows; M5 topology | [C]; P1-3 in integration; live pilot not run |
+| FR-M1, M3–M6; API doors, direct MCP, deadlines, failures, audit, txn compat | hostless design §6.5–6.7; CONNECT-MCP; mcp-endpoint | `direct_mcp` tests (admission, R5/R12, grants, timeout, fanout, 43 s); `mcp/refusal` tests; O9/O10 evidence; M1–M6; R-7 effective proof-merge fix (`de683dbe`), R-8 strict epoch order (`42627581`/`0fcb97cf`) | [C] merged to `main` |
+| FR-X1–X6, FR-E3; migration, anchor, rollback, durability | hostless design §10; migration runbook §3–6; acceptance checklist S5.1–S5.9 | `cargo test -p summrise-device --bin summrise-device group::migration`; `scripts/deploy/hostless-dry-run.sh`; `hostless-genesis.sh`; anchor ceremony P1-3 tests (`anchor-head --proof-out`, `anchor-prepare`, `anchor-sign`, `anchor-verify --import-out/--blob-out`, `anchor-blob`; page raw-fence/wrapper/blob import); S5.1–S5.9 rows; M5 topology | [C] merged to `main`; P1-3 fixed `78a712ca`; live pilot not run |
 | FR-E1–E2, NFR-P; deadlines, failures, rates, limits | hostless design §6.5–6.8, §8; acceptance M1–M5/M7; CONNECT-MCP failure map | direct/refusal/rate-limit tests; 43 s/over-budget regressions; fanout/partials; `cargo-slot` + low-load records | [C] |
 | NFR-R, O, M, C, X | hostless design §6.2, §6.7–6.8, §10; PRODUCT.md Record; AGENTS/CI | store/caps/re-fold tests; audit fanout/dedupe; `check-activity-contract.mjs`; `free -h`/`uptime`/`df -h`, serialized runs; `cargo fmt --check`, clippy, CI device tests, `cargo xwin check`; Windows lifecycle; namespace/legacy-refusal tests | [L]/[C] |
 | NFR-U, FR-F5; brand, a11y, design rules | PRODUCT.md rules 1–18; local-first architecture; AGENTS page gates | `gate:local` (real browser), `layout-gate.mjs`, token test, `check-brand-assets.mjs`, `check-no-console.mjs`, `build-web.sh --check`; fixture/real evidence | [L]/[C]; palette follow-up |
