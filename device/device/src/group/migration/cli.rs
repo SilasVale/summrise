@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use serde_json::{json, Value};
 
-use crate::group::fence::GroupPolicy;
+use crate::group::fence::{FenceRecord, GroupPolicy};
 
 use super::anchor;
 use super::bundle::{self, read_bundle, verify_bundle, ExportOptions};
@@ -89,13 +89,50 @@ device.port is accepting connections; stop the 2.2.0 host first. rollback-check 
 printing the report when a data directory is missing, has no readable identity, or still carries
 2.2.0 host-mode authority.
 
-Offline recovery-anchor subcommands (run on the offline medium, never on a runtime device):
-  anchor-keygen  --out <offline-dir>
+Offline recovery-anchor subcommands (run the seed steps on the offline medium, never on a runtime device):
+  anchor-keygen  --out <offline-dir> [--dir <offline-dir>]
+                 (refuses a target that is, or is under, a runtime device data directory)
   anchor-inspect --seed-file <anchor.seed>
   anchor-head    --data <synced-member-data> [--out <canonical-head.json>]
-  anchor-sign    --fence <recovery-proposal.json> [--prev-fence <canonical-head.json>]
-                 --seed-file <anchor.seed> --out <signed-recovery-fence.json>
-  anchor-verify  --fence <signed-recovery-fence.json> [--prev-fence <canonical-head.json>]
+                 [--proof-out <canonical-head-proof.json>] [--fence <expected-fence-id>]
+                 (--out is the plain head fence; --proof-out is the chain proof {format, version,
+                  head, genesis, fences} that anchor-prepare/sign/verify accept)
+  anchor-prepare --out <recovery-proposal.json>
+                 (--data <synced-member-data> | --prev-fence <canonical-head-proof.json | page recovery blob | genesis fence>)
+                 [--members <csv>] [--admins <csv>] [--epoch <n>]
+                 [--anchor-pubkey <64hex> | --anchor-file <path>]
+                 [--as-of-ms <ms>] [--now-ms <ms>]
+                 (builds the unsigned recovery fence with computed id, retained prior tombstones
+                  and acceptance spec; no hand-computed ids; default epoch = prev + 1, default
+                  members/admins/anchor = the previous snapshot's)
+  anchor-sign    --fence <recovery-proposal.json> --seed-file <anchor.seed>
+                 --out <signed-recovery-fence.json>
+                 [--prev-fence <canonical-head-proof.json | page recovery blob>] [--data <synced-member-data>]
+                 [--allow-pending-acceptances]
+                 (writes plain signed fence JSON; validates the previous head and the resulting
+                  recovery through the state core; a bare non-genesis --prev-fence is refused.
+                  Without --allow-pending-acceptances every R9 acceptance must already be attached;
+                  with it, a recovery that adds/re-admits devices may be signed for the page's
+                  pending-acceptance round: import it, then each named device accepts there)
+  anchor-verify  --fence <signed-recovery-fence.json>
+                 [--prev-fence <canonical-head-proof.json | page recovery blob>] [--data <synced-member-data>]
+                 [--import-out <recovery-import-wrapper.json>] [--blob-out <recovery-import.blob>]
+                 [--allow-pending-acceptances]
+                 (verifies the signed fence against the chain; --import-out/--blob-out write the
+                  {fence, genesis, fences[, ops]} proof wrapper / base64url blob a fresh or removed
+                  machine needs for recovery/import; --allow-pending-acceptances accepts a fence
+                  still awaiting page acceptances and names the missing ones in the report)
+  anchor-blob    --in <signed.json> [--prev-fence <canonical-head-proof.json | page recovery blob>] --out <blob.txt>
+                 [--json-out <wrapper.json>] [--allow-pending-acceptances]
+                 | --decode --in <blob.txt> --out <decoded.json>
+                 (base64url-no-pad JSON blob helper for page recovery/import; with --prev-fence the
+                  input signed fence is wrapped with its chain proof {fence, genesis, fences[, ops]})
+
+Page recovery import accepts a raw signed fence JSON (member with the ledger), the
+{fence, genesis, fences[, ops]} wrapper, or a base64url {blob} of either. A plain bare non-genesis
+canonical-head.json is a head display, not a chain proof: pass --data or the proof/blob to
+anchor-prepare/anchor-sign/anchor-verify; `anchor-head --proof-out` or the page's exported
+recovery blob is the chain proof.
 
 Exit codes: 0 success; 1 refusal or invalid input; 2 usage error.
 ";
@@ -544,7 +581,8 @@ fn cmd_anchor_inspect(args: &Args) -> std::result::Result<Outcome, CliError> {
 
 fn cmd_anchor_head(args: &Args) -> std::result::Result<Outcome, CliError> {
     let data = PathBuf::from(args.required("data")?);
-    let head = anchor::canonical_head_from_ledger(&data, args.one("fence")?.as_deref())?;
+    let expected = args.one("fence")?;
+    let (head, proof) = anchor::canonical_head_proof_from_ledger(&data, expected.as_deref())?;
     let written = match args.one("out")? {
         Some(path) => {
             let path = PathBuf::from(path);
@@ -553,18 +591,97 @@ fn cmd_anchor_head(args: &Args) -> std::result::Result<Outcome, CliError> {
         }
         None => None,
     };
+    let proof_written = match args.one("proof-out")? {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            anchor::write_head_proof(&path, &proof)?;
+            Some(path.display().to_string())
+        }
+        None => None,
+    };
     print_json(&json!({
         "status": "exported",
         "written_to": written,
+        "proof_written_to": proof_written,
+        "proof_format": anchor::CANONICAL_HEAD_FORMAT,
         "head_fence": head.id,
         "generation": head.generation,
         "group_id": head.group_id,
         "epoch": head.snapshot.epoch,
         "members": head.snapshot.members,
         "admins": head.snapshot.admins,
+        "proof_fences": proof.fences.len(),
+        "hint": "a bare non-genesis head is not a chain proof; pass the proof to anchor-prepare/anchor-sign/anchor-verify as --prev-fence (or pass --data), or save the page recovery blob",
     }))?;
     Ok(Outcome {
         report: json!({"head_fence": head.id}),
+        exit: 0,
+    })
+}
+
+fn cmd_anchor_prepare(args: &Args) -> std::result::Result<Outcome, CliError> {
+    let out = PathBuf::from(args.required("out")?);
+    let data_dir = args.one("data")?.map(PathBuf::from);
+    let prev_override = args.one("prev-fence")?.map(PathBuf::from);
+    if data_dir.is_none() && prev_override.is_none() {
+        return usage(
+            "anchor-prepare needs --data <synced-member-data> (reads the canonical head and chain proof) or --prev-fence <head-proof-or-page-blob>",
+        );
+    }
+    // Resolve the canonical head/proof from --prev-fence and/or --data. If --prev-fence is a bare
+    // non-genesis head it is refused here (it carries no chain); use --data or the page blob/proof.
+    let proof = match (&prev_override, &data_dir) {
+        (Some(path), _) => Some(anchor::read_head_proof(path)?),
+        (None, Some(data_dir)) => {
+            let (_, proof) = anchor::canonical_head_proof_from_ledger(data_dir, None)?;
+            Some(proof)
+        }
+        (None, None) => unreachable!("checked above"),
+    };
+    let prev = proof.as_ref().expect("proof resolved").head.clone();
+    let members = match args.one("members")? {
+        Some(csv) => bundle::split_id_list(&csv),
+        None => prev.snapshot.members.clone(),
+    };
+    let admins = match args.one("admins")? {
+        Some(csv) => bundle::split_id_list(&csv),
+        None => prev.snapshot.admins.clone(),
+    };
+    let epoch = match args.one("epoch")? {
+        Some(raw) => parse_u64("epoch", &raw)?,
+        None => prev.snapshot.epoch.saturating_add(1),
+    };
+    let anchor_pubkey = match (args.one("anchor-pubkey")?, args.one("anchor-file")?) {
+        (Some(_), Some(_)) => {
+            return usage("pass either --anchor-pubkey or --anchor-file, not both")
+        }
+        (Some(value), None) => value.trim().to_owned(),
+        (None, Some(path)) => anchor::read_or_parse_pubkey_file(&PathBuf::from(path))?,
+        (None, None) => prev.snapshot.anchor_pubkey.clone(),
+    };
+    let now_ms = now_or_arg(args)?;
+    let as_of_ms = match args.one("as-of-ms")? {
+        Some(raw) => parse_u64("as-of-ms", &raw)?,
+        None => now_ms.max(1),
+    };
+    let spec = anchor::RecoverySpec {
+        members,
+        admins,
+        epoch,
+        anchor_pubkey,
+        as_of_ms,
+    };
+    let prepared = anchor::prepare_recovery(&prev, proof.as_ref(), &spec, data_dir.as_deref())?;
+    let bytes = util::pretty_json(&prepared.proposal)?;
+    util::write_private_file(&out, &bytes)?;
+    print_json(&json!({
+        "status": "prepared",
+        "out": out.display().to_string(),
+        "report": prepared.report,
+        "hint": "send recovery-proposal.json to the offline anchor medium; sign it with `anchor-sign --fence recovery-proposal.json --seed-file anchor.seed --out signed-recovery-fence.json`; then `anchor-verify` and import the raw signed fence (existing-ledger member) or a proof wrapper/blob (fresh/removed machine)",
+    }))?;
+    Ok(Outcome {
+        report: json!({"status": "prepared", "recovery_fence": prepared.proposal.fence.id}),
         exit: 0,
     })
 }
@@ -574,14 +691,29 @@ fn cmd_anchor_sign(args: &Args) -> std::result::Result<Outcome, CliError> {
     let seed_path = PathBuf::from(args.required("seed-file")?);
     let out = PathBuf::from(args.required("out")?);
     let prev_override = args.one("prev-fence")?.map(PathBuf::from);
-    let (prev, proposal) = anchor::read_recovery_proposal(&fence_path, prev_override.as_deref())?;
-    let (signed, report) = anchor::sign_recovery(&prev, &proposal, &seed_path)?;
+    let data_dir = args.one("data")?.map(PathBuf::from);
+    let file = anchor::read_recovery_proposal_full(
+        &fence_path,
+        prev_override.as_deref(),
+        data_dir.as_deref(),
+    )?;
+    let context =
+        anchor::resolve_prev_context(&file.prev, file.proof.as_ref(), data_dir.as_deref())?;
+    let allow_pending = args.flag("allow-pending-acceptances");
+    let (signed, report) = anchor::sign_recovery_with_context_opts(
+        &file.prev,
+        &file.fence,
+        &seed_path,
+        &context,
+        allow_pending,
+    )?;
+    anchor::check_proposal_acceptance_spec(&file, &report)?;
     anchor::write_fence(&out, &signed)?;
     print_json(&json!({
         "status": "signed",
         "out": out.display().to_string(),
         "report": report,
-        "hint": "deliver the signed recovery fence to members through slice 2/4's recovery import/merge path; the core re-validates the chain",
+        "hint": "signed-recovery-fence.json is plain signed fence JSON: existing-ledger members import it directly; for a fresh/removed machine run `anchor-verify ... --import-out <wrapper.json> --blob-out <recovery.blob>` (or `anchor-blob`) so the import carries the chain proof",
     }))?;
     Ok(Outcome {
         report: json!({"recovery_fence": signed.id}),
@@ -592,11 +724,134 @@ fn cmd_anchor_sign(args: &Args) -> std::result::Result<Outcome, CliError> {
 fn cmd_anchor_verify(args: &Args) -> std::result::Result<Outcome, CliError> {
     let fence_path = PathBuf::from(args.required("fence")?);
     let prev_override = args.one("prev-fence")?.map(PathBuf::from);
-    let (prev, signed) = anchor::read_recovery_proposal(&fence_path, prev_override.as_deref())?;
-    let report = anchor::verify_recovery(&prev, &signed, None)?;
-    print_json(&json!({"status": "valid", "report": report}))?;
+    let data_dir = args.one("data")?.map(PathBuf::from);
+    let file = anchor::read_recovery_proposal_full(
+        &fence_path,
+        prev_override.as_deref(),
+        data_dir.as_deref(),
+    )?;
+    let context =
+        anchor::resolve_prev_context(&file.prev, file.proof.as_ref(), data_dir.as_deref())?;
+    let allow_pending = args.flag("allow-pending-acceptances");
+    let report = anchor::verify_recovery_with_context_opts(
+        &file.prev,
+        &file.fence,
+        &context,
+        allow_pending,
+    )?;
+    anchor::check_proposal_acceptance_spec(&file, &report)?;
+    let wrapper = anchor::recovery_import_wrapper(&file.fence, &context.proof)?;
+    let import_written = match args.one("import-out")? {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            util::write_private_file(&path, &util::pretty_json(&wrapper)?)?;
+            Some(path.display().to_string())
+        }
+        None => None,
+    };
+    let blob_written = match args.one("blob-out")? {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            let blob = anchor::blob_encode_value(&wrapper)?;
+            util::write_private_file(&path, format!("{blob}\n").as_bytes())?;
+            Some(path.display().to_string())
+        }
+        None => None,
+    };
+    print_json(&json!({
+        "status": "valid",
+        "report": report,
+        "import_written_to": import_written,
+        "blob_written_to": blob_written,
+        "import_shape": "wrapper {fence, genesis, fences[, ops]}: node accepts it as raw JSON or as a base64url {blob}; a raw signed fence also imports on a member that already has the ledger",
+    }))?;
     Ok(Outcome {
         report: json!({"status": "valid"}),
+        exit: 0,
+    })
+}
+
+fn cmd_anchor_blob(args: &Args) -> std::result::Result<Outcome, CliError> {
+    let input = PathBuf::from(args.required("in")?);
+    if args.flag("decode") {
+        let text = std::fs::read_to_string(&input).map_err(|error| {
+            MigrationError::new(
+                "blob_unreadable",
+                format!("cannot read {}: {error}", input.display()),
+            )
+        })?;
+        let bytes = anchor::blob_decode(&text)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+            MigrationError::new("invalid_blob", format!("the blob is not JSON: {error}"))
+        })?;
+        let out = PathBuf::from(args.required("out")?);
+        util::write_private_file(&out, &util::pretty_json(&value)?)?;
+        print_json(&json!({
+            "status": "decoded",
+            "out": out.display().to_string(),
+            "bytes": bytes.len(),
+        }))?;
+        return Ok(Outcome {
+            report: json!({"status": "decoded"}),
+            exit: 0,
+        });
+    }
+    let value: Value = util::read_json(&input, "blob_input_invalid", "JSON to encode")?;
+    let prev_override = args.one("prev-fence")?.map(PathBuf::from);
+    let (payload, shape, proof) = if let Some(prev_path) = prev_override {
+        let signed: FenceRecord = serde_json::from_value(value).map_err(|error| {
+            MigrationError::new(
+                "blob_input_invalid",
+                format!("{} is not a signed fence record: {error}", input.display()),
+            )
+        })?;
+        let proof = anchor::read_head_proof(&prev_path)?;
+        let context = anchor::resolve_prev_context(&proof.head, Some(&proof), None)?;
+        let allow_pending = args.flag("allow-pending-acceptances");
+        let _ = anchor::verify_recovery_with_context_opts(
+            &proof.head,
+            &signed,
+            &context,
+            allow_pending,
+        )?;
+        (
+            anchor::recovery_import_wrapper(&signed, &proof)?,
+            "wrapper",
+            Some(proof),
+        )
+    } else {
+        (value, "fence", None)
+    };
+    let bytes = serde_json::to_vec(&payload)
+        .map_err(|error| MigrationError::new("encode_failed", error.to_string()))?;
+    let blob = anchor::blob_encode_bytes(&bytes)?;
+    let mut report = json!({
+        "status": "encoded",
+        "shape": shape,
+        "encoding": "base64url-no-pad",
+        "json_bytes": bytes.len(),
+        "blob_bytes": blob.len(),
+        "the_encoded_shape": if shape == "wrapper" { "wrapper {fence, genesis, fences[, ops]}; node recovery/import accepts it for a fresh/removed device" } else { "raw signed fence; node recovery/import accepts it on a member that already has the ledger" },
+    });
+    if let Some(proof) = &proof {
+        report["proof_head"] = json!(proof.head.id);
+    }
+    match args.one("out")? {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            util::write_private_file(&path, format!("{blob}\n").as_bytes())?;
+            report["out"] = json!(path.display().to_string());
+        }
+        None => report["blob"] = json!(blob),
+    }
+    if let Some(path) = args.one("json-out")? {
+        let path = PathBuf::from(path);
+        util::write_private_file(&path, &util::pretty_json(&payload)?)?;
+        report["json_out"] = json!(path.display().to_string());
+    }
+    print_json(&report)?;
+    Ok(Outcome {
+        report: json!({"status": "encoded"}),
         exit: 0,
     })
 }
@@ -731,16 +986,51 @@ fn dispatch(args: &[OsString]) -> std::result::Result<Outcome, CliError> {
             cmd_anchor_inspect(&parsed)
         }
         "anchor-head" => {
-            let parsed = parse_args(rest, &["data", "out", "fence"], &[])?;
+            let parsed = parse_args(rest, &["data", "out", "proof-out", "fence"], &[])?;
             cmd_anchor_head(&parsed)
         }
+        "anchor-prepare" => {
+            let parsed = parse_args(
+                rest,
+                &[
+                    "data",
+                    "prev-fence",
+                    "out",
+                    "members",
+                    "admins",
+                    "epoch",
+                    "anchor-pubkey",
+                    "anchor-file",
+                    "as-of-ms",
+                    "now-ms",
+                ],
+                &[],
+            )?;
+            cmd_anchor_prepare(&parsed)
+        }
         "anchor-sign" => {
-            let parsed = parse_args(rest, &["fence", "prev-fence", "seed-file", "out"], &[])?;
+            let parsed = parse_args(
+                rest,
+                &["fence", "prev-fence", "data", "seed-file", "out"],
+                &["allow-pending-acceptances"],
+            )?;
             cmd_anchor_sign(&parsed)
         }
         "anchor-verify" => {
-            let parsed = parse_args(rest, &["fence", "prev-fence"], &[])?;
+            let parsed = parse_args(
+                rest,
+                &["fence", "prev-fence", "data", "import-out", "blob-out"],
+                &["allow-pending-acceptances"],
+            )?;
             cmd_anchor_verify(&parsed)
+        }
+        "anchor-blob" => {
+            let parsed = parse_args(
+                rest,
+                &["in", "prev-fence", "out", "json-out"],
+                &["decode", "allow-pending-acceptances"],
+            )?;
+            cmd_anchor_blob(&parsed)
         }
         other => usage(format!(
             "unknown subcommand {other:?}; run `summrise-device hostless-genesis --help`"

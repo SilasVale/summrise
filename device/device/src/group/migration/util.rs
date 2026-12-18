@@ -5,9 +5,9 @@
 //! byte-identical to what [`crate::group::fence`] verifies; the helpers here only cover what the
 //! core deliberately does not export (seed files, output files, backup moves).
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::de::DeserializeOwned;
@@ -189,11 +189,6 @@ pub fn now_ms() -> u64 {
     crate::http::now_ms().max(0) as u64
 }
 
-/// Whether `path` is a regular file.
-pub fn is_file(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
-}
-
 /// Read a JSON document, mapping I/O and syntax failures to stable codes.
 pub fn read_json<T: DeserializeOwned>(path: &Path, code: &'static str, label: &str) -> Result<T> {
     let bytes = fs::read(path).map_err(|error| {
@@ -210,9 +205,146 @@ pub fn read_json<T: DeserializeOwned>(path: &Path, code: &'static str, label: &s
     })
 }
 
+/// File names an operator `--out` must never overwrite: device identity/role, old host
+/// authority/custody and anchor material. (`anchor-keygen` writes its own new anchor files
+/// through the unchecked writer; every other tool output goes through the guarded writer.)
+const PROTECTED_OUTPUT_FILES: &[&str] = &[
+    "identity.key",
+    "anchor.seed",
+    "anchor.pub",
+    "role.json",
+    "group-client.json",
+    "group.json",
+    "workspace.json",
+    "devices.json",
+    "tokens.json",
+    "subkey.seed",
+    "root.pub",
+    "audit.db",
+    "device.lock",
+];
+
+/// Runtime data-directory marker names: a migration output must not land in an old host's
+/// `control/`, `secrets/` or hostless store tree.
+const RUNTIME_DIR_MARKERS: &[&str] = &[
+    "identity.key",
+    "group-client.json",
+    "role.json",
+    "control/group.json",
+    "group-hostless/v1/ledger.json",
+    "group-hostless",
+    "device.lock",
+];
+
+/// Normalize a path lexically and resolve the longest existing prefix through symlinks, so
+/// `a/../b`, relative paths and symlinked parents are compared as the filesystem would see them.
+pub fn normalize_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut existing = absolute.clone();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name().map(|name| name.to_os_string()) else {
+            break;
+        };
+        tail.push(name);
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent.to_path_buf();
+    }
+    let mut resolved = existing.canonicalize().unwrap_or(existing);
+    for piece in tail.into_iter().rev() {
+        resolved.push(piece);
+    }
+    let mut normalized = PathBuf::new();
+    for component in resolved.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// The nearest ancestor (including `dir` itself) that looks like a runtime device data directory,
+/// or `None`. Used both by anchor keygen (never mint a seed inside or under a data dir) and the
+/// output guard.
+pub fn runtime_data_ancestor(dir: &Path) -> Option<PathBuf> {
+    let normalized = normalize_path(dir);
+    for ancestor in normalized.ancestors() {
+        if RUNTIME_DIR_MARKERS
+            .iter()
+            .any(|relative| under(ancestor, relative).exists())
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Refuse an operator output that would overwrite device identity, old host authority/custody or
+/// the hostless store. Benign new files beside a data directory remain allowed.
+pub fn ensure_safe_output(path: &Path) -> Result<()> {
+    let normalized = normalize_path(path);
+    let file_name = normalized
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if PROTECTED_OUTPUT_FILES.contains(&file_name) {
+        return err(
+            "output_protected",
+            format!(
+                "{} is a protected identity/authority/anchor file; choose a separate output path, never overwrite it",
+                path.display()
+            ),
+        );
+    }
+    if let Some(data_dir) = runtime_data_ancestor(&normalized) {
+        let relative = normalized.strip_prefix(&data_dir).unwrap_or(&normalized);
+        let first = relative
+            .components()
+            .next()
+            .map(|component| component.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_default();
+        if matches!(first.as_str(), "control" | "secrets" | "group-hostless")
+            || relative
+                .components()
+                .any(|component| component.as_os_str() == "group-hostless")
+        {
+            return err(
+                "output_protected",
+                format!(
+                    "{} is inside the runtime data directory {} (control/secrets/hostless authority); write operator outputs to a separate directory",
+                    path.display(),
+                    data_dir.display()
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Atomically write an owner-only file: parent directory created if absent, bytes land in a
-/// brand-new private sibling and are renamed into place after `sync_all`.
+/// brand-new private sibling and are renamed into place after `sync_all`. Refuses protected
+/// output paths (identity keys, old `control/`/`secrets/`, hostless store).
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    ensure_safe_output(path)?;
+    write_private_file_unchecked(path, bytes)
+}
+
+/// The atomic writer without the `--out` protection guard. Used only by `anchor-keygen` for its
+/// new `anchor.seed`/`anchor.pub` files (which it has already checked are absent and not inside a
+/// runtime data directory), and by the guarded writer above.
+pub(crate) fn write_private_file_unchecked(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             fs::create_dir_all(parent).map_err(|error| {
@@ -348,15 +480,6 @@ pub fn move_path(source: &Path, destination: &Path) -> Result<()> {
     }
 }
 
-/// Recursively remove a path, ignoring absence.
-pub fn remove_path(path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => fs::remove_dir_all(path),
-    }
-}
-
 /// Keep a device name only when it is printable, bounded and not empty after trimming.
 pub fn device_name(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
@@ -412,59 +535,16 @@ pub fn prepare_backup_dir(path: &Path, code: &'static str) -> Result<()> {
     Ok(())
 }
 
-/// Format a Unix-millisecond timestamp as seconds for human-facing diagnostics.
-pub fn millis(ms: u64) -> String {
-    format!("{ms} ms")
-}
-
 /// Read `device.port` when a 2.2.0 data directory recorded one (preflight diagnostics).
 pub fn recorded_device_port(data_dir: &Path) -> Option<u16> {
     let text = fs::read_to_string(data_dir.join("device.port")).ok()?;
     text.trim().parse::<u16>().ok()
 }
 
-/// Whether a path exists and is a directory.
-pub fn is_dir(path: &Path) -> bool {
-    path.is_dir()
-}
-
-/// Read a text file, trimming ASCII whitespace, treating absence as `None`.
-pub fn read_optional_trimmed(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
-
 /// Render a hex-encoded file digest with its byte length for evidence.
 pub fn digest_line(path: &Path) -> Option<(String, u64)> {
     let bytes = fs::read(path).ok()?;
     Some((sha256_hex(&bytes), bytes.len() as u64))
-}
-
-/// Open a file for appending a manifest line (used only by the retirement manifest).
-pub fn append_json_line(path: &Path, value: &serde_json::Value) -> Result<()> {
-    let mut file = File::options()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|error| fail("manifest_unwritable", error.to_string()))?;
-    let mut line =
-        serde_json::to_vec(value).map_err(|error| fail("encode_failed", error.to_string()))?;
-    line.push(b'\n');
-    file.write_all(&line)
-        .map_err(|error| fail("manifest_unwritable", error.to_string()))
-}
-
-/// A private path under `data_dir`, for diagnostics only.
-pub fn relative_to(data_dir: &Path, path: &Path) -> String {
-    path.strip_prefix(data_dir)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 /// Build a `PathBuf` from a base and a slash-separated relative path (stable on both platforms).

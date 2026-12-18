@@ -192,31 +192,108 @@ Decide explicitly; record the decision and timestamp.
 - **Custody:** the anchor seed lives only on the offline medium (owner-only file) plus offline
   backups; runtime devices and the migration bundle hold only the public key. Fingerprint the
   public key and verify it matches on both media before relying on it. The anchor is separate
-  from every member/host key; an anchor equal to a member is refused by the state core.
-- **Canonical-head source for a recovery prepared off-device:** use an honest member's synced
-  ledger head (`anchor-head --data <synced-member-data> --out canonical-head.json`) or the
-  offline backup's canonical head; re-verify it before signing. A stale or losing `prev_fence`
-  is rejected (`stale_prev_fence`/`fence_not_canonical`). Never take the head from a device you
-  are recovering from.
-- **Recovery proposal:** version 1, either `{format: "summrise-hostless-recovery-proposal",
-  version: 1, prev_fence: <FenceRecord>, fence: <unsigned recovery FenceRecord>}` or a bare
-  recovery fence plus `--prev-fence <canonical-head.json>`. For an offline exchange, carry the
-  proposal and signed fence as base64url JSON blobs through the existing relay; no raw invite
-  codes, secrets or bearer tokens travel in the proposal. Acceptance signatures are collected
-  from newly added/re-admitted devices (member acceptance) and newly added admins (admin
-  acceptance); current members need no acceptance. The proposal must bump the epoch if it
-  changes admins/policy/recovery and carries no tokens.
-- **Sign and verify:** `anchor-sign --fence proposal.json [--prev-fence canonical-head.json]
-  --seed-file <offline>/anchor.seed --out signed-recovery.json`, then `anchor-verify --fence
-  signed-recovery.json [--prev-fence canonical-head.json]`. The outgoing anchor signs a rotation;
-  after a rotation only the new anchor signs the next recovery. A recovery fence is only valid
-  as a full chain (`genesis -> ... -> recovery`); import/verify through the state core.
-- **Rotation:** generate a new offline anchor pair, build a recovery fence that keeps members
-  (or adds with acceptance), changes `anchor_pubkey`, and is signed by the outgoing anchor;
-  distribute the new public key; destroy/retire the old seed only after the new anchor is backed
-  up and the fence is verified. Record old/new anchors, generation, prev fence, accepted
-  members/admins and the evidence hashes. Losing both anchor copies removes break-glass; a rogue
-  admin quorum cannot rotate the anchor without the anchor key.
+  from every member/host key; an anchor equal to a current or removed member (including the old
+  2.2.0 host identity when it was a member) is refused. `anchor-keygen --out <offline-dir>`
+  refuses a target that is, or is under, a runtime device data directory.
+- **Canonical-head source for a recovery prepared off-device:** an honest member's synced ledger
+  (or the offline backup's ledger). Either export the head and its chain proof on the member:
+
+  ```
+  summrise-device hostless-genesis anchor-head --data <synced-member-data> \
+    --out canonical-head.json --proof-out canonical-head-proof.json
+  ```
+
+  or export the recovery head on the page's Recovery panel and move the base64url
+  `recovery_head` blob (`recovery-head.blob`) to the offline medium. A plain
+  `canonical-head.json` is a head display, not a chain proof: a non-genesis bare head passed as
+  `--prev-fence` is refused (`prev_fence_unverified`). Use `--prev-fence
+  <canonical-head-proof.json | recovery-head.blob>` or `--data <synced-member-data>`; a genesis
+  head is self-proving. A stale or losing `prev_fence`, or a proof/ledger that resolves to a
+  different head, is rejected (`stale_prev_fence`/`prev_fence_not_canonical`). Never take the
+  head from a device you are recovering from. **Operation-carrying heads:** when the canonical
+  head fence includes operations (for example a committed token revocation), the state core
+  needs those operations to re-resolve the chain. The `anchor-head --proof-out` proof and the
+  `--data` ledger path carry them; the page `recovery_head` blob carries `genesis`/`fences`
+  only, so the anchor tools refuse it with a `prev_fence_invalid` message naming the missing
+  operations. In that case export `canonical-head-proof.json` on an honest member with
+  `anchor-head --data <synced-member-data> --proof-out canonical-head-proof.json` and use that
+  as `--prev-fence`. `anchor-verify --import-out`/`--blob-out` writes those operations into the
+  wrapper/blob: a member that already holds the ledger can import the plain signed fence
+  directly; importing an operation-carrying wrapper/blob into a machine that has **no** ledger
+  yet is a node-side follow-up (the runtime recovery export/import does not carry operations
+  yet), so re-admission after an operation-carrying head currently requires the machine to
+  hold the ledger first (for example a removed member that kept its state, or an
+  operator-assisted restore). A pure epoch-bump / membership head needs no operations and
+  imports on a fresh machine from the wrapper/blob as before.
+- **Recovery proposal (`anchor-prepare`):** build the unsigned recovery fence from the verified
+  canonical head; no record id is computed by hand:
+
+  ```
+  summrise-device hostless-genesis anchor-prepare --prev-fence recovery-head.blob \
+    --out recovery-proposal.json
+  ```
+
+  (or `--prev-fence canonical-head-proof.json` or `--data <synced-member-data>`). Options:
+  `--members <csv>`, `--admins <csv>`, `--epoch <n>`, `--anchor-pubkey <64hex>`/`--anchor-file
+  <path>`, `--as-of-ms <ms>`. Defaults keep the previous member/admin/anchor sets and set
+  `epoch = previous + 1`. The proposal is self-contained:
+  `{format: "summrise-hostless-recovery-proposal", version: 1, prev_fence, prev_proof,
+  acceptance_spec, fence}` (the signed fence is the same fence body + anchor signature). It
+  carries no live tokens and copies exactly the unexpired prior tombstones
+  (`retained_revocations` of the previous snapshot, controlled by `--as-of-ms`), so a recovery
+  after a committed token revocation keeps its tombstone; a hand-edited empty-revocation recovery
+  is refused (`recovery_invalid`). A recovery must bump the epoch strictly.
+- **R9 acceptance rules (match the state core):** newly added/re-admitted devices sign member
+  acceptance; an added admin that was already a member (promotion by recovery) needs no admin
+  acceptance; an added admin that was not already a member signs both member and admin
+  acceptance. Current members need no acceptance. `anchor-prepare` lists exactly who must accept
+  in `report.acceptance_spec`. By default `anchor-sign`/`anchor-verify` require those acceptances
+  to be attached to the proposal already. For a recovery that adds or re-admits devices (or adds
+  a non-member admin), add `--allow-pending-acceptances` to `anchor-sign` and `anchor-verify`:
+  the signed fence is imported as pending and each named device accepts on its Recovery page
+  (`/api/group/recovery/accept`); the fence applies once every named device accepted. Attached
+  acceptances are still verified and a new non-member admin without admin acceptance is refused
+  (`admin_acceptance`).
+- **Sign and verify:** with the proposal on the offline medium:
+
+  ```
+  summrise-device hostless-genesis anchor-sign --fence recovery-proposal.json \
+    --seed-file <offline>/anchor.seed --out signed-recovery-fence.json
+  summrise-device hostless-genesis anchor-verify --fence signed-recovery-fence.json \
+    --prev-fence recovery-head.blob --import-out recovery-import.json \
+    --blob-out recovery-import.blob
+  ```
+
+  (`--prev-fence <canonical-head-proof.json | recovery-head.blob>` or `--data
+  <synced-member-data>`; the proposal's embedded `prev_proof` already covers the prepared head,
+  and the override is re-checked. Add `--allow-pending-acceptances` for the deferred-acceptance
+  case above.) The outgoing anchor signs a rotation; after a rotation only the new anchor signs
+  the next recovery. A recovery fence is only valid as a full chain (`genesis -> ... ->
+  recovery`); `anchor-sign`/`anchor-verify` validate it through the state core against the
+  proof/ledger, and a non-genesis prev without a chain proof or ledger is refused.
+- **Import into the Recovery panel:**
+  - A member (or removed device) that already has a ledger whose canonical chain contains the
+    recovery's `prev_fence` pastes the plain signed fence JSON (`signed-recovery-fence.json`);
+    the page wraps it as `{blob}` for `/api/group/recovery/import`. A base64url blob works too.
+  - A fresh or removed machine with no usable ledger (or whose last head is not the recovery's
+    `prev_fence`) needs the chain proof: paste `recovery-import.blob` (base64url) or the
+    `{fence, genesis, fences}` wrapper JSON written by `anchor-verify --blob-out`/`--import-out`
+    (the same helper is `anchor-blob --in signed-recovery-fence.json --prev-fence
+    recovery-head.blob --out recovery-import.blob [--json-out recovery-import.json]`). A plain
+    signed fence alone on a fresh device is refused (`invalid_recovery_blob`). For an offline
+    relay, carry the proof wrapper/blob; no raw invite codes, secrets or bearer tokens travel in
+    the proposal or blob.
+  - After import, any outstanding acceptances appear on the named devices' Recovery pages; when
+    every named device accepted, the recovery applies and the epoch bumps (tokens are re-minted).
+- **Rotation:** generate a new offline anchor pair (`anchor-keygen --out <fresh-offline-dir>`),
+  prepare a recovery that changes `anchor_pubkey` to the new public key (keeping members, or
+  adding with acceptance), sign it with the outgoing anchor, verify/import it, then distribute the
+  new public key and its fingerprint. The new anchor cannot be a current or removed member's key
+  or the old host identity (history is checked from the chain; `anchor_is_member`). Destroy/retire
+  the old seed only after the new anchor is backed up and the fence is verified; the next
+  recovery/rotation must be signed with the new seed. Record old/new anchors, generation, prev
+  fence, accepted members/admins and the evidence hashes. Losing both anchor copies removes
+  break-glass; a rogue admin quorum cannot rotate the anchor without the anchor key.
 
 ## 7. Evidence to retain
 
