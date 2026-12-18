@@ -197,10 +197,11 @@ fn recovery_fence(
     fence
 }
 
-/// B1: `build_fence_proposal` bases the new snapshot on `prev.snapshot` and emits `ops: []`,
-/// ignoring the live applied operations. Consequences:
-/// - a member who joined since the last fence cannot be promoted (builder says unknown_device);
-/// - a `compact` fence reverts a live rename and drops a live `member.add`.
+/// Regression for B1: `build_fence_proposal` used to base the new snapshot on `prev.snapshot`
+/// with `ops: []`, so a member who joined since the last fence could not be promoted
+/// (`unknown_device`) and a `compact` fence reverted a live rename and dropped a live
+/// `member.add`. The builder now folds live operations into the snapshot and carries them in the
+/// fence, so promotion builds a valid proposal and compaction keeps the rename and the member.
 #[tokio::test]
 async fn b1_fence_preserves_live_ops_and_promotes_post_fence_member() {
     let admin_key = device_key(0x11);
@@ -298,8 +299,10 @@ async fn b1_fence_preserves_live_ops_and_promotes_post_fence_member() {
     assert_eq!(v2.snapshot.members, expected_members);
 }
 
-/// B1/R5: a `token_revoke` tombstone is a live op; a following `compact` fence built from
-/// `prev.snapshot` drops it, and the same `(token_id, token_hash)` mints again.
+/// Regression for B1/R5: a `token_revoke` tombstone is a live op, and a following `compact` fence
+/// built from `prev.snapshot` used to drop it, letting the same `(token_id, token_hash)` mint
+/// again. Compaction now carries the revocation tombstone and the revoked bearer stays refused
+/// `token_revoked`.
 #[tokio::test]
 async fn b1_compact_keeps_token_revocation_tombstone() {
     let admin_key = device_key(0x31);
@@ -410,8 +413,10 @@ async fn b1_compact_keeps_token_revocation_tombstone() {
     );
 }
 
-/// P5: a same-generation anchor recovery over genesis is rejected as `stale_prev_fence` after
-/// F1 was locally applied, although the core re-folds to the recovery fence at that generation.
+/// Regression for P5: a same-generation anchor recovery over genesis used to be rejected as
+/// `stale_prev_fence` after F1 was locally applied, although the core re-folds to the recovery
+/// fence at that generation. Import now inspects against `prev_fence` and the core re-fold makes
+/// the recovery canonical.
 #[tokio::test]
 async fn p5_same_generation_recovery_refolds_over_admin_fence() {
     let admin_key = device_key(0x41);
@@ -475,8 +480,10 @@ async fn p5_same_generation_recovery_refolds_over_admin_fence() {
     assert_eq!(resolved.head.reason, FenceReason::Recovery);
 }
 
-/// P5: a fresh device importing a recovery that adds it is asked to accept, but `recovery_accept`
-/// requires a verified ledger head (`not_joined`), so the acceptance can never be produced.
+/// Regression for P5: a fresh device importing a recovery that adds it used to be asked to
+/// accept, but `recovery_accept` required a verified ledger head (`not_joined`), so the
+/// acceptance could never be produced. The pending body now keeps the signed chain proof, so
+/// acceptance rebuilds the base chain and applies the recovery.
 #[tokio::test]
 async fn p5_fresh_device_accepts_pending_recovery() {
     let admin_key = device_key(0x51);
@@ -550,9 +557,11 @@ async fn p5_fresh_device_accepts_pending_recovery() {
     );
 }
 
-/// P6: `op_sync` gates only on `group_id` + `genesis_id`; a non-member pulls the whole record set
-/// (here: token metadata and the invite record), while `ping`/`push` from the same peer are
-/// refused.
+/// Regression for P6: `op_sync` used to gate only on `group_id` + `genesis_id`, so a non-member
+/// could pull the whole record set (token metadata and the invite record) while `ping`/`push`
+/// from the same peer were refused. Non-member sync is now refused `not_a_member` unless the
+/// device proves former membership with a fresh signed read-only proof, and then only the
+/// canonical chain, chain ops and its own removal evidence are returned.
 #[tokio::test]
 async fn p6_nonmember_sync_is_refused() {
     let admin_key = device_key(0x61);
@@ -650,8 +659,10 @@ async fn p6_nonmember_sync_is_refused() {
     );
 }
 
-/// P7: `invite_view_for` checks revoked/used/expired/target before the code hash, so a caller who
-/// knows only `invite_id` (which P6 leaks) learns the invite state without the code.
+/// Regression for P7: `invite_view_for` used to check revoked/used/expired/target before the
+/// code hash, so a caller who knew only `invite_id` (which P6 used to leak) learned the invite
+/// state without the code. The code is now verified first: a wrong code answers `invite_invalid`
+/// for live and revoked invites alike, and state is only revealed to a caller holding the code.
 #[tokio::test]
 async fn p7_invite_state_is_not_revealed_before_code_check() {
     let admin_key = device_key(0x71);
@@ -707,9 +718,11 @@ async fn p7_invite_state_is_not_revealed_before_code_check() {
     assert_ne!(e_unknown.code, e_live.code);
 }
 
-/// P1: receive-side caps (512 fences, 1024 ops at commit) are filled by envelope-valid records
-/// that never become canonical; legitimate signed fences/ops are then refused `cap_exceeded`
-/// and the ledger persists the debris.
+/// Regression for P1: receive-side caps (512 fences, 1024 ops) used to be filled by
+/// envelope-valid records that never became canonical, so legitimate signed fences/ops were then
+/// refused `cap_exceeded` and the ledger persisted the debris. Unsigned junk fences and
+/// stale/missing-parent ops are now refused or isolated before the caps; valid governance and
+/// token mints still apply.
 #[tokio::test]
 async fn p1_junk_records_do_not_consume_caps() {
     let admin_key = device_key(0x81);
@@ -876,8 +889,10 @@ async fn p1_junk_records_do_not_consume_caps() {
     );
 }
 
-/// R3: `sync_now` caps each peer call at 1500 ms while the mesh's own lookup can take 2.3–3.2 s;
-/// a call that would answer in 2.5 s times out, while the same call at 600 ms succeeds.
+/// Regression for R3: `sync_now` used to cap each peer call at 1500 ms while the mesh's own
+/// lookup can take 2.3–3.2 s, so a peer answering in 2.5 s timed out at ~1.5 s. Each peer now
+/// gets the full bounded wait and peers are dialed concurrently, so a 2.5 s answer succeeds
+/// inside a 3 s wait while a 600 ms answer still succeeds.
 #[tokio::test]
 async fn r3_sync_budget_covers_slow_peer() {
     let admin_key = device_key(0x91);
@@ -1113,8 +1128,10 @@ async fn b2_concurrent_mint_and_revoke_leave_tombstone() {
     );
 }
 
-/// W1 end-to-end: a real two-node join over the in-process transport, then the B1 consequences
-/// (promote of the joined member fails; compact drops the member).
+/// W1 end-to-end: a real two-node join over the in-process transport followed by admin promotion
+/// and compaction. Regression for B1: promotion of the joined member used to fail
+/// (`unknown_device`) and compact used to drop them; now the target accepts and the promotion
+/// applies, and compaction keeps the member and the promoted admin.
 #[tokio::test]
 async fn w1_join_then_promote_and_compact_keep_member() {
     let net = Arc::new(Net::default());
