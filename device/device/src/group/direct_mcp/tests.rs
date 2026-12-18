@@ -288,11 +288,12 @@ impl DirectBackend for FakeBackend {
                     }
                 }
             }
-            // A real merge makes the newest verified fence the canonical head (including a
-            // same-epoch removal fence); mirror that so effective-merge accounting matches
-            // production. `proof_follow` additionally rides the proof's epoch so a test can force
-            // one effective merge per call without a pre-set target epoch.
-            if let Some(record) = proof.last() {
+            // A real merge makes the highest-generation verified fence the canonical head
+            // (including a same-epoch removal fence), never merely the caller-supplied last
+            // record; mirror that so effective-merge accounting and reordered-proof tests match
+            // production. `proof_follow` additionally rides that record's epoch so a test can
+            // force one effective merge per call without a pre-set target epoch.
+            if let Some(record) = proof.iter().max_by_key(|record| record.generation) {
                 if follow {
                     view.epoch = record.snapshot.epoch;
                     view.generation = view.generation.max(record.snapshot.epoch);
@@ -3810,12 +3811,14 @@ async fn synced_proof_carrying_calls_skip_merge_and_do_not_consume_the_budget() 
     let peer = b_id();
     let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, Vec::new()));
     let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, Vec::new()));
-    // `view_with` uses fence id id("97"); a proof whose newest fence is that head at epoch 3 is a
-    // no-op. If it were merged, the fake would advance the target to epoch 4 and the call would
-    // fail `stale_epoch`.
+    // `view_with` uses fence id id("97"); a production-style synced proof `[older, head]` whose
+    // highest-generation fence is that head at epoch 3 adds nothing. If it were merged, the fake
+    // would advance the target to epoch 4 and the call would fail `stale_epoch`.
+    let mut older = dummy_fence(&net, &owner, &peer, 2, 2);
+    older.id = id("96");
     let mut head = dummy_fence(&net, &owner, &peer, 3, 3);
     head.id = id("97");
-    *a.backend.proof.lock().unwrap() = vec![head];
+    *a.backend.proof.lock().unwrap() = vec![older, head];
     *b.backend.proof_advance_to.lock().unwrap() = Some(4);
 
     for turn in 0..40u64 {
@@ -3903,7 +3906,11 @@ async fn effective_merges_are_budgeted_while_noop_proofs_bypass_an_exhausted_bud
         view.generation = 31;
         view.snapshot.epoch = 31;
     });
-    *a.backend.proof.lock().unwrap() = vec![fence_with_id(&net, &owner, &peer, 31, 31, &head_pair)];
+    let older_pair = format!("{:02x}", 0x40 + 30u64);
+    *a.backend.proof.lock().unwrap() = vec![
+        fence_with_id(&net, &owner, &peer, 31, 30, &older_pair),
+        fence_with_id(&net, &owner, &peer, 31, 31, &head_pair),
+    ];
     let result = call_page(
         net.backend(&owner),
         Some(net.target(&owner)),
@@ -4019,4 +4026,165 @@ async fn non_member_never_learns_epoch_direction_or_triggers_a_merge() {
     assert_eq!(failure.error.http_status(), 403);
     assert_eq!(net.view(&peer).epoch, 4, "no merge and no epoch movement");
     assert!(b.executor.calls().is_empty());
+}
+
+// ── Stage-4 R-8: no-op skip never trusts caller order or a forged head ───────────────────────
+
+/// R-8: a reordered `[removal(gen+1), head]` proof or a forged head-id stub hiding a
+/// higher-generation record must go through the merge/refusal path and may not admit a removed
+/// caller; duplicate generations and forged higher-generation records are closed refusals.
+#[tokio::test]
+async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
+    let setup = || {
+        let net = Net::new();
+        let owner = a_id();
+        let peer = b_id();
+        let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, Vec::new()));
+        let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, Vec::new()));
+        (net, owner, peer, a, b)
+    };
+    let blocked = |failure: &super::caller::CallError, expect: &str| {
+        assert_eq!(failure.error.code, expect);
+        assert_eq!(
+            failure.error.http_status(),
+            if expect == "not_a_member" { 403 } else { 401 }
+        );
+    };
+
+    // Honest ordered [head(gen3), removal(gen4)]: merges and refuses the removed caller.
+    let (net, owner, peer, a, b) = setup();
+    let head = fence_with_id(&net, &owner, &peer, 3, 3, "97");
+    let removal = fence_with_id(&net, &owner, &peer, 3, 4, "95");
+    *a.backend.proof.lock().unwrap() = vec![head.clone(), removal.clone()];
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1100, "files.list", json!({})),
+    )
+    .await
+    .expect_err("honest removal proof merges and refuses");
+    blocked(&failure, "not_a_member");
+    assert!(
+        b.executor.calls().is_empty(),
+        "nothing executed for the removed caller"
+    );
+    assert_eq!(
+        net.view(&peer).fence_id,
+        id("95"),
+        "the removal fence became the head"
+    );
+    assert_eq!(
+        net.view(&peer).epoch,
+        3,
+        "same-epoch removal leaves the epoch unchanged"
+    );
+    assert!(!net.view(&peer).snapshot.members.contains(&owner));
+
+    // Reordered [removal(gen4), head(gen3)]: the highest-generation record is not the target
+    // head, so the skip must not fire; it goes through merge and is refused not_a_member.
+    let (net, owner, peer, a, b) = setup();
+    *a.backend.proof.lock().unwrap() = vec![removal.clone(), head.clone()];
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1101, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a reordered removal proof must not be skipped");
+    blocked(&failure, "not_a_member");
+    assert!(
+        b.executor.calls().is_empty(),
+        "the reordered proof never executes"
+    );
+    assert_eq!(net.view(&peer).epoch, 3, "no epoch advance");
+    assert_eq!(
+        net.view(&peer).fence_id,
+        id("95"),
+        "the merged removal became the head"
+    );
+
+    // Forged head-id stub hiding the higher-generation removal: still merged/refused.
+    let (net, owner, peer, a, b) = setup();
+    let mut stub = head.clone();
+    stub.id = id("97"); // the target's public head id, forged onto a stub record
+    *a.backend.proof.lock().unwrap() = vec![removal.clone(), stub];
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1102, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a head-id stub must not hide a higher-generation removal");
+    blocked(&failure, "not_a_member");
+    assert!(
+        b.executor.calls().is_empty(),
+        "the stub-hidden proof never executes"
+    );
+    assert_eq!(net.view(&peer).epoch, 3);
+
+    // The same reordered proof on a target with no pending removal is no longer skipped: it goes
+    // through the ledger, which rejects it as a closed stale_epoch refusal with no state change.
+    let (net, owner, peer, a, b) = setup();
+    *a.backend.proof.lock().unwrap() = vec![removal.clone(), head.clone()];
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1103, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a reordered proof goes through the ledger");
+    blocked(&failure, "stale_epoch");
+    assert!(b.executor.calls().is_empty());
+    assert_eq!(net.view(&peer).epoch, 3);
+    assert_eq!(net.view(&peer).fence_id, id("97"), "no state change");
+
+    // A forged higher-generation record cannot short-circuit the merge either.
+    let (net, owner, peer, a, b) = setup();
+    *a.backend.proof.lock().unwrap() = vec![fence_with_id(&net, &owner, &peer, 3, 5, "99")];
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1104, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a forged higher-generation record is refused");
+    blocked(&failure, "stale_epoch");
+    assert!(b.executor.calls().is_empty());
+    assert_eq!(net.view(&peer).epoch, 3);
+    assert_eq!(net.view(&peer).fence_id, id("97"));
+
+    // Duplicate generations cannot be one canonical chain: refused before any merge or skip.
+    let (net, owner, peer, a, b) = setup();
+    let duplicate = removal.clone();
+    *a.backend.proof.lock().unwrap() = vec![removal.clone(), duplicate];
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(1105, "files.list", json!({})),
+    )
+    .await
+    .expect_err("duplicate generations are refused");
+    blocked(&failure, "stale_epoch");
+    assert!(b.executor.calls().is_empty());
+    assert_eq!(net.view(&peer).fence_id, id("97"), "no merge happened");
+    assert!(
+        net.view(&peer).snapshot.members.contains(&owner),
+        "membership is unchanged by a refused proof"
+    );
 }

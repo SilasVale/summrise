@@ -342,11 +342,14 @@ impl DirectTarget {
         // must still match the caller's claim (a proof that advances past the claimed epoch means
         // the caller is stale: sync and retry).
         //
-        // A proof that cannot change the target's canonical state — its newest fence is already
-        // the target's head at the claimed epoch, or every record is older than the target's
-        // epoch — is skipped before the merge budget and before the node's action lock. In steady
-        // state every call carries such a proof, so only genuinely new/differing proofs (a lagging
-        // target, or a same-epoch removal fence whose head differs) are merged and counted.
+        // A proof that cannot change the target's canonical state — its highest-generation fence
+        // is already the target's head at the target's generation and epoch, or every record is
+        // strictly older than the target — is skipped before the merge budget and before the
+        // node's action lock. In steady state every call carries such a proof, so only genuinely
+        // new/differing proofs (a lagging target, or a same-epoch removal fence) are merged and
+        // counted. The skip decision never trusts caller order (review R8): records are sorted by
+        // generation first, duplicate generations are refused, and the highest-generation record
+        // must match the target's own head before anything is skipped.
         let proof_present = parsed
             .epoch_proof
             .as_deref()
@@ -371,7 +374,7 @@ impl DirectTarget {
                 .await;
                 return Err(error);
             };
-            let records = match parse_epoch_proof(proof) {
+            let mut records = match parse_epoch_proof(proof) {
                 Ok(records) => records,
                 Err(error) => {
                     let error = proof_direction(parsed.epoch, view.epoch, &error.message);
@@ -388,14 +391,50 @@ impl DirectTarget {
                     return Err(error);
                 }
             };
-            let newest_epoch = records
-                .iter()
-                .map(|record| record.snapshot.epoch)
-                .max()
-                .unwrap_or(0);
-            let newest_id = records.last().map(|record| record.id.as_str()).unwrap_or("");
-            let adds_nothing = (newest_id == view.fence_id && parsed.epoch == view.epoch)
-                || newest_epoch < view.epoch;
+            // R8: caller order is untrusted. Normalise by generation before the ledger sees the
+            // proof (the ledger still verifies envelopes, parent links and signatures), and refuse
+            // duplicate generations, which cannot be one canonical chain. The no-op skip below
+            // then reasons about the highest-generation record, never the caller's last position:
+            // a reordered `[removal(gen+1), head(gen)]` proof has a newest record that is not the
+            // target's head and goes through the merge/refusal path; a forged head-id stub hiding
+            // a higher-generation record cannot short-circuit it.
+            records.sort_by_key(|record| record.generation);
+            if !records
+                .windows(2)
+                .all(|pair| pair[0].generation < pair[1].generation)
+            {
+                let error = proof_direction(
+                    parsed.epoch,
+                    view.epoch,
+                    "the epoch proof is not a strictly ordered canonical chain",
+                );
+                self.record_raw_refusal(
+                    peer,
+                    params,
+                    Some(&parsed),
+                    Some(&view),
+                    &error,
+                    now,
+                    started,
+                )
+                .await;
+                return Err(error);
+            }
+            let newest = records
+                .last()
+                .expect("parse_epoch_proof returned a non-empty proof");
+            let all_at_or_below = records.iter().all(|record| {
+                record.generation <= view.generation && record.snapshot.epoch <= view.epoch
+            });
+            let at_head = newest.id == view.fence_id
+                && newest.generation == view.generation
+                && newest.snapshot.epoch == view.epoch
+                && parsed.epoch == view.epoch
+                && all_at_or_below;
+            let all_older = records.iter().all(|record| {
+                record.generation < view.generation && record.snapshot.epoch < view.epoch
+            });
+            let adds_nothing = at_head || all_older;
             if !adds_nothing {
                 if !self.proof_limit.allow(peer, now) {
                     let error = DirectError::retry(
@@ -418,8 +457,8 @@ impl DirectTarget {
                 let before = view.clone();
                 match self.backend.merge_epoch_proof(records).await {
                     Ok(advanced) => {
-                        let effective = advanced.fence_id != before.fence_id
-                            || advanced.epoch != before.epoch;
+                        let effective =
+                            advanced.fence_id != before.fence_id || advanced.epoch != before.epoch;
                         if effective {
                             view = advanced;
                         } else {
