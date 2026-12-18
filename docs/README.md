@@ -11,10 +11,10 @@ with these documents, these documents win.
 |---|---|
 | [../README.md](../README.md) | What Summrise is, in one page. |
 | [PRODUCT.md](PRODUCT.md) | The canonical product statement: the one sentence, the model, the pillars, the page shape and the design rules. |
-| [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) | **Current implementation status and handoff**: what landed on `main` (slice 1 `d86a90e8` with the landing deployed `0d46451d…`; slice 2 in the slice-2 commits), what is still retained or retired, known defects and follow-ups, confirmed 2.2.0 canary boundaries, next steps. |
+| [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) | **Current implementation status and handoff**: what landed on `main` (slice 1 `d86a90e8` with the landing deployed `0d46451d…`; slice 2 in the slice-2 commits), the 2.2.0 canary record and boundaries, the **hostless candidate on branch `mcp-ux` (§2.2.3, in integration, not released)**, known defects and next steps. |
 | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md) | The approved local-first page + self-hosted group architecture. |
-| [design/2026-12-18-hostless-group-architecture.md](design/2026-12-18-hostless-group-architecture.md) | **APPROVED for implementation 2026-12-18 — Slice 1 in progress; not yet implemented.** The operator-chosen hostless (decentralized) group architecture: replicated admin-signed state, direct peer MCP, no fixed group host, 3 admins (hub+9VH+84T), offline recovery anchor, migration/rollback; decisions recorded in §13. |
-| [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) | The 2.2.0 acceptance checklist (not executed yet). |
+| [design/2026-12-18-hostless-group-architecture.md](design/2026-12-18-hostless-group-architecture.md) | **APPROVED for implementation 2026-12-18 — candidate Slices 1–5 implemented on branch `mcp-ux` under independent review/integration; not released or deployed.** The operator-chosen hostless (decentralized) group architecture: replicated admin-signed state, direct peer MCP, no fixed group host, 3 admins (hub+9VH+84T), offline recovery anchor, migration/rollback; decisions recorded in §13. |
+| [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) | The 2.2.0 host-based acceptance checklist (not executed yet); the hostless candidate has its own draft checklist below. |
 | [QUICKSTART.md](QUICKSTART.md) | From an installed device to a first MCP call and a first plugin. |
 | [CONNECT-MCP.md](CONNECT-MCP.md) | Connecting an AI client: local `/mcp`, the page's `/api/local/mcp` bridge, the local `/mcp/all` gateway, tokens and the group door status. |
 | [PLUGINS.md](PLUGINS.md) | Writing, installing and debugging a plugin; the manifest, protocol and errors. |
@@ -38,7 +38,7 @@ with these documents, these documents win.
 | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) | The versioned wire shapes (`device/protocol`). |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |
-| [RELEASE.md](RELEASE.md) | Current release status: 2.2.0 canary pending (operator accepted unsigned GitHub release and pointer advance on 2026-12-18); 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
+| [RELEASE.md](RELEASE.md) | Current release status: 2.2.0 published canary and its recorded incident/defects; the hostless candidate on `mcp-ux` is in integration, **not released**; 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
 | [../examples/plugins/hello/README.md](../examples/plugins/hello/README.md) | The reference plugin. |
 | [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | Optional Kiln plugin example. |
 
