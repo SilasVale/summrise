@@ -459,11 +459,13 @@ local token copies deleted. Evidence: `2.2.0-acceptance/canary-closeout.md`.
 
 - **Next architecture (operator direction, 2026-12-18):** the operator chose a **fully hostless
   (decentralized) group** — no single fixed group host — as the next direction, not migrating the
-  host to a physical machine. First run a new architecture design + independent review cycle
-  (membership/join, distributed presence, control and remote-MCP routing, identity/device auth,
-  token/grant and B7 epoch custody, audit, partitions/conflicts, Sybil/replay/security limits,
-  mesh discovery/relay, migration/rollback from the 2.2.0 host group, non-goals); implement only
-  after operator approval. The running 2.2.0 host-based canary stays as-is until then.
+  host to a physical machine. A draft design is in
+  [2026-12-18-hostless-group-architecture.md](2026-12-18-hostless-group-architecture.md) (not
+  approved, not implemented): replicated admin-signed group records, direct peer MCP,
+  target-side verification, admin quorum + offline recovery anchor, eventual revocation,
+  local-observation presence and fanout audit, migration/rollback from 2.2.0, open decisions.
+  Independent review and operator approval come first; implement only after approval. The
+  running 2.2.0 host-based canary stays as-is until then.
 1. **2.2.0 canary acceptance (in progress):** the candidate is published and vm2/9VH/84T are joined
    with remote-MCP proof (§2.2.2); finish the remaining acceptance rows including Windows
    interactive tray/titlebar checks and a real joined-group browser run, then fix the 2 s budget
