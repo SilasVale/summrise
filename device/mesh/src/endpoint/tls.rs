@@ -15,22 +15,26 @@ use crate::keys::{pkcs8_ed25519, Identity};
 
 use super::{EndpointError, PinnedServerVerifier, ALPN};
 
-/// How long one mesh QUIC connection may sit without traffic before it is closed as idle.
+/// How long one mesh QUIC connection may sit without receiving traffic before it is closed as idle.
 ///
-/// quinn's default transport is a 30 s idle timeout with no keep-alive. A long target tool call
-/// (`runs.exec` may run up to 600 s) sends no frame on the channel while the target executes, so
-/// the connection idled out and the caller's `recv_frame` failed with a session error about 30 s
-/// in — surfacing as a gateway 502 while the tool kept running (the 2.2.0 canary 43.2 s run / 502
-/// at 31.4 s). The O10 deadline hierarchy lets a `runs.*` call return at 625 s (630 s gateway),
-/// so the idle bound outlasts that with margin. Liveness is kept by the keep-alive below; a dead
-/// peer is still detected by QUIC loss detection, not by this timer.
-pub const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+/// **The keep-alive below is what carries a quiet call; the idle bound stays short on purpose.**
+/// quinn's default transport had a 30 s idle timeout and no keep-alive, so a long target tool call
+/// (`runs.exec` may run up to 600 s) sent no frame while the target executed and the connection
+/// idled out, failing the caller's `recv_frame` about 30 s in (the 2.2.0 canary 43.2 s run / 502 at
+/// 31.4 s). Raising the idle bound to 900 s fixed that quiet-call close but made a dead or
+/// restarted peer look alive for up to 900 s: a kept channel (the hub's control broadcast) kept
+/// writing into the old connection and never re-dialed the restarted node, so the M5 pin-drill
+/// recovery (`m5_drill::a_pin_write_failure_degrades_readiness_and_never_passes_the_drill`) timed
+/// out. With [`KEEP_ALIVE_INTERVAL`] at 10 s a live peer keeps a quiet call open indefinitely
+/// while this 30 s bound still closes a dead peer quickly, so the kept channel re-dials.
+pub const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The keep-alive PING interval on a mesh QUIC connection.
 ///
 /// Sending a PING every 10 s resets both peers' idle timers while a tool runs or a stream sits
 /// quiet, without any application-level frame. The mesh handshake and all frame formats stay
-/// unchanged.
+/// unchanged. Three keep-alive intervals fit inside [`MAX_IDLE_TIMEOUT`], so a live peer survives
+/// lost PINGs while a dead peer is still detected within the short idle bound.
 pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The transport configuration every mesh QUIC endpoint uses.
@@ -276,14 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn the_production_transport_outlasts_the_longest_mcp_deadline() {
+    fn the_production_transport_keeps_quiet_calls_alive_and_still_detects_a_dead_peer() {
         assert!(
-            MAX_IDLE_TIMEOUT >= Duration::from_secs(630),
-            "the idle bound outlasts the 630 s runs.* gateway deadline"
+            KEEP_ALIVE_INTERVAL * 3 <= MAX_IDLE_TIMEOUT,
+            "several keep-alives fit inside the idle bound, so a live peer survives lost PINGs"
         );
         assert!(
-            KEEP_ALIVE_INTERVAL < MAX_IDLE_TIMEOUT / 2,
-            "several keep-alives fit inside the idle bound"
+            MAX_IDLE_TIMEOUT >= Duration::from_secs(20),
+            "the idle bound is not so short that one late keep-alive closes a live quiet call"
+        );
+        assert!(
+            MAX_IDLE_TIMEOUT <= Duration::from_secs(45),
+            "a dead or restarted peer is detected promptly, so kept channels re-dial within the \
+             M5 drill's 60 s patience"
         );
     }
 }
