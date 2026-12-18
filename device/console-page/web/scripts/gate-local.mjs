@@ -1522,11 +1522,16 @@ function assertPageClean({ listeners, state, label, allowedRefusals = [], allowe
     `${label}: unexpected HTTP refusal(s): ${unexpected.map((response) => `${response.status} ${response.path}`).join('; ')}`
   );
   assert(listeners.pageErrors.length === 0, `${label}: uncaught page error(s): ${listeners.pageErrors.join(' || ')}`);
-  // A request the browser cancels during a document change is `net::ERR_ABORTED`; only the boot
-  // probes, the status read and the `/events` SSE may be cancelled that way (the gate reloads the
-  // page for the remembered/legacy routes). An aborted data read is still a failure.
+  // A request the browser cancels during a document change is `net::ERR_ABORTED`; the boot probes,
+  // the status read, the `/events` SSE and static assets (the icon the browser re-fetches on a
+  // reload) may be cancelled that way (the gate reloads the page for the remembered/legacy
+  // routes). An aborted data read is still a failure.
   const effectiveFailures = listeners.requestFailures.filter(
-    (failure) => !(failure.failure === 'net::ERR_ABORTED' && ABORT_TOLERANT_PATHS.has(failure.path))
+    (failure) =>
+      !(
+        failure.failure === 'net::ERR_ABORTED' &&
+        (ABORT_TOLERANT_PATHS.has(failure.path) || ABORT_TOLERANT_ASSET.test(failure.path))
+      )
   );
   const badFailures = effectiveFailures.filter((failure) => !allowedFailedPaths.includes(failure.path));
   assert(
@@ -1603,6 +1608,9 @@ const EXPECTED_LOCAL_REFUSALS = [...EXPECTED_BOOT_REFUSALS, { path: '/api/group/
 // Probe/stream paths the browser legitimately cancels when the gate changes the document (remembered
 // route, legacy hashes). `net::ERR_ABORTED` on anything else stays a failure.
 const ABORT_TOLERANT_PATHS = new Set(['/events', '/api/group/status']);
+// Static leaves are re-requested on every reload and may be cancelled by the next navigation; they
+// carry no data read. The icon is the one the browser asks for alongside the document.
+const ABORT_TOLERANT_ASSET = /^(\/assets\/|\/favicon)/;
 
 // ---------- DOM readers ----------------------------------------------------------------------
 
