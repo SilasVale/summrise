@@ -3834,6 +3834,9 @@ async function main() {
   jsonWrite(path.join(OUT, 'evidence.json'), evidence);
   if (failures.length > 0) jsonWrite(path.join(OUT, 'failure.json'), failures);
   if (!passed) {
+    for (const failure of failures) {
+      console.log(`${SCRIPT}: failure ${failure.leg}:${failure.phase}: ${failure.message}`);
+    }
     console.log(
       `${SCRIPT}: FAIL — ${failures.length} leg(s) failed: ${failures.map((failure) => `${failure.leg}:${failure.phase}`).join(', ')}; evidence ${path.join(OUT, 'evidence.json')}`
     );

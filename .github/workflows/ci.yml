@@ -255,6 +255,20 @@ jobs:
       - name: the local-origin page gate (no login, six Machine tabs, local MCP, group panel)
         working-directory: device/console-page/web
         run: npm run gate:local
+      # The gate names the failing leg and phase on stdout, and writes the assertion message,
+      # request log and failure screenshot beside evidence.json. Keep those for a red run so a
+      # CI-only failure can be diagnosed without reproducing it on another host.
+      - name: keep the local page gate evidence when it fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: local-gate-evidence
+          path: |
+            /tmp/summrise-local-gate/evidence.json
+            /tmp/summrise-local-gate/failure*.json
+            /tmp/summrise-local-gate/failure*.png
+          if-no-files-found: ignore
+          retention-days: 3
 
   device-windows:
     name: device (the Windows lifecycle)
