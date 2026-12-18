@@ -250,6 +250,9 @@ struct FakeBackend {
     proof_advance_to: Mutex<Option<u64>>,
     /// If set, a merged proof removes this caller from canonical membership (same-epoch fence).
     proof_remove_caller: Mutex<Option<String>>,
+    /// If set, a merged proof advances the target to the newest proof record's epoch (used to
+    /// exercise repeated effective merges against the merge budget).
+    proof_follow: Mutex<bool>,
 }
 
 impl DirectBackend for FakeBackend {
@@ -259,12 +262,13 @@ impl DirectBackend for FakeBackend {
 
     fn merge_epoch_proof<'a>(
         &'a self,
-        _proof: Vec<fence::FenceRecord>,
+        proof: Vec<fence::FenceRecord>,
     ) -> DirectFuture<'a, Result<DirectStateView, DirectError>> {
         Box::pin(async move {
             let epoch = *self.proof_advance_to.lock().unwrap();
             let removed = self.proof_remove_caller.lock().unwrap().clone();
-            if epoch.is_none() && removed.is_none() {
+            let follow = *self.proof_follow.lock().unwrap();
+            if epoch.is_none() && removed.is_none() && !follow {
                 return Err(DirectError::new(
                     "stale_epoch",
                     "the test target did not accept the epoch proof",
@@ -283,6 +287,23 @@ impl DirectBackend for FakeBackend {
                         token.epoch = epoch;
                     }
                 }
+            }
+            // A real merge makes the newest verified fence the canonical head (including a
+            // same-epoch removal fence); mirror that so effective-merge accounting matches
+            // production. `proof_follow` additionally rides the proof's epoch so a test can force
+            // one effective merge per call without a pre-set target epoch.
+            if let Some(record) = proof.last() {
+                if follow {
+                    view.epoch = record.snapshot.epoch;
+                    view.generation = view.generation.max(record.snapshot.epoch);
+                    view.snapshot.epoch = record.snapshot.epoch;
+                    for token in &mut view.snapshot.tokens {
+                        if token.epoch < record.snapshot.epoch {
+                            token.epoch = record.snapshot.epoch;
+                        }
+                    }
+                }
+                view.fence_id = record.id.clone();
             }
             Ok(view.clone())
         })
@@ -412,6 +433,7 @@ impl Net {
             proof: Mutex::new(Vec::new()),
             proof_advance_to: Mutex::new(None),
             proof_remove_caller: Mutex::new(None),
+            proof_follow: Mutex::new(false),
         });
         let dyn_backend: Arc<dyn DirectBackend> = backend.clone();
         let dyn_executor: Arc<dyn DirectExecutor> = executor.clone();
@@ -3021,6 +3043,11 @@ async fn same_epoch_removal_proof_refuses_the_caller_on_the_post_merge_view() {
         3,
         "same-epoch merge leaves the epoch unchanged"
     );
+    assert_eq!(
+        net.view(&peer).fence_id,
+        id("95"),
+        "the same-epoch removal proof still merged: the canonical head advanced to the proof fence"
+    );
 }
 
 #[tokio::test]
@@ -3734,4 +3761,262 @@ async fn stale_epoch_and_unsynced_token_advise_the_right_machine() {
     assert!(text.contains("Re-mint the fleet token and retry"), "{text}");
     let next = data["next_action"].as_str().unwrap();
     assert_eq!(next, "re-mint the fleet token, then retry");
+}
+
+// ── Stage-3 R-7: no-op proofs bypass the merge budget; effective merges are budgeted ───────────
+
+fn fence_with_id(
+    net: &Net,
+    owner: &str,
+    peer: &str,
+    epoch: u64,
+    generation: u64,
+    id_pair: &str,
+) -> fence::FenceRecord {
+    let tokens = net.view(&peer).snapshot.tokens.clone();
+    let snapshot = view_with(peer, &[owner, peer], epoch, tokens).snapshot;
+    serde_json::from_value(json!({
+        "v": 1, "kind": "fence", "group_id": group(), "generation": generation,
+        "prev_fence": null, "reason": "epoch_bump", "as_of_ms": 1_700_000_000_000u64,
+        "genesis_nonce": null,
+        "snapshot": snapshot,
+        "ops": [], "signatures": [], "admin_acceptances": [], "member_acceptances": [],
+        "anchor_sig": null, "id": id(id_pair)
+    }))
+    .expect("fence record parses")
+}
+
+fn big_fence(epoch: u64, id_pair: &str, name_bytes: usize) -> fence::FenceRecord {
+    let mut snapshot = view_with(&b_id(), &[&a_id(), &b_id()], epoch, Vec::new()).snapshot;
+    snapshot.name = "x".repeat(name_bytes);
+    serde_json::from_value(json!({
+        "v": 1, "kind": "fence", "group_id": group(), "generation": epoch,
+        "prev_fence": null, "reason": "epoch_bump", "as_of_ms": 1_700_000_000_000u64,
+        "genesis_nonce": null,
+        "snapshot": snapshot,
+        "ops": [], "signatures": [], "admin_acceptances": [], "member_acceptances": [],
+        "anchor_sig": null, "id": id(id_pair)
+    }))
+    .expect("big fence parses")
+}
+
+/// R-7 PoC regression: a proof that is already the target's head (same fence id and epoch) adds
+/// nothing. 40 proof-carrying synced calls — above the old 30/min merge budget — must all pass;
+/// the target must not merge, advance, or consume the effective-merge budget.
+#[tokio::test]
+async fn synced_proof_carrying_calls_skip_merge_and_do_not_consume_the_budget() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, Vec::new()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, Vec::new()));
+    // `view_with` uses fence id id("97"); a proof whose newest fence is that head at epoch 3 is a
+    // no-op. If it were merged, the fake would advance the target to epoch 4 and the call would
+    // fail `stale_epoch`.
+    let mut head = dummy_fence(&net, &owner, &peer, 3, 3);
+    head.id = id("97");
+    *a.backend.proof.lock().unwrap() = vec![head];
+    *b.backend.proof_advance_to.lock().unwrap() = Some(4);
+
+    for turn in 0..40u64 {
+        let result = call_page(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            None,
+            &peer,
+            &tool_call(400 + turn, "files.list", json!({})),
+        )
+        .await
+        .unwrap_or_else(|failure| {
+            panic!(
+                "synced proof-carrying call {turn} refused: {} ({})",
+                failure.error.code, failure.error.message
+            )
+        });
+        assert_eq!(result["result"]["isError"], false);
+    }
+    assert_eq!(b.executor.calls().len(), 40);
+    assert_eq!(
+        net.view(&peer).epoch,
+        3,
+        "no-op proofs never merge or advance the target"
+    );
+}
+
+/// R-7: genuinely new proofs still merge, and only effective merges consume the 30/min budget.
+/// The 31st effective merge is rate limited; afterwards a no-op proof at the new head still passes.
+#[tokio::test]
+async fn effective_merges_are_budgeted_while_noop_proofs_bypass_an_exhausted_budget() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 1, Vec::new()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 1, Vec::new()));
+    *b.backend.proof_follow.lock().unwrap() = true;
+
+    let mut admitted = 0usize;
+    for n in 2u64..=32 {
+        let pair = format!("{:02x}", 0x40 + n);
+        net.mutate_view(&owner, |view| {
+            view.epoch = n;
+            view.generation = n;
+            view.snapshot.epoch = n;
+        });
+        net.mutate_view(&peer, |view| {
+            view.epoch = n - 1;
+            view.generation = n - 1;
+            view.snapshot.epoch = n - 1;
+        });
+        *a.backend.proof.lock().unwrap() = vec![fence_with_id(&net, &owner, &peer, n, n, &pair)];
+        let outcome = call_page(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            None,
+            &peer,
+            &tool_call(500 + n, "files.list", json!({})),
+        )
+        .await;
+        if n <= 31 {
+            let result = outcome.unwrap_or_else(|failure| {
+                panic!(
+                    "effective merge {n} refused: {} ({})",
+                    failure.error.code, failure.error.message
+                )
+            });
+            assert_eq!(result["result"]["isError"], false);
+            admitted += 1;
+        } else {
+            let failure = outcome.expect_err("the 31st effective merge is rate limited");
+            assert_eq!(failure.error.code, "rate_limited");
+            assert_eq!(failure.error.http_status(), 429);
+        }
+    }
+    assert_eq!(admitted, super::exec::MAX_PROOF_MERGES_PER_MIN);
+    assert_eq!(b.executor.calls().len(), admitted);
+    assert_eq!(net.view(&peer).epoch, 31);
+
+    // The effective-merge budget is exhausted, but A is now at the target's head: a no-op proof
+    // must still be admitted without touching that budget.
+    let head_pair = format!("{:02x}", 0x40 + 31u64);
+    net.mutate_view(&owner, |view| {
+        view.epoch = 31;
+        view.generation = 31;
+        view.snapshot.epoch = 31;
+    });
+    *a.backend.proof.lock().unwrap() = vec![fence_with_id(&net, &owner, &peer, 31, 31, &head_pair)];
+    let result = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(600, "files.list", json!({})),
+    )
+    .await
+    .expect("a no-op proof bypasses the exhausted effective-merge budget");
+    assert_eq!(result["result"]["isError"], false);
+    assert_eq!(b.executor.calls().len(), admitted + 1);
+}
+
+/// R-7 proof-size guard: a large chain export is trimmed to the newest fences that fit the proof
+/// byte budget, and an oversized newest fence is skipped instead of turning the call into a 413.
+#[tokio::test]
+async fn epoch_proof_export_is_bounded_for_large_chains() {
+    use super::caller::{caller_epoch_proof, MAX_EPOCH_PROOF_BYTES};
+
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 5, Vec::new()));
+    let fences: Vec<fence::FenceRecord> = (1..=5u64)
+        .map(|n| big_fence(n, &format!("{:02x}", 0x50 + n), 90_000))
+        .collect();
+    *a.backend.proof.lock().unwrap() = fences;
+
+    let exported = caller_epoch_proof(&*net.backend(&owner), 5)
+        .await
+        .expect("a bounded proof is attached");
+    assert_eq!(
+        exported.len(),
+        2,
+        "only the newest fences that fit the budget"
+    );
+    let newest = id("55");
+    let previous = id("54");
+    // Records stay in canonical order (oldest first, newest last), matching the merge order.
+    assert_eq!(exported[0]["id"].as_str(), Some(previous.as_str()));
+    assert_eq!(exported[1]["id"].as_str(), Some(newest.as_str()));
+    let encoded = serde_json::to_vec(&exported).expect("proof encodes");
+    assert!(
+        encoded.len() <= MAX_EPOCH_PROOF_BYTES,
+        "exported proof {} bytes exceeds budget {}",
+        encoded.len(),
+        MAX_EPOCH_PROOF_BYTES
+    );
+
+    *a.backend.proof.lock().unwrap() = vec![big_fence(1, "61", 250_000)];
+    assert!(caller_epoch_proof(&*net.backend(&owner), 1).await.is_none());
+}
+
+/// R-7 low: membership is checked before epoch direction (and before proof handling), so a
+/// non-member gets the same generic refusal whether the target is ahead or behind and can never
+/// trigger a proof merge.
+#[tokio::test]
+async fn non_member_never_learns_epoch_direction_or_triggers_a_merge() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let third = c_id();
+    // A's view still lists A; B's canonical view removed A and is behind (epoch 1).
+    let a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer, &third], 4, Vec::new()),
+    );
+    let b = net.add_device(0xbb, view_with(&peer, &[&peer, &third], 1, Vec::new()));
+    *b.backend.proof_advance_to.lock().unwrap() = Some(4);
+
+    // Non-member ahead with a proof: refused as not_a_member, and the proof is never merged.
+    *a.backend.proof.lock().unwrap() = vec![fence_with_id(&net, &owner, &peer, 4, 4, "70")];
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(700, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a non-member is refused regardless of epoch direction");
+    assert_eq!(failure.error.code, "not_a_member");
+    assert_eq!(failure.error.http_status(), 403);
+    assert_eq!(
+        net.view(&peer).epoch,
+        1,
+        "a non-member never triggers a proof merge"
+    );
+    assert!(b.executor.calls().is_empty());
+
+    // Non-member behind (no proof needed): still not_a_member, not a caller-behind direction hint.
+    a.backend.proof.lock().unwrap().clear();
+    net.mutate_view(&owner, |view| {
+        view.epoch = 1;
+        view.generation = 1;
+        view.snapshot.epoch = 1;
+    });
+    net.mutate_view(&peer, |view| {
+        view.epoch = 4;
+        view.generation = 4;
+        view.snapshot.epoch = 4;
+    });
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(701, "files.list", json!({})),
+    )
+    .await
+    .expect_err("a non-member behind is refused generically");
+    assert_eq!(failure.error.code, "not_a_member");
+    assert_eq!(failure.error.http_status(), 403);
+    assert_eq!(net.view(&peer).epoch, 4, "no merge and no epoch movement");
+    assert!(b.executor.calls().is_empty());
 }

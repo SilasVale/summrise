@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::admission::{admit_target, parse_epoch_proof, AdmissionContext};
+use super::admission::{admit_membership, admit_target, parse_epoch_proof, AdmissionContext};
 use super::audit::{GroupAuditRow, RowFacts, RowRole};
 use super::frame::{parse_call_params, DirectCallParams, ReplayCache};
 use super::{DirectBackend, DirectError, DirectFuture, DirectHold, DirectStateView};
@@ -24,7 +24,11 @@ pub const MAX_EXEC_DEADLINE_MS: u64 = 650_000;
 /// Per-peer `mcp.call` budget (frames per minute): bounds proof/parse/Ed25519 work a hostile or
 /// broken member can force on a target even before admission (review R5).
 pub const MAX_CALLS_PER_MIN: usize = 240;
-/// Per-peer epoch-proof merges per minute (review R5).
+/// Per-peer epoch-proof merges per minute (review R5/R7). Only proofs that can change the target's
+/// canonical state reach this budget: a proof already at the target's head, or older than the
+/// target's epoch, is skipped before it. Effective merges count; a rejected merge attempt also
+/// stays counted (it reached the ledger and did verification work); an accepted merge that leaves
+/// canonical state unchanged is refunded. No-op proofs never consume the budget.
 pub const MAX_PROOF_MERGES_PER_MIN: usize = 30;
 /// Per-peer `audit.read` requests per minute (review R9).
 pub const MAX_AUDIT_READS_PER_MIN: usize = 60;
@@ -64,6 +68,18 @@ impl PeerRateLimit {
         }
         queue.push_back(now_ms);
         true
+    }
+
+    /// Undo the most recent hit for `peer`. Used when an accepted proof merge leaves canonical
+    /// state unchanged, so an ineffective merge never consumes the budget (review R7). Under
+    /// concurrent calls this can release another in-flight merge's slot, which is a bounded
+    /// approximation, not a bypass: the target's action lock still serialises merges and
+    /// `call_limit` bounds total frames.
+    fn release(&self, peer: &str) {
+        let mut hits = self.hits.lock().unwrap();
+        if let Some(queue) = hits.get_mut(peer) {
+            queue.pop_back();
+        }
     }
 }
 
@@ -303,35 +319,39 @@ impl DirectTarget {
             ));
         };
 
-        // Epoch proofs (review R5): a caller may carry canonical fence copies proving newer
-        // state, including same-epoch fences such as a member removal. Any non-empty proof is
-        // verified/merged by the node's ledger before admission; a bare higher epoch number is
-        // never accepted. Admission below always runs on the post-merge canonical view, and the
-        // verified epoch must still match the caller's claim (a proof that advances past the
-        // claimed epoch means the caller is stale: sync and retry).
+        // Anti-oracle (review R7): reject non-members before epoch/proof reasoning so they
+        // neither learn whether this target is ahead or behind nor trigger a proof merge.
+        if let Err(error) = admit_membership(peer, &parsed, &view) {
+            self.record_raw_refusal(
+                peer,
+                params,
+                Some(&parsed),
+                Some(&view),
+                &error,
+                now,
+                started,
+            )
+            .await;
+            return Err(error);
+        }
+
+        // Epoch proofs (review R5/R7): a caller may carry canonical fence copies proving newer
+        // state, including same-epoch fences such as a member removal. The target's node verifies
+        // and merges such a proof before admission; a bare higher epoch number is never accepted.
+        // Admission below always runs on the post-merge canonical view, and the verified epoch
+        // must still match the caller's claim (a proof that advances past the claimed epoch means
+        // the caller is stale: sync and retry).
+        //
+        // A proof that cannot change the target's canonical state — its newest fence is already
+        // the target's head at the claimed epoch, or every record is older than the target's
+        // epoch — is skipped before the merge budget and before the node's action lock. In steady
+        // state every call carries such a proof, so only genuinely new/differing proofs (a lagging
+        // target, or a same-epoch removal fence whose head differs) are merged and counted.
         let proof_present = parsed
             .epoch_proof
             .as_deref()
             .is_some_and(|proof| !proof.is_empty());
         if parsed.epoch > view.epoch || proof_present {
-            if !self.proof_limit.allow(peer, now) {
-                let error = DirectError::retry(
-                    "rate_limited",
-                    "too many epoch-proof merges from this peer; wait briefly and retry",
-                    1_000,
-                );
-                self.record_raw_refusal(
-                    peer,
-                    params,
-                    Some(&parsed),
-                    Some(&view),
-                    &error,
-                    now,
-                    started,
-                )
-                .await;
-                return Err(error);
-            }
             let Some(proof) = parsed.epoch_proof.as_deref() else {
                 // R5 direction: caller ahead with no proof → the target is the machine to sync.
                 let error = proof_direction(
@@ -368,13 +388,20 @@ impl DirectTarget {
                     return Err(error);
                 }
             };
-            match self.backend.merge_epoch_proof(records).await {
-                Ok(advanced) => view = advanced,
-                Err(_) => {
-                    let error = proof_direction(
-                        parsed.epoch,
-                        view.epoch,
-                        "the target could not verify the caller's canonical epoch proof; the target may need to sync first",
+            let newest_epoch = records
+                .iter()
+                .map(|record| record.snapshot.epoch)
+                .max()
+                .unwrap_or(0);
+            let newest_id = records.last().map(|record| record.id.as_str()).unwrap_or("");
+            let adds_nothing = (newest_id == view.fence_id && parsed.epoch == view.epoch)
+                || newest_epoch < view.epoch;
+            if !adds_nothing {
+                if !self.proof_limit.allow(peer, now) {
+                    let error = DirectError::retry(
+                        "rate_limited",
+                        "too many epoch-proof merges from this peer; wait briefly and retry",
+                        1_000,
                     );
                     self.record_raw_refusal(
                         peer,
@@ -388,24 +415,58 @@ impl DirectTarget {
                     .await;
                     return Err(error);
                 }
-            }
-            if parsed.epoch != view.epoch {
-                let error = proof_direction(
-                    parsed.epoch,
-                    view.epoch,
-                    "the caller's claimed group epoch does not match the verified canonical state",
-                );
-                self.record_raw_refusal(
-                    peer,
-                    params,
-                    Some(&parsed),
-                    Some(&view),
-                    &error,
-                    now,
-                    started,
-                )
-                .await;
-                return Err(error);
+                let before = view.clone();
+                match self.backend.merge_epoch_proof(records).await {
+                    Ok(advanced) => {
+                        let effective = advanced.fence_id != before.fence_id
+                            || advanced.epoch != before.epoch;
+                        if effective {
+                            view = advanced;
+                        } else {
+                            // The ledger accepted the proof but canonical state did not change;
+                            // an ineffective merge does not consume the budget.
+                            self.proof_limit.release(peer);
+                        }
+                    }
+                    Err(_) => {
+                        // A rejected proof still reached the ledger and did verification work; its
+                        // slot stays counted so a member cannot force unbounded merge work.
+                        let error = proof_direction(
+                            parsed.epoch,
+                            view.epoch,
+                            "the target could not verify the caller's canonical epoch proof; the target may need to sync first",
+                        );
+                        self.record_raw_refusal(
+                            peer,
+                            params,
+                            Some(&parsed),
+                            Some(&view),
+                            &error,
+                            now,
+                            started,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                }
+                if parsed.epoch != view.epoch {
+                    let error = proof_direction(
+                        parsed.epoch,
+                        view.epoch,
+                        "the caller's claimed group epoch does not match the verified canonical state",
+                    );
+                    self.record_raw_refusal(
+                        peer,
+                        params,
+                        Some(&parsed),
+                        Some(&view),
+                        &error,
+                        now,
+                        started,
+                    )
+                    .await;
+                    return Err(error);
+                }
             }
         }
 

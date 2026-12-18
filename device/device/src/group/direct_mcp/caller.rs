@@ -212,16 +212,42 @@ fn frame_over_budget(params: &Value) -> Option<usize> {
     (bytes > summrise_mesh::frame::MAX_FRAME_BYTES).then_some(bytes)
 }
 
-pub(super) async fn caller_epoch_proof(backend: &dyn DirectBackend, upto_epoch: u64) -> Option<Vec<Value>> {
+/// Byte budget for the epoch proof attached to one direct frame (review R7). The whole request
+/// shares the 1 MiB mesh frame cap, and a full export is up to 64 fence snapshots; keeping the
+/// proof under this budget leaves room for the tool arguments and keeps a long chain from turning
+/// every call into a 413. The newest fences are retained; older ones are dropped first, and an
+/// oversized newest fence is skipped entirely (the call still goes, without proof).
+pub(super) const MAX_EPOCH_PROOF_BYTES: usize = 192 * 1024;
+
+pub(super) async fn caller_epoch_proof(
+    backend: &dyn DirectBackend,
+    upto_epoch: u64,
+) -> Option<Vec<Value>> {
     let proof = backend.epoch_proof(upto_epoch).await;
     if proof.is_empty() {
         return None;
     }
-    proof
-        .iter()
-        .filter_map(|record| serde_json::to_value(record).ok())
-        .collect::<Vec<_>>()
-        .into()
+    let mut chosen: Vec<Value> = Vec::new();
+    let mut bytes = 2usize; // "[]"
+    for record in proof.iter().rev() {
+        let Ok(value) = serde_json::to_value(record) else {
+            break;
+        };
+        let Ok(encoded) = serde_json::to_vec(&value) else {
+            break;
+        };
+        if bytes.saturating_add(encoded.len()).saturating_add(1) > MAX_EPOCH_PROOF_BYTES {
+            break;
+        }
+        bytes += encoded.len() + 1;
+        chosen.push(value);
+    }
+    chosen.reverse();
+    if chosen.is_empty() {
+        None
+    } else {
+        Some(chosen)
+    }
 }
 
 fn payload_too_large(bytes: usize) -> DirectError {

@@ -175,15 +175,16 @@ fn argument_hint(request: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
-/// Admit one parsed `mcp.call` frame against `ctx.view`. `peer` is the mesh-authenticated caller
-/// device id from the transport, never a frame claim.
-pub fn admit_target(
+/// Steps that must hold before any epoch/proof work runs: the authenticated peer is the caller
+/// (no spoof), this device is the sole target (no forwarding/second hop), and the caller is a
+/// member of the target's group view. Membership precedes the epoch comparison so a non-member
+/// never learns whether the target is ahead or behind and cannot trigger a proof merge
+/// (anti-oracle, review R7).
+pub(super) fn admit_membership(
     peer: &str,
     params: &DirectCallParams,
-    ctx: &AdmissionContext<'_>,
-) -> Result<AdmittedCall, DirectError> {
-    let view = ctx.view;
-
+    view: &DirectStateView,
+) -> Result<(), DirectError> {
     // 1. The authenticated peer is the caller; the frame's caller id must agree. A spoof is
     //    refused generically (no identity oracle).
     if params.caller_device_id != peer {
@@ -198,22 +199,34 @@ pub fn admit_target(
         ));
     }
 
-    // 3. Group and epoch. A bare epoch number never raises the target's epoch; the caller must
-    //    attach a canonical proof the node verified before admission (the hook merges it first).
-    if params.group_id != view.group_id {
+    // 3. Group and caller membership (member-only on every door, page or token).
+    if params.group_id != view.group_id || !view.is_member(peer) {
         return Err(not_a_member());
     }
+    Ok(())
+}
+
+/// Admit one parsed `mcp.call` frame against `ctx.view`. `peer` is the mesh-authenticated caller
+/// device id from the transport, never a frame claim.
+pub fn admit_target(
+    peer: &str,
+    params: &DirectCallParams,
+    ctx: &AdmissionContext<'_>,
+) -> Result<AdmittedCall, DirectError> {
+    let view = ctx.view;
+
+    // 1-3. Caller identity, sole target and group membership (also checked before proof handling
+    //      in the target's `mcp_call`; repeated here on the post-merge view).
+    admit_membership(peer, params, view)?;
+
+    // 4. Epoch. A bare epoch number never raises the target's epoch; the caller must attach a
+    //    canonical proof the node verified before admission (the hook merges it first).
     if params.epoch != view.epoch {
         return Err(if params.epoch > view.epoch {
             stale_epoch_target_behind()
         } else {
             stale_epoch()
         });
-    }
-
-    // 4. Caller membership on every remote call, page or token.
-    if !view.is_member(peer) {
-        return Err(not_a_member());
     }
 
     // 5. Door / credential kind separation, then 6-7. credential and scope checks.
