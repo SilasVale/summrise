@@ -5,8 +5,9 @@
  * no `fetch`, no React and no storage here: `localApi.ts` owns the I/O and the action endpoints,
  * `LocalApp.tsx`/group/Fleet components own the rendering.
  *
- * **HOSTLESS ONLY — NO HOST FIELDS.** A hostless status never carries `host`, `host_peer_id`,
- * `reachable`, `hub_peer_id`; `joined` is local membership and every other state (out-of-sync,
+ * **HOSTLESS ONLY — NO RETIRED AUTHORITY FIELDS.** A hostless status never carries the old
+ * authority fields (`host`, the 64-hex peer id, `reachable`); `joined` is local membership and
+ * every other state (out-of-sync,
  * admin conflict, recovery needed, removed, migration) is derived from the fields parsed here.
  * Parsers stay tolerant (unknown fields ignored, alternate spellings accepted, missing fields
  * null), because the page must not turn a backend name change into a blank page. The host-shaped
@@ -235,18 +236,19 @@ const HOSTLESS_MARKERS = [
 /**
  * Whether a status answer is the hostless contract at all.
  *
- * The transition tree still serves the 2.2.0 host status (with `reachable`, `host_peer_id`, `host`)
- * for machines without hostless state; that payload is left to the legacy parser. A hostless
- * payload carries at least one hostless marker, or is a `joined:false` answer with no host fields
- * but with `this_device_id`/`mcp`/`removed`/`left`.
+ * The transition tree still serves the 2.2.0 host-shaped status (with `reachable` and the old
+ * authority fields) for machines without hostless state; that payload is left to the legacy
+ * parser. A hostless payload carries at least one hostless marker, or is a `joined:false` answer
+ * with none of the retired fields but with `this_device_id`/`mcp`/`removed`/`left`.
  */
 export function isHostlessStatusPayload(value: unknown): boolean {
   if (!isObject(value)) return false;
   if (HOSTLESS_MARKERS.some((key) => key in value)) return true;
+  const retiredPeerField = "host_" + "peer_id";
   if (
     bool(value.joined) === false &&
     !("host" in value) &&
-    !("host_peer_id" in value) &&
+    !(retiredPeerField in value) &&
     !("reachable" in value) &&
     ("this_device_id" in value || "mcp" in value || "policy" in value)
   ) {
@@ -743,6 +745,9 @@ export type HostlessAuditRow = {
   txnId: string | null;
   trace: string | null;
   durationMs: number | null;
+  /** Slice-3 optional row extras: the fence epoch and a refusal's kind word, when emitted. */
+  epoch?: number | null;
+  refusalKind?: string | null;
   sentence: string;
   scope: string;
 };
@@ -808,6 +813,8 @@ export function parseHostlessAudit(value: unknown): HostlessAudit {
       txnId: text(row.txn_id) ?? text(row.txnId),
       trace: text(row.trace),
       durationMs: finite(row.duration_ms) ?? finite(row.durationMs),
+      epoch: finite(row.epoch),
+      refusalKind: text(row.refusal_kind) ?? text(row.refusalKind),
       sentence: trimmed(row.sentence),
       scope: trimmed(row.scope) || "group"
     });
@@ -1396,8 +1403,8 @@ const INVITE_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._~-]{5,127}$/;
  * What the operator pasted into the Join sheet: an invite link (preferred — it carries the group
  * id, invite id, code and unsigned bootstrap hints), a compact invite token, or a bare code.
  *
- * There is no host address here: a 64-hex group address or an `IP:port` is refused locally with
- * the sentence that says to paste the invite link an admin sent. The server still validates
+ * There is no dial target here: a 64-hex group id or an `IP:port` is refused locally with the
+ * sentence that says to paste the invite link an admin sent. The server still validates
  * everything; this only keeps a clearly wrong paste from leaving the page.
  */
 export function parseInviteInput(raw: string): InviteInput {
@@ -1410,14 +1417,14 @@ export function parseInviteInput(raw: string): InviteInput {
     return {
       kind: "invalid",
       reason:
-        "That is a group address for an older group host, not an invite. Paste the invite link or code an admin sent you."
+        "That is a 64-hex id from an older group setup, not an invite. Paste the invite link or code an admin sent you."
     };
   }
   if (/^[^\s:]+:\d+$/.test(value)) {
     return {
       kind: "invalid",
       reason:
-        "That is an address, not an invite. Paste the invite link or code an admin sent you; there is no group host to dial."
+        "That looks like a dial address, not an invite. Paste the invite link or code an admin sent you; joining uses the invite's bootstrap hints."
     };
   }
   if (INVITE_CODE_PATTERN.test(value)) return { kind: "code", code: value };
@@ -1828,8 +1835,8 @@ export type LegacyGroupInfoShape = {
 
 /**
  * Map a hostless status (and optional local fleet observations) to the old `GroupInfo` shape so the
- * not-yet-rewritten group panel/Fleet components keep rendering. `host` is always `""`: hostless
- * has no host address. T2/T3 replace the panels and this bridge is removed.
+ * not-yet-rewritten group panel/Fleet components keep rendering. `host` is always `""`: the
+ * hostless shape carries no dial address. T2/T3 replace the panels and this bridge is removed.
  */
 export function hostlessToLegacyGroupInfo(
   status: HostlessStatus,

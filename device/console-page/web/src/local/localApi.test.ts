@@ -540,7 +540,7 @@ describe("hostless status model adapter", () => {
     expect(answer.kind).toBe("failed");
     if (answer.kind === "failed") {
       expect(answer.code).toBe("legacy_host_status");
-      expect(answer.reason).toContain("2.2.0 group host status");
+      expect(answer.reason).toContain("2.2.0 host-shaped group status");
     }
   });
 

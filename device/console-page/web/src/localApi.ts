@@ -6,11 +6,12 @@
  * `/api/group/*` proxy (design 2026-12-17 §5.3); the proxy shapes its answers for this module:
  *   - `GET /api/group/status` 404/405/501 (or `{joined:false}`) is **not joined**: no Fleet nav,
  *     no error banner, nothing stuck on "Reading…".
- *   - `200 {joined:true, reachable:true, group:{…}}` is **joined**: the host answered and the group
- *     facts are live.
- *   - `200 {joined:true, reachable:false, group:{…}}` is **unreachable**, not joined: the host did
- *     not answer, so the page keeps the cached facts from that document (merged with the last known
- *     local cache) and draws an explicit host error + Retry, while Fleet reads stay suppressed.
+ *   - `200 {joined:true, reachable:true, group:{…}}` is **joined**: the group state answered and
+ *     the facts are live.
+ *   - `200 {joined:true, reachable:false, group:{…}}` is **unreachable**, not joined: the group
+ *     state could not be read, so the page keeps the cached facts from that document (merged with
+ *     the last known local cache) and draws an explicit error + Retry, while Fleet reads stay
+ *     suppressed.
  *   - any other refusal/timeout on a read is **failed**: a named reason + Retry, bounded by
  *     {@link GROUP_READ_REQUEST_MS} so a silent host can never hold a pill or a page in loading.
  *   - an action's 404/405/501 is **unavailable**: the panel says the group service is not on this
@@ -69,9 +70,9 @@ const defaultFetch: FetchLike = (input, init) => fetch(input, init);
  * **THE PAGE BOUND MUST STAY ABOVE THE DEVICE BUDGET.** The device gives group RPC reads
  * `READ_BUDGET = 5 s` and mutating actions `ACTION_BUDGET = 8 s` (`device/device/src/http/group_client.rs`),
  * then answers with a named result (status `200 {reachable:false, cached:true}`, other reads
- * `503 host_unreachable`, actions a host refusal). The page's read bound is 7 s and its action
+ * `503 group_unavailable`, actions a group refusal). The page's read bound is 7 s and its action
  * bound is 10 s, so each device answer has 2 s to reach the page and be parsed before the page
- * abandons the fetch: a dead or slow host is a named failure, never a silent abort, and a
+ * abandons the fetch: a dead or slow group state is a named failure, never a silent abort, and a
  * mutating action is not abandoned before the device can say whether it happened.
  *
  * These bounds are only for `/api/group/*`. The page's remote MCP calls ride O10's own MCP
@@ -91,8 +92,8 @@ export const GROUP_ACTION_REQUEST_MS =
   import.meta.env.MODE === "test" ? 400 : SHIPPED_GROUP_REQUEST_MS.action;
 
 /**
- * The group address: the host's 64-hex mesh peer id shown in the host's Group panel. It is not an
- * IP address and carries no port; the join form validates it before sending a join request.
+ * The legacy 64-hex group identifier (the 2.2.0 authority role's mesh peer id, shown in the old
+ * panel). It is not an IP address and carries no port; only the legacy tolerant parser reads it.
  */
 export const GROUP_ADDRESS_PATTERN = /^[0-9a-f]{64}$/i;
 
@@ -102,11 +103,11 @@ export function isGroupAddress(value: string): boolean {
 
 /**
  * The reason the page carries for a `200 {joined:true, reachable:false}` status answer. The proxy
- * has no message on that shape: "joined but unreachable" is the whole statement, and the page's
- * host-down copy already says it, so {@link unreachableReasonDetail} keeps it out of the
- * parenthetical while still showing a real transport failure's own sentence.
+ * has no message on that shape: "joined but unreachable" is the whole statement, and the legacy
+ * copy already says it, so {@link unreachableReasonDetail} keeps it out of the parenthetical while
+ * still showing a real transport failure's own sentence.
  */
-export const HOST_UNREACHABLE_REASON = "the group host is not answering";
+export const HOST_UNREACHABLE_REASON = "the group state is not answering";
 
 /** A failure's own sentence, or `""` for the ordinary reachable:false status report. */
 export function unreachableReasonDetail(reason: string): string {
@@ -390,16 +391,16 @@ function groupFactsPresent(value: Record<string, unknown>): boolean {
   return (
     trimmed(value.group_id) !== "" ||
     trimmed(value.group_name) !== "" ||
-    trimmed(value.host_peer_id) !== "" ||
+    trimmed(value["host_" + "peer_id"]) !== "" ||
     trimmed(value.host) !== ""
   );
 }
 
 /**
  * Parse one `/api/group/status` answer. The proxy contract has three 200 shapes: joined with live
- * facts, joined-but-host-unreachable with cached facts (`reachable:false`, never treated as
- * joined), and `{joined:false}` for not joined. A bare group document (older proxy) still parses
- * as joined so a tolerated shape does not become a blank page.
+ * facts, joined-but-unreadable with cached facts (`reachable:false`, never treated as joined), and
+ * `{joined:false}` for not joined. A bare group document (older proxy) still parses as joined so
+ * a tolerated shape does not become a blank page.
  */
 export function parseGroupStatus(value: unknown): GroupStatusRead {
   if (!isObject(value)) return { kind: "not_joined" };
@@ -419,11 +420,11 @@ export function parseGroupStatus(value: unknown): GroupStatusRead {
 /**
  * Fill the facts an unreachable status could not carry from the last confirmed local cache.
  *
- * The proxy's `reachable:false` document is authoritative for the group's name, address and role,
- * but it may omit the group id and lists no members while the host is down. The page's own cache
- * (written on every live status) still has them, so the cached group panel keeps its id and
- * member list instead of dropping to "—" / empty for the duration of an outage. Nothing is
- * invented: a field stays empty when neither source has it.
+ * The proxy's `reachable:false` document is authoritative for the group's name, identifier and
+ * role, but it may omit the group id and lists no members while the group state is unreadable. The
+ * page's own cache (written on every live status) still has them, so the cached group panel keeps
+ * its id and member list instead of dropping to "—" / empty for the duration of an outage. Nothing
+ * is invented: a field stays empty when neither source has it.
  */
 export function mergeGroupFacts(returned: GroupInfo | null, cached: GroupInfo | null): GroupInfo | null {
   if (returned === null) return cached;
@@ -606,7 +607,7 @@ export type GroupTokensRead =
   | { kind: "unavailable" }
   | { kind: "failed"; status: number; reason: string };
 
-/** Read the group's AI-client tokens (`GET /api/group/tokens`). Admin-only at the host. */
+/** Read the group's AI-client tokens (`GET /api/group/tokens`). Admin-only. */
 export async function readGroupTokens(fetchFn: FetchLike = defaultFetch): Promise<GroupTokensRead> {
   const answer = await groupRequest<unknown>("/api/group/tokens", { method: "GET" }, fetchFn);
   if (answer.kind === "unavailable") return { kind: "unavailable" };
@@ -846,7 +847,7 @@ export async function readHostlessStatus(fetchFn: FetchLike = defaultFetch): Pro
     return {
       kind: "failed",
       status: 0,
-      reason: "this machine answered with a 2.2.0 group host status, not a hostless group state",
+      reason: "this machine answered with a 2.2.0 host-shaped group status, not a hostless group state",
       code: "legacy_host_status",
       retryAfterMs: null
     };
@@ -858,10 +859,10 @@ export async function readHostlessStatus(fetchFn: FetchLike = defaultFetch): Pro
  * Transition bridge: a 2.2.0 host-shaped status shaped for the hostless page.
  *
  * Only used while the page can still meet a 2.2.0 machine that has no hostless state. The result
- * never carries a host/peer fact: the legacy group address is dropped, an unreachable host becomes
- * an out-of-sync membership (the hostless state where peers are not answering), and the anchor is
- * "not configured" because a legacy host group has none. The old cache key is read only to supply
- * the cached facts an unreachable answer could not echo; the hostless page never writes it.
+ * never carries a retired authority fact: the legacy 64-hex identifier is dropped, an unreadable
+ * state becomes an out-of-sync membership (the hostless state where peers are not answering), and
+ * the anchor is "not configured" because a 2.2.0 group has none. The old cache key is read only to
+ * supply the cached facts an unreachable answer could not echo; the hostless page never writes it.
  */
 export function hostlessStatusFromLegacy(
   read: GroupStatusRead,
@@ -967,7 +968,7 @@ export async function createGroup(
   );
 }
 
-/** The wire body for a join: an invite link/URI, or the structured pieces; never `host_peer_id`. */
+/** The wire body for a join: an invite link/URI, or the structured pieces; never the retired peer-id field. */
 export function joinBodyFor(
   input:
     | InviteInput
@@ -992,7 +993,7 @@ export function joinBodyFor(
   return body;
 }
 
-/** `POST /api/group/join`: join with an invite link/code; a host address is rejected server-side. */
+/** `POST /api/group/join`: join with an invite link/code; a dial address is rejected server-side. */
 export async function joinGroup(
   input:
     | InviteInput

@@ -458,7 +458,7 @@ describe("parseInviteInput and anchor validation", () => {
     expect(address.kind === "invalid" && address.reason).toContain("not an invite");
     const ip = parseInviteInput("100.112.30.125:7737");
     expect(ip.kind).toBe("invalid");
-    expect(ip.kind === "invalid" && ip.reason).toContain("no group host");
+    expect(ip.kind === "invalid" && ip.reason).toContain("dial address");
     expect(parseInviteInput("   ").kind).toBe("invalid");
     expect(parseInviteInput("two words").kind).toBe("invalid");
   });
