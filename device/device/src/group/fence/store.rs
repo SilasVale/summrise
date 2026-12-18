@@ -14,16 +14,29 @@
 //! `control/*`, `role.json`) are never read as authority. A committed file is either
 //! the old document or the new one, never a partial write: bytes land in a private
 //! random sibling and are renamed into place after `sync_all`.
+//!
+//! **Crash model (R6).** `save` writes the whole document to a fresh 0600 sibling,
+//! `sync_all`s the file, renames it over `ledger.json`, and then `sync_all`s the
+//! namespace directory (on Unix; `File::sync_all` maps to `FlushFileBuffers` on Windows
+//! and directory fsync is not available through `std`, where NTFS journals the rename).
+//! A crash before the rename leaves the previous document intact and a leftover
+//! `.ledger.json.*.tmp` sibling that `load` never reads; a crash after the rename but
+//! before the directory sync may show either the old or the new complete document on
+//! some filesystems, never a torn one. Parent/version directories are created owner-only
+//! and synced before the write. Leftover temporaries are ignored rather than deleted
+//! (one writer per data directory is assumed; no lock/CAS is taken here).
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::chain::Ledger;
-use super::model::{FenceRecord, OpRecord};
+use super::model::{
+    FenceRecord, OpRecord, MAX_FENCE_RECORDS, MAX_LEDGER_BYTES, MAX_STORED_OPS,
+};
 
 /// First path component of the hostless namespace under a device's data directory.
 pub const HOSTLESS_NAMESPACE: &str = "group-hostless";
@@ -45,6 +58,8 @@ pub enum StoreError {
     /// The committed document is malformed, foreign or fails a record envelope check.
     /// A corrupt store is a closed error, never a silent reset of group state.
     Corrupt(String),
+    /// A bounded-growth limit (ledger bytes, record counts) would be exceeded.
+    Cap(String),
 }
 
 impl fmt::Display for StoreError {
@@ -52,6 +67,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::Io(error) => write!(formatter, "hostless store I/O error: {error}"),
             Self::Corrupt(detail) => write!(formatter, "hostless store is corrupt: {detail}"),
+            Self::Cap(detail) => write!(formatter, "hostless store cap: {detail}"),
         }
     }
 }
@@ -90,42 +106,120 @@ impl HostlessStore {
 
     /// Load the committed ledger, or `Ok(None)` when this data directory has never
     /// written hostless state. Old host files elsewhere under `<data>` are ignored.
+    ///
+    /// Bounded (R4): the file is checked against [`MAX_LEDGER_BYTES`] before it is read
+    /// and read through a `take(MAX_LEDGER_BYTES + 1)` guard. Symlinks at the namespace or
+    /// document path, non-owner-only modes, and foreign/corrupt documents are closed errors.
     pub fn load(&self) -> Result<Option<Ledger>, StoreError> {
+        // Never follow a symlinked `group-hostless` parent either.
+        if let Some(parent) = self.namespace.parent() {
+            match fs::symlink_metadata(parent) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() {
+                        return Err(StoreError::Corrupt(format!(
+                            "{} is a symlink, not a hostless namespace directory",
+                            parent.display()
+                        )));
+                    }
+                    if !metadata.is_dir() {
+                        return Err(StoreError::Corrupt(format!(
+                            "{} is not a directory",
+                            parent.display()
+                        )));
+                    }
+                    check_owner_only_dir(parent, &metadata)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(StoreError::Io(error)),
+            }
+        }
+        // Validate the namespace directory shape/mode when it exists (never follow a
+        // symlinked namespace).
+        match fs::symlink_metadata(&self.namespace) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(StoreError::Corrupt(format!(
+                        "{} is a symlink, not a hostless namespace directory",
+                        self.namespace.display()
+                    )));
+                }
+                if !metadata.is_dir() {
+                    return Err(StoreError::Corrupt(format!(
+                        "{} is not a directory",
+                        self.namespace.display()
+                    )));
+                }
+                check_owner_only_dir(&self.namespace, &metadata)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(StoreError::Io(error)),
+        }
         let path = self.ledger_path();
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(StoreError::Io(error)),
         };
-        if let Ok(metadata) = fs::metadata(&path) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = metadata.permissions().mode() & 0o777;
-                if mode & 0o077 != 0 {
-                    return Err(StoreError::Corrupt(format!(
-                        "{} is not owner-only (mode {mode:o})",
-                        path.display()
-                    )));
-                }
+        if metadata.file_type().is_symlink() {
+            return Err(StoreError::Corrupt(format!(
+                "{} is a symlink, not a ledger document",
+                path.display()
+            )));
+        }
+        if !metadata.is_file() {
+            return Err(StoreError::Corrupt(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
+        }
+        if metadata.len() > MAX_LEDGER_BYTES as u64 {
+            return Err(StoreError::Corrupt(format!(
+                "{} is {} bytes, above the {MAX_LEDGER_BYTES}-byte ledger cap",
+                path.display(),
+                metadata.len()
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = metadata.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(StoreError::Corrupt(format!(
+                    "{} is not owner-only (mode {mode:o})",
+                    path.display()
+                )));
             }
-            #[cfg(not(unix))]
-            let _ = metadata;
+        }
+        let file = fs::File::open(&path)?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        Read::take(file, MAX_LEDGER_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_LEDGER_BYTES {
+            return Err(StoreError::Corrupt(format!(
+                "{} exceeds the {MAX_LEDGER_BYTES}-byte ledger cap",
+                path.display()
+            )));
         }
         decode_document(&bytes).map(Some)
     }
 
     /// Atomically replace the committed ledger with `ledger`'s records.
     ///
-    /// Encoding is validated first; bytes land in a brand-new private sibling and are
-    /// renamed over `ledger.json` only after `sync_all`. A failed write leaves the
-    /// previously committed document as the only document.
+    /// Encoding is validated and capped first; bytes land in a brand-new private sibling,
+    /// are `sync_all`ed, renamed over `ledger.json`, and the namespace directory is
+    /// `sync_all`ed (Unix) so the rename is durable. A failed write leaves the previously
+    /// committed document as the only document. See the module docs for the crash model.
     pub fn save(&self, ledger: &Ledger) -> Result<(), StoreError> {
         let bytes = encode_document(ledger)?;
-        if let Some(parent) = self.namespace.parent() {
-            crate::fsutil::create_private_dir(parent)?;
+        let parent = self.namespace.parent().map(Path::to_path_buf);
+        if let Some(parent) = &parent {
+            ensure_private_dir(parent)?;
         }
-        crate::fsutil::create_private_dir(&self.namespace)?;
+        ensure_private_dir(&self.namespace)?;
+        if let Some(parent) = &parent {
+            crate::fsutil::create_private_dir(parent)?;
+            sync_dir(parent)?;
+        }
+        sync_dir(&self.namespace)?;
         let path = self.ledger_path();
         let (temporary, mut file) = crate::fsutil::create_new_sibling_private(&path)?;
         if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
@@ -138,8 +232,82 @@ impl HostlessStore {
             let _ = fs::remove_file(&temporary);
             return Err(StoreError::Io(error));
         }
+        // R6: persist the rename in the namespace directory.
+        sync_dir(&self.namespace)?;
         Ok(())
     }
+}
+
+fn check_owner_only_dir(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = metadata;
+        let mode = fs::symlink_metadata(path)?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(StoreError::Corrupt(format!(
+                "{} is not owner-only (mode {mode:o})",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, metadata);
+    Ok(())
+}
+
+/// Refuse a symlinked or non-directory parent/namespace, and a pre-existing directory
+/// that is not owner-only; create missing directories owner-only.
+fn ensure_private_dir(path: &Path) -> Result<(), StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(StoreError::Corrupt(format!(
+                    "{} is a symlink, not a hostless state directory",
+                    path.display()
+                )));
+            }
+            if !metadata.is_dir() {
+                return Err(StoreError::Corrupt(format!(
+                    "{} is not a directory",
+                    path.display()
+                )));
+            }
+            // The dedicated hostless namespace directory is owner-only state; narrow a
+            // pre-existing wider mode rather than writing into a traversable directory.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o777 != 0o700 {
+                    let mut permissions = metadata.permissions();
+                    permissions.set_mode(0o700);
+                    fs::set_permissions(path, permissions)?;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = metadata;
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            crate::fsutil::create_private_dir(path)?;
+            Ok(())
+        }
+        Err(error) => Err(StoreError::Io(error)),
+    }
+}
+
+/// Fsync a directory entry so a completed rename/creation survives a crash (R6).
+/// Unix only: `std` cannot open a directory as a `File` on Windows, where NTFS journals
+/// the rename and `File::sync_all` flushes file data via `FlushFileBuffers`.
+fn sync_dir(path: &Path) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    {
+        let directory = fs::File::open(path)?;
+        directory.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Wire/document shape of the single ledger file. Only the records are persisted; the
@@ -165,11 +333,23 @@ fn encode_document(ledger: &Ledger) -> Result<Vec<u8>, StoreError> {
     let mut bytes = serde_json::to_vec(&document)
         .map_err(|error| StoreError::Corrupt(format!("cannot encode ledger: {error}")))?;
     bytes.push(b'\n');
+    if bytes.len() > MAX_LEDGER_BYTES {
+        return Err(StoreError::Cap(format!(
+            "ledger document would be {} bytes, above the {MAX_LEDGER_BYTES}-byte cap",
+            bytes.len()
+        )));
+    }
     Ok(bytes)
 }
 
 fn decode_document(bytes: &[u8]) -> Result<Ledger, StoreError> {
-    let document: LedgerDocument = serde_json::from_slice(bytes)
+    if bytes.len() > MAX_LEDGER_BYTES {
+        return Err(StoreError::Corrupt(format!(
+            "ledger.json is {} bytes, above the {MAX_LEDGER_BYTES}-byte cap",
+            bytes.len()
+        )));
+    }
+    let mut document: LedgerDocument = serde_json::from_slice(bytes)
         .map_err(|error| StoreError::Corrupt(format!("ledger.json is not a ledger: {error}")))?;
     if document.format != LEDGER_FORMAT {
         return Err(StoreError::Corrupt(format!(
@@ -183,6 +363,25 @@ fn decode_document(bytes: &[u8]) -> Result<Ledger, StoreError> {
             document.version
         )));
     }
+    if document.fences.len() > MAX_FENCE_RECORDS {
+        return Err(StoreError::Corrupt(format!(
+            "ledger.json stores {} fence copies, above the {MAX_FENCE_RECORDS} cap",
+            document.fences.len()
+        )));
+    }
+    if document.ops.len() > MAX_STORED_OPS {
+        return Err(StoreError::Corrupt(format!(
+            "ledger.json stores {} operations, above the {MAX_STORED_OPS} cap",
+            document.ops.len()
+        )));
+    }
+    // Replay in generation order so an anchor-rotation chain authenticates even if the
+    // file's records were written in another order.
+    document.fences.sort_by(|left, right| {
+        left.generation
+            .cmp(&right.generation)
+            .then_with(|| left.id.cmp(&right.id))
+    });
     let mut ledger = Ledger::new(document.genesis)
         .map_err(|error| StoreError::Corrupt(format!("invalid genesis: {error}")))?;
     for fence in document.fences {
@@ -472,6 +671,16 @@ mod tests {
         );
         let reloaded = store.load().expect("reload").expect("ledger");
         assert_eq!(reloaded.resolve().expect("resolve").head.id, pending.id);
+
+        // R3: the raw invite code is never persisted; only the hash and the admin witness.
+        let raw = String::from_utf8(second_save.clone()).expect("utf8 ledger");
+        let raw_code = format!("{:032x}", 1u32);
+        assert!(
+            !raw.contains(&raw_code),
+            "raw invite code must never appear in ledger.json"
+        );
+        assert!(!raw.contains("\"code\":"));
+        assert!(raw.contains("witness"));
     }
 
     #[test]
@@ -603,5 +812,112 @@ mod tests {
         assert_eq!(keys, ["fences", "format", "genesis", "ops", "version"]);
         assert!(!text.contains("anchor_seed"));
         assert!(!text.contains("private"));
+    }
+
+    #[test]
+    fn oversized_and_unsafe_documents_are_closed_errors() {
+        let dir = TempDir::new("hostless-store-bounds");
+        let store = HostlessStore::new(dir.as_ref());
+        let ledger = Ledger::new(genesis(&[&key(1)])).expect("genesis");
+        store.save(&ledger).expect("save");
+        let path = store.ledger_path();
+
+        // Oversized file: rejected from metadata before any read.
+        let oversized = TempDir::new("hostless-store-oversized");
+        let big = HostlessStore::new(oversized.as_ref());
+        ensure_private_dir(big.namespace().parent().expect("namespace parent"))
+            .expect("namespace parent");
+        ensure_private_dir(&big.namespace()).expect("namespace");
+        {
+            let file = fs::File::create(big.ledger_path()).expect("create");
+            file.set_len(MAX_LEDGER_BYTES as u64 + 1).expect("sparse size");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(big.ledger_path(), fs::Permissions::from_mode(0o600))
+                .expect("mode");
+        }
+        let error = big.load().expect_err("oversized load must refuse");
+        assert!(
+            matches!(&error, StoreError::Corrupt(detail) if detail.contains("cap")),
+            "unexpected error: {error}"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // A non-owner-only ledger file is refused (mode 0644).
+            let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+            permissions.set_mode(0o644);
+            fs::set_permissions(&path, permissions).expect("chmod");
+            assert!(matches!(store.load(), Err(StoreError::Corrupt(_))));
+            let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+            permissions.set_mode(0o600);
+            fs::set_permissions(&path, permissions).expect("chmod");
+            assert!(store.load().expect("load").is_some());
+
+            // A wider namespace directory is refused on load.
+            let mut dir_permissions = fs::metadata(store.namespace())
+                .expect("namespace metadata")
+                .permissions();
+            dir_permissions.set_mode(0o755);
+            fs::set_permissions(store.namespace(), dir_permissions).expect("chmod namespace");
+            assert!(matches!(store.load(), Err(StoreError::Corrupt(_))));
+            let mut dir_permissions = fs::metadata(store.namespace())
+                .expect("namespace metadata")
+                .permissions();
+            dir_permissions.set_mode(0o700);
+            fs::set_permissions(store.namespace(), dir_permissions).expect("chmod namespace");
+
+            // A symlinked ledger document is refused rather than followed.
+            let real = store.namespace().join("elsewhere.json");
+            fs::rename(&path, &real).expect("move real ledger");
+            std::os::unix::fs::symlink(&real, &path).expect("symlink ledger");
+            assert!(matches!(store.load(), Err(StoreError::Corrupt(_))));
+            fs::remove_file(&path).expect("remove symlink");
+            fs::rename(&real, &path).expect("restore ledger");
+            assert!(store.load().expect("load").is_some());
+
+            // A symlinked namespace directory is refused.
+            let symlinked_root = TempDir::new("hostless-store-symlink-root");
+            let real_parent = symlinked_root.as_ref().join("real");
+            fs::create_dir_all(&real_parent).expect("real parent");
+            let link_parent = symlinked_root.as_ref().join(HOSTLESS_NAMESPACE);
+            std::os::unix::fs::symlink(&real_parent, &link_parent).expect("symlink namespace");
+            let symlinked = HostlessStore::new(symlinked_root.as_ref());
+            assert!(matches!(symlinked.load(), Err(StoreError::Corrupt(_))));
+            assert!(matches!(
+                symlinked.save(&ledger),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn save_narrows_existing_namespace_and_rejects_symlinked_namespace() {
+        let dir = TempDir::new("hostless-store-narrow");
+        let store = HostlessStore::new(dir.as_ref());
+        let ledger = Ledger::new(genesis(&[&key(1)])).expect("genesis");
+        fs::create_dir_all(store.namespace()).expect("namespace");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(store.namespace(), fs::Permissions::from_mode(0o755))
+                .expect("wide namespace");
+        }
+        store.save(&ledger).expect("save narrows namespace");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.namespace())
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        assert!(store.load().expect("load").is_some());
     }
 }

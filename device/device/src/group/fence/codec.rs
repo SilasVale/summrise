@@ -79,7 +79,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn decode_key(text: &str) -> Option<VerifyingKey> {
     let bytes = decode_hex(text, 32)?;
     let bytes: [u8; 32] = bytes.try_into().ok()?;
-    VerifyingKey::from_bytes(&bytes).ok()
+    let key = VerifyingKey::from_bytes(&bytes).ok()?;
+    // Reject small-order/weak public keys: they can make Ed25519 verification
+    // non-binding, and a member, admin or anchor key must be a real signing key.
+    if key.is_weak() {
+        return None;
+    }
+    Some(key)
 }
 
 fn decode_signature(text: &str) -> Option<Signature> {

@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::codec::{verify_domain, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT};
 use super::model::{
-    verify_acceptance, verify_fence_signature, FenceKind, FenceReason,
-    FenceRecord, InviteView, OpBody, OpRecord, Snapshot, TokenRecord, TokenRevocation,
-    MAX_FENCE_OPS, MAX_SNAPSHOT_BYTES,
+    verify_acceptance, verify_fence_signature, FenceKind, FenceReason, FenceRecord, InviteView, OpBody, OpRecord, Snapshot,
+    TokenRecord, TokenRevocation, MAX_FENCE_COPIES_PER_ID, MAX_FENCE_OPS, MAX_FENCE_RECORDS,
+    MAX_LEDGER_BYTES, MAX_SNAPSHOT_BYTES, MAX_STORED_OPS,
 };
 use super::reduce::{reduce_ops, AdminRemovalAllowance};
 use super::{err, FenceError, Result};
@@ -98,6 +98,8 @@ pub struct Ledger {
     /// sets (record ids exclude signatures). Any valid copy makes that id valid.
     fences: BTreeMap<String, Vec<FenceRecord>>,
     ops: BTreeMap<String, OpRecord>,
+    /// Sum of the serialized sizes of all stored records, bounded by MAX_LEDGER_BYTES.
+    stored_bytes: usize,
 }
 
 struct ValidFence {
@@ -119,11 +121,16 @@ impl Ledger {
         validate_genesis(&genesis)?;
         let id = genesis.id.clone();
         let group_id = genesis.group_id.clone();
+        let stored_bytes = record_bytes(&genesis)?;
+        if stored_bytes > MAX_LEDGER_BYTES {
+            return err("cap_exceeded", "genesis exceeds the ledger size cap");
+        }
         Ok(Self {
             genesis: genesis.clone(),
             group_id,
             fences: BTreeMap::from([(id, vec![genesis])]),
             ops: BTreeMap::new(),
+            stored_bytes,
         })
     }
 
@@ -142,12 +149,17 @@ impl Ledger {
             .filter(|fence| fence.kind == FenceKind::Fence)
             .cloned()
             .collect();
+        // Generation order keeps an anchor-rotation chain verifiable when a peer replays
+        // stored copies in this order; id and the serialized copy make ties deterministic.
         fences.sort_by(|left, right| {
-            left.id.cmp(&right.id).then_with(|| {
-                let left_copy = serde_json::to_string(left).unwrap_or_default();
-                let right_copy = serde_json::to_string(right).unwrap_or_default();
-                left_copy.cmp(&right_copy)
-            })
+            left.generation
+                .cmp(&right.generation)
+                .then_with(|| left.id.cmp(&right.id))
+                .then_with(|| {
+                    let left_copy = serde_json::to_string(left).unwrap_or_default();
+                    let right_copy = serde_json::to_string(right).unwrap_or_default();
+                    left_copy.cmp(&right_copy)
+                })
         });
         fences
     }
@@ -182,8 +194,10 @@ impl Ledger {
         &self.group_id
     }
 
-    /// Insert a fence record after envelope validation. Copies with the same record id
-    /// are retained (mailbox-style signature assembly); no copy is ever silently merged.
+    /// Insert a fence record after envelope AND authentication validation. Copies with the
+    /// same record id are retained (mailbox-style signature assembly); no copy is ever
+    /// silently merged. Non-authenticated records (unsigned fences, invalid signatures,
+    /// oversized records, growth over the caps) are refused instead of stored.
     pub fn insert_fence(&mut self, fence: FenceRecord) -> Result<()> {
         fence.verify_envelope()?;
         if fence.group_id != self.group_id {
@@ -192,16 +206,40 @@ impl Ledger {
         if fence.kind != FenceKind::Fence {
             return err("invalid_genesis", "a ledger has exactly one genesis");
         }
-        if let Some(copies) = self.fences.get_mut(&fence.id) {
-            if !copies
+        self.authenticate_fence(&fence)?;
+        let bytes = record_bytes(&fence)?;
+        if let Some(copies) = self.fences.get(&fence.id) {
+            if copies
                 .iter()
                 .any(|existing| same_fence_copy(existing, &fence))
             {
-                copies.push(fence);
+                return Ok(()); // idempotent replay: no growth
             }
-        } else {
-            self.fences.insert(fence.id.clone(), vec![fence]);
+            if copies.len() >= MAX_FENCE_COPIES_PER_ID {
+                return err(
+                    "cap_exceeded",
+                    format!("fence id has {MAX_FENCE_COPIES_PER_ID} stored signature copies"),
+                );
+            }
         }
+        let total_copies: usize = self.fences.values().map(Vec::len).sum();
+        if !self.fences.contains_key(&fence.id) && total_copies >= MAX_FENCE_RECORDS {
+            return err(
+                "cap_exceeded",
+                format!("ledger stores {MAX_FENCE_RECORDS} fence copies"),
+            );
+        }
+        if self.stored_bytes.saturating_add(bytes) > MAX_LEDGER_BYTES {
+            return err(
+                "cap_exceeded",
+                format!("ledger would exceed {MAX_LEDGER_BYTES} stored bytes"),
+            );
+        }
+        self.fences
+            .entry(fence.id.clone())
+            .or_default()
+            .push(fence);
+        self.stored_bytes = self.stored_bytes.saturating_add(bytes);
         Ok(())
     }
 
@@ -211,7 +249,118 @@ impl Ledger {
         if op.group_id != self.group_id {
             return err("wrong_group", "operation belongs to another group");
         }
-        self.ops.entry(op.id.clone()).or_insert(op);
+        if self.ops.contains_key(&op.id) {
+            return Ok(()); // idempotent replay: no growth
+        }
+        if self.ops.len() >= MAX_STORED_OPS {
+            return err("cap_exceeded", format!("ledger stores {MAX_STORED_OPS} operations"));
+        }
+        let bytes = record_bytes(&op)?;
+        if self.stored_bytes.saturating_add(bytes) > MAX_LEDGER_BYTES {
+            return err(
+                "cap_exceeded",
+                format!("ledger would exceed {MAX_LEDGER_BYTES} stored bytes"),
+            );
+        }
+        self.ops.insert(op.id.clone(), op);
+        self.stored_bytes = self.stored_bytes.saturating_add(bytes);
+        Ok(())
+    }
+
+    /// Authenticate a fence at insertion time without full chain context:
+    /// - an admin fence needs at least one valid admin signature from its own snapshot's
+    ///   admin set, and every attached signature/acceptance must verify;
+    /// - a recovery fence needs an anchor signature valid under the genesis anchor or a
+    ///   previously stored recovery fence's anchor (rotation chain), and every attached
+    ///   acceptance must verify for a signer in the snapshot and the right domain.
+    fn authenticate_fence(&self, fence: &FenceRecord) -> Result<()> {
+        let payload = fence.signing_payload()?;
+        if fence.reason == FenceReason::Recovery {
+            let Some(anchor_sig) = fence.anchor_sig.as_deref() else {
+                return err(
+                    "unauthenticated_fence",
+                    "recovery fence requires an anchor signature",
+                );
+            };
+            let mut anchors: BTreeSet<&str> = BTreeSet::new();
+            anchors.insert(self.genesis.snapshot.anchor_pubkey.as_str());
+            for copies in self.fences.values() {
+                for stored in copies {
+                    if stored.reason == FenceReason::Recovery {
+                        anchors.insert(stored.snapshot.anchor_pubkey.as_str());
+                    }
+                }
+            }
+            let trusted = anchors.iter().any(|anchor| {
+                verify_domain(anchor, anchor_sig, super::codec::DOMAIN_RECOVERY, &payload)
+            });
+            if !trusted {
+                return err(
+                    "bad_anchor_signature",
+                    "recovery anchor signature does not verify under a trusted anchor key",
+                );
+            }
+            for entry in &fence.member_acceptances {
+                if !verify_domain(
+                    &entry.signer,
+                    &entry.sig,
+                    DOMAIN_MEMBER_ACCEPT,
+                    &payload,
+                ) {
+                    return err("bad_signature", "member acceptance does not verify");
+                }
+                if !fence.snapshot.members.iter().any(|m| m == &entry.signer) {
+                    return err(
+                        "invalid_acceptance",
+                        "member acceptance signer is not a member in the snapshot",
+                    );
+                }
+            }
+            for entry in &fence.admin_acceptances {
+                if !verify_domain(&entry.signer, &entry.sig, DOMAIN_ADMIN_ACCEPT, &payload) {
+                    return err("bad_signature", "admin acceptance does not verify");
+                }
+                if !fence.snapshot.admins.iter().any(|a| a == &entry.signer) {
+                    return err(
+                        "invalid_acceptance",
+                        "admin acceptance signer is not an admin in the snapshot",
+                    );
+                }
+            }
+            return Ok(());
+        }
+
+        // Admin fence: authenticate every attached signature, and require at least one
+        // valid signature from the snapshot's own admin set (every valid admin fence has
+        // one: quorum always includes at least one admin who remains an admin).
+        let mut signed_by_snapshot_admin = false;
+        for entry in &fence.signatures {
+            if !verify_domain(&entry.signer, &entry.sig, DOMAIN_FENCE, &payload) {
+                return err(
+                    "bad_signature",
+                    "fence signature does not verify at insertion",
+                );
+            }
+            if fence.snapshot.admins.iter().any(|admin| admin == &entry.signer) {
+                signed_by_snapshot_admin = true;
+            }
+        }
+        if !signed_by_snapshot_admin {
+            return err(
+                "unauthenticated_fence",
+                "fence has no valid administrator signature",
+            );
+        }
+        for entry in &fence.admin_acceptances {
+            if !verify_domain(&entry.signer, &entry.sig, DOMAIN_ADMIN_ACCEPT, &payload) {
+                return err("bad_signature", "admin acceptance does not verify");
+            }
+        }
+        for entry in &fence.member_acceptances {
+            if !verify_domain(&entry.signer, &entry.sig, DOMAIN_MEMBER_ACCEPT, &payload) {
+                return err("bad_signature", "member acceptance does not verify");
+            }
+        }
         Ok(())
     }
 
@@ -353,6 +502,12 @@ impl Ledger {
             consumed_ops: resolved.consumed_ops,
         })
     }
+}
+
+fn record_bytes<T: serde::Serialize>(record: &T) -> Result<usize> {
+    serde_json::to_vec(record)
+        .map(|bytes| bytes.len())
+        .map_err(|error| FenceError::new("record_encode", error.to_string()))
 }
 
 fn same_fence_copy(left: &FenceRecord, right: &FenceRecord) -> bool {

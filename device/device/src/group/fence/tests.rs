@@ -4,16 +4,16 @@
 use ed25519_dalek::SigningKey;
 use serde_json::json;
 
-use super::chain::{
-    fold_operations, inspect_fence_candidate, Ledger, FenceInspection, FoldedOperations,
-};
+use super::chain::{fold_operations, inspect_fence_candidate, Ledger};
 use super::codec::{
     encode_hex, sign_domain, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT,
 };
 use super::model::{
     build_genesis, derive_group_id, invite_code_hash, sign_invite_witness, sign_recovery_anchor,
-    verify_invite_witness, FenceKind, FenceReason, FenceRecord, GroupPolicy, OpRecord,
-    SignatureEntry, Snapshot, TokenRecord, TokenRevocation,
+    verify_invite_witness, FenceKind, FenceReason, FenceRecord, GroupPolicy, InviteWitness, OpRecord,
+    SignatureEntry, Snapshot, TokenRecord, TokenRevocation, MAX_FENCE_COPIES_PER_ID,
+    MAX_FENCE_RECORDS, MAX_FENCE_RECORD_BYTES, MAX_FENCE_SIGNATURES, MAX_LEDGER_BYTES,
+    MAX_OP_BODY_BYTES, MAX_OP_RECORD_BYTES, MAX_STORED_OPS,
 };
 
 const T0: u64 = 1_700_000_000_000;
@@ -603,9 +603,39 @@ fn batched_admin_removal_is_impossible_and_two_admins_cannot_remove_each_other()
         Vec::new(),
         Vec::new(),
     );
-    let batch_fence = fence(&g, FenceReason::AdminRemove, T0, batch, vec![], &[&a]);
+    // Signers a+c are quorum-valid for removing two admins under an "only empty removal
+    // is rejected" mutant (eligible A\{b} = {a,c}, q(3)=2); only the |T|<=1 rule refuses it.
+    let batch_fence = fence(&g, FenceReason::AdminRemove, T0, batch, vec![], &[&a, &c]);
     let mut led = ledger(g.clone());
     ledger_insert(&mut led, batch_fence);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // The same batch with member_remove ops for both targets is also refused: the
+    // single-removal rule is checked before folding, and only the one target may be
+    // removed as a member.
+    let remove_b = remove_member(&a, &g, &dev(2));
+    let remove_c = remove_member(&a, &g, &dev(3));
+    let batch_members = snapshot(
+        "Local",
+        &ids(&[&a]),
+        &ids(&[&a]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let batch_with_ops = fence(
+        &g,
+        FenceReason::AdminRemove,
+        T0,
+        batch_members,
+        vec![remove_b.id.clone(), remove_c.id.clone()],
+        &[&a, &c],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[remove_b, remove_c]);
+    ledger_insert(&mut led, batch_with_ops);
     assert_eq!(led.resolve().expect("resolve").head.id, g.id);
 
     // A=2: removing either admin is anchor-only.
@@ -1227,7 +1257,7 @@ fn admin_removal_and_policy_change_bump_epoch_and_clear_tokens() {
 }
 
 #[test]
-fn compact_prunes_expired_tokens_and_tombstones_only() {
+fn compact_prunes_expired_tokens_and_expired_tombstones() {
     let a = key(1);
     let b = key(2);
     let expired = tok(
@@ -2811,4 +2841,1610 @@ fn snapshot_shape_refuses_duplicate_revocation_hashes() {
     bad.id = bad.compute_id().expect("id");
     let error = Ledger::new(bad).expect_err("duplicate revocation hashes are refused");
     assert_eq!(error.code, "duplicate_token_hash");
+}
+
+// ---------------------------------------------------------------------------
+// R1 — admin removal/leave can remove membership in the same fence
+// ---------------------------------------------------------------------------
+
+#[test]
+fn admin_remove_can_drop_membership_in_the_same_fence() {
+    let (a, b, c, d) = (key(1), key(2), key(3), key(4));
+    // A=3: remove c from admins and omit c from members (no op).
+    let g = genesis("Local", &[&a, &b, &c, &d], &[&a, &b, &c]);
+    let removed_snap = snapshot(
+        "Local",
+        &ids(&[&a, &b, &d]),
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let omit = fence(
+        &g,
+        FenceReason::AdminRemove,
+        T0,
+        removed_snap.clone(),
+        vec![],
+        &[&a, &b],
+    );
+    let mut led = ledger(g.clone());
+    ledger_insert(&mut led, omit.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, omit.id, "omission is accepted");
+    assert_eq!(resolved.snapshot.members, ids(&[&a, &b, &d]));
+    assert!(!resolved.snapshot.admins.contains(&dev(3)));
+
+    // A=3 with an included member_remove(c) op.
+    let remove_c = remove_member(&a, &g, &dev(3));
+    let with_op = fence(
+        &g,
+        FenceReason::AdminRemove,
+        T0,
+        removed_snap.clone(),
+        vec![remove_c.id.clone()],
+        &[&a, &b],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[remove_c]);
+    ledger_insert(&mut led, with_op.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, with_op.id, "member_remove(target) is accepted");
+    assert!(!resolved.snapshot.members.contains(&dev(3)));
+    assert!(!resolved.snapshot.admins.contains(&dev(3)));
+
+    // Target c's signature does not count: a alone is refused, even with the op.
+    let remove_c = remove_member(&a, &g, &dev(3));
+    let one_only = fence(
+        &g,
+        FenceReason::AdminRemove,
+        T0,
+        removed_snap.clone(),
+        vec![remove_c.id.clone()],
+        &[&a],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[remove_c]);
+    ledger_insert(&mut led, one_only);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // Snapshot mutation: omitting another member (d) without an op is caught.
+    let extra_omitted = snapshot(
+        "Local",
+        &ids(&[&a, &b]),
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let bad = fence(
+        &g,
+        FenceReason::AdminRemove,
+        T0,
+        extra_omitted,
+        vec![],
+        &[&a, &b],
+    );
+    let mut led = ledger(g.clone());
+    ledger_insert(&mut led, bad);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // Snapshot mutation: adding a member via a member_add op but omitting it is caught.
+    let inv = invite(&a, &g, &[], 0x1a, T0 + 600_000, None);
+    let add_d = add_member(&a, &d, &g, &inv, 0x1a);
+    let bad_add = fence(
+        &g,
+        FenceReason::AdminRemove,
+        T0,
+        removed_snap.clone(),
+        vec![inv.id.clone(), add_d.id.clone()],
+        &[&a, &b],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv, add_d]);
+    ledger_insert(&mut led, bad_add);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // A=4: removing d (admin+member) needs a,b,c; a+b is refused.
+    let g4 = genesis("Local", &[&a, &b, &c, &d], &[&a, &b, &c, &d]);
+    let snap4 = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b, &c]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let ok4 = fence(&g4, FenceReason::AdminRemove, T0, snap4.clone(), vec![], &[&a, &b, &c]);
+    let mut led = ledger(g4.clone());
+    ledger_insert(&mut led, ok4.clone());
+    assert_eq!(led.resolve().expect("resolve").head.id, ok4.id);
+    let bad4 = fence(&g4, FenceReason::AdminRemove, T0, snap4, vec![], &[&a, &b]);
+    let mut led = ledger(g4.clone());
+    ledger_insert(&mut led, bad4);
+    assert_eq!(led.resolve().expect("resolve").head.id, g4.id);
+
+    // A=2: removing an admin is anchor-only, with or without member removal.
+    let g2 = genesis("Local", &[&a, &b], &[&a, &b]);
+    let snap2 = snapshot(
+        "Local",
+        &ids(&[&a]),
+        &ids(&[&a]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    for with_member_op in [false, true] {
+        let mut led = ledger(g2.clone());
+        let mut ops = Vec::new();
+        if with_member_op {
+            let remove_b = remove_member(&a, &g2, &dev(2));
+            ops.push(remove_b.id.clone());
+            insert_all(&mut led, &[remove_b]);
+        }
+        let f = fence(&g2, FenceReason::AdminRemove, T0, snap2.clone(), ops, &[&a]);
+        ledger_insert(&mut led, f);
+        assert_eq!(
+            led.resolve().expect("resolve").head.id,
+            g2.id,
+            "A=2 admin removal is anchor-only (member op: {with_member_op})"
+        );
+    }
+}
+
+#[test]
+fn admin_leave_can_drop_membership_and_rejects_coercive_removal() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b, &c], &[&a, &b, &c]);
+    let leaving = snapshot(
+        "Local",
+        &ids(&[&a, &b]),
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    // c leaves from admins and members, target omitted, leaver + one other sign.
+    let omit = fence(&g, FenceReason::AdminLeave, T0, leaving.clone(), vec![], &[&a, &c]);
+    let mut led = ledger(g.clone());
+    ledger_insert(&mut led, omit.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, omit.id);
+    assert!(!resolved.snapshot.members.contains(&dev(3)));
+    assert_eq!(resolved.snapshot.admins, ids(&[&a, &b]));
+
+    // Same with the leaver's own `leave` op included.
+    let leave = op(&c, &g, &[], json!({"kind": "leave"}));
+    let with_op = fence(
+        &g,
+        FenceReason::AdminLeave,
+        T0,
+        leaving.clone(),
+        vec![leave.id.clone()],
+        &[&a, &c],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[leave]);
+    ledger_insert(&mut led, with_op.clone());
+    assert_eq!(led.resolve().expect("resolve").head.id, with_op.id);
+    assert!(!led.resolve().expect("resolve").snapshot.members.contains(&dev(3)));
+
+    // A coercive member_remove(target) cannot express admin leave.
+    let remove_c = remove_member(&a, &g, &dev(3));
+    let coercive = fence(
+        &g,
+        FenceReason::AdminLeave,
+        T0,
+        leaving.clone(),
+        vec![remove_c.id.clone()],
+        &[&a, &c],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[remove_c]);
+    ledger_insert(&mut led, coercive);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // The leaver's signature is required for admin_leave.
+    let unsigned_leave = fence(&g, FenceReason::AdminLeave, T0, leaving, vec![], &[&a]);
+    let mut led = ledger(g.clone());
+    ledger_insert(&mut led, unsigned_leave);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+}
+
+#[test]
+fn admin_remove_without_member_removal_still_demotes_and_keeps_quorum() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b, &c], &[&a, &b, &c]);
+    let demoted = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let f = fence(&g, FenceReason::AdminRemove, T0, demoted, vec![], &[&a, &b]);
+    let mut led = ledger(g.clone());
+    ledger_insert(&mut led, f.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, f.id);
+    assert!(resolved.snapshot.members.contains(&dev(3)), "demotion keeps membership");
+    assert!(!resolved.snapshot.admins.contains(&dev(3)));
+}
+
+// ---------------------------------------------------------------------------
+// R2 — pending/rejected revokes never veto; applied concurrent revokes win
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pending_invite_and_token_revokes_do_not_veto_valid_operations() {
+    let (a, b) = (key(1), key(2));
+    // Applied invite + member.add, then an orphan (missing-parent) invite_revoke.
+    let g = genesis("Local", &[&a], &[&a]);
+    let inv = invite(&a, &g, &[], 0x51, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 0x51);
+    let orphan_revoke = op(
+        &a,
+        &g,
+        &[hid(0xee)],
+        json!({"kind": "invite_revoke", "invite_id": inv.id}),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv.clone(), add.clone()]);
+    assert!(live(&led, T0 + 100).snapshot.members.contains(&dev(2)));
+    insert_all(&mut led, &[orphan_revoke.clone()]);
+    let state = live(&led, T0 + 100);
+    assert!(
+        state.snapshot.members.contains(&dev(2)),
+        "a pending orphan revoke must not retract an applied member"
+    );
+    assert!(state.pending_ops.contains(&orphan_revoke.id));
+    assert!(state.invites.get(&inv.id).expect("invite").used_by.is_some());
+
+    // Arrival order does not matter: orphan inserted before the invite+add.
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[orphan_revoke.clone()]);
+    insert_all(&mut led, &[inv.clone(), add.clone()]);
+    let state = live(&led, T0 + 100);
+    assert!(state.snapshot.members.contains(&dev(2)));
+    assert!(state.invites.get(&inv.id).expect("invite").used_by.is_some());
+    assert!(state.pending_ops.contains(&orphan_revoke.id));
+
+    // Pending orphan token_revoke does not veto a minted token.
+    let g3 = genesis("Local", &[&a], &[&a]);
+    let mint = token_mint(&a, &g3, 0x61, 0x62, &[dev(1)], None);
+    let orphan_token_revoke = op(
+        &a,
+        &g3,
+        &[hid(0xef)],
+        json!({"kind": "token_revoke", "token_id": hid(0x61)}),
+    );
+    let mut led = ledger(g3.clone());
+    insert_all(&mut led, &[mint.clone(), orphan_token_revoke.clone()]);
+    let state = live(&led, T0 + 100);
+    assert_eq!(state.snapshot.tokens.len(), 1, "pending token revoke must not retract");
+    assert!(state.pending_ops.contains(&orphan_token_revoke.id));
+    assert!(state.rejected_ops.is_empty());
+}
+
+#[test]
+fn rejected_revokes_do_not_veto_valid_operations() {
+    let (a, b) = (key(1), key(2));
+    // Rejected revoke whose parent is a rejected non-admin invite.
+    let g = genesis("Local", &[&a], &[&a]);
+    let bad_parent = invite(&b, &g, &[], 0x52, T0 + 600_000, None); // non-admin -> rejected
+    let inv = invite(&a, &g, &[], 0x53, T0 + 600_000, None);
+    let add_b = add_member(&a, &b, &g, &inv, 0x53);
+    let rejected_revoke = op(
+        &a,
+        &g,
+        std::slice::from_ref(&bad_parent.id),
+        json!({"kind": "invite_revoke", "invite_id": inv.id}),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(
+        &mut led,
+        &[bad_parent, rejected_revoke.clone(), inv.clone(), add_b],
+    );
+    let state = live(&led, T0 + 100);
+    assert!(
+        state.snapshot.members.contains(&dev(2)),
+        "a rejected revoke must not retract the invite or member.add"
+    );
+    assert!(state.invites.get(&inv.id).expect("invite").used_by.is_some());
+    assert!(state
+        .rejected_ops
+        .get(&rejected_revoke.id)
+        .is_some_and(|reason| reason.starts_with("parent_rejected")));
+
+    // Rejected token_revoke: parent rejected, mint still applies.
+    let g2 = genesis("Local", &[&a], &[&a]);
+    let bad_parent = invite(&b, &g2, &[], 0x54, T0 + 600_000, None);
+    let mint = token_mint(&a, &g2, 0x63, 0x64, &[dev(1)], None);
+    let rejected_token_revoke = op(
+        &a,
+        &g2,
+        std::slice::from_ref(&bad_parent.id),
+        json!({"kind": "token_revoke", "token_id": hid(0x63)}),
+    );
+    let mut led = ledger(g2.clone());
+    insert_all(
+        &mut led,
+        &[bad_parent, rejected_token_revoke.clone(), mint.clone()],
+    );
+    let state = live(&led, T0 + 100);
+    assert_eq!(state.snapshot.tokens.len(), 1);
+    assert!(state
+        .rejected_ops
+        .get(&rejected_token_revoke.id)
+        .is_some_and(|reason| reason.starts_with("parent_rejected")));
+
+    // A rejected orphan revoke (parent missing -> pending) plus a valid concurrent
+    // revoke: the valid revoke still wins, the orphan is merely pending.
+    let g3 = genesis("Local", &[&a], &[&a]);
+    let inv3 = invite(&a, &g3, &[], 0x55, T0 + 600_000, None);
+    let add3 = add_member(&a, &b, &g3, &inv3, 0x55);
+    let orphan = op(
+        &a,
+        &g3,
+        &[hid(0xed)],
+        json!({"kind": "invite_revoke", "invite_id": inv3.id}),
+    );
+    let concurrent = op(
+        &a,
+        &g3,
+        &[],
+        json!({"kind": "invite_revoke", "invite_id": inv3.id}),
+    );
+    let mut led = ledger(g3);
+    insert_all(&mut led, &[inv3.clone(), add3, orphan.clone(), concurrent.clone()]);
+    let state = live(&led, T0 + 100);
+    assert!(!state.snapshot.members.contains(&dev(2)));
+    assert!(state.pending_ops.contains(&orphan.id));
+    assert!(state.invites.is_empty() || state.invites.values().all(|i| !i.is_live(T0 + 100)));
+}
+
+#[test]
+fn applied_concurrent_revoke_still_wins_over_create_and_add() {
+    let (a, b) = (key(1), key(2));
+    // Invite + add + concurrent revoke: revoke wins, no member and no live invite.
+    let g = genesis("Local", &[&a], &[&a]);
+    let inv = invite(&a, &g, &[], 0x56, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 0x56);
+    let revoke = op(&a, &g, &[], json!({"kind": "invite_revoke", "invite_id": inv.id}));
+    let mut led = ledger(g);
+    insert_all(&mut led, &[inv, add, revoke]);
+    let state = live(&led, T0 + 100);
+    assert!(!state.snapshot.members.contains(&dev(2)));
+    assert!(state.invites.values().all(|i| !i.is_live(T0 + 100)));
+
+    // Concurrent token mint + token_revoke: revoke wins, no token becomes active.
+    let g2 = genesis("Local", &[&a], &[&a]);
+    let mint = token_mint(&a, &g2, 0x57, 0x58, &[dev(2)], None);
+    let revoke = token_revoke(&a, &g2, &hid(0x57), &[]);
+    let mut led = ledger(g2);
+    insert_all(&mut led, &[mint, revoke]);
+    let state = live(&led, T0 + 100);
+    assert!(state.snapshot.tokens.is_empty());
+    assert!(state.snapshot.revocations.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// R3 — invite witness, rejected attempt consumes, replay/forgery refusal
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rejected_member_add_consumes_the_invite_and_blocks_fresh_redemption() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    let mut led = ledger(g.clone());
+    let inv = invite(&a, &g, &[], 0x2a, T0 + 600_000, None);
+    // Existing member b presents a valid witness; the add is rejected already_member.
+    let bad = add_member(&a, &b, &g, &inv, 0x2a);
+    insert_all(&mut led, &[inv.clone(), bad.clone()]);
+    let state = live(&led, T0 + 1_000);
+    assert!(!state.snapshot.members.contains(&dev(3)));
+    assert_eq!(
+        state.rejected_ops.get(&bad.id).map(String::as_str),
+        Some("already_member")
+    );
+    let view = state.invites.get(&inv.id).expect("invite view");
+    assert_eq!(view.used_by, None);
+    assert_eq!(view.consumed_by.as_deref(), Some(bad.id.as_str()));
+    assert_eq!(view.consumed_reason.as_deref(), Some("already_member"));
+    assert!(!view.is_live(T0 + 1_000));
+
+    // A fresh device c with a valid witness cannot redeem the consumed invite.
+    let fresh = add_member(&a, &c, &g, &inv, 0x2a);
+    insert_all(&mut led, &[fresh.clone()]);
+    let state = live(&led, T0 + 1_000);
+    assert!(!state.snapshot.members.contains(&dev(3)));
+    assert_eq!(
+        state.rejected_ops.get(&fresh.id).map(String::as_str),
+        Some("invite_consumed")
+    );
+    assert_eq!(
+        state.invites.get(&inv.id).and_then(|v| v.used_by.clone()),
+        None
+    );
+
+    // Replaying the rejected attempt cannot admit b or revive the invite.
+    let mut replay = ledger(g.clone());
+    insert_all(&mut replay, &[inv.clone(), bad.clone(), bad.clone(), fresh]);
+    let state = live(&replay, T0 + 1_000);
+    assert!(!state.snapshot.members.contains(&dev(3)));
+    assert_eq!(state.applied_ops, vec![inv.id.clone()]);
+
+    // No raw invite code ever appears in a replicated record: only the hash (invite)
+    // and the admin witness (member.add).
+    let code_string = code(0x2a);
+    let serialized = serde_json::to_string(&led.ops()).expect("ops json");
+    assert!(!serialized.contains(&code_string));
+    assert!(!serialized.contains("\"code\":"));
+    assert!(serialized.contains("witness"));
+    assert!(serialized.contains(&invite_code_hash(&code_string)));
+}
+
+#[test]
+fn witness_forgery_and_binding_are_refused() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    let inv = invite(&a, &g, &[], 0x2b, T0 + 600_000, None);
+    let code_hash = invite_code_hash(&code(0x2b));
+
+    // Valid witness verifies and binds all fields.
+    let good = witness(&a, &g, &inv.id, 0x2b, &c);
+    assert!(verify_invite_witness(&good, &g.group_id, &g.id, &inv.id, &code_hash, &dev(3)));
+    assert!(!verify_invite_witness(&good, &g.group_id, &g.id, &inv.id, &code_hash, &dev(2)));
+    assert!(!verify_invite_witness(&good, &g.group_id, &hid(0x77), &inv.id, &code_hash, &dev(3)));
+
+    // Non-admin witness is refused and leaves the invite live.
+    let non_admin = sign_invite_witness(&b, &g.group_id, &g.id, &inv.id, &code_hash, &dev(3))
+        .expect("witness");
+    let add_non_admin = op(
+        &c,
+        &g,
+        std::slice::from_ref(&inv.id),
+        json!({"kind": "member_add", "invite_id": inv.id, "witness": non_admin}),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv.clone(), add_non_admin.clone()]);
+    let state = live(&led, T0 + 100);
+    assert_eq!(
+        state.rejected_ops.get(&add_non_admin.id).map(String::as_str),
+        Some("invalid_witness")
+    );
+    assert!(state.invites.get(&inv.id).expect("invite").is_live(T0 + 100));
+
+    // Forged signature bytes.
+    let mut forged = good.clone();
+    forged.sig = "00".repeat(64);
+    let add_forged = op(
+        &c,
+        &g,
+        std::slice::from_ref(&inv.id),
+        json!({"kind": "member_add", "invite_id": inv.id, "witness": forged}),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv.clone(), add_forged.clone()]);
+    let state = live(&led, T0 + 100);
+    assert_eq!(
+        state.rejected_ops.get(&add_forged.id).map(String::as_str),
+        Some("invalid_witness")
+    );
+    assert!(state.invites.get(&inv.id).expect("invite").is_live(T0 + 100));
+
+    // A witness for another invite / code hash does not match this invite.
+    let other = invite(&a, &g, &[], 0x2c, T0 + 600_000, None);
+    let other_hash = invite_code_hash(&code(0x2c));
+    let other_witness = sign_invite_witness(&a, &g.group_id, &g.id, &inv.id, &other_hash, &dev(3))
+        .expect("witness");
+    let add_wrong_hash = op(
+        &c,
+        &g,
+        std::slice::from_ref(&inv.id),
+        json!({"kind": "member_add", "invite_id": inv.id, "witness": other_witness}),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv.clone(), other, add_wrong_hash.clone()]);
+    let state = live(&led, T0 + 100);
+    assert_eq!(
+        state.rejected_ops.get(&add_wrong_hash.id).map(String::as_str),
+        Some("invalid_witness")
+    );
+    assert!(state.invites.get(&inv.id).expect("invite").is_live(T0 + 100));
+
+    // The genuine witness still admits c afterwards.
+    let add_good = add_member(&a, &c, &g, &inv, 0x2b);
+    insert_all(&mut led, &[add_good]);
+    assert!(live(&led, T0 + 100).snapshot.members.contains(&dev(3)));
+}
+
+// ---------------------------------------------------------------------------
+// R5 — compact/tombstone monotonicity and expiry
+// ---------------------------------------------------------------------------
+
+#[test]
+fn compact_keeps_unexpired_tombstones_and_refuses_remint() {
+    let (a, b) = (key(1), key(2));
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    // Never-expiring token minted and revoked, then carried by an epoch bump fence.
+    let mint = token_mint(&a, &g, 0x31, 0x32, &[dev(2)], None);
+    let revoke = token_revoke(&a, &g, &hid(0x31), std::slice::from_ref(&mint.id));
+    let tombstone = TokenRevocation {
+        token_id: hid(0x31),
+        token_hash: hid(0x32),
+        expires_at_ms: None,
+    };
+    let bump_snap = snapshot(
+        "Local",
+        &ids(&[&a, &b]),
+        &ids(&[&a]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        vec![tombstone.clone()],
+    );
+    let bump = fence(
+        &g,
+        FenceReason::EpochBump,
+        T0,
+        bump_snap,
+        vec![mint.id.clone(), revoke.id.clone()],
+        &[&a],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[mint.clone(), revoke.clone()]);
+    ledger_insert(&mut led, bump.clone());
+    assert_eq!(led.resolve().expect("resolve").head.id, bump.id);
+    assert_eq!(led.resolve().expect("resolve").snapshot.revocations, vec![tombstone.clone()]);
+
+    // A compact fence at any later time must keep the never-expiring tombstone.
+    let compact_snap = snapshot(
+        "Local",
+        &ids(&[&a, &b]),
+        &ids(&[&a]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        vec![tombstone.clone()],
+    );
+    let compact = fence(
+        &bump,
+        FenceReason::Compact,
+        T0 + 5_000_000,
+        compact_snap,
+        vec![],
+        &[&a],
+    );
+    ledger_insert(&mut led, compact.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, compact.id, "compact keeps the tombstone");
+    assert_eq!(resolved.snapshot.revocations, vec![tombstone.clone()]);
+    assert!(resolved.snapshot.tokens.is_empty());
+
+    // Re-minting the same (token_id, token_hash) after compact is refused.
+    let remint = token_mint(&a, &compact, 0x31, 0x32, &[dev(2)], None);
+    insert_all(&mut led, &[remint.clone()]);
+    let state = live(&led, T0 + 5_000_000);
+    assert!(state.snapshot.tokens.is_empty());
+    assert_eq!(
+        state.rejected_ops.get(&remint.id).map(String::as_str),
+        Some("token_revoked")
+    );
+
+    // A compact fence that drops the unexpired tombstone is refused.
+    let mut bad = ledger(g.clone());
+    insert_all(&mut bad, &[mint.clone(), revoke.clone()]);
+    ledger_insert(&mut bad, bump.clone());
+    let dropper = fence(
+        &bump,
+        FenceReason::Compact,
+        T0 + 5_000_000,
+        snapshot(
+            "Local",
+            &ids(&[&a, &b]),
+            &ids(&[&a]),
+            2,
+            &anchor_pub(),
+            default_policy(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        vec![],
+        &[&a],
+    );
+    ledger_insert(&mut bad, dropper);
+    assert_eq!(bad.resolve().expect("resolve").head.id, bump.id);
+}
+
+#[test]
+fn compact_prunes_expired_tombstones_but_keeps_unexpired_ones() {
+    let (a, b) = (key(1), key(2));
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    let expiry = T0 + 100_000;
+    let mint = token_mint(&a, &g, 0x41, 0x42, &[dev(2)], Some(expiry));
+    let revoke = token_revoke(&a, &g, &hid(0x41), std::slice::from_ref(&mint.id));
+    let tombstone = TokenRevocation {
+        token_id: hid(0x41),
+        token_hash: hid(0x42),
+        expires_at_ms: Some(expiry),
+    };
+    let bump = fence(
+        &g,
+        FenceReason::EpochBump,
+        T0,
+        snapshot(
+            "Local",
+            &ids(&[&a, &b]),
+            &ids(&[&a]),
+            2,
+            &anchor_pub(),
+            default_policy(),
+            Vec::new(),
+            vec![tombstone.clone()],
+        ),
+        vec![mint.id.clone(), revoke.id.clone()],
+        &[&a],
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[mint.clone(), revoke.clone()]);
+    ledger_insert(&mut led, bump.clone());
+    assert_eq!(led.resolve().expect("resolve").snapshot.revocations, vec![tombstone.clone()]);
+
+    // Before expiry: compact keeps the tombstone.
+    let keep = fence(
+        &bump,
+        FenceReason::Compact,
+        expiry - 1,
+        snapshot(
+            "Local",
+            &ids(&[&a, &b]),
+            &ids(&[&a]),
+            2,
+            &anchor_pub(),
+            default_policy(),
+            Vec::new(),
+            vec![tombstone.clone()],
+        ),
+        vec![],
+        &[&a],
+    );
+    let mut before = ledger(g.clone());
+    insert_all(&mut before, &[mint.clone(), revoke.clone()]);
+    ledger_insert(&mut before, bump.clone());
+    ledger_insert(&mut before, keep.clone());
+    assert_eq!(before.resolve().expect("resolve").head.id, keep.id);
+    assert_eq!(before.resolve().expect("resolve").snapshot.revocations, vec![tombstone]);
+
+    // At/after expiry: compact prunes the tombstone.
+    let prune = fence(
+        &bump,
+        FenceReason::Compact,
+        expiry,
+        snapshot(
+            "Local",
+            &ids(&[&a, &b]),
+            &ids(&[&a]),
+            2,
+            &anchor_pub(),
+            default_policy(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        vec![],
+        &[&a],
+    );
+    let mut after = ledger(g);
+    insert_all(&mut after, &[mint, revoke]);
+    ledger_insert(&mut after, bump);
+    ledger_insert(&mut after, prune.clone());
+    let resolved = after.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, prune.id);
+    assert!(resolved.snapshot.revocations.is_empty(), "expired tombstone is pruned");
+}
+
+// ---------------------------------------------------------------------------
+// R7 — genesis nonce and derived group id
+// ---------------------------------------------------------------------------
+
+#[test]
+fn genesis_nonce_derives_group_id_and_rejects_caller_chosen_ids() {
+    let a = key(1);
+    let nonce1 = "11".repeat(32);
+    let nonce2 = "22".repeat(32);
+    let g1 = build_genesis(
+        &[&a],
+        "Local",
+        &[dev(1)],
+        1,
+        T0,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        &nonce1,
+    )
+    .expect("genesis 1");
+    let g2 = build_genesis(
+        &[&a],
+        "Local",
+        &[dev(1)],
+        1,
+        T0,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        &nonce2,
+    )
+    .expect("genesis 2");
+    assert_eq!(derive_group_id(&g1).expect("derive"), g1.group_id);
+    assert_eq!(g1.genesis_nonce.as_deref(), Some(nonce1.as_str()));
+    assert_ne!(g1.group_id, g2.group_id, "nonce changes group identity");
+    assert_ne!(g1.id, g2.id);
+    assert!(Ledger::new(g1.clone()).is_ok());
+
+    // Deterministic: same body + nonce yields the same group id and record id.
+    let again = build_genesis(
+        &[&a],
+        "Local",
+        &[dev(1)],
+        1,
+        T0,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        &nonce1,
+    )
+    .expect("genesis again");
+    assert_eq!(again.group_id, g1.group_id);
+    assert_eq!(again.id, g1.id);
+
+    // A caller-chosen group id is refused.
+    let mut wrong = g1.clone();
+    wrong.group_id = gid();
+    wrong.id = wrong.compute_id().expect("id");
+    sign_admin_entries(&mut wrong, &[&a]);
+    assert_eq!(
+        Ledger::new(wrong).expect_err("caller-chosen group id").code,
+        "bad_group_id"
+    );
+
+    // Missing genesis nonce is refused.
+    let mut no_nonce = g1.clone();
+    no_nonce.genesis_nonce = None;
+    no_nonce.group_id = no_nonce.derive_group_id().expect("derive");
+    no_nonce.id = no_nonce.compute_id().expect("id");
+    sign_admin_entries(&mut no_nonce, &[&a]);
+    assert_eq!(
+        Ledger::new(no_nonce).expect_err("missing nonce").code,
+        "invalid_genesis_nonce"
+    );
+
+    // A non-genesis fence must not carry a nonce.
+    let mut child = fence(
+        &g1,
+        FenceReason::EpochBump,
+        T0,
+        snapshot(
+            "Local",
+            &ids(&[&a]),
+            &ids(&[&a]),
+            2,
+            &anchor_pub(),
+            default_policy(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        vec![],
+        &[&a],
+    );
+    child.genesis_nonce = Some(nonce1);
+    child.id = child.compute_id().expect("id");
+    sign_admin_entries(&mut child, &[&a]);
+    let mut led = ledger(g1.clone());
+    assert_eq!(
+        led.insert_fence(child).expect_err("nonce on child").code,
+        "unexpected_genesis_nonce"
+    );
+
+    // A genesis without the derived group id cannot be inserted or resolved.
+    let mut other = g1.clone();
+    other.group_id = gid();
+    other.id = other.compute_id().expect("id");
+    sign_admin_entries(&mut other, &[&a]);
+    assert!(Ledger::new(other).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// R8 — AdminAdd promotes only current members
+// ---------------------------------------------------------------------------
+
+#[test]
+fn admin_add_cannot_promote_a_brand_new_member_in_the_same_fence() {
+    let (a, d) = (key(1), key(4));
+    let g = genesis("Local", &[&a], &[&a]);
+    let inv = invite(&a, &g, &[], 0x71, T0 + 600_000, None);
+    let add_d = add_member(&a, &d, &g, &inv, 0x71);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &d]),
+        &ids(&[&a, &d]),
+        1,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut f = fence(
+        &g,
+        FenceReason::AdminAdd,
+        T0,
+        snap,
+        vec![inv.id.clone(), add_d.id.clone()],
+        &[&a],
+    );
+    sign_admin_acceptances(&mut f, &[&d]);
+    assert!(
+        f.verify_envelope().is_ok(),
+        "the candidate is envelope-valid; only the promotion invariant refuses it"
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv, add_d]);
+    ledger_insert(&mut led, f);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // Promoting an existing member while admitting another member in the same fence is
+    // allowed: only the promoted admin must already be a member.
+    let (b, c) = (key(2), key(3));
+    let g2 = genesis("Local", &[&a, &b], &[&a]);
+    let inv = invite(&a, &g2, &[], 0x72, T0 + 600_000, None);
+    let add_c = add_member(&a, &c, &g2, &inv, 0x72);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b]),
+        1,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut ok = fence(
+        &g2,
+        FenceReason::AdminAdd,
+        T0,
+        snap,
+        vec![inv.id.clone(), add_c.id.clone()],
+        &[&a],
+    );
+    sign_admin_acceptances(&mut ok, &[&b]);
+    let mut led = ledger(g2.clone());
+    insert_all(&mut led, &[inv, add_c]);
+    ledger_insert(&mut led, ok.clone());
+    assert_eq!(led.resolve().expect("resolve").head.id, ok.id);
+    assert!(led.resolve().expect("resolve").snapshot.admins.contains(&dev(2)));
+}
+
+// ---------------------------------------------------------------------------
+// R9 — recovery acceptance: newly added/re-admitted devices only
+// ---------------------------------------------------------------------------
+
+#[test]
+fn recovery_promotes_existing_members_without_admin_acceptance() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    // Existing member b promoted to admin by anchor recovery: no b signature required.
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &b]),
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut recover = fence(&g, FenceReason::Recovery, T0, snap, vec![], &[]);
+    sign_anchor(&mut recover, &anchor());
+    let mut led = ledger(g.clone());
+    ledger_insert(&mut led, recover.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, recover.id);
+    assert_eq!(resolved.snapshot.admins, ids(&[&a, &b]));
+
+    // A brand-new device c added as member+admin needs member AND admin acceptance.
+    let g2 = genesis("Local", &[&a, &b], &[&a, &b]);
+    let snap2 = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &c]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut partial = fence(&g2, FenceReason::Recovery, T0, snap2.clone(), vec![], &[]);
+    sign_member_acceptances(&mut partial, &[&c]);
+    sign_anchor(&mut partial, &anchor());
+    let mut led = ledger(g2.clone());
+    ledger_insert(&mut led, partial.clone());
+    assert_eq!(
+        led.resolve().expect("resolve").head.id,
+        g2.id,
+        "new admin c must sign admin acceptance"
+    );
+
+    // Both acceptances: accepted.
+    let mut full = partial.clone();
+    sign_admin_acceptances(&mut full, &[&c]);
+    let mut led = ledger(g2.clone());
+    ledger_insert(&mut led, full.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, full.id);
+    assert_eq!(resolved.snapshot.admins, ids(&[&a, &c]));
+
+    // New member c added only as a member still needs member acceptance.
+    let mut only_member = full.clone();
+    only_member.member_acceptances.clear();
+    only_member.admin_acceptances.clear();
+    let mut led = ledger(g2.clone());
+    ledger_insert(&mut led, only_member);
+    assert_eq!(led.resolve().expect("resolve").head.id, g2.id);
+
+    // An existing member promoted to admin by recovery needs no admin acceptance even
+    // when other new members are admitted.
+    let g3 = genesis("Local", &[&a, &b], &[&a]);
+    let mut rec3 = fence(
+        &g3,
+        FenceReason::Recovery,
+        T0,
+        snapshot(
+            "Local",
+            &ids(&[&a, &b, &c]),
+            &ids(&[&a, &b]),
+            2,
+            &anchor_pub(),
+            default_policy(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        vec![],
+        &[],
+    );
+    sign_member_acceptances(&mut rec3, &[&c]);
+    sign_anchor(&mut rec3, &anchor());
+    let mut led = ledger(g3.clone());
+    ledger_insert(&mut led, rec3.clone());
+    assert_eq!(led.resolve().expect("resolve").head.id, rec3.id);
+    assert_eq!(led.resolve().expect("resolve").snapshot.admins, ids(&[&a, &b]));
+}
+
+// ---------------------------------------------------------------------------
+// Co-sign inspection and fold helper
+// ---------------------------------------------------------------------------
+
+#[test]
+fn inspect_fence_candidate_reports_missing_signers_and_acceptances() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b, &c], &[&a, &b]);
+    let led = ledger(g.clone());
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b, &c]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut candidate = fence(&g, FenceReason::AdminAdd, T0, snap, vec![], &[]);
+    let report = inspect_fence_candidate(&led, &candidate);
+    assert!(report.valid, "unsigned candidate body is valid: {:?}", report.reason);
+    assert!(!report.recovery);
+    assert_eq!(report.eligible_signers, ids(&[&a, &b]));
+    assert_eq!(report.required_signatures, 2);
+    assert!(report.present_signers.is_empty());
+    assert_eq!(report.missing_signers, ids(&[&a, &b]));
+    assert_eq!(report.required_admin_acceptances, vec![dev(3)]);
+    assert!(report.present_admin_acceptances.is_empty());
+    assert_eq!(report.missing_admin_acceptances, vec![dev(3)]);
+    assert!(report.missing_member_acceptances.is_empty());
+
+    // Partial signature set: a present, b missing, acceptance still missing.
+    sign_admin_entries(&mut candidate, &[&a]);
+    let report = inspect_fence_candidate(&led, &candidate);
+    assert!(report.valid);
+    assert_eq!(report.present_signers, vec![dev(1)]);
+    assert_eq!(report.missing_signers, vec![dev(2)]);
+    assert_eq!(report.missing_admin_acceptances, vec![dev(3)]);
+
+    // Completed candidate: nothing missing and it inserts/resolves.
+    sign_admin_entries(&mut candidate, &[&a, &b]);
+    sign_admin_acceptances(&mut candidate, &[&c]);
+    let report = inspect_fence_candidate(&led, &candidate);
+    assert!(report.valid);
+    assert!(report.missing_signers.is_empty());
+    assert!(report.missing_admin_acceptances.is_empty());
+    let mut led2 = led.clone();
+    led2.insert_fence(candidate.clone()).expect("insert candidate");
+    assert_eq!(led2.resolve().expect("resolve").head.id, candidate.id);
+
+    // Wrong prev_fence is invalid without touching the ledger.
+    let mut stale = candidate.clone();
+    stale.prev_fence = Some(hid(0x12));
+    stale.id = stale.compute_id().expect("id");
+    sign_admin_entries(&mut stale, &[&a, &b]);
+    sign_admin_acceptances(&mut stale, &[&c]);
+    let report = inspect_fence_candidate(&led, &stale);
+    assert!(!report.valid);
+    assert_eq!(report.reason.as_ref().map(|e| e.code), Some("stale_prev_fence"));
+
+    // Snapshot mismatch (claims an extra admin without ops) is invalid.
+    let mut mismatch = candidate.clone();
+    mismatch.snapshot = snapshot(
+        "Other",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b, &c]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    mismatch.id = mismatch.compute_id().expect("id");
+    sign_admin_entries(&mut mismatch, &[&a, &b]);
+    sign_admin_acceptances(&mut mismatch, &[&c]);
+    let report = inspect_fence_candidate(&led, &mismatch);
+    assert!(!report.valid);
+
+    // Wrong signer signature attached is reported and invalidates the candidate.
+    let mut bad_sig = candidate.clone();
+    let broken_signer = bad_sig.signatures[0].signer.clone();
+    bad_sig.signatures[0].sig = "00".repeat(64);
+    let report = inspect_fence_candidate(&led, &bad_sig);
+    assert!(!report.valid);
+    assert_eq!(report.invalid_signers, vec![broken_signer]);
+}
+
+#[test]
+fn inspect_fence_candidate_handles_recovery_without_anchor() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    let led = ledger(g.clone());
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    // Recovery body: existing member b promoted (no signature needed), new member c
+    // added (member acceptance needed), anchor signature absent.
+    let candidate = fence(&g, FenceReason::Recovery, T0, snap, vec![], &[]);
+    let report = inspect_fence_candidate(&led, &candidate);
+    assert!(report.valid, "recovery without anchor is a valid candidate body: {:?}", report.reason);
+    assert!(report.recovery);
+    assert_eq!(report.required_signatures, 0);
+    assert!(report.eligible_signers.is_empty());
+    assert!(report.anchor_signature_required);
+    assert!(!report.anchor_signature_present);
+    assert!(!report.anchor_signature_valid);
+    assert_eq!(report.required_member_acceptances, vec![dev(3)]);
+    assert_eq!(report.missing_member_acceptances, vec![dev(3)]);
+    assert!(
+        report.required_admin_acceptances.is_empty(),
+        "existing member promoted by recovery needs no admin acceptance"
+    );
+
+    // Valid anchor signature is reported; wrong anchor is invalid.
+    let mut signed = candidate.clone();
+    sign_anchor(&mut signed, &anchor());
+    let report = inspect_fence_candidate(&led, &signed);
+    assert!(report.valid);
+    assert!(report.anchor_signature_present);
+    assert!(report.anchor_signature_valid);
+    assert_eq!(report.missing_member_acceptances, vec![dev(3)]);
+
+    let mut wrong_anchor = candidate.clone();
+    let payload = wrong_anchor.signing_payload().expect("payload");
+    wrong_anchor.anchor_sig = Some(sign_domain(&alt_anchor(), super::codec::DOMAIN_RECOVERY, &payload));
+    let report = inspect_fence_candidate(&led, &wrong_anchor);
+    assert!(!report.valid);
+    assert_eq!(report.reason.as_ref().map(|e| e.code), Some("bad_anchor_signature"));
+}
+
+#[test]
+fn fold_operations_builds_post_state_and_allows_admin_removal_target() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b], &[&a]);
+    let inv = invite(&a, &g, &[], 0x81, T0 + 600_000, None);
+    let add = add_member(&a, &c, &g, &inv, 0x81);
+    let mint = token_mint(&a, &g, 0x91, 0x92, &[dev(2)], None);
+    let folded = fold_operations(
+        &g.snapshot,
+        &[inv.clone(), add.clone(), mint.clone()],
+        T0 + 100,
+        None,
+    )
+    .expect("fold");
+    assert_eq!(folded.members, ids(&[&a, &b, &c]));
+    assert_eq!(folded.tokens.len(), 1);
+    assert_eq!(folded.applied.len(), 3);
+    assert!(folded.rejected.is_empty());
+    assert!(folded.pending.is_empty());
+
+    // Removing the admin 'a' from membership requires the admin-removal allowance.
+    let remove_a = remove_member(&a, &g, &dev(1));
+    let rejected = fold_operations(&g.snapshot, std::slice::from_ref(&remove_a), T0 + 100, None)
+        .expect("fold");
+    assert!(rejected.members.contains(&dev(1)));
+    assert!(!rejected.rejected.is_empty());
+    let allowed = fold_operations(
+        &g.snapshot,
+        std::slice::from_ref(&remove_a),
+        T0 + 100,
+        Some(&dev(1)),
+    )
+    .expect("fold");
+    assert!(!allowed.members.contains(&dev(1)));
+    assert!(allowed.rejected.is_empty());
+
+    // The reconstructed snapshot can be inspected as an admin-remove candidate.
+    let g2 = genesis("Local", &[&a, &b, &c], &[&a, &b, &c]);
+    let remove_c = remove_member(&a, &g2, &dev(3));
+    let folded = fold_operations(
+        &g2.snapshot,
+        std::slice::from_ref(&remove_c),
+        T0,
+        Some(&dev(3)),
+    )
+    .expect("fold");
+    let candidate_snap = snapshot(
+        "Local",
+        &folded.members,
+        &ids(&[&a, &b]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        folded.tokens,
+        folded.revocations,
+    );
+    let candidate = fence(
+        &g2,
+        FenceReason::AdminRemove,
+        T0,
+        candidate_snap,
+        vec![remove_c.id.clone()],
+        &[&a, &b],
+    );
+    let mut led = ledger(g2.clone());
+    insert_all(&mut led, std::slice::from_ref(&remove_c));
+    let report = inspect_fence_candidate(&led, &candidate);
+    assert!(report.valid, "folded R1 candidate: {:?}", report.reason);
+}
+
+// ---------------------------------------------------------------------------
+// R4 — record/frame caps, field checks, authenticated insertion and growth caps
+// ---------------------------------------------------------------------------
+
+#[test]
+fn insert_fence_requires_authentication_and_bounded_signature_lists() {
+    let a = key(1);
+    let g = genesis("Local", &[&a], &[&a]);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a]),
+        &ids(&[&a]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let valid = fence(&g, FenceReason::EpochBump, T0, snap, vec![], &[&a]);
+
+    // Envelope-valid unsigned fence: refused, not stored, never scanned.
+    let mut unsigned = valid.clone();
+    unsigned.signatures.clear();
+    assert!(unsigned.verify_envelope().is_ok(), "shape alone is valid");
+    let mut led = ledger(g.clone());
+    assert_eq!(
+        led.insert_fence(unsigned).expect_err("unsigned").code,
+        "unauthenticated_fence"
+    );
+    assert!(led.fences().is_empty());
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // A signature that does not verify is refused at insertion.
+    let mut bogus = valid.clone();
+    bogus.signatures[0].sig = "00".repeat(64);
+    assert_eq!(
+        led.insert_fence(bogus).expect_err("bogus sig").code,
+        "bad_signature"
+    );
+    assert!(led.fences().is_empty());
+
+    // A non-admin signature alone does not authenticate a fence.
+    let mut non_admin = valid.clone();
+    sign_admin_entries(&mut non_admin, &[&key(9)]);
+    assert_eq!(
+        led.insert_fence(non_admin).expect_err("non-admin").code,
+        "unauthenticated_fence"
+    );
+
+    // A bloated signature list (same record id!) is refused by the count cap.
+    let mut bloated = valid.clone();
+    bloated.signatures = (0..2000u32)
+        .map(|n| SignatureEntry {
+            signer: format!("{n:064x}"),
+            sig: "00".repeat(64),
+        })
+        .collect();
+    assert_eq!(
+        bloated.verify_envelope().expect_err("sig cap").code,
+        "cap_exceeded"
+    );
+    assert_eq!(
+        led.insert_fence(bloated).expect_err("bloated").code,
+        "cap_exceeded"
+    );
+    assert!(led.fences().is_empty());
+
+    // Exactly MAX_FENCE_SIGNATURES ineligible entries are still capped/bounded and
+    // verified: attaching them cannot poison or bloat a valid copy.
+    let mut maxed = valid.clone();
+    maxed.signatures = (1..=MAX_FENCE_SIGNATURES as u32)
+        .map(|n| SignatureEntry {
+            signer: format!("{n:064x}"),
+            sig: "00".repeat(64),
+        })
+        .collect();
+    assert!(maxed.verify_envelope().is_ok(), "envelope checks shape only");
+    assert_eq!(
+        led.insert_fence(maxed).expect_err("bad sigs").code,
+        "bad_signature"
+    );
+
+    // 17 admin or member acceptances are over the cap.
+    let mut acceptances = valid.clone();
+    for n in 0..=MAX_FENCE_SIGNATURES {
+        acceptances.admin_acceptances.push(SignatureEntry {
+            signer: format!("{n:064x}"),
+            sig: "00".repeat(64),
+        });
+    }
+    acceptances
+        .admin_acceptances
+        .sort_by(|l, r| l.signer.cmp(&r.signer));
+    assert_eq!(
+        acceptances.verify_envelope().expect_err("acceptance cap").code,
+        "cap_exceeded"
+    );
+
+    // Oversized record: a valid fence copy with a multi-megabyte signature string is
+    // refused by the record byte cap before parsing/signature work.
+    let mut huge = valid.clone();
+    huge.signatures[0].sig = "aa".repeat(MAX_FENCE_RECORD_BYTES / 2 + 16);
+    assert_eq!(
+        huge.verify_envelope().expect_err("record cap").code,
+        "cap_exceeded"
+    );
+
+    // The valid fence still inserts normally.
+    assert!(led.insert_fence(valid).is_ok());
+}
+
+#[test]
+fn operation_envelopes_enforce_field_lengths_and_record_caps() {
+    let a = key(1);
+    let g = genesis("Local", &[&a], &[&a]);
+
+    // Oversized unknown-kind payload: refused at signing/insertion by the record caps.
+    let huge = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({"kind": "future_op", "blob": "x".repeat(MAX_OP_BODY_BYTES + 1024)}),
+    );
+    assert_eq!(huge.expect_err("payload cap").code, "cap_exceeded");
+
+    // A 10 MiB invalid rename/token name is refused before it can be signed or stored.
+    let huge_rename = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({"kind": "rename", "name": "x".repeat(10 * 1024 * 1024)}),
+    );
+    assert_eq!(huge_rename.expect_err("huge name").code, "invalid_group_name");
+    let huge_token = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({
+            "kind": "token_mint",
+            "token_id": hid(0x11),
+            "name": "x".repeat(10 * 1024 * 1024),
+            "token_hash": hid(0x12),
+            "device_ids": [dev(1)],
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "expires_at_ms": null,
+        }),
+    );
+    assert_eq!(huge_token.expect_err("huge token name").code, "invalid_token_name");
+
+    // Field-length/format checks in the envelope.
+    let bad_invite = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({"kind": "invite", "code_hash": "zz", "expires_at_ms": 1, "target_device_id": null}),
+    );
+    assert_eq!(bad_invite.expect_err("bad invite").code, "invalid_invite");
+    let bad_rename = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({"kind": "rename", "name": "x".repeat(65)}),
+    );
+    assert_eq!(bad_rename.expect_err("long name").code, "invalid_group_name");
+    let bad_witness = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({"kind": "member_add", "invite_id": hid(0x21), "witness": {"signer": "zz", "sig": "00"}}),
+    );
+    assert_eq!(bad_witness.expect_err("bad witness").code, "invalid_witness");
+    let bad_tools = OpRecord::sign(
+        &a,
+        &g.group_id,
+        &g.id,
+        &[],
+        json!({
+            "kind": "token_mint",
+            "token_id": hid(0x11),
+            "name": "t",
+            "token_hash": hid(0x12),
+            "device_ids": [dev(1)],
+            "tools": ["files.read", "runs.exec", "files.write"],
+            "allow_destructive": false,
+            "expires_at_ms": null,
+        }),
+    );
+    assert_eq!(bad_tools.expect_err("unsorted tools").code, "unsorted_list");
+
+    // A manually mutated huge payload is refused by insertion and never stored.
+    let mut op = invite(&a, &g, &[], 0x31, T0 + 600_000, None);
+    op.payload = json!({"kind": "future_op", "blob": "x".repeat(MAX_OP_RECORD_BYTES)});
+    let mut led = ledger(g);
+    assert_eq!(
+        led.insert_op(op).expect_err("oversized payload").code,
+        "cap_exceeded"
+    );
+    assert!(led.ops().is_empty());
+}
+
+#[test]
+fn ledger_growth_caps_bound_ops_copies_records_and_bytes() {
+    let a = key(1);
+    let g = genesis("Local", &[&a], &[&a]);
+
+    // Operation count cap.
+    let mut led = ledger(g.clone());
+    for n in 0..MAX_STORED_OPS {
+        let record = op(&a, &g, &[], json!({"kind": "rename", "name": format!("n{n}")}));
+        led.insert_op(record).expect("insert under cap");
+    }
+    assert_eq!(led.ops().len(), MAX_STORED_OPS);
+    let extra = op(&a, &g, &[], json!({"kind": "rename", "name": "over"}));
+    assert_eq!(
+        led.insert_op(extra).expect_err("op cap").code,
+        "cap_exceeded"
+    );
+    assert_eq!(led.ops().len(), MAX_STORED_OPS);
+    // Idempotent replay of an existing op does not count against the cap.
+    let existing = led.ops()[0].clone();
+    assert!(led.insert_op(existing).is_ok());
+
+    // Fence signature-copy cap per record id.
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a]),
+        &ids(&[&a]),
+        2,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let base = fence(&g, FenceReason::EpochBump, T0, snap.clone(), vec![], &[&a]);
+    let mut led = ledger(g.clone());
+    for n in 0..MAX_FENCE_COPIES_PER_ID {
+        let mut copy = base.clone();
+        if n == 0 {
+            sign_admin_entries(&mut copy, &[&a]);
+        } else {
+            sign_admin_entries(&mut copy, &[&a, &key(0x30 + n as u8)]);
+        }
+        led.insert_fence(copy).expect("copy under cap");
+    }
+    assert_eq!(led.fences().len(), MAX_FENCE_COPIES_PER_ID);
+    let mut over = base.clone();
+    sign_admin_entries(&mut over, &[&a, &key(0x3f)]);
+    assert_eq!(
+        led.insert_fence(over).expect_err("copy cap").code,
+        "cap_exceeded"
+    );
+
+    // Fence record (all copies) cap.
+    let mut led = ledger(g.clone());
+    let mut stored = 0usize;
+    for f in 0..(MAX_FENCE_RECORDS / MAX_FENCE_COPIES_PER_ID) {
+        let fixture = fence(
+            &g,
+            FenceReason::EpochBump,
+            T0 + f as u64 + 1,
+            snap.clone(),
+            vec![],
+            &[&a],
+        );
+        for n in 0..MAX_FENCE_COPIES_PER_ID {
+            let mut copy = fixture.clone();
+            if n == 0 {
+                sign_admin_entries(&mut copy, &[&a]);
+            } else {
+                sign_admin_entries(&mut copy, &[&a, &key(0x40 + n as u8)]);
+            }
+            led.insert_fence(copy).expect("record under cap");
+            stored += 1;
+        }
+    }
+    assert_eq!(stored, MAX_FENCE_RECORDS);
+    let last = fence(
+        &g,
+        FenceReason::EpochBump,
+        T0 + 10_000,
+        snap,
+        vec![],
+        &[&a],
+    );
+    assert_eq!(
+        led.insert_fence(last).expect_err("record cap").code,
+        "cap_exceeded"
+    );
+
+    // Total stored-bytes cap with valid large records.
+    let mut led = ledger(g.clone());
+    let mut inserted = 0usize;
+    let mut hit_cap = false;
+    for n in 0..400u32 {
+        let record = op(
+            &a,
+            &g,
+            &[],
+            json!({"kind": "future_op", "n": n, "blob": "x".repeat(30_000)}),
+        );
+        match led.insert_op(record) {
+            Ok(()) => inserted += 1,
+            Err(error) => {
+                assert_eq!(error.code, "cap_exceeded");
+                hit_cap = true;
+                break;
+            }
+        }
+    }
+    assert!(hit_cap, "stored-bytes cap must be reached before 400 large ops");
+    assert!(inserted < 400);
+    assert_eq!(led.ops().len(), inserted);
+    assert!(led.ops().len() * 30_000 <= MAX_LEDGER_BYTES);
+    assert!(MAX_LEDGER_BYTES > 0 && MAX_OP_RECORD_BYTES > MAX_OP_BODY_BYTES);
+}
+
+// ---------------------------------------------------------------------------
+// R11 — key validation, anchor collision, ledger accessors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn keys_are_decoded_and_anchor_key_collision_is_refused() {
+    let a = key(1);
+    // Anchor pubkey equal to a member device key is refused.
+    let g = genesis("Local", &[&a], &[&a]);
+    let mut collision = g.clone();
+    collision.snapshot.anchor_pubkey = dev(1);
+    collision.group_id = collision.derive_group_id().expect("group id");
+    collision.id = collision.compute_id().expect("id");
+    sign_admin_entries(&mut collision, &[&a]);
+    assert_eq!(
+        Ledger::new(collision).expect_err("anchor collision").code,
+        "anchor_key_collision"
+    );
+
+    // A 64-hex weak/small-order key (the identity point) is not a device key.
+    let identity = {
+        let mut bytes = [0u8; 32];
+        bytes[0] = 1;
+        encode_hex(&bytes)
+    };
+    assert!(super::codec::decode_key(&identity).is_none());
+    assert!(super::codec::decode_key(&dev(1)).is_some());
+    let mut non_key = g.clone();
+    non_key.snapshot.members = sorted(vec![dev(1), identity]);
+    non_key.snapshot.admins = vec![dev(1)];
+    non_key.group_id = non_key.derive_group_id().expect("group id");
+    non_key.id = non_key.compute_id().expect("id");
+    sign_admin_entries(&mut non_key, &[&a]);
+    assert_eq!(
+        Ledger::new(non_key).expect_err("non-key member").code,
+        "invalid_id"
+    );
+}
+
+#[test]
+fn ledger_accessors_expose_stored_records_for_sync() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let g = genesis("Local", &[&a, &b, &c], &[&a, &b]);
+    let mut led = ledger(g.clone());
+    let inv = invite(&a, &g, &[], 0x91, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 0x91);
+    insert_all(&mut led, &[add.clone(), inv.clone()]);
+    assert_eq!(led.genesis().id, g.id);
+    assert_eq!(led.genesis().group_id, g.group_id);
+    let ops = led.ops();
+    assert_eq!(ops.len(), 2);
+    assert!(ops.windows(2).all(|pair| pair[0].id < pair[1].id));
+    assert!(ops.iter().any(|op| op.id == inv.id));
+
+    // Two signature copies of one admin fence are both exposed; genesis is separate.
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &b, &c]),
+        &ids(&[&a, &b, &c]),
+        1,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let full = {
+        let mut f = fence(&g, FenceReason::AdminAdd, T0, snap, vec![], &[&a]);
+        sign_admin_acceptances(&mut f, &[&c]);
+        // b also signs so the fence is quorum-valid for A=2.
+        let payload = f.signing_payload().expect("payload");
+        f.signatures = sign_entries(DOMAIN_FENCE, &[&a, &b], &payload);
+        f
+    };
+    let mut partial = full.clone();
+    sign_admin_entries(&mut partial, &[&a]);
+    led.insert_fence(partial.clone()).expect("partial");
+    led.insert_fence(full.clone()).expect("full");
+    let fences = led.fences();
+    assert_eq!(fences.len(), 2);
+    assert!(fences.iter().all(|f| f.id == full.id));
+    assert_eq!(led.resolve().expect("resolve").head.id, full.id);
+    assert_eq!(fences[0].generation, 1);
 }

@@ -151,6 +151,10 @@ struct Context<'a> {
     invite_creates: BTreeSet<String>,
     token_mints: BTreeMap<String, Vec<String>>,
     allowed_admin_removal: AdminRemovalAllowance<'a>,
+    /// invite id -> (poisoning attempt op id, its rejection reason). A witness-verified
+    /// attempt that is already doomed (author already a member, wrong target, expired)
+    /// consumes its invite regardless of record-id ordering (R3).
+    invite_poison: BTreeMap<String, (String, String)>,
 }
 
 /// Result of folding one fence context's operations.
@@ -304,6 +308,7 @@ fn reduce_once(
             _ => {}
         }
     }
+    let invite_poison = poisoned_invites(base, ops, now_ms);
     let ctx = Context {
         base,
         ancestors,
@@ -311,6 +316,7 @@ fn reduce_once(
         invite_creates,
         token_mints,
         allowed_admin_removal,
+        invite_poison,
     };
     let mut work = Work {
         members: base.members.iter().cloned().collect(),
@@ -485,6 +491,79 @@ fn reduce_once(
     ))
 }
 
+/// Witness-verified `member.add` attempts that are doomed for reasons independent of the
+/// single-use race (the author is already a member, the invite is target-bound to another
+/// device, or the invite has expired) consume their invite in every arrival/order case.
+/// The poisoned invite is attached at creation with the lowest-id poisoning attempt as
+/// its consumer; that attempt itself still reports the concrete reason, while every other
+/// add for the invite is refused as `invite_consumed`.
+fn poisoned_invites(
+    base: &Snapshot,
+    ops: &BTreeMap<String, &OpRecord>,
+    now_ms: u64,
+) -> BTreeMap<String, (String, String)> {
+    let mut invites: BTreeMap<String, (String, Option<String>, u64)> = BTreeMap::new();
+    for (id, op) in ops {
+        if inspect_op_body(&op.payload).ok().is_some_and(|body| matches!(body, OpBody::Invite(_))) {
+            if let Ok(OpBody::Invite(body)) = inspect_op_body(&op.payload) {
+                invites.insert(
+                    id.clone(),
+                    (body.code_hash, body.target_device_id, body.expires_at_ms),
+                );
+            }
+        }
+    }
+    if invites.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut poison: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (id, op) in ops {
+        let Ok(OpBody::MemberAdd(body)) = inspect_op_body(&op.payload) else {
+            continue;
+        };
+        let Some((code_hash, target, expires_at_ms)) = invites.get(&body.invite_id) else {
+            continue;
+        };
+        let invite_op = ops[&body.invite_id];
+        if invite_op.group_id != op.group_id || invite_op.fence_id != op.fence_id {
+            continue;
+        }
+        let witness_valid = base.admins.iter().any(|admin| admin == &body.witness.signer)
+            && verify_invite_witness(
+                &body.witness,
+                &op.group_id,
+                &op.fence_id,
+                &body.invite_id,
+                code_hash,
+                &op.author,
+            );
+        if !witness_valid {
+            continue;
+        }
+        let reason = if base.members.iter().any(|member| member == &op.author) {
+            Some("already_member")
+        } else if target.as_deref().is_some_and(|target| target != op.author) {
+            Some("invite_target")
+        } else if *expires_at_ms <= now_ms {
+            Some("invite_expired")
+        } else {
+            None
+        };
+        let Some(reason) = reason else {
+            continue;
+        };
+        // Lowest record id is the deterministic consumer; other doomed attempts still
+        // report invite_consumed once the invite is dead.
+        match poison.get(&body.invite_id) {
+            Some((existing, _)) if existing.as_str() < id.as_str() => {}
+            _ => {
+                poison.insert(body.invite_id.clone(), (id.clone(), reason.to_owned()));
+            }
+        }
+    }
+    poison
+}
+
 fn resolve_name(
     base_name: &str,
     renames: &[Rename],
@@ -652,6 +731,10 @@ fn apply_op(
                     return Err("invite_revoked".to_owned());
                 }
             }
+            let (consumed_by, consumed_reason) = match ctx.invite_poison.get(&op.id) {
+                Some((consumer, reason)) => (Some(consumer.clone()), Some(reason.clone())),
+                None => (None, None),
+            };
             work.invites.insert(
                 op.id.clone(),
                 InviteState {
@@ -661,8 +744,8 @@ fn apply_op(
                     expires_at_ms: body.expires_at_ms,
                     target_device_id: body.target_device_id.clone(),
                     used_by: None,
-                    consumed_by: None,
-                    consumed_reason: None,
+                    consumed_by,
+                    consumed_reason,
                     revoked: false,
                     ancestors: ctx.ancestors.get(&op.id).cloned().unwrap_or_default(),
                 },
@@ -704,8 +787,13 @@ fn apply_op(
                 if invite.revoked {
                     return Err("invite_revoked".to_owned());
                 }
-                if invite.consumed_by.is_some() {
-                    return Err("invite_consumed".to_owned());
+                if let Some(consumer) = &invite.consumed_by {
+                    if consumer != &op.id {
+                        return Err("invite_consumed".to_owned());
+                    }
+                    // The poisoning attempt itself runs the normal checks below and
+                    // records its concrete rejection reason; it can never succeed because
+                    // the poison condition is independent of operation ordering.
                 }
                 (
                     invite.code_hash.clone(),
