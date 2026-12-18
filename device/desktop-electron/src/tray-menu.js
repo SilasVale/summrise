@@ -17,11 +17,28 @@
 // is no generic "Open" row and no "Open console" row.
 //
 // THE TOOLTIP CARRIES THE FACTS THE TRAY NO LONGER SHOWS AS ROWS: `Summrise <version> · <Local or
-// Group: name> · <state>`. The group slot comes from the local device's `GET /api/group/status`:
-// `Group: <name>` when the machine belongs to a group (including the cached unreachable status),
-// `Local` otherwise. `<state>` is the live observation computed by the policy crate
-// (`refreshTrayHealth`).
+// Group: name> · <state>`. The group slot comes from this machine's local group state
+// (`GET /api/group/status`, hostless contract):
+//   - `Local`: not in a group (never joined, left, removed) or the answer is missing/malformed;
+//   - `Group: <name>`: joined and in sync;
+//   - `Group: <name> (out of sync)`: joined, stale/syncing/waiting for peers or pending changes;
+//   - `Group: <name> (recovery needed)`: an admin conflict or a recovery-needed group.
+// The group name is this machine's local group state, never a guess from a config or another
+// machine; host-shaped fields are never read. `<state>` is the live observation computed by the
+// policy crate (`refreshTrayHealth`), or `removed` when this machine was removed from its group.
 const TRAY_GROUP_LOCAL = "Local";
+const TRAY_STATE_REMOVED = "removed";
+
+/** The group name from the local status payload, trimmed; `""` when absent. */
+function trayGroupName(status) {
+  const group = status.group && typeof status.group === "object" ? status.group : null;
+  return group && typeof group.name === "string" ? group.name.trim() : "";
+}
+
+/** True when a status payload reports a removed machine: it is local-only, not a group member. */
+function trayRemovedFromStatus(status) {
+  return !!status && typeof status === "object" && status.removed === true;
+}
 
 function trayMenuRows() {
   return [
@@ -52,15 +69,37 @@ function trayTooltip(facts) {
   return `Summrise ${version} \u00b7 ${group} \u00b7 ${state}`;
 }
 
-/** The tooltip's group slot from one `GET /api/group/status` answer: `Group: <name>` when this
- *  machine is joined (reachable or cached unreachable), `Local` when it is not joined or the
- *  answer is missing/malformed. The name is the host's group name, never a guess from a config. */
+/** The tooltip's group slot from one `GET /api/group/status` answer (hostless mapping, slice 4
+ *  §1.4). `Local` when this machine is not a member (never joined, left, removed) or the answer is
+ *  missing/malformed; `Group: <name>` when joined and fresh; `(out of sync)` for a stale, syncing
+ *  or waiting-for-peers group (or pending local changes); `(recovery needed)` for an admin conflict
+ *  or recovery-needed group. Reads only local membership facts: `joined`, `removed`, `left`,
+ *  `group.name`, `sync` and `recovery`; host-shaped fields are never read. */
 function trayGroupFromStatus(status) {
-  if (!status || typeof status !== "object" || status.joined !== true) return TRAY_GROUP_LOCAL;
-  const group = status.group && typeof status.group === "object" ? status.group : null;
-  const name = group && typeof group.name === "string" ? group.name.trim() : "";
+  if (!status || typeof status !== "object") return TRAY_GROUP_LOCAL;
+  if (status.removed === true || status.left === true || status.joined !== true) return TRAY_GROUP_LOCAL;
+  const name = trayGroupName(status);
   if (!name) return TRAY_GROUP_LOCAL;
+  const sync = status.sync && typeof status.sync === "object" ? status.sync : null;
+  const recovery = status.recovery && typeof status.recovery === "object" ? status.recovery : null;
+  const conflict = !!sync && typeof sync.admin_conflict === "object" && sync.admin_conflict !== null;
+  if (conflict || (!!recovery && recovery.needed === true)) return `Group: ${name} (recovery needed)`;
+  const state = sync && typeof sync.state === "string" ? sync.state : "";
+  const pendingOps = sync && typeof sync.pending_ops === "number" ? sync.pending_ops : 0;
+  const totalPeers = sync && typeof sync.total_peers === "number" ? sync.total_peers : 0;
+  const reachablePeers = sync && typeof sync.reachable_peers === "number" ? sync.reachable_peers : null;
+  const waitingForPeers = totalPeers > 0 && reachablePeers === 0;
+  if (state === "stale" || state === "syncing" || state === "waiting_for_peers" || pendingOps > 0 || waitingForPeers) {
+    return `Group: ${name} (out of sync)`;
+  }
   return `Group: ${name}`;
 }
 
-module.exports = { TRAY_GROUP_LOCAL, trayGroupFromStatus, trayMenuRows, trayTooltip };
+module.exports = {
+  TRAY_GROUP_LOCAL,
+  TRAY_STATE_REMOVED,
+  trayGroupFromStatus,
+  trayMenuRows,
+  trayRemovedFromStatus,
+  trayTooltip,
+};

@@ -4,7 +4,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { trayGroupFromStatus, trayMenuRows, trayTooltip, TRAY_GROUP_LOCAL } = require("../src/tray-menu.js");
+const {
+  TRAY_GROUP_LOCAL,
+  TRAY_STATE_REMOVED,
+  trayGroupFromStatus,
+  trayMenuRows,
+  trayRemovedFromStatus,
+  trayTooltip,
+} = require("../src/tray-menu.js");
 const { sections } = require("../src/app-menu.js");
 
 const topRows = (rows) => rows.filter((row) => row.type !== "separator");
@@ -79,12 +86,12 @@ test("the tooltip's group slot comes from /api/group/status: Group: <name> when 
   assert.equal(
     trayGroupFromStatus({ joined: true, reachable: true, group: { name: "home" } }),
     "Group: home",
-    "a reachable joined status names the group",
+    "a joined status names the group; host-shaped fields are ignored, not required",
   );
   assert.equal(
     trayGroupFromStatus({ joined: true, reachable: false, group: { name: " home " } }),
     "Group: home",
-    "a cached/host-down status still names the confirmed group, trimmed",
+    "a retired host-shaped reachable:false field never becomes a host-down tray label",
   );
   assert.equal(
     trayTooltip({
@@ -103,6 +110,131 @@ test("the tooltip's group slot comes from /api/group/status: Group: <name> when 
     ["a malformed answer", null],
   ]) {
     assert.equal(trayGroupFromStatus(status), TRAY_GROUP_LOCAL, `${label} keeps Local`);
+  }
+});
+
+test("hostless mapping §1.4: joined+fresh names the group; out-of-sync and recovery-needed add suffixes", () => {
+  const joined = { joined: true, group: { name: "Local" } };
+  assert.equal(
+    trayGroupFromStatus({ ...joined, sync: { state: "fresh", pending_ops: 0, total_peers: 2, reachable_peers: 2 } }),
+    "Group: Local",
+    "a fresh joined group carries no warning suffix",
+  );
+  for (const [label, sync] of [
+    ["stale", { state: "stale" }],
+    ["syncing", { state: "syncing" }],
+    ["waiting_for_peers", { state: "waiting_for_peers" }],
+    ["pending local changes", { state: "fresh", pending_ops: 2 }],
+    ["no reachable peer while the group has peers", { state: "fresh", total_peers: 3, reachable_peers: 0 }],
+  ]) {
+    assert.equal(
+      trayGroupFromStatus({ ...joined, sync }),
+      "Group: Local (out of sync)",
+      `${label} maps to the out-of-sync suffix`,
+    );
+  }
+  assert.equal(
+    trayGroupFromStatus({ ...joined, sync: { state: "fresh", total_peers: 2, reachable_peers: 0 } }),
+    "Group: Local (out of sync)",
+    "waiting for peers is inferred when a multi-member group has no reachable peer",
+  );
+  assert.equal(
+    trayGroupFromStatus({ ...joined, sync: { state: "fresh", pending_ops: 0, total_peers: 0, reachable_peers: 0 } }),
+    "Group: Local",
+    "a sole-member group with no peers is fresh, not waiting for peers",
+  );
+  for (const [label, status] of [
+    ["admin conflict", { ...joined, sync: { state: "fresh", admin_conflict: { generation: 4, candidates: [] } } }],
+    ["recovery needed", { ...joined, sync: { state: "fresh" }, recovery: { needed: true, reason: "lost_admin" } }],
+    ["conflict with stale sync", { ...joined, sync: { state: "stale", admin_conflict: { generation: 4 } } }],
+  ]) {
+    assert.equal(
+      trayGroupFromStatus(status),
+      "Group: Local (recovery needed)",
+      `${label} maps to the recovery-needed suffix (recovery overrides out-of-sync)`,
+    );
+  }
+  assert.equal(
+    trayGroupFromStatus({ ...joined, sync: { state: "fresh" }, recovery: { needed: false, reason: null, pending: null } }),
+    "Group: Local",
+    "recovery.needed:false does not append recovery-needed",
+  );
+  assert.equal(
+    trayGroupFromStatus({ ...joined, sync: { state: "fresh", admin_conflict: null }, recovery: { needed: false } }),
+    "Group: Local",
+    "admin_conflict:null does not append recovery-needed",
+  );
+});
+
+test("hostless mapping §1.4: not joined, left and removed stay Local; removed sets the tooltip state", () => {
+  for (const [label, status] of [
+    ["never joined", { joined: false }],
+    ["left the group", { joined: false, left: true, group: { name: "Local" } }],
+    ["removed after sync", { joined: false, removed: true, group: { name: "Local" } }],
+    ["removed while a stale joined flag remains", { joined: true, removed: true, group: { name: "Local" } }],
+    ["left while a stale joined flag remains", { joined: true, left: true, group: { name: "Local" } }],
+    ["legacy host config pending", { joined: false, legacy: { host_config_present: true }, group: { name: "Local" } }],
+  ]) {
+    assert.equal(trayGroupFromStatus(status), TRAY_GROUP_LOCAL, `${label} keeps Local`);
+  }
+  assert.equal(TRAY_STATE_REMOVED, "removed");
+  assert.equal(trayRemovedFromStatus({ joined: false, removed: true }), true, "removed:true is the removed state");
+  assert.equal(trayRemovedFromStatus({ joined: false, left: true }), false, "left is not removed");
+  assert.equal(trayRemovedFromStatus({ joined: true, removed: false }), false, "a joined machine is not removed");
+  assert.equal(trayRemovedFromStatus(null), false, "a missing answer is not removed");
+  assert.equal(
+    trayTooltip({ version: "2.2.1", group: trayGroupFromStatus({ removed: true, group: { name: "Local" } }), state: TRAY_STATE_REMOVED }),
+    "Summrise 2.2.1 \u00b7 Local \u00b7 removed",
+    "a removed machine reads Local and removed in the tooltip",
+  );
+  assert.equal(
+    trayTooltip({ version: "2.2.1", group: trayGroupFromStatus({ joined: true, group: { name: "Local" }, sync: { state: "fresh" } }), state: "answered 00:00:00" }),
+    "Summrise 2.2.1 \u00b7 Group: Local \u00b7 answered 00:00:00",
+    "a joined machine keeps the live health state",
+  );
+});
+
+test("hostless mapping: host-shaped fields and role/admins cannot change the tray slot", () => {
+  assert.equal(
+    trayGroupFromStatus({
+      joined: true,
+      role: "admin",
+      admins: ["a".repeat(64)],
+      host: "10.0.0.5",
+      host_peer_id: "b".repeat(64),
+      hub_peer_id: "c".repeat(64),
+      reachable: false,
+      group: { name: "home" },
+      sync: { state: "fresh" },
+    }),
+    "Group: home",
+    "role/admins are page facts; host-shaped fields are ignored and never make a host-down label",
+  );
+  assert.equal(
+    trayGroupFromStatus({ joined: true, group: { name: "home" }, sync: { state: "fresh" }, recovery: { needed: false } }),
+    "Group: home",
+    "a recovery object that is not needed adds no suffix",
+  );
+  assert.equal(trayGroupFromStatus({ joined: true, group: { name: "home" }, sync: "stale" }), "Group: home",
+    "a malformed sync value is tolerated as fresh");
+  assert.equal(trayGroupFromStatus({ joined: true, group: { name: "home" }, sync: { state: "fresh", admin_conflict: false } }),
+    "Group: home",
+    "a falsy admin_conflict is not a conflict");
+});
+
+test("hostless copy: tray-menu.js contains none of the retired host-shaped phrases", () => {
+  const source = readFileSync(new URL("../src/tray-menu.js", import.meta.url), "utf8");
+  for (const [label, re] of [
+    ["host_peer_id", /host_peer_id/i],
+    ["hub_peer_id", /hub_peer_id/i],
+    ["group host wording", /\bgroup[- ]host\b/i],
+    ["host unreachable wording", /host[ _-]?unreachable|host[ _-]?down/i],
+    ["all group machines wording", /all group machines/i],
+    ["MCP (all machines) wording", /MCP\s*[·(]\s*all machines/i],
+    ["host address wording", /\b(?:group|host) address\b/i],
+    ["/mcp/:device wording", /mcp\/(?::device|<device)/i],
+  ]) {
+    assert.doesNotMatch(source, re, `tray-menu.js must not name ${label}`);
   }
 });
 

@@ -180,7 +180,15 @@ import { desktopDataFolder, diagnosticsText, aboutText } from "./shell-diagnosti
 // THE TRAY'S ROWS AND TOOLTIP ARE DATA (`tray-menu.js`): the minimal top-level rows, the New ▸
 // Session submenu and the version · Local/Group · state tooltip. This file maps each action to its
 // one effect.
-import { TRAY_GROUP_LOCAL, trayGroupFromStatus, trayMenuRows, trayTooltip, type TrayRow } from "./tray-menu";
+import {
+  TRAY_GROUP_LOCAL,
+  TRAY_STATE_REMOVED,
+  trayGroupFromStatus,
+  trayMenuRows,
+  trayRemovedFromStatus,
+  trayTooltip,
+  type TrayRow,
+} from "./tray-menu";
 // THE INSTALLER'S CLI CHECKS: the argument decision, the session refusal, the check items and the
 // exit code they imply live in `cli-check.ts` so they are testable without Electron. This file
 // supplies the facts and creates the one window the window smoke needs.
@@ -298,9 +306,12 @@ let trayFacts: { version: string; uptime: string; sessions: number; cpu: number 
 /** The last health line the poll computed; diagnostics/About quote the latest observation. */
 let trayHealthLabel = "";
 /** The tooltip's group slot from the last answered `/api/group/status`: `Local` until a group is
- *  joined, then `Group: <name>`. Kept across a failed poll (keep-last), so a host outage does not
- *  flip a joined machine back to `Local`. */
+ *  joined, then `Group: <name>` with `(out of sync)` / `(recovery needed)` when applicable. Kept
+ *  across a failed poll (keep-last), so a transient read failure does not flip a joined machine
+ *  back to `Local`. */
 let trayGroupLabel = TRAY_GROUP_LOCAL;
+/** Whether the last answered status reported this machine removed (tooltip state `removed`). */
+let trayGroupRemoved = false;
 /** WHEN /api/status last ANSWERED (null = it never has since launch). */
 let trayLastAnsweredAt: number | null = null;
 
@@ -1474,16 +1485,20 @@ if (gotTheLock) {
       const health = next.health;
       trayHealthLabel = health;
       // The group slot is a second bounded read of this machine's own loopback API. A machine that
-      // is not joined answers `{joined:false}` (still `Local`); a confirmed member keeps `Group:
-      // <name>` from the cached unreachable status when the host is down. A failed read keeps the
-      // last label, like `statusText` above keeps the last health facts.
+      // is not joined answers `{joined:false}` (still `Local`); a joined member names `Group:
+      // <name>` and its sync/recovery state from local canonical facts. A failed read keeps the
+      // last label and removed flag, like `statusText` above keeps the last health facts.
       if (running) {
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), STATUS_FETCH_MS);
           const r = await fetch(`${agentBase()}/api/group/status`, { signal: ctrl.signal });
           clearTimeout(t);
-          if (r.ok) trayGroupLabel = trayGroupFromStatus(await r.json());
+          if (r.ok) {
+            const status: unknown = await r.json();
+            trayGroupLabel = trayGroupFromStatus(status);
+            trayGroupRemoved = trayRemovedFromStatus(status);
+          }
         } catch { /* keep last */ }
       }
       if (phase !== "running") return;
@@ -1501,7 +1516,11 @@ if (gotTheLock) {
       if (running && agentWatchActive) agentWatchActive = false;
       // THE TOOLTIP NAMES THE OBSERVATION, NOT A VERDICT: the crate computes it from one poll with the
       // instant it was observed, because a relative age would freeze for the next 30 s.
-      tray!.setToolTip(trayTooltip({ version: trayVersion(), group: trayGroupLabel, state: health }));
+      tray!.setToolTip(trayTooltip({
+        version: trayVersion(),
+        group: trayGroupLabel,
+        state: trayGroupRemoved ? TRAY_STATE_REMOVED : health,
+      }));
       // THE MENU'S ROWS ARE DATA (`tray-menu.js`), so the wording, order and exact action set are
       // tested without Electron. This file owns only what each action DOES. The New ▸ submenu carries
       // the four Session rows; About/version, diagnostics and the data folder live in the application
