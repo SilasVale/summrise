@@ -26,6 +26,8 @@
 mod adapter;
 /// Hostless group state core (slice 1; not yet wired into the runtime).
 pub mod fence;
+/// Slice 5 migration and recovery-anchor tooling (offline one-shots; not wired into boot).
+pub mod migration;
 /// Direct one-hop group MCP and group-scope audit (slice 3).
 pub mod direct_mcp;
 /// Hostless membership and peer transport (slice 2).

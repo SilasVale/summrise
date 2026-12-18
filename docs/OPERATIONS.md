@@ -1155,6 +1155,7 @@ features:
 | the approved local-first page + group architecture; acceptance checklist | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md), [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) |
 | release status, 2.2.0 gates and the held 2.1.0 | [RELEASE.md](RELEASE.md) |
 | MCP client contract and the door map | [CONNECT-MCP.md](CONNECT-MCP.md), [mcp-endpoint.md](mcp-endpoint.md) |
+| hostless flag-day migration/rollback/offline-anchor runbook and acceptance checklist (slice 5; draft, not executed on the live canary) | [operations/hostless-migration-runbook.md](operations/hostless-migration-runbook.md), [design/2026-12-18-hostless-acceptance-checklist.md](design/2026-12-18-hostless-acceptance-checklist.md) |
 | architecture, runtime map and repository layout | [ARCHITECTURE.md](ARCHITECTURE.md), [device/README.md](../device/README.md) |
 | the local page and shell | [device/desktop-electron/README.md](../device/desktop-electron/README.md), [landing/README.md](../landing/README.md) |
 | the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |
