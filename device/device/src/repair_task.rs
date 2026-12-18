@@ -107,13 +107,69 @@ pub(crate) fn ensure(install: &Path) {
     let _ = install;
 }
 
+/// How long a successful health read is reused. `SummriseRepair` runs every five minutes, and the
+/// Windows read starts PowerShell (measured about 1.6 s on 84T); a minute-old answer still names the
+/// current run and result, and `host.facts` is polled far more often than the task runs.
+pub(crate) const HEALTH_CACHE_TTL_MS: u64 = 60_000;
+
+/// How long a failed read is remembered before another PowerShell attempt. A failed read still
+/// omits the section; retrying it on every facts call would pay the full read cost each time.
+pub(crate) const HEALTH_FAILURE_RETRY_MS: u64 = 10_000;
+
+/// The last health read and the instant it was taken.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct HealthCache {
+    last: Option<(u64, Option<serde_json::Value>)>,
+}
+
+#[cfg(any(windows, test))]
+impl HealthCache {
+    /// The remembered answer while it is inside its window: [`HEALTH_CACHE_TTL_MS`] for an answer,
+    /// [`HEALTH_FAILURE_RETRY_MS`] for a failure.
+    fn fresh(&self, now_ms: u64) -> Option<Option<serde_json::Value>> {
+        self.last.as_ref().and_then(|(at, answer)| {
+            let ttl = if answer.is_some() {
+                HEALTH_CACHE_TTL_MS
+            } else {
+                HEALTH_FAILURE_RETRY_MS
+            };
+            (now_ms.saturating_sub(*at) < ttl).then(|| answer.clone())
+        })
+    }
+
+    /// Read the task health through `read`, reusing the previous answer inside its window.
+    fn read(
+        &mut self,
+        now_ms: u64,
+        mut read: impl FnMut() -> Option<serde_json::Value>,
+    ) -> Option<serde_json::Value> {
+        if let Some(answer) = self.fresh(now_ms) {
+            return answer;
+        }
+        let answer = read();
+        self.last = Some((now_ms, answer.clone()));
+        answer
+    }
+}
+
 /// The scheduled task's health, as the machine's Task Scheduler reports it, or `None` when no answer
 /// could be read. An absent key draws no row in the console; a present `registered: false` is the
 /// task being absent, which is a fact and not an unread answer.
+///
+/// The read is cached: `host.facts` asks on every page poll, and the Task Scheduler answer changes
+/// at most once per five-minute run (see [`HEALTH_CACHE_TTL_MS`]).
 pub(crate) fn facts() -> Option<serde_json::Value> {
     #[cfg(windows)]
     {
-        read_health()
+        static CACHE: std::sync::OnceLock<std::sync::Mutex<HealthCache>> =
+            std::sync::OnceLock::new();
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let mut cache = CACHE
+            .get_or_init(|| std::sync::Mutex::new(HealthCache::default()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.read(now_ms, read_health)
     }
     #[cfg(not(windows))]
     {
@@ -415,5 +471,58 @@ mod tests {
     fn a_torn_answer_is_no_fact_rather_than_a_zero() {
         assert_eq!(parse_health("not json"), None);
         assert_eq!(parse_health(""), None);
+    }
+
+    #[test]
+    fn a_health_read_is_reused_for_a_minute_and_then_refreshed() {
+        let mut cache = HealthCache::default();
+        let reads = std::cell::Cell::new(0u32);
+        let mut read = || {
+            reads.set(reads.get() + 1);
+            Some(serde_json::json!({ "registered": true, "generation": reads.get() }))
+        };
+        let first = cache.read(10_000, &mut read).expect("the first read");
+        let second = cache
+            .read(10_000 + HEALTH_CACHE_TTL_MS - 1, &mut read)
+            .expect("the cached read");
+        assert_eq!(first["generation"], 1);
+        assert_eq!(second["generation"], 1, "a fresh read is reused");
+        assert_eq!(reads.get(), 1, "the cache spares the PowerShell start");
+        let third = cache
+            .read(10_000 + HEALTH_CACHE_TTL_MS, &mut read)
+            .expect("the refreshed read");
+        assert_eq!(third["generation"], 2, "the ttl boundary refreshes");
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn a_failed_health_read_is_retried_sooner_than_a_successful_one() {
+        let mut cache = HealthCache::default();
+        let reads = std::cell::Cell::new(0u32);
+        let mut read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                None
+            } else {
+                Some(serde_json::json!({ "registered": true }))
+            }
+        };
+        assert_eq!(cache.read(1_000, &mut read), None);
+        assert_eq!(
+            cache.read(1_000 + HEALTH_FAILURE_RETRY_MS - 1, &mut read),
+            None,
+            "a failed read is not retried on every facts call"
+        );
+        assert_eq!(reads.get(), 1);
+        assert_eq!(
+            cache.read(1_000 + HEALTH_FAILURE_RETRY_MS, &mut read),
+            Some(serde_json::json!({ "registered": true }))
+        );
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            cache.read(1_000 + HEALTH_FAILURE_RETRY_MS + 5_000, &mut read),
+            Some(serde_json::json!({ "registered": true }))
+        );
+        assert_eq!(reads.get(), 2, "the successful read is then reused");
     }
 }
