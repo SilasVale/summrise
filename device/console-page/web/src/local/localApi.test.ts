@@ -864,8 +864,14 @@ describe("hostless action adapters", () => {
     const unicodeBody = JSON.parse(String(importFn.mock.calls[1]![1]?.body)) as { blob: string };
     expect(JSON.parse(Buffer.from(unicodeBody.blob, "base64url").toString("utf8"))).toEqual(unicodeFence);
 
-    // A wrapper carrying the chain proof for a fresh machine (`{fence, genesis, fences}`) encodes as-is.
-    const wrapper = { fence, genesis: { id: "0".repeat(64), group_id: PEER }, fences: [{ id: ANCHOR, group_id: PEER }] };
+    // A wrapper carrying the chain proof and operations for a fresh machine (`{fence, genesis, fences, ops}`)
+    // encodes as-is; the node accepts it with or without ops (older op-free wrappers still work).
+    const wrapper = {
+      fence,
+      genesis: { id: "0".repeat(64), group_id: PEER },
+      fences: [{ id: ANCHOR, group_id: PEER }],
+      ops: [{ id: "op-1", kind: "token_revoke" }]
+    };
     const wrapped = await importRecovery(JSON.stringify(wrapper), importFn);
     expect(wrapped.kind).toBe("ok");
     const wrappedBody = JSON.parse(String(importFn.mock.calls[2]![1]?.body)) as { blob: string };
@@ -895,7 +901,15 @@ describe("hostless action adapters", () => {
 
   it("decodes an export blob into the display-only plain canonical-head fence JSON", () => {
     const fence = { id: FENCE, group_id: PEER, generation: 4, snapshot: { epoch: 2, name: "home", members: [DEVICE] } };
-    const envelope = { v: 1, kind: "recovery_head", fence, genesis: { id: "0".repeat(64) }, fences: [], created_ms: 1 };
+    const envelope = {
+      v: 1,
+      kind: "recovery_head",
+      fence,
+      genesis: { id: "0".repeat(64) },
+      fences: [],
+      ops: [{ id: "op-1", kind: "token_revoke" }],
+      created_ms: 1
+    };
     const blob = Buffer.from(JSON.stringify(envelope)).toString("base64url");
     const decoded = recoveryHeadJsonFromBlob(blob);
     expect(decoded.ok).toBe(true);

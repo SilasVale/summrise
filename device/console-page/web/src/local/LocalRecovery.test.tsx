@@ -95,6 +95,7 @@ const EXPORT_ENVELOPE = {
   fence: HEAD_FENCE,
   genesis: { id: "0".repeat(64), group_id: GROUP_ID },
   fences: [],
+  ops: [],
   chain: [FENCE_1],
   created_ms: NOW_MS
 };
@@ -178,7 +179,7 @@ describe("recovery facts and anchor", () => {
     expect(hook("[data-lf-recovery-prepare-hint]")).toHaveTextContent(/--allow-pending-acceptances/);
     const importHint = hook("[data-lf-recovery-import-hint]");
     expect(importHint).toHaveTextContent(/Existing-ledger member.*paste the plain signed fence JSON that anchor-sign wrote/);
-    expect(importHint).toHaveTextContent(/Fresh machine, or a last head that is not the recovery.s previous head: paste the proof wrapper JSON from anchor-verify --import-out/);
+    expect(importHint).toHaveTextContent(/Fresh machine, or a last head that is not the recovery.s previous head: paste the proof wrapper JSON from anchor-verify --import-out \(chain proof and any operations\)/);
     expect(screen.getByLabelText("Signed recovery change")).toHaveAttribute(
       "placeholder",
       "Paste the signed recovery fence JSON, the anchor-verify wrapper JSON, or a base64url blob"
@@ -322,10 +323,19 @@ describe("export the recovery head", () => {
       expect(document.body.textContent).toMatch(
         /Chain-proof recovery_head blob — save it as recovery-head\.blob and pass it as --prev-fence to anchor-prepare \/ anchor-sign \/ anchor-verify/
       );
-      const caveat = hook("[data-lf-recovery-ops-caveat]");
-      expect(caveat).toHaveTextContent(/Operation-carrying heads \(for example after a committed token revocation\): this page blob omits ops, so the anchor tools refuse it/);
-      expect(caveat).toHaveTextContent(/anchor-head --data <synced-member-data> --proof-out canonical-head-proof\.json/);
-      expect(caveat).toHaveTextContent(/A machine with no ledger yet also needs the ledger first before it can import a recovery after a revocation/);
+      // P1-3 ops fix: the page blob is a complete chain proof (stored operations included), so the
+      // old "omits ops / ledger first" caveat must be gone.
+      const proofNote = hook("[data-lf-recovery-proof-note]");
+      expect(proofNote).toHaveTextContent(
+        /The page blob carries the chain proof and stored operations \(for example a committed token revocation\), so it works as --prev-fence after operation-carrying heads/
+      );
+      expect(proofNote).toHaveTextContent(
+        /anchor-verify --import-out \/ --blob-out writes the \{fence, genesis, fences\[, ops\]\} wrapper\/blob that carries them for a fresh or removed machine/
+      );
+      expect(proofNote).toHaveTextContent(
+        /If an older blob, or a proof exported without --data, still lacks operations, re-export the head on an honest synced member with anchor-head --data <synced-member-data> --proof-out canonical-head-proof\.json/
+      );
+      expect(document.body.textContent).not.toMatch(/omits ops|ledger first|Operation-carrying heads/);
       fireEvent.click(screen.getByRole("button", { name: "Copy head JSON" }));
       await waitFor(() => expect(clipboard.written).toEqual([EXPORTED_HEAD_JSON]));
       fireEvent.click(screen.getByRole("button", { name: "Copy head blob" }));
@@ -499,7 +509,7 @@ describe("import a signed recovery change", () => {
     fireEvent.click(hook("[data-lf-recovery-import]"));
     await waitFor(() =>
       expect(hook("[data-lf-group-error='recovery-error']")).toHaveTextContent(
-        /This machine has no group state yet, so a raw signed fence alone cannot be verified here\. Paste the proof wrapper or base64url blob that anchor-verify --import-out\/--blob-out wrote \(after an operation-carrying head, this machine needs the ledger first\), or join with a fresh invite\. Nothing was applied\./
+        /This machine has no group state yet, so a raw signed fence alone cannot be verified here\. Paste the proof wrapper or base64url blob that anchor-verify --import-out\/--blob-out wrote, or join with a fresh invite\. Nothing was applied\./
       )
     );
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();

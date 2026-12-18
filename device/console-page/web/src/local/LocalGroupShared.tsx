@@ -233,7 +233,7 @@ export function describeFailure(
       status: info.status,
       retryAfterMs: null,
       message:
-        "This machine has no group state yet, so a raw signed fence alone cannot be verified here. Paste the proof wrapper or base64url blob that anchor-verify --import-out/--blob-out wrote (after an operation-carrying head, this machine needs the ledger first), or join with a fresh invite. Nothing was applied.",
+        "This machine has no group state yet, so a raw signed fence alone cannot be verified here. Paste the proof wrapper or base64url blob that anchor-verify --import-out/--blob-out wrote, or join with a fresh invite. Nothing was applied.",
       retryable: false,
       recovery: false,
       proposals: false,

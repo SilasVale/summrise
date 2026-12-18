@@ -329,7 +329,7 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               ? "This machine was removed from the group. Local data is kept. A signed recovery change can re-admit it; if it is not in the recovered member set, it stays removed. A removed machine that kept its ledger imports the raw signed fence directly; if its last head is not the recovery's previous head, import the anchor-verify wrapper/blob instead. Re-joining with a fresh invite from an admin also works."
               : status.left
                 ? "This machine left the group. A signed recovery change can re-admit it, or an admin can send a fresh invite."
-                : "This machine is not in a group. Import a signed recovery change to join or re-admit it — a machine with no ledger needs the anchor-verify proof wrapper or blob (and, after an operation-carrying head, the ledger first) — or create/join a group from the Group panel."}
+                : "This machine is not in a group. Import a signed recovery change to join or re-admit it — a machine with no ledger needs the anchor-verify proof wrapper or blob — or create/join a group from the Group panel."}
           </p>
         )}
         {migration !== null && (
@@ -361,7 +361,8 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               </button>
             </div>
             <p className="lf-muted">
-              Exports the canonical head and its chain proof as a base64url{" "}
+              Exports the canonical head and its chain proof (genesis, fences and stored
+              operations) as a base64url{" "}
               <code>recovery_head</code> blob for <code>anchor-prepare</code> /{" "}
               <code>anchor-sign</code> / <code>anchor-verify --prev-fence</code> (or pass{" "}
               <code>--data &lt;synced-member-data&gt;</code>), plus the plain head fence JSON for
@@ -432,13 +433,16 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
                   value={exported.blob}
                 />
                 <CopyButton text={exported.blob} label="Copy head blob" hook="recovery-head" />
-                <p className="lf-muted" data-lf-recovery-ops-caveat="true">
-                  Operation-carrying heads (for example after a committed token revocation): this
-                  page blob omits <code>ops</code>, so the anchor tools refuse it — export{" "}
-                  <code>canonical-head-proof.json</code> on an honest synced member with{" "}
+                <p className="lf-muted" data-lf-recovery-proof-note="true">
+                  The page blob carries the chain proof and stored operations (for example a
+                  committed token revocation), so it works as <code>--prev-fence</code> after
+                  operation-carrying heads. <code>anchor-verify --import-out</code> /{" "}
+                  <code>--blob-out</code> writes the <code>{"{fence, genesis, fences[, ops]}"}</code>{" "}
+                  wrapper/blob that carries them for a fresh or removed machine. If an older blob,
+                  or a proof exported without <code>--data</code>, still lacks operations, re-export
+                  the head on an honest synced member with{" "}
                   <code>anchor-head --data &lt;synced-member-data&gt; --proof-out canonical-head-proof.json</code>{" "}
-                  (or pass <code>--data</code>). A machine with no ledger yet also needs the ledger
-                  first before it can import a recovery after a revocation.
+                  (or pass <code>--data</code>).
                 </p>
               </div>
             )}
@@ -493,8 +497,8 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               previous head): paste the plain signed fence JSON that <code>anchor-sign</code> wrote —
               the page wraps it as <code>{"{blob}"}</code> before importing. Fresh machine, or a last
               head that is not the recovery&rsquo;s previous head: paste the proof wrapper JSON from{" "}
-              <code>anchor-verify --import-out</code>, or the base64url blob from{" "}
-              <code>--blob-out</code> / <code>anchor-blob</code>.
+              <code>anchor-verify --import-out</code> (chain proof and any operations), or the
+              base64url blob from <code>--blob-out</code> / <code>anchor-blob</code>.
             </p>
             <form
               className="lf-form"
