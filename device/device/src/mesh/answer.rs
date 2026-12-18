@@ -105,7 +105,7 @@ pub(crate) async fn answer_inner(
     route: Option<&RouteDoor<'_>>,
     principal: Option<&remote::PrincipalDoor<'_>>,
     calls: Option<&Arc<CallRegistry>>,
-    mut closed: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    closed: Option<&mut tokio::sync::watch::Receiver<bool>>,
 ) -> Option<Value> {
     let admission_started = Instant::now();
     let frame: RemoteFrame = match serde_json::from_value(payload.clone()) {

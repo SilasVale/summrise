@@ -31,11 +31,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use summrise_mesh::frame::MAX_FRAME_BYTES;
 use summrise_mesh::{Channel, Frame, Kind, MeshSession, RendezvousError, SessionError};
 
-use super::protocol::{now_ms, parse_answer, request_envelope, PeerHint, HOSTLESS_KEY};
+use super::protocol::{now_ms, parse_answer, request_envelope, PeerHint};
 use super::HostlessError;
 
 /// A boxed transport future; the trait stays object-safe for `Arc<dyn Transport>`.
@@ -70,9 +70,6 @@ pub trait Transport: Send + Sync {
     /// Teach the transport direct/bootstrap addresses learned from hints (untrusted; only used to
     /// seed an authenticated mesh dial, never to authorize). Default: no-op (fake transports).
     fn seed_hints(&self, _hints: &[PeerHint]) {}
-
-    /// Drop cached candidates for `peer` (e.g. after a removal or explicit retry).
-    fn forget_peer(&self, _peer: &str) {}
 }
 
 static NEXT_FRAME_ID: AtomicU64 = AtomicU64::new(1);
@@ -177,11 +174,6 @@ impl CandidateCache {
         }
     }
 
-    /// Direct addresses for `peer` (deduped, in hint order).
-    pub fn direct(&self, peer: &str) -> Vec<SocketAddr> {
-        self.lock().direct.get(peer).cloned().unwrap_or_default()
-    }
-
     /// All candidates to try before a lookup plus whether the broker answer is fresh.
     pub fn candidates(&self, peer: &str, now_ms: u64) -> (Vec<SocketAddr>, Vec<SocketAddr>, bool) {
         let state = self.lock();
@@ -242,13 +234,6 @@ impl CandidateCache {
             // No broker answer to refresh; the next call still tries direct hints first.
         }
     }
-
-    /// Forget one peer's candidates (explicit retry / removal).
-    pub fn forget(&self, peer: &str) {
-        let mut state = self.lock();
-        state.direct.remove(peer);
-        state.broker.remove(peer);
-    }
 }
 
 fn dedupe_addresses(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
@@ -272,8 +257,7 @@ pub fn plan_dial(cache: &CandidateCache, peer: &str, now_ms: u64, budget_ms: u64
     let mut remaining = budget;
     if !combined.is_empty() {
         let candidate_bound = (budget.saturating_mul(2) / 5)
-            .min(DIRECT_PHASE_BOUND_MS)
-            .max(250)
+            .clamp(250, DIRECT_PHASE_BOUND_MS)
             .min(budget.saturating_sub(MIN_LOOKUP_MS).max(250));
         steps.push(DialStep::Candidates {
             addrs: combined,
@@ -495,21 +479,6 @@ impl MeshTransport {
             cache: Arc::new(CandidateCache::new()),
             pool: Arc::new(SessionPool::new(DIAL_POOL_SIZE)),
         }
-    }
-
-    /// The shared dial slot (for slice 3's direct-MCP caller, which uses the same session).
-    pub fn dial_slot(&self) -> &crate::mesh::DialSlot {
-        &self.dial
-    }
-
-    /// The candidate cache (shared with the node through `Transport::seed_hints`).
-    pub fn cache(&self) -> Arc<CandidateCache> {
-        Arc::clone(&self.cache)
-    }
-
-    /// Seed direct/bootstrap addresses from hints.
-    pub fn seed_hints(&self, hints: &[PeerHint]) {
-        self.cache.seed_hints(hints);
     }
 
     /// Send one already-built hostless payload to `peer` with the cached/seeded dial policy.
@@ -741,80 +710,6 @@ impl Transport for MeshTransport {
     fn seed_hints(&self, hints: &[PeerHint]) {
         self.cache.seed_hints(hints);
     }
-
-    fn forget_peer(&self, peer: &str) {
-        self.cache.forget(peer);
-    }
-}
-
-// ── Shared frame dialer (slice 3 + tests) ──────────────────────────────────────────────────
-
-/// Send one already-built hostless payload to `peer` on the serving mesh session and return the
-/// peer's `result`. Kept for slice-3 callers that hold a `DialSlot` directly; node traffic uses the
-/// cached [`MeshTransport`] path instead.
-pub async fn dial_payload(
-    dial: &crate::mesh::DialSlot,
-    peer: &str,
-    payload: Value,
-    budget: Duration,
-) -> Result<Value, HostlessError> {
-    if !payload_fits_frame(&payload) {
-        return Err(HostlessError::new(
-            "payload_too_large",
-            "the request is larger than the 1 MiB mesh frame limit",
-        ));
-    }
-    let (_, handle) = dial.snapshot();
-    let Some(handle) = handle else {
-        return Err(no_route_error());
-    };
-    let peer = peer.to_owned();
-    let deadline = Instant::now() + budget;
-    let work = async move {
-        let now = now_ms();
-        let remaining = remaining_ms(deadline);
-        let connect = handle.connect_as_client(&peer, now);
-        let mut channel =
-            match tokio::time::timeout(Duration::from_millis(remaining.max(100)), connect).await {
-                Ok(Ok(channel)) => channel,
-                Ok(Err(error)) => return Err(map_session_error(&error)),
-                Err(_) => {
-                    return Err(timeout_error(
-                        "the peer connect did not finish within the bounded wait",
-                    ))
-                }
-            };
-        let remaining = remaining_ms(deadline);
-        send_and_recv(&mut channel, payload, remaining.max(100)).await
-    };
-    match tokio::time::timeout(budget, work).await {
-        Ok(result) => result,
-        Err(_) => Err(timeout_error(
-            "the peer did not answer within the bounded wait; the request may still be running",
-        )),
-    }
-}
-
-/// Send one hostless payload to `peer` using the installed node's cached/seeded transport. This is
-/// the helper slice 3 (`mcp.call`) and any other direct-frame caller should use: it never pays a
-/// per-call broker lookup when a direct/cached candidate opens the channel and bounds any lookup.
-pub async fn dial_peer_cached(
-    peer: &str,
-    payload: Value,
-    budget_ms: u64,
-) -> Result<Value, HostlessError> {
-    let Some(node) = super::installed() else {
-        return Err(HostlessError::new(
-            "hostless_unavailable",
-            "this device serves no hostless group",
-        ));
-    };
-    node.call_peer_raw(peer, payload, budget_ms).await
-}
-
-/// Build the response payload for one hostless result (used by the mesh dispatch arm and tests).
-pub fn result_payload(result: Value) -> Value {
-    json!({ HOSTLESS_KEY: { "ok": true, "result": result } })
 }
 
 fn short_reason(reason: impl std::fmt::Display) -> String {
@@ -953,6 +848,8 @@ mod tests {
         let pool = SessionPool::new(DIAL_POOL_SIZE);
         let available = pool.permits.available_permits();
         assert_eq!(available, DIAL_POOL_SIZE);
-        assert!(DIAL_POOL_SIZE >= 8, "16-peer fanout needs real concurrency");
+        const {
+            assert!(DIAL_POOL_SIZE >= 8, "16-peer fanout needs real concurrency");
+        }
     }
 }

@@ -399,9 +399,10 @@ pub fn read_recovery_proposal_full(
             HeadInput::Proof(proof) => {
                 // A supplied head proof must itself resolve through the state core before use.
                 let _ = verify_head_proof(&proof)?;
+                let proof = *proof;
                 (Some(proof.clone()), Some(proof.head))
             }
-            HeadInput::Bare(fence) => (None, Some(fence)),
+            HeadInput::Bare(fence) => (None, Some(*fence)),
         },
         None => (None, None),
     };
@@ -472,9 +473,15 @@ pub fn read_recovery_proposal_full(
     })
 }
 
+// Public convenience wrappers over the CLI's proof-aware / explicit-policy entries
+// (`read_recovery_proposal_full`, `sign_recovery_with_context_opts`,
+// `verify_recovery_with_context_opts`, `canonical_head_proof_from_ledger`, `blob_decode`). They
+// are kept for embedders and exercised by the anchor and migration tests, so each carries a
+// targeted dead-code allow in the non-test build (slice-5 review P1-5).
 /// Read a recovery proposal (wrapper or bare fence plus a separate `--prev-fence` file) and
 /// return `(prev_fence, fence_to_sign)`. See [`read_recovery_proposal_full`] for the proof-aware
 /// reader used by the CLI.
+#[allow(dead_code)]
 pub fn read_recovery_proposal(
     proposal_path: &Path,
     prev_override: Option<&Path>,
@@ -836,6 +843,7 @@ fn missing_required_acceptances(
     (missing_admins, missing_members)
 }
 
+#[allow(dead_code)]
 fn validate_recovery_with_history(
     prev: &FenceRecord,
     fence: &FenceRecord,
@@ -853,6 +861,7 @@ fn validate_recovery_with_history(
 /// This checks the fence body, acceptances and rotation rules. It assumes `prev` is the
 /// canonical head the caller trusts; the CLI validates a non-genesis `prev` against a chain
 /// proof/ledger through [`resolve_prev_context`] and [`sign_recovery_with_context`].
+#[allow(dead_code)]
 pub fn validate_recovery(
     prev: &FenceRecord,
     fence: &FenceRecord,
@@ -1097,8 +1106,8 @@ pub fn resolve_prev_context(
 ///   `prev_fence_unverified` because it carries no chain),
 /// - or the base64url blob text of any of the above.
 enum HeadInput {
-    Proof(CanonicalHeadProof),
-    Bare(FenceRecord),
+    Proof(Box<CanonicalHeadProof>),
+    Bare(Box<FenceRecord>),
 }
 
 fn read_head_input(path: &Path) -> Result<HeadInput> {
@@ -1142,7 +1151,7 @@ fn read_head_input(path: &Path) -> Result<HeadInput> {
                 format!("{} is not a canonical-head proof: {error}", path.display()),
             )
         })?;
-        return Ok(HeadInput::Proof(proof));
+        return Ok(HeadInput::Proof(Box::new(proof)));
     }
     if object.get("kind").and_then(serde_json::Value::as_str) == Some(RECOVERY_HEAD_KIND)
         || (object.get("fence").is_some() && object.get("genesis").is_some())
@@ -1201,14 +1210,14 @@ fn read_head_input(path: &Path) -> Result<HeadInput> {
                 )
             })?
             .unwrap_or_default();
-        return Ok(HeadInput::Proof(CanonicalHeadProof {
+        return Ok(HeadInput::Proof(Box::new(CanonicalHeadProof {
             format: CANONICAL_HEAD_FORMAT.to_owned(),
             version: CANONICAL_HEAD_VERSION,
             head,
             genesis,
             fences,
             ops,
-        }));
+        })));
     }
     let fence: FenceRecord = serde_json::from_value(value).map_err(|error| {
         fail(
@@ -1216,7 +1225,7 @@ fn read_head_input(path: &Path) -> Result<HeadInput> {
             format!("{} is not a fence record: {error}", path.display()),
         )
     })?;
-    Ok(HeadInput::Bare(fence))
+    Ok(HeadInput::Bare(Box::new(fence)))
 }
 
 /// Read a head/proof file as a verified-basis chain proof. Accepts an `anchor-head --proof-out`
@@ -1224,15 +1233,18 @@ fn read_head_input(path: &Path) -> Result<HeadInput> {
 /// non-genesis fence is refused `prev_fence_unverified` because it carries no chain.
 pub fn read_head_proof(path: &Path) -> Result<CanonicalHeadProof> {
     match read_head_input(path)? {
-        HeadInput::Proof(proof) => Ok(proof),
-        HeadInput::Bare(fence) if fence.kind == FenceKind::Genesis => Ok(CanonicalHeadProof {
-            format: CANONICAL_HEAD_FORMAT.to_owned(),
-            version: CANONICAL_HEAD_VERSION,
-            head: fence.clone(),
-            genesis: fence,
-            fences: Vec::new(),
-            ops: Vec::new(),
-        }),
+        HeadInput::Proof(proof) => Ok(*proof),
+        HeadInput::Bare(fence) if fence.kind == FenceKind::Genesis => {
+            let fence = *fence;
+            Ok(CanonicalHeadProof {
+                format: CANONICAL_HEAD_FORMAT.to_owned(),
+                version: CANONICAL_HEAD_VERSION,
+                head: fence.clone(),
+                genesis: fence,
+                fences: Vec::new(),
+                ops: Vec::new(),
+            })
+        }
         HeadInput::Bare(fence) => err(
             "prev_fence_unverified",
             format!(
@@ -1468,6 +1480,7 @@ pub fn prepare_recovery(
 ///
 /// The CLI `anchor-sign` always uses this path; it validates the whole chain through the state
 /// core before and after signing, so an arbitrary non-genesis `prev` cannot be signed.
+#[allow(dead_code)]
 pub fn sign_recovery_with_context(
     prev: &FenceRecord,
     proposal: &FenceRecord,
@@ -1576,6 +1589,7 @@ pub fn sign_recovery_with_context_opts(
 /// This lower-level entry assumes the caller already established that `prev` is canonical (for
 /// example, by building the chain in tests). Operator CLI `anchor-sign` validates a non-genesis
 /// prev through [`resolve_prev_context`]/[`sign_recovery_with_context`].
+#[allow(dead_code)]
 pub fn sign_recovery(
     prev: &FenceRecord,
     proposal: &FenceRecord,
@@ -1629,6 +1643,7 @@ pub fn sign_recovery(
 
 /// Verify an anchor-signed recovery fence against a verified chain context (ledger or proof),
 /// confirming through the state core that the signed fence becomes the canonical head.
+#[allow(dead_code)]
 pub fn verify_recovery_with_context(
     prev: &FenceRecord,
     signed: &FenceRecord,
@@ -1696,6 +1711,7 @@ pub fn verify_recovery_with_context_opts(
 /// a recovery blob). `ledger` optionally supplies the chain from genesis through `prev` so the
 /// state core can validate the whole path; without it, the recovery is checked against `prev` only
 /// (genesis gets the full core check).
+#[allow(dead_code)]
 pub fn verify_recovery(
     prev: &FenceRecord,
     signed: &FenceRecord,
@@ -1747,7 +1763,9 @@ pub fn write_fence(path: &Path, fence: &FenceRecord) -> Result<()> {
     util::write_private_file(path, &bytes)
 }
 
-/// Read a fence record file.
+/// Read back a fence record file (anchor tests; the CLI parses fences through the verified
+/// recovery/head paths).
+#[cfg(test)]
 pub fn read_fence(path: &Path, label: &'static str) -> Result<FenceRecord> {
     util::read_json(path, "fence_unreadable", label)
 }
@@ -1756,6 +1774,7 @@ pub fn read_fence(path: &Path, label: &'static str) -> Result<FenceRecord> {
 /// (design §10.1: an honest member's synced state is a canonical-head source; the offline backup
 /// is the other). A recovery prepared on an offline/removed device must re-verify against this
 /// head before it is signed; a stale or losing head is refused by [`resolve_prev_context`].
+#[allow(dead_code)]
 pub fn canonical_head_from_ledger(
     data_dir: &Path,
     expected_fence_id: Option<&str>,
@@ -1874,6 +1893,7 @@ pub fn blob_decode(text: &str) -> Result<Vec<u8>> {
 }
 
 /// Decode a blob whose payload must be JSON.
+#[allow(dead_code)]
 pub fn blob_decode_value(text: &str) -> Result<serde_json::Value> {
     let bytes = blob_decode(text)?;
     serde_json::from_slice(&bytes).map_err(|error| {

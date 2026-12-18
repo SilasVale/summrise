@@ -265,16 +265,10 @@ impl GroupAuditRow {
             && self.holder_id.len() <= 256
             && self.credential_id.len() <= 256
             && self.token_id.len() <= 128
-            && self.tool.as_deref().map_or(true, |tool| tool.len() <= 128)
-            && self
-                .session_id
-                .as_deref()
-                .map_or(true, |id| id.len() <= 128)
-            && self.txn_id.as_deref().map_or(true, |id| id.len() <= 128)
-            && self
-                .refusal
-                .as_deref()
-                .map_or(true, |code| code.len() <= 64)
+            && self.tool.as_deref().is_none_or(|tool| tool.len() <= 128)
+            && self.session_id.as_deref().is_none_or(|id| id.len() <= 128)
+            && self.txn_id.as_deref().is_none_or(|id| id.len() <= 128)
+            && self.refusal.as_deref().is_none_or(|code| code.len() <= 64)
             && self.sentence.len() <= 200
             && !self.sentence.chars().any(|ch| ch.is_control())
             && matches!(
@@ -361,6 +355,7 @@ impl GroupAuditStore {
         }
     }
 
+    #[allow(dead_code)] // the audit tests inspect the store file through this path; production only appends
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -514,24 +509,6 @@ pub fn merge_rows(rows: Vec<GroupAuditRow>, limit: usize) -> Vec<GroupAuditRow> 
     merged
 }
 
-/// The result of one Activity read: merged rows plus the fact that a duplicate pair collapsed.
-#[derive(Clone, Debug)]
-pub struct MergeOutcome {
-    pub rows: Vec<GroupAuditRow>,
-    /// How many raw rows collapsed into merged rows (0 when every row was unique).
-    pub collapsed: usize,
-}
-
-/// Merge and report how many rows collapsed.
-pub fn merge_rows_with_stats(rows: Vec<GroupAuditRow>, limit: usize) -> MergeOutcome {
-    let raw = rows.len();
-    let rows = merge_rows(rows, limit);
-    MergeOutcome {
-        collapsed: raw.saturating_sub(rows.len()),
-        rows,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,7 +578,7 @@ mod tests {
         let rows: Vec<GroupAuditRow> = (0..5)
             .map(|index| {
                 let mut row = row(RowRole::Caller, "a", 5 + index, "ok", true);
-                row.tool = Some(format!("files.list"));
+                row.tool = Some("files.list".to_owned());
                 row.duration_ms = 40 + index;
                 row
             })

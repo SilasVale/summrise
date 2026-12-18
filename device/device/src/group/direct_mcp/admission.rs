@@ -21,8 +21,8 @@ use crate::group::fence;
 
 use super::frame::{
     is_fleet_token_shape, is_lower_hex, token_hash, DirectCallParams, DirectCredential, Door,
-    GrantScope, PageGrant, ReplayCache, ReplayRefusal, CLOCK_SKEW_MS, ID_HEX_LEN,
-    MAX_EPOCH_PROOF_RECORDS, SHORT_HEX_LEN,
+    GrantScope, PageGrant, ReplayCache, ReplayRefusal, CLOCK_SKEW_MS, MAX_EPOCH_PROOF_RECORDS,
+    SHORT_HEX_LEN,
 };
 use super::{DirectError, DirectHold, DirectStateView};
 
@@ -50,9 +50,7 @@ pub struct AdmittedCall {
     /// The matched token record id (fleet door only).
     pub token_id: Option<String>,
     pub caller_device_id: String,
-    pub target_device_id: String,
     pub door: Door,
-    pub epoch: u64,
     /// Whether the execution context consents to destructive tools (already combined with the
     /// group policy and the credential's own flag).
     pub allow_destructive: bool,
@@ -61,7 +59,6 @@ pub struct AdmittedCall {
     /// For a fleet-token `tools/list`, the catalogue filter (the token's tool allowlist).
     pub tool_list_filter: Option<Vec<String>>,
     pub trace: String,
-    pub deadline_ms: Option<u64>,
     /// Best-effort session/transaction hints from the request arguments (audit/refusal rows).
     pub session_hint: Option<String>,
     pub txn_hint: Option<String>,
@@ -375,14 +372,11 @@ fn admit_page_grant(
         credential_id,
         token_id: None,
         caller_device_id: peer.to_owned(),
-        target_device_id: view.this_device_id.clone(),
         door: Door::Page,
-        epoch: view.epoch,
         allow_destructive,
         scope: tool.into_iter().collect(),
         tool_list_filter: None,
         trace: params.trace.clone(),
-        deadline_ms: params.deadline_ms,
     })
 }
 
@@ -503,14 +497,11 @@ fn admit_fleet_token(
         credential_id: record.id.clone(),
         token_id: Some(record.id.clone()),
         caller_device_id: peer.to_owned(),
-        target_device_id: view.this_device_id.clone(),
         door: Door::Fleet,
-        epoch: view.epoch,
         allow_destructive,
         scope: record.tools.clone(),
         tool_list_filter,
         trace: params.trace.clone(),
-        deadline_ms: params.deadline_ms,
     })
 }
 
@@ -536,11 +527,4 @@ pub fn parse_epoch_proof(proof: &[Value]) -> Result<Vec<fence::FenceRecord>, Dir
 /// Validate the frame's trace shape (used by the target hook before admission).
 pub fn valid_trace(trace: &str) -> bool {
     is_lower_hex(trace, SHORT_HEX_LEN)
-}
-
-/// Validate the frame's ids (used by the target hook before admission).
-pub fn valid_ids(params: &DirectCallParams) -> bool {
-    is_lower_hex(&params.group_id, ID_HEX_LEN)
-        && is_lower_hex(&params.target, ID_HEX_LEN)
-        && is_lower_hex(&params.caller_device_id, ID_HEX_LEN)
 }

@@ -15,7 +15,6 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,15 +80,6 @@ pub enum GrantScope {
     Page,
     /// `tools/list` (the member catalogue).
     ToolsList,
-}
-
-impl GrantScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            GrantScope::Page => "page",
-            GrantScope::ToolsList => "tools_list",
-        }
-    }
 }
 
 /// One signed page caller grant (wire shape). `signature` is over the canonical unsigned fields.
@@ -294,15 +284,6 @@ impl std::fmt::Debug for DirectCredential {
                 .debug_struct("FleetToken")
                 .field("token", &"<redacted>")
                 .finish(),
-        }
-    }
-}
-
-impl DirectCredential {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            DirectCredential::PageGrant { .. } => "page_grant",
-            DirectCredential::FleetToken { .. } => "fleet_token",
         }
     }
 }
@@ -610,7 +591,8 @@ impl ReplayCache {
         }
     }
 
-    /// Retain only nonces that could still be valid at `now_ms`; returns the live count.
+    /// Retain only nonces that could still be valid at `now_ms`; returns the live count (tests).
+    #[cfg(test)]
     pub fn prune(&self, now_ms: u64) -> usize {
         let mut entries = self
             .entries
@@ -646,21 +628,10 @@ impl ReplayCache {
     }
 
     /// Live entry count (tests/diagnostics).
+    #[cfg(test)]
     pub fn len(&self, now_ms: u64) -> usize {
         self.prune(now_ms)
     }
-
-    pub fn is_empty(&self, now_ms: u64) -> bool {
-        self.len(now_ms) == 0
-    }
-}
-
-/// The current unix time in milliseconds (used by tests and the grant helpers).
-pub fn unix_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

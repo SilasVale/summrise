@@ -40,21 +40,11 @@ pub mod exec;
 pub mod frame;
 pub mod wire;
 
-pub use admission::{admit_target, AdmissionContext, AdmittedCall};
-pub use audit::{GroupAuditRow, GroupAuditStore, MergeOutcome};
-pub use exec::{DirectExecutor, DirectTarget, ExecOutcome};
-pub use frame::{
-    default_page_holder, mint_page_grant, parse_call_params, sign_page_grant_with_identity,
-    token_hash, validate_page_holder, DirectCallParams, DirectCredential, Door, GrantScope,
-    PageGrant, ReplayCache, GRANT_MAX_TTL_MS, GRANT_TTL_MS, PAGE_GRANT_DOMAIN,
-};
+use audit::GroupAuditStore;
+use frame::PageGrant;
 
 /// A boxed future used by the backend seam.
 pub type DirectFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// The bounded page-grant lifetime: five minutes (design §6.5). Renewal reissues a fresh grant
-/// with a fresh `jti`/`iat`/`exp` for the same stable [`DirectHold`] page-holder id.
-pub const PAGE_GRANT_TTL_MS: u64 = 5 * 60 * 1000;
 
 /// A closed direct-MCP refusal. `code` is the stable wire/HTTP code the caller maps to a status;
 /// `message` is a short sentence that never carries a secret, a token, a grant or a member name.
@@ -115,10 +105,6 @@ impl DirectError {
     pub fn with_cause(mut self, cause: &'static str) -> Self {
         self.cause = Some(cause);
         self
-    }
-
-    pub fn is(&self, code: &str) -> bool {
-        self.code == code
     }
 
     /// The HTTP status the caller routes map this code to (design §7 error table).
@@ -248,14 +234,6 @@ impl DirectHold {
         }
     }
 
-    /// The wire holder kind: `"page"` or `"token"`.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            DirectHold::Page { .. } => "page",
-            DirectHold::Token { .. } => "token",
-        }
-    }
-
     /// The stable holder identity string. Page: `page:<caller>:<page_holder>`; token:
     /// `token:<token_id>:<caller>`.
     pub fn holder_id(&self) -> String {
@@ -265,28 +243,6 @@ impl DirectHold {
                 page_holder,
             } => format!("page:{caller}:{page_holder}"),
             DirectHold::Token { token_id, caller } => format!("token:{token_id}:{caller}"),
-        }
-    }
-
-    pub fn caller_device_id(&self) -> &str {
-        match self {
-            DirectHold::Page { caller, .. } | DirectHold::Token { caller, .. } => caller,
-        }
-    }
-
-    /// The fleet token record id, when this holder is a fleet-token call.
-    pub fn token_id(&self) -> Option<&str> {
-        match self {
-            DirectHold::Token { token_id, .. } => Some(token_id),
-            DirectHold::Page { .. } => None,
-        }
-    }
-
-    /// The stable page-holder id, when this holder is a page call.
-    pub fn page_holder(&self) -> Option<&str> {
-        match self {
-            DirectHold::Page { page_holder, .. } => Some(page_holder),
-            DirectHold::Token { .. } => None,
         }
     }
 
@@ -305,11 +261,13 @@ pub struct DirectStateView {
     /// This device's own id (the target side compares `target` with it).
     pub this_device_id: String,
     pub group_id: String,
+    #[allow(dead_code)] // carried from the canonical view; the direct target tests read it
     pub genesis_id: String,
     pub fence_id: String,
     pub generation: u64,
     pub epoch: u64,
     pub snapshot: fence::Snapshot,
+    #[allow(dead_code)] // carried from the canonical view; no direct-path consumer reads it yet
     pub admin_conflict: bool,
     /// Optional display names for Activity (`members[]`); ids are used when absent.
     pub member_names: std::collections::BTreeMap<String, String>,
@@ -318,10 +276,6 @@ pub struct DirectStateView {
 impl DirectStateView {
     pub fn is_member(&self, id: &str) -> bool {
         self.snapshot.members.iter().any(|member| member == id)
-    }
-
-    pub fn is_admin(&self, id: &str) -> bool {
-        self.snapshot.admins.iter().any(|admin| admin == id)
     }
 
     pub fn member_name(&self, id: &str) -> String {
@@ -397,13 +351,6 @@ pub fn installed_backend() -> Option<Arc<dyn DirectBackend>> {
         .clone()
 }
 
-/// Forget the installed backend (tests only).
-pub fn clear_backend() {
-    *backend_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
 fn target_slot() -> &'static RwLock<Option<Arc<exec::DirectTarget>>> {
     static SLOT: OnceLock<RwLock<Option<Arc<exec::DirectTarget>>>> = OnceLock::new();
     SLOT.get_or_init(|| RwLock::new(None))
@@ -423,13 +370,6 @@ pub fn installed_target() -> Option<Arc<exec::DirectTarget>> {
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
-}
-
-/// Forget the installed target hook (tests only).
-pub fn clear_target() {
-    *target_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// Whether a hostless node is installed in this process.
@@ -479,13 +419,6 @@ pub fn enabled_for(data_dir: &std::path::Path) -> bool {
 /// the legacy host config is checked separately by the caller).
 pub fn joined_for(data_dir: &std::path::Path) -> bool {
     ledger_present_at(data_dir)
-}
-
-/// Whether the direct MCP/audit path is both enabled and fully wired. `enabled()` with no
-/// backend is a wiring failure and fails closed (`group_unavailable`) rather than falling back to
-/// the host a hostless group does not have.
-pub fn ready() -> bool {
-    enabled() && installed_backend().is_some()
 }
 
 /// The current time in unix milliseconds, never negative.

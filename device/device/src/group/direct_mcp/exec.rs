@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::admission::{admit_membership, admit_target, parse_epoch_proof, AdmissionContext};
+use super::admission::{
+    admit_membership, admit_target, parse_epoch_proof, AdmissionContext, AdmittedCall,
+};
 use super::audit::{GroupAuditRow, RowFacts, RowRole};
 use super::frame::{parse_call_params, DirectCallParams, ReplayCache};
 use super::{DirectBackend, DirectError, DirectFuture, DirectHold, DirectStateView};
@@ -99,7 +101,7 @@ pub struct ExecOutcome {
 /// The local execution seam. Production is [`DeviceServerExecutor`] over the device's existing
 /// MCP server; tests inject a deterministic recorder.
 pub trait DirectExecutor: Send + Sync {
-    fn execute<'a>(&'a self, call: &'a super::AdmittedCall) -> DirectFuture<'a, ExecOutcome>;
+    fn execute<'a>(&'a self, call: &'a AdmittedCall) -> DirectFuture<'a, ExecOutcome>;
 }
 
 /// The production executor: one call into the device's existing MCP server, no network hop.
@@ -114,7 +116,7 @@ impl DeviceServerExecutor {
 }
 
 impl DirectExecutor for DeviceServerExecutor {
-    fn execute<'a>(&'a self, call: &'a super::AdmittedCall) -> DirectFuture<'a, ExecOutcome> {
+    fn execute<'a>(&'a self, call: &'a AdmittedCall) -> DirectFuture<'a, ExecOutcome> {
         Box::pin(async move {
             // First cut (design §5): the verified holder identity is passed as the execution
             // context's token id plus exact tool scope, destructive consent and mesh arrival.
@@ -173,7 +175,7 @@ fn ids_from_object(object: &serde_json::Map<String, Value>) -> (Option<String>, 
     (session, txn)
 }
 
-fn extract_ids(response: &Value, call: &super::AdmittedCall) -> (Option<String>, Option<String>) {
+fn extract_ids(response: &Value, call: &AdmittedCall) -> (Option<String>, Option<String>) {
     let mut session = call.session_hint.clone();
     let mut txn = call.txn_hint.clone();
     if session.is_some() && txn.is_some() {
@@ -281,11 +283,6 @@ impl DirectTarget {
             proof_limit: PeerRateLimit::new(MAX_PROOF_MERGES_PER_MIN, 60_000),
             audit_limit: PeerRateLimit::new(MAX_AUDIT_READS_PER_MIN, 60_000),
         }
-    }
-
-    /// The bounded replay cache (tests/diagnostics).
-    pub fn replay(&self) -> &ReplayCache {
-        &self.replay
     }
 
     /// Handle one `mcp.call` frame as the target.
@@ -650,7 +647,7 @@ impl DirectTarget {
     #[allow(clippy::too_many_arguments)]
     async fn record_execution_row(
         &self,
-        admitted: &super::AdmittedCall,
+        admitted: &AdmittedCall,
         view: &DirectStateView,
         outcome: &str,
         refusal: Option<&str>,
@@ -675,7 +672,7 @@ impl DirectTarget {
     #[allow(clippy::too_many_arguments)]
     async fn record_execution_row_with_ids(
         &self,
-        admitted: &super::AdmittedCall,
+        admitted: &AdmittedCall,
         view: &DirectStateView,
         outcome: &str,
         refusal: Option<&str>,
@@ -780,6 +777,7 @@ impl DirectTarget {
 
     /// A refusal before `parse_call_params` produced a typed frame: extract only what is safe
     /// (valid trace/ids/closed kind), never the raw credential or body.
+    #[allow(clippy::too_many_arguments)] // peer, raw frame, parsed/view context, error, clock and start are distinct facts
     async fn record_raw_refusal(
         &self,
         peer: &str,

@@ -485,6 +485,9 @@ impl FleetTargetRefusal {
 }
 
 /// `POST /api/group/mcp` direct path: one page remote call, one hop, page caller grant.
+// The error carries the refusal plus the call trace; boxing it would add a deref at every HTTP
+// handler match site (the legacy group handlers carry the same allow).
+#[allow(clippy::result_large_err)]
 pub async fn call_page(
     backend: Arc<dyn DirectBackend>,
     target_hook: Option<Arc<DirectTarget>>,
@@ -1006,6 +1009,7 @@ fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
 
 /// `POST /mcp/all` direct path: validate the fleet token locally, resolve the target, call it
 /// directly with the token presented unchanged.
+#[allow(clippy::result_large_err)]
 pub async fn call_fleet(
     backend: Arc<dyn DirectBackend>,
     target_hook: Option<Arc<DirectTarget>>,
@@ -1481,7 +1485,7 @@ pub async fn activity_audit(
         let peer = peer.clone();
         let group_id = view.group_id.clone();
         // Small deterministic spread so 16 peers do not dial in lockstep (no timer, no 1 Hz).
-        let jitter = ((index as u64) * 37 % 75) as u64;
+        let jitter = (index as u64) * 37 % 75;
         set.spawn(async move {
             let params = json!({ "group_id": group_id, "limit": limit });
             let call = async {

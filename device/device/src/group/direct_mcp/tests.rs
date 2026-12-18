@@ -13,11 +13,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::admission::AdmittedCall;
-use super::audit::{GroupAuditRow, RowFacts, RowRole};
+use super::admission::{admit_target, AdmissionContext, AdmittedCall};
+use super::audit::{GroupAuditRow, GroupAuditStore, RowFacts, RowRole};
 use super::caller::{activity_audit, call_fleet, call_page};
 use super::exec::{DirectExecutor, DirectTarget, ExecOutcome};
-use super::frame::{token_hash, PageGrant};
+use super::frame::{
+    default_page_holder, sign_page_grant_with_identity, token_hash, DirectCallParams,
+    DirectCredential, Door, GrantScope, PageGrant, ReplayCache,
+};
 use super::*;
 
 const GROUP: &str = "99";
@@ -126,12 +129,10 @@ struct ExecRecord {
     holder: String,
     caller: String,
     token_id: Option<String>,
-    method: String,
     tool: Option<String>,
     scope: Vec<String>,
     allow_destructive: bool,
     trace: String,
-    request: Value,
 }
 
 #[derive(Default)]
@@ -162,12 +163,10 @@ impl DirectExecutor for FakeExecutor {
                 holder: call.hold.holder_id(),
                 caller: call.caller_device_id.clone(),
                 token_id: call.token_id.clone(),
-                method: call.method.clone(),
                 tool: call.tool.clone(),
                 scope: call.scope.clone(),
                 allow_destructive: call.allow_destructive,
                 trace: call.trace.clone(),
-                request: call.request.clone(),
             });
             let delay = self.delay_ms.load(Ordering::SeqCst);
             if delay > 0 {
@@ -232,7 +231,6 @@ struct Net {
 }
 
 struct Device {
-    id: String,
     backend: Arc<FakeBackend>,
     target: Arc<DirectTarget>,
     executor: Arc<FakeExecutor>,
@@ -245,7 +243,6 @@ struct FakeBackend {
     view: Arc<Mutex<DirectStateView>>,
     audit: Arc<GroupAuditStore>,
     identity: summrise_mesh::Identity,
-    executor: Arc<FakeExecutor>,
     proof: Mutex<Vec<fence::FenceRecord>>,
     proof_advance_to: Mutex<Option<u64>>,
     /// If set, a merged proof removes this caller from canonical membership (same-epoch fence).
@@ -430,7 +427,6 @@ impl Net {
             view: Arc::clone(&view),
             audit,
             identity,
-            executor: Arc::clone(&executor),
             proof: Mutex::new(Vec::new()),
             proof_advance_to: Mutex::new(None),
             proof_remove_caller: Mutex::new(None),
@@ -440,7 +436,6 @@ impl Net {
         let dyn_executor: Arc<dyn DirectExecutor> = executor.clone();
         let target = Arc::new(DirectTarget::new(dyn_backend, dyn_executor));
         let device = Arc::new(Device {
-            id: id.clone(),
             backend,
             target,
             executor,
@@ -474,16 +469,6 @@ impl Net {
 
     fn target(&self, id: &str) -> Arc<DirectTarget> {
         self.devices.lock().unwrap().get(id).unwrap().target.clone()
-    }
-
-    fn executor(&self, id: &str) -> Arc<FakeExecutor> {
-        self.devices
-            .lock()
-            .unwrap()
-            .get(id)
-            .unwrap()
-            .executor
-            .clone()
     }
 
     fn audit(&self, id: &str) -> Arc<GroupAuditStore> {
@@ -2631,7 +2616,7 @@ async fn fleet_tools_list_selector_and_schema_for_multi_device_tokens() {
     let schema = &listed["result"]["tools"][0]["inputSchema"];
     assert!(schema["required"]
         .as_array()
-        .map_or(true, |req| !req.contains(&json!("device"))));
+        .is_none_or(|req| !req.contains(&json!("device"))));
     assert!(schema["properties"]["device"]["description"]
         .as_str()
         .unwrap()
@@ -2949,10 +2934,7 @@ async fn installed_hostless_node_with_legacy_config_and_no_ledger_is_not_mode_en
     let transport = std::sync::Arc::new(crate::group::hostless::MeshTransport::new(
         crate::mesh::DialSlot::new(),
     ));
-    let node = matches!(
-        crate::group::hostless::HostlessNode::new(&data, key, transport, 0),
-        Ok(node)
-    );
+    let node = crate::group::hostless::HostlessNode::new(&data, key, transport, 0).is_ok();
     if !node {
         // The node constructor refuses some sandboxed temp paths; the pure rule test above still
         // covers the mode decision and this test skips cleanly instead of failing the suite.
@@ -3136,7 +3118,7 @@ fn dummy_fence(
     epoch: u64,
     generation: u64,
 ) -> fence::FenceRecord {
-    let tokens = net.view(&peer).snapshot.tokens.clone();
+    let tokens = net.view(peer).snapshot.tokens.clone();
     let snapshot = view_with(peer, &[owner, peer], epoch, tokens).snapshot;
     serde_json::from_value(json!({
         "v": 1, "kind": "fence", "group_id": group(), "generation": generation,
@@ -3774,7 +3756,7 @@ fn fence_with_id(
     generation: u64,
     id_pair: &str,
 ) -> fence::FenceRecord {
-    let tokens = net.view(&peer).snapshot.tokens.clone();
+    let tokens = net.view(peer).snapshot.tokens.clone();
     let snapshot = view_with(peer, &[owner, peer], epoch, tokens).snapshot;
     serde_json::from_value(json!({
         "v": 1, "kind": "fence", "group_id": group(), "generation": generation,

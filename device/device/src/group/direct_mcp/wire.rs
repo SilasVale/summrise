@@ -64,10 +64,6 @@ impl HostlessBackend {
             identity,
         }
     }
-
-    pub fn node(&self) -> &Arc<hostless::HostlessNode> {
-        &self.node
-    }
 }
 
 impl DirectBackend for HostlessBackend {
@@ -185,9 +181,7 @@ pub fn map_peer_error(error: HostlessError) -> DirectError {
             "timeout",
             "the target did not finish the call before its deadline",
         ),
-        "stale_epoch" => {
-            DirectError::new("stale_epoch", error.message).with_cause("caller_behind")
-        }
+        "stale_epoch" => DirectError::new("stale_epoch", error.message).with_cause("caller_behind"),
         "target_behind" => {
             DirectError::new("stale_epoch", error.message).with_cause("target_behind")
         }
@@ -287,14 +281,6 @@ pub fn install_target(server: Arc<crate::mcp::DeviceServer>, data_dir: PathBuf) 
     super::install_target_instance(target);
     hostless::install_mcp_hook(hooks.clone());
     hostless::install_audit_hook(hooks);
-}
-
-/// Forget the direct-MCP backend, target instance and slice-2 hooks (tests only).
-pub fn clear_direct_for_tests() {
-    super::clear_backend();
-    super::clear_target();
-    hostless::clear_mcp_hook();
-    hostless::clear_audit_hook();
 }
 
 #[cfg(test)]

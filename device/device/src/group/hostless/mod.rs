@@ -188,14 +188,6 @@ pub fn mcp_hook() -> Option<Arc<dyn HostlessMcpHook>> {
         .clone()
 }
 
-/// Forget the direct-MCP hook (tests only).
-#[allow(dead_code)] // test reset; direct_mcp::wire resets all hooks together
-pub fn clear_mcp_hook() {
-    *mcp_hook_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
 /// Install the slice-3 group-scope audit read hook.
 pub fn install_audit_hook(hook: Arc<dyn HostlessAuditHook>) {
     *audit_hook_slot()
@@ -209,12 +201,4 @@ pub fn audit_hook() -> Option<Arc<dyn HostlessAuditHook>> {
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
-}
-
-/// Forget the audit read hook (tests only).
-#[allow(dead_code)] // test reset; direct_mcp::wire resets all hooks together
-pub fn clear_audit_hook() {
-    *audit_hook_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
