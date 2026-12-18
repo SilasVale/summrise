@@ -837,16 +837,21 @@ fn analyze_admin_fence(
     let reduction = reduce_ops(&prev.snapshot, selected, fence.as_of_ms, true, allowance)
         .map_err(|reason| side_error("invalid_operation", reason))?;
 
-    // R8: a non-recovery admin fence may promote only current members. "Current" is the state
-    // folded from this fence's operations, not the previous fence's raw snapshot: a device that
-    // joined (or was otherwise applied) since the previous fence is a current member and may be
-    // promoted. Anchor recovery (which explicitly resets the sets) is the only path that can add
-    // a brand-new admin.
+    // R8 (Lead-approved ruling A, join-aware promotion — recorded deviation in
+    // slice1-fixes/deviations.md): a non-recovery admin fence may promote only a device that
+    // is a current member in the state folded from this fence's included operations. A device
+    // admitted by a valid invite/witness + author-signed `member_add` op in this same fence
+    // is a current member after folding and may be promoted in this fence: the `member_add`
+    // op (admin-witnessed code proof plus the joining device's own author signature) is the
+    // member's consent. The promoted device's `admin_acceptance` remains mandatory in
+    // `check_admin_fence`; no separate `member_acceptances` entry is required for `AdminAdd`.
+    // Anchor recovery (which explicitly resets both sets) is the only path that can add a
+    // non-member admin.
     for device in &added {
         if !reduction.members.iter().any(|member| member == device) {
             return Err(side_error(
                 "admin_add",
-                format!("admin {device} was not a current member before this fence"),
+                format!("admin {device} is not a current member after this fence's operations"),
             ));
         }
     }
@@ -1381,6 +1386,8 @@ fn inspection_error(reason: String) -> FenceError {
                     "admin_remove" => "admin_remove",
                     "admin_leave" => "admin_leave",
                     "admin_add" => "admin_add",
+                    "admin_acceptance" => "admin_acceptance",
+                    "invalid_operation" => "invalid_operation",
                     "policy" => "policy",
                     "epoch_bump" => "epoch_bump",
                     "compact" => "compact",
@@ -1464,4 +1471,24 @@ pub fn is_member_add(op: &OpRecord) -> bool {
         super::model::inspect_op_body(&op.payload),
         Ok(OpBody::MemberAdd(_))
     )
+}
+
+/// Test-only projection of a candidate fence's refusal through the same `check_fence` path
+/// `Ledger::resolve` uses. `resolve` silently drops invalid fences (they are not canonical),
+/// so tests that must assert a named refusal code (`admin_acceptance`, `admin_add`,
+/// `invalid_operation`, `pending_operations`) call this instead.
+#[cfg(test)]
+pub(crate) fn check_candidate_error(
+    ledger: &Ledger,
+    candidate: &FenceRecord,
+) -> Option<FenceError> {
+    let resolved = ledger.resolve().ok()?;
+    match check_fence(&resolved.head, candidate, &ledger.ops) {
+        Check::Valid(_) => None,
+        Check::Pending => Some(FenceError::new(
+            "pending_operations",
+            "candidate cites operations that have not arrived yet",
+        )),
+        Check::Invalid(reason) => Some(inspection_error(reason)),
+    }
 }

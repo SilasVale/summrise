@@ -4,7 +4,7 @@
 use ed25519_dalek::SigningKey;
 use serde_json::json;
 
-use super::chain::{fold_operations, inspect_fence_candidate, Ledger};
+use super::chain::{check_candidate_error, fold_operations, inspect_fence_candidate, Ledger};
 use super::codec::{
     encode_hex, sign_domain, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT,
 };
@@ -1113,7 +1113,7 @@ fn token_mint_revoke_and_concurrent_revoke_wins() {
     let mint2 = token_mint(&a, &g2, 0x41, 0x42, &[dev(2)], None);
     let revoke2 = token_revoke(&a, &g2, &hid(0x41), &[]);
     let mut led2 = ledger(g2.clone());
-    insert_all(&mut led2, &[mint2, revoke2]);
+    insert_all(&mut led2, &[mint2, revoke2.clone()]);
     let state = live(&led2, T0);
     assert!(state.snapshot.tokens.is_empty());
     assert_eq!(
@@ -1124,7 +1124,24 @@ fn token_mint_revoke_and_concurrent_revoke_wins() {
             expires_at_ms: None,
         }]
     );
-    let remint = token_mint(&a, &g2, 0x41, 0x42, &[dev(2)], None);
+    // A distinct re-mint op with the same id/hash, causally after the revoke (a different
+    // expiry gives it a different record id; an identical op would be deduplicated by
+    // insert_op, and a concurrent one could race the revoke). It is refused token_revoked.
+    let remint = op(
+        &a,
+        &g2,
+        std::slice::from_ref(&revoke2.id),
+        json!({
+            "kind": "token_mint",
+            "token_id": hid(0x41),
+            "name": "test-token",
+            "token_hash": hid(0x42),
+            "device_ids": [dev(2)],
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "expires_at_ms": Some(T0 + 900_000u64),
+        }),
+    );
     insert_all(&mut led2, std::slice::from_ref(&remint));
     let state = live(&led2, T0);
     assert_eq!(
@@ -3300,11 +3317,11 @@ fn applied_concurrent_revoke_still_wins_over_create_and_add() {
     // Concurrent token mint + token_revoke: revoke wins, no token becomes active. The mint
     // applies in the no-veto pre-pass and the revoke removes it, leaving its tombstone; the
     // already-applied revoke must not veto its own target (B2). A re-mint is refused.
-    let g2 = genesis("Local", &[&a], &[&a]);
+    let g2 = genesis("Local", &[&a, &b], &[&a]);
     let mint = token_mint(&a, &g2, 0x57, 0x58, &[dev(2)], None);
     let revoke = token_revoke(&a, &g2, &hid(0x57), &[]);
     let mut led = ledger(g2.clone());
-    insert_all(&mut led, &[mint, revoke]);
+    insert_all(&mut led, &[mint, revoke.clone()]);
     let state = live(&led, T0 + 100);
     assert!(state.snapshot.tokens.is_empty());
     assert_eq!(
@@ -3315,7 +3332,24 @@ fn applied_concurrent_revoke_still_wins_over_create_and_add() {
             expires_at_ms: None,
         }]
     );
-    let remint = token_mint(&a, &g2, 0x57, 0x58, &[dev(2)], None);
+    // A distinct re-mint op with the same id/hash, causally after the revoke (a different
+    // expiry gives it a different record id; an identical op would be deduplicated by
+    // insert_op, and a concurrent one could race the revoke). It is refused token_revoked.
+    let remint = op(
+        &a,
+        &g2,
+        std::slice::from_ref(&revoke.id),
+        json!({
+            "kind": "token_mint",
+            "token_id": hid(0x57),
+            "name": "test-token",
+            "token_hash": hid(0x58),
+            "device_ids": [dev(2)],
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "expires_at_ms": Some(T0 + 900_000u64),
+        }),
+    );
     insert_all(&mut led, std::slice::from_ref(&remint));
     let state = live(&led, T0 + 100);
     assert_eq!(
@@ -3805,11 +3839,18 @@ fn genesis_nonce_derives_group_id_and_rejects_caller_chosen_ids() {
 }
 
 // ---------------------------------------------------------------------------
-// R8 — AdminAdd promotes only current members
+// R8 — AdminAdd promotion (Lead-approved ruling A: join-aware promotion)
 // ---------------------------------------------------------------------------
+//
+// A non-recovery admin fence may promote a device that is a current member in the state
+// folded from this fence's included operations. Requirements: admin quorum over the
+// previous admins, a valid invite/witness plus author-signed `member_add` for the promoted
+// device (the member's consent), and the promoted device's `admin_acceptance`. No separate
+// `member_acceptances` entry is used by `AdminAdd`; anchor recovery is the only path that
+// can add a non-member admin. See slice1-fixes/deviations.md (R8 amendment).
 
 #[test]
-fn admin_add_cannot_promote_a_brand_new_member_in_the_same_fence() {
+fn admin_add_can_promote_a_member_admitted_in_the_same_fence() {
     let (a, d) = (key(1), key(4));
     let g = genesis("Local", &[&a], &[&a]);
     let inv = invite(&a, &g, &[], 0x71, T0 + 600_000, None);
@@ -3835,15 +3876,33 @@ fn admin_add_cannot_promote_a_brand_new_member_in_the_same_fence() {
     sign_admin_acceptances(&mut f, &[&d]);
     assert!(
         f.verify_envelope().is_ok(),
-        "the candidate is envelope-valid; only the promotion invariant refuses it"
+        "the candidate is envelope-valid"
     );
     let mut led = ledger(g.clone());
-    insert_all(&mut led, &[inv, add_d]);
-    ledger_insert(&mut led, f);
-    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+    insert_all(&mut led, &[inv.clone(), add_d.clone()]);
+
+    // The member's consent is the invite/witness + author-signed member_add op; the
+    // target's admin_acceptance is reported separately. No member_acceptances entry is
+    // attached or required for an AdminAdd fence.
+    let report = inspect_fence_candidate(&led, &f);
+    assert!(report.valid, "join+promote candidate: {:?}", report.reason);
+    assert_eq!(report.eligible_signers, ids(&[&a]));
+    assert_eq!(report.required_signatures, 1);
+    assert_eq!(report.present_signers, ids(&[&a]));
+    assert_eq!(report.required_admin_acceptances, vec![dev(4)]);
+    assert_eq!(report.present_admin_acceptances, vec![dev(4)]);
+    assert!(report.missing_admin_acceptances.is_empty());
+    assert!(report.missing_signers.is_empty());
+    assert!(check_candidate_error(&led, &f).is_none());
+
+    ledger_insert(&mut led, f.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, f.id);
+    assert!(resolved.snapshot.members.contains(&dev(4)));
+    assert!(resolved.snapshot.admins.contains(&dev(4)));
 
     // Promoting an existing member while admitting another member in the same fence is
-    // allowed: only the promoted admin must already be a member.
+    // allowed too: only the promoted admin needs to be a member after folding.
     let (b, c) = (key(2), key(3));
     let g2 = genesis("Local", &[&a, &b], &[&a]);
     let inv = invite(&a, &g2, &[], 0x72, T0 + 600_000, None);
@@ -3877,6 +3936,318 @@ fn admin_add_cannot_promote_a_brand_new_member_in_the_same_fence() {
         .snapshot
         .admins
         .contains(&dev(2)));
+}
+
+#[test]
+fn admin_add_promotion_requires_the_targets_admin_acceptance() {
+    let (a, d) = (key(1), key(4));
+    let g = genesis("Local", &[&a], &[&a]);
+    let inv = invite(&a, &g, &[], 0x73, T0 + 600_000, None);
+    let add_d = add_member(&a, &d, &g, &inv, 0x73);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &d]),
+        &ids(&[&a, &d]),
+        1,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut missing = fence(
+        &g,
+        FenceReason::AdminAdd,
+        T0,
+        snap,
+        vec![inv.id.clone(), add_d.id.clone()],
+        &[&a],
+    );
+    assert!(missing.verify_envelope().is_ok());
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv, add_d]);
+
+    let report = inspect_fence_candidate(&led, &missing);
+    assert!(
+        report.valid,
+        "the body is valid; only the acceptance is missing: {:?}",
+        report.reason
+    );
+    assert_eq!(report.required_admin_acceptances, vec![dev(4)]);
+    assert!(report.present_admin_acceptances.is_empty());
+    assert_eq!(report.missing_admin_acceptances, vec![dev(4)]);
+    assert_eq!(
+        check_candidate_error(&led, &missing).map(|error| error.code),
+        Some("admin_acceptance")
+    );
+    ledger_insert(&mut led, missing.clone());
+    assert_eq!(
+        led.resolve().expect("resolve").head.id,
+        g.id,
+        "a promoted admin's missing admin_acceptance refuses the fence"
+    );
+
+    // Attaching the target's admin_acceptance makes the same fence canonical (the
+    // acceptance is outside the record id).
+    let mut accepted = missing.clone();
+    sign_admin_acceptances(&mut accepted, &[&d]);
+    assert_eq!(accepted.id, missing.id);
+    assert!(check_candidate_error(&led, &accepted).is_none());
+    ledger_insert(&mut led, accepted);
+    assert_eq!(led.resolve().expect("resolve").head.id, missing.id);
+    assert!(led
+        .resolve()
+        .expect("resolve")
+        .snapshot
+        .admins
+        .contains(&dev(4)));
+}
+
+#[test]
+fn admin_add_promotion_requires_membership_after_folding_operations() {
+    let (a, d) = (key(1), key(4));
+    let g = genesis("Local", &[&a], &[&a]);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &d]),
+        &ids(&[&a, &d]),
+        1,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    // Never admitted by the fence's operations: the snapshot claims d as member+admin, but
+    // there is no member_add and the admin_acceptance does not manufacture membership.
+    let mut no_add = fence(&g, FenceReason::AdminAdd, T0, snap.clone(), vec![], &[&a]);
+    sign_admin_acceptances(&mut no_add, &[&d]);
+    let mut led = ledger(g.clone());
+    let report = inspect_fence_candidate(&led, &no_add);
+    assert!(!report.valid);
+    assert_eq!(
+        report.reason.as_ref().map(|error| error.code),
+        Some("admin_add")
+    );
+    assert_eq!(
+        check_candidate_error(&led, &no_add).map(|error| error.code),
+        Some("admin_add")
+    );
+    ledger_insert(&mut led, no_add);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+
+    // Admitted and removed again inside the same fence: after folding, d is not a member.
+    let inv = invite(&a, &g, &[], 0x74, T0 + 600_000, None);
+    let add_d = add_member(&a, &d, &g, &inv, 0x74);
+    let rm_d = op(
+        &a,
+        &g,
+        std::slice::from_ref(&add_d.id),
+        json!({"kind": "member_remove", "device_id": dev(4)}),
+    );
+    let mut gone = fence(
+        &g,
+        FenceReason::AdminAdd,
+        T0,
+        snap,
+        vec![inv.id.clone(), add_d.id.clone(), rm_d.id.clone()],
+        &[&a],
+    );
+    sign_admin_acceptances(&mut gone, &[&d]);
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv, add_d, rm_d]);
+    let report = inspect_fence_candidate(&led, &gone);
+    assert!(!report.valid);
+    assert_eq!(
+        report.reason.as_ref().map(|error| error.code),
+        Some("admin_add")
+    );
+    assert_eq!(
+        check_candidate_error(&led, &gone).map(|error| error.code),
+        Some("admin_add")
+    );
+    ledger_insert(&mut led, gone);
+    assert_eq!(led.resolve().expect("resolve").head.id, g.id);
+}
+
+#[test]
+fn admin_add_promotion_requires_valid_member_consent() {
+    let (a, b, c, d) = (key(1), key(2), key(3), key(4));
+    let g = genesis("Local", &[&a], &[&a]);
+    let inv = invite(&a, &g, &[], 0x75, T0 + 600_000, None);
+    let snap = snapshot(
+        "Local",
+        &ids(&[&a, &d]),
+        &ids(&[&a, &d]),
+        1,
+        &anchor_pub(),
+        default_policy(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    // Structurally valid member_add ops with a bad witness: one signed by non-admin b, one
+    // bound to another device c but submitted by d. Both are rejected invalid_witness, the
+    // invite is not consumed and stays live, and a fence citing either is refused.
+    let non_admin_witness = op(
+        &d,
+        &g,
+        std::slice::from_ref(&inv.id),
+        json!({
+            "kind": "member_add",
+            "invite_id": inv.id,
+            "witness": witness(&b, &g, &inv.id, 0x75, &d),
+        }),
+    );
+    let wrong_binding = op(
+        &d,
+        &g,
+        std::slice::from_ref(&inv.id),
+        json!({
+            "kind": "member_add",
+            "invite_id": inv.id,
+            "witness": witness(&a, &g, &inv.id, 0x75, &c),
+        }),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(
+        &mut led,
+        &[
+            inv.clone(),
+            non_admin_witness.clone(),
+            wrong_binding.clone(),
+        ],
+    );
+    let state = live(&led, T0 + 100);
+    assert_eq!(
+        state
+            .rejected_ops
+            .get(&non_admin_witness.id)
+            .map(String::as_str),
+        Some("invalid_witness")
+    );
+    assert_eq!(
+        state
+            .rejected_ops
+            .get(&wrong_binding.id)
+            .map(String::as_str),
+        Some("invalid_witness")
+    );
+    let view = state.invites.get(&inv.id).expect("invite view");
+    assert!(view.used_by.is_none());
+    assert!(view.consumed_by.is_none());
+    assert!(view.is_live(T0 + 100));
+
+    for (label, bad_op) in [
+        ("non-admin witness", &non_admin_witness),
+        ("wrong-device witness", &wrong_binding),
+    ] {
+        let mut bad = fence(
+            &g,
+            FenceReason::AdminAdd,
+            T0,
+            snap.clone(),
+            vec![inv.id.clone(), bad_op.id.clone()],
+            &[&a],
+        );
+        sign_admin_acceptances(&mut bad, &[&d]);
+        assert!(
+            bad.verify_envelope().is_ok(),
+            "{label}: candidate raises no envelope error"
+        );
+        let error = check_candidate_error(&led, &bad).expect("bad member consent must be refused");
+        assert_eq!(error.code, "invalid_operation", "{label}: {error:?}");
+        assert!(
+            error.detail.contains("invalid_witness"),
+            "{label}: {error:?}"
+        );
+        let report = inspect_fence_candidate(&led, &bad);
+        assert!(!report.valid, "{label}");
+        assert_eq!(
+            report.reason.as_ref().map(|error| error.code),
+            Some("invalid_operation"),
+            "{label}"
+        );
+        ledger_insert(&mut led, bad);
+        assert_eq!(
+            led.resolve().expect("resolve").head.id,
+            g.id,
+            "{label}: fence is not accepted"
+        );
+    }
+
+    // A member_add payload missing its witness, or carrying a malformed witness, cannot be
+    // signed into a storable op at all (author signature alone is not consent).
+    let missing_witness = OpRecord::sign(
+        &d,
+        &g.group_id,
+        &g.id,
+        std::slice::from_ref(&inv.id),
+        json!({"kind": "member_add", "invite_id": inv.id}),
+    );
+    assert_eq!(
+        missing_witness.expect_err("missing witness").code,
+        "invalid_op_body"
+    );
+    let malformed_witness = OpRecord::sign(
+        &d,
+        &g.group_id,
+        &g.id,
+        std::slice::from_ref(&inv.id),
+        json!({
+            "kind": "member_add",
+            "invite_id": inv.id,
+            "witness": {"signer": "zz", "sig": "00"},
+        }),
+    );
+    assert_eq!(
+        malformed_witness.expect_err("malformed witness").code,
+        "invalid_witness"
+    );
+
+    // Bad member_add author signature: insert_op refuses it, so a fence citing that op is
+    // pending (not accepted) until the genuine author-signed op arrives, then re-folds.
+    let add_d = add_member(&a, &d, &g, &inv, 0x75);
+    let mut bad_sig = add_d.clone();
+    bad_sig.sig = "00".repeat(64);
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[inv.clone()]);
+    assert_eq!(
+        led.insert_op(bad_sig)
+            .expect_err("bad author signature")
+            .code,
+        "bad_signature"
+    );
+    assert!(!led.ops().iter().any(|stored| stored.id == add_d.id));
+    let mut pending = fence(
+        &g,
+        FenceReason::AdminAdd,
+        T0,
+        snap.clone(),
+        vec![inv.id.clone(), add_d.id.clone()],
+        &[&a],
+    );
+    sign_admin_acceptances(&mut pending, &[&d]);
+    let report = inspect_fence_candidate(&led, &pending);
+    assert!(!report.valid);
+    assert_eq!(
+        report.reason.as_ref().map(|error| error.code),
+        Some("pending_operations")
+    );
+    assert_eq!(
+        check_candidate_error(&led, &pending).map(|error| error.code),
+        Some("pending_operations")
+    );
+    ledger_insert(&mut led, pending.clone());
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, g.id);
+    assert!(resolved.pending_fences.contains(&pending.id));
+
+    // The genuine author-signed member_add arrives: the pending fence re-folds and wins.
+    insert_all(&mut led, &[add_d]);
+    let resolved = led.resolve().expect("resolve");
+    assert_eq!(resolved.head.id, pending.id);
+    assert!(resolved.snapshot.members.contains(&dev(4)));
+    assert!(resolved.snapshot.admins.contains(&dev(4)));
 }
 
 // ---------------------------------------------------------------------------
