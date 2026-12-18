@@ -37,15 +37,13 @@
 //! dial and the served route binding are unconditional (rollback is the previous signed release).
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::task::JoinHandle;
 
 use summrise_core::mesh::backoff;
@@ -60,11 +58,19 @@ use summrise_protocol::route::{
 
 use crate::config::{Config, MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG};
 use crate::identity;
-use crate::mcp::{Arrival, Caller, DeviceServer};
+use crate::mcp::{Arrival, DeviceServer};
 use crate::remote::{self, RemoteFrame, RouteDoor};
 
 pub(crate) mod read;
 pub(crate) mod stream;
+
+mod answer;
+mod dial_slot;
+mod group_bridge;
+
+pub(crate) use answer::*;
+pub(crate) use dial_slot::*;
+pub(crate) use group_bridge::*;
 
 /// How long one authenticated QUIC handshake may take before the connection is closed.
 ///
@@ -481,6 +487,7 @@ impl Dialer {
     }
 
     /// Whether the second session has been joined. `false` after a disabled or refused dial.
+    #[cfg(test)] // test-only dial seam; no production caller
     pub(crate) fn has_session(&self) -> bool {
         self.session.is_some()
     }
@@ -497,6 +504,7 @@ impl Dialer {
     /// device's peer id, its target against this device's, its expiry, and its one-shot id. Only
     /// then is the ingress row written and the second session opened. The caller makes no
     /// authorization decision: `mcp` runs at the target, under the target's one admission pass.
+    #[cfg(test)] // test-only dial seam; production entries use dial_*_for_entry
     pub(crate) async fn dial(
         &mut self,
         route: &RouteGrantEnvelope,
@@ -525,6 +533,7 @@ impl Dialer {
     /// The route is the same routing fact and the checks are the same; only the authority member
     /// of the frame differs. The credential is forwarded unchanged: the target runs its one
     /// admission pass, its one `authorize` and its one audit pair, exactly as for a grant.
+    #[cfg(test)] // test-only dial seam; production entries use dial_principal_for_entry
     pub(crate) async fn dial_principal(
         &mut self,
         route: &RouteGrantEnvelope,
@@ -732,6 +741,7 @@ impl Dialer {
     /// chunk, a pre-open refusal arrives as a `Kind::Res` error frame on the read
     /// half (the unary answer's shape), and a quiet-but-admitted stream simply
     /// sends nothing yet — the same no-ack open the retired console stream opener made.
+    #[cfg(test)] // test-only dial seam; production entries use dial_stream_*_for_entry
     pub(crate) async fn dial_stream(
         &mut self,
         route: &RouteGrantEnvelope,
@@ -1059,314 +1069,6 @@ impl Dialer {
     }
 }
 
-/// The one authority a dialed frame carries: today's console grant, or the portable principal
-/// credential a browser entry forwards. Exactly one is ever present.
-enum CallAuthority {
-    /// The console-signed capability grant (the shipped path).
-    Grant(summrise_core::grant::GrantEnvelope),
-    /// The portable principal credential (P5-5's entry node forwards it unchanged). Boxed: it is
-    /// several times the grant's size and travels once per call.
-    Principal(Box<summrise_protocol::PrincipalCredential>),
-}
-
-impl CallAuthority {
-    /// The frame member this authority travels as, with its wire value.
-    ///
-    /// A serialization failure is the dial's own `UnexpectedAnswer`: the caller never sent a
-    /// malformed authority, so nothing about the peer's answer is involved.
-    fn member(self) -> Result<(&'static str, Value), DialError> {
-        match self {
-            CallAuthority::Grant(grant) => Ok((
-                "grant",
-                serde_json::to_value(grant).map_err(|_| DialError::UnexpectedAnswer)?,
-            )),
-            CallAuthority::Principal(principal) => Ok((
-                "principal",
-                serde_json::to_value(*principal).map_err(|_| DialError::UnexpectedAnswer)?,
-            )),
-        }
-    }
-}
-/// The shared slot a serving session publishes its dial handle into, per join generation.
-///
-/// `run` takes the session's [`ServeHalf`] first, moves the session into a
-/// [`DialHandle`] and publishes it here with a fresh generation on every re-join;
-/// when that session stops serving, `run` clears the handle (generation kept):
-/// a `None` handle is the dead-session signal a reader must refuse on, because
-/// the generation alone cannot distinguish live from dead between publishes.
-/// a reader (the entry target path) compares generations and drops channels
-/// dialed under an older one, because that session is dead.
-#[derive(Clone, Default)]
-pub(crate) struct DialSlot {
-    inner: Arc<Mutex<DialSlotInner>>,
-}
-
-#[derive(Default)]
-struct DialSlotInner {
-    generation: u64,
-    handle: Option<DialHandle>,
-}
-
-impl DialSlot {
-    pub(crate) fn new() -> DialSlot {
-        DialSlot::default()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, DialSlotInner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Publish `handle` as the dial handle of `generation`, replacing any older one.
-    pub(crate) fn publish(&self, generation: u64, handle: DialHandle) {
-        let mut inner = self.lock();
-        inner.generation = generation;
-        inner.handle = Some(handle);
-    }
-
-    /// Drop the current handle without advancing the generation: the session that
-    /// published it has stopped serving, so a reader must not dial it as if live.
-    /// The generation is retained so the next publish is still strictly newer.
-    pub(crate) fn clear(&self) {
-        let mut inner = self.lock();
-        inner.handle = None;
-    }
-
-    /// The current generation and dial handle, if a session has joined.
-    #[allow(dead_code)] // the entry target reader lands with C3-5 S3; this slice is the publish side
-    pub(crate) fn snapshot(&self) -> (u64, Option<DialHandle>) {
-        let inner = self.lock();
-        (inner.generation, inner.handle.clone())
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The process-level group-host hook
-// ---------------------------------------------------------------------------------------------
-//
-// Group control RPC rides the same mesh channel as every other frame, in its own namespace:
-// `{"group":{"op":"...","params":{...},"id":<u64>}}`. A group host is built by `http::serve`
-// from the opened hub runtime and installed here; `handle_channel` consults the hook for every
-// inbound frame whose payload names `group`, BEFORE the stream/MCP admission path. A device
-// that is not a group host (and any test that installs no host) answers the closed
-// `group_disabled` envelope and never forwards the frame to `remote::admit` or the MCP server.
-
-/// The closed code a device without a group host answers. Not a group-core op code: the group
-/// core never runs on a non-host, so the mesh layer owns this refusal.
-pub(crate) const GROUP_DISABLED: &str = "group_disabled";
-
-/// What one group-frame dispatch may borrow: a boxed future, like [`crate::group::GroupMcpFuture`].
-pub(crate) type GroupHostFuture<'a> = Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
-
-/// The process-level group-host hook.
-///
-/// Implemented for the real [`crate::group::GroupHost`] (the only production implementation) and
-/// by test doubles that exercise the transport without a control store. The trait exists so the
-/// mesh interception path and its tests do not grow a second copy of the host's admission rules.
-#[allow(dead_code)] // the local-admin arm is consumed by group-device's /api/group/* proxy
-pub(crate) trait GroupHostBridge: Send + Sync {
-    /// Answer one raw group request (`{"group":{"op","params","id"}}`) as the mesh-authenticated
-    /// `peer_id`: the peer is the channel's authenticated key, never a payload field.
-    ///
-    /// Returns the complete raw response envelope `{"group":{...}}`.
-    fn group_rpc<'a>(&'a self, peer_id: &'a str, request: &'a Value) -> GroupHostFuture<'a>;
-
-    /// Answer the same raw request as the hub's local admin (the hub machine's own page). This
-    /// is an in-process call; it never reaches the mesh.
-    fn group_local_admin<'a>(&'a self, request: &'a Value) -> GroupHostFuture<'a>;
-}
-
-/// The real host over the group core: the mesh-authenticated peer id is passed through untouched.
-impl GroupHostBridge for crate::group::GroupHost {
-    fn group_rpc<'a>(&'a self, peer_id: &'a str, request: &'a Value) -> GroupHostFuture<'a> {
-        Box::pin(async move {
-            match self.handle_rpc(peer_id, request).await {
-                Some(reply) => reply,
-                // `handle_rpc` answers every payload with a top-level `group` key; only a
-                // non-group payload is `None`, which this path never sends.
-                None => group_error_payload(
-                    "",
-                    0,
-                    crate::group::codes::INVALID_REQUEST,
-                    "the payload carries no group object",
-                ),
-            }
-        })
-    }
-
-    fn group_local_admin<'a>(&'a self, request: &'a Value) -> GroupHostFuture<'a> {
-        Box::pin(async move { self.handle_local_admin(request).await })
-    }
-}
-
-/// The installed host bridge, or `None` when this process serves no group RPC.
-fn group_host_slot() -> &'static RwLock<Option<Arc<dyn GroupHostBridge>>> {
-    static SLOT: OnceLock<RwLock<Option<Arc<dyn GroupHostBridge>>>> = OnceLock::new();
-    SLOT.get_or_init(|| RwLock::new(None))
-}
-
-/// The installed concrete host (for the hub's local routes). Kept beside the bridge because an
-/// `Arc<dyn GroupHostBridge>` cannot be downcast to `Arc<GroupHost>` without a second allocation.
-fn group_host_typed_slot() -> &'static RwLock<Option<Arc<crate::group::GroupHost>>> {
-    static SLOT: OnceLock<RwLock<Option<Arc<crate::group::GroupHost>>>> = OnceLock::new();
-    SLOT.get_or_init(|| RwLock::new(None))
-}
-
-/// Install the process's group host. Called by `http::serve` on hub boot before the entry
-/// serves; a later call replaces the host (tests reinstall between fixtures).
-pub(crate) fn install_group_host(host: Arc<crate::group::GroupHost>) {
-    *group_host_typed_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&host));
-    install_group_host_bridge(host);
-}
-
-/// Install a bridge (the test seam; production uses [`install_group_host`]).
-pub(crate) fn install_group_host_bridge(host: Arc<dyn GroupHostBridge>) {
-    *group_host_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(host);
-}
-
-/// Forget the installed group host (test reset). Production never calls this: a hub keeps its
-/// host for the life of the process.
-#[cfg(test)]
-pub(crate) fn clear_group_host() {
-    *group_host_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-    *group_host_typed_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
-/// The installed group host (the hub's own local-admin target), if one is installed.
-#[allow(dead_code)] // group-device's local group routes read this (slice 2c)
-pub(crate) fn installed_group_host() -> Option<Arc<crate::group::GroupHost>> {
-    group_host_typed_slot()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-}
-
-/// The installed group-host bridge, if one is installed.
-pub(crate) fn installed_group_host_bridge() -> Option<Arc<dyn GroupHostBridge>> {
-    group_host_slot()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-}
-
-/// Dispatch a raw group request as the hub's local admin, in-process.
-///
-/// `request` is `{"group":{"op","params","id"}}`; the answer is the host's raw
-/// `{"group":{"ok",...}}` envelope. `None` means this process serves no group host (a plain
-/// device, or a hub whose group store failed to open). The hub's own local page (group-device's
-/// `/api/group/*` routes) calls this instead of dialing the mesh to itself.
-#[allow(dead_code)] // group-device's local group routes call this (slice 2c)
-pub(crate) async fn group_local_call(request: &Value) -> Option<Value> {
-    let host = installed_group_host_bridge()?;
-    Some(host.group_local_admin(request).await)
-}
-
-/// The closed group error envelope for a frame the host did not answer.
-fn group_error_payload(op: &str, id: u64, code: &str, message: &str) -> Value {
-    json!({
-        "group": {
-            "ok": false,
-            "op": op,
-            "id": id,
-            "error": { "code": code, "message": message },
-        }
-    })
-}
-
-/// The `op`/`id` a malformed group frame still carries back, when it names them: the same
-/// reading the group core's [`crate::group::proto::parse_request`] does for its error envelope.
-fn group_frame_meta(payload: &Value) -> (String, u64) {
-    let group = payload.get("group");
-    let op = group
-        .and_then(|group| group.get("op"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let id = group
-        .and_then(|group| group.get("id"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    (op, id)
-}
-
-/// Whether a frame belongs to the group namespace: any top-level `"group"` key.
-///
-/// The key decides, never the value: a malformed or mixed payload (`{"group":..,"mcp":..}`) is
-/// still intercepted and refused as a group error, so it can never slip into stream or MCP
-/// admission under a second member.
-fn is_group_payload(payload: &Value) -> bool {
-    crate::group::is_group_frame(payload)
-}
-
-/// Dispatch one group frame to the installed host, or answer a closed group error.
-///
-/// This function is the only thing `handle_channel` calls for a group frame: it never touches
-/// streams, `remote::admit`, the MCP server, the audit log or the nonce log. A frame that mixes
-/// `group` with any other top-level member (`mcp`, `grant`, `control`, `route`, ...) is refused
-/// as `invalid_request` before any host code runs; a well-formed group frame is answered by the
-/// host, which owns the op table and every membership/role rule; a device with no installed host
-/// answers `group_disabled`. The host may itself answer `invalid_request` for a malformed group
-/// object (the same stable code the group core uses on the local-admin path).
-async fn answer_group_frame(peer: &str, payload: &Value) -> Value {
-    let (op, id) = group_frame_meta(payload);
-    let Some(object) = payload.as_object() else {
-        return group_error_payload(
-            &op,
-            id,
-            crate::group::codes::INVALID_REQUEST,
-            "a group frame is a JSON object",
-        );
-    };
-    // The group namespace claims the frame only when `group` is the single top-level member:
-    // a frame carrying a call, grant, control fact or route beside it is neither a group request
-    // nor an MCP request, and is refused here before any host or admission branch sees it.
-    if object.len() != 1 {
-        return group_error_payload(
-            &op,
-            id,
-            crate::group::codes::INVALID_REQUEST,
-            "a group frame carries only the group object",
-        );
-    }
-    let Some(host) = installed_group_host_bridge() else {
-        return group_error_payload(
-            &op,
-            id,
-            GROUP_DISABLED,
-            "this device does not serve group RPC",
-        );
-    };
-    let reply = host.group_rpc(peer, payload).await;
-    // A host is expected to answer with the group envelope; never emit an unshaped payload on
-    // the group namespace (a bug becomes a closed error, never a corrupt frame).
-    if reply.get("group").is_none() {
-        return group_error_payload(
-            &op,
-            id,
-            "group_internal",
-            "the group host returned no group envelope",
-        );
-    }
-    reply
-}
-
-/// Dispatch one hostless group frame to the process-level hostless node. The peer is the
-/// mesh-authenticated channel identity; a device with no installed hostless node answers a
-/// closed `hostless_unavailable` envelope. Never touches streams, `remote::admit`, the MCP
-/// server, the audit log or the legacy group host.
-async fn answer_hostless_frame(peer: &str, payload: &Value) -> Value {
-    crate::group::hostless::handle_mesh_frame(peer, payload).await
-}
-
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
 ///
 /// `device_id` is the id a frame's grant must name: this device's peer id.
@@ -1661,361 +1363,6 @@ async fn handle_channel(
     for (_, (handle, _)) in producers {
         let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
     }
-}
-
-/// How long a cancelled asynchronous tool gets to stop cleanly (e.g. `runs.exec` killing its
-/// process group and returning its structured cancel) before the target answers anyway. The class
-/// table leaves 5 s between the tool budget and the gateway's answer wait; 2 s fits inside it.
-const CANCEL_GRACE: Duration = Duration::from_secs(2);
-
-/// The in-flight forwarded calls on one served mesh session, keyed by their 32-hex trace, so an
-/// explicit cancel frame (or a test) can reach the running call's [`remote::CallControl`].
-#[derive(Default)]
-struct CallRegistry {
-    calls: Mutex<HashMap<String, remote::CallControl>>,
-}
-
-impl CallRegistry {
-    fn insert(&self, trace: &str, control: remote::CallControl) {
-        if let Ok(mut calls) = self.calls.lock() {
-            calls.insert(trace.to_owned(), control);
-        }
-    }
-
-    fn remove(&self, trace: &str) {
-        if let Ok(mut calls) = self.calls.lock() {
-            calls.remove(trace);
-        }
-    }
-
-    /// Cancel the call with `trace`; returns whether a live call was found. A finished or unknown
-    /// trace is `false`, never an error.
-    fn cancel(&self, trace: &str, reason: remote::CancelReason) -> bool {
-        let control = self
-            .calls
-            .lock()
-            .ok()
-            .and_then(|calls| calls.get(trace).cloned());
-        match control {
-            Some(control) => {
-                control.cancel(reason);
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-/// Wait until the caller's mesh channel reports closed; pending forever when there is no channel
-/// watcher (the direct test seam).
-async fn channel_closed(closed: Option<&mut tokio::sync::watch::Receiver<bool>>) {
-    match closed {
-        Some(receiver) => {
-            while receiver.changed().await.is_ok() {
-                if *receiver.borrow() {
-                    return;
-                }
-            }
-        }
-        None => std::future::pending::<()>().await,
-    }
-}
-
-/// Admit one request frame's grant and run its request, or answer the refusal.
-///
-/// `None` means the payload was not a remote frame at all, so there is nothing to correlate an
-/// answer with; the connection stays open for the next frame. This is the test seam; the served
-/// channel calls [`answer_inner`] with its close watcher and in-flight registry.
-async fn answer(
-    server: &DeviceServer,
-    key: &VerifyingKey,
-    device_id: &str,
-    peer: &str,
-    payload: &Value,
-    route: Option<&RouteDoor<'_>>,
-    principal: Option<&remote::PrincipalDoor<'_>>,
-) -> Option<Value> {
-    answer_inner(
-        server, key, device_id, peer, payload, route, principal, None, None,
-    )
-    .await
-}
-
-/// [`answer`] with the served channel's close watcher and in-flight call registry (O10).
-#[allow(clippy::too_many_arguments)]
-async fn answer_inner(
-    server: &DeviceServer,
-    key: &VerifyingKey,
-    device_id: &str,
-    peer: &str,
-    payload: &Value,
-    route: Option<&RouteDoor<'_>>,
-    principal: Option<&remote::PrincipalDoor<'_>>,
-    calls: Option<&Arc<CallRegistry>>,
-    mut closed: Option<&mut tokio::sync::watch::Receiver<bool>>,
-) -> Option<Value> {
-    let admission_started = Instant::now();
-    let frame: RemoteFrame = match serde_json::from_value(payload.clone()) {
-        Ok(frame) => frame,
-        Err(error) => {
-            eprintln!("summrise-device: a mesh peer sent a malformed frame: {error}");
-            return None;
-        }
-    };
-
-    let request_id = frame
-        .mcp
-        .as_ref()
-        .and_then(|mcp| mcp.get("id"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let tool = frame
-        .mcp
-        .as_ref()
-        .and_then(remote::requested_tool)
-        .map(str::to_owned);
-
-    let admitted = match remote::admit_mesh(
-        &frame,
-        device_id,
-        Some(key),
-        crate::http::now_ms(),
-        server.nonces(),
-        principal,
-        route,
-        Some(&remote::PeerDoor {
-            peer,
-            revocations: server.revocations(),
-        }),
-    ) {
-        Ok(envelope) => envelope,
-        Err(refusal) => {
-            server
-                .audit_refused(
-                    tool.as_deref().unwrap_or("(unknown)"),
-                    refusal.detail(),
-                    Arrival::Mesh,
-                    Some(peer),
-                )
-                .await;
-            return Some(json!({
-                "id": frame.id,
-                "error": remote::jsonrpc_error(
-                    request_id,
-                    remote::GRANT_REFUSAL_CODE,
-                    refusal.message(),
-                ),
-            }));
-        }
-    };
-
-    // A verified control-only fact confirmed the pin and is not a call: return no answer, no
-    // refusal audit row and no journal row (M5 P7, D3). A forged or broken fact never reaches
-    // here: admission returned `BadSignature` and the refusal path above answers and audits.
-    //
-    // The fact never teaches the group host's peer id. A control fact is replayable and is
-    // delivered to every registered member, and the mesh channel only proves which peer sent
-    // this copy; the sender is not bound to the hub identity. Deriving `host_peer_id` from the
-    // sender would let any member replay the fact to a member that has not configured a host yet
-    // and become its "host", receiving the fleet bearer in `/mcp/all` forwards and the page's
-    // tool calls. The address is set only by an explicit join (`POST /api/group/join`) or by an
-    // upgrade-seeded `group-client.json`.
-    if matches!(admitted, remote::Admitted::Control) {
-        return None;
-    }
-    // S4b: the one internal unary read route (`journal.read`/`journal.day`/`journal.get`) runs
-    // after the same admission pass as every mesh call, before any MCP dispatch. A read is a
-    // grant-authority internal route: a token- or principal-admitted frame is refused (one deny
-    // pair) rather than allowed to reach the capability without a grant.
-    if payload.get(read::READ_MEMBER).is_some() {
-        if !matches!(admitted, remote::Admitted::Grant(_)) {
-            server
-                .audit_refused(
-                    tool.as_deref().unwrap_or("(unknown)"),
-                    "read_requires_grant",
-                    Arrival::Mesh,
-                    Some(peer),
-                )
-                .await;
-            return Some(json!({
-                "id": frame.id,
-                "error": remote::jsonrpc_error(
-                    request_id,
-                    remote::GRANT_REFUSAL_CODE,
-                    "a read frame needs a grant and route",
-                ),
-            }));
-        }
-        return Some(read::answer(server, peer, &frame, payload).await);
-    }
-
-    let caller = match &admitted {
-        remote::Admitted::Grant(envelope) => Caller::Granted {
-            grant: &envelope.grant,
-            arrival: Arrival::Mesh,
-            peer: Some(peer),
-            trace: frame.trace.as_deref(),
-        },
-        remote::Admitted::Token(scope) => Caller::Console {
-            token_id: &scope.token_id,
-            scopes: &scope.scopes,
-            allow_destructive: scope.allow_destructive,
-            arrival: Arrival::Mesh,
-            trace: frame.trace.as_deref(),
-        },
-        remote::Admitted::Principal(principal) => Caller::Principal {
-            principal,
-            arrival: Arrival::Mesh,
-            trace: frame.trace.as_deref(),
-        },
-        remote::Admitted::Control => unreachable!("control-only frames returned above"),
-    };
-    let Some(mcp) = frame.mcp.as_ref() else {
-        // The mesh carries MCP exchanges only; a frame without one is malformed for this transport.
-        return None;
-    };
-    let admission_ms = elapsed_ms(admission_started);
-    // The target-side deadline/cancel control (O10). The gateway's answer-wait end rides in the
-    // frame; an older gateway sends none and the class budget is derived from the request. The
-    // tool budget inside the target is always below the gateway's wait, so a structured
-    // timeout/cancel reaches the gateway before it would give up — never a 502 while the tool runs.
-    let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-    let frame_deadline = payload.get("deadline_ms").and_then(Value::as_u64);
-    let deadline_ms =
-        crate::entry::mcp::forward::target_execution_deadline_ms(mcp, frame_deadline, now_ms);
-    let control = remote::CallControl::new(deadline_ms);
-    let trace = frame.trace.clone().filter(|trace| !trace.is_empty());
-    if let (Some(calls), Some(trace)) = (calls, trace.as_deref()) {
-        calls.insert(trace, control.clone());
-    }
-    let execute_started = Instant::now();
-    let tool_started;
-    let response = if let Some(reason) = control.reason().or_else(|| {
-        control
-            .deadline_passed(now_ms)
-            .then_some(remote::CancelReason::Deadline)
-    }) {
-        // The deadline passed before the tool started (or a cancel beat the dispatch): refuse
-        // honestly without running anything.
-        tool_started = false;
-        remote::cancelled_answer(
-            mcp,
-            tool.as_deref(),
-            trace.as_deref(),
-            device_id,
-            reason,
-            false,
-            json!({ "tool_started": false }),
-        )
-    } else {
-        // Arm the deadline timer: one sleep until the target's tool deadline, then cancel.
-        let timer = {
-            let control = control.clone();
-            let wait = Duration::from_millis(deadline_ms.saturating_sub(now_ms));
-            tokio::spawn(async move {
-                tokio::time::sleep(wait).await;
-                control.cancel(remote::CancelReason::Deadline);
-            })
-        };
-        let handle = server.handle_controlled(mcp, caller, Some(control.clone()));
-        tokio::pin!(handle);
-        let mut finished: Option<Value> = None;
-        let mut cancel_reason: Option<remote::CancelReason> = None;
-        tokio::select! {
-            response = &mut handle => finished = Some(response),
-            reason = control.cancelled() => cancel_reason = Some(reason),
-            _ = channel_closed(closed.as_deref_mut()) => {
-                control.cancel(remote::CancelReason::CallerDisconnected);
-                cancel_reason = Some(remote::CancelReason::CallerDisconnected);
-            }
-        }
-        if let Some(reason) = cancel_reason {
-            // Give the tool a bounded grace to stop cleanly: `runs.exec` kills its process group
-            // and returns its structured cancel with the run id; a tool that cannot stop is
-            // answered with the structured timeout/cancel below while it is dropped.
-            match tokio::time::timeout(CANCEL_GRACE, &mut handle).await {
-                Ok(response) => finished = Some(response),
-                Err(_) => {
-                    let _ = reason;
-                }
-            }
-        }
-        timer.abort();
-        tool_started = true;
-        match finished {
-            Some(response) => response,
-            None => {
-                let reason = control.reason().unwrap_or(remote::CancelReason::Deadline);
-                remote::cancelled_answer(
-                    mcp,
-                    tool.as_deref(),
-                    trace.as_deref(),
-                    device_id,
-                    reason,
-                    true,
-                    json!({ "tool_started": true }),
-                )
-            }
-        }
-    };
-    let execute_ms = elapsed_ms(execute_started);
-    let encode_started = Instant::now();
-    // The answer is serialized once more when the mesh frame is written; measuring one encoding
-    // pass keeps the stage honest without changing the wire.
-    let _ = serde_json::to_vec(&response);
-    let encode_ms = elapsed_ms(encode_started);
-    if let (Some(calls), Some(trace)) = (calls, trace.as_deref()) {
-        calls.remove(trace);
-    }
-    if let Some(trace) = trace.as_deref() {
-        let outcome = response.get("result").or_else(|| response.get("error"));
-        let code = outcome
-            .and_then(|outcome| outcome.get("structuredContent"))
-            .and_then(|data| data.get("code"))
-            .or_else(|| {
-                outcome
-                    .and_then(|outcome| outcome.get("data"))
-                    .and_then(|data| data.get("code"))
-            })
-            .and_then(Value::as_str);
-        let cause = match code {
-            Some("timeout") => Some("timeout"),
-            Some("cancelled") => Some("cancelled"),
-            _ => None,
-        };
-        server
-            .record_target_stage(&crate::entry::audit::McpStageRow {
-                ts_ms: crate::http::now_ms(),
-                kind: crate::entry::audit::MCP_STAGE_KIND,
-                side: "target",
-                trace,
-                target: Some(device_id),
-                tool: tool.as_deref(),
-                status: 200,
-                cause,
-                may_have_run: Some(tool_started),
-                total_ms: admission_ms
-                    .saturating_add(execute_ms)
-                    .saturating_add(encode_ms),
-                admission_ms: Some(admission_ms),
-                execute_ms: Some(execute_ms),
-                encode_ms: Some(encode_ms),
-                auth_ms: None,
-                lookup_ms: None,
-                prepare_ms: None,
-            })
-            .await;
-    }
-    if response.get("error").is_some() {
-        Some(json!({ "id": frame.id, "error": response }))
-    } else {
-        Some(json!({ "id": frame.id, "result": response }))
-    }
-}
-
-/// Milliseconds as `u64` (saturating).
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Start the mesh link: join, serve, and re-join on failure until the task is aborted.
