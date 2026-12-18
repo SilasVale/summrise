@@ -4016,6 +4016,13 @@ fn holder_label(holder: &Value, names: &Value) -> String {
         "panel" => "the panel".to_string(),
         "grant" => "a grant".to_string(),
         "mesh" => "a paired machine".to_string(),
+        // A hostless group page's caller grant. The label names the door and, when the wire
+        // holder carries one, the caller device; it is never a person. The page's TS wrapper
+        // compares `holder_id` to this tab's holder to say "this page" vs "another page tab".
+        "page" => match str_field(holder, "caller_device_id").filter(|caller| !caller.is_empty()) {
+            Some(caller) => format!("a page on {}", short_id(caller)),
+            None => "a page".to_string(),
+        },
         _ => "an unrecorded author".to_string(),
     }
 }
@@ -10354,6 +10361,11 @@ mod tests {
         assert_eq!(label(r#"{"kind":"panel"}"#), "the panel");
         assert_eq!(label(r#"{"kind":"grant"}"#), "a grant");
         assert_eq!(label(r#"{"kind":"mesh"}"#), "a paired machine");
+        assert_eq!(label(r#"{"kind":"page"}"#), "a page");
+        assert_eq!(
+            label(r#"{"kind":"page","holder_id":"page:caller:tab","caller_device_id":"abcdefghijklmnop"}"#),
+            "a page on abcdefghijkl…"
+        );
         assert_eq!(label(r#"{"kind":"future"}"#), "an unrecorded author");
     }
 
