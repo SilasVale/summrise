@@ -308,8 +308,9 @@ impl NodeStore {
         let Some(bytes) = read_private_bounded(&path, MAX_NODE_DOC_BYTES)? else {
             return Ok(NodeDocument::default());
         };
-        let document: NodeDocument = serde_json::from_slice(&bytes)
-            .map_err(|error| LocalStoreError::Corrupt(format!("node.json is not a node document: {error}")))?;
+        let document: NodeDocument = serde_json::from_slice(&bytes).map_err(|error| {
+            LocalStoreError::Corrupt(format!("node.json is not a node document: {error}"))
+        })?;
         if document.format != NODE_FORMAT {
             return Err(LocalStoreError::Corrupt(format!(
                 "unknown hostless node format {:?}",
@@ -332,8 +333,9 @@ impl NodeStore {
                 "refusing to write a node document with a foreign format/version".to_owned(),
             ));
         }
-        let bytes = serde_json::to_vec(document)
-            .map_err(|error| LocalStoreError::Corrupt(format!("cannot encode node.json: {error}")))?;
+        let bytes = serde_json::to_vec(document).map_err(|error| {
+            LocalStoreError::Corrupt(format!("cannot encode node.json: {error}"))
+        })?;
         if bytes.len() as u64 > MAX_NODE_DOC_BYTES {
             return Err(LocalStoreError::Corrupt(
                 "node.json would exceed its size bound".to_owned(),
@@ -348,8 +350,9 @@ impl NodeStore {
         let Some(bytes) = read_private_bounded(&path, MAX_PRESENCE_DOC_BYTES)? else {
             return Ok(PresenceDocument::default());
         };
-        let document: PresenceDocument = serde_json::from_slice(&bytes)
-            .map_err(|error| LocalStoreError::Corrupt(format!("presence.json is malformed: {error}")))?;
+        let document: PresenceDocument = serde_json::from_slice(&bytes).map_err(|error| {
+            LocalStoreError::Corrupt(format!("presence.json is malformed: {error}"))
+        })?;
         if document.format != PRESENCE_FORMAT {
             return Err(LocalStoreError::Corrupt(format!(
                 "unknown hostless presence format {:?}",
@@ -367,8 +370,9 @@ impl NodeStore {
 
     /// Atomically replace `presence.json`.
     pub fn save_presence(&self, document: &PresenceDocument) -> Result<(), LocalStoreError> {
-        let bytes = serde_json::to_vec(document)
-            .map_err(|error| LocalStoreError::Corrupt(format!("cannot encode presence.json: {error}")))?;
+        let bytes = serde_json::to_vec(document).map_err(|error| {
+            LocalStoreError::Corrupt(format!("cannot encode presence.json: {error}"))
+        })?;
         if bytes.len() as u64 > MAX_PRESENCE_DOC_BYTES {
             return Err(LocalStoreError::Corrupt(
                 "presence.json would exceed its size bound".to_owned(),

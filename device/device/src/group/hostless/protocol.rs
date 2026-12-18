@@ -452,13 +452,18 @@ pub fn build_invite_token(
 
 /// Canonical 64-hex record id: exactly 32 lowercase hex bytes.
 pub fn is_hex_id(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Canonical 128-bit invite code: 32 lowercase hex characters.
 pub fn is_invite_code_hex(text: &str) -> bool {
     text.len() == INVITE_CODE_HEX_LEN
-        && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// SHA-256 of an invite code string's bytes, lowercase hex (the replicated hash).
@@ -499,7 +504,9 @@ pub fn parse_invite_link(text: &str) -> Result<ParsedInvite, HostlessError> {
     if let Some(rest) = text.strip_prefix(INVITE_TOKEN_PREFIX) {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(rest.trim())
-            .map_err(|_| HostlessError::new("invalid_invite", "the invite token is not base64url"))?;
+            .map_err(|_| {
+                HostlessError::new("invalid_invite", "the invite token is not base64url")
+            })?;
         if bytes.len() > MAX_INVITE_URI_BYTES {
             return Err(HostlessError::new(
                 "invalid_invite",
@@ -575,12 +582,14 @@ pub fn parse_invite_link(text: &str) -> Result<ParsedInvite, HostlessError> {
             _ => {}
         }
     }
-    let group_id = group_id
-        .ok_or_else(|| HostlessError::new("invalid_invite", "the invite link lacks the group id"))?;
-    let invite_id = invite_id
-        .ok_or_else(|| HostlessError::new("invalid_invite", "the invite link lacks the invite id"))?;
-    let code = code
-        .ok_or_else(|| HostlessError::new("invalid_invite", "the invite link lacks the code"))?;
+    let group_id = group_id.ok_or_else(|| {
+        HostlessError::new("invalid_invite", "the invite link lacks the group id")
+    })?;
+    let invite_id = invite_id.ok_or_else(|| {
+        HostlessError::new("invalid_invite", "the invite link lacks the invite id")
+    })?;
+    let code =
+        code.ok_or_else(|| HostlessError::new("invalid_invite", "the invite link lacks the code"))?;
     validate_parsed_invite(group_id, invite_id, code, hints)
 }
 
@@ -647,7 +656,8 @@ pub fn decode_blob(text: &str) -> Result<Value, HostlessError> {
     if bytes.len() > MAX_BLOB_BYTES {
         return Err(HostlessError::new("invalid_blob", "the blob is too large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| HostlessError::new("invalid_blob", "the blob is not JSON"))
+    serde_json::from_slice(&bytes)
+        .map_err(|_| HostlessError::new("invalid_blob", "the blob is not JSON"))
 }
 
 /// Parse the body of `POST /api/group/join`: either an invite link/token or explicit
@@ -682,10 +692,9 @@ pub fn parse_join_fields(body: &Value) -> Result<ParsedInvite, HostlessError> {
             hints: merge_hints(parsed.hints, extra),
         });
     }
-    let code = object
-        .get("code")
-        .and_then(Value::as_str)
-        .ok_or_else(|| HostlessError::new("invalid_request", "the join body needs `invite` or `code`"))?;
+    let code = object.get("code").and_then(Value::as_str).ok_or_else(|| {
+        HostlessError::new("invalid_request", "the join body needs `invite` or `code`")
+    })?;
     let code = parse_invite_code(code)?;
     let group_id = object
         .get("group_id")
@@ -800,7 +809,10 @@ pub fn verify_sync_proof(
     let nonce = proof.get("nonce").and_then(Value::as_str).unwrap_or("");
     let sig = proof.get("sig").and_then(Value::as_str).unwrap_or("");
     if !is_hex_id(device) || !is_hex_id(nonce) || sig.is_empty() {
-        return Err(HostlessError::new("invalid_request", "the sync proof is malformed"));
+        return Err(HostlessError::new(
+            "invalid_request",
+            "the sync proof is malformed",
+        ));
     }
     if ts_ms == 0 || now_ms.abs_diff(ts_ms) > 300_000 {
         return Err(HostlessError::new(
@@ -810,7 +822,10 @@ pub fn verify_sync_proof(
     }
     let payload = sync_proof_payload(group_id, genesis, ts_ms, nonce)?;
     if !verify_domain(device, sig, DOMAIN_SYNC_PROOF, &payload) {
-        return Err(HostlessError::new("invalid_request", "the sync proof signature does not verify"));
+        return Err(HostlessError::new(
+            "invalid_request",
+            "the sync proof signature does not verify",
+        ));
     }
     Ok(device.to_owned())
 }

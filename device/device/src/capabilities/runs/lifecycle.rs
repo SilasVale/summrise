@@ -193,11 +193,15 @@ impl Runs {
 
     /// The cancel reason a control reports now, if any: an explicit cancel first, then a passed
     /// deadline. `now_ms` is this device's clock.
-    fn observed_cancel(control: Option<&crate::remote::CallControl>) -> Option<crate::remote::CancelReason> {
+    fn observed_cancel(
+        control: Option<&crate::remote::CallControl>,
+    ) -> Option<crate::remote::CancelReason> {
         let control = control?;
-        control
-            .reason()
-            .or_else(|| control.deadline_passed(now_ms()).then_some(crate::remote::CancelReason::Deadline))
+        control.reason().or_else(|| {
+            control
+                .deadline_passed(now_ms())
+                .then_some(crate::remote::CancelReason::Deadline)
+        })
     }
 
     /// The blocking half of a run: reap the child (killing its process group on timeout), join the

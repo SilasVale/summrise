@@ -230,7 +230,9 @@ fn admit_page_grant(
     let (method, tool) = request_shape(&params.request)?;
 
     // Bindings: the grant is for this group, this caller and this target only.
-    if grant.group_id != view.group_id || grant.caller != peer || grant.target != view.this_device_id
+    if grant.group_id != view.group_id
+        || grant.caller != peer
+        || grant.target != view.this_device_id
     {
         return Err(invalid_grant(
             "the page grant is not bound to this group, caller and target",
@@ -295,9 +297,7 @@ fn admit_page_grant(
         .as_deref()
         .map(|name| summrise_core::registry::is_destructive(name).unwrap_or(true))
         .unwrap_or(false);
-    if destructive
-        && !(grant.allow_destructive && view.snapshot.policy.allow_member_destructive)
-    {
+    if destructive && !(grant.allow_destructive && view.snapshot.policy.allow_member_destructive) {
         return Err(DirectError::new(
             "destructive_not_permitted",
             "destructive tools are not permitted for this page call",

@@ -41,8 +41,19 @@ fn clock() -> Clock {
 struct NoPeer;
 
 impl Transport for NoPeer {
-    fn call<'a>(&'a self, _peer: &'a str, _op: &'a str, _params: Value, _budget_ms: u64) -> HostlessFuture<'a> {
-        Box::pin(async { Err(HostlessError::new("unreachable", "no peer in the review harness")) })
+    fn call<'a>(
+        &'a self,
+        _peer: &'a str,
+        _op: &'a str,
+        _params: Value,
+        _budget_ms: u64,
+    ) -> HostlessFuture<'a> {
+        Box::pin(async {
+            Err(HostlessError::new(
+                "unreachable",
+                "no peer in the review harness",
+            ))
+        })
     }
 }
 
@@ -67,7 +78,13 @@ struct FakeTransport {
 }
 
 impl Transport for FakeTransport {
-    fn call<'a>(&'a self, peer: &'a str, op: &'a str, params: Value, budget_ms: u64) -> HostlessFuture<'a> {
+    fn call<'a>(
+        &'a self,
+        peer: &'a str,
+        op: &'a str,
+        params: Value,
+        budget_ms: u64,
+    ) -> HostlessFuture<'a> {
         let net = Arc::clone(&self.net);
         let caller = self.caller.clone();
         let peer = peer.to_owned();
@@ -103,7 +120,10 @@ impl Transport for FakeTransport {
                     "self_name": null,
                 }));
             }
-            Err(HostlessError::new("unreachable", "no such peer in the review harness"))
+            Err(HostlessError::new(
+                "unreachable",
+                "no such peer in the review harness",
+            ))
         })
     }
 }
@@ -208,7 +228,10 @@ async fn b1_fence_preserves_live_ops_and_promotes_post_fence_member() {
     )
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&invite).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "invite rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "invite rejected: {r}"
+    );
     let witness = fencebuild::build_invite_witness(
         &admin_key,
         &v0.group_id,
@@ -227,9 +250,16 @@ async fn b1_fence_preserves_live_ops_and_promotes_post_fence_member() {
     )
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&add).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "member.add rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "member.add rejected: {r}"
+    );
     let v1 = view(&node).await;
-    assert!(v1.snapshot.members.contains(&join_id), "join did not apply: {:?}", v1.snapshot.members);
+    assert!(
+        v1.snapshot.members.contains(&join_id),
+        "join did not apply: {:?}",
+        v1.snapshot.members
+    );
     assert_eq!(v1.snapshot.name, "Beta");
 
     // B1: promote a member who joined after the previous fence succeeds as a proposal awaiting
@@ -238,19 +268,30 @@ async fn b1_fence_preserves_live_ops_and_promotes_post_fence_member() {
         .promote(&json!({ "device_id": join_id.clone() }), false)
         .await
         .expect("promote of a post-fence member");
-    assert_eq!(promoted["applied"], false, "promote applied without target acceptance: {promoted}");
-    assert_eq!(promoted["proposal"]["state"], "pending_acceptance", "unexpected state: {promoted}");
+    assert_eq!(
+        promoted["applied"], false,
+        "promote applied without target acceptance: {promoted}"
+    );
+    assert_eq!(
+        promoted["proposal"]["state"], "pending_acceptance",
+        "unexpected state: {promoted}"
+    );
     let proposal_id = promoted["proposal"]["proposal_id"]
         .as_str()
         .expect("proposal id")
         .to_owned();
-    node.withdraw_proposal(&proposal_id).await.expect("withdraw promotion");
+    node.withdraw_proposal(&proposal_id)
+        .await
+        .expect("withdraw promotion");
 
     // B1: an admin fence keeps the live rename and the post-fence member.
     node.compact().await.expect("compact");
     let v2 = view(&node).await;
     assert_eq!(v2.snapshot.name, "Beta", "compact reverted the live rename");
-    assert!(v2.snapshot.members.contains(&join_id), "compact dropped the post-fence member");
+    assert!(
+        v2.snapshot.members.contains(&join_id),
+        "compact dropped the post-fence member"
+    );
     assert_eq!(v2.snapshot.members, vec![admin_id.clone(), join_id.clone()]);
 }
 
@@ -282,7 +323,10 @@ async fn b1_compact_keeps_token_revocation_tombstone() {
     )
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&mint).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "mint rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "mint rejected: {r}"
+    );
     assert_eq!(view(&node).await.snapshot.tokens.len(), 1);
     // The core-correct revoke cites the mint op; without the parent the revoke races the mint
     // (see poc_b2_revoke_without_causal_parent_... and Build B evidence).
@@ -295,7 +339,10 @@ async fn b1_compact_keeps_token_revocation_tombstone() {
     )
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&revoke).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "revoke rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "revoke rejected: {r}"
+    );
     let v1 = view(&node).await;
     assert!(v1.snapshot.tokens.is_empty());
     assert_eq!(v1.snapshot.revocations.len(), 1);
@@ -347,7 +394,11 @@ async fn b1_compact_keeps_token_revocation_tombstone() {
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&remint2).unwrap()]).await;
     let rejected = r["rejected"].as_array().unwrap();
-    assert_eq!(rejected.len(), 1, "re-mint after compact was not rejected: {r}");
+    assert_eq!(
+        rejected.len(),
+        1,
+        "re-mint after compact was not rejected: {r}"
+    );
     assert_eq!(rejected[0]["code"], "token_revoked", "unexpected: {r}");
     assert_eq!(
         view(&node).await.snapshot.tokens.len(),
@@ -364,7 +415,9 @@ async fn p5_same_generation_recovery_refolds_over_admin_fence() {
     let anchor_key = device_key(0xa4);
     let anchor_id = fencebuild::device_id_of(&anchor_key);
     let node = make_single("p5-refold", admin_key.clone());
-    node.create("Alpha", &anchor_id, None).await.expect("create");
+    node.create("Alpha", &anchor_id, None)
+        .await
+        .expect("create");
     node.epoch_bump().await.expect("epoch_bump");
     let v = view(&node).await;
     assert_eq!(v.generation, 1);
@@ -378,16 +431,24 @@ async fn p5_same_generation_recovery_refolds_over_admin_fence() {
         .recovery_import(&json!({ "fence": serde_json::to_value(&recovery).unwrap() }))
         .await
         .expect("same-generation recovery import over F1");
-    assert_eq!(imported["applied"], true, "same-generation recovery not applied: {imported}");
-    assert_eq!(imported["state"], "applied", "unexpected recovery state: {imported}");
+    assert_eq!(
+        imported["applied"], true,
+        "same-generation recovery not applied: {imported}"
+    );
+    assert_eq!(
+        imported["state"], "applied",
+        "unexpected recovery state: {imported}"
+    );
     let v_after = view(&node).await;
-    assert_eq!(v_after.fence_id, recovery.id, "recovery did not become canonical");
+    assert_eq!(
+        v_after.fence_id, recovery.id,
+        "recovery did not become canonical"
+    );
     assert_eq!(v_after.snapshot.epoch, 3, "unexpected epoch: {v_after:?}");
 
     // Core re-fold: F1 at generation 1 was tentatively applied; the anchor recovery at the same
     // generation (prev = genesis) wins and becomes canonical.
-    let (genesis, _) =
-        fencebuild::build_genesis(&admin_key, "Alpha", &anchor_id, NOW).unwrap();
+    let (genesis, _) = fencebuild::build_genesis(&admin_key, "Alpha", &anchor_id, NOW).unwrap();
     let mut ledger = Ledger::new(genesis.clone()).unwrap();
     let mut f1 = fencebuild::build_fence_proposal(
         &ledger,
@@ -401,13 +462,7 @@ async fn p5_same_generation_recovery_refolds_over_admin_fence() {
     assert_eq!(ledger.resolve().unwrap().head.id, f1.id);
     let mut rsnap = genesis.snapshot.clone();
     rsnap.epoch = 3; // F1 is epoch 2; a recovery must bump the epoch
-    let core_recovery = recovery_fence(
-        &genesis.group_id,
-        &genesis.id,
-        &anchor_key,
-        rsnap,
-        1,
-    );
+    let core_recovery = recovery_fence(&genesis.group_id, &genesis.id, &anchor_key, rsnap, 1);
     ledger.insert_fence(core_recovery.clone()).unwrap();
     let resolved = ledger.resolve().unwrap();
     assert_eq!(
@@ -427,7 +482,10 @@ async fn p5_fresh_device_accepts_pending_recovery() {
     let fresh_key = device_key(0x52);
     let fresh_id = fencebuild::device_id_of(&fresh_key);
     let admin = make_single("p5-fresh-admin", admin_key);
-    admin.create("Alpha", &anchor_id, None).await.expect("create");
+    admin
+        .create("Alpha", &anchor_id, None)
+        .await
+        .expect("create");
     let v = view(&admin).await;
     let mut snapshot = v.snapshot.clone();
     snapshot.epoch += 1;
@@ -451,11 +509,16 @@ async fn p5_fresh_device_accepts_pending_recovery() {
         .await
         .expect("recovery import on fresh device");
     assert_eq!(imported["applied"], false, "unexpected import: {imported}");
-    assert_eq!(imported["state"], "awaiting_acceptance", "unexpected state: {imported}");
+    assert_eq!(
+        imported["state"], "awaiting_acceptance",
+        "unexpected state: {imported}"
+    );
     let fence_id = imported["fence_id"].as_str().expect("fence id").to_owned();
     let needs = imported["needs_acceptance_from"].as_array().expect("needs");
     assert!(
-        needs.iter().any(|row| row["id"].as_str() == Some(fresh_id.as_str())),
+        needs
+            .iter()
+            .any(|row| row["id"].as_str() == Some(fresh_id.as_str())),
         "fresh device is not asked to accept: {imported}"
     );
 
@@ -465,11 +528,23 @@ async fn p5_fresh_device_accepts_pending_recovery() {
         .recovery_accept(&fence_id)
         .await
         .expect("fresh device accepts pending recovery");
-    assert_eq!(accepted["accepted"], true, "unexpected accept response: {accepted}");
-    assert_eq!(accepted["applied"], true, "fresh recovery not applied: {accepted}");
+    assert_eq!(
+        accepted["accepted"], true,
+        "unexpected accept response: {accepted}"
+    );
+    assert_eq!(
+        accepted["applied"], true,
+        "fresh recovery not applied: {accepted}"
+    );
     let fv = view(&fresh).await;
-    assert!(fv.snapshot.members.contains(&fresh_id), "fresh device not a member: {fv:?}");
-    assert_eq!(fv.fence_id, fence_id, "recovery fence not canonical on fresh device");
+    assert!(
+        fv.snapshot.members.contains(&fresh_id),
+        "fresh device not a member: {fv:?}"
+    );
+    assert_eq!(
+        fv.fence_id, fence_id,
+        "recovery fence not canonical on fresh device"
+    );
 }
 
 /// P6: `op_sync` gates only on `group_id` + `genesis_id`; a non-member pulls the whole record set
@@ -499,7 +574,10 @@ async fn p6_nonmember_sync_is_refused() {
     )
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&mint).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "mint rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "mint rejected: {r}"
+    );
 
     let attacker_id = fencebuild::device_id_of(&device_key(0x62));
     // P6: a non-member without a signed read-only proof (and former-member evidence) is refused.
@@ -546,10 +624,14 @@ async fn p6_nonmember_sync_is_refused() {
 
     // Control: the same non-member is refused on the member-gated ops.
     assert_eq!(
-        node.handle_op(&attacker_id, "ping", &json!({ "group_id": v.group_id.clone() }))
-            .await
-            .unwrap_err()
-            .code,
+        node.handle_op(
+            &attacker_id,
+            "ping",
+            &json!({ "group_id": v.group_id.clone() })
+        )
+        .await
+        .unwrap_err()
+        .code,
         "not_member"
     );
     assert_eq!(
@@ -579,7 +661,8 @@ async fn p7_invite_state_is_not_revealed_before_code_check() {
     let invite_id = invite["invite_id"].as_str().expect("invite_id").to_owned();
     let attacker = fencebuild::device_id_of(&device_key(0x72));
     let wrong = "f".repeat(32);
-    let fetch = |id: String| json!({ "group_id": v.group_id.clone(), "invite_id": id, "code": wrong });
+    let fetch =
+        |id: String| json!({ "group_id": v.group_id.clone(), "invite_id": id, "code": wrong });
 
     let e_unknown = node
         .handle_op(&attacker, "join.fetch", &fetch("ab".repeat(32)))
@@ -602,7 +685,10 @@ async fn p7_invite_state_is_not_revealed_before_code_check() {
     )
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&revoke).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "invite revoke rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "invite revoke rejected: {r}"
+    );
     let e_revoked = node
         .handle_op(&attacker, "join.fetch", &fetch(invite_id))
         .await
@@ -611,7 +697,10 @@ async fn p7_invite_state_is_not_revealed_before_code_check() {
         e_revoked.code, "invite_invalid",
         "revoked state leaked before code verification: {e_revoked:?}"
     );
-    assert_eq!(e_live.code, e_revoked.code, "state oracle before code check");
+    assert_eq!(
+        e_live.code, e_revoked.code,
+        "state oracle before code check"
+    );
     assert_ne!(e_unknown.code, e_live.code);
 }
 
@@ -661,7 +750,11 @@ async fn p1_junk_records_do_not_consume_caps() {
             !r["rejected"].as_array().unwrap().is_empty(),
             "flood fences were not rejected: {r}"
         );
-        assert_eq!(r["accepted"]["fences"].as_u64().unwrap(), 0, "junk fences accepted: {r}");
+        assert_eq!(
+            r["accepted"]["fences"].as_u64().unwrap(),
+            0,
+            "junk fences accepted: {r}"
+        );
         total_fences += r["accepted"]["fences"].as_u64().unwrap() as usize;
     }
     assert_eq!(total_fences, 0);
@@ -696,8 +789,16 @@ async fn p1_junk_records_do_not_consume_caps() {
     let r = push(&node, vec![serde_json::to_value(&valid).unwrap()], vec![]).await;
     let rejected = r["rejected"].as_array().unwrap();
     assert!(rejected.is_empty(), "valid epoch-bump fence rejected: {r}");
-    assert_eq!(r["accepted"]["fences"].as_u64().unwrap(), 1, "valid fence not accepted: {r}");
-    assert_eq!(view(&node).await.fence_id, valid.id, "valid fence not canonical: {r}");
+    assert_eq!(
+        r["accepted"]["fences"].as_u64().unwrap(),
+        1,
+        "valid fence not accepted: {r}"
+    );
+    assert_eq!(
+        view(&node).await.fence_id,
+        valid.id,
+        "valid fence not canonical: {r}"
+    );
 
     // 1024 envelope-valid pending member.add ops (missing invite parent) fill MAX_STORED_OPS.
     let attacker_key = device_key(0x82);
@@ -712,8 +813,14 @@ async fn p1_junk_records_do_not_consume_caps() {
                     "invite_id": parent,
                     "witness": { "signer": admin_id.clone(), "sig": "ab".repeat(64) },
                 });
-                let op = OpRecord::sign(&attacker_key, &v.group_id, &v.genesis_id, &[parent], payload)
-                    .unwrap();
+                let op = OpRecord::sign(
+                    &attacker_key,
+                    &v.group_id,
+                    &v.genesis_id,
+                    &[parent],
+                    payload,
+                )
+                .unwrap();
                 serde_json::to_value(&op).unwrap()
             })
             .collect();
@@ -723,7 +830,11 @@ async fn p1_junk_records_do_not_consume_caps() {
             !r["rejected"].as_array().unwrap().is_empty(),
             "flood ops were not rejected: {r}"
         );
-        assert_eq!(r["accepted"]["ops"].as_u64().unwrap(), 0, "junk ops accepted: {r}");
+        assert_eq!(
+            r["accepted"]["ops"].as_u64().unwrap(),
+            0,
+            "junk ops accepted: {r}"
+        );
         total_ops += r["accepted"]["ops"].as_u64().unwrap() as usize;
     }
     assert_eq!(total_ops, 0);
@@ -750,8 +861,16 @@ async fn p1_junk_records_do_not_consume_caps() {
     let r = push(&node, vec![], vec![serde_json::to_value(&mint).unwrap()]).await;
     let rejected = r["rejected"].as_array().unwrap();
     assert!(rejected.is_empty(), "valid token mint rejected: {r}");
-    assert_eq!(r["accepted"]["ops"].as_u64().unwrap(), 1, "valid op not accepted: {r}");
-    assert_eq!(view(&node).await.snapshot.tokens.len(), 1, "valid token not live: {r}");
+    assert_eq!(
+        r["accepted"]["ops"].as_u64().unwrap(),
+        1,
+        "valid op not accepted: {r}"
+    );
+    assert_eq!(
+        view(&node).await.snapshot.tokens.len(),
+        1,
+        "valid token not live: {r}"
+    );
 }
 
 /// R3: `sync_now` caps each peer call at 1500 ms while the mesh's own lookup can take 2.3–3.2 s;
@@ -782,7 +901,10 @@ async fn r3_sync_budget_covers_slow_peer() {
     )
     .unwrap();
     let r = push(&admin, vec![], vec![serde_json::to_value(&invite).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "invite rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "invite rejected: {r}"
+    );
     let witness = fencebuild::build_invite_witness(
         &admin_key,
         &v.group_id,
@@ -792,22 +914,37 @@ async fn r3_sync_budget_covers_slow_peer() {
         &join_id,
     )
     .unwrap();
-    let add =
-        fencebuild::build_member_add_op(&join_key, &v.group_id, &v.genesis_id, &invite.id, &witness)
-            .unwrap();
+    let add = fencebuild::build_member_add_op(
+        &join_key,
+        &v.group_id,
+        &v.genesis_id,
+        &invite.id,
+        &witness,
+    )
+    .unwrap();
     let r = push(&admin, vec![], vec![serde_json::to_value(&add).unwrap()]).await;
-    assert!(r["rejected"].as_array().unwrap().is_empty(), "member.add rejected: {r}");
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "member.add rejected: {r}"
+    );
     assert!(view(&admin).await.snapshot.members.contains(&join_id));
 
     // 2.5 s peer answer, above the 1500 ms per-peer cap: sync_now times out at ~1.5 s.
     net.set_delay(&join_id, 2_500);
     let started = Instant::now();
-    let out = admin.clone().sync_now(&json!({ "wait_ms": 3000 })).await.expect("sync_now");
+    let out = admin
+        .clone()
+        .sync_now(&json!({ "wait_ms": 3000 }))
+        .await
+        .expect("sync_now");
     let elapsed = started.elapsed();
     let peers = out["peers"].as_array().unwrap();
     assert_eq!(peers.len(), 1);
     // R3: a 2.5 s peer answer fits inside the 3 s bounded wait; no 1.5 s per-peer cliff.
-    assert_eq!(peers[0]["reachable"], true, "2.5 s peer answer failed inside a 3 s wait: {out}");
+    assert_eq!(
+        peers[0]["reachable"], true,
+        "2.5 s peer answer failed inside a 3 s wait: {out}"
+    );
     assert!(peers[0]["error"].is_null(), "unexpected error: {out}");
     assert!(
         elapsed >= Duration::from_millis(2_400) && elapsed < Duration::from_millis(3_500),
@@ -816,7 +953,11 @@ async fn r3_sync_budget_covers_slow_peer() {
 
     // Same peer answering in 600 ms succeeds.
     net.set_delay(&join_id, 600);
-    let out = admin.clone().sync_now(&json!({ "wait_ms": 3000 })).await.expect("sync_now");
+    let out = admin
+        .clone()
+        .sync_now(&json!({ "wait_ms": 3000 }))
+        .await
+        .expect("sync_now");
     let peers = out["peers"].as_array().unwrap();
     assert_eq!(peers[0]["reachable"], true, "unexpected failure: {out}");
     assert!(peers[0]["error"].is_null());
@@ -831,14 +972,17 @@ async fn w1_w9_genesis_and_anchor_boundary() {
     let admin_id = fencebuild::device_id_of(&admin_key);
     let anchor_id = fencebuild::device_id_of(&device_key(0xaa));
     let node = make_single("w1-genesis", admin_key.clone());
-    node.create("Alpha", &anchor_id, None).await.expect("create");
+    node.create("Alpha", &anchor_id, None)
+        .await
+        .expect("create");
     let v = view(&node).await;
     assert_eq!(v.generation, 0);
     assert_eq!(v.snapshot.members, vec![admin_id.clone()]);
     let export = node.recovery_export().await.expect("recovery_export");
     let envelope =
         protocol::decode_blob(export["blob"].as_str().expect("blob")).expect("decode blob");
-    let genesis: FenceRecord = serde_json::from_value(envelope["genesis"].clone()).expect("genesis");
+    let genesis: FenceRecord =
+        serde_json::from_value(envelope["genesis"].clone()).expect("genesis");
     genesis.verify_envelope().expect("genesis envelope");
     fencebuild::verify_genesis(&genesis).expect("verify_genesis");
     assert_eq!(derive_group_id(&genesis).unwrap(), v.group_id);
@@ -854,7 +998,9 @@ async fn w1_w9_genesis_and_anchor_boundary() {
     // The core snapshot shape also refuses an anchor colliding with a member key.
     let mut snapshot = v.snapshot.clone();
     snapshot.anchor_pubkey = admin_id;
-    let err = snapshot.validate_shape().expect_err("anchor collision accepted");
+    let err = snapshot
+        .validate_shape()
+        .expect_err("anchor collision accepted");
     assert_eq!(err.code, "anchor_key_collision");
 }
 
@@ -947,8 +1093,15 @@ async fn b2_concurrent_mint_and_revoke_leave_tombstone() {
     .unwrap();
     let r = push(&node, vec![], vec![serde_json::to_value(&remint).unwrap()]).await;
     let rejected = r["rejected"].as_array().unwrap();
-    assert_eq!(rejected.len(), 1, "re-mint after revoke was not rejected: {r}");
-    assert_eq!(rejected[0]["code"], "token_revoked", "unexpected rejection: {r}");
+    assert_eq!(
+        rejected.len(),
+        1,
+        "re-mint after revoke was not rejected: {r}"
+    );
+    assert_eq!(
+        rejected[0]["code"], "token_revoked",
+        "unexpected rejection: {r}"
+    );
     assert_eq!(
         view(&node).await.snapshot.tokens.len(),
         0,
@@ -969,7 +1122,10 @@ async fn w1_join_then_promote_and_compact_keep_member() {
         .await
         .expect("create");
     let invite = admin.invite(&json!({})).await.expect("invite");
-    let token = invite["invite_token"].as_str().expect("invite token").to_owned();
+    let token = invite["invite_token"]
+        .as_str()
+        .expect("invite token")
+        .to_owned();
 
     let join_key = device_key(0x24);
     let join_id = fencebuild::device_id_of(&join_key);
@@ -987,14 +1143,21 @@ async fn w1_join_then_promote_and_compact_keep_member() {
         v.snapshot.members
     );
     let jv = view(&joiner).await;
-    assert!(jv.snapshot.members.contains(&join_id), "joiner view: {:?}", jv.snapshot.members);
+    assert!(
+        jv.snapshot.members.contains(&join_id),
+        "joiner view: {:?}",
+        jv.snapshot.members
+    );
 
     // B1: promote the member who joined after genesis; the target accepts and the fence applies.
     let promoted = admin
         .promote(&json!({ "device_id": join_id.clone() }), false)
         .await
         .expect("promote of joined member");
-    assert_eq!(promoted["proposal"]["state"], "pending_acceptance", "unexpected promote: {promoted}");
+    assert_eq!(
+        promoted["proposal"]["state"], "pending_acceptance",
+        "unexpected promote: {promoted}"
+    );
     let proposal_id = promoted["proposal"]["proposal_id"]
         .as_str()
         .expect("proposal id")
@@ -1005,14 +1168,31 @@ async fn w1_join_then_promote_and_compact_keep_member() {
         .accept_proposal(&proposal_id)
         .await
         .expect("joiner accepts promotion");
-    assert_eq!(accepted["applied"], true, "promotion not applied on joiner: {accepted}");
-    let _ = admin.clone().sync_now(&json!({ "wait_ms": 3000 })).await.expect("admin sync");
+    assert_eq!(
+        accepted["applied"], true,
+        "promotion not applied on joiner: {accepted}"
+    );
+    let _ = admin
+        .clone()
+        .sync_now(&json!({ "wait_ms": 3000 }))
+        .await
+        .expect("admin sync");
     let v_admin = view(&admin).await;
-    assert!(v_admin.snapshot.admins.contains(&join_id), "admin did not apply promotion: {v_admin:?}");
+    assert!(
+        v_admin.snapshot.admins.contains(&join_id),
+        "admin did not apply promotion: {v_admin:?}"
+    );
 
     // B1: compact keeps the member who joined after genesis.
     admin.compact().await.expect("compact");
     let v2 = view(&admin).await;
-    assert!(v2.snapshot.members.contains(&join_id), "compact dropped the member added since genesis");
-    assert_eq!(v2.snapshot.admins.len(), 2, "compact dropped the promoted admin: {v2:?}");
+    assert!(
+        v2.snapshot.members.contains(&join_id),
+        "compact dropped the member added since genesis"
+    );
+    assert_eq!(
+        v2.snapshot.admins.len(),
+        2,
+        "compact dropped the promoted admin: {v2:?}"
+    );
 }

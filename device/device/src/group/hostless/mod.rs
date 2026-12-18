@@ -69,12 +69,18 @@ impl HostlessError {
 
     /// A local storage failure, always a closed error (never a silent reset).
     pub fn storage(detail: impl std::fmt::Display) -> Self {
-        Self::new("storage_error", format!("the hostless group store could not be used: {detail}"))
+        Self::new(
+            "storage_error",
+            format!("the hostless group store could not be used: {detail}"),
+        )
     }
 
     /// An unexpected internal failure; details stay short and non-secret.
     pub fn internal(detail: impl std::fmt::Display) -> Self {
-        Self::new("internal_error", format!("the hostless group service failed: {detail}"))
+        Self::new(
+            "internal_error",
+            format!("the hostless group service failed: {detail}"),
+        )
     }
 }
 

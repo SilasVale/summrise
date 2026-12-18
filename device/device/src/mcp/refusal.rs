@@ -315,7 +315,8 @@ impl RefusalLimiter {
         Some(RefusalAggregateRow {
             ts_ms: now_ms,
             event: "refusal.aggregate",
-            scope: if bucket.facts.holder_kind == "page" || bucket.facts.caller_device_id.is_some() {
+            scope: if bucket.facts.holder_kind == "page" || bucket.facts.caller_device_id.is_some()
+            {
                 "group"
             } else {
                 "local"
@@ -409,7 +410,9 @@ mod tests {
                             audited += 1;
                             aggregates.extend(rows);
                         }
-                        RefusalRecord::RateLimited { aggregates: rows, .. } => {
+                        RefusalRecord::RateLimited {
+                            aggregates: rows, ..
+                        } => {
                             limited += 1;
                             aggregates.extend(rows);
                         }
@@ -429,7 +432,10 @@ mod tests {
             }
         }
         assert_eq!(audited, 5, "the budget is the only audited storm size");
-        assert_eq!(limited, 35, "every request after the budget is rate-limited");
+        assert_eq!(
+            limited, 35,
+            "every request after the budget is rate-limited"
+        );
         let total: u32 = aggregates.iter().map(|row| row.count).sum();
         assert!(
             total >= 32,
@@ -493,10 +499,7 @@ mod tests {
         // Four refusals (under budget) never block; a fifth call is still allowed and the refusal
         // that reaches the budget is still audited with its real kind.
         for _ in 0..4 {
-            assert!(matches!(
-                limiter.check(&k, 10),
-                RefusalCheck::Allow { .. }
-            ));
+            assert!(matches!(limiter.check(&k, 10), RefusalCheck::Allow { .. }));
             assert!(matches!(
                 limiter.record_refusal(
                     &k,
@@ -512,10 +515,7 @@ mod tests {
                 RefusalRecord::Audited { .. }
             ));
         }
-        assert!(matches!(
-            limiter.check(&k, 10),
-            RefusalCheck::Allow { .. }
-        ));
+        assert!(matches!(limiter.check(&k, 10), RefusalCheck::Allow { .. }));
         assert!(matches!(
             limiter.record_refusal(
                 &k,
@@ -589,19 +589,21 @@ mod tests {
     #[test]
     fn a_page_is_keyed_by_caller_not_by_rotating_page_holder() {
         let caller = "a".repeat(64);
-        let first = RefusalKey::for_holder(&Holder::page(&caller, &"1".repeat(32)), "terminal.read");
-        let second = RefusalKey::for_holder(&Holder::page(&caller, &"2".repeat(32)), "terminal.read");
+        let first =
+            RefusalKey::for_holder(&Holder::page(&caller, &"1".repeat(32)), "terminal.read");
+        let second =
+            RefusalKey::for_holder(&Holder::page(&caller, &"2".repeat(32)), "terminal.read");
         assert_eq!(
             first, second,
             "rotating the page holder must not buy a fresh refusal budget"
         );
-        let other_caller =
-            RefusalKey::for_holder(&Holder::page(&"b".repeat(64), &"1".repeat(32)), "terminal.read");
-        assert_ne!(first, other_caller, "another caller is another principal");
-        let token = RefusalKey::for_holder(
-            &Holder::direct_token("tok-1", &caller),
+        let other_caller = RefusalKey::for_holder(
+            &Holder::page(&"b".repeat(64), &"1".repeat(32)),
             "terminal.read",
         );
+        assert_ne!(first, other_caller, "another caller is another principal");
+        let token =
+            RefusalKey::for_holder(&Holder::direct_token("tok-1", &caller), "terminal.read");
         assert_ne!(first, token, "a fleet token is its own principal");
     }
 }

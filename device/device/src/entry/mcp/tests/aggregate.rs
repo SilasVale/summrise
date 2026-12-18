@@ -571,7 +571,8 @@ async fn tools_list_malformed_group_filter_is_local_200_minus_32602_with_no_row(
 }
 
 #[tokio::test]
-async fn tools_list_over_1024_tools_is_a_200_jsonrpc_bad_gateway_with_one_row_and_no_partial_list() {
+async fn tools_list_over_1024_tools_is_a_200_jsonrpc_bad_gateway_with_one_row_and_no_partial_list()
+{
     let env = Env::new();
     let tools: Vec<String> = (0..1025).map(|index| format!("files.t{index}")).collect();
     let names: Vec<&str> = tools.iter().map(String::as_str).collect();
@@ -752,7 +753,8 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
 }
 
 #[tokio::test]
-async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identical_200_jsonrpc_errors() {
+async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identical_200_jsonrpc_errors(
+) {
     let requested = "missing-device";
     type Recorded = (Vec<u8>, Vec<(Option<String>, String)>);
     let mut raw: Vec<Recorded> = Vec::new();
@@ -1150,7 +1152,10 @@ async fn a_dial_failure_is_a_200_tool_error_that_names_the_machine_and_the_uncer
     let text = body["result"]["content"][0]["text"]
         .as_str()
         .expect("a text tool error");
-    assert!(text.contains("Beta"), "the message names the machine: {text}");
+    assert!(
+        text.contains("Beta"),
+        "the message names the machine: {text}"
+    );
     assert!(
         text.contains("may or may not have run"),
         "the message is honest about a dial that may have delivered the call: {text}"
@@ -1185,9 +1190,18 @@ async fn a_prepare_refusal_is_a_200_tool_error_that_says_no_tool_ran() {
     let text = body["result"]["content"][0]["text"]
         .as_str()
         .expect("a text tool error");
-    assert!(text.contains("Beta"), "the message names the machine: {text}");
-    assert!(text.contains("No tool ran"), "the message says nothing ran: {text}");
-    assert!(text.contains("Retry in about 1 second"), "the message gives a next action: {text}");
+    assert!(
+        text.contains("Beta"),
+        "the message names the machine: {text}"
+    );
+    assert!(
+        text.contains("No tool ran"),
+        "the message says nothing ran: {text}"
+    );
+    assert!(
+        text.contains("Retry in about 1 second"),
+        "the message gives a next action: {text}"
+    );
     // The client-facing error is actionable: a closed code, retry advice, the target, a trace
     // that joins the stage row, and the plain fact that no tool ran.
     let data = &body["result"]["structuredContent"];
@@ -1197,10 +1211,15 @@ async fn a_prepare_refusal_is_a_200_tool_error_that_says_no_tool_ran() {
     assert_eq!(data["retryable"], true);
     assert_eq!(data["retry_after_ms"], 1_000);
     assert_eq!(data["may_have_run"], false);
-    let trace = data["trace"].as_str().expect("the refusal carries its trace");
+    let trace = data["trace"]
+        .as_str()
+        .expect("the refusal carries its trace");
     assert_eq!(trace.len(), 32, "a 32-hex trace: {trace}");
     assert!(env.dialer.calls().is_empty());
-    assert!(env.ingress_rows().is_empty(), "no entry_route row for a pre-dial refusal");
+    assert!(
+        env.ingress_rows().is_empty(),
+        "no entry_route row for a pre-dial refusal"
+    );
     // The gateway still records what it spent resolving the target, so a slow lookup is visible
     // even when it ends in a refusal instead of a call.
     let stages = env.stage_rows();
@@ -1209,7 +1228,10 @@ async fn a_prepare_refusal_is_a_200_tool_error_that_says_no_tool_ran() {
     assert_eq!(stages[0]["side"], "gateway");
     assert_eq!(stages[0]["status"], 503);
     assert_eq!(stages[0]["cause"], "unavailable");
-    assert_eq!(stages[0]["trace"], trace, "the stage row joins the error data trace");
+    assert_eq!(
+        stages[0]["trace"], trace,
+        "the stage row joins the error data trace"
+    );
     assert_eq!(stages[0]["tool"], "files.read");
     assert_eq!(stages[0]["target"], env.target.peer_id);
     assert!(stages[0]["auth_ms"].as_u64().is_some());
@@ -1278,7 +1300,10 @@ async fn a_tools_list_backend_failure_is_a_200_jsonrpc_error_with_machine_and_re
     let (status, body) = reply_json(
         &env,
         with_bearer(
-            request(DOOR, Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}))),
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}})),
+            ),
             &token,
         ),
     )
@@ -1287,8 +1312,14 @@ async fn a_tools_list_backend_failure_is_a_200_jsonrpc_error_with_machine_and_re
     assert_eq!(body["id"], 9);
     assert_eq!(body["error"]["code"], -32000);
     let text = body["error"]["message"].as_str().expect("a message");
-    assert!(text.contains("Beta"), "the message names the machine: {text}");
-    assert!(text.contains("Retry in about 1 second"), "the message gives a next action: {text}");
+    assert!(
+        text.contains("Beta"),
+        "the message names the machine: {text}"
+    );
+    assert!(
+        text.contains("Retry in about 1 second"),
+        "the message gives a next action: {text}"
+    );
     assert_eq!(body["error"]["data"]["code"], "unavailable");
     assert_eq!(body["error"]["data"]["cause"], "unavailable");
     assert_eq!(body["error"]["data"]["retryable"], true);
@@ -1329,7 +1360,13 @@ async fn a_broken_target_answer_is_a_200_tool_error_naming_the_bad_answer() {
     let text = body["result"]["content"][0]["text"]
         .as_str()
         .expect("a text tool error");
-    assert!(text.contains("Beta"), "the message names the machine: {text}");
-    assert!(text.contains("could not trust"), "the message says the answer was unusable: {text}");
+    assert!(
+        text.contains("Beta"),
+        "the message names the machine: {text}"
+    );
+    assert!(
+        text.contains("could not trust"),
+        "the message says the answer was unusable: {text}"
+    );
     assert_eq!(env.ingress_rows()[0]["status"], 502);
 }

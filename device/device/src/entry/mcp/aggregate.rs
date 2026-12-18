@@ -140,16 +140,14 @@ fn backend_failure_text(failure: &WireFailure, tool: Option<&str>, target: &str)
              target stops it at its own budget and kills a run's process group). Check {target}'s \
              Activity before retrying."
         ),
-        "timeout" => format!(
-            "{call} did not answer before its mesh deadline; retry in about 1 second."
-        ),
+        "timeout" => {
+            format!("{call} did not answer before its mesh deadline; retry in about 1 second.")
+        }
         "cancelled" if tool.is_some() => format!(
             "{call} was cancelled before it answered. The tool may have run; check {target}'s \
              Activity before retrying."
         ),
-        "cancelled" => format!(
-            "{call} was cancelled before it answered; retry in about 1 second."
-        ),
+        "cancelled" => format!("{call} was cancelled before it answered; retry in about 1 second."),
         "unreachable" if tool.is_some() => format!(
             "{call} did not complete: the mesh dial failed or the machine did not answer in time. \
              The tool may or may not have run; check {target}'s Activity before retrying."
@@ -170,9 +168,9 @@ fn backend_failure_text(failure: &WireFailure, tool: Option<&str>, target: &str)
             "{call} is too large for one mesh frame (1 MiB); nothing was sent. Shorten the \
              payload and retry."
         ),
-        other => format!(
-            "{call} failed before reaching the machine ({other}). Retry in about 1 second."
-        ),
+        other => {
+            format!("{call} failed before reaching the machine ({other}). Retry in about 1 second.")
+        }
     }
 }
 
@@ -357,11 +355,19 @@ pub(crate) async fn handle_as(
     match envelope.method.as_str() {
         "initialize" => initialize(state, control.as_ref(), &facts, id),
         "ping" => (StatusCode::OK, Json(jsonrpc_result(id, json!({})))).into_response(),
-        "tools/list" => {
-            tools_list(state, control.as_ref(), &facts, id, body, actor, auth_ms).await
-        }
+        "tools/list" => tools_list(state, control.as_ref(), &facts, id, body, actor, auth_ms).await,
         "tools/call" => {
-            tools_call(state, control.as_ref(), &facts, id, body, now, actor, auth_ms).await
+            tools_call(
+                state,
+                control.as_ref(),
+                &facts,
+                id,
+                body,
+                now,
+                actor,
+                auth_ms,
+            )
+            .await
         }
         _ => method_not_found(id),
     }
@@ -646,7 +652,8 @@ async fn tools_call(
                 },
             )
             .await;
-            return shape_backend_answer(response, &id, tool.as_deref(), &target, Some(&trace)).await;
+            return shape_backend_answer(response, &id, tool.as_deref(), &target, Some(&trace))
+                .await;
         }
     };
     let prepare_ms = elapsed_ms(prepare_started);

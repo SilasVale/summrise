@@ -305,11 +305,7 @@ fn refused(tool: &str, error: impl std::fmt::Display) -> ToolError {
 /// The gate refuses a foreign session before transaction resolution (`session_not_owned`, not
 /// `txn_required`); this is the same rule for a caller that reaches the capability directly (an
 /// in-process panel path or a unit-level call). An unknown id stays [`PtyError::UnknownSession`].
-fn require_owner(
-    terminal: &PtyRegistry,
-    id: &SessionId,
-    holder: &Holder,
-) -> Result<(), PtyError> {
+fn require_owner(terminal: &PtyRegistry, id: &SessionId, holder: &Holder) -> Result<(), PtyError> {
     match terminal.holder_of(id) {
         Some(owner) if may_operate_session(&owner, holder) => Ok(()),
         Some(_) => Err(PtyError::NotOwner {

@@ -129,9 +129,7 @@ pub(crate) fn target_execution_deadline_ms(
     match frame_deadline_ms {
         Some(deadline) => derived.min(deadline.saturating_sub(TARGET_RETURN_MARGIN_MS)),
         None => derived.min(
-            now_ms.saturating_add(
-                u64::try_from(dial_wait(mcp).as_millis()).unwrap_or(u64::MAX),
-            ),
+            now_ms.saturating_add(u64::try_from(dial_wait(mcp).as_millis()).unwrap_or(u64::MAX)),
         ),
     }
 }
@@ -207,8 +205,7 @@ pub(crate) fn read_frame_payload(
     frame_id: u64,
     read_route: &str,
 ) -> Result<Value, serde_json::Error> {
-    let mut payload =
-        grant_frame_payload(mcp, grant, grant_subkey, route, trace, frame_id, None)?;
+    let mut payload = grant_frame_payload(mcp, grant, grant_subkey, route, trace, frame_id, None)?;
     if let Some(member) = payload.as_object_mut() {
         member.insert(
             "read".to_owned(),
@@ -994,7 +991,9 @@ where
                 Ok(body) => {
                     let bytes = json_len(&body);
                     let stages = timing();
-                    attempt.finish_with(200, bytes, None, None, Some(stages)).await;
+                    attempt
+                        .finish_with(200, bytes, None, None, Some(stages))
+                        .await;
                     (axum::http::StatusCode::OK, Json(body)).into_response()
                 }
                 Err((status, body)) => {
@@ -1148,7 +1147,9 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
             Ok(body) => {
                 let bytes = json_len(&body);
                 let stages = timing();
-                attempt.finish_with(200, bytes, None, None, Some(stages)).await;
+                attempt
+                    .finish_with(200, bytes, None, None, Some(stages))
+                    .await;
                 (axum::http::StatusCode::OK, Json(body)).into_response()
             }
             Err(error) => {
@@ -1250,7 +1251,8 @@ mod tests {
     fn the_grant_frame_is_the_exact_wire_shape_with_the_trace() {
         let grant = grant();
         let route = route();
-        let payload = grant_frame_payload(&mcp(), &grant, None, &route, &mint_trace(), 7, None).unwrap();
+        let payload =
+            grant_frame_payload(&mcp(), &grant, None, &route, &mint_trace(), 7, None).unwrap();
         assert_eq!(payload["id"], 7);
         assert_eq!(payload["mcp"]["method"], "tools/call");
         assert_eq!(payload["grant"]["grant"]["device_id"], "bb".repeat(32));
@@ -1273,9 +1275,16 @@ mod tests {
         let cert = certificate();
         let mut route = route();
         route.subkey = Some(cert.clone());
-        let payload =
-            grant_frame_payload(&mcp(), &grant(), Some(&cert), &route, &mint_trace(), 7, None)
-                .unwrap();
+        let payload = grant_frame_payload(
+            &mcp(),
+            &grant(),
+            Some(&cert),
+            &route,
+            &mint_trace(),
+            7,
+            None,
+        )
+        .unwrap();
         assert_eq!(payload["subkey"]["epoch"], 3);
         assert_eq!(payload["route"]["subkey"]["epoch"], 3);
         assert!(payload["route"]["route_grant"].get("subkey").is_none());
@@ -1603,12 +1612,12 @@ mod tests {
         );
         // A late arrival (deadline already within the return margin) gets a past deadline.
         let late = target_execution_deadline_ms(&run, Some(now + 100), now);
-        assert!(late <= now, "a late frame is refused without running: {late}");
-        // An older gateway sends no deadline: the target derives the class return point.
-        assert_eq!(
-            target_execution_deadline_ms(&run, None, now),
-            now + 620_000
+        assert!(
+            late <= now,
+            "a late frame is refused without running: {late}"
         );
+        // An older gateway sends no deadline: the target derives the class return point.
+        assert_eq!(target_execution_deadline_ms(&run, None, now), now + 620_000);
     }
 
     #[test]
@@ -1831,9 +1840,7 @@ mod tests {
             "the page's long deadline {shipped_long} ms must cover the {runs_floor} ms runs floor"
         );
 
-        let call = |name: &str| {
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name": name,"arguments":{}}})
-        };
+        let call = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name": name,"arguments":{}}});
         let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
         let ordinary = call("state.get");
         let runs = call("runs.exec");

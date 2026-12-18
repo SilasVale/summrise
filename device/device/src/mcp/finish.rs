@@ -8,13 +8,13 @@ use serde_json::{json, Value};
 use summrise_core::{RowKind, TxnId};
 
 use super::audit_summary::EndLineFacts;
+use super::call::refusal_facts;
 use super::call::CallAudit;
 use super::refusal::{RefusalKey, RefusalRecord};
 use super::{
     close_browser_session_on_end, end_line_facts, rate_limited_data, rate_limited_message,
     row_kind_name, Arrival, AuditIdentity, CallFailure, DeviceServer, ToolError, TxnResolution,
 };
-use super::call::refusal_facts;
 
 impl DeviceServer {
     /// Write the outcome of the one capability call: its audit half, its journal row and answer.
@@ -48,7 +48,9 @@ impl DeviceServer {
                 let created_session: Option<String> = if name == "terminal.create" {
                     serde_json::from_str::<Value>(&text)
                         .ok()
-                        .and_then(|answer| answer.get("id").and_then(Value::as_str).map(str::to_owned))
+                        .and_then(|answer| {
+                            answer.get("id").and_then(Value::as_str).map(str::to_owned)
+                        })
                 } else {
                     None
                 };
@@ -97,12 +99,7 @@ impl DeviceServer {
                 // the refusal; over budget the answer becomes `rate_limited` (the begin line is
                 // already on disk, so the end row carries `rate_limited` and the pair stays whole).
                 let (written_kind, limited) = self
-                    .count_refusal_or_limit(
-                        audit,
-                        kind,
-                        &end_identity,
-                        now_ms,
-                    )
+                    .count_refusal_or_limit(audit, kind, &end_identity, now_ms)
                     .await;
                 self.record_failed_call(
                     id,

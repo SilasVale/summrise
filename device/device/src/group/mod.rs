@@ -24,16 +24,16 @@
 //! `/mcp/all` forward must present a fleet token that the MCP hook validates.
 
 mod adapter;
-/// Hostless group state core (slice 1; not yet wired into the runtime).
-pub mod fence;
-/// Slice 5 migration and recovery-anchor tooling (offline one-shots; not wired into boot).
-pub mod migration;
 /// Direct one-hop group MCP and group-scope audit (slice 3).
 pub mod direct_mcp;
-/// Hostless membership and peer transport (slice 2).
-pub mod hostless;
+/// Hostless group state core (slice 1; not yet wired into the runtime).
+pub mod fence;
 pub mod hook;
 pub mod host;
+/// Hostless membership and peer transport (slice 2).
+pub mod hostless;
+/// Slice 5 migration and recovery-anchor tooling (offline one-shots; not wired into boot).
+pub mod migration;
 pub mod proto;
 pub mod store;
 

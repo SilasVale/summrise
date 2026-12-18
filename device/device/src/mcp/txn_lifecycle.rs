@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use summrise_core::registry as core_registry;
-use summrise_core::{
-    may_operate_session, Holder, SessionRef, TxnId, TxnPolicy, WORKING_TXN_ARG,
-};
+use summrise_core::{may_operate_session, Holder, SessionRef, TxnId, TxnPolicy, WORKING_TXN_ARG};
 
 use crate::capabilities::browser;
 use crate::capabilities::terminal::SessionId;

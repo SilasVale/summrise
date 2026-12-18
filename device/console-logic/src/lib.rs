@@ -10363,7 +10363,9 @@ mod tests {
         assert_eq!(label(r#"{"kind":"mesh"}"#), "a paired machine");
         assert_eq!(label(r#"{"kind":"page"}"#), "a page");
         assert_eq!(
-            label(r#"{"kind":"page","holder_id":"page:caller:tab","caller_device_id":"abcdefghijklmnop"}"#),
+            label(
+                r#"{"kind":"page","holder_id":"page:caller:tab","caller_device_id":"abcdefghijklmnop"}"#
+            ),
             "a page on abcdefghijkl…"
         );
         assert_eq!(label(r#"{"kind":"future"}"#), "an unrecorded author");

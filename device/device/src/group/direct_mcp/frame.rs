@@ -181,7 +181,10 @@ pub fn page_grant_signing_input(grant: &PageGrant) -> Result<Vec<u8>, DirectErro
         object.remove("signature");
     }
     let canonical = fence::canonical_json(&value).map_err(|_| {
-        DirectError::new("invalid_grant", "the page grant fields are not canonicalizable")
+        DirectError::new(
+            "invalid_grant",
+            "the page grant fields are not canonicalizable",
+        )
     })?;
     let mut input = Vec::with_capacity(PAGE_GRANT_DOMAIN.len() + 1 + canonical.len());
     input.extend_from_slice(PAGE_GRANT_DOMAIN.as_bytes());
@@ -203,14 +206,18 @@ pub fn sign_page_grant_with_identity(
 
 /// Whether `grant.signature` verifies under the caller device key it names.
 pub fn verify_page_grant_signature(grant: &PageGrant) -> bool {
-    if !is_hex_len(&grant.caller, ID_HEX_LEN) || !is_hex_len(&grant.signature, SIGNATURE_HEX_LEN)
-    {
+    if !is_hex_len(&grant.caller, ID_HEX_LEN) || !is_hex_len(&grant.signature, SIGNATURE_HEX_LEN) {
         return false;
     }
     let Ok(canonical) = page_grant_canonical_body(grant) else {
         return false;
     };
-    fence::verify_domain(&grant.caller, &grant.signature, PAGE_GRANT_DOMAIN, &canonical)
+    fence::verify_domain(
+        &grant.caller,
+        &grant.signature,
+        PAGE_GRANT_DOMAIN,
+        &canonical,
+    )
 }
 
 fn page_grant_canonical_body(grant: &PageGrant) -> Result<Vec<u8>, DirectError> {
@@ -219,8 +226,12 @@ fn page_grant_canonical_body(grant: &PageGrant) -> Result<Vec<u8>, DirectError> 
     if let Some(object) = value.as_object_mut() {
         object.remove("signature");
     }
-    fence::canonical_json(&value)
-        .map_err(|_| DirectError::new("invalid_grant", "the page grant fields are not canonicalizable"))
+    fence::canonical_json(&value).map_err(|_| {
+        DirectError::new(
+            "invalid_grant",
+            "the page grant fields are not canonicalizable",
+        )
+    })
 }
 
 /// The exact `mcp.call` parameters (the design's `group.mcp.call`).
@@ -256,7 +267,10 @@ impl std::fmt::Debug for DirectCallParams {
             .field("door", &self.door)
             .field("credential", &self.credential)
             .field("deadline_ms", &self.deadline_ms)
-            .field("epoch_proof", &self.epoch_proof.as_ref().map(|rows| rows.len()))
+            .field(
+                "epoch_proof",
+                &self.epoch_proof.as_ref().map(|rows| rows.len()),
+            )
             .finish()
     }
 }
@@ -340,7 +354,8 @@ pub fn validate_page_holder(text: &str) -> Option<String> {
 /// Deterministic default page-holder id for `(caller, target)`:
 /// first 32 hex of `SHA-256("summrise-page-holder-v1" || 0x00 || caller || ":" || target)`.
 pub fn default_page_holder(caller: &str, target: &str) -> String {
-    let mut input = Vec::with_capacity(PAGE_HOLDER_DOMAIN.len() + 1 + caller.len() + 1 + target.len());
+    let mut input =
+        Vec::with_capacity(PAGE_HOLDER_DOMAIN.len() + 1 + caller.len() + 1 + target.len());
     input.extend_from_slice(PAGE_HOLDER_DOMAIN.as_bytes());
     input.push(0);
     input.extend_from_slice(caller.as_bytes());
@@ -402,7 +417,8 @@ pub fn parse_call_params(params: &Value) -> Result<DirectCallParams, DirectError
         if is_legacy_kind(kind) {
             return Err(legacy_refused());
         }
-        if kind.is_empty() && (credential.contains_key("grant") || credential.contains_key("subkey"))
+        if kind.is_empty()
+            && (credential.contains_key("grant") || credential.contains_key("subkey"))
         {
             return Err(legacy_refused());
         }
@@ -477,8 +493,8 @@ fn validate_call_shape(params: &DirectCallParams) -> Result<(), DirectError> {
 }
 
 fn validate_grant_shape(grant: &PageGrant) -> Result<(), DirectError> {
-    let bytes = serde_json::to_vec(grant)
-        .map_err(|_| invalid("the page grant could not be encoded"))?;
+    let bytes =
+        serde_json::to_vec(grant).map_err(|_| invalid("the page grant could not be encoded"))?;
     if bytes.len() > MAX_GRANT_BYTES {
         return Err(invalid("the page grant is too large"));
     }
@@ -737,19 +753,13 @@ mod tests {
     fn a_replay_cache_accepts_one_use_and_prunes_by_expiry() {
         let cache = ReplayCache::new(2);
         let exp = 10_000;
-        assert_eq!(
-            cache.check_and_insert("a", "b", "j1", exp, 1_000),
-            Ok(())
-        );
+        assert_eq!(cache.check_and_insert("a", "b", "j1", exp, 1_000), Ok(()));
         assert_eq!(
             cache.check_and_insert("a", "b", "j1", exp, 1_001),
             Err(ReplayRefusal::Replay)
         );
         // Another jti fits; a third live one fails closed at the bound.
-        assert_eq!(
-            cache.check_and_insert("a", "b", "j2", exp, 1_001),
-            Ok(())
-        );
+        assert_eq!(cache.check_and_insert("a", "b", "j2", exp, 1_001), Ok(()));
         assert_eq!(
             cache.check_and_insert("a", "b", "j3", exp, 1_001),
             Err(ReplayRefusal::Full)
@@ -805,7 +815,8 @@ mod tests {
         );
 
         let mut foreign_domain = base.clone();
-        foreign_domain["credential"]["grant"]["domain"] = serde_json::json!("summrise-console-grant-v1");
+        foreign_domain["credential"]["grant"]["domain"] =
+            serde_json::json!("summrise-console-grant-v1");
         assert_eq!(
             parse_call_params(&foreign_domain).unwrap_err().code,
             "legacy_grant_refused"

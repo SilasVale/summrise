@@ -129,13 +129,11 @@ impl DirectBackend for HostlessBackend {
 pub fn map_peer_error(error: HostlessError) -> DirectError {
     let retry = error.retry_after_ms;
     match error.code.as_str() {
-        "no_mesh" | "unreachable" | "no_peer_route" | "unreachable_peer" => {
-            DirectError::transport(
-                "target_unreachable",
-                "the target machine could not be reached directly",
-                Some(retry.unwrap_or(1_000)),
-            )
-        }
+        "no_mesh" | "unreachable" | "no_peer_route" | "unreachable_peer" => DirectError::transport(
+            "target_unreachable",
+            "the target machine could not be reached directly",
+            Some(retry.unwrap_or(1_000)),
+        ),
         "timeout" => DirectError::transport(
             "timeout",
             "the target did not answer before the caller's deadline",
@@ -183,11 +181,7 @@ impl HostlessTargetHooks {
 }
 
 impl HostlessMcpHook for HostlessTargetHooks {
-    fn handle_mcp_call<'a>(
-        &'a self,
-        peer: &'a str,
-        params: &'a Value,
-    ) -> HostlessFuture<'a> {
+    fn handle_mcp_call<'a>(&'a self, peer: &'a str, params: &'a Value) -> HostlessFuture<'a> {
         Box::pin(async move {
             self.target
                 .mcp_call(peer, params)
@@ -198,11 +192,7 @@ impl HostlessMcpHook for HostlessTargetHooks {
 }
 
 impl HostlessAuditHook for HostlessTargetHooks {
-    fn handle_audit_read<'a>(
-        &'a self,
-        peer: &'a str,
-        params: &'a Value,
-    ) -> HostlessFuture<'a> {
+    fn handle_audit_read<'a>(&'a self, peer: &'a str, params: &'a Value) -> HostlessFuture<'a> {
         Box::pin(async move {
             self.target
                 .audit_read(peer, params)

@@ -60,8 +60,12 @@ pub fn build_genesis(
     anchor_pubkey: &str,
     now_ms: u64,
 ) -> Result<(FenceRecord, [u8; 32]), HostlessError> {
-    let name = normalize_group_name(name)
-        .ok_or_else(|| HostlessError::new("invalid_name", "the group name must be 1-64 printable characters"))?;
+    let name = normalize_group_name(name).ok_or_else(|| {
+        HostlessError::new(
+            "invalid_name",
+            "the group name must be 1-64 printable characters",
+        )
+    })?;
     let now = now_ms.max(1);
     let self_id = device_id_of(key);
     if decode_key(anchor_pubkey).is_none() {
@@ -170,7 +174,9 @@ pub fn build_invite_witness(
     device_id: &str,
 ) -> Result<Value, HostlessError> {
     let code_hash = invite_code_hash(code);
-    let witness = sign_invite_witness(admin_key, group_id, fence_id, invite_id, &code_hash, device_id)?;
+    let witness = sign_invite_witness(
+        admin_key, group_id, fence_id, invite_id, &code_hash, device_id,
+    )?;
     serde_json::to_value(witness).map_err(|error| HostlessError::internal(error))
 }
 
@@ -190,7 +196,13 @@ pub fn build_member_add_op(
         "invite_id": invite_id,
         "witness": witness,
     });
-    Ok(OpRecord::sign(key, group_id, fence_id, &[invite_id.to_owned()], payload)?)
+    Ok(OpRecord::sign(
+        key,
+        group_id,
+        fence_id,
+        &[invite_id.to_owned()],
+        payload,
+    )?)
 }
 
 /// Whether `op` is a `member.add` whose witness is valid for the current head and a known invite.
@@ -208,7 +220,12 @@ pub fn member_add_has_valid_witness(ledger: &Ledger, live: &Live, op: &OpRecord)
     let Some(invite) = live.invites.get(&body.invite_id) else {
         return false;
     };
-    if !live.snapshot.admins.iter().any(|admin| admin == &body.witness.signer) {
+    if !live
+        .snapshot
+        .admins
+        .iter()
+        .any(|admin| admin == &body.witness.signer)
+    {
         return false;
     }
     verify_invite_witness(
@@ -252,8 +269,12 @@ pub fn build_rename_op(
     parents: &[String],
     name: &str,
 ) -> Result<OpRecord, HostlessError> {
-    let name = normalize_group_name(name)
-        .ok_or_else(|| HostlessError::new("invalid_name", "the group name must be 1-64 printable characters"))?;
+    let name = normalize_group_name(name).ok_or_else(|| {
+        HostlessError::new(
+            "invalid_name",
+            "the group name must be 1-64 printable characters",
+        )
+    })?;
     let payload = json!({ "kind": "rename", "name": name });
     Ok(OpRecord::sign(key, group_id, fence_id, parents, payload)?)
 }
@@ -273,8 +294,12 @@ pub fn build_token_mint_op(
     allow_destructive: bool,
     expires_at_ms: Option<u64>,
 ) -> Result<OpRecord, HostlessError> {
-    let name = normalize_token_name(name)
-        .ok_or_else(|| HostlessError::new("invalid_name", "the token name must be 1-80 printable characters"))?;
+    let name = normalize_token_name(name).ok_or_else(|| {
+        HostlessError::new(
+            "invalid_name",
+            "the token name must be 1-80 printable characters",
+        )
+    })?;
     let mut device_ids = device_ids.to_vec();
     device_ids.sort();
     device_ids.dedup();
@@ -388,13 +413,19 @@ pub fn build_fence_proposal(
     fence_ops.dedup();
     let self_id = device_id_of(key);
     if !base.admins.iter().any(|admin| admin == &self_id) {
-        return Err(HostlessError::new("admin_required", "only a current admin can build a fence proposal"));
+        return Err(HostlessError::new(
+            "admin_required",
+            "only a current admin can build a fence proposal",
+        ));
     }
 
     let (snapshot, reason) = match change {
         FenceChange::AdminAdd { target } => {
             if !is_hex_id(target) || decode_key(target).is_none() {
-                return Err(HostlessError::new("unknown_device", "the promote target is not a device id"));
+                return Err(HostlessError::new(
+                    "unknown_device",
+                    "the promote target is not a device id",
+                ));
             }
             if !base.members.iter().any(|member| member == target) {
                 return Err(HostlessError::new(
@@ -403,10 +434,16 @@ pub fn build_fence_proposal(
                 ));
             }
             if base.admins.iter().any(|admin| admin == target) {
-                return Err(HostlessError::new("already_admin", "this machine is already an admin"));
+                return Err(HostlessError::new(
+                    "already_admin",
+                    "this machine is already an admin",
+                ));
             }
             if base.members.len() >= MAX_MEMBERS {
-                return Err(HostlessError::new("state_cap_reached", "the member cap is reached"));
+                return Err(HostlessError::new(
+                    "state_cap_reached",
+                    "the member cap is reached",
+                ));
             }
             let mut members = base.members.clone();
             members.push(target.clone());
@@ -424,7 +461,10 @@ pub fn build_fence_proposal(
             };
             (snapshot, FenceReason::AdminAdd)
         }
-        FenceChange::AdminRemove { target, remove_member } => {
+        FenceChange::AdminRemove {
+            target,
+            remove_member,
+        } => {
             if target == &self_id {
                 return Err(HostlessError::new(
                     "cannot_remove_self",
@@ -432,7 +472,10 @@ pub fn build_fence_proposal(
                 ));
             }
             if !base.admins.iter().any(|admin| admin == target) {
-                return Err(HostlessError::new("unknown_device", "the target is not a current admin"));
+                return Err(HostlessError::new(
+                    "unknown_device",
+                    "the target is not a current admin",
+                ));
             }
             let eligible: Vec<String> = base
                 .admins
@@ -472,7 +515,10 @@ pub fn build_fence_proposal(
                 ));
             }
             if !base.admins.iter().any(|admin| admin == target) {
-                return Err(HostlessError::new("not_admin", "this machine is not an admin"));
+                return Err(HostlessError::new(
+                    "not_admin",
+                    "this machine is not an admin",
+                ));
             }
             if base.admins.len() < 2 {
                 return Err(HostlessError::new(
@@ -498,7 +544,10 @@ pub fn build_fence_proposal(
         }
         FenceChange::Policy { policy } => {
             if *policy == base.policy {
-                return Err(HostlessError::new("policy_unchanged", "the policy is already in effect"));
+                return Err(HostlessError::new(
+                    "policy_unchanged",
+                    "the policy is already in effect",
+                ));
             }
             policy.validate()?;
             let snapshot = Snapshot {
@@ -572,32 +621,62 @@ pub fn build_fence_proposal(
 /// Attach an admin-quorum signature (idempotent).
 pub fn sign_fence_admin(fence: &mut FenceRecord, key: &SigningKey) -> Result<(), HostlessError> {
     let entry = SignatureEntry::sign(key, DOMAIN_FENCE, &fence.signing_payload()?);
-    if !fence.signatures.iter().any(|existing| existing.signer == entry.signer) {
+    if !fence
+        .signatures
+        .iter()
+        .any(|existing| existing.signer == entry.signer)
+    {
         fence.signatures.push(entry);
-        fence.signatures.sort_by(|left, right| left.signer.cmp(&right.signer));
-        fence.signatures.dedup_by(|left, right| left.signer == right.signer);
+        fence
+            .signatures
+            .sort_by(|left, right| left.signer.cmp(&right.signer));
+        fence
+            .signatures
+            .dedup_by(|left, right| left.signer == right.signer);
     }
     Ok(())
 }
 
 /// Attach an admin acceptance (a promoted admin accepting the promotion; R8).
-pub fn sign_fence_admin_acceptance(fence: &mut FenceRecord, key: &SigningKey) -> Result<(), HostlessError> {
+pub fn sign_fence_admin_acceptance(
+    fence: &mut FenceRecord,
+    key: &SigningKey,
+) -> Result<(), HostlessError> {
     let entry = SignatureEntry::sign(key, DOMAIN_ADMIN_ACCEPT, &fence.signing_payload()?);
-    if !fence.admin_acceptances.iter().any(|existing| existing.signer == entry.signer) {
+    if !fence
+        .admin_acceptances
+        .iter()
+        .any(|existing| existing.signer == entry.signer)
+    {
         fence.admin_acceptances.push(entry);
-        fence.admin_acceptances.sort_by(|left, right| left.signer.cmp(&right.signer));
-        fence.admin_acceptances.dedup_by(|left, right| left.signer == right.signer);
+        fence
+            .admin_acceptances
+            .sort_by(|left, right| left.signer.cmp(&right.signer));
+        fence
+            .admin_acceptances
+            .dedup_by(|left, right| left.signer == right.signer);
     }
     Ok(())
 }
 
 /// Attach a member acceptance (new/re-admitted member accepting a recovery fence; R9).
-pub fn sign_fence_member_acceptance(fence: &mut FenceRecord, key: &SigningKey) -> Result<(), HostlessError> {
+pub fn sign_fence_member_acceptance(
+    fence: &mut FenceRecord,
+    key: &SigningKey,
+) -> Result<(), HostlessError> {
     let entry = SignatureEntry::sign(key, DOMAIN_MEMBER_ACCEPT, &fence.signing_payload()?);
-    if !fence.member_acceptances.iter().any(|existing| existing.signer == entry.signer) {
+    if !fence
+        .member_acceptances
+        .iter()
+        .any(|existing| existing.signer == entry.signer)
+    {
         fence.member_acceptances.push(entry);
-        fence.member_acceptances.sort_by(|left, right| left.signer.cmp(&right.signer));
-        fence.member_acceptances.dedup_by(|left, right| left.signer == right.signer);
+        fence
+            .member_acceptances
+            .sort_by(|left, right| left.signer.cmp(&right.signer));
+        fence
+            .member_acceptances
+            .dedup_by(|left, right| left.signer == right.signer);
     }
     Ok(())
 }
@@ -618,7 +697,11 @@ pub fn sign_recovery_body(
         ));
     }
     let self_id = device_id_of(key);
-    let added_member = fence.snapshot.members.iter().any(|member| member == &self_id)
+    let added_member = fence
+        .snapshot
+        .members
+        .iter()
+        .any(|member| member == &self_id)
         && !prev_members.iter().any(|member| member == &self_id);
     let added_admin = fence.snapshot.admins.iter().any(|admin| admin == &self_id)
         && !prev_admins.iter().any(|admin| admin == &self_id)

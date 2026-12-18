@@ -592,8 +592,9 @@ impl Dialer {
             subkey: route_subkey.cloned(),
         };
         let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-        let deadline_ms = crate::entry::mcp::forward::forward_deadline_ms(&mcp, now_ms)
-            .min(now_ms.saturating_add(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)));
+        let deadline_ms = crate::entry::mcp::forward::forward_deadline_ms(&mcp, now_ms).min(
+            now_ms.saturating_add(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)),
+        );
         let payload = crate::entry::mcp::forward::grant_frame_payload(
             &mcp,
             grant,
@@ -632,8 +633,9 @@ impl Dialer {
             subkey: route_subkey.cloned(),
         };
         let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-        let deadline_ms = crate::entry::mcp::forward::forward_deadline_ms(&mcp, now_ms)
-            .min(now_ms.saturating_add(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)));
+        let deadline_ms = crate::entry::mcp::forward::forward_deadline_ms(&mcp, now_ms).min(
+            now_ms.saturating_add(u64::try_from(answer_timeout.as_millis()).unwrap_or(u64::MAX)),
+        );
         let payload = crate::entry::mcp::forward::principal_frame_payload(
             &mcp,
             principal,
@@ -682,7 +684,8 @@ impl Dialer {
         let (mut channel, peer_id) = self
             .open_channel_for_route(route, key, "mcp", false)
             .await?;
-        let connect_ms = Some(u64::try_from(connect_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let connect_ms =
+            Some(u64::try_from(connect_started.elapsed().as_millis()).unwrap_or(u64::MAX));
         self.next_frame = self.next_frame.saturating_add(1);
         let direct = channel.is_direct();
         let request = Frame {
@@ -972,7 +975,8 @@ impl Dialer {
         let (mut channel, peer_id) = self
             .open_channel_for_route(route, key, call, ingress)
             .await?;
-        let connect_ms = Some(u64::try_from(connect_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let connect_ms =
+            Some(u64::try_from(connect_started.elapsed().as_millis()).unwrap_or(u64::MAX));
         let direct = channel.is_direct();
 
         // Today's `{id,mcp,grant}` plus the optional `route` member; an absent grant is omitted,
@@ -1492,7 +1496,10 @@ async fn handle_channel(
                     .and_then(|cancel| cancel.get("trace"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let reason = match cancel.and_then(|cancel| cancel.get("reason")).and_then(Value::as_str) {
+                let reason = match cancel
+                    .and_then(|cancel| cancel.get("reason"))
+                    .and_then(Value::as_str)
+                {
                     Some("disconnect") => remote::CancelReason::CallerDisconnected,
                     _ => remote::CancelReason::CallerCancelled,
                 };
@@ -1869,10 +1876,11 @@ async fn answer_inner(
     }
     let execute_started = Instant::now();
     let tool_started;
-    let response = if let Some(reason) = control
-        .reason()
-        .or_else(|| control.deadline_passed(now_ms).then_some(remote::CancelReason::Deadline))
-    {
+    let response = if let Some(reason) = control.reason().or_else(|| {
+        control
+            .deadline_passed(now_ms)
+            .then_some(remote::CancelReason::Deadline)
+    }) {
         // The deadline passed before the tool started (or a cancel beat the dispatch): refuse
         // honestly without running anything.
         tool_started = false;
@@ -1923,9 +1931,7 @@ async fn answer_inner(
         match finished {
             Some(response) => response,
             None => {
-                let reason = control
-                    .reason()
-                    .unwrap_or(remote::CancelReason::Deadline);
+                let reason = control.reason().unwrap_or(remote::CancelReason::Deadline);
                 remote::cancelled_answer(
                     mcp,
                     tool.as_deref(),

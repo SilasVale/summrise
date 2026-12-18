@@ -386,7 +386,9 @@ mod tests {
     #[test]
     fn a_legacy_token_id_is_never_mistaken_for_a_hostless_holder() {
         let scopes: Vec<String> = Vec::new();
-        for token_id in ["tok-9", "srm_abc", "operator", "page", "page:", "token:", "token:x:"] {
+        for token_id in [
+            "tok-9", "srm_abc", "operator", "page", "page:", "token:", "token:x:",
+        ] {
             let holder = Caller::Console {
                 token_id,
                 scopes: &scopes,

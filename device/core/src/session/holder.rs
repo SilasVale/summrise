@@ -309,11 +309,7 @@ mod tests {
                 "{kind:?} is a client credential"
             );
         }
-        for kind in [
-            HolderKind::Install,
-            HolderKind::Panel,
-            HolderKind::Console,
-        ] {
+        for kind in [HolderKind::Install, HolderKind::Panel, HolderKind::Console] {
             assert!(
                 !kind.is_client_credential(),
                 "{kind:?} is one of the machine's own surfaces"

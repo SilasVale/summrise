@@ -17,8 +17,8 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::app_state::AppState;
-use crate::group::hostless::{self, HostlessError, HostlessNode};
 use crate::group::fence::HostlessStore;
+use crate::group::hostless::{self, HostlessError, HostlessNode};
 
 fn json_status(status: StatusCode, body: Value) -> Response {
     (status, Json(body)).into_response()
@@ -35,7 +35,12 @@ fn error_response(error: HostlessError) -> Response {
     }
     let mut response = json_status(status, body);
     if let Some(retry_after_ms) = error.retry_after_ms {
-        if matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT) {
+        if matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        ) {
             let seconds = ((retry_after_ms + 999) / 1000).max(1);
             if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
                 response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -60,16 +65,35 @@ fn bad_request(code: &str, message: &str) -> Response {
 fn hostless_status(code: &str) -> StatusCode {
     match code {
         // Malformed / retired input.
-        "invalid_request" | "invalid_name" | "invalid_code" | "invalid_anchor"
-        | "invalid_invite" | "invalid_blob" | "invalid_recovery_blob" | "device_in_wrapper"
-        | "unsupported_authority" | "invalid_limit" | "host_address_retired"
-        | "explicit_scope_required" | "invalid_operation" | "invalid_token" | "invalid_witness"
-        | "policy_unchanged" | "invalid_request_sig" => StatusCode::BAD_REQUEST,
+        "invalid_request"
+        | "invalid_name"
+        | "invalid_code"
+        | "invalid_anchor"
+        | "invalid_invite"
+        | "invalid_blob"
+        | "invalid_recovery_blob"
+        | "device_in_wrapper"
+        | "unsupported_authority"
+        | "invalid_limit"
+        | "host_address_retired"
+        | "explicit_scope_required"
+        | "invalid_operation"
+        | "invalid_token"
+        | "invalid_witness"
+        | "policy_unchanged"
+        | "invalid_request_sig" => StatusCode::BAD_REQUEST,
         // Token/epoch admission.
         "stale_epoch" | "unknown_token" | "unsupported_credential" => StatusCode::UNAUTHORIZED,
         // Role/authority.
-        "admin_required" | "not_a_member" | "not_member" | "not_eligible" | "not_in_recovery"
-        | "not_target" | "legacy_grant_refused" | "forbidden" | "admin_removal_requires_fence"
+        "admin_required"
+        | "not_a_member"
+        | "not_member"
+        | "not_eligible"
+        | "not_in_recovery"
+        | "not_target"
+        | "legacy_grant_refused"
+        | "forbidden"
+        | "admin_removal_requires_fence"
         | "admin_leave_requires_fence" => StatusCode::FORBIDDEN,
         // Missing / unknown / removed (anti-oracle: unknown and removed collapse).
         "unknown_device" | "no_such_token" | "no_such_invite" | "no_such_proposal"
@@ -81,9 +105,17 @@ fn hostless_status(code: &str) -> StatusCode {
         // Storage/internal (closed errors, never a silent reset).
         "storage_error" | "internal_error" => StatusCode::INTERNAL_SERVER_ERROR,
         // Peer/availability.
-        "target_unreachable" | "no_peer_route" | "join_unreachable" | "invite_not_synced"
-        | "group_service_unavailable" | "not_joined" | "unreachable" | "no_mesh"
-        | "hostless_unavailable" | "mcp_not_available" | "not_synced" => StatusCode::SERVICE_UNAVAILABLE,
+        "target_unreachable"
+        | "no_peer_route"
+        | "join_unreachable"
+        | "invite_not_synced"
+        | "group_service_unavailable"
+        | "not_joined"
+        | "unreachable"
+        | "no_mesh"
+        | "hostless_unavailable"
+        | "mcp_not_available"
+        | "not_synced" => StatusCode::SERVICE_UNAVAILABLE,
         "timeout" => StatusCode::GATEWAY_TIMEOUT,
         // State conflicts (the default: a named state the page renders).
         _ => StatusCode::CONFLICT,
@@ -157,7 +189,8 @@ fn hostless_shaped_join(body: &Value) -> bool {
 }
 
 fn hostless_shaped_create(body: &Value) -> bool {
-    body.get("anchor_pubkey").is_some() || body.get("hostless").and_then(Value::as_bool) == Some(true)
+    body.get("anchor_pubkey").is_some()
+        || body.get("hostless").and_then(Value::as_bool) == Some(true)
 }
 
 // ── Existing routes with a hostless branch ─────────────────────────────────────────────────
@@ -257,7 +290,10 @@ pub(super) async fn enroll(State(app): State<AppState>, body: Bytes) -> Response
     match mode(&app, false) {
         Mode::Hostless(node) => respond(node.invite(&value).await),
         Mode::Broken(response) => response,
-        Mode::Legacy => { let _ = body; super::group::group_enroll(State(app)).await }
+        Mode::Legacy => {
+            let _ = body;
+            super::group::group_enroll(State(app)).await
+        }
     }
 }
 
@@ -269,7 +305,10 @@ pub(super) async fn pair(State(app): State<AppState>, body: Bytes) -> Response {
     match mode(&app, false) {
         Mode::Hostless(node) => respond(node.promote(&value, true).await),
         Mode::Broken(response) => response,
-        Mode::Legacy => { let _ = body; super::group::group_pair(State(app)).await }
+        Mode::Legacy => {
+            let _ = body;
+            super::group::group_pair(State(app)).await
+        }
     }
 }
 
@@ -310,7 +349,10 @@ pub(super) async fn leave(State(app): State<AppState>, body: Bytes) -> Response 
             respond(node.leave().await)
         }
         Mode::Broken(response) => response,
-        Mode::Legacy => { let _ = body; super::group::group_leave(State(app)).await }
+        Mode::Legacy => {
+            let _ = body;
+            super::group::group_leave(State(app)).await
+        }
     }
 }
 
@@ -357,10 +399,7 @@ pub(super) async fn invites(State(app): State<AppState>) -> Response {
     respond(node.invites().await)
 }
 
-pub(super) async fn revoke_invite(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
+pub(super) async fn revoke_invite(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     let node = match hostless_node(&app) {
         Ok(node) => node,
         Err(response) => return response,
@@ -388,8 +427,8 @@ pub(super) async fn accept(State(app): State<AppState>, body: Bytes) -> Response
         Ok(value) => value,
         Err(response) => return response,
     };
-    let fence_id = parse_str_field(&value, "proposal_id")
-        .or_else(|| parse_str_field(&value, "fence_id"));
+    let fence_id =
+        parse_str_field(&value, "proposal_id").or_else(|| parse_str_field(&value, "fence_id"));
     match fence_id {
         Some(fence_id) => respond(node.accept_proposal(fence_id).await),
         None => bad_request(
@@ -407,10 +446,7 @@ pub(super) async fn proposals(State(app): State<AppState>) -> Response {
     respond(node.proposals().await)
 }
 
-pub(super) async fn sign_proposal(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
+pub(super) async fn sign_proposal(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     let node = match hostless_node(&app) {
         Ok(node) => node,
         Err(response) => return response,
@@ -502,11 +538,12 @@ pub(super) async fn recovery_accept(State(app): State<AppState>, body: Bytes) ->
         Ok(value) => value,
         Err(response) => return response,
     };
-    match parse_str_field(&value, "fence_id")
-        .or_else(|| parse_str_field(&value, "proposal_id"))
-    {
+    match parse_str_field(&value, "fence_id").or_else(|| parse_str_field(&value, "proposal_id")) {
         Some(fence_id) => respond(node.recovery_accept(fence_id).await),
-        None => bad_request("invalid_request", "the recovery accept body needs a `fence_id`"),
+        None => bad_request(
+            "invalid_request",
+            "the recovery accept body needs a `fence_id`",
+        ),
     }
 }
 

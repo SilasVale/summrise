@@ -313,7 +313,10 @@ pub(super) fn router_with_browser(
             axum::routing::delete(super::group_hostless::token_revoke),
         )
         .route("/api/group/epoch", get(super::group_hostless::epoch))
-        .route("/api/group/epoch/bump", post(super::group_hostless::epoch_bump))
+        .route(
+            "/api/group/epoch/bump",
+            post(super::group_hostless::epoch_bump),
+        )
         .route("/api/group/compact", post(super::group_hostless::compact))
         .route("/api/group/policy", post(super::group_hostless::policy))
         .route("/api/group/join", post(super::group_hostless::join))
@@ -338,7 +341,10 @@ pub(super) fn router_with_browser(
             "/api/group/machines/:id/remove",
             post(super::group_hostless::machine_remove),
         )
-        .route("/api/group/proposals", get(super::group_hostless::proposals))
+        .route(
+            "/api/group/proposals",
+            get(super::group_hostless::proposals),
+        )
         .route(
             "/api/group/proposals/import",
             post(super::group_hostless::import_proposal),

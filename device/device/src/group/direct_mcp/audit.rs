@@ -237,8 +237,18 @@ impl GroupAuditRow {
     /// peer as caller; target rows have the peer as target). Invalid rows are dropped, never
     /// displayed or merged (review B3/R9).
     pub fn validate_peer_row(&self, peer: &str, group_id: &str) -> bool {
-        let hex64 = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-        let hex32 = |value: &str| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+        let hex64 = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
+        let hex32 = |value: &str| {
+            value.len() == 32
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
         self.scope == "group"
             && self.kind == "call"
             && self.group_id == group_id
@@ -256,9 +266,15 @@ impl GroupAuditRow {
             && self.credential_id.len() <= 256
             && self.token_id.len() <= 128
             && self.tool.as_deref().map_or(true, |tool| tool.len() <= 128)
-            && self.session_id.as_deref().map_or(true, |id| id.len() <= 128)
+            && self
+                .session_id
+                .as_deref()
+                .map_or(true, |id| id.len() <= 128)
             && self.txn_id.as_deref().map_or(true, |id| id.len() <= 128)
-            && self.refusal.as_deref().map_or(true, |code| code.len() <= 64)
+            && self
+                .refusal
+                .as_deref()
+                .map_or(true, |code| code.len() <= 64)
             && self.sentence.len() <= 200
             && !self.sentence.chars().any(|ch| ch.is_control())
             && matches!(
@@ -450,10 +466,7 @@ pub fn merge_rows(rows: Vec<GroupAuditRow>, limit: usize) -> Vec<GroupAuditRow> 
     let limit = limit.clamp(1, MAX_ACTIVITY_ROWS);
     let mut grouped: BTreeMap<String, Vec<GroupAuditRow>> = BTreeMap::new();
     for (index, row) in rows.into_iter().enumerate() {
-        grouped
-            .entry(row.join_key(index))
-            .or_default()
-            .push(row);
+        grouped.entry(row.join_key(index)).or_default().push(row);
     }
     let mut merged: Vec<GroupAuditRow> = Vec::new();
     for mut group in grouped.into_values() {
@@ -615,7 +628,13 @@ mod tests {
         runtime.block_on(async {
             for index in 0..8u64 {
                 store
-                    .append(&row(RowRole::Target, &format!("{index:032x}"), 1_000 + index, "ok", true))
+                    .append(&row(
+                        RowRole::Target,
+                        &format!("{index:032x}"),
+                        1_000 + index,
+                        "ok",
+                        true,
+                    ))
                     .await;
             }
             let rows = store.read_newest(200).await;
@@ -636,7 +655,13 @@ mod tests {
             {
                 options.mode(0o600);
             }
-            options.open(store.path()).await.unwrap().write_all(&line).await.unwrap();
+            options
+                .open(store.path())
+                .await
+                .unwrap()
+                .write_all(&line)
+                .await
+                .unwrap();
             let rows = store.read_newest(200).await;
             assert_eq!(rows.len(), 8);
             assert!(rows.iter().all(|row| row.scope == "group"));
@@ -654,15 +679,30 @@ mod tests {
         runtime.block_on(async {
             for index in 0..12u64 {
                 store
-                    .append(&row(RowRole::Target, &format!("{index:032x}"), 1_000 + index, "ok", true))
+                    .append(&row(
+                        RowRole::Target,
+                        &format!("{index:032x}"),
+                        1_000 + index,
+                        "ok",
+                        true,
+                    ))
                     .await;
             }
             let rows = store.read_newest(200).await;
             assert!(!rows.is_empty(), "the newest rows survive rotation");
             assert_eq!(rows[0].ts_ms, 1_011, "newest row is kept");
-            assert!(rows.len() <= 4, "tiny cap bounds retained rows: {}", rows.len());
-            let current = std::fs::metadata(store.path()).map(|meta| meta.len()).unwrap_or(0);
-            assert!(current <= 2048, "the live file stays near the cap: {current}");
+            assert!(
+                rows.len() <= 4,
+                "tiny cap bounds retained rows: {}",
+                rows.len()
+            );
+            let current = std::fs::metadata(store.path())
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            assert!(
+                current <= 2048,
+                "the live file stays near the cap: {current}"
+            );
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -714,7 +754,11 @@ mod tests {
             paired(RowRole::Caller, &trace, &b, &t, 1_020, "files.list"),
         ];
         let merged = merge_rows(rows, 50);
-        assert_eq!(merged.len(), 2, "A pair collapses to target; B caller row stays: {merged:?}");
+        assert_eq!(
+            merged.len(),
+            2,
+            "A pair collapses to target; B caller row stays: {merged:?}"
+        );
         let target_a = merged
             .iter()
             .find(|row| row.role == RowRole::Target)
@@ -733,7 +777,13 @@ mod tests {
         ];
         let merged = merge_rows(rows, 50);
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged.iter().filter(|row| row.role == RowRole::Target).count(), 2);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|row| row.role == RowRole::Target)
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -749,7 +799,11 @@ mod tests {
             paired(RowRole::Target, &trace, &a, &t, 1_020, "terminal.create"),
         ];
         let merged = merge_rows(rows, 50);
-        assert_eq!(merged.len(), 2, "two distinct target tools, one copy each: {merged:?}");
+        assert_eq!(
+            merged.len(),
+            2,
+            "two distinct target tools, one copy each: {merged:?}"
+        );
         assert!(merged.iter().all(|row| row.role == RowRole::Target));
     }
 
@@ -764,7 +818,14 @@ mod tests {
         let caller_row = paired(RowRole::Caller, &trace, &peer, &caller, 1_000, "files.list");
         assert!(caller_row.validate_peer_row(&peer, &group));
         // A row about another device is dropped.
-        let other = paired(RowRole::Target, &trace, &caller, &caller, 1_000, "files.list");
+        let other = paired(
+            RowRole::Target,
+            &trace,
+            &caller,
+            &caller,
+            1_000,
+            "files.list",
+        );
         assert!(!other.validate_peer_row(&peer, &group));
         // Foreign scope/group, malformed ids, unknown outcome, control chars in sentence are dropped.
         let mut foreign = target_row.clone();

@@ -45,7 +45,8 @@ fn transport_config_with(
     keep_alive: Option<Duration>,
 ) -> Arc<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
-    let idle = quinn::IdleTimeout::try_from(idle).expect("a QUIC idle timeout within the varint bound");
+    let idle =
+        quinn::IdleTimeout::try_from(idle).expect("a QUIC idle timeout within the varint bound");
     transport.max_idle_timeout(Some(idle));
     transport.keep_alive_interval(keep_alive);
     Arc::new(transport)
@@ -195,11 +196,15 @@ mod tests {
         let transport = transport_config_with(Duration::from_millis(350), keep_alive);
         let server = quinn::Endpoint::server(
             server_config_with(&identity, Arc::clone(&transport)).map_err(|e| e.to_string())?,
-            "127.0.0.1:0".parse::<SocketAddr>().map_err(|e| e.to_string())?,
+            "127.0.0.1:0"
+                .parse::<SocketAddr>()
+                .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let client = quinn::Endpoint::client(
-            "127.0.0.1:0".parse::<SocketAddr>().map_err(|e| e.to_string())?,
+            "127.0.0.1:0"
+                .parse::<SocketAddr>()
+                .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let addr = server.local_addr().map_err(|e| e.to_string())?;
@@ -208,7 +213,8 @@ mod tests {
             async move {
                 let incoming = server.accept().await.ok_or("no incoming")?;
                 let connection = incoming.await.map_err(|e| e.to_string())?;
-                let (mut send, mut recv) = connection.accept_bi().await.map_err(|e| e.to_string())?;
+                let (mut send, mut recv) =
+                    connection.accept_bi().await.map_err(|e| e.to_string())?;
                 let mut request = [0u8; 4];
                 recv.read_exact(&mut request)
                     .await
@@ -228,7 +234,9 @@ mod tests {
         let connecting = client
             .connect_with(config, addr, "summrise-mesh")
             .map_err(|e| e.to_string())?;
-        let connection = connecting.await.map_err(|e| format!("client connect: {e}"))?;
+        let connection = connecting
+            .await
+            .map_err(|e| format!("client connect: {e}"))?;
         let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
         send.write_all(b"ping").await.map_err(|e| e.to_string())?;
         send.finish().map_err(|e| e.to_string())?;

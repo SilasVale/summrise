@@ -60,7 +60,13 @@ impl CallError {
     }
 
     /// A fleet-path failure. `readable` false is reserved for local token-auth failures (401).
-    fn fleet(error: DirectError, trace: String, target: &str, readable: bool, method: &str) -> Self {
+    fn fleet(
+        error: DirectError,
+        trace: String,
+        target: &str,
+        readable: bool,
+        method: &str,
+    ) -> Self {
         Self {
             may_have_run: fleet_may_have_run(method, &error),
             error,
@@ -258,10 +264,7 @@ fn response_facts(
 ) -> (&'static str, Option<String>, Option<String>) {
     let mut outcome = "ok";
     if response.get("error").is_some()
-        || response
-            .pointer("/result/isError")
-            .and_then(Value::as_bool)
-            == Some(true)
+        || response.pointer("/result/isError").and_then(Value::as_bool) == Some(true)
     {
         outcome = "error";
     }
@@ -498,7 +501,16 @@ pub async fn call_page(
                 tool: $tool,
                 epoch,
             }
-            .write(&*backend, $outcome, $refusal, $status, $reached, elapsed($started), $session, $txn)
+            .write(
+                &*backend,
+                $outcome,
+                $refusal,
+                $status,
+                $reached,
+                elapsed($started),
+                $session,
+                $txn,
+            )
             .await
         };
     }
@@ -855,7 +867,9 @@ fn validate_target_response(request: &Value, response: &Value) -> Result<(), Dir
     let has_result = object.contains_key("result");
     let has_error = object.contains_key("error");
     if has_result == has_error {
-        return Err(malformed("the answer must carry exactly one of result or error"));
+        return Err(malformed(
+            "the answer must carry exactly one of result or error",
+        ));
     }
     if let Some(error) = object.get("error") {
         let valid_error = error.as_object().is_some_and(|error| {
@@ -863,7 +877,9 @@ fn validate_target_response(request: &Value, response: &Value) -> Result<(), Dir
                 && error.get("message").and_then(Value::as_str).is_some()
         });
         if !valid_error {
-            return Err(malformed("the error object needs a numeric code and a message"));
+            return Err(malformed(
+                "the error object needs a numeric code and a message",
+            ));
         }
     }
     if let Some(result) = object.get("result") {
@@ -886,7 +902,9 @@ fn validate_target_response(request: &Value, response: &Value) -> Result<(), Dir
             _ => {}
         }
     }
-    let size = serde_json::to_vec(response).map(|bytes| bytes.len()).unwrap_or(usize::MAX);
+    let size = serde_json::to_vec(response)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX);
     if size > summrise_mesh::frame::MAX_FRAME_BYTES {
         return Err(malformed("the answer exceeded the 1 MiB mesh frame limit"));
     }
@@ -1006,7 +1024,16 @@ pub async fn call_fleet(
                 tool: $tool,
                 epoch,
             }
-            .write(&*backend, $outcome, $refusal, $status, $reached, elapsed($started), $session, $txn)
+            .write(
+                &*backend,
+                $outcome,
+                $refusal,
+                $status,
+                $reached,
+                elapsed($started),
+                $session,
+                $txn,
+            )
             .await
         };
     }
@@ -1064,7 +1091,9 @@ pub async fn call_fleet(
                 ))
             }
             Some(record)
-                if record.expires_at_ms.is_some_and(|expires| expires <= epoch_now(backend.as_ref())) =>
+                if record
+                    .expires_at_ms
+                    .is_some_and(|expires| expires <= epoch_now(backend.as_ref())) =>
             {
                 Some(DirectError::new(
                     "invalid_token",
@@ -1118,18 +1147,7 @@ pub async fn call_fleet(
     // Local methods: initialize/ping describe/answer the gateway without a target dial.
     if method == "initialize" {
         audit!(
-            "",
-            &token_id,
-            &holder_id,
-            &method,
-            None,
-            "ok",
-            None,
-            200,
-            true,
-            started,
-            None,
-            None
+            "", &token_id, &holder_id, &method, None, "ok", None, 200, true, started, None, None
         );
         return Ok(json!({
             "jsonrpc": "2.0",
@@ -1139,18 +1157,7 @@ pub async fn call_fleet(
     }
     if method == "ping" {
         audit!(
-            "",
-            &token_id,
-            &holder_id,
-            &method,
-            None,
-            "ok",
-            None,
-            200,
-            true,
-            started,
-            None,
-            None
+            "", &token_id, &holder_id, &method, None, "ok", None, 200, true, started, None, None
         );
         return Ok(json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
     }
@@ -1457,15 +1464,17 @@ pub async fn activity_audit(
                     .call_peer(&peer, "audit.read", params, FANOUT_PER_PEER)
                     .await
             };
-            let outcome = match tokio::time::timeout(FANOUT_PER_PEER + Duration::from_millis(jitter), call).await
-            {
-                Ok(result) => result,
-                Err(_) => Err(DirectError::transport(
-                    "timeout",
-                    "the peer did not answer the Activity read in time",
-                    None,
-                )),
-            };
+            let outcome =
+                match tokio::time::timeout(FANOUT_PER_PEER + Duration::from_millis(jitter), call)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(DirectError::transport(
+                        "timeout",
+                        "the peer did not answer the Activity read in time",
+                        None,
+                    )),
+                };
             (peer, outcome)
         });
     }
@@ -1511,7 +1520,9 @@ pub async fn activity_audit(
                     .and_then(Value::as_array)
                     .map(|rows| {
                         rows.iter()
-                            .filter_map(|row| serde_json::from_value::<GroupAuditRow>(row.clone()).ok())
+                            .filter_map(|row| {
+                                serde_json::from_value::<GroupAuditRow>(row.clone()).ok()
+                            })
                             .filter(|row| row.validate_peer_row(peer, &view.group_id))
                             .take(limit)
                             .collect::<Vec<_>>()
@@ -1630,11 +1641,7 @@ pub fn fleet_error_response(error: &DirectError, trace: &str) -> Response {
 /// `POST /api/group/mcp` hostless branch. The caller (`http/group.rs`) has already applied the
 /// route's anti-authority, body, JSON-RPC and notification checks; this resolves the backend,
 /// runs the direct call and shapes the answer.
-pub async fn page_mcp(
-    page_holder_header: Option<&str>,
-    device: &str,
-    request: &Value,
-) -> Response {
+pub async fn page_mcp(page_holder_header: Option<&str>, device: &str, request: &Value) -> Response {
     let Some(backend) = super::installed_backend() else {
         return page_error_response(
             &DirectError::retry(
@@ -1697,15 +1704,21 @@ fn fleet_failure_next_action(error: &DirectError, target: &str) -> String {
         target
     };
     match error.code.as_str() {
-        "target_unreachable" => "check that the machine is online, then retry in about 1 second".to_owned(),
+        "target_unreachable" => {
+            "check that the machine is online, then retry in about 1 second".to_owned()
+        }
         "timeout" | "target_timeout" => format!(
             "check {target_name}'s Activity before retrying; a long run may still be finishing"
         ),
         "rate_limited" => "wait for the indicated retry delay, then retry".to_owned(),
         "stale_epoch" => "sync this device's group state, then retry".to_owned(),
         "invalid_token" => "re-mint the fleet token, then retry".to_owned(),
-        "not_a_member" => "this machine is no longer in the group; re-join with a fresh invite".to_owned(),
-        "unsupported_credential" | "legacy_grant_refused" => "use a hostless fleet token".to_owned(),
+        "not_a_member" => {
+            "this machine is no longer in the group; re-join with a fresh invite".to_owned()
+        }
+        "unsupported_credential" | "legacy_grant_refused" => {
+            "use a hostless fleet token".to_owned()
+        }
         "tool_not_permitted" => "use a tool in the token's scope, or re-mint the token".to_owned(),
         "destructive_not_permitted" => {
             "re-mint the token with destructive consent if intended".to_owned()
@@ -1713,9 +1726,12 @@ fn fleet_failure_next_action(error: &DirectError, target: &str) -> String {
         "device_not_permitted" => "name a machine that is in the token's scope".to_owned(),
         "unknown_device" => "check the machine id and the token's scope".to_owned(),
         "payload_too_large" => "shorten the payload and retry".to_owned(),
-        "group_unavailable" => "retry in about 1 second; if it repeats, check the target's state".to_owned(),
+        "group_unavailable" => {
+            "retry in about 1 second; if it repeats, check the target's state".to_owned()
+        }
         "bad_gateway" | "internal_error" => {
-            "check the target's Activity before retrying; if it repeats, check the target's version".to_owned()
+            "check the target's Activity before retrying; if it repeats, check the target's version"
+                .to_owned()
         }
         _ if fleet_failure_retryable(error) => "retry in about 1 second".to_owned(),
         _ => "fix the request or credential, then retry".to_owned(),
@@ -1851,12 +1867,15 @@ pub(super) fn fleet_mcp_failure_response(
             "isError": true,
             "structuredContent": data,
         });
-        return (StatusCode::OK, Json(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": result,
-        })))
-        .into_response();
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result,
+            })),
+        )
+            .into_response();
     }
     (
         StatusCode::OK,
@@ -1929,10 +1948,19 @@ mod tests {
     fn initialize_names_the_tokens_scope_without_dialing() {
         let one = fleet_initialize_result(&["aa".repeat(32)]);
         assert_eq!(one["protocolVersion"], "2025-06-18");
-        assert!(one["instructions"].as_str().unwrap().contains("1 Summrise machine(s)"));
+        assert!(one["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("1 Summrise machine(s)"));
         let many = fleet_initialize_result(&["aa".repeat(32), "bb".repeat(32)]);
-        assert!(many["instructions"].as_str().unwrap().contains("2 Summrise machine(s)"));
-        assert!(many["instructions"].as_str().unwrap().contains("required `device`"));
+        assert!(many["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("2 Summrise machine(s)"));
+        assert!(many["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("required `device`"));
     }
 
     #[test]
@@ -1944,10 +1972,18 @@ mod tests {
         }
         assert!(request["params"]["arguments"].get("device").is_none());
         assert_eq!(request["params"]["arguments"]["x"], 1);
-        let mut absent = json!({"method":"tools/call","params":{"name":"files.list","arguments":{}}});
-        assert!(matches!(take_device_argument(&mut absent), TakenDevice::Absent));
-        let mut invalid = json!({"method":"tools/call","params":{"name":"files.list","arguments":{"device":3}}});
-        assert!(matches!(take_device_argument(&mut invalid), TakenDevice::Invalid));
+        let mut absent =
+            json!({"method":"tools/call","params":{"name":"files.list","arguments":{}}});
+        assert!(matches!(
+            take_device_argument(&mut absent),
+            TakenDevice::Absent
+        ));
+        let mut invalid =
+            json!({"method":"tools/call","params":{"name":"files.list","arguments":{"device":3}}});
+        assert!(matches!(
+            take_device_argument(&mut invalid),
+            TakenDevice::Invalid
+        ));
     }
 
     #[test]
@@ -1955,7 +1991,10 @@ mod tests {
         let caller = "11".repeat(32);
         let target = "22".repeat(32);
         let header = "ab".repeat(16);
-        assert_eq!(resolve_page_holder(Some(&header), &caller, &target), Ok(header.clone()));
+        assert_eq!(
+            resolve_page_holder(Some(&header), &caller, &target),
+            Ok(header.clone())
+        );
         assert_eq!(
             resolve_page_holder(None, &caller, &target),
             Ok(default_page_holder(&caller, &target))

@@ -239,11 +239,7 @@ async fn a_seeded_client_connect_uses_the_signed_candidates_instead_of_the_broke
     // a dead candidate, so only a seeded connect can reach the listener.
     Rendezvous::new(
         listener_identity,
-        vec![Candidate::new(
-            CandidateKind::Udp,
-            "127.0.0.1:9",
-            now_ms(),
-        )],
+        vec![Candidate::new(CandidateKind::Udp, "127.0.0.1:9", now_ms())],
         REGISTRATION_TTL_MS,
     )
     .register(&broker)

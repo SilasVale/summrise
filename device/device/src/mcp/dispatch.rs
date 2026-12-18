@@ -49,7 +49,9 @@ impl DeviceServer {
         caller: Caller<'_>,
         control: Option<CallControl>,
     ) -> Value {
-        self.handle_acknowledged_controlled(request, caller, control).await.0
+        self.handle_acknowledged_controlled(request, caller, control)
+            .await
+            .0
     }
 
     pub(crate) async fn handle_acknowledged(
@@ -57,7 +59,8 @@ impl DeviceServer {
         request: &Value,
         caller: Caller<'_>,
     ) -> (Value, Option<u64>) {
-        self.handle_acknowledged_controlled(request, caller, None).await
+        self.handle_acknowledged_controlled(request, caller, None)
+            .await
     }
 
     pub(crate) async fn handle_acknowledged_controlled(

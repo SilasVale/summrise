@@ -184,16 +184,7 @@ pub(crate) async fn record_route(
     latency_ms: u64,
 ) -> bool {
     record_route_with(
-        audit,
-        request_id,
-        target,
-        route,
-        status,
-        bytes,
-        latency_ms,
-        None,
-        None,
-        None,
+        audit, request_id, target, route, status, bytes, latency_ms, None, None, None,
     )
     .await
 }

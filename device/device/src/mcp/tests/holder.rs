@@ -109,8 +109,20 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
     let holder_b = summrise_core::Holder::page(&caller_b, &page_b);
     let cred_a = format!("page:{caller_a}:{page_a}");
     let cred_b = format!("page:{caller_b}:{page_b}");
-    let a = page(&holder_a, &scopes, &cred_a, &caller_a, Some("trace-page-a-1"));
-    let b = page(&holder_b, &scopes, &cred_b, &caller_b, Some("trace-page-b-1"));
+    let a = page(
+        &holder_a,
+        &scopes,
+        &cred_a,
+        &caller_a,
+        Some("trace-page-a-1"),
+    );
+    let b = page(
+        &holder_b,
+        &scopes,
+        &cred_b,
+        &caller_b,
+        Some("trace-page-b-1"),
+    );
 
     let created = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
@@ -126,7 +138,11 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
     assert_eq!(row["holder"]["kind"], "page", "{row}");
     assert_eq!(row["holder"]["token_id"], cred_a.as_str(), "{row}");
     assert_eq!(row["holder"]["holder_id"], cred_a.as_str(), "{row}");
-    assert_eq!(row["holder"]["caller_device_id"], caller_a.as_str(), "{row}");
+    assert_eq!(
+        row["holder"]["caller_device_id"],
+        caller_a.as_str(),
+        "{row}"
+    );
     assert_eq!(row["owner_label"], "a page on aaaaaaaa", "{row}");
     assert!(
         !row.to_string().contains("srm_"),
@@ -212,7 +228,13 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
     // The owner commits, then reads/screens/closes without a new transaction.
     let committed = call_as(&server, a, "txn.commit", json!({ "txn": txn })).await;
     assert_eq!(committed["result"]["isError"], false, "{committed}");
-    let own_read = call_as(&server, a, "terminal.read", json!({ "id": session, "cursor": 0 })).await;
+    let own_read = call_as(
+        &server,
+        a,
+        "terminal.read",
+        json!({ "id": session, "cursor": 0 }),
+    )
+    .await;
     assert_eq!(own_read["result"]["isError"], false, "{own_read}");
     let own_screen = call_as(&server, a, "terminal.screen", json!({ "id": session })).await;
     assert_eq!(own_screen["result"]["isError"], false, "{own_screen}");
@@ -249,14 +271,20 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
         json!({ "txn": renewed_txn }),
     )
     .await;
-    assert_eq!(renewed_commit["result"]["isError"], false, "{renewed_commit}");
+    assert_eq!(
+        renewed_commit["result"]["isError"], false,
+        "{renewed_commit}"
+    );
     let closed = call_as(&server, renewed, "terminal.close", json!({ "id": session })).await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 
     // A different page-holder id on the same caller is a *different* holder: rotating the tab id
     // cannot reach the old session.
     let second = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
-    let second_session = json_of(&second)["id"].as_str().expect("a session id").to_owned();
+    let second_session = json_of(&second)["id"]
+        .as_str()
+        .expect("a session id")
+        .to_owned();
     let other_tab = "3".repeat(32);
     let other_holder = summrise_core::Holder::page(&caller_a, &other_tab);
     let other_cred = format!("page:{caller_a}:{other_tab}");
@@ -278,7 +306,13 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
         refused_sentence(&refused).starts_with("terminal.read: session_not_owned: "),
         "another page tab is foreign to this session: {refused}"
     );
-    let closed = call_as(&server, a, "terminal.close", json!({ "id": second_session })).await;
+    let closed = call_as(
+        &server,
+        a,
+        "terminal.close",
+        json!({ "id": second_session }),
+    )
+    .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 }
 
@@ -295,8 +329,20 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
     let caller_two = "d".repeat(64);
     let holder_one = summrise_core::Holder::direct_token("tok-9", &caller_one);
     let holder_two = summrise_core::Holder::direct_token("tok-9", &caller_two);
-    let one = fleet(&holder_one, &scopes, "tok-9", &caller_one, Some("trace-fleet-1"));
-    let two = fleet(&holder_two, &scopes, "tok-9", &caller_two, Some("trace-fleet-2"));
+    let one = fleet(
+        &holder_one,
+        &scopes,
+        "tok-9",
+        &caller_one,
+        Some("trace-fleet-1"),
+    );
+    let two = fleet(
+        &holder_two,
+        &scopes,
+        "tok-9",
+        &caller_two,
+        Some("trace-fleet-2"),
+    );
 
     let created = call_as(&server, one, "terminal.create", json!({ "kind": "pty" })).await;
     let session = json_of(&created)["id"]
@@ -325,7 +371,11 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
         format!("token:tok-9:{caller_one}"),
         "{row}"
     );
-    assert_eq!(row["holder"]["caller_device_id"], caller_one.as_str(), "{row}");
+    assert_eq!(
+        row["holder"]["caller_device_id"],
+        caller_one.as_str(),
+        "{row}"
+    );
     assert_eq!(row["owner_label"], "token tok-9 from cccccccc", "{row}");
 
     // The same bearer from another caller is a different holder: no read, no begin, no commit.
@@ -401,13 +451,7 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
     let page_holder = "4".repeat(32);
     let holder = summrise_core::Holder::page(&caller, &page_holder);
     let cred = format!("page:{caller}:{page_holder}");
-    let owner = page(
-        &holder,
-        &scopes,
-        &cred,
-        &caller,
-        Some("trace-storm-owner"),
-    );
+    let owner = page(&holder, &scopes, &cred, &caller, Some("trace-storm-owner"));
     let created = call_as(&server, owner, "terminal.create", json!({ "kind": "pty" })).await;
     let foreign_session = json_of(&created)["id"]
         .as_str()
@@ -429,7 +473,13 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
             "{refused}"
         );
     }
-    let own_session = call_as(&server, Caller::Owner, "terminal.create", json!({ "kind": "pty" })).await;
+    let own_session = call_as(
+        &server,
+        Caller::Owner,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+    )
+    .await;
     let own_session = json_of(&own_session)["id"]
         .as_str()
         .expect("a session id")
@@ -476,7 +526,10 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
             let retry = structured["retry_after_ms"]
                 .as_u64()
                 .unwrap_or_else(|| panic!("a rate-limited answer carries a retry hint: {reply}"));
-            assert!(retry > 0 && retry <= 60_000, "retry hint fits the window: {retry}");
+            assert!(
+                retry > 0 && retry <= 60_000,
+                "retry hint fits the window: {retry}"
+            );
             if info_sentences.len() < 4 {
                 info_sentences.push(sentence.to_owned());
             }
@@ -567,9 +620,21 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
     let listed = call_as(&server, owner, "terminal.list", json!({})).await;
     assert_eq!(listed["result"]["isError"], false, "{listed}");
 
-    let closed = call_as(&server, owner, "terminal.close", json!({ "id": foreign_session })).await;
+    let closed = call_as(
+        &server,
+        owner,
+        "terminal.close",
+        json!({ "id": foreign_session }),
+    )
+    .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
-    let closed = call_as(&server, Caller::Owner, "terminal.close", json!({ "id": own_session })).await;
+    let closed = call_as(
+        &server,
+        Caller::Owner,
+        "terminal.close",
+        json!({ "id": own_session }),
+    )
+    .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 }
 
@@ -583,7 +648,13 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
     let scopes = scopes();
 
     // Install owner: create → read/screen → write refused (needs txn) → close, all without a txn.
-    let created = call_as(&server, Caller::Owner, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(
+        &server,
+        Caller::Owner,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+    )
+    .await;
     let install_session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -718,13 +789,7 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
     let page_holder = "6".repeat(32);
     let holder = summrise_core::Holder::page(&caller, &page_holder);
     let cred = format!("page:{caller}:{page_holder}");
-    let owner = page(
-        &holder,
-        &scopes,
-        &cred,
-        &caller,
-        Some("trace-audit-owner"),
-    );
+    let owner = page(&holder, &scopes, &cred, &caller, Some("trace-audit-owner"));
     let created = call_as(&server, owner, "terminal.create", json!({ "kind": "pty" })).await;
     let session = json_of(&created)["id"]
         .as_str()
@@ -767,7 +832,13 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
     assert!(refused_sentence(&refused).contains("session_not_owned"));
 
     // A legacy install call (the direct /mcp door) is attributed to the install holder, local.
-    let install_session = call_as(&server, Caller::Owner, "terminal.create", json!({ "kind": "pty" })).await;
+    let install_session = call_as(
+        &server,
+        Caller::Owner,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+    )
+    .await;
     let install_session = json_of(&install_session)["id"]
         .as_str()
         .expect("a session id")
@@ -792,8 +863,15 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
         .expect("the write's end row");
     assert_eq!(write_begin["holder_kind"], "page", "{write_begin}");
     assert_eq!(write_begin["holder_id"], cred.as_str(), "{write_begin}");
-    assert_eq!(write_begin["caller_device_id"], caller.as_str(), "{write_begin}");
-    assert_eq!(write_begin["credential_kind"], "page_grant", "{write_begin}");
+    assert_eq!(
+        write_begin["caller_device_id"],
+        caller.as_str(),
+        "{write_begin}"
+    );
+    assert_eq!(
+        write_begin["credential_kind"], "page_grant",
+        "{write_begin}"
+    );
     assert_eq!(write_begin["credential_id"], cred.as_str(), "{write_begin}");
     assert_eq!(write_begin["session"], session.as_str(), "{write_begin}");
     assert_eq!(write_begin["scope"], "group", "{write_begin}");
@@ -803,7 +881,11 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
     assert_eq!(write_end["call"], "trace-audit-owner", "{write_end}");
     assert_eq!(write_end["holder_kind"], "page", "{write_end}");
     assert_eq!(write_end["holder_id"], cred.as_str(), "{write_end}");
-    assert_eq!(write_end["caller_device_id"], caller.as_str(), "{write_end}");
+    assert_eq!(
+        write_end["caller_device_id"],
+        caller.as_str(),
+        "{write_end}"
+    );
     assert_eq!(write_end["credential_kind"], "page_grant", "{write_end}");
     assert_eq!(write_end["credential_id"], cred.as_str(), "{write_end}");
     assert_eq!(write_end["session"], session.as_str(), "{write_end}");
@@ -816,14 +898,19 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
         "the end row states its duration: {write_end}"
     );
     assert!(
-        !write_end.to_string().contains("page_grant\"") || write_end["credential_kind"] == "page_grant",
+        !write_end.to_string().contains("page_grant\"")
+            || write_end["credential_kind"] == "page_grant",
         "no secret is written: {write_end}"
     );
 
     // The foreign refusal's end row: the refusing holder, the closed kind and the outcome word.
     let refusal_begin = lines
         .iter()
-        .find(|line| line["event"] == "begin" && line["tool"] == "terminal.read" && line["decision"] == "deny")
+        .find(|line| {
+            line["event"] == "begin"
+                && line["tool"] == "terminal.read"
+                && line["decision"] == "deny"
+        })
         .expect("the foreign read's deny begin");
     assert_eq!(refusal_begin["holder_kind"], "page", "{refusal_begin}");
     assert_eq!(
@@ -832,14 +919,18 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
         "{refusal_begin}"
     );
     assert_eq!(
-        refusal_begin["credential_id"], other_cred.as_str(),
+        refusal_begin["credential_id"],
+        other_cred.as_str(),
         "{refusal_begin}"
     );
     let refusal_end = lines
         .iter()
         .find(|line| line["event"] == "end" && line["id"] == refusal_begin["id"])
         .expect("the foreign read's end row");
-    assert_eq!(refusal_end["error_kind"], "session_not_owned", "{refusal_end}");
+    assert_eq!(
+        refusal_end["error_kind"], "session_not_owned",
+        "{refusal_end}"
+    );
     assert_eq!(refusal_end["result"], "refused", "{refusal_end}");
     assert_eq!(refusal_end["outcome"], "refused", "{refusal_end}");
     assert_eq!(refusal_end["tool"], "terminal.read", "{refusal_end}");
@@ -867,11 +958,18 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
         .expect("the install read's end");
     assert_eq!(install_end["holder_kind"], "install", "{install_end}");
     assert_eq!(install_end["holder_id"], "install", "{install_end}");
-    assert_eq!(install_end["credential_kind"], "install_token", "{install_end}");
+    assert_eq!(
+        install_end["credential_kind"], "install_token",
+        "{install_end}"
+    );
     assert_eq!(install_end["credential_id"], "install", "{install_end}");
     assert_eq!(install_end["scope"], "local", "{install_end}");
     assert_eq!(install_end["tool"], "terminal.read", "{install_end}");
-    assert_eq!(install_end["session"], install_session.as_str(), "{install_end}");
+    assert_eq!(
+        install_end["session"],
+        install_session.as_str(),
+        "{install_end}"
+    );
     assert_eq!(install_end["result"], "ok", "{install_end}");
     assert!(
         install_end.get("caller_device_id").is_none(),
@@ -884,7 +982,13 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
 
     let closed = call_as(&server, owner, "terminal.close", json!({ "id": session })).await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
-    let closed = call_as(&server, Caller::Owner, "terminal.close", json!({ "id": install_session })).await;
+    let closed = call_as(
+        &server,
+        Caller::Owner,
+        "terminal.close",
+        json!({ "id": install_session }),
+    )
+    .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 }
 
@@ -923,7 +1027,8 @@ async fn foreign_transactions_are_txn_not_author_and_refusals_name_the_next_acti
         "txn.begin answers the holder it bound: {begun_body}"
     );
     assert_eq!(
-        begun_body["holder"]["holder_id"], cred_a.as_str(),
+        begun_body["holder"]["holder_id"],
+        cred_a.as_str(),
         "{begun_body}"
     );
 
@@ -946,12 +1051,12 @@ async fn foreign_transactions_are_txn_not_author_and_refusals_name_the_next_acti
         "the refusal names the next action: {sentence:?}"
     );
     assert_eq!(
-        taken["result"]["structuredContent"]["txn"], txn.as_str(),
+        taken["result"]["structuredContent"]["txn"],
+        txn.as_str(),
         "the refusal names the open record: {taken}"
     );
     assert_eq!(
-        taken["result"]["structuredContent"]["purpose"],
-        "first holder work",
+        taken["result"]["structuredContent"]["purpose"], "first holder work",
         "{taken}"
     );
 
@@ -993,7 +1098,10 @@ async fn foreign_transactions_are_txn_not_author_and_refusals_name_the_next_acti
 
     // A mismatched session transaction names the rule and the fix (same holder, two sessions).
     let second = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
-    let second_session = json_of(&second)["id"].as_str().expect("a session id").to_owned();
+    let second_session = json_of(&second)["id"]
+        .as_str()
+        .expect("a session id")
+        .to_owned();
     let mismatch = call_as(
         &server,
         a,
@@ -1089,6 +1197,12 @@ async fn foreign_transactions_are_txn_not_author_and_refusals_name_the_next_acti
 
     let closed = call_as(&server, a, "terminal.close", json!({ "id": session })).await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
-    let closed = call_as(&server, a, "terminal.close", json!({ "id": second_session })).await;
+    let closed = call_as(
+        &server,
+        a,
+        "terminal.close",
+        json!({ "id": second_session }),
+    )
+    .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 }

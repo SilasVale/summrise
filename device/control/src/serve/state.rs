@@ -281,14 +281,8 @@ impl RouteBroker for MeshRouteBroker {
         target: &str,
         now_ms: u64,
     ) -> Result<Vec<summrise_mesh::Candidate>, RouteBrokerError> {
-        match summrise_mesh::lookup_candidates(
-            broker,
-            target,
-            now_ms,
-            ROUTE_LOOKUP_TIMEOUT,
-            trust,
-        )
-        .await
+        match summrise_mesh::lookup_candidates(broker, target, now_ms, ROUTE_LOOKUP_TIMEOUT, trust)
+            .await
         {
             Ok(candidates) => Ok(candidates),
             Err(summrise_mesh::RendezvousError::Timeout) => Err(RouteBrokerError::Timeout),
@@ -341,7 +335,10 @@ impl CachedRouteBroker {
 impl std::fmt::Debug for CachedRouteBroker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CachedRouteBroker")
-            .field("cached_targets", &self.cache.lock().map_or(0, |cache| cache.len()))
+            .field(
+                "cached_targets",
+                &self.cache.lock().map_or(0, |cache| cache.len()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -362,11 +359,7 @@ impl RouteBroker for CachedRouteBroker {
                 return Ok(cached.candidates.clone());
             }
         }
-        match self
-            .inner
-            .candidates(broker, trust, target, now_ms)
-            .await
-        {
+        match self.inner.candidates(broker, trust, target, now_ms).await {
             Ok(candidates) => {
                 if !candidates.is_empty() {
                     self.cache.lock().unwrap().insert(
@@ -995,7 +988,11 @@ mod tests {
         route_candidates(&broker, "target-b", 10_000).await.unwrap();
         route_candidates(&broker, "target-a", 11_000).await.unwrap();
         route_candidates(&broker, "target-b", 11_000).await.unwrap();
-        assert_eq!(inner.calls(), 2, "one lookup per target inside the fresh window");
+        assert_eq!(
+            inner.calls(),
+            2,
+            "one lookup per target inside the fresh window"
+        );
 
         // An empty answer is not remembered: a peer that registers moments later is seen at once.
         inner.answer(Vec::new());

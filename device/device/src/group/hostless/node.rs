@@ -28,7 +28,7 @@ use super::client::{HostlessFuture, Transport};
 use super::fencebuild::{self, CandidateState, FenceChange};
 use super::protocol::{
     self, build_invite_token, build_invite_uri, decode_blob, encode_blob, frame_meta, is_hex_id,
-    parse_join_fields, parse_request, PeerHint, InviteHints, OP_AUDIT_READ, OP_DECLINE,
+    parse_join_fields, parse_request, InviteHints, PeerHint, OP_AUDIT_READ, OP_DECLINE,
     OP_JOIN_FETCH, OP_JOIN_SUBMIT, OP_JOIN_WITNESS, OP_MCP_CALL, OP_PING, OP_PROPOSE, OP_PUSH,
     OP_SYNC, OP_WITHDRAW, PRESENCE_WINDOW_MS, PROPOSAL_TTL_MS, PUSH_BUDGET_MS,
     RATE_DECLINE_PER_MIN, RATE_JOIN_FETCH_PER_INVITE_PER_MIN, RATE_JOIN_FETCH_PER_MIN,
@@ -103,7 +103,9 @@ impl RateLimiter {
             *entry = (now_ms, 0);
         }
         if entry.1 >= limit {
-            let retry = 60_000u64.saturating_sub(now_ms.saturating_sub(entry.0)).max(1_000);
+            let retry = 60_000u64
+                .saturating_sub(now_ms.saturating_sub(entry.0))
+                .max(1_000);
             return Err(HostlessError::new(
                 "rate_limited",
                 "too many requests from this peer; retry after the indicated wait",
@@ -162,7 +164,13 @@ impl HostlessNode {
         transport: Arc<dyn Transport>,
         port: u16,
     ) -> Result<Self, HostlessError> {
-        Self::new_with_clock(data, signing_key, transport, port, Arc::new(protocol::now_ms))
+        Self::new_with_clock(
+            data,
+            signing_key,
+            transport,
+            port,
+            Arc::new(protocol::now_ms),
+        )
     }
 
     /// [`HostlessNode::new`] with an explicit clock (tests).
@@ -227,7 +235,11 @@ impl HostlessNode {
 
     // ── Persistence helpers ────────────────────────────────────────────────────────────────
 
-    fn persist_ledger_and_node(&self, ledger: &Ledger, node: &NodeDocument) -> Result<(), HostlessError> {
+    fn persist_ledger_and_node(
+        &self,
+        ledger: &Ledger,
+        node: &NodeDocument,
+    ) -> Result<(), HostlessError> {
         self.store.save(ledger)?;
         self.node_store.save_node(node)?;
         Ok(())
@@ -276,9 +288,12 @@ impl HostlessNode {
 
     /// Whether `device_id` is in the canonical member set.
     pub async fn is_member(&self, device_id: &str) -> bool {
-        self.canonical_view()
-            .await
-            .is_some_and(|view| view.snapshot.members.iter().any(|member| member == device_id))
+        self.canonical_view().await.is_some_and(|view| {
+            view.snapshot
+                .members
+                .iter()
+                .any(|member| member == device_id)
+        })
     }
 
     /// Whether `device_id` is in the canonical admin set.
@@ -315,10 +330,9 @@ impl HostlessNode {
     ) -> Result<CanonicalView, HostlessError> {
         let _action = self.action.lock().await;
         if copies.is_empty() {
-            return self
-                .canonical_view()
-                .await
-                .ok_or_else(|| HostlessError::new("not_joined", "this machine has no group state"));
+            return self.canonical_view().await.ok_or_else(|| {
+                HostlessError::new("not_joined", "this machine has no group state")
+            });
         }
         let before = self
             .canonical_view()
@@ -399,25 +413,29 @@ impl HostlessNode {
     }
 
     fn member_name(node: &NodeDocument, device: &str) -> Option<String> {
-        node.names
-            .get(device)
-            .cloned()
-            .or_else(|| {
-                node.hints
-                    .iter()
-                    .find(|hint| hint.id == device)
-                    .and_then(|hint| hint.name.clone())
-            })
+        node.names.get(device).cloned().or_else(|| {
+            node.hints
+                .iter()
+                .find(|hint| hint.id == device)
+                .and_then(|hint| hint.name.clone())
+        })
     }
 
-    fn live_presence(&self, guard: &Inner, peer: &str, now: u64) -> (bool, Option<u64>, Option<String>) {
+    fn live_presence(
+        &self,
+        guard: &Inner,
+        peer: &str,
+        now: u64,
+    ) -> (bool, Option<u64>, Option<String>) {
         if peer == self.device_id {
             return (true, Some(now), None);
         }
         match guard.presence.peers.get(peer) {
             None => (false, None, None),
             Some(obs) => {
-                let online = obs.last_ok && obs.last_seen_ms != 0 && now.saturating_sub(obs.last_seen_ms) <= PRESENCE_WINDOW_MS;
+                let online = obs.last_ok
+                    && obs.last_seen_ms != 0
+                    && now.saturating_sub(obs.last_seen_ms) <= PRESENCE_WINDOW_MS;
                 let error = if online {
                     None
                 } else {
@@ -429,7 +447,11 @@ impl HostlessNode {
                         }
                     })
                 };
-                (online, (obs.last_seen_ms != 0).then_some(obs.last_seen_ms), error)
+                (
+                    online,
+                    (obs.last_seen_ms != 0).then_some(obs.last_seen_ms),
+                    error,
+                )
             }
         }
     }
@@ -454,11 +476,24 @@ impl HostlessNode {
         };
         let live = ledger.live(now)?;
         let resolved = ledger.resolve()?;
-        let joined = live.snapshot.members.iter().any(|member| member == &self.device_id);
-        let is_admin = live.snapshot.admins.iter().any(|admin| admin == &self.device_id);
+        let joined = live
+            .snapshot
+            .members
+            .iter()
+            .any(|member| member == &self.device_id);
+        let is_admin = live
+            .snapshot
+            .admins
+            .iter()
+            .any(|admin| admin == &self.device_id);
         let left = guard.node.left_ms.is_some() && !joined;
         let removed = !joined && !left;
-        let total_peers = live.snapshot.members.iter().filter(|member| *member != &self.device_id).count();
+        let total_peers = live
+            .snapshot
+            .members
+            .iter()
+            .filter(|member| *member != &self.device_id)
+            .count();
         let reachable_peers = live
             .snapshot
             .members
@@ -480,7 +515,9 @@ impl HostlessNode {
             "fresh"
         } else if reachable_peers == 0 {
             "waiting_for_peers"
-        } else if guard.last_synced_ms != 0 && now.saturating_sub(guard.last_synced_ms) <= protocol::STALE_WINDOW_MS {
+        } else if guard.last_synced_ms != 0
+            && now.saturating_sub(guard.last_synced_ms) <= protocol::STALE_WINDOW_MS
+        {
             "fresh"
         } else {
             "stale"
@@ -508,7 +545,9 @@ impl HostlessNode {
         let live_invites = live
             .invites
             .values()
-            .filter(|invite| !invite.revoked && invite.used_by.is_none() && invite.expires_at_ms > now)
+            .filter(|invite| {
+                !invite.revoked && invite.used_by.is_none() && invite.expires_at_ms > now
+            })
             .count();
         let mut base = json!({
             "joined": joined,
@@ -584,7 +623,9 @@ impl HostlessNode {
                     .fences()
                     .into_iter()
                     .filter(|copy| copy.id == fence.id)
-                    .fold(fence.clone(), |acc, copy| fencebuild::union_fence_copies(&acc, &copy));
+                    .fold(fence.clone(), |acc, copy| {
+                        fencebuild::union_fence_copies(&acc, &copy)
+                    });
                 let reason = match merged.reason {
                     FenceReason::AdminAdd => "admin_add",
                     FenceReason::AdminRemove => "admin_remove",
@@ -620,11 +661,22 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
-        if !live.snapshot.members.iter().any(|member| member == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+        if !live
+            .snapshot
+            .members
+            .iter()
+            .any(|member| member == &self.device_id)
+        {
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         }
         let mut machines = Vec::new();
         let mut online = 0usize;
@@ -710,11 +762,17 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
             return Err(HostlessError::new(
@@ -879,11 +937,18 @@ impl HostlessNode {
             let expired = now > expires_at_ms;
             let target = target_device(&fence, &live.snapshot);
             let kind = reason_name(fence.reason);
-            let is_admin = live.snapshot.admins.iter().any(|admin| admin == &self.device_id);
+            let is_admin = live
+                .snapshot
+                .admins
+                .iter()
+                .any(|admin| admin == &self.device_id);
             let needs_my_signature = is_admin
                 && !conflict
                 && candidate.valid_body
-                && candidate.eligible.iter().any(|signer| signer == &self.device_id)
+                && candidate
+                    .eligible
+                    .iter()
+                    .any(|signer| signer == &self.device_id)
                 && candidate
                     .missing_signers
                     .iter()
@@ -902,7 +967,9 @@ impl HostlessNode {
                 "withdrawn"
             } else if candidate.ready {
                 "ready_to_publish"
-            } else if !candidate.missing_acceptances.is_empty() && candidate.missing_signers.is_empty() {
+            } else if !candidate.missing_acceptances.is_empty()
+                && candidate.missing_signers.is_empty()
+            {
                 "pending_acceptance"
             } else {
                 "pending_signatures"
@@ -916,7 +983,9 @@ impl HostlessNode {
                     .cloned()
                     .unwrap_or_default()
             };
-            let target_name = target.as_deref().and_then(|device| Self::member_name(&guard.node, device));
+            let target_name = target
+                .as_deref()
+                .and_then(|device| Self::member_name(&guard.node, device));
             let summary = proposal_summary(&fence, target_name.as_deref());
             let signable = candidate.valid_body
                 && !expired
@@ -956,7 +1025,12 @@ impl HostlessNode {
                 left.get("proposal_id")
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .cmp(right.get("proposal_id").and_then(Value::as_str).unwrap_or(""))
+                    .cmp(
+                        right
+                            .get("proposal_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    )
             })
         });
         rows
@@ -969,7 +1043,11 @@ impl HostlessNode {
                 let fence_id = row["fence_id"].as_str().unwrap_or("").to_owned();
                 let from = row["proposed_by"].as_str().unwrap_or("").to_owned();
                 let expires_at_ms = row["expires_ms"].as_u64();
-                let face = if expires_at_ms.is_some_and(|expires| now > expires) { "expired" } else { "awaiting_acceptance" };
+                let face = if expires_at_ms.is_some_and(|expires| now > expires) {
+                    "expired"
+                } else {
+                    "awaiting_acceptance"
+                };
                 json!({
                     "kind": row["kind"],
                     "proposal_id": fence_id,
@@ -1060,12 +1138,18 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Ok(json!({ "proposals": [], "incoming": [], "pending_proposals": 0, "observed_ms": now }));
+            return Ok(
+                json!({ "proposals": [], "incoming": [], "pending_proposals": 0, "observed_ms": now }),
+            );
         };
         let live = ledger.live(now)?;
         let resolved = ledger.resolve()?;
         let rows = self.build_proposals(&guard, ledger, &live, &resolved, now);
-        let is_admin = live.snapshot.admins.iter().any(|admin| admin == &self.device_id);
+        let is_admin = live
+            .snapshot
+            .admins
+            .iter()
+            .any(|admin| admin == &self.device_id);
         let visible: Vec<Value> = if is_admin {
             rows.clone()
         } else {
@@ -1081,7 +1165,12 @@ impl HostlessNode {
             .collect();
         let pending = visible
             .iter()
-            .filter(|row| matches!(row["state"].as_str(), Some("pending_signatures" | "pending_acceptance" | "ready_to_publish")))
+            .filter(|row| {
+                matches!(
+                    row["state"].as_str(),
+                    Some("pending_signatures" | "pending_acceptance" | "ready_to_publish")
+                )
+            })
             .count();
         Ok(json!({
             "proposals": visible,
@@ -1129,7 +1218,12 @@ impl HostlessNode {
         let mut guard = self.inner.lock().await;
         let mut changed = false;
         for hint in &hints.peers {
-            if let Some(existing) = guard.node.hints.iter_mut().find(|stored| stored.id == hint.id) {
+            if let Some(existing) = guard
+                .node
+                .hints
+                .iter_mut()
+                .find(|stored| stored.id == hint.id)
+            {
                 for address in &hint.addresses {
                     if existing.addresses.len() >= protocol::MAX_ADDRESSES_PER_PEER {
                         break;
@@ -1175,12 +1269,21 @@ impl HostlessNode {
 
     /// `POST /api/group/create`: build and persist a fresh genesis. Requires the offline anchor
     /// public key (64-hex Ed25519); the runtime never generates or stores the anchor seed.
-    pub async fn create(&self, name: &str, anchor_pubkey: &str, hints: Option<Value>) -> Result<Value, HostlessError> {
+    pub async fn create(
+        &self,
+        name: &str,
+        anchor_pubkey: &str,
+        hints: Option<Value>,
+    ) -> Result<Value, HostlessError> {
         let _action = self.action.lock().await;
         let now = self.now();
         let mut guard = self.inner.lock().await;
         if guard.ledger.is_some() {
-            let live = guard.ledger.as_ref().map(|ledger| ledger.live(now)).transpose()?;
+            let live = guard
+                .ledger
+                .as_ref()
+                .map(|ledger| ledger.live(now))
+                .transpose()?;
             let (group_id, group_name) = live
                 .map(|live| (live.head.group_id.clone(), live.snapshot.name.clone()))
                 .unwrap_or_default();
@@ -1189,15 +1292,20 @@ impl HostlessNode {
                 format!("this machine already belongs to group {group_name} ({group_id}); leave it first"),
             ));
         }
-        let (genesis, nonce) = fencebuild::build_genesis(&self.signing_key, name, anchor_pubkey, now)?;
+        let (genesis, nonce) =
+            fencebuild::build_genesis(&self.signing_key, name, anchor_pubkey, now)?;
         let ledger = Ledger::new(genesis)?;
         let mut doc = guard.node.clone();
         doc.genesis_nonce = Some(crate::group::fence::encode_hex(&nonce));
         doc.left_ms = None;
         doc.removed_ms = None;
         doc.last_sync_ms = now;
-        doc.names
-            .insert(self.device_id.clone(), doc.self_name.clone().unwrap_or_else(|| "this machine".to_owned()));
+        doc.names.insert(
+            self.device_id.clone(),
+            doc.self_name
+                .clone()
+                .unwrap_or_else(|| "this machine".to_owned()),
+        );
         if let Some(hints) = hints {
             if let Ok(incoming) = serde_json::from_value::<InviteHints>(hints) {
                 let incoming = incoming.sanitize();
@@ -1231,14 +1339,23 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can create an invite"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can create an invite",
+            ));
         }
         if !ledger.resolve()?.consumed_ops.is_empty() {
             return Err(HostlessError::new(
@@ -1272,7 +1389,11 @@ impl HostlessNode {
             .get("note")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|note| !note.is_empty() && note.chars().count() <= 80 && !note.chars().any(char::is_control))
+            .filter(|note| {
+                !note.is_empty()
+                    && note.chars().count() <= 80
+                    && !note.chars().any(char::is_control)
+            })
             .map(str::to_owned);
         // A re-joining device's invite must be causally after its latest removal/leave.
         let parents = match target {
@@ -1282,7 +1403,9 @@ impl HostlessNode {
         let live_invites = live
             .invites
             .values()
-            .filter(|invite| !invite.revoked && invite.used_by.is_none() && invite.expires_at_ms > now)
+            .filter(|invite| {
+                !invite.revoked && invite.used_by.is_none() && invite.expires_at_ms > now
+            })
             .count();
         if live_invites >= crate::group::fence::MAX_LIVE_INVITES {
             return Err(HostlessError::new(
@@ -1312,7 +1435,10 @@ impl HostlessNode {
             return Err(map_reducer_reason(&reason));
         }
         let invite_id = op.id.clone();
-        guard.node.invite_codes.retain(|_, local| local.expires_at_ms > now && local.issued_here);
+        guard
+            .node
+            .invite_codes
+            .retain(|_, local| local.expires_at_ms > now && local.issued_here);
         guard.node.invite_codes.insert(
             invite_id.clone(),
             LocalInvite {
@@ -1359,17 +1485,29 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can revoke an invite"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can revoke an invite",
+            ));
         }
         let Some(invite) = live.invites.get(invite_id) else {
-            return Err(HostlessError::new("no_such_invite", "no such live invite in the current fence context"));
+            return Err(HostlessError::new(
+                "no_such_invite",
+                "no such live invite in the current fence context",
+            ));
         };
         if invite.used_by.is_some() {
-            return Err(HostlessError::new("already_used", "the invite was already redeemed"));
+            return Err(HostlessError::new(
+                "already_used",
+                "the invite was already redeemed",
+            ));
         }
         if invite.revoked {
             return Ok(json!({ "revoked": true, "id": invite_id, "already": true }));
@@ -1388,7 +1526,11 @@ impl HostlessNode {
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
         if next_live.rejected_ops.contains_key(&op.id) {
-            let reason = next_live.rejected_ops.get(&op.id).cloned().unwrap_or_default();
+            let reason = next_live
+                .rejected_ops
+                .get(&op.id)
+                .cloned()
+                .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
         }
         guard.node.invite_codes.remove(invite_id);
@@ -1460,7 +1602,13 @@ impl HostlessNode {
             .with_retry_after_ms(2_000));
         }
         // 1. Fetch the chain from a peer that has merged the invite.
-        let mut fetched: Option<(FenceRecord, Vec<FenceRecord>, Vec<OpRecord>, InviteHints, bool)> = None;
+        let mut fetched: Option<(
+            FenceRecord,
+            Vec<FenceRecord>,
+            Vec<OpRecord>,
+            InviteHints,
+            bool,
+        )> = None;
         let mut last_error: Option<HostlessError> = None;
         // The fetch is paginated by generation; a chain that needs more than 16 batches is
         // refused rather than silently truncated.
@@ -1503,7 +1651,11 @@ impl HostlessNode {
                             batch_fences.extend(fences);
                             batch_ops.extend(ops);
                             for hint in hints.peers {
-                                if !batch_hints.peers.iter().any(|existing| existing.id == hint.id) {
+                                if !batch_hints
+                                    .peers
+                                    .iter()
+                                    .any(|existing| existing.id == hint.id)
+                                {
                                     batch_hints.peers.push(hint);
                                 }
                             }
@@ -1554,7 +1706,10 @@ impl HostlessNode {
             });
             if error.code == "invite_not_synced" {
                 error = error.with_retry_after_ms(2_000);
-            } else if error.code == "unreachable" || error.code == "timeout" || error.code == "no_mesh" {
+            } else if error.code == "unreachable"
+                || error.code == "timeout"
+                || error.code == "no_mesh"
+            {
                 error = HostlessError::new(
                     "join_unreachable",
                     "no bootstrap peer is reachable from this machine; try another hint or Retry",
@@ -1599,7 +1754,9 @@ impl HostlessNode {
         }
         // 2. If the chain was truncated, pull the rest via sync with the candidate ledger.
         if fetched_more || !live.pending_ops.is_empty() {
-            let _ = self.sync_candidate_with_peers(&mut candidate, &known_peers, now).await;
+            let _ = self
+                .sync_candidate_with_peers(&mut candidate, &known_peers, now)
+                .await;
             live = candidate.live(now)?;
             verify_join_invite(&candidate, &live, &parsed, &self.device_id, now)?;
         }
@@ -1645,7 +1802,15 @@ impl HostlessNode {
                     break;
                 }
                 Err(error) => {
-                    if !matches!(error.code.as_str(), "not_admin" | "admin_required" | "unreachable" | "timeout" | "no_mesh" | "not_synced") {
+                    if !matches!(
+                        error.code.as_str(),
+                        "not_admin"
+                            | "admin_required"
+                            | "unreachable"
+                            | "timeout"
+                            | "no_mesh"
+                            | "not_synced"
+                    ) {
                         return Err(error);
                     }
                     witness_error = Some(error);
@@ -1659,7 +1824,15 @@ impl HostlessNode {
                     "no admin machine was reachable to witness the invite; add an admin machine as a bootstrap hint",
                 )
             });
-            if matches!(error.code.as_str(), "not_admin" | "admin_required" | "unreachable" | "timeout" | "no_mesh" | "not_synced") {
+            if matches!(
+                error.code.as_str(),
+                "not_admin"
+                    | "admin_required"
+                    | "unreachable"
+                    | "timeout"
+                    | "no_mesh"
+                    | "not_synced"
+            ) {
                 error = HostlessError::new(
                     "join_unreachable",
                     "no admin machine was reachable to witness the invite; add an admin machine as a bootstrap hint",
@@ -1703,8 +1876,14 @@ impl HostlessNode {
                 .await
             {
                 Ok(result) => {
-                    let accepted = result.get("applied").and_then(Value::as_bool).unwrap_or(false)
-                        || result.get("accepted").and_then(Value::as_bool).unwrap_or(false);
+                    let accepted = result
+                        .get("applied")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || result
+                            .get("accepted")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                     if accepted {
                         submitted = true;
                         break;
@@ -1714,14 +1893,29 @@ impl HostlessNode {
                         .and_then(Value::as_str)
                         .unwrap_or("join_rejected");
                     submit_error = Some(HostlessError::new(code, "the peer refused the join"));
-                    if matches!(code, "invite_already_used" | "invite_expired" | "invite_revoked" | "invite_consumed" | "stale_invite" | "invite_invalid") {
+                    if matches!(
+                        code,
+                        "invite_already_used"
+                            | "invite_expired"
+                            | "invite_revoked"
+                            | "invite_consumed"
+                            | "stale_invite"
+                            | "invite_invalid"
+                    ) {
                         return Err(submit_error.take().unwrap());
                     }
                 }
                 Err(error) => {
                     if matches!(
                         error.code.as_str(),
-                        "invite_already_used" | "invite_expired" | "invite_revoked" | "invite_consumed" | "stale_invite" | "invite_invalid" | "invalid_witness" | "rate_limited"
+                        "invite_already_used"
+                            | "invite_expired"
+                            | "invite_revoked"
+                            | "invite_consumed"
+                            | "stale_invite"
+                            | "invite_invalid"
+                            | "invalid_witness"
+                            | "rate_limited"
                     ) {
                         return Err(error);
                     }
@@ -1733,7 +1927,10 @@ impl HostlessNode {
             let mut error = submit_error.unwrap_or_else(|| {
                 HostlessError::new("join_unreachable", "no member answered the join submission")
             });
-            if matches!(error.code.as_str(), "unreachable" | "timeout" | "no_mesh" | "not_synced") {
+            if matches!(
+                error.code.as_str(),
+                "unreachable" | "timeout" | "no_mesh" | "not_synced"
+            ) {
                 error = HostlessError::new(
                     "join_unreachable",
                     "no member was reachable to accept the join; try another hint or Retry",
@@ -1744,9 +1941,16 @@ impl HostlessNode {
         }
         // 5. Apply our own op locally and converge; only now persist group state.
         candidate.insert_op(member_add.clone())?;
-        let _ = self.sync_candidate_with_peers(&mut candidate, &known_peers, now).await;
+        let _ = self
+            .sync_candidate_with_peers(&mut candidate, &known_peers, now)
+            .await;
         let final_live = candidate.live(now)?;
-        if !final_live.snapshot.members.iter().any(|m| m == &self.device_id) {
+        if !final_live
+            .snapshot
+            .members
+            .iter()
+            .any(|m| m == &self.device_id)
+        {
             if final_live.head.id != fence_id {
                 return Err(HostlessError::new(
                     "invite_cleared",
@@ -1778,7 +1982,10 @@ impl HostlessNode {
             }
         }
         if doc.self_name.is_some() {
-            doc.names.insert(self.device_id.clone(), doc.self_name.clone().unwrap_or_default());
+            doc.names.insert(
+                self.device_id.clone(),
+                doc.self_name.clone().unwrap_or_default(),
+            );
         }
         doc.invite_hints = hints.clone();
         self.persist_ledger_and_node(&candidate, &doc)?;
@@ -1809,7 +2016,9 @@ impl HostlessNode {
                 else {
                     break;
                 };
-                let Ok((fences, ops, missing_fences, missing_ops, more)) = parse_sync_response(&result) else {
+                let Ok((fences, ops, missing_fences, missing_ops, more)) =
+                    parse_sync_response(&result)
+                else {
                     break;
                 };
                 let mut round_changed = false;
@@ -1834,7 +2043,8 @@ impl HostlessNode {
                         round_changed = true;
                     }
                 }
-                let existing_ops: BTreeSet<String> = candidate.ops().into_iter().map(|op| op.id).collect();
+                let existing_ops: BTreeSet<String> =
+                    candidate.ops().into_iter().map(|op| op.id).collect();
                 for op in ops {
                     if op.group_id == candidate.group_id()
                         && !existing_ops.contains(&op.id)
@@ -1882,11 +2092,17 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
         let group = json!({ "id": ledger.group_id(), "name": live.snapshot.name });
         if live.snapshot.admins.iter().any(|a| a == &self.device_id) {
@@ -1906,12 +2122,17 @@ impl HostlessNode {
                     })
                 });
         }
-        let op = fencebuild::build_leave_op(&self.signing_key, ledger.group_id(), &live.head.id, &[])?;
+        let op =
+            fencebuild::build_leave_op(&self.signing_key, ledger.group_id(), &live.head.id, &[])?;
         let mut next = ledger.clone();
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
         if next_live.rejected_ops.contains_key(&op.id) {
-            let reason = next_live.rejected_ops.get(&op.id).cloned().unwrap_or_default();
+            let reason = next_live
+                .rejected_ops
+                .get(&op.id)
+                .cloned()
+                .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
         }
         guard.node.left_ms = Some(now);
@@ -1937,14 +2158,23 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can remove a machine"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can remove a machine",
+            ));
         }
         if target == self.device_id {
             return Err(HostlessError::new(
@@ -1953,7 +2183,10 @@ impl HostlessNode {
             ));
         }
         if !live.snapshot.members.iter().any(|m| m == target) {
-            return Err(HostlessError::new("unknown_device", "no such member in the group"));
+            return Err(HostlessError::new(
+                "unknown_device",
+                "no such member in the group",
+            ));
         }
         if live.snapshot.admins.iter().any(|a| a == target) {
             let remove_member = body
@@ -1995,7 +2228,11 @@ impl HostlessNode {
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
         if next_live.rejected_ops.contains_key(&op.id) {
-            let reason = next_live.rejected_ops.get(&op.id).cloned().unwrap_or_default();
+            let reason = next_live
+                .rejected_ops
+                .get(&op.id)
+                .cloned()
+                .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
         }
         self.persist_after_action(&mut guard, &next).await?;
@@ -2021,35 +2258,57 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can promote a machine"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can promote a machine",
+            ));
         }
         let target = body
             .get("device_id")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| HostlessError::new("invalid_request", "the promote body needs `device_id`"))?;
+            .ok_or_else(|| {
+                HostlessError::new("invalid_request", "the promote body needs `device_id`")
+            })?;
         if !is_hex_id(target) {
-            return Err(HostlessError::new("unknown_device", "the target is not a member device id"));
+            return Err(HostlessError::new(
+                "unknown_device",
+                "the target is not a member device id",
+            ));
         }
         if target == self.device_id || live.snapshot.admins.iter().any(|a| a == target) {
-            return Err(HostlessError::new("already_admin", "this machine is already an admin"));
+            return Err(HostlessError::new(
+                "already_admin",
+                "this machine is already an admin",
+            ));
         }
         if !live.snapshot.members.iter().any(|m| m == target) {
-            return Err(HostlessError::new("unknown_device", "only a current member can be promoted"));
+            return Err(HostlessError::new(
+                "unknown_device",
+                "only a current member can be promoted",
+            ));
         }
         let pairing = with_pairing.then(|| pairing_code(&ledger.group_id(), &target, now));
         let change = FenceChange::AdminAdd {
             target: target.to_owned(),
         };
-        let meta = pairing.as_ref().map(|(code, expires)| (code.clone(), *expires));
+        let meta = pairing
+            .as_ref()
+            .map(|(code, expires)| (code.clone(), *expires));
         let mut result = self
             .propose_change_locked(&mut guard, &ledger, &live, change, now, meta)
             .await?;
@@ -2089,8 +2348,7 @@ impl HostlessNode {
                 "another admin change is pending; finish or withdraw it before starting another",
             ));
         }
-        let mut fence =
-            fencebuild::build_fence_proposal(ledger, &self.signing_key, now, &change)?;
+        let mut fence = fencebuild::build_fence_proposal(ledger, &self.signing_key, now, &change)?;
         // A proposal that carries membership removal needs the removal op in its ops list so the
         // snapshot folds; build_fence_proposal already added it.
         fencebuild::sign_fence_admin(&mut fence, &self.signing_key)?;
@@ -2147,28 +2405,51 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         let is_member = live.snapshot.members.iter().any(|m| m == &self.device_id);
         let is_admin = live.snapshot.admins.iter().any(|a| a == &self.device_id);
         if !is_member {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
         if guard.node.withdrawn.contains_key(fence_id) {
-            return Err(HostlessError::new("withdrawn", "this proposal was withdrawn"));
+            return Err(HostlessError::new(
+                "withdrawn",
+                "this proposal was withdrawn",
+            ));
         }
-        if guard.node.proposals.get(fence_id).is_some_and(|meta| meta.withdrawn) {
-            return Err(HostlessError::new("withdrawn", "this proposal was withdrawn"));
+        if guard
+            .node
+            .proposals
+            .get(fence_id)
+            .is_some_and(|meta| meta.withdrawn)
+        {
+            return Err(HostlessError::new(
+                "withdrawn",
+                "this proposal was withdrawn",
+            ));
         }
-        let copies: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == fence_id).collect();
+        let copies: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|f| f.id == fence_id)
+            .collect();
         if copies.is_empty() {
-            return Err(HostlessError::new("no_such_proposal", "no such fence proposal"));
+            return Err(HostlessError::new(
+                "no_such_proposal",
+                "no such fence proposal",
+            ));
         }
-        let merged = copies
-            .iter()
-            .skip(1)
-            .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+        let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+            fencebuild::union_fence_copies(&acc, copy)
+        });
         if !ledger.resolve()?.consumed_ops.is_empty() {
             return Err(HostlessError::new(
                 "admin_conflict",
@@ -2187,17 +2468,31 @@ impl HostlessNode {
                 .unwrap_or_else(|| "snapshot_mismatch".to_owned());
             return Err(map_candidate_error(&code));
         }
-        let meta = guard.node.proposals.get(fence_id).cloned().unwrap_or_default();
+        let meta = guard
+            .node
+            .proposals
+            .get(fence_id)
+            .cloned()
+            .unwrap_or_default();
         if meta.expires_at_ms > 0 && now > meta.expires_at_ms {
-            return Err(HostlessError::new("expired", "this proposal has expired; re-propose it"));
+            return Err(HostlessError::new(
+                "expired",
+                "this proposal has expired; re-propose it",
+            ));
         }
         match kind {
             CoSignKind::AdminSignature => {
                 if !is_admin {
-                    return Err(HostlessError::new("admin_required", "only a group admin can sign a fence proposal"));
+                    return Err(HostlessError::new(
+                        "admin_required",
+                        "only a group admin can sign a fence proposal",
+                    ));
                 }
                 if !candidate.eligible.contains(&self.device_id) {
-                    return Err(HostlessError::new("not_eligible", "this machine is not an eligible signer"));
+                    return Err(HostlessError::new(
+                        "not_eligible",
+                        "this machine is not an eligible signer",
+                    ));
                 }
                 if !candidate.missing_signers.contains(&self.device_id) {
                     // Already signed (or quorum already met); idempotent answer.
@@ -2208,7 +2503,8 @@ impl HostlessNode {
                 let mut signed = merged.clone();
                 fencebuild::sign_fence_admin(&mut signed, &self.signing_key)?;
                 let merged_copy = fencebuild::union_fence_copies(&signed, &merged);
-                self.apply_proposal_copy(&mut guard, &merged_copy, now).await?;
+                self.apply_proposal_copy(&mut guard, &merged_copy, now)
+                    .await?;
                 let peers = self.peers_to_sync_locked(&guard);
                 let group_id = ledger.group_id().to_owned();
                 self.spawn_push(peers, group_id, vec![merged_copy], Vec::new());
@@ -2216,7 +2512,8 @@ impl HostlessNode {
             CoSignKind::Acceptance => {
                 if !candidate.required_acceptances.contains(&self.device_id) {
                     if candidate.collected_acceptances.contains(&self.device_id) {
-                        let mut response = co_sign_response(fence_id, &merged, &candidate, false, true);
+                        let mut response =
+                            co_sign_response(fence_id, &merged, &candidate, false, true);
                         response["already_accepted"] = json!(true);
                         return Ok(response);
                     }
@@ -2231,14 +2528,21 @@ impl HostlessNode {
                     return Ok(response);
                 }
                 let mut signed = merged.clone();
-                if candidate.required_admin_acceptances.contains(&self.device_id) {
+                if candidate
+                    .required_admin_acceptances
+                    .contains(&self.device_id)
+                {
                     fencebuild::sign_fence_admin_acceptance(&mut signed, &self.signing_key)?;
                 }
-                if candidate.required_member_acceptances.contains(&self.device_id) {
+                if candidate
+                    .required_member_acceptances
+                    .contains(&self.device_id)
+                {
                     fencebuild::sign_fence_member_acceptance(&mut signed, &self.signing_key)?;
                 }
                 let merged_copy = fencebuild::union_fence_copies(&signed, &merged);
-                self.apply_proposal_copy(&mut guard, &merged_copy, now).await?;
+                self.apply_proposal_copy(&mut guard, &merged_copy, now)
+                    .await?;
                 let peers = self.peers_to_sync_locked(&guard);
                 let group_id = ledger.group_id().to_owned();
                 self.spawn_push(peers, group_id, vec![merged_copy], Vec::new());
@@ -2251,13 +2555,14 @@ impl HostlessNode {
             .into_iter()
             .filter(|f| f.id == fence_id)
             .collect();
-        let merged = copies
-            .iter()
-            .skip(1)
-            .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+        let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+            fencebuild::union_fence_copies(&acc, copy)
+        });
         let candidate = fencebuild::inspect_candidate(&next_ledger, &merged, now)?;
         let applied = candidate.applied;
-        Ok(co_sign_response(fence_id, &merged, &candidate, true, applied))
+        Ok(co_sign_response(
+            fence_id, &merged, &candidate, true, applied,
+        ))
     }
 
     async fn apply_proposal_copy(
@@ -2267,10 +2572,17 @@ impl HostlessNode {
         now: u64,
     ) -> Result<(), HostlessError> {
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let mut next = ledger.clone();
-        let existing: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == copy.id).collect();
+        let existing: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|f| f.id == copy.id)
+            .collect();
         let mut merged = copy.clone();
         for old in &existing {
             merged = fencebuild::union_fence_copies(&merged, old);
@@ -2293,28 +2605,51 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can withdraw a proposal"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can withdraw a proposal",
+            ));
         }
-        let copies: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == fence_id).collect();
+        let copies: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|f| f.id == fence_id)
+            .collect();
         if copies.is_empty() {
-            return Err(HostlessError::new("no_such_proposal", "no such fence proposal"));
+            return Err(HostlessError::new(
+                "no_such_proposal",
+                "no such fence proposal",
+            ));
         }
         let resolved = ledger.resolve()?;
         if resolved.chain.contains(&fence_id.to_owned()) {
-            return Err(HostlessError::new("already_published", "the fence is already canonical"));
+            return Err(HostlessError::new(
+                "already_published",
+                "the fence is already canonical",
+            ));
         }
-        let merged = copies
-            .iter()
-            .skip(1)
-            .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+        let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+            fencebuild::union_fence_copies(&acc, copy)
+        });
         let candidate = fencebuild::inspect_candidate(&ledger, &merged, now)?;
-        let meta = guard.node.proposals.get(fence_id).cloned().unwrap_or_default();
+        let meta = guard
+            .node
+            .proposals
+            .get(fence_id)
+            .cloned()
+            .unwrap_or_default();
         if !candidate.eligible.contains(&self.device_id) && meta.proposed_by != self.device_id {
-            return Err(HostlessError::new("not_eligible", "this machine cannot withdraw the proposal"));
+            return Err(HostlessError::new(
+                "not_eligible",
+                "this machine cannot withdraw the proposal",
+            ));
         }
         guard.node.withdrawn.insert(fence_id.to_owned(), now);
         if let Some(meta) = guard.node.proposals.get_mut(fence_id) {
@@ -2336,23 +2671,38 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == &self.device_id) {
-            return Err(HostlessError::new("not_joined", "this machine is not a member of the group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not a member of the group",
+            ));
         }
-        let copies: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == fence_id).collect();
+        let copies: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|f| f.id == fence_id)
+            .collect();
         if copies.is_empty() {
-            return Err(HostlessError::new("no_such_proposal", "no such fence proposal"));
+            return Err(HostlessError::new(
+                "no_such_proposal",
+                "no such fence proposal",
+            ));
         }
-        let merged = copies
-            .iter()
-            .skip(1)
-            .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+        let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+            fencebuild::union_fence_copies(&acc, copy)
+        });
         let candidate = fencebuild::inspect_candidate(&ledger, &merged, now)?;
         if !candidate.required_acceptances.contains(&self.device_id) {
-            return Err(HostlessError::new("not_target", "this proposal does not ask this machine to accept"));
+            return Err(HostlessError::new(
+                "not_target",
+                "this proposal does not ask this machine to accept",
+            ));
         }
         guard
             .node
@@ -2372,14 +2722,20 @@ impl HostlessNode {
     pub async fn pair_redeem(&self, code: &str) -> Result<Value, HostlessError> {
         let code = code.trim();
         if code.is_empty() || code.chars().count() > 32 {
-            return Err(HostlessError::new("invalid_code", "the pairing code is malformed"));
+            return Err(HostlessError::new(
+                "invalid_code",
+                "the pairing code is malformed",
+            ));
         }
         let action = self.action.lock().await;
         let now = self.now();
         let (fence_id, live, ledger) = {
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.clone() else {
-                return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine is not in a group",
+                ));
             };
             let live = ledger.live(now)?;
             let resolved = ledger.resolve()?;
@@ -2405,14 +2761,17 @@ impl HostlessNode {
                 if copies.is_empty() {
                     continue;
                 }
-                let merged = copies
-                    .iter()
-                    .skip(1)
-                    .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+                let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+                    fencebuild::union_fence_copies(&acc, copy)
+                });
                 let Ok(candidate) = fencebuild::inspect_candidate(&ledger, &merged, now) else {
                     continue;
                 };
-                if candidate.required_acceptances.iter().any(|device| device == &self.device_id) {
+                if candidate
+                    .required_acceptances
+                    .iter()
+                    .any(|device| device == &self.device_id)
+                {
                     matched = Some((meta_id.clone(), meta.expires_at_ms));
                     break;
                 }
@@ -2435,22 +2794,39 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can export a proposal"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can export a proposal",
+            ));
         }
-        let copies: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == fence_id).collect();
+        let copies: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|f| f.id == fence_id)
+            .collect();
         if copies.is_empty() {
-            return Err(HostlessError::new("no_such_proposal", "no such fence proposal"));
+            return Err(HostlessError::new(
+                "no_such_proposal",
+                "no such fence proposal",
+            ));
         }
-        let merged = copies
-            .iter()
-            .skip(1)
-            .fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+        let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+            fencebuild::union_fence_copies(&acc, copy)
+        });
         let candidate = fencebuild::inspect_candidate(ledger, &merged, now)?;
-        let meta = guard.node.proposals.get(fence_id).cloned().unwrap_or_default();
+        let meta = guard
+            .node
+            .proposals
+            .get(fence_id)
+            .cloned()
+            .unwrap_or_default();
         let expires_ms = if meta.expires_at_ms > 0 {
             meta.expires_at_ms
         } else {
@@ -2477,19 +2853,31 @@ impl HostlessNode {
         let _action = self.action.lock().await;
         let now = self.now();
         let Some(blob) = body.get("blob").and_then(Value::as_str) else {
-            return Err(HostlessError::new("invalid_blob", "the import body needs a `blob` string"));
+            return Err(HostlessError::new(
+                "invalid_blob",
+                "the import body needs a `blob` string",
+            ));
         };
-        let value = decode_blob(blob).map_err(|_| HostlessError::new("invalid_blob", "the blob is not a proposal envelope"))?;
+        let value = decode_blob(blob).map_err(|_| {
+            HostlessError::new("invalid_blob", "the blob is not a proposal envelope")
+        })?;
         let fence_value = value.get("fence").cloned().unwrap_or(value);
-        let fence: FenceRecord = serde_json::from_value(fence_value)
-            .map_err(|_| HostlessError::new("invalid_blob", "the blob carries no valid fence proposal"))?;
+        let fence: FenceRecord = serde_json::from_value(fence_value).map_err(|_| {
+            HostlessError::new("invalid_blob", "the blob carries no valid fence proposal")
+        })?;
         fence.verify_envelope()?;
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         if fence.group_id != ledger.group_id() {
-            return Err(HostlessError::new("wrong_group", "the proposal belongs to another group"));
+            return Err(HostlessError::new(
+                "wrong_group",
+                "the proposal belongs to another group",
+            ));
         }
         if !ledger.resolve()?.consumed_ops.is_empty() {
             return Err(HostlessError::new(
@@ -2497,7 +2885,11 @@ impl HostlessNode {
                 "admin changes are paused while conflicting admin fences exist; anchor recovery resolves it",
             ));
         }
-        let existing: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == fence.id).collect();
+        let existing: Vec<FenceRecord> = ledger
+            .fences()
+            .into_iter()
+            .filter(|f| f.id == fence.id)
+            .collect();
         let mut merged = fence.clone();
         for old in &existing {
             merged = fencebuild::union_fence_copies(&merged, old);
@@ -2506,7 +2898,10 @@ impl HostlessNode {
             return Err(HostlessError::new("invalid_blob", error.detail));
         }
         let mut next = ledger.clone();
-        if existing.iter().all(|old| !fencebuild::same_fence_copy(old, &merged)) {
+        if existing
+            .iter()
+            .all(|old| !fencebuild::same_fence_copy(old, &merged))
+        {
             next.insert_fence(merged.clone())?;
         }
         let candidate = fencebuild::inspect_candidate(&next, &merged, now)?;
@@ -2524,8 +2919,13 @@ impl HostlessNode {
         let group_id = ledger.group_id().to_owned();
         drop(guard);
         self.spawn_push(peers, group_id, vec![merged.clone()], Vec::new());
-        let candidate = fencebuild::inspect_candidate(&self.inner.lock().await.ledger.clone().unwrap_or(ledger), &merged, now)?;
-        let target_accepted = candidate.required_acceptances.is_empty() || candidate.missing_acceptances.is_empty();
+        let candidate = fencebuild::inspect_candidate(
+            &self.inner.lock().await.ledger.clone().unwrap_or(ledger),
+            &merged,
+            now,
+        )?;
+        let target_accepted =
+            candidate.required_acceptances.is_empty() || candidate.missing_acceptances.is_empty();
         Ok(json!({
             "proposal_id": merged.id,
             "kind": "fence_proposal",
@@ -2545,7 +2945,10 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state to export"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state to export",
+            ));
         };
         let live = ledger.live(now)?;
         let resolved = ledger.resolve()?;
@@ -2579,13 +2982,56 @@ impl HostlessNode {
         }))
     }
 
+    /// Bounded canonical-chain fence records for caller-side direct-MCP epoch proofs (R5).
+    ///
+    /// Returns the canonical chain's fence records (genesis excluded), newest last, at most 64,
+    /// with all stored signatures/acceptances merged into each copy. `upto_epoch` is the caller's
+    /// current epoch; fences with a larger snapshot epoch are not offered (0 means "no upper
+    /// bound"). A lagging target merges these as an epoch proof before admission; targets that
+    /// are too far behind to validate a fence fall back to ordinary sync.
+    pub async fn epoch_proof_records(
+        &self,
+        upto_epoch: u64,
+    ) -> Result<Vec<FenceRecord>, HostlessError> {
+        let guard = self.inner.lock().await;
+        let Some(ledger) = guard.ledger.as_ref() else {
+            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+        };
+        let resolved = ledger.resolve()?;
+        let copies = ledger.fences();
+        let mut out: Vec<FenceRecord> = Vec::new();
+        for id in resolved.chain.iter().skip(1) {
+            let Some(record) = copies
+                .iter()
+                .filter(|copy| &copy.id == id)
+                .cloned()
+                .reduce(|left, right| fencebuild::union_fence_copies(&left, &right))
+            else {
+                continue;
+            };
+            if upto_epoch > 0 && record.snapshot.epoch > upto_epoch {
+                continue;
+            }
+            out.push(record);
+        }
+        if out.len() > 64 {
+            out.drain(..out.len() - 64);
+        }
+        Ok(out)
+    }
+
     /// `POST /api/group/recovery/import`: import an anchor recovery fence (or body awaiting
     /// acceptances/anchor signature). Any local page may import, including a removed device.
     pub async fn recovery_import(&self, body: &Value) -> Result<Value, HostlessError> {
         let _action = self.action.lock().await;
         let now = self.now();
         let envelope = match body.get("blob").and_then(Value::as_str) {
-            Some(blob) => decode_blob(blob).map_err(|_| HostlessError::new("invalid_recovery_blob", "the blob is not valid base64url JSON"))?,
+            Some(blob) => decode_blob(blob).map_err(|_| {
+                HostlessError::new(
+                    "invalid_recovery_blob",
+                    "the blob is not valid base64url JSON",
+                )
+            })?,
             None => body.clone(),
         };
         let (fence_value, proof_value) = if let Some(fence) = envelope.get("fence") {
@@ -2593,12 +3039,19 @@ impl HostlessNode {
         } else if envelope.get("snapshot").is_some() {
             (envelope.clone(), None)
         } else {
-            return Err(HostlessError::new("invalid_recovery_blob", "the blob carries no recovery fence"));
+            return Err(HostlessError::new(
+                "invalid_recovery_blob",
+                "the blob carries no recovery fence",
+            ));
         };
-        let fence: FenceRecord = serde_json::from_value(fence_value)
-            .map_err(|_| HostlessError::new("invalid_recovery_blob", "the recovery fence is malformed"))?;
+        let fence: FenceRecord = serde_json::from_value(fence_value).map_err(|_| {
+            HostlessError::new("invalid_recovery_blob", "the recovery fence is malformed")
+        })?;
         if fence.reason != FenceReason::Recovery || fence.kind != FenceKind::Fence {
-            return Err(HostlessError::new("invalid_recovery_blob", "the fence is not an anchor recovery fence"));
+            return Err(HostlessError::new(
+                "invalid_recovery_blob",
+                "the fence is not an anchor recovery fence",
+            ));
         }
         let mut guard = self.inner.lock().await;
         // A recovery export blob carries genesis + fences as proof; a removed device that kept its
@@ -2618,7 +3071,10 @@ impl HostlessNode {
             (Some(ledger), _, _) => ledger.clone(),
             (None, Some(genesis), _) => {
                 if genesis.group_id != fence.group_id {
-                    return Err(HostlessError::new("wrong_group", "the recovery proof names another group"));
+                    return Err(HostlessError::new(
+                        "wrong_group",
+                        "the recovery proof names another group",
+                    ));
                 }
                 let mut restored = Ledger::new(genesis.clone())?;
                 for copy in &proof_fences {
@@ -2636,7 +3092,10 @@ impl HostlessNode {
             }
         };
         if fence.group_id != base_ledger.group_id() {
-            return Err(HostlessError::new("wrong_group", "the recovery fence belongs to another group"));
+            return Err(HostlessError::new(
+                "wrong_group",
+                "the recovery fence belongs to another group",
+            ));
         }
         // Insert proof fences so a stale/removed device can verify prev_fence.
         let mut base = base_ledger.clone();
@@ -2674,7 +3133,10 @@ impl HostlessNode {
         }
         let resolved = base.resolve()?;
         if resolved.chain.contains(&fence.id) {
-            return Err(HostlessError::new("already_applied", "this recovery fence is already canonical"));
+            return Err(HostlessError::new(
+                "already_applied",
+                "this recovery fence is already canonical",
+            ));
         }
         // Design §6.2: a valid anchor recovery fence wins over concurrent admin fences at the same
         // generation and re-folds an applied conflicting branch; it may name the canonical head or
@@ -2701,7 +3163,9 @@ impl HostlessNode {
             .as_ref()
             .and_then(|pending| serde_json::from_value(pending.fence.clone()).ok());
         let merged_fence = match pending_fence {
-            Some(existing) if existing.id == fence.id => fencebuild::union_fence_copies(&fence, &existing),
+            Some(existing) if existing.id == fence.id => {
+                fencebuild::union_fence_copies(&fence, &existing)
+            }
             Some(existing) if existing.id != fence.id => {
                 return Err(HostlessError::new(
                     "recovery_already_pending",
@@ -2712,7 +3176,8 @@ impl HostlessNode {
         };
         // Inspect against the fence the recovery names (a same-generation branch or an ancestor),
         // not against the current head, which may be past it or on the conflicting branch.
-        let inspect_base = recovery_inspect_base(&base, &merged_fence).unwrap_or_else(|_| base.clone());
+        let inspect_base =
+            recovery_inspect_base(&base, &merged_fence).unwrap_or_else(|_| base.clone());
         let candidate = fencebuild::inspect_candidate(&inspect_base, &merged_fence, now)?;
         if !candidate.valid_body {
             let code = candidate
@@ -2755,7 +3220,11 @@ impl HostlessNode {
                 epoch: merged_fence.snapshot.epoch,
                 applied_ms: now,
             });
-            let joined = next_live.snapshot.members.iter().any(|m| m == &self.device_id);
+            let joined = next_live
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m == &self.device_id);
             if joined {
                 doc.left_ms = None;
                 doc.removed_ms = None;
@@ -2767,7 +3236,12 @@ impl HostlessNode {
             self.persist_ledger_and_node(&next, &doc)?;
             guard.node = doc;
             guard.ledger = Some(next);
-            let total_peers = next_live.snapshot.members.iter().filter(|m| *m != &self.device_id).count();
+            let total_peers = next_live
+                .snapshot
+                .members
+                .iter()
+                .filter(|m| *m != &self.device_id)
+                .count();
             let peers = self.peers_to_sync_locked(&guard);
             drop(guard);
             self.spawn_push(peers, group_id, vec![merged_fence.clone()], Vec::new());
@@ -2823,12 +3297,23 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(pending) = guard.node.pending_recovery.clone() else {
-            return Err(HostlessError::new("no_such_fence", "no recovery fence is pending on this machine"));
+            return Err(HostlessError::new(
+                "no_such_fence",
+                "no recovery fence is pending on this machine",
+            ));
         };
-        let mut fence: FenceRecord = serde_json::from_value(pending.fence.clone())
-            .map_err(|_| HostlessError::new("invalid_recovery_blob", "the pending recovery fence is malformed"))?;
+        let mut fence: FenceRecord =
+            serde_json::from_value(pending.fence.clone()).map_err(|_| {
+                HostlessError::new(
+                    "invalid_recovery_blob",
+                    "the pending recovery fence is malformed",
+                )
+            })?;
         if fence.id != fence_id {
-            return Err(HostlessError::new("no_such_fence", "no such pending recovery fence"));
+            return Err(HostlessError::new(
+                "no_such_fence",
+                "no such pending recovery fence",
+            ));
         }
         // P5: a fresh device that imported a recovery naming it holds no ledger yet, only the
         // pending body and the signed chain proof. Rebuild the base chain from the proof so the
@@ -2843,7 +3328,9 @@ impl HostlessNode {
                     .collect();
                 let genesis = records
                     .iter()
-                    .find(|record| record.reason == FenceReason::Genesis && record.kind == FenceKind::Genesis)
+                    .find(|record| {
+                        record.reason == FenceReason::Genesis && record.kind == FenceKind::Genesis
+                    })
                     .cloned();
                 let Some(genesis) = genesis else {
                     return Err(HostlessError::new(
@@ -2852,7 +3339,10 @@ impl HostlessNode {
                     ));
                 };
                 let mut rebuilt = Ledger::new(genesis.clone()).map_err(|_| {
-                    HostlessError::new("invalid_recovery_blob", "the recovery chain proof genesis is invalid")
+                    HostlessError::new(
+                        "invalid_recovery_blob",
+                        "the recovery chain proof genesis is invalid",
+                    )
                 })?;
                 for copy in records {
                     if copy.id != genesis.id {
@@ -2880,21 +3370,36 @@ impl HostlessNode {
             ));
         }
         // Inspect/sign against the fence the recovery names (P5 re-fold), not the current head.
-        let inspect_base = recovery_inspect_base(&ledger, &fence).unwrap_or_else(|_| ledger.clone());
+        let inspect_base =
+            recovery_inspect_base(&ledger, &fence).unwrap_or_else(|_| ledger.clone());
         let prev_head = inspect_base.resolve()?.head;
         let candidate = fencebuild::inspect_candidate(&inspect_base, &fence, now)?;
         if !candidate.valid_body {
-            let code = candidate.blocked_reason.clone().or(candidate.reason.clone()).unwrap_or_else(|| "invalid_recovery_blob".to_owned());
+            let code = candidate
+                .blocked_reason
+                .clone()
+                .or(candidate.reason.clone())
+                .unwrap_or_else(|| "invalid_recovery_blob".to_owned());
             return Err(map_candidate_error(&code));
         }
         if candidate.applied {
-            return Ok(json!({ "accepted": true, "already": true, "fence_id": fence.id, "state": "applied", "applied": true }));
+            return Ok(
+                json!({ "accepted": true, "already": true, "fence_id": fence.id, "state": "applied", "applied": true }),
+            );
         }
-        if !candidate.required_acceptances.contains(&self.device_id.to_owned()) {
-            return Err(HostlessError::new("not_in_recovery", "this machine is not required to accept this recovery fence"));
+        if !candidate
+            .required_acceptances
+            .contains(&self.device_id.to_owned())
+        {
+            return Err(HostlessError::new(
+                "not_in_recovery",
+                "this machine is not required to accept this recovery fence",
+            ));
         }
         if candidate.collected_acceptances.contains(&self.device_id) {
-            return Ok(json!({ "accepted": true, "already": true, "fence_id": fence.id, "state": "awaiting_acceptance", "applied": false }));
+            return Ok(
+                json!({ "accepted": true, "already": true, "fence_id": fence.id, "state": "awaiting_acceptance", "applied": false }),
+            );
         }
         let changed = fencebuild::sign_recovery_body(
             &self.signing_key,
@@ -2903,7 +3408,10 @@ impl HostlessNode {
             &prev_head.snapshot.members,
         )?;
         if !changed {
-            return Err(HostlessError::new("not_in_recovery", "this machine is not named in the recovery fence"));
+            return Err(HostlessError::new(
+                "not_in_recovery",
+                "this machine is not named in the recovery fence",
+            ));
         }
         let mut doc = guard.node.clone();
         doc.pending_recovery = Some(PendingRecovery {
@@ -2956,18 +3464,34 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can rename the group"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can rename the group",
+            ));
         }
-        let op = fencebuild::build_rename_op(&self.signing_key, ledger.group_id(), &live.head.id, &[], name)?;
+        let op = fencebuild::build_rename_op(
+            &self.signing_key,
+            ledger.group_id(),
+            &live.head.id,
+            &[],
+            name,
+        )?;
         let mut next = ledger.clone();
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
         if next_live.rejected_ops.contains_key(&op.id) {
-            let reason = next_live.rejected_ops.get(&op.id).cloned().unwrap_or_default();
+            let reason = next_live
+                .rejected_ops
+                .get(&op.id)
+                .cloned()
+                .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
         }
         let renamed = next_live.snapshot.name.clone();
@@ -2991,14 +3515,27 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can advance the token epoch"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can advance the token epoch",
+            ));
         }
         let result = self
-            .propose_change_locked(&mut guard, &ledger, &live, FenceChange::EpochBump, now, None)
+            .propose_change_locked(
+                &mut guard,
+                &ledger,
+                &live,
+                FenceChange::EpochBump,
+                now,
+                None,
+            )
             .await?;
         Ok(epoch_bump_response(result))
     }
@@ -3009,11 +3546,17 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can compact the group state"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can compact the group state",
+            ));
         }
         let result = self
             .propose_change_locked(&mut guard, &ledger, &live, FenceChange::Compact, now, None)
@@ -3027,15 +3570,24 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can change policy"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can change policy",
+            ));
         }
         let policy_value = body.get("policy").cloned().unwrap_or(body.clone());
         let mut policy = live.snapshot.policy.clone();
-        if let Some(allowed) = policy_value.get("member_page_destructive").and_then(Value::as_bool) {
+        if let Some(allowed) = policy_value
+            .get("member_page_destructive")
+            .and_then(Value::as_bool)
+        {
             policy.allow_member_destructive = allowed;
         }
         if let Some(ttl_s) = policy_value.get("invite_ttl_s").and_then(Value::as_u64) {
@@ -3043,7 +3595,14 @@ impl HostlessNode {
         }
         policy.validate()?;
         let result = self
-            .propose_change_locked(&mut guard, &ledger, &live, FenceChange::Policy { policy }, now, None)
+            .propose_change_locked(
+                &mut guard,
+                &ledger,
+                &live,
+                FenceChange::Policy { policy },
+                now,
+                None,
+            )
             .await?;
         Ok(epoch_bump_response(result))
     }
@@ -3054,11 +3613,17 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can mint tokens"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can mint tokens",
+            ));
         }
         let name = body
             .get("name")
@@ -3066,9 +3631,16 @@ impl HostlessNode {
             .map(str::trim)
             .unwrap_or("");
         let name = crate::group::fence::normalize_token_name(name).ok_or_else(|| {
-            HostlessError::new("invalid_name", "the token name must be 1-80 printable characters")
+            HostlessError::new(
+                "invalid_name",
+                "the token name must be 1-80 printable characters",
+            )
         })?;
-        let device_ids_raw = body.get("device_ids").and_then(Value::as_array).cloned().unwrap_or_default();
+        let device_ids_raw = body
+            .get("device_ids")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         if device_ids_raw.is_empty() {
             return Err(HostlessError::new(
                 "explicit_scope_required",
@@ -3078,17 +3650,26 @@ impl HostlessNode {
         let mut device_ids: Vec<String> = Vec::new();
         for value in device_ids_raw {
             let Some(id) = value.as_str() else {
-                return Err(HostlessError::new("invalid_request", "device_ids must be 64-hex strings"));
+                return Err(HostlessError::new(
+                    "invalid_request",
+                    "device_ids must be 64-hex strings",
+                ));
             };
             if !is_hex_id(id) || !live.snapshot.members.iter().any(|m| m == id) {
-                return Err(HostlessError::new("unknown_device", "a token may scope only current members"));
+                return Err(HostlessError::new(
+                    "unknown_device",
+                    "a token may scope only current members",
+                ));
             }
             if !device_ids.iter().any(|existing| existing == id) {
                 device_ids.push(id.to_owned());
             }
         }
         device_ids.sort();
-        let allow_destructive = body.get("allow_destructive").and_then(Value::as_bool).unwrap_or(false);
+        let allow_destructive = body
+            .get("allow_destructive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let tools: Vec<String> = match body.get("tools").and_then(Value::as_array) {
             Some(values) if !values.is_empty() => {
                 let mut tools: Vec<String> = values
@@ -3114,12 +3695,18 @@ impl HostlessNode {
             }
         };
         if tools.is_empty() {
-            return Err(HostlessError::new("invalid_request", "the token tool scope must not be empty"));
+            return Err(HostlessError::new(
+                "invalid_request",
+                "the token tool scope must not be empty",
+            ));
         }
         let expires_at_ms = match body.get("expires_in_s").and_then(Value::as_u64) {
             Some(seconds) => {
                 if seconds == 0 {
-                    return Err(HostlessError::new("invalid_request", "expires_in_s must be positive"));
+                    return Err(HostlessError::new(
+                        "invalid_request",
+                        "expires_in_s must be positive",
+                    ));
                 }
                 Some(now.saturating_add(seconds.min(365 * 24 * 60 * 60).saturating_mul(1000)))
             }
@@ -3145,7 +3732,11 @@ impl HostlessNode {
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
         if next_live.rejected_ops.contains_key(&op.id) {
-            let reason = next_live.rejected_ops.get(&op.id).cloned().unwrap_or_default();
+            let reason = next_live
+                .rejected_ops
+                .get(&op.id)
+                .cloned()
+                .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
         }
         self.persist_after_action(&mut guard, &next).await?;
@@ -3178,17 +3769,36 @@ impl HostlessNode {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine is not in a group"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine is not in a group",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.admins.iter().any(|a| a == &self.device_id) {
-            return Err(HostlessError::new("admin_required", "only a group admin can revoke tokens"));
+            return Err(HostlessError::new(
+                "admin_required",
+                "only a group admin can revoke tokens",
+            ));
         }
-        if live.snapshot.revocations.iter().any(|rev| rev.token_id == token_id) {
+        if live
+            .snapshot
+            .revocations
+            .iter()
+            .any(|rev| rev.token_id == token_id)
+        {
             return Ok(json!({ "revoked": true, "id": token_id, "already": true }));
         }
-        if !live.snapshot.tokens.iter().any(|token| token.id == token_id) {
-            return Err(HostlessError::new("no_such_token", "no such token in the current state"));
+        if !live
+            .snapshot
+            .tokens
+            .iter()
+            .any(|token| token.id == token_id)
+        {
+            return Err(HostlessError::new(
+                "no_such_token",
+                "no such token in the current state",
+            ));
         }
         // B2: when the mint operation is in this ledger, make it the revoke's causal parent so the
         // revoke applies after the mint and leaves a tombstone regardless of record ids.
@@ -3212,7 +3822,11 @@ impl HostlessNode {
         next.insert_op(op.clone())?;
         let next_live = next.live(now)?;
         if next_live.rejected_ops.contains_key(&op.id) {
-            let reason = next_live.rejected_ops.get(&op.id).cloned().unwrap_or_default();
+            let reason = next_live
+                .rejected_ops
+                .get(&op.id)
+                .cloned()
+                .unwrap_or_default();
             return Err(map_reducer_reason(&reason));
         }
         self.persist_after_action(&mut guard, &next).await?;
@@ -3286,13 +3900,19 @@ impl HostlessNode {
     }
 
     /// One bounded anti-entropy round with one peer.
-    pub async fn sync_with_peer(&self, peer: &str, budget_ms: u64, deadline: Option<Instant>) -> PeerOutcome {
+    pub async fn sync_with_peer(
+        &self,
+        peer: &str,
+        budget_ms: u64,
+        deadline: Option<Instant>,
+    ) -> PeerOutcome {
         let started = Instant::now();
         let mut changed = false;
         let mut last_error: Option<String> = None;
         let mut ok = false;
         for _round in 0..4 {
-            let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
             if remaining.is_some_and(|remaining| remaining < Duration::from_millis(50)) {
                 last_error = Some("timeout".to_owned());
                 break;
@@ -3305,14 +3925,19 @@ impl HostlessNode {
                 last_error = Some("not_joined".to_owned());
                 break;
             };
-            let result = match self.transport.call(peer, OP_SYNC, params, call_budget).await {
+            let result = match self
+                .transport
+                .call(peer, OP_SYNC, params, call_budget)
+                .await
+            {
                 Ok(result) => result,
                 Err(error) => {
                     last_error = Some(error.code.clone());
                     break;
                 }
             };
-            let Ok((fences, ops, missing_fences, missing_ops, more)) = parse_sync_response(&result) else {
+            let Ok((fences, ops, missing_fences, missing_ops, more)) = parse_sync_response(&result)
+            else {
                 last_error = Some("protocol_error".to_owned());
                 break;
             };
@@ -3339,7 +3964,8 @@ impl HostlessNode {
                         .map(|(group_id, _)| group_id)
                         .unwrap_or_default();
                     let push = json!({ "group_id": group_id, "fences": fences, "ops": ops });
-                    if let Err(error) = self.transport.call(peer, OP_PUSH, push, call_budget).await {
+                    if let Err(error) = self.transport.call(peer, OP_PUSH, push, call_budget).await
+                    {
                         last_error = Some(error.code.clone());
                     }
                 }
@@ -3349,7 +3975,8 @@ impl HostlessNode {
             }
         }
         let ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        self.record_presence(peer, ok, last_error.clone(), changed).await;
+        self.record_presence(peer, ok, last_error.clone(), changed)
+            .await;
         PeerOutcome {
             peer: peer.to_owned(),
             reachable: ok,
@@ -3385,10 +4012,7 @@ impl HostlessNode {
                 // Let the listener and mesh session come up before the first outbound round.
                 tokio::time::sleep(Duration::from_millis(1_500)).await;
                 loop {
-                    let _ = self
-                        .clone()
-                        .sync_all_concurrent(Some(12_000), 5_000)
-                        .await;
+                    let _ = self.clone().sync_all_concurrent(Some(12_000), 5_000).await;
                     tokio::time::sleep(Duration::from_millis(protocol::PRESENCE_INTERVAL_MS)).await;
                 }
             });
@@ -3454,7 +4078,10 @@ impl HostlessNode {
         {
             let guard = self.inner.lock().await;
             if guard.ledger.is_none() {
-                return Err(HostlessError::new("not_joined", "this machine has no group state to sync"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine has no group state to sync",
+                ));
             }
         }
         {
@@ -3465,10 +4092,7 @@ impl HostlessNode {
         // and the concurrent pool keep a 2.5 s peer answer inside the wait instead of a fixed
         // 1.5 s per-peer cliff. Unreachable peers are bounded by the same deadline.
         let budget = wait_ms.max(1);
-        let outcomes = self
-            .clone()
-            .sync_all_concurrent(Some(budget), budget)
-            .await;
+        let outcomes = self.clone().sync_all_concurrent(Some(budget), budget).await;
         let names: BTreeMap<String, String>;
         {
             let mut guard = self.inner.lock().await;
@@ -3543,7 +4167,9 @@ impl HostlessNode {
             let params = json!({ "group_id": group_id, "fence_id": fence_id });
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    let _ = transport.call(&peer, OP_WITHDRAW, params, PUSH_BUDGET_MS).await;
+                    let _ = transport
+                        .call(&peer, OP_WITHDRAW, params, PUSH_BUDGET_MS)
+                        .await;
                 });
             }
         }
@@ -3569,7 +4195,12 @@ impl HostlessNode {
 
     /// Handle one hostless op from an authenticated mesh `peer`. The peer id is the channel's
     /// proven identity; no field in `params` can claim another device.
-    pub async fn handle_op(&self, peer: &str, op: &str, params: &Value) -> Result<Value, HostlessError> {
+    pub async fn handle_op(
+        &self,
+        peer: &str,
+        op: &str,
+        params: &Value,
+    ) -> Result<Value, HostlessError> {
         match op {
             OP_PING => self.op_ping(peer, params).await,
             OP_SYNC => self.op_sync(peer, params).await,
@@ -3592,14 +4223,27 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let live = ledger.live(now)?;
-        if params.get("group_id").and_then(Value::as_str).is_some_and(|group| group != ledger.group_id()) {
-            return Err(HostlessError::new("wrong_group", "the ping names another group"));
+        if params
+            .get("group_id")
+            .and_then(Value::as_str)
+            .is_some_and(|group| group != ledger.group_id())
+        {
+            return Err(HostlessError::new(
+                "wrong_group",
+                "the ping names another group",
+            ));
         }
         if !live.snapshot.members.iter().any(|m| m == peer) {
-            return Err(HostlessError::new("not_member", "this peer is not a current member"));
+            return Err(HostlessError::new(
+                "not_member",
+                "this peer is not a current member",
+            ));
         }
         Ok(json!({
             "joined": true,
@@ -3625,10 +4269,16 @@ impl HostlessNode {
         // Clone the (immutable, Arc-free) ledger so the replay cache on `guard` can be updated
         // while the sync answer is built from a consistent snapshot.
         let Some(ledger) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         if group_id != ledger.group_id() {
-            return Err(HostlessError::new("wrong_group", "the sync names another group"));
+            return Err(HostlessError::new(
+                "wrong_group",
+                "the sync names another group",
+            ));
         }
         if genesis_id != ledger.genesis_id() {
             return Err(HostlessError::new(
@@ -3653,18 +4303,14 @@ impl HostlessNode {
                     "only current members may sync; a removed device must present a signed read-only proof",
                 )
             })?;
-            let signer = protocol::verify_sync_proof(
-                &proof,
-                ledger.group_id(),
-                ledger.genesis_id(),
-                now,
-            )
-            .map_err(|_| {
-                HostlessError::new(
-                    "not_a_member",
-                    "the read-only sync proof is invalid or outside its clock window",
-                )
-            })?;
+            let signer =
+                protocol::verify_sync_proof(&proof, ledger.group_id(), ledger.genesis_id(), now)
+                    .map_err(|_| {
+                        HostlessError::new(
+                            "not_a_member",
+                            "the read-only sync proof is invalid or outside its clock window",
+                        )
+                    })?;
             if signer != peer {
                 return Err(HostlessError::new(
                     "not_a_member",
@@ -3781,7 +4427,9 @@ impl HostlessNode {
             if have_digests.contains(digest.as_str()) {
                 continue;
             }
-            let size = serde_json::to_vec(&fence).map(|v| v.len()).unwrap_or(usize::MAX);
+            let size = serde_json::to_vec(&fence)
+                .map(|v| v.len())
+                .unwrap_or(usize::MAX);
             if out_fences.len() + out_ops.len() >= protocol::MAX_SYNC_RECORDS
                 || bytes.saturating_add(size) > protocol::MAX_SYNC_PAYLOAD_BYTES
             {
@@ -3799,7 +4447,9 @@ impl HostlessNode {
                 if read_only && !chain_op_ids.contains(&op.id) {
                     continue;
                 }
-                let size = serde_json::to_vec(&op).map(|v| v.len()).unwrap_or(usize::MAX);
+                let size = serde_json::to_vec(&op)
+                    .map(|v| v.len())
+                    .unwrap_or(usize::MAX);
                 if out_fences.len() + out_ops.len() >= protocol::MAX_SYNC_RECORDS
                     || bytes.saturating_add(size) > protocol::MAX_SYNC_PAYLOAD_BYTES
                 {
@@ -3843,7 +4493,9 @@ impl HostlessNode {
         for (index, value) in fence_values.into_iter().enumerate() {
             match serde_json::from_value::<FenceRecord>(value) {
                 Ok(fence) => fences.push(fence),
-                Err(_) => pre_rejected.push((format!("fence[{index}]"), "invalid_record".to_owned())),
+                Err(_) => {
+                    pre_rejected.push((format!("fence[{index}]"), "invalid_record".to_owned()))
+                }
             }
         }
         let mut ops: Vec<OpRecord> = Vec::with_capacity(op_values.len());
@@ -3857,14 +4509,23 @@ impl HostlessNode {
             let now = self.now();
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
-                return Err(HostlessError::new("not_joined", "this machine has no group state"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine has no group state",
+                ));
             };
             if group_id != ledger.group_id() {
-                return Err(HostlessError::new("wrong_group", "the push names another group"));
+                return Err(HostlessError::new(
+                    "wrong_group",
+                    "the push names another group",
+                ));
             }
             let live = ledger.live(now)?;
             if !live.snapshot.members.iter().any(|m| m == peer) {
-                return Err(HostlessError::new("not_member", "only a current member may push records"));
+                return Err(HostlessError::new(
+                    "not_member",
+                    "only a current member may push records",
+                ));
             }
         }
         let mut outcome = self.merge_records(fences, ops).await?;
@@ -3877,10 +4538,19 @@ impl HostlessNode {
         }))
     }
 
-    async fn invite_view_for(&self, invite_id: &str, code: Option<&str>, device_id: &str, now: u64) -> Result<InviteInfo, HostlessError> {
+    async fn invite_view_for(
+        &self,
+        invite_id: &str,
+        code: Option<&str>,
+        device_id: &str,
+        now: u64,
+    ) -> Result<InviteInfo, HostlessError> {
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let live = ledger.live(now)?;
         let invite = live.invites.get(invite_id);
@@ -3891,21 +4561,37 @@ impl HostlessNode {
                 // `invite_invalid`; state is only revealed to someone who already holds the code.
                 if let Some(code) = code {
                     if invite.code_hash != protocol::invite_hash(code) {
-                        return Err(HostlessError::new("invite_invalid", "the invite code does not match this invite"));
+                        return Err(HostlessError::new(
+                            "invite_invalid",
+                            "the invite code does not match this invite",
+                        ));
                     }
                 }
                 if invite.revoked {
-                    return Err(HostlessError::new("invite_revoked", "this invite was revoked"));
+                    return Err(HostlessError::new(
+                        "invite_revoked",
+                        "this invite was revoked",
+                    ));
                 }
                 if invite.used_by.is_some() {
-                    return Err(HostlessError::new("invite_already_used", "this invite was already redeemed"));
+                    return Err(HostlessError::new(
+                        "invite_already_used",
+                        "this invite was already redeemed",
+                    ));
                 }
                 if invite.expires_at_ms <= now {
-                    return Err(HostlessError::new("invite_expired", "this invite has expired; ask for a fresh one").with_retry_after_ms(2_000));
+                    return Err(HostlessError::new(
+                        "invite_expired",
+                        "this invite has expired; ask for a fresh one",
+                    )
+                    .with_retry_after_ms(2_000));
                 }
                 if let Some(target) = &invite.target_device_id {
                     if target != device_id {
-                        return Err(HostlessError::new("invite_binding_mismatch", "this invite is bound to another device"));
+                        return Err(HostlessError::new(
+                            "invite_binding_mismatch",
+                            "this invite is bound to another device",
+                        ));
                     }
                 }
                 Ok(InviteInfo {
@@ -3920,52 +4606,85 @@ impl HostlessNode {
                 // invite op may still be in the record set.
                 let op = ledger.ops().into_iter().find(|op| op.id == invite_id);
                 match op {
-                    Some(op) if op.fence_id != live.head.id => {
-                        Err(HostlessError::new("invite_cleared", "this invite was cleared by an admin fence; ask an admin to reissue it").with_retry_after_ms(2_000))
-                    }
+                    Some(op) if op.fence_id != live.head.id => Err(HostlessError::new(
+                        "invite_cleared",
+                        "this invite was cleared by an admin fence; ask an admin to reissue it",
+                    )
+                    .with_retry_after_ms(2_000)),
                     Some(_) => {
                         let used = ledger.ops().iter().any(|candidate| {
-                            candidate.payload.get("kind").and_then(Value::as_str) == Some("member_add")
-                                && candidate.payload.get("invite_id").and_then(Value::as_str) == Some(invite_id)
+                            candidate.payload.get("kind").and_then(Value::as_str)
+                                == Some("member_add")
+                                && candidate.payload.get("invite_id").and_then(Value::as_str)
+                                    == Some(invite_id)
                         });
                         if used {
-                            Err(HostlessError::new("invite_already_used", "this invite was already redeemed"))
+                            Err(HostlessError::new(
+                                "invite_already_used",
+                                "this invite was already redeemed",
+                            ))
                         } else {
-                            Err(HostlessError::new("invite_not_synced", "the invite is not live in this fence context yet").with_retry_after_ms(2_000))
+                            Err(HostlessError::new(
+                                "invite_not_synced",
+                                "the invite is not live in this fence context yet",
+                            )
+                            .with_retry_after_ms(2_000))
                         }
                     }
-                    None => Err(HostlessError::new("invite_not_synced", "this machine has not merged the invite yet; try another hint or retry").with_retry_after_ms(2_000)),
+                    None => Err(HostlessError::new(
+                        "invite_not_synced",
+                        "this machine has not merged the invite yet; try another hint or retry",
+                    )
+                    .with_retry_after_ms(2_000)),
                 }
             }
         }
     }
 
     async fn op_join_fetch(&self, peer: &str, params: &Value) -> Result<Value, HostlessError> {
-        self.check_rate(peer, "join.fetch", RATE_JOIN_FETCH_PER_MIN).await?;
+        self.check_rate(peer, "join.fetch", RATE_JOIN_FETCH_PER_MIN)
+            .await?;
         let group_id = params.get("group_id").and_then(Value::as_str).unwrap_or("");
-        let invite_id = params.get("invite_id").and_then(Value::as_str).unwrap_or("");
+        let invite_id = params
+            .get("invite_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let code = params.get("code").and_then(Value::as_str).unwrap_or("");
         let after_generation = params
             .get("after_generation")
             .and_then(Value::as_u64)
             .unwrap_or(0);
         if !is_hex_id(group_id) || !is_hex_id(invite_id) || !protocol::is_invite_code_hex(code) {
-            return Err(HostlessError::new("invalid_invite", "the join request is malformed"));
+            return Err(HostlessError::new(
+                "invalid_invite",
+                "the join request is malformed",
+            ));
         }
         {
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
-                return Err(HostlessError::new("not_joined", "this machine has no group state"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine has no group state",
+                ));
             };
             if group_id != ledger.group_id() {
-                return Err(HostlessError::new("wrong_group", "the invite names another group"));
+                return Err(HostlessError::new(
+                    "wrong_group",
+                    "the invite names another group",
+                ));
             }
         }
-        let _invite = self.invite_view_for(invite_id, Some(code), peer, self.now()).await?;
+        let _invite = self
+            .invite_view_for(invite_id, Some(code), peer, self.now())
+            .await?;
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let live = ledger.live(now)?;
         let genesis = ledger.genesis().clone();
@@ -4025,12 +4744,18 @@ impl HostlessNode {
             }
             let mut page_bytes = 0usize;
             for copy in &copies {
-                page_bytes = page_bytes
-                    .saturating_add(serde_json::to_vec(copy).map(|v| v.len()).unwrap_or(usize::MAX));
+                page_bytes = page_bytes.saturating_add(
+                    serde_json::to_vec(copy)
+                        .map(|v| v.len())
+                        .unwrap_or(usize::MAX),
+                );
             }
             for op in &fence_ops {
-                page_bytes = page_bytes
-                    .saturating_add(serde_json::to_vec(op).map(|v| v.len()).unwrap_or(usize::MAX));
+                page_bytes = page_bytes.saturating_add(
+                    serde_json::to_vec(op)
+                        .map(|v| v.len())
+                        .unwrap_or(usize::MAX),
+                );
             }
             if !fences.is_empty()
                 && (fences.len() + ops.len() + copies.len() + fence_ops.len()
@@ -4071,13 +4796,27 @@ impl HostlessNode {
     }
 
     async fn op_join_witness(&self, peer: &str, params: &Value) -> Result<Value, HostlessError> {
-        self.check_rate(peer, "join.witness", RATE_JOIN_FETCH_PER_MIN).await?;
+        self.check_rate(peer, "join.witness", RATE_JOIN_FETCH_PER_MIN)
+            .await?;
         let group_id = params.get("group_id").and_then(Value::as_str).unwrap_or("");
-        let invite_id = params.get("invite_id").and_then(Value::as_str).unwrap_or("");
+        let invite_id = params
+            .get("invite_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let code = params.get("code").and_then(Value::as_str).unwrap_or("");
-        let device_id = params.get("device_id").and_then(Value::as_str).unwrap_or("");
-        if !is_hex_id(group_id) || !is_hex_id(invite_id) || !protocol::is_invite_code_hex(code) || !is_hex_id(device_id) {
-            return Err(HostlessError::new("invalid_invite", "the witness request is malformed"));
+        let device_id = params
+            .get("device_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !is_hex_id(group_id)
+            || !is_hex_id(invite_id)
+            || !protocol::is_invite_code_hex(code)
+            || !is_hex_id(device_id)
+        {
+            return Err(HostlessError::new(
+                "invalid_invite",
+                "the witness request is malformed",
+            ));
         }
         if device_id != peer {
             return Err(HostlessError::new(
@@ -4088,13 +4827,24 @@ impl HostlessNode {
         let now = self.now();
         let guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         if group_id != ledger.group_id() {
-            return Err(HostlessError::new("wrong_group", "the invite names another group"));
+            return Err(HostlessError::new(
+                "wrong_group",
+                "the invite names another group",
+            ));
         }
         let live = ledger.live(now)?;
-        if !live.snapshot.admins.iter().any(|admin| admin == &self.device_id) {
+        if !live
+            .snapshot
+            .admins
+            .iter()
+            .any(|admin| admin == &self.device_id)
+        {
             return Err(HostlessError::new(
                 "not_admin",
                 "only a group admin can witness an invite",
@@ -4104,11 +4854,16 @@ impl HostlessNode {
         // Per-invite attempt cap (in addition to the per-peer bucket).
         {
             let mut guard = self.inner.lock().await;
-            guard
-                .rates
-                .check(now, &format!("invite:{invite_id}"), "join.witness", RATE_JOIN_FETCH_PER_INVITE_PER_MIN)?;
+            guard.rates.check(
+                now,
+                &format!("invite:{invite_id}"),
+                "join.witness",
+                RATE_JOIN_FETCH_PER_INVITE_PER_MIN,
+            )?;
         }
-        let invite = self.invite_view_for(invite_id, Some(code), device_id, now).await?;
+        let invite = self
+            .invite_view_for(invite_id, Some(code), device_id, now)
+            .await?;
         if invite.issuer != self.device_id {
             // Any current admin may witness; the invite issuer is not required.
         }
@@ -4131,14 +4886,16 @@ impl HostlessNode {
     }
 
     async fn op_join_submit(&self, peer: &str, params: &Value) -> Result<Value, HostlessError> {
-        self.check_rate(peer, "join.submit", RATE_JOIN_SUBMIT_PER_MIN).await?;
+        self.check_rate(peer, "join.submit", RATE_JOIN_SUBMIT_PER_MIN)
+            .await?;
         let group_id = params.get("group_id").and_then(Value::as_str).unwrap_or("");
         let op_value = params
             .get("op")
             .cloned()
             .ok_or_else(|| HostlessError::new("invalid_request", "the submit body needs `op`"))?;
-        let op: OpRecord = serde_json::from_value(op_value)
-            .map_err(|_| HostlessError::new("invalid_request", "the submitted operation is malformed"))?;
+        let op: OpRecord = serde_json::from_value(op_value).map_err(|_| {
+            HostlessError::new("invalid_request", "the submitted operation is malformed")
+        })?;
         op.verify_envelope()?;
         if op.author != peer {
             return Err(HostlessError::new(
@@ -4162,10 +4919,16 @@ impl HostlessNode {
         {
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
-                return Err(HostlessError::new("not_joined", "this machine has no group state"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine has no group state",
+                ));
             };
             if group_id != ledger.group_id() {
-                return Err(HostlessError::new("wrong_group", "the submission names another group"));
+                return Err(HostlessError::new(
+                    "wrong_group",
+                    "the submission names another group",
+                ));
             }
             let live = ledger.live(now)?;
             // Verify the invite is live/valid before consuming anything; the reducer checks the
@@ -4182,7 +4945,10 @@ impl HostlessNode {
             .as_ref()
             .is_some_and(|view| view.applied_ops.iter().any(|id| id == &op.id));
         if applied {
-            let live_head = after.as_ref().map(|view| view.fence_id.clone()).unwrap_or_default();
+            let live_head = after
+                .as_ref()
+                .map(|view| view.fence_id.clone())
+                .unwrap_or_default();
             let peers = self.peers_to_sync().await;
             let group_id = after
                 .as_ref()
@@ -4210,13 +4976,23 @@ impl HostlessNode {
         let reason = after
             .as_ref()
             .and_then(|view| view.rejected_ops.get(&op.id).cloned())
-            .or_else(|| outcome.rejected.iter().find(|(id, _)| id == &op.id).map(|(_, reason)| reason.clone()));
+            .or_else(|| {
+                outcome
+                    .rejected
+                    .iter()
+                    .find(|(id, _)| id == &op.id)
+                    .map(|(_, reason)| reason.clone())
+            });
         match reason {
             Some(reason) => {
                 let error = map_reducer_reason(&reason);
                 let consumed = matches!(
                     error.code.as_str(),
-                    "invite_already_used" | "invite_consumed" | "invite_invalid" | "stale_invite" | "invalid_witness"
+                    "invite_already_used"
+                        | "invite_consumed"
+                        | "invite_invalid"
+                        | "stale_invite"
+                        | "invalid_witness"
                 );
                 if consumed {
                     // R3: a valid-witness member.add that is rejected consumes the invite; the
@@ -4241,30 +5017,42 @@ impl HostlessNode {
     }
 
     async fn op_propose(&self, peer: &str, params: &Value) -> Result<Value, HostlessError> {
-        self.check_rate(peer, "propose", RATE_PROPOSE_PER_MIN).await?;
+        self.check_rate(peer, "propose", RATE_PROPOSE_PER_MIN)
+            .await?;
         let group_id = params.get("group_id").and_then(Value::as_str).unwrap_or("");
-        let fence_value = params
-            .get("fence")
-            .cloned()
-            .ok_or_else(|| HostlessError::new("invalid_request", "the propose body needs `fence`"))?;
-        let fence: FenceRecord = serde_json::from_value(fence_value)
-            .map_err(|_| HostlessError::new("invalid_request", "the proposed fence is malformed"))?;
+        let fence_value = params.get("fence").cloned().ok_or_else(|| {
+            HostlessError::new("invalid_request", "the propose body needs `fence`")
+        })?;
+        let fence: FenceRecord = serde_json::from_value(fence_value).map_err(|_| {
+            HostlessError::new("invalid_request", "the proposed fence is malformed")
+        })?;
         fence.verify_envelope()?;
         let now = self.now();
         {
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
-                return Err(HostlessError::new("not_joined", "this machine has no group state"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine has no group state",
+                ));
             };
             if group_id != ledger.group_id() || fence.group_id != ledger.group_id() {
-                return Err(HostlessError::new("wrong_group", "the proposal belongs to another group"));
+                return Err(HostlessError::new(
+                    "wrong_group",
+                    "the proposal belongs to another group",
+                ));
             }
             let live = ledger.live(now)?;
             if !live.snapshot.members.iter().any(|m| m == peer) {
-                return Err(HostlessError::new("not_member", "only a current member may propose a fence"));
+                return Err(HostlessError::new(
+                    "not_member",
+                    "only a current member may propose a fence",
+                ));
             }
             if guard.node.withdrawn.contains_key(&fence.id) {
-                return Ok(json!({ "pending": false, "applied": false, "withdrawn": true, "fence_id": fence.id }));
+                return Ok(
+                    json!({ "pending": false, "applied": false, "withdrawn": true, "fence_id": fence.id }),
+                );
             }
         }
         // Merge the copy (union with existing), then inspect.
@@ -4272,7 +5060,10 @@ impl HostlessNode {
         // Store meta (proposed_by, pairing code) for page display if not already present.
         {
             let mut guard = self.inner.lock().await;
-            let pairing_code = params.get("pairing_code").and_then(Value::as_str).map(str::to_owned);
+            let pairing_code = params
+                .get("pairing_code")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             if pairing_code.is_some() || !guard.node.proposals.contains_key(&fence.id) {
                 let entry = guard.node.proposals.entry(fence.id.clone()).or_default();
                 if entry.created_ms == 0 {
@@ -4307,10 +5098,19 @@ impl HostlessNode {
         let candidate = {
             let guard = self.inner.lock().await;
             let Some(ledger) = guard.ledger.as_ref() else {
-                return Err(HostlessError::new("not_joined", "this machine has no group state"));
+                return Err(HostlessError::new(
+                    "not_joined",
+                    "this machine has no group state",
+                ));
             };
-            let copies: Vec<FenceRecord> = ledger.fences().into_iter().filter(|f| f.id == fence.id).collect();
-            let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| fencebuild::union_fence_copies(&acc, copy));
+            let copies: Vec<FenceRecord> = ledger
+                .fences()
+                .into_iter()
+                .filter(|f| f.id == fence.id)
+                .collect();
+            let merged = copies.iter().skip(1).fold(copies[0].clone(), |acc, copy| {
+                fencebuild::union_fence_copies(&acc, copy)
+            });
             fencebuild::inspect_candidate(ledger, &merged, now)
         }?;
         {
@@ -4332,23 +5132,39 @@ impl HostlessNode {
     }
 
     async fn op_withdraw(&self, peer: &str, params: &Value) -> Result<Value, HostlessError> {
-        self.check_rate(peer, "withdraw", RATE_WITHDRAW_PER_MIN).await?;
+        self.check_rate(peer, "withdraw", RATE_WITHDRAW_PER_MIN)
+            .await?;
         let now = self.now();
-        let fence_id = params.get("fence_id").and_then(Value::as_str).unwrap_or("").to_owned();
+        let fence_id = params
+            .get("fence_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
         if !is_hex_id(&fence_id) {
-            return Err(HostlessError::new("invalid_request", "the withdraw body needs a fence_id"));
+            return Err(HostlessError::new(
+                "invalid_request",
+                "the withdraw body needs a fence_id",
+            ));
         }
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let live = ledger.live(now)?;
         if !live.snapshot.members.iter().any(|m| m == peer) {
-            return Err(HostlessError::new("not_member", "only a current member may withdraw a proposal"));
+            return Err(HostlessError::new(
+                "not_member",
+                "only a current member may withdraw a proposal",
+            ));
         }
         let resolved = ledger.resolve()?;
         if resolved.chain.contains(&fence_id) {
-            return Ok(json!({ "withdrawn": false, "already_published": true, "fence_id": fence_id }));
+            return Ok(
+                json!({ "withdrawn": false, "already_published": true, "fence_id": fence_id }),
+            );
         }
         guard.node.withdrawn.insert(fence_id.clone(), now);
         if let Some(meta) = guard.node.proposals.get_mut(&fence_id) {
@@ -4359,20 +5175,39 @@ impl HostlessNode {
     }
 
     async fn op_decline(&self, peer: &str, params: &Value) -> Result<Value, HostlessError> {
-        self.check_rate(peer, "decline", RATE_DECLINE_PER_MIN).await?;
-        let fence_id = params.get("fence_id").and_then(Value::as_str).unwrap_or("").to_owned();
+        self.check_rate(peer, "decline", RATE_DECLINE_PER_MIN)
+            .await?;
+        let fence_id = params
+            .get("fence_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
         if !is_hex_id(&fence_id) {
-            return Err(HostlessError::new("invalid_request", "the decline body needs a fence_id"));
+            return Err(HostlessError::new(
+                "invalid_request",
+                "the decline body needs a fence_id",
+            ));
         }
         let mut guard = self.inner.lock().await;
         let Some(ledger) = guard.ledger.as_ref() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let live = ledger.live(self.now())?;
         if !live.snapshot.members.iter().any(|m| m == peer) {
-            return Err(HostlessError::new("not_member", "only a current member may decline a proposal"));
+            return Err(HostlessError::new(
+                "not_member",
+                "only a current member may decline a proposal",
+            ));
         }
-        guard.node.proposals.entry(fence_id.clone()).or_default().declined = true;
+        guard
+            .node
+            .proposals
+            .entry(fence_id.clone())
+            .or_default()
+            .declined = true;
         self.node_store.save_node(&guard.node)?;
         Ok(json!({ "declined": true, "fence_id": fence_id }))
     }
@@ -4398,7 +5233,10 @@ impl HostlessNode {
         let now = (self.clock)();
         let mut guard = self.inner.lock().await;
         let Some(current) = guard.ledger.clone() else {
-            return Err(HostlessError::new("not_joined", "this machine has no group state"));
+            return Err(HostlessError::new(
+                "not_joined",
+                "this machine has no group state",
+            ));
         };
         let old_resolved = current.resolve()?;
         let old_head = old_resolved.head.id.clone();
@@ -4442,7 +5280,10 @@ impl HostlessNode {
             for old in &existing {
                 merged = fencebuild::union_fence_copies(&merged, old);
             }
-            if existing.iter().any(|old| fencebuild::same_fence_copy(old, &merged)) {
+            if existing
+                .iter()
+                .any(|old| fencebuild::same_fence_copy(old, &merged))
+            {
                 continue;
             }
             if existing.len() >= protocol::MAX_COPIES_PER_FENCE {
@@ -4631,7 +5472,9 @@ impl HostlessNode {
                     continue;
                 }
                 if is_member_author {
-                    let size = serde_json::to_vec(op).map(|bytes| bytes.len()).unwrap_or(usize::MAX);
+                    let size = serde_json::to_vec(op)
+                        .map(|bytes| bytes.len())
+                        .unwrap_or(usize::MAX);
                     if new_pending.len() < MAX_PENDING_OPS
                         && size <= crate::group::fence::MAX_OP_RECORD_BYTES
                         && pending_bytes.saturating_add(size) <= MAX_PENDING_BYTES
@@ -4720,7 +5563,8 @@ impl HostlessNode {
             }
             let live_ids: BTreeSet<&str> = final_live.invites.keys().map(String::as_str).collect();
             let before = doc.invite_codes.len();
-            doc.invite_codes.retain(|id, _| live_ids.contains(id.as_str()));
+            doc.invite_codes
+                .retain(|id, _| live_ids.contains(id.as_str()));
             if doc.invite_codes.len() != before {
                 node_changed = true;
             }
@@ -4741,11 +5585,24 @@ impl HostlessNode {
                 }
                 node_changed = true;
             }
-            let old_self_member = old_live.snapshot.members.iter().any(|m| m == &self.device_id);
-            let new_self_member = final_live.snapshot.members.iter().any(|m| m == &self.device_id);
+            let old_self_member = old_live
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m == &self.device_id);
+            let new_self_member = final_live
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m == &self.device_id);
             if old_self_member && !new_self_member {
                 let self_left = final_live.head.reason == FenceReason::AdminLeave
-                    && !final_live.head.snapshot.admins.iter().any(|a| a == &self.device_id);
+                    && !final_live
+                        .head
+                        .snapshot
+                        .admins
+                        .iter()
+                        .any(|a| a == &self.device_id);
                 if doc.left_ms.is_none() && doc.removed_ms.is_none() {
                     if self_left {
                         doc.left_ms = Some(now);
@@ -4762,9 +5619,21 @@ impl HostlessNode {
         }
         // A member.remove/leave operation can drop this machine without a fence head change.
         {
-            let old_self_member = old_live.snapshot.members.iter().any(|m| m == &self.device_id);
-            let new_self_member = final_live.snapshot.members.iter().any(|m| m == &self.device_id);
-            if old_self_member && !new_self_member && doc.removed_ms.is_none() && doc.left_ms.is_none() {
+            let old_self_member = old_live
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m == &self.device_id);
+            let new_self_member = final_live
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m == &self.device_id);
+            if old_self_member
+                && !new_self_member
+                && doc.removed_ms.is_none()
+                && doc.left_ms.is_none()
+            {
                 doc.removed_ms = Some(now);
                 node_changed = true;
             }
@@ -4892,7 +5761,9 @@ fn hints_for(device_id: &str, node: &NodeDocument, live: &Live) -> InviteHints {
             .or_else(|| stored.and_then(|hint| hint.name.clone()));
         peers.push(PeerHint {
             name,
-            addresses: stored.map(|hint| hint.addresses.clone()).unwrap_or_default(),
+            addresses: stored
+                .map(|hint| hint.addresses.clone())
+                .unwrap_or_default(),
             broker: stored.and_then(|hint| hint.broker.clone()),
             id,
         });
@@ -4935,7 +5806,9 @@ fn target_device(fence: &FenceRecord, prev: &Snapshot) -> Option<String> {
         .collect();
     match fence.reason {
         FenceReason::AdminAdd => added.first().map(|device| (*device).clone()),
-        FenceReason::AdminRemove | FenceReason::AdminLeave => removed.first().map(|device| (*device).clone()),
+        FenceReason::AdminRemove | FenceReason::AdminLeave => {
+            removed.first().map(|device| (*device).clone())
+        }
         _ => None,
     }
 }
@@ -4963,7 +5836,10 @@ fn local_device_name() -> Option<String> {
     for key in ["COMPUTERNAME", "HOSTNAME"] {
         if let Ok(value) = std::env::var(key) {
             let trimmed = value.trim();
-            if !trimmed.is_empty() && trimmed.chars().count() <= 64 && !trimmed.chars().any(char::is_control) {
+            if !trimmed.is_empty()
+                && trimmed.chars().count() <= 64
+                && !trimmed.chars().any(char::is_control)
+            {
                 return Some(trimmed.to_owned());
             }
         }
@@ -4980,7 +5856,9 @@ fn removal_parents_for(ledger: &Ledger, live: &Live, target: &str) -> Vec<String
         }
         let kind = op.payload.get("kind").and_then(Value::as_str);
         let matches = match kind {
-            Some("member_remove") => op.payload.get("device_id").and_then(Value::as_str) == Some(target),
+            Some("member_remove") => {
+                op.payload.get("device_id").and_then(Value::as_str) == Some(target)
+            }
             Some("leave") => op.author == target,
             _ => false,
         };
@@ -4997,9 +5875,8 @@ fn removal_parents_for(ledger: &Ledger, live: &Live, target: &str) -> Vec<String
 }
 
 fn pairing_code(group_id: &str, target: &str, now: u64) -> (String, u64) {
-    let seed = protocol::sha256_hex_str(
-        format!("summrise-pairing|{group_id}|{target}|{now}").as_bytes(),
-    );
+    let seed =
+        protocol::sha256_hex_str(format!("summrise-pairing|{group_id}|{target}|{now}").as_bytes());
     let alphabet = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut code = String::new();
     let bytes = seed.as_bytes();
@@ -5018,7 +5895,10 @@ fn id_list(value: Option<&Value>) -> Result<Vec<String>, HostlessError> {
         return Ok(Vec::new());
     };
     let Some(array) = value.as_array() else {
-        return Err(HostlessError::new("invalid_request", "an id list must be an array"));
+        return Err(HostlessError::new(
+            "invalid_request",
+            "an id list must be an array",
+        ));
     };
     if array.len() > protocol::MAX_SYNC_IDS {
         return Err(HostlessError::new(
@@ -5029,10 +5909,16 @@ fn id_list(value: Option<&Value>) -> Result<Vec<String>, HostlessError> {
     let mut ids = Vec::with_capacity(array.len());
     for item in array {
         let Some(id) = item.as_str() else {
-            return Err(HostlessError::new("invalid_request", "an id list must hold strings"));
+            return Err(HostlessError::new(
+                "invalid_request",
+                "an id list must hold strings",
+            ));
         };
         if !is_hex_id(id) {
-            return Err(HostlessError::new("invalid_request", "an id list must hold 64-hex ids"));
+            return Err(HostlessError::new(
+                "invalid_request",
+                "an id list must hold 64-hex ids",
+            ));
         }
         ids.push(id.to_owned());
     }
@@ -5060,12 +5946,23 @@ fn parse_record_values(value: Option<&Value>, field: &str) -> Result<Vec<Value>,
 
 fn parse_chain_batch(
     result: &Value,
-) -> Result<(FenceRecord, Vec<FenceRecord>, Vec<OpRecord>, InviteHints, bool), HostlessError> {
+) -> Result<
+    (
+        FenceRecord,
+        Vec<FenceRecord>,
+        Vec<OpRecord>,
+        InviteHints,
+        bool,
+    ),
+    HostlessError,
+> {
     let genesis: FenceRecord = result
         .get("genesis")
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or_else(|| HostlessError::new("verification_failed", "the peer returned no genesis record"))?;
+        .ok_or_else(|| {
+            HostlessError::new("verification_failed", "the peer returned no genesis record")
+        })?;
     let fences: Vec<FenceRecord> = result
         .get("fences")
         .cloned()
@@ -5083,7 +5980,10 @@ fn parse_chain_batch(
             if value.is_array() {
                 serde_json::from_value::<Vec<PeerHint>>(value)
                     .ok()
-                    .map(|peers| InviteHints { peers, broker: None })
+                    .map(|peers| InviteHints {
+                        peers,
+                        broker: None,
+                    })
             } else {
                 serde_json::from_value::<InviteHints>(value).ok()
             }
@@ -5096,7 +5996,16 @@ fn parse_chain_batch(
 
 fn parse_sync_response(
     result: &Value,
-) -> Result<(Vec<FenceRecord>, Vec<OpRecord>, Vec<String>, Vec<String>, bool), HostlessError> {
+) -> Result<
+    (
+        Vec<FenceRecord>,
+        Vec<OpRecord>,
+        Vec<String>,
+        Vec<String>,
+        bool,
+    ),
+    HostlessError,
+> {
     let fences: Vec<FenceRecord> = result
         .get("fences")
         .cloned()
@@ -5226,13 +6135,22 @@ fn verify_join_invite(
         .with_retry_after_ms(2_000));
     };
     if invite.revoked {
-        return Err(HostlessError::new("invite_revoked", "this invite was revoked"));
+        return Err(HostlessError::new(
+            "invite_revoked",
+            "this invite was revoked",
+        ));
     }
     if invite.used_by.is_some() {
-        return Err(HostlessError::new("invite_already_used", "this invite was already redeemed"));
+        return Err(HostlessError::new(
+            "invite_already_used",
+            "this invite was already redeemed",
+        ));
     }
     if invite.expires_at_ms <= now {
-        return Err(HostlessError::new("invite_expired", "this invite has expired; ask for a fresh one"));
+        return Err(HostlessError::new(
+            "invite_expired",
+            "this invite has expired; ask for a fresh one",
+        ));
     }
     if let Some(target) = &invite.target_device_id {
         if target != device_id {
@@ -5243,48 +6161,88 @@ fn verify_join_invite(
         }
     }
     if invite.code_hash != protocol::invite_hash(&parsed.code) {
-        return Err(HostlessError::new("invite_invalid", "the invite code does not match this invite"));
+        return Err(HostlessError::new(
+            "invite_invalid",
+            "the invite code does not match this invite",
+        ));
     }
-    if live.snapshot.members.iter().any(|member| member == device_id) {
-        return Err(HostlessError::new("already_member", "this machine is already a member"));
+    if live
+        .snapshot
+        .members
+        .iter()
+        .any(|member| member == device_id)
+    {
+        return Err(HostlessError::new(
+            "already_member",
+            "this machine is already a member",
+        ));
     }
     Ok(())
 }
 
 fn map_reducer_reason(reason: &str) -> HostlessError {
-    let reason = reason
-        .strip_prefix("parent_rejected:")
-        .unwrap_or(reason);
+    let reason = reason.strip_prefix("parent_rejected:").unwrap_or(reason);
     let (code, message) = match reason {
-        "invite_expired" => ("invite_expired", "the invite has expired; ask an admin for a fresh one"),
+        "invite_expired" => (
+            "invite_expired",
+            "the invite has expired; ask an admin for a fresh one",
+        ),
         "invite_revoked" => ("invite_revoked", "the invite was revoked"),
         "invite_used" | "invite_consumed" | "invite_already_used" => {
             ("invite_already_used", "this invite was already redeemed")
         }
         "already_member" => ("already_member", "this machine is already a member"),
-        "stale_invite" => ("invite_cleared", "the invite predates a membership change; ask an admin for a fresh invite"),
-        "invite_binding_mismatch" | "invite_target" => {
-            ("invite_binding_mismatch", "this invite is bound to another device")
-        }
-        "invalid_code" | "invalid_invite" | "invalid_parent" => {
-            ("verification_failed", "the join request is not valid for this invite")
-        }
-        "unknown_invite" => ("invite_cleared", "the invite was cleared by an admin change; ask for a fresh invite"),
+        "stale_invite" => (
+            "invite_cleared",
+            "the invite predates a membership change; ask an admin for a fresh invite",
+        ),
+        "invite_binding_mismatch" | "invite_target" => (
+            "invite_binding_mismatch",
+            "this invite is bound to another device",
+        ),
+        "invalid_code" | "invalid_invite" | "invalid_parent" => (
+            "verification_failed",
+            "the join request is not valid for this invite",
+        ),
+        "unknown_invite" => (
+            "invite_cleared",
+            "the invite was cleared by an admin change; ask for a fresh invite",
+        ),
         "invalid_witness" => ("verification_failed", "the invite witness did not verify"),
-        "cap_exceeded" => ("state_cap_reached", "the group state reached a configured cap"),
-        "admin_removal_requires_fence" => ("admin_removal_requires_fence", "removing an admin requires an admin-removal fence"),
-        "admin_leave_requires_fence" => ("admin_leave_requires_fence", "an admin must leave through an admin-leave fence"),
+        "cap_exceeded" => (
+            "state_cap_reached",
+            "the group state reached a configured cap",
+        ),
+        "admin_removal_requires_fence" => (
+            "admin_removal_requires_fence",
+            "removing an admin requires an admin-removal fence",
+        ),
+        "admin_leave_requires_fence" => (
+            "admin_leave_requires_fence",
+            "an admin must leave through an admin-leave fence",
+        ),
         "not_member" => ("not_member", "this device is not a member"),
         "admin_required" => ("admin_required", "an admin signature is required"),
-        "invite_ttl" => ("verification_failed", "the invite lifetime is not valid for this group policy"),
-        "duplicate_token" | "token_revoked" | "invalid_token" | "invalid_token_name"
-        | "invalid_token_expiry" | "token_scope_not_member" => {
-            ("invalid_token", "the token operation was refused by the group rules")
-        }
+        "invite_ttl" => (
+            "verification_failed",
+            "the invite lifetime is not valid for this group policy",
+        ),
+        "duplicate_token"
+        | "token_revoked"
+        | "invalid_token"
+        | "invalid_token_name"
+        | "invalid_token_expiry"
+        | "token_scope_not_member" => (
+            "invalid_token",
+            "the token operation was refused by the group rules",
+        ),
         "unknown_token" => ("no_such_token", "no such token in the current state"),
         "invalid_group_name" => ("invalid_name", "the group name is not valid"),
         "invalid_device" => ("invalid_request", "the device id is not valid"),
-        "invalid_operation" => ("invalid_operation", "the operation was refused by the group rules"),
+        "invalid_operation" => (
+            "invalid_operation",
+            "the operation was refused by the group rules",
+        ),
         other => ("refused", other),
     };
     HostlessError::new(code, message)
@@ -5358,7 +6316,10 @@ fn co_sign_response(
 
 fn epoch_bump_response(result: Value) -> Value {
     let proposal = result.get("proposal").cloned().unwrap_or(Value::Null);
-    let applied = result.get("applied").and_then(Value::as_bool).unwrap_or(false);
+    let applied = result
+        .get("applied")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     json!({
         "proposal_id": proposal.get("proposal_id"),
         "kind": proposal.get("kind"),

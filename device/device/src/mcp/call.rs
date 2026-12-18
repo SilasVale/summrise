@@ -16,8 +16,8 @@ use summrise_core::{
 use super::record_authorize_call;
 use super::refusal::{RefusalCheck, RefusalKey, RefusalRecord};
 use super::{
-    alias_target, rate_limited_data, rate_limited_message, row_kind_name, summarize_args,
-    Arrival, AuditIdentity, CallFailure, Caller, DeviceServer, RefusalFacts, TxnResolution,
+    alias_target, rate_limited_data, rate_limited_message, row_kind_name, summarize_args, Arrival,
+    AuditIdentity, CallFailure, Caller, DeviceServer, RefusalFacts, TxnResolution,
 };
 use crate::remote::CallControl;
 
@@ -589,11 +589,7 @@ impl DeviceServer {
                 approval: ApprovalState::NotRequired,
                 now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
             },
-            Caller::Direct {
-                holder,
-                scopes,
-                ..
-            } => Ctx {
+            Caller::Direct { holder, scopes, .. } => Ctx {
                 subject: Subject::Key {
                     id: holder.identity(),
                     scopes: scopes.to_vec(),

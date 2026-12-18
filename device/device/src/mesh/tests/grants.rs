@@ -120,7 +120,9 @@ async fn a_mesh_frame_trace_reaches_the_callee_audit_row() {
     let stage = lines
         .iter()
         .find(|line| line["kind"] == "mcp_stage")
-        .unwrap_or_else(|| panic!("the target records an execute stage for a traced call: {lines:?}"));
+        .unwrap_or_else(|| {
+            panic!("the target records an execute stage for a traced call: {lines:?}")
+        });
     assert_eq!(stage["trace"], trace);
     assert_eq!(stage["side"], "target");
     assert_eq!(stage["tool"], "state.get");

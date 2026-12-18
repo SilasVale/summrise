@@ -39,7 +39,8 @@ use super::protocol::{now_ms, parse_answer, request_envelope, PeerHint, HOSTLESS
 use super::HostlessError;
 
 /// A boxed transport future; the trait stays object-safe for `Arc<dyn Transport>`.
-pub type HostlessFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, HostlessError>> + Send + 'a>>;
+pub type HostlessFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, HostlessError>> + Send + 'a>>;
 
 /// How long a broker answer stays "fresh": no lookup is needed while candidates open channels.
 pub const CANDIDATE_FRESH_MS: u64 = 15_000;
@@ -144,7 +145,9 @@ impl CandidateCache {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CacheState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Learn direct/bootstrap addresses from hints. Invalid or non-literal addresses are ignored.
@@ -176,11 +179,7 @@ impl CandidateCache {
 
     /// Direct addresses for `peer` (deduped, in hint order).
     pub fn direct(&self, peer: &str) -> Vec<SocketAddr> {
-        self.lock()
-            .direct
-            .get(peer)
-            .cloned()
-            .unwrap_or_default()
+        self.lock().direct.get(peer).cloned().unwrap_or_default()
     }
 
     /// All candidates to try before a lookup plus whether the broker answer is fresh.
@@ -265,12 +264,7 @@ fn dedupe_addresses(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<Sock
 /// Plan one peer call: candidates first (seeded connect, no lookup), then a bounded broker lookup
 /// when the budget still allows one. Pure function over the cache and clock; `dial_via_pool` runs
 /// exactly these steps.
-pub fn plan_dial(
-    cache: &CandidateCache,
-    peer: &str,
-    now_ms: u64,
-    budget_ms: u64,
-) -> Vec<DialStep> {
+pub fn plan_dial(cache: &CandidateCache, peer: &str, now_ms: u64, budget_ms: u64) -> Vec<DialStep> {
     let budget = budget_ms.max(100);
     let (combined, broker_only, fresh) = cache.candidates(peer, now_ms);
     let combined = dedupe_addresses(combined);
@@ -339,8 +333,12 @@ fn map_session_error(error: &SessionError) -> HostlessError {
         SessionError::RelayTimeout | SessionError::RequestExpired => {
             timeout_error("the relay path did not open within the bounded wait")
         }
-        SessionError::Exhausted => unreachable_error("the peer could not be reached after bounded retries"),
-        SessionError::SamePeer => HostlessError::new("invalid_request", "a device cannot dial itself"),
+        SessionError::Exhausted => {
+            unreachable_error("the peer could not be reached after bounded retries")
+        }
+        SessionError::SamePeer => {
+            HostlessError::new("invalid_request", "a device cannot dial itself")
+        }
         other => unreachable_error(short_reason(other)),
     }
 }
@@ -523,11 +521,11 @@ impl MeshTransport {
                 "the request is larger than the 1 MiB mesh frame limit",
             ));
         }
-        let budget_ms = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX).max(100);
+        let budget_ms = u64::try_from(budget.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(100);
         match &self.link {
-            Some(link) => {
-                self.dial_via_pool(link, peer, payload, budget_ms).await
-            }
+            Some(link) => self.dial_via_pool(link, peer, payload, budget_ms).await,
             None => {
                 // No link: use the serving session through DialHandle, still bounded and named.
                 let started = Instant::now();
@@ -540,11 +538,16 @@ impl MeshTransport {
                 let now = now_ms();
                 let remaining = remaining_ms(deadline);
                 let connect = handle.connect_as_client(&peer, now);
-                let mut channel = match tokio::time::timeout(Duration::from_millis(remaining), connect).await {
-                    Ok(Ok(channel)) => channel,
-                    Ok(Err(error)) => return Err(map_session_error(&error)),
-                    Err(_) => return Err(timeout_error("the peer connect did not finish within the bounded wait")),
-                };
+                let mut channel =
+                    match tokio::time::timeout(Duration::from_millis(remaining), connect).await {
+                        Ok(Ok(channel)) => channel,
+                        Ok(Err(error)) => return Err(map_session_error(&error)),
+                        Err(_) => {
+                            return Err(timeout_error(
+                                "the peer connect did not finish within the bounded wait",
+                            ))
+                        }
+                    };
                 let remaining = remaining_ms(deadline);
                 send_and_recv(&mut channel, payload, remaining.max(100)).await
             }
@@ -570,20 +573,35 @@ impl MeshTransport {
         let result = 'dial: {
             for step in steps {
                 match step {
-                    DialStep::Candidates { addrs, fresh, bound_ms } => {
+                    DialStep::Candidates {
+                        addrs,
+                        fresh,
+                        bound_ms,
+                    } => {
                         let remaining = remaining_ms(deadline);
                         if remaining < 100 {
-                            last_error = Some(timeout_error("the call budget ran out before the peer dial"));
+                            last_error = Some(timeout_error(
+                                "the call budget ran out before the peer dial",
+                            ));
                             break 'dial Err(last_error.take().unwrap());
                         }
                         let bound = bound_ms.min(remaining);
                         let connect_now = now_ms();
-                        let connect = session.connect_as_client_with_candidates(peer, connect_now, addrs.clone());
+                        let connect = session.connect_as_client_with_candidates(
+                            peer,
+                            connect_now,
+                            addrs.clone(),
+                        );
                         match tokio::time::timeout(Duration::from_millis(bound), connect).await {
                             Ok(Ok(mut channel)) => {
                                 self.cache.record_success(peer, now_ms(), fresh);
                                 let remaining = remaining_ms(deadline);
-                                break 'dial send_and_recv(&mut channel, payload, remaining.max(100)).await;
+                                break 'dial send_and_recv(
+                                    &mut channel,
+                                    payload,
+                                    remaining.max(100),
+                                )
+                                .await;
                             }
                             Ok(Err(error)) => {
                                 let mapped = map_session_error(&error);
@@ -637,7 +655,12 @@ impl MeshTransport {
                                     Ok(Ok(mut channel)) => {
                                         self.cache.record_success(peer, now_ms(), true);
                                         let remaining = remaining_ms(deadline);
-                                        break 'dial send_and_recv(&mut channel, payload, remaining.max(100)).await;
+                                        break 'dial send_and_recv(
+                                            &mut channel,
+                                            payload,
+                                            remaining.max(100),
+                                        )
+                                        .await;
                                     }
                                     Ok(Err(error)) => {
                                         last_error = Some(map_session_error(&error));
@@ -747,11 +770,16 @@ pub async fn dial_payload(
         let now = now_ms();
         let remaining = remaining_ms(deadline);
         let connect = handle.connect_as_client(&peer, now);
-        let mut channel = match tokio::time::timeout(Duration::from_millis(remaining.max(100)), connect).await {
-            Ok(Ok(channel)) => channel,
-            Ok(Err(error)) => return Err(map_session_error(&error)),
-            Err(_) => return Err(timeout_error("the peer connect did not finish within the bounded wait")),
-        };
+        let mut channel =
+            match tokio::time::timeout(Duration::from_millis(remaining.max(100)), connect).await {
+                Ok(Ok(channel)) => channel,
+                Ok(Err(error)) => return Err(map_session_error(&error)),
+                Err(_) => {
+                    return Err(timeout_error(
+                        "the peer connect did not finish within the bounded wait",
+                    ))
+                }
+            };
         let remaining = remaining_ms(deadline);
         send_and_recv(&mut channel, payload, remaining.max(100)).await
     };
@@ -802,7 +830,10 @@ mod tests {
         PeerHint {
             id: id.to_owned(),
             name: None,
-            addresses: addresses.iter().map(|address| (*address).to_owned()).collect(),
+            addresses: addresses
+                .iter()
+                .map(|address| (*address).to_owned())
+                .collect(),
             broker: None,
         }
     }
@@ -816,9 +847,17 @@ mod tests {
         cache.seed_hints(&[hint(peer, &["udp://127.0.0.1:4001"])]);
         cache.store_broker(peer, &[broker], 1_000);
         let steps = plan_dial(&cache, peer, 2_000, 10_000);
-        assert_eq!(steps.len(), 2, "candidates then bounded lookup fallback: {steps:?}");
+        assert_eq!(
+            steps.len(),
+            2,
+            "candidates then bounded lookup fallback: {steps:?}"
+        );
         match &steps[0] {
-            DialStep::Candidates { addrs, fresh, bound_ms } => {
+            DialStep::Candidates {
+                addrs,
+                fresh,
+                bound_ms,
+            } => {
                 assert_eq!(addrs, &vec![direct, broker]);
                 assert!(*fresh);
                 assert_eq!(*bound_ms, 3_500);
@@ -851,7 +890,9 @@ mod tests {
         assert!(!fresh);
         // A slow broker that never answered leaves the stale candidate available for the plan.
         let steps = plan_dial(&cache, peer, 30_000, 8_000);
-        assert!(matches!(&steps[0], DialStep::Candidates { addrs, fresh: false, .. } if addrs == &vec![broker]));
+        assert!(
+            matches!(&steps[0], DialStep::Candidates { addrs, fresh: false, .. } if addrs == &vec![broker])
+        );
         // Empty answers are never cached.
         cache.store_broker("dd", &[], 30_000);
         assert!(cache.candidates("dd", 30_001).0.is_empty());
@@ -861,7 +902,9 @@ mod tests {
         // Re-seeding direct hints keeps direct candidates even after the broker cache is gone.
         cache.seed_hints(&[hint(peer, &["127.0.0.1:4101"])]);
         let steps = plan_dial(&cache, peer, 131_000, 8_000);
-        assert!(matches!(&steps[0], DialStep::Candidates { addrs, fresh: false, .. } if addrs == &vec!["127.0.0.1:4101".parse().unwrap()]));
+        assert!(
+            matches!(&steps[0], DialStep::Candidates { addrs, fresh: false, .. } if addrs == &vec!["127.0.0.1:4101".parse().unwrap()])
+        );
     }
 
     #[test]
@@ -871,7 +914,10 @@ mod tests {
         let steps = plan_dial(&cache, "ee", 0, 10_000);
         match &steps[0] {
             DialStep::Lookup { bound_ms } => {
-                assert!(*bound_ms >= 6_000, "lookup bound {bound_ms} must cover measured slow lookups");
+                assert!(
+                    *bound_ms >= 6_000,
+                    "lookup bound {bound_ms} must cover measured slow lookups"
+                );
                 assert_eq!(*bound_ms, LOOKUP_BOUND_MS);
             }
             other => panic!("expected lookup: {other:?}"),
@@ -880,9 +926,19 @@ mod tests {
 
     #[test]
     fn candidate_parser_accepts_literals_only() {
-        assert_eq!(parse_candidate("udp://127.0.0.1:5000"), Some("127.0.0.1:5000".parse().unwrap()));
-        assert_eq!(parse_candidate("127.0.0.1:5000"), Some("127.0.0.1:5000".parse().unwrap()));
-        assert_eq!(parse_candidate("example.invalid:5000"), None, "no DNS from untrusted hints");
+        assert_eq!(
+            parse_candidate("udp://127.0.0.1:5000"),
+            Some("127.0.0.1:5000".parse().unwrap())
+        );
+        assert_eq!(
+            parse_candidate("127.0.0.1:5000"),
+            Some("127.0.0.1:5000".parse().unwrap())
+        );
+        assert_eq!(
+            parse_candidate("example.invalid:5000"),
+            None,
+            "no DNS from untrusted hints"
+        );
         assert_eq!(parse_candidate("broker://example.invalid"), None);
         assert_eq!(parse_candidate(""), None);
     }

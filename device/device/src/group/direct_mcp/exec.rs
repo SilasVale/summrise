@@ -133,11 +133,7 @@ fn response_outcome(response: &Value) -> &'static str {
     if response.get("error").is_some() {
         return "error";
     }
-    if response
-        .pointer("/result/isError")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if response.pointer("/result/isError").and_then(Value::as_bool) == Some(true) {
         return "error";
     }
     "ok"
@@ -305,8 +301,16 @@ impl DirectTarget {
                     "too many epoch-proof merges from this peer; wait briefly and retry",
                     1_000,
                 );
-                self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
-                    .await;
+                self.record_raw_refusal(
+                    peer,
+                    params,
+                    Some(&parsed),
+                    Some(&view),
+                    &error,
+                    now,
+                    started,
+                )
+                .await;
                 return Err(error);
             }
             let Some(proof) = parsed.epoch_proof.as_deref() else {
@@ -314,15 +318,31 @@ impl DirectTarget {
                     "stale_epoch",
                     "the caller's group epoch is ahead of this target and carries no canonical proof",
                 );
-                self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
-                    .await;
+                self.record_raw_refusal(
+                    peer,
+                    params,
+                    Some(&parsed),
+                    Some(&view),
+                    &error,
+                    now,
+                    started,
+                )
+                .await;
                 return Err(error);
             };
             let records = match parse_epoch_proof(proof) {
                 Ok(records) => records,
                 Err(error) => {
-                    self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
-                        .await;
+                    self.record_raw_refusal(
+                        peer,
+                        params,
+                        Some(&parsed),
+                        Some(&view),
+                        &error,
+                        now,
+                        started,
+                    )
+                    .await;
                     return Err(error);
                 }
             };
@@ -333,8 +353,16 @@ impl DirectTarget {
                         "stale_epoch",
                         "the caller's canonical epoch proof could not be verified; sync and retry",
                     );
-                    self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
-                        .await;
+                    self.record_raw_refusal(
+                        peer,
+                        params,
+                        Some(&parsed),
+                        Some(&view),
+                        &error,
+                        now,
+                        started,
+                    )
+                    .await;
                     return Err(error);
                 }
             }
@@ -343,8 +371,16 @@ impl DirectTarget {
                     "stale_epoch",
                     "the caller's claimed group epoch does not match the verified canonical state; sync and retry",
                 );
-                self.record_raw_refusal(peer, params, Some(&parsed), Some(&view), &error, now, started)
-                    .await;
+                self.record_raw_refusal(
+                    peer,
+                    params,
+                    Some(&parsed),
+                    Some(&view),
+                    &error,
+                    now,
+                    started,
+                )
+                .await;
                 return Err(error);
             }
         }
@@ -436,9 +472,9 @@ impl DirectTarget {
                 1_000,
             ));
         }
-        let object = params
-            .as_object()
-            .ok_or_else(|| DirectError::new("invalid_request", "audit.read params must be one object"))?;
+        let object = params.as_object().ok_or_else(|| {
+            DirectError::new("invalid_request", "audit.read params must be one object")
+        })?;
         for key in object.keys() {
             if !matches!(key.as_str(), "group_id" | "limit") {
                 return Err(DirectError::new(
@@ -719,11 +755,26 @@ mod tests {
         // the one-second margin the caller reserves for a structured timeout.
         let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
         let run = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"runs.exec","arguments":{}}});
-        assert_eq!(deadline_ms_for(&params_for_deadline(list.clone(), None)), 24_000);
-        assert_eq!(deadline_ms_for(&params_for_deadline(list.clone(), Some(5_000))), 5_000);
-        assert_eq!(deadline_ms_for(&params_for_deadline(list, Some(9_999_999))), 24_000);
-        assert_eq!(deadline_ms_for(&params_for_deadline(run.clone(), None)), 624_000);
-        assert_eq!(deadline_ms_for(&params_for_deadline(run.clone(), Some(10_000))), 10_000);
+        assert_eq!(
+            deadline_ms_for(&params_for_deadline(list.clone(), None)),
+            24_000
+        );
+        assert_eq!(
+            deadline_ms_for(&params_for_deadline(list.clone(), Some(5_000))),
+            5_000
+        );
+        assert_eq!(
+            deadline_ms_for(&params_for_deadline(list, Some(9_999_999))),
+            24_000
+        );
+        assert_eq!(
+            deadline_ms_for(&params_for_deadline(run.clone(), None)),
+            624_000
+        );
+        assert_eq!(
+            deadline_ms_for(&params_for_deadline(run.clone(), Some(10_000))),
+            10_000
+        );
         assert_eq!(
             deadline_ms_for(&params_for_deadline(run, Some(650_000))),
             624_000,
@@ -737,9 +788,15 @@ mod tests {
         assert!(limit.allow("peer-a", 1_000));
         assert!(limit.allow("peer-a", 1_001));
         assert!(limit.allow("peer-a", 1_002));
-        assert!(!limit.allow("peer-a", 1_003), "fourth call in the window is limited");
+        assert!(
+            !limit.allow("peer-a", 1_003),
+            "fourth call in the window is limited"
+        );
         assert!(limit.allow("peer-b", 1_003), "another peer is independent");
-        assert!(limit.allow("peer-a", 61_002), "the window slides after a minute");
+        assert!(
+            limit.allow("peer-a", 61_002),
+            "the window slides after a minute"
+        );
     }
 
     #[test]

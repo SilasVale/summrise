@@ -40,14 +40,14 @@ pub mod exec;
 pub mod frame;
 pub mod wire;
 
-pub use admission::{admit_target, AdmittedCall, AdmissionContext};
+pub use admission::{admit_target, AdmissionContext, AdmittedCall};
 pub use audit::{GroupAuditRow, GroupAuditStore, MergeOutcome};
+pub use exec::{DirectExecutor, DirectTarget, ExecOutcome};
 pub use frame::{
     default_page_holder, mint_page_grant, parse_call_params, sign_page_grant_with_identity,
     token_hash, validate_page_holder, DirectCallParams, DirectCredential, Door, GrantScope,
     PageGrant, ReplayCache, GRANT_MAX_TTL_MS, GRANT_TTL_MS, PAGE_GRANT_DOMAIN,
 };
-pub use exec::{DirectExecutor, DirectTarget, ExecOutcome};
 
 /// A boxed future used by the backend seam.
 pub type DirectFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
