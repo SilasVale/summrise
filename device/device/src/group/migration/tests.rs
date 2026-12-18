@@ -1417,9 +1417,9 @@ fn genesis_multi_admin_sign_assembly_and_refusals() {
 
     // Each admin signs their own copy locally (no private keys leave the machine).
     let hub_partial = genesis::sign_genesis(
-        &[unsigned.clone()],
+        std::slice::from_ref(&unsigned),
         &fixture.hub_id(),
-        &[fixture.hub.clone()],
+        std::slice::from_ref(&fixture.hub),
         false,
     )
     .expect("hub sign");
@@ -1429,16 +1429,16 @@ fn genesis_multi_admin_sign_assembly_and_refusals() {
             .complete
     );
     let nine_partial = genesis::sign_genesis(
-        &[unsigned.clone()],
+        std::slice::from_ref(&unsigned),
         &fixture.hub_id(),
-        &[fixture.nine.clone()],
+        std::slice::from_ref(&fixture.nine),
         false,
     )
     .expect("nine sign");
     let eight_partial = genesis::sign_genesis(
-        &[unsigned.clone()],
+        std::slice::from_ref(&unsigned),
         &fixture.hub_id(),
-        &[fixture.eight.clone()],
+        std::slice::from_ref(&fixture.eight),
         false,
     )
     .expect("eight sign");
@@ -1474,13 +1474,23 @@ fn genesis_multi_admin_sign_assembly_and_refusals() {
 
     // Requiring completeness on an incomplete set is a named refusal.
     expect_err(
-        genesis::sign_genesis(&[hub_partial.clone()], &fixture.hub_id(), &[], true),
+        genesis::sign_genesis(
+            std::slice::from_ref(&hub_partial),
+            &fixture.hub_id(),
+            &[],
+            true,
+        ),
         "incomplete_genesis",
     );
 
     // A key that is not an admin is refused.
     expect_err(
-        genesis::sign_genesis(&[unsigned.clone()], &fixture.hub_id(), &[key(0x77)], false),
+        genesis::sign_genesis(
+            std::slice::from_ref(&unsigned),
+            &fixture.hub_id(),
+            &[key(0x77)],
+            false,
+        ),
         "signer_not_admin",
     );
 
@@ -1722,9 +1732,9 @@ fn old_host_bundle_signature_is_not_genesis_authority() {
     // Signing the genesis with the old host key is refused: it is not an admin.
     expect_err(
         genesis::sign_genesis(
-            &[unsigned.clone()],
+            std::slice::from_ref(&unsigned),
             &fixture.hub_id(),
-            &[fixture.hub.clone()],
+            std::slice::from_ref(&fixture.hub),
             false,
         ),
         "signer_not_admin",
@@ -2741,8 +2751,13 @@ fn rollback_plan_clean_restore_before_any_hostless_admin_write() {
     let backup_member = members.join("member-backup");
     let member = member_data(&members, "9vh", &fixture.nine, true);
     // Before retirement the host-mode group-client is present -> not clean.
-    let refused = rollback::rollback_check(&[member.clone()], &bundle, &genesis, &fixture.hub_id())
-        .expect("rollback check before member retirement");
+    let refused = rollback::rollback_check(
+        std::slice::from_ref(&member),
+        &bundle,
+        &genesis,
+        &fixture.hub_id(),
+    )
+    .expect("rollback check before member retirement");
     assert!(!refused.clean);
     assert_eq!(
         refused.dirs[0].hard_files,

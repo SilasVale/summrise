@@ -43,5 +43,3 @@ mod util;
 
 #[cfg(test)]
 mod tests;
-
-pub use error::{MigrationError, Result};

@@ -180,7 +180,7 @@ pub fn build_invite_witness(
     let witness = sign_invite_witness(
         admin_key, group_id, fence_id, invite_id, &code_hash, device_id,
     )?;
-    serde_json::to_value(witness).map_err(|error| HostlessError::internal(error))
+    serde_json::to_value(witness).map_err(HostlessError::internal)
 }
 
 /// Member admission: the joiner signs `member.add` embedding the admin witness. The invite is

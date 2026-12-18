@@ -268,7 +268,6 @@ impl Default for PresenceDocument {
 /// Where the node-local documents live (`<data>/group-hostless/v1/`).
 #[derive(Clone, Debug)]
 pub struct NodeStore {
-    data: PathBuf,
     namespace: PathBuf,
 }
 
@@ -276,19 +275,8 @@ impl NodeStore {
     /// Build the handle rooted at the device's data directory.
     pub fn new(data: &Path) -> Self {
         Self {
-            data: data.to_path_buf(),
             namespace: data.join(HOSTLESS_NAMESPACE).join(HOSTLESS_VERSION_DIR),
         }
-    }
-
-    /// The device data directory (the slice-1 ledger store roots here too).
-    pub fn data_dir(&self) -> &Path {
-        &self.data
-    }
-
-    /// The versioned namespace directory.
-    pub fn namespace(&self) -> &Path {
-        &self.namespace
     }
 
     /// `node.json` path.

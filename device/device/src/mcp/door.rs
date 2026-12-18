@@ -105,6 +105,8 @@ pub(crate) enum Caller<'a> {
     ///
     /// Slice 3 may build this directly; `Caller::Console { token_id: "page:..." | "token:...:..." }`
     /// maps to the same holder, so either spelling is one behavior.
+    #[allow(dead_code)]
+    // slice 3 currently spells this holder through Caller::Console; door tests cover Direct
     Direct {
         /// The verified holder (`Holder::page(caller, page_holder)` or
         /// `Holder::direct_token(token_id, caller)`).

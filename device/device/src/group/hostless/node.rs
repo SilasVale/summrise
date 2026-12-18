@@ -48,7 +48,6 @@ pub struct PeerOutcome {
     pub reachable: bool,
     pub error: Option<String>,
     pub ms: u64,
-    pub changed: bool,
 }
 
 /// Read-only canonical state for slice 3's target checks and direct-MCP hooks. Cloned fields only;
@@ -63,8 +62,12 @@ pub struct CanonicalView {
     pub epoch: u64,
     pub snapshot: Snapshot,
     pub chain: Vec<String>,
+    #[allow(dead_code)]
+    // read-model field consumed by hostless tests; slice 3's direct view does not read it
     pub invites: BTreeMap<String, InviteView>,
     pub applied_ops: Vec<String>,
+    #[allow(dead_code)]
+    // read-model field consumed by hostless tests; slice 3's direct view does not read it
     pub pending_ops: Vec<String>,
     pub rejected_ops: BTreeMap<String, String>,
     pub admin_conflict: bool,
@@ -124,7 +127,6 @@ struct Inner {
     rates: RateLimiter,
     last_synced_ms: u64,
     syncing: bool,
-    started_ms: u64,
     /// Read-only sync proof nonces already spent (nonce -> expiry ms), bounded.
     sync_nonces: BTreeMap<String, u64>,
 }
@@ -195,7 +197,6 @@ impl HostlessNode {
         let presence = node_store.load_presence()?;
         let device_id = fencebuild::device_id_of(&signing_key);
         transport.seed_hints(&node.hints);
-        let now = clock();
         Ok(Self {
             data_path: data.to_path_buf(),
             device_id,
@@ -212,16 +213,10 @@ impl HostlessNode {
                 rates: RateLimiter::new(),
                 last_synced_ms: 0,
                 syncing: false,
-                started_ms: now.max(1),
                 sync_nonces: BTreeMap::new(),
             }),
             action: tokio::sync::Mutex::new(()),
         })
-    }
-
-    /// This machine's device id (64-hex Ed25519 public key / mesh peer id).
-    pub fn device_id(&self) -> &str {
-        &self.device_id
     }
 
     /// The data directory this node roots its state in.
@@ -243,10 +238,6 @@ impl HostlessNode {
         self.store.save(ledger)?;
         self.node_store.save_node(node)?;
         Ok(())
-    }
-
-    fn persist_presence(&self, presence: &PresenceDocument) -> Result<(), HostlessError> {
-        Ok(self.node_store.save_presence(presence)?)
     }
 
     async fn check_rate(
@@ -294,31 +285,6 @@ impl HostlessNode {
                 .iter()
                 .any(|member| member == device_id)
         })
-    }
-
-    /// Whether `device_id` is in the canonical admin set.
-    pub async fn is_admin(&self, device_id: &str) -> bool {
-        self.canonical_view()
-            .await
-            .is_some_and(|view| view.snapshot.admins.iter().any(|admin| admin == device_id))
-    }
-
-    /// A peer's stored bootstrap hints/addresses (direct addresses are forward-compatible; the
-    /// current mesh resolves through the broker).
-    pub async fn peer_addresses(&self, peer: &str) -> Vec<String> {
-        let guard = self.inner.lock().await;
-        guard
-            .node
-            .hints
-            .iter()
-            .filter(|hint| hint.id == peer)
-            .flat_map(|hint| hint.addresses.clone())
-            .collect()
-    }
-
-    /// All known bootstrap hints.
-    pub async fn peer_hints(&self) -> Vec<PeerHint> {
-        self.inner.lock().await.node.hints.clone()
     }
 
     /// Merge epoch-proof fence copies into the ledger (slice 3 caller proof). Returns the canonical
@@ -1331,8 +1297,7 @@ impl HostlessNode {
         self.status().await
     }
 
-    /// `POST /api/group/anchor` is intentionally absent: the runtime never holds the anchor seed.
-
+    // `POST /api/group/anchor` is intentionally absent: the runtime never holds the anchor seed.
     /// `POST /api/group/invite` (alias `/enroll`): mint a single-use member-only invite.
     pub async fn invite(&self, body: &Value) -> Result<Value, HostlessError> {
         let _action = self.action.lock().await;
@@ -1562,7 +1527,7 @@ impl HostlessNode {
                 }
             }
         }
-        let parsed = parse_join_fields(body).map_err(|error| error)?;
+        let parsed = parse_join_fields(body)?;
         // R8: the invite's signed bootstrap hints are seeded before the first fetch dial, so a
         // joiner with direct addresses never pays a broker lookup for the chain fetch.
         self.transport.seed_hints(&parsed.hints.peers);
@@ -1604,13 +1569,7 @@ impl HostlessNode {
             .with_retry_after_ms(2_000));
         }
         // 1. Fetch the chain from a peer that has merged the invite.
-        let mut fetched: Option<(
-            FenceRecord,
-            Vec<FenceRecord>,
-            Vec<OpRecord>,
-            InviteHints,
-            bool,
-        )> = None;
+        let mut fetched: Option<ChainBatch> = None;
         let mut last_error: Option<HostlessError> = None;
         // The fetch is paginated by generation; a chain that needs more than 16 batches is
         // refused rather than silently truncated.
@@ -2317,7 +2276,7 @@ impl HostlessNode {
                 "only a current member can be promoted",
             ));
         }
-        let pairing = with_pairing.then(|| pairing_code(&ledger.group_id(), &target, now));
+        let pairing = with_pairing.then(|| pairing_code(ledger.group_id(), target, now));
         let change = FenceChange::AdminAdd {
             target: target.to_owned(),
         };
@@ -3207,7 +3166,7 @@ impl HostlessNode {
             return Err(map_candidate_error(&code));
         }
         let pending = PendingRecovery {
-            fence: serde_json::to_value(&merged_fence).map_err(|e| HostlessError::internal(e))?,
+            fence: serde_json::to_value(&merged_fence).map_err(HostlessError::internal)?,
             proof: proof_records,
             imported_ms: now,
         };
@@ -3434,7 +3393,7 @@ impl HostlessNode {
         }
         let mut doc = guard.node.clone();
         doc.pending_recovery = Some(PendingRecovery {
-            fence: serde_json::to_value(&fence).map_err(|e| HostlessError::internal(e))?,
+            fence: serde_json::to_value(&fence).map_err(HostlessError::internal)?,
             proof: pending.proof,
             imported_ms: pending.imported_ms,
         });
@@ -3927,7 +3886,7 @@ impl HostlessNode {
         (fences, ops)
     }
 
-    async fn record_presence(&self, peer: &str, ok: bool, error: Option<String>, changed: bool) {
+    async fn record_presence(&self, peer: &str, ok: bool, error: Option<String>) {
         let now = self.now();
         let mut guard = self.inner.lock().await;
         let observation = guard.presence.peers.entry(peer.to_owned()).or_default();
@@ -3941,7 +3900,6 @@ impl HostlessNode {
             observation.last_error = Some(error.unwrap_or_else(|| "unreachable".to_owned()));
         }
         guard.presence.observed_ms = now;
-        let _ = changed;
         let presence = guard.presence.clone();
         let node = guard.node.clone();
         drop(guard);
@@ -3957,7 +3915,6 @@ impl HostlessNode {
         deadline: Option<Instant>,
     ) -> PeerOutcome {
         let started = Instant::now();
-        let mut changed = false;
         let mut last_error: Option<String> = None;
         let mut ok = false;
         for _round in 0..4 {
@@ -4004,7 +3961,6 @@ impl HostlessNode {
                     false
                 }
             };
-            changed |= round_changed;
             if !missing_fences.is_empty() || !missing_ops.is_empty() {
                 let (fences, ops) = self.records_for_ids(&missing_fences, &missing_ops).await;
                 if !fences.is_empty() || !ops.is_empty() {
@@ -4025,14 +3981,12 @@ impl HostlessNode {
             }
         }
         let ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        self.record_presence(peer, ok, last_error.clone(), changed)
-            .await;
+        self.record_presence(peer, ok, last_error.clone()).await;
         PeerOutcome {
             peer: peer.to_owned(),
             reachable: ok,
             error: if ok { None } else { last_error },
             ms,
-            changed,
         }
     }
 
@@ -4088,30 +4042,6 @@ impl HostlessNode {
             if let Ok(outcome) = result {
                 outcomes.push(outcome);
             }
-        }
-        outcomes
-    }
-
-    /// Sync/presence with every current member (bounded), optionally within `wait_ms`.
-    pub async fn sync_all(&self, wait_ms: Option<u64>, budget_ms: u64) -> Vec<PeerOutcome> {
-        let deadline = wait_ms.map(|wait| Instant::now() + Duration::from_millis(wait.max(1)));
-        let peers = self.peers_to_sync().await;
-        let mut outcomes = Vec::new();
-        for peer in peers {
-            if let Some(deadline) = deadline {
-                if Instant::now() >= deadline {
-                    outcomes.push(PeerOutcome {
-                        peer,
-                        reachable: false,
-                        error: Some("timeout".to_owned()),
-                        ms: 0,
-                        changed: false,
-                    });
-                    continue;
-                }
-            }
-            let outcome = self.sync_with_peer(&peer, budget_ms, deadline).await;
-            outcomes.push(outcome);
         }
         outcomes
     }
@@ -4645,10 +4575,8 @@ impl HostlessNode {
                     }
                 }
                 Ok(InviteInfo {
-                    id: invite.id.clone(),
                     issuer: invite.issuer.clone(),
                     expires_at_ms: invite.expires_at_ms,
-                    target_device_id: invite.target_device_id.clone(),
                 })
             }
             None => {
@@ -5806,10 +5734,8 @@ impl HostlessNode {
 }
 
 struct InviteInfo {
-    id: String,
     issuer: String,
     expires_at_ms: u64,
-    target_device_id: Option<String>,
 }
 
 /// Isolation bounds for non-canonical fence proposals and locally-buffered pending operations.
@@ -6146,18 +6072,17 @@ fn parse_record_values(value: Option<&Value>, field: &str) -> Result<Vec<Value>,
     Ok(array.clone())
 }
 
-fn parse_chain_batch(
-    result: &Value,
-) -> Result<
-    (
-        FenceRecord,
-        Vec<FenceRecord>,
-        Vec<OpRecord>,
-        InviteHints,
-        bool,
-    ),
-    HostlessError,
-> {
+/// One fetched chain page: genesis, canonical fences, their operations, hints, and whether more
+/// pages follow.
+type ChainBatch = (
+    FenceRecord,
+    Vec<FenceRecord>,
+    Vec<OpRecord>,
+    InviteHints,
+    bool,
+);
+
+fn parse_chain_batch(result: &Value) -> Result<ChainBatch, HostlessError> {
     let genesis: FenceRecord = result
         .get("genesis")
         .cloned()
@@ -6196,18 +6121,16 @@ fn parse_chain_batch(
     Ok((genesis, fences, ops, hints, more))
 }
 
-fn parse_sync_response(
-    result: &Value,
-) -> Result<
-    (
-        Vec<FenceRecord>,
-        Vec<OpRecord>,
-        Vec<String>,
-        Vec<String>,
-        bool,
-    ),
-    HostlessError,
-> {
+/// One sync response: fences, operations, missing fence/op ids, and whether more pages follow.
+type SyncResponse = (
+    Vec<FenceRecord>,
+    Vec<OpRecord>,
+    Vec<String>,
+    Vec<String>,
+    bool,
+);
+
+fn parse_sync_response(result: &Value) -> Result<SyncResponse, HostlessError> {
     let fences: Vec<FenceRecord> = result
         .get("fences")
         .cloned()

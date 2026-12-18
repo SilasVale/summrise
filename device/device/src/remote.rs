@@ -92,11 +92,6 @@ impl CallControl {
         }
     }
 
-    /// The absolute Unix-millisecond deadline the call must return by.
-    pub(crate) fn deadline_ms(&self) -> u64 {
-        self.deadline_ms
-    }
-
     /// Whether the deadline has already passed at `now_ms`.
     pub(crate) fn deadline_passed(&self, now_ms: u64) -> bool {
         now_ms >= self.deadline_ms

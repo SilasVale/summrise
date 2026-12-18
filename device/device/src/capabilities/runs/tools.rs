@@ -29,6 +29,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Run one of this capability's tools against the run history.
+#[cfg(test)]
 pub async fn call(
     runs: &Arc<Runs>,
     tool: &str,

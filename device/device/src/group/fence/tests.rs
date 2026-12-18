@@ -3161,7 +3161,7 @@ fn pending_invite_and_token_revokes_do_not_veto_valid_operations() {
     let mut led = ledger(g.clone());
     insert_all(&mut led, &[inv.clone(), add.clone()]);
     assert!(live(&led, T0 + 100).snapshot.members.contains(&dev(2)));
-    insert_all(&mut led, &[orphan_revoke.clone()]);
+    insert_all(&mut led, std::slice::from_ref(&orphan_revoke));
     let state = live(&led, T0 + 100);
     assert!(
         state.snapshot.members.contains(&dev(2)),
@@ -3177,7 +3177,7 @@ fn pending_invite_and_token_revokes_do_not_veto_valid_operations() {
 
     // Arrival order does not matter: orphan inserted before the invite+add.
     let mut led = ledger(g.clone());
-    insert_all(&mut led, &[orphan_revoke.clone()]);
+    insert_all(&mut led, std::slice::from_ref(&orphan_revoke));
     insert_all(&mut led, &[inv.clone(), add.clone()]);
     let state = live(&led, T0 + 100);
     assert!(state.snapshot.members.contains(&dev(2)));
@@ -3386,7 +3386,7 @@ fn rejected_member_add_consumes_the_invite_and_blocks_fresh_redemption() {
 
     // A fresh device c with a valid witness cannot redeem the consumed invite.
     let fresh = add_member(&a, &c, &g, &inv, 0x2a);
-    insert_all(&mut led, &[fresh.clone()]);
+    insert_all(&mut led, std::slice::from_ref(&fresh));
     let state = live(&led, T0 + 1_000);
     assert!(!state.snapshot.members.contains(&dev(3)));
     assert_eq!(
@@ -3599,7 +3599,7 @@ fn compact_keeps_unexpired_tombstones_and_refuses_remint() {
 
     // Re-minting the same (token_id, token_hash) after compact is refused.
     let remint = token_mint(&a, &compact, 0x31, 0x32, &[dev(2)], None);
-    insert_all(&mut led, &[remint.clone()]);
+    insert_all(&mut led, std::slice::from_ref(&remint));
     let state = live(&led, T0 + 5_000_000);
     assert!(state.snapshot.tokens.is_empty());
     assert_eq!(
@@ -3954,7 +3954,7 @@ fn admin_add_promotion_requires_the_targets_admin_acceptance() {
         Vec::new(),
         Vec::new(),
     );
-    let mut missing = fence(
+    let missing = fence(
         &g,
         FenceReason::AdminAdd,
         T0,
@@ -4210,7 +4210,7 @@ fn admin_add_promotion_requires_valid_member_consent() {
     let mut bad_sig = add_d.clone();
     bad_sig.sig = "00".repeat(64);
     let mut led = ledger(g.clone());
-    insert_all(&mut led, &[inv.clone()]);
+    insert_all(&mut led, std::slice::from_ref(&inv));
     assert_eq!(
         led.insert_op(bad_sig)
             .expect_err("bad author signature")
@@ -4914,7 +4914,9 @@ fn ledger_growth_caps_bound_ops_copies_records_and_bytes() {
     assert!(inserted < 400);
     assert_eq!(led.ops().len(), inserted);
     assert!(led.ops().len() * 30_000 <= MAX_LEDGER_BYTES);
-    assert!(MAX_LEDGER_BYTES > 0 && MAX_OP_RECORD_BYTES > MAX_OP_BODY_BYTES);
+    const {
+        assert!(MAX_LEDGER_BYTES > 0 && MAX_OP_RECORD_BYTES > MAX_OP_BODY_BYTES);
+    }
 }
 
 // ---------------------------------------------------------------------------

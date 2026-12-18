@@ -820,7 +820,7 @@ mod tests {
         let big = HostlessStore::new(oversized.as_ref());
         ensure_private_dir(big.namespace().parent().expect("namespace parent"))
             .expect("namespace parent");
-        ensure_private_dir(&big.namespace()).expect("namespace");
+        ensure_private_dir(big.namespace()).expect("namespace");
         {
             let file = fs::File::create(big.ledger_path()).expect("create");
             file.set_len(MAX_LEDGER_BYTES as u64 + 1)

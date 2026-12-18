@@ -531,6 +531,7 @@ async fn tools_list(
 }
 
 /// Forward `tools/call`: resolve the device argument, shape aliases, prepare, forward.
+#[allow(clippy::too_many_arguments)] // state, control, facts, id, body, now, actor, auth timing are distinct inputs
 async fn tools_call(
     state: &McpState,
     control: &dyn McpControl,

@@ -46,19 +46,6 @@ pub const OP_MCP_CALL: &str = "mcp.call";
 /// Group-scope audit fanout op: dispatched to the slice-3 installed [`super::HostlessAuditHook`].
 pub const OP_AUDIT_READ: &str = "audit.read";
 
-/// Every op this module answers itself (for diagnostics/tests).
-pub const MEMBERSHIP_OPS: &[&str] = &[
-    OP_PING,
-    OP_SYNC,
-    OP_PUSH,
-    OP_JOIN_FETCH,
-    OP_JOIN_WITNESS,
-    OP_JOIN_SUBMIT,
-    OP_PROPOSE,
-    OP_WITHDRAW,
-    OP_DECLINE,
-];
-
 // ── Budgets and bounds ──────────────────────────────────────────────────────────────────────
 /// Maximum vector length for a `have`/`missing` id list in one sync frame.
 pub const MAX_SYNC_IDS: usize = 8192;
@@ -66,12 +53,6 @@ pub const MAX_SYNC_IDS: usize = 8192;
 pub const MAX_SYNC_RECORDS: usize = 256;
 /// Maximum serialized bytes of records returned by one sync response.
 pub const MAX_SYNC_PAYLOAD_BYTES: usize = 600 * 1024;
-/// Maximum serialized bytes of records accepted in one push request.
-pub const MAX_PUSH_PAYLOAD_BYTES: usize = 600 * 1024;
-/// Maximum number of fence copies retained locally (all ids, all signer copies).
-pub const MAX_STORED_FENCES: usize = 512;
-/// Maximum number of operation records retained locally.
-pub const MAX_STORED_OPS: usize = 1024;
 /// Maximum copies of one fence id kept locally (mailbox assembly).
 pub const MAX_COPIES_PER_FENCE: usize = 8;
 /// Maximum bootstrap peer hints carried in node config / invite.
@@ -84,28 +65,17 @@ pub const MAX_HINT_TEXT_CHARS: usize = 256;
 pub const MAX_INVITE_URI_BYTES: usize = 4096;
 /// Maximum offline blob bytes (proposal/recovery) accepted.
 pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
-/// Maximum members carried in a hint list from a peer (bounds work).
-pub const MAX_PEER_RESULTS: usize = 32;
-
 /// Presence is "online" when this machine observed the peer within this window.
 pub const PRESENCE_WINDOW_MS: u64 = 45_000;
 /// Background probe cadence (never 1 Hz; bounded).
 pub const PRESENCE_INTERVAL_MS: u64 = 15_000;
-/// Background anti-entropy cadence.
-pub const SYNC_INTERVAL_MS: u64 = 20_000;
 /// Local state is "fresh" when a peer sync succeeded within this window.
 pub const STALE_WINDOW_MS: u64 = 60_000;
 /// A pending fence proposal expires (page/TTL only; chain validity is slice-1's).
 pub const PROPOSAL_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// One `ping` budget (presence probe).
-pub const PING_BUDGET_MS: u64 = 2_000;
-/// One sync round budget.
-pub const SYNC_BUDGET_MS: u64 = 8_000;
 /// One push budget.
 pub const PUSH_BUDGET_MS: u64 = 8_000;
-/// One propose/withdraw/decline budget.
-pub const PROPOSE_BUDGET_MS: u64 = 8_000;
 /// One `join.fetch`/`join.submit` budget.
 pub const JOIN_BUDGET_MS: u64 = 10_000;
 /// Overall bound of one page-initiated `POST /api/group/sync` round.
@@ -167,14 +137,7 @@ pub fn error_envelope(op: &str, id: u64, code: &str, message: &str) -> Value {
 /// The closed response envelope for a [`HostlessError`], carrying its code, message and optional
 /// retry hint.
 pub fn error_envelope_for(op: &str, id: u64, error: &HostlessError) -> Value {
-    let mut body = json!({
-        HOSTLESS_KEY: {
-            "ok": false,
-            "op": op,
-            "id": id,
-            "error": { "code": error.code, "message": error.message }
-        }
-    });
+    let mut body = error_envelope(op, id, &error.code, &error.message);
     if let Some(retry_after_ms) = error.retry_after_ms {
         if let Some(inner) = body
             .get_mut(HOSTLESS_KEY)
@@ -741,17 +704,6 @@ fn merge_hints(primary: InviteHints, extra: InviteHints) -> InviteHints {
     .sanitize()
 }
 
-/// One id-list request/response bound: refuse an oversized list before doing work.
-pub fn check_id_list_len(list: &[String]) -> Result<(), HostlessError> {
-    if list.len() > MAX_SYNC_IDS {
-        return Err(HostlessError::new(
-            "payload_too_large",
-            "the sync id list exceeds the bounded size",
-        ));
-    }
-    Ok(())
-}
-
 // ── Signed read-only sync proof ─────────────────────────────────────────────────────────────
 
 /// Domain tag for a removed/left device's signed read-only sync request (P6: a non-member must
@@ -774,7 +726,7 @@ pub fn sync_proof_payload(
         "ts_ms": ts_ms,
         "nonce": nonce,
     }))
-    .map_err(|error| HostlessError::internal(error))
+    .map_err(HostlessError::internal)
 }
 
 /// Build a signed read-only sync proof for `key` (the requesting device's own key).

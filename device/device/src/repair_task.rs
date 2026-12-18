@@ -110,10 +110,12 @@ pub(crate) fn ensure(install: &Path) {
 /// How long a successful health read is reused. `SummriseRepair` runs every five minutes, and the
 /// Windows read starts PowerShell (measured about 1.6 s on 84T); a minute-old answer still names the
 /// current run and result, and `host.facts` is polled far more often than the task runs.
+#[cfg(any(windows, test))]
 pub(crate) const HEALTH_CACHE_TTL_MS: u64 = 60_000;
 
 /// How long a failed read is remembered before another PowerShell attempt. A failed read still
 /// omits the section; retrying it on every facts call would pay the full read cost each time.
+#[cfg(any(windows, test))]
 pub(crate) const HEALTH_FAILURE_RETRY_MS: u64 = 10_000;
 
 /// The last health read and the instant it was taken.
@@ -158,7 +160,7 @@ impl HealthCache {
 /// task being absent, which is a fact and not an unread answer.
 ///
 /// The read is cached: `host.facts` asks on every page poll, and the Task Scheduler answer changes
-/// at most once per five-minute run (see [`HEALTH_CACHE_TTL_MS`]).
+/// at most once per five-minute run.
 pub(crate) fn facts() -> Option<serde_json::Value> {
     #[cfg(windows)]
     {

@@ -25,34 +25,49 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::error::{err, fail, Result};
 use super::hoststore::{self, AUDIT_DB_FILE, IDENTITY_FILE, LEGACY_CONTROL_DIR, LEGACY_GROUP_FILE};
 use super::util::{self, sha256_hex};
 
+// The refusal seam is a pure classifier kept for the target-admission wiring (slice-5
+// review P2-5): the migration tests exercise it and no production caller exists yet, so its
+// items carry a targeted dead-code allow in the non-test build.
+
 /// Wire refusal code: an old console/host grant was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_GRANT_REFUSED: &str = "legacy_grant_refused";
 /// Wire refusal code: an old console token scope was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_TOKEN_SCOPE_REFUSED: &str = "legacy_token_scope_refused";
 /// Wire refusal code: an old principal assertion was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_PRINCIPAL_REFUSED: &str = "legacy_principal_refused";
 /// Wire refusal code: an old one-shot route grant was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_ROUTE_REFUSED: &str = "legacy_route_refused";
 /// Wire refusal code: an old epoch-subkey certificate was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_SUBKEY_REFUSED: &str = "legacy_subkey_refused";
 /// Wire refusal code: an old root/subkey-signed control fact was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_CONTROL_FACT_REFUSED: &str = "legacy_control_fact_refused";
 /// Wire refusal code: an old peer-revocation snapshot was presented to a hostless target.
+#[allow(dead_code)]
 pub const LEGACY_REVOCATIONS_REFUSED: &str = "legacy_revocations_refused";
 /// Wire refusal code: an old host remote/entry/console-channel frame was presented.
+#[allow(dead_code)]
 pub const LEGACY_REMOTE_FRAME_REFUSED: &str = "legacy_remote_frame_refused";
 /// Wire refusal code: an old 2.2.0 host group RPC frame (`{"group":{"op":...}}`) was presented.
+#[allow(dead_code)]
 pub const LEGACY_GROUP_RPC_REFUSED: &str = "legacy_group_rpc_refused";
 /// Wire refusal code: an old host address (`host_peer_id`/`host`) was presented as authority.
+#[allow(dead_code)]
 pub const LEGACY_HOST_ADDRESS_REFUSED: &str = "legacy_host_address_refused";
 /// Wire refusal code: an old host group document or control store value was presented as authority.
+#[allow(dead_code)]
 pub const LEGACY_HOST_AUTHORITY_REFUSED: &str = "legacy_host_authority_refused";
 
 /// The file a 2.2.0 member stores its host-mode membership in.
@@ -67,6 +82,7 @@ pub const RETIREMENT_MANIFEST: &str = "retirement-manifest.json";
 pub const RETIREMENT_MANIFEST_FORMAT: &str = "summrise-legacy-authority-retirement";
 
 /// The 16 old group RPC ops (2.2.0 `GroupOp::ALL`). Hostless wire op names must not reuse them.
+#[allow(dead_code)]
 pub const OLD_GROUP_OPS: [&str; 16] = [
     "status",
     "fleet",
@@ -88,6 +104,7 @@ pub const OLD_GROUP_OPS: [&str; 16] = [
 
 /// One legacy-authority refusal: a closed code and a sentence (no secrets).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[allow(dead_code)]
 pub struct LegacyRefusal {
     /// One of the `LEGACY_*_REFUSED` codes.
     pub code: &'static str,
@@ -103,10 +120,9 @@ pub struct LegacyRefusal {
 /// then credentials (grant, principal, console token scope, route, control fact, revocation
 /// snapshot), then the epoch-subkey certificate, then host addressing and console-channel
 /// members. A frame carrying several legacy artifacts is refused by the first match.
+#[allow(dead_code)]
 pub fn refuse_legacy_target_frame(payload: &Value) -> Option<LegacyRefusal> {
-    let Some(object) = payload.as_object() else {
-        return None;
-    };
+    let object = payload.as_object()?;
     let refusal = |code: &'static str, detail: String| Some(LegacyRefusal { code, detail });
 
     // Old host group RPC envelope: {"group":{"op":"mcp"|"fleet"|"tokens.create"|...}}.
@@ -608,10 +624,10 @@ pub fn retire_legacy_authority(
     if data_dir.join(LEGACY_ROOT_GROUP_FILE).is_file() {
         plan.push((LEGACY_ROOT_GROUP_FILE.to_owned(), "file"));
     }
-    if facts.hub_role || role_is_hub_role(data_dir).is_none() {
-        if data_dir.join(LEGACY_ROLE_FILE).is_file() {
-            plan.push((LEGACY_ROLE_FILE.to_owned(), "file"));
-        }
+    if (facts.hub_role || role_is_hub_role(data_dir).is_none())
+        && data_dir.join(LEGACY_ROLE_FILE).is_file()
+    {
+        plan.push((LEGACY_ROLE_FILE.to_owned(), "file"));
     }
     if move_control_dir && data_dir.join(LEGACY_CONTROL_DIR).is_dir() {
         plan.push((LEGACY_CONTROL_DIR.to_owned(), "directory"));
@@ -724,23 +740,6 @@ pub fn retire_legacy_authority(
         remaining_hard: Vec::new(),
         advisories: after.advisory_files,
     })
-}
-
-/// Build a human-readable list of the hard files, for refusal details.
-pub fn hard_file_list(facts: &LegacyFacts) -> String {
-    facts
-        .hard_files
-        .iter()
-        .map(|file| file.relative_path.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Whether a data directory is clean of 2.2.0 host-mode membership (used by rollback checks):
-/// returns `(clean, hard_files, host_mode, hostless_state_present)`.
-pub fn rollback_host_mode_check(data_dir: &Path) -> (bool, LegacyFacts) {
-    let facts = inspect_legacy_facts(data_dir);
-    (facts.hard_files.is_empty(), facts)
 }
 
 /// Ensure the old host's `group.json` path and the hostless namespace are distinct, for

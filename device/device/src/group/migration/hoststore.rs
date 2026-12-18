@@ -10,13 +10,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use summrise_control::store::tokens::{Token, TokenKind};
+use summrise_control::store::tokens::Token;
 use summrise_control::store::workspace::model::StoredWorkspace;
 
 use crate::group::store::{validate_doc, GroupDoc};
 
 use super::error::{err, fail, Result};
-use super::util::{self, device_name, encode_hex, is_id, is_workspace_id, sha256_hex};
+use super::util::{self, device_name, is_id, is_workspace_id, sha256_hex};
 
 /// The old host's control directory name under `<data>`.
 pub const LEGACY_CONTROL_DIR: &str = "control";
@@ -89,9 +89,8 @@ pub struct HostFileDigests {
 /// `StoredWorkspace` is the old control store's type and is not `Clone`/`Debug`; the migration
 /// code only reads its `id` and `grant_epoch`.
 pub struct HostStore {
-    /// The **data directory** the store was read from (`<hub data>`).
-    pub data_dir: PathBuf,
     /// The old control directory (`<data>/control`).
+    #[allow(dead_code)] // part of the read model; the host-store test inspects it
     pub control_dir: PathBuf,
     /// The validated 2.2.0 group document.
     pub group: GroupDoc,
@@ -106,8 +105,12 @@ pub struct HostStore {
     /// Old audit index digest when the file is present.
     pub audit: Option<AuditDigest>,
     /// Device rows belonging to another workspace (ignored, counted for diagnostics).
+    #[allow(dead_code)]
+    // diagnostic counter asserted by the host-store test; not in the bundle output
     pub ignored_device_rows: usize,
     /// Token rows belonging to another workspace (ignored, counted for diagnostics).
+    #[allow(dead_code)]
+    // diagnostic counter asserted by the host-store test; not in the bundle output
     pub ignored_token_rows: usize,
 }
 
@@ -167,7 +170,10 @@ pub fn read_host_store(data_dir: &Path, audit_db: Option<&Path>) -> Result<HostS
     }
 
     // ---- group.json ----
-    let group_bytes = read_raw(data_dir, "control/group.json")?;
+    let group_bytes = read_raw(
+        data_dir,
+        &format!("{LEGACY_CONTROL_DIR}/{LEGACY_GROUP_FILE}"),
+    )?;
     let group: GroupDoc = serde_json::from_slice(&group_bytes).map_err(|error| {
         fail(
             "group_store_invalid",
@@ -182,7 +188,10 @@ pub fn read_host_store(data_dir: &Path, audit_db: Option<&Path>) -> Result<HostS
     })?;
 
     // ---- workspace.json ----
-    let workspace_bytes = read_raw(data_dir, "control/workspace.json")?;
+    let workspace_bytes = read_raw(
+        data_dir,
+        &format!("{LEGACY_CONTROL_DIR}/{LEGACY_WORKSPACE_FILE}"),
+    )?;
     let workspace: StoredWorkspace = serde_json::from_slice(&workspace_bytes).map_err(|error| {
         fail(
             "workspace_unreadable",
@@ -211,7 +220,10 @@ pub fn read_host_store(data_dir: &Path, audit_db: Option<&Path>) -> Result<HostS
     }
 
     // ---- devices.json ----
-    let devices_bytes = read_raw(data_dir, "control/devices.json")?;
+    let devices_bytes = read_raw(
+        data_dir,
+        &format!("{LEGACY_CONTROL_DIR}/{LEGACY_DEVICES_FILE}"),
+    )?;
     let rows: Vec<StoredDeviceRow> = serde_json::from_slice(&devices_bytes).map_err(|error| {
         fail(
             "devices_unreadable",
@@ -274,7 +286,10 @@ pub fn read_host_store(data_dir: &Path, audit_db: Option<&Path>) -> Result<HostS
     devices.sort_by(|left, right| left.id.cmp(&right.id));
 
     // ---- tokens.json ----
-    let tokens_bytes = read_raw(data_dir, "control/tokens.json")?;
+    let tokens_bytes = read_raw(
+        data_dir,
+        &format!("{LEGACY_CONTROL_DIR}/{LEGACY_TOKENS_FILE}"),
+    )?;
     let rows: Vec<Token> = serde_json::from_slice(&tokens_bytes).map_err(|error| {
         fail(
             "tokens_unreadable",
@@ -316,7 +331,6 @@ pub fn read_host_store(data_dir: &Path, audit_db: Option<&Path>) -> Result<HostS
     };
 
     Ok(HostStore {
-        data_dir: data_dir.to_path_buf(),
         control_dir,
         group,
         workspace,
@@ -380,25 +394,4 @@ pub fn identity_id(data_dir: &Path) -> Result<Option<String>> {
             format!("cannot inspect {}: {error}", path.display()),
         ),
     }
-}
-
-/// The exact scope list of a 2.2.0 token row (one device for `device`, a list for `fleet`).
-pub fn token_scope(token: &Token) -> Vec<String> {
-    match token.kind() {
-        TokenKind::Fleet => token.device_ids.clone().unwrap_or_default(),
-        TokenKind::Device => vec![token.device_id.clone()],
-    }
-}
-
-/// The wire spelling of a token kind.
-pub fn kind_name(kind: TokenKind) -> &'static str {
-    match kind {
-        TokenKind::Device => "device",
-        TokenKind::Fleet => "fleet",
-    }
-}
-
-/// Encode bytes as hex for callers that do not import `util` directly.
-pub fn hex(bytes: &[u8]) -> String {
-    encode_hex(bytes)
 }

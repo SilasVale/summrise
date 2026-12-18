@@ -27,6 +27,7 @@ impl Runs {
     /// start both capture threads. No waiting happens here, so a caller that asked `wait: false`
     /// can be answered before the command finishes. Every refusal (validation, cwd, key, spawn)
     /// happens here and leaves no live run behind.
+    #[allow(dead_code)] // test entry point; production passes the deadline control through accept_controlled
     pub(super) fn accept(&self, request: ExecRequest) -> Result<AcceptDecision, RunsError> {
         self.accept_controlled(request, None)
     }

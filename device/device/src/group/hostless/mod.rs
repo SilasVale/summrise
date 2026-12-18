@@ -26,8 +26,6 @@
 //! namespace under `<data>/group-hostless/v1/`; old `control/`, `group.json`, `group-client.json`
 //! and `role.json` are never read as authority here.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub mod client;
@@ -39,7 +37,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-pub use client::{dial_payload, payload_fits_frame, HostlessFuture, MeshTransport, Transport};
+pub use client::{HostlessFuture, MeshTransport, Transport};
 pub use node::{handle_mesh_frame, CanonicalView, HostlessNode};
 
 /// A stable, named hostless refusal: `code` is the wire/HTTP code, `message` a short sentence,
@@ -168,6 +166,7 @@ pub fn installed() -> Option<Arc<HostlessNode>> {
 }
 
 /// Forget the installed node (tests only; production keeps one node for the process life).
+#[cfg(test)]
 pub fn clear_installed() {
     *installed_slot()
         .write()
@@ -190,6 +189,7 @@ pub fn mcp_hook() -> Option<Arc<dyn HostlessMcpHook>> {
 }
 
 /// Forget the direct-MCP hook (tests only).
+#[allow(dead_code)] // test reset; direct_mcp::wire resets all hooks together
 pub fn clear_mcp_hook() {
     *mcp_hook_slot()
         .write()
@@ -212,6 +212,7 @@ pub fn audit_hook() -> Option<Arc<dyn HostlessAuditHook>> {
 }
 
 /// Forget the audit read hook (tests only).
+#[allow(dead_code)] // test reset; direct_mcp::wire resets all hooks together
 pub fn clear_audit_hook() {
     *audit_hook_slot()
         .write()

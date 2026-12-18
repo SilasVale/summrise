@@ -18,6 +18,7 @@ impl DeviceServer {
     /// The MCP door turns `tools/call` into this, the console channel turns its frame into this,
     /// and the mesh turns its admitted request into this. Everything after is the same: policy,
     /// the journal pair, the capability or plugin, and the answer.
+    #[cfg(test)]
     pub(crate) async fn dispatch(&self, call: Call<'_>) -> Answer {
         self.dispatch_controlled(call, None).await
     }

@@ -41,7 +41,7 @@ fn error_response(error: HostlessError) -> Response {
                 | StatusCode::SERVICE_UNAVAILABLE
                 | StatusCode::GATEWAY_TIMEOUT
         ) {
-            let seconds = ((retry_after_ms + 999) / 1000).max(1);
+            let seconds = retry_after_ms.div_ceil(1000).max(1);
             if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
                 response.headers_mut().insert(header::RETRY_AFTER, value);
             }
@@ -169,6 +169,8 @@ fn mode(app: &AppState, hostless_shaped: bool) -> Mode {
     }
 }
 
+// Axum handlers return `Response` on the error path; boxing it would add a deref at every call site.
+#[allow(clippy::result_large_err)]
 fn parse_body(body: &Bytes) -> Result<Value, Response> {
     if body.is_empty() {
         return Ok(json!({}));
@@ -372,6 +374,8 @@ pub(super) async fn machine_remove(
 
 // ── Hostless-only routes ───────────────────────────────────────────────────────────────────
 
+// Same as `parse_body`: the handler error is the response itself.
+#[allow(clippy::result_large_err)]
 fn hostless_node(app: &AppState) -> Result<Arc<HostlessNode>, Response> {
     match mode(app, false) {
         Mode::Hostless(node) => Ok(node),
