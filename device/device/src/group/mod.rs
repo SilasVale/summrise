@@ -24,6 +24,8 @@
 //! `/mcp/all` forward must present a fleet token that the MCP hook validates.
 
 mod adapter;
+/// Hostless group state core (slice 1; not yet wired into the runtime).
+pub mod fence;
 pub mod hook;
 pub mod host;
 pub mod proto;
