@@ -212,8 +212,8 @@ fn frame_over_budget(params: &Value) -> Option<usize> {
     (bytes > summrise_mesh::frame::MAX_FRAME_BYTES).then_some(bytes)
 }
 
-fn caller_epoch_proof(backend: &dyn DirectBackend) -> Option<Vec<Value>> {
-    let proof = backend.epoch_proof();
+pub(super) async fn caller_epoch_proof(backend: &dyn DirectBackend, upto_epoch: u64) -> Option<Vec<Value>> {
+    let proof = backend.epoch_proof(upto_epoch).await;
     if proof.is_empty() {
         return None;
     }
@@ -699,7 +699,7 @@ pub async fn call_page(
         door: Door::Page,
         credential: DirectCredential::PageGrant { grant },
         deadline_ms: Some(exec_ms),
-        epoch_proof: caller_epoch_proof(&*backend),
+        epoch_proof: caller_epoch_proof(&*backend, view.epoch).await,
     };
     let params_value = match serde_json::to_value(&params) {
         Ok(value) => value,
@@ -1268,7 +1268,7 @@ pub async fn call_fleet(
             token: token.to_owned(),
         },
         deadline_ms: Some(exec_ms),
-        epoch_proof: caller_epoch_proof(&*backend),
+        epoch_proof: caller_epoch_proof(&*backend, view.epoch).await,
     };
     let params_value = match serde_json::to_value(&params) {
         Ok(value) => value,
@@ -1673,6 +1673,13 @@ fn fleet_failure_cause(error: &DirectError) -> &'static str {
         "rate_limited" => "rate_limited",
         "group_unavailable" => "unavailable",
         "bad_gateway" | "internal_error" | "storage_error" => "bad_gateway",
+        "token_not_synced" => "not_synced",
+        "invalid_token" => "invalid_token",
+        "stale_epoch" => match error.cause {
+            Some("target_behind") => "target_behind",
+            Some("token_stale") => "token_stale",
+            _ => "caller_behind",
+        },
         _ if error.http_status() >= 500 => "unavailable",
         _ => "refused",
     }
@@ -1711,7 +1718,20 @@ fn fleet_failure_next_action(error: &DirectError, target: &str) -> String {
             "check {target_name}'s Activity before retrying; a long run may still be finishing"
         ),
         "rate_limited" => "wait for the indicated retry delay, then retry".to_owned(),
-        "stale_epoch" => "sync this device's group state, then retry".to_owned(),
+        // R5: name the machine that is actually behind. A caller that is ahead must not be told
+        // to sync itself; a stale mint gets re-mint advice.
+        "stale_epoch" => match error.cause {
+            Some("target_behind") => {
+                "sync or refresh the target machine, then retry (this machine is ahead)".to_owned()
+            }
+            Some("token_stale") => "re-mint the fleet token, then retry".to_owned(),
+            _ => "sync this device's group state, then retry".to_owned(),
+        },
+        // R12: a token the target has not synced yet converges by syncing the target, not by
+        // re-minting in a loop; re-mint remains the fallback if syncing does not resolve it.
+        "token_not_synced" => {
+            "sync or refresh the target machine, then retry; re-mint only if it persists".to_owned()
+        }
         "invalid_token" => "re-mint the fleet token, then retry".to_owned(),
         "not_a_member" => {
             "this machine is no longer in the group; re-join with a fresh invite".to_owned()
@@ -1801,8 +1821,22 @@ fn fleet_failure_text(
         "rate_limited" => format!(
             "{call} was refused by the target (too many requests). Nothing ran. Retry after the indicated wait."
         ),
-        "stale_epoch" => format!(
-            "{call} was refused because this machine's group state is behind the target's. Nothing ran. Sync this device's group state, then retry."
+        // R5: direction-correct remediation. The caller is only told to sync itself when it is
+        // the machine behind; an ahead caller is told to sync/refresh the target.
+        "stale_epoch" => match error.cause {
+            Some("target_behind") => format!(
+                "{call} was refused because the target's group state is behind this machine's (the target could not verify this machine's epoch proof). Nothing ran. Sync or refresh the target machine and retry; this machine does not need to sync."
+            ),
+            Some("token_stale") => format!(
+                "{call} was refused: the fleet token was minted for an older group epoch. Nothing ran. Re-mint the fleet token and retry."
+            ),
+            _ => format!(
+                "{call} was refused because this machine's group state is behind the target's. Nothing ran. Sync this device's group state, then retry."
+            ),
+        },
+        // R12: unsynced mint at the target is not a reason to loop on re-mint.
+        "token_not_synced" => format!(
+            "{call} was refused because the target has not synced this fleet token's mint yet (or the token is not valid for that target). Nothing ran. Sync or refresh the target machine and retry; if it persists, check the token or re-mint it."
         ),
         "not_a_member" => format!(
             "{call} was refused: this machine is not a current member of the group. Nothing ran. Re-join with a fresh invite."

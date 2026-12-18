@@ -366,8 +366,8 @@ impl DirectBackend for FakeBackend {
             .unwrap_or(0)
     }
 
-    fn epoch_proof(&self) -> Vec<fence::FenceRecord> {
-        self.proof.lock().unwrap().clone()
+    fn epoch_proof(&self, _upto_epoch: u64) -> DirectFuture<'_, Vec<fence::FenceRecord>> {
+        Box::pin(async move { self.proof.lock().unwrap().clone() })
     }
 }
 
@@ -1276,8 +1276,8 @@ async fn fleet_token_target_checks_and_door_separation() {
         .expect_err("fleet token on page door refused");
     assert_eq!(err.code, "unsupported_credential");
 
-    // Unknown / wrong-shape token.
-    for bad in ["srm_nothex", &id("12"), &format!("srm_{}", "22".repeat(32))] {
+    // Malformed / wrong-shape token: genuinely invalid (re-mint advice).
+    for bad in ["srm_nothex", &id("12")] {
         let err = b
             .target
             .mcp_call(
@@ -1288,6 +1288,24 @@ async fn fleet_token_target_checks_and_door_separation() {
             .expect_err("bad token refused");
         assert_eq!(err.code, "invalid_token", "{bad}");
     }
+    // A well-formed token hash with no record and no revocation tombstone at the same epoch is
+    // R12 `token_not_synced` (the target most likely has not synced the mint yet), not a
+    // re-mint loop.
+    let unsynced_token = format!("srm_{}", "22".repeat(32));
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(
+                fleet(&unsynced_token),
+                "fleet",
+                tool_call(22, "files.list", json!({})),
+            ),
+        )
+        .await
+        .expect_err("unknown-shape token at the same epoch is not-synced");
+    assert_eq!(err.code, "token_not_synced");
+    assert_eq!(err.http_status(), 503);
     // Tool outside the token's pattern.
     let err = b
         .target
@@ -1853,8 +1871,8 @@ async fn fleet_tools_list_is_filtered_to_the_token_and_page_listing_is_the_catal
         .collect();
     assert_eq!(
         names,
-        vec!["files.list"],
-        "fleet tools/list is the token's own tools"
+        vec!["files.list", "files.write"],
+        "fleet tools/list is the token's own tools (patterns are expanded)"
     );
 
     let page = call_page(
@@ -2450,7 +2468,7 @@ async fn fleet_target_resolution_is_anti_oracle_200_minus_32602_with_real_audit_
         removed_net.backend(&owner),
         Some(removed_net.target(&owner)),
         &token,
-        &tool_call(72, "files.list", json!({ "device": other_member })),
+        &tool_call(71, "files.list", json!({ "device": other_member })),
     )
     .await
     .expect("unknown/removed");
@@ -2530,7 +2548,11 @@ async fn fleet_tools_list_selector_and_schema_for_multi_device_tokens() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(names, vec!["files.list"], "token allowlist applied");
+    assert_eq!(
+        names,
+        vec!["files.list", "files.write"],
+        "token allowlist applied (files.* matches both files tools)"
+    );
     let schema = &tools[0]["inputSchema"];
     assert_eq!(schema["type"], "object");
     assert_eq!(schema["properties"]["device"]["type"], "string");
@@ -2630,8 +2652,8 @@ async fn malformed_target_answers_are_rejected_before_relay_or_ok_audit() {
             json!({"jsonrpc":"2.0","id":90,"error":{"code":"-1","message":"x"}}),
         ),
         (
-            "tools/list without tools",
-            json!({"jsonrpc":"2.0","id":90,"result":{"content":[]}}),
+            "tools/call content not an array",
+            json!({"jsonrpc":"2.0","id":90,"result":{"content":"not-an-array"}}),
         ),
     ];
     for (label, answer) in malformed_answers {
@@ -2829,415 +2851,888 @@ async fn activity_keeps_a_reused_trace_as_two_calls_and_drops_untrusted_peer_row
         .find(|member| member["id"] == peer.as_str())
         .expect("B member row");
     assert_eq!(b_member["rows"], 2);
+}
 
-    // ── Stage-2 mode-gate regression: legacy host devices must keep the legacy relay ──────────────
+// ── Stage-2 mode-gate regression: legacy host devices must keep the legacy relay ──────────────
 
-    #[test]
-    fn mode_gate_keeps_legacy_host_devices_on_the_legacy_relay() {
-        // Pure rule: ledger present (even corrupt) → hostless fail-closed; installed node + no legacy
-        // config → hostless; installed node + legacy config and no ledger → legacy relay.
-        assert!(
-            !enabled_with(false, false, false),
-            "unjoined ordinary device → legacy handlers"
-        );
-        assert!(
-            enabled_with(true, false, true),
-            "hostless state on disk wins even when the node failed to open"
-        );
-        assert!(enabled_with(true, false, false));
-        assert!(enabled_with(false, true, false), "fresh hostless device");
-        assert!(
-            !enabled_with(false, true, true),
-            "legacy host config without a hostless ledger stays on the legacy relay"
-        );
+#[test]
+fn mode_gate_keeps_legacy_host_devices_on_the_legacy_relay() {
+    // Pure rule: ledger present (even corrupt) → hostless fail-closed; installed node + no legacy
+    // config → hostless; installed node + legacy config and no ledger → legacy relay.
+    assert!(
+        !enabled_with(false, false, false),
+        "unjoined ordinary device → legacy handlers"
+    );
+    assert!(
+        enabled_with(true, false, true),
+        "hostless state on disk wins even when the node failed to open"
+    );
+    assert!(enabled_with(true, false, false));
+    assert!(enabled_with(false, true, false), "fresh hostless device");
+    assert!(
+        !enabled_with(false, true, true),
+        "legacy host config without a hostless ledger stays on the legacy relay"
+    );
 
-        // Real files: a legacy `group-client.json` under data makes the device legacy until a
-        // hostless ledger appears; a corrupt ledger file still selects the hostless (fail-closed) path.
-        let dir = std::env::temp_dir().join(format!(
-            "summrise-mode-gate-{}-{}",
-            std::process::id(),
-            crate::entry::auth::random_hex(6)
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        assert!(!ledger_present_at(&dir));
-        assert!(!legacy_host_present_at(&dir));
-        assert!(enabled_with(
-            ledger_present_at(&dir),
-            true,
-            legacy_host_present_at(&dir)
-        ));
-        std::fs::write(dir.join("group-client.json"), "{}").expect("legacy config");
-        assert!(legacy_host_present_at(&dir));
-        assert!(
-            !enabled_with(ledger_present_at(&dir), true, legacy_host_present_at(&dir)),
-            "installed node + legacy group-client.json + no ledger = legacy relay"
-        );
-        // A fresh unjoined hostless device: hostless branch eligible, but not "joined" for /mcp/all.
-        assert!(
-            !ledger_present_at(&dir),
-            "no ledger yet → joined_for is false → not_joined"
-        );
-        // A corrupt hostless ledger file: the file exists → fail closed to the hostless branch.
-        let ledger = crate::group::fence::HostlessStore::new(&dir).ledger_path();
-        std::fs::create_dir_all(ledger.parent().unwrap()).expect("ledger dir");
-        std::fs::write(&ledger, b"{not-json").expect("corrupt ledger");
-        assert!(ledger_present_at(&dir));
-        assert!(
-            enabled_with(ledger_present_at(&dir), false, legacy_host_present_at(&dir)),
-            "corrupt ledger fails closed to hostless, never the legacy relay"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    // Real files: a legacy `group-client.json` under data makes the device legacy until a
+    // hostless ledger appears; a corrupt ledger file still selects the hostless (fail-closed) path.
+    let dir = std::env::temp_dir().join(format!(
+        "summrise-mode-gate-{}-{}",
+        std::process::id(),
+        crate::entry::auth::random_hex(6)
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    assert!(!ledger_present_at(&dir));
+    assert!(!legacy_host_present_at(&dir));
+    assert!(enabled_with(
+        ledger_present_at(&dir),
+        true,
+        legacy_host_present_at(&dir)
+    ));
+    std::fs::write(dir.join("group-client.json"), "{}").expect("legacy config");
+    assert!(legacy_host_present_at(&dir));
+    assert!(
+        !enabled_with(ledger_present_at(&dir), true, legacy_host_present_at(&dir)),
+        "installed node + legacy group-client.json + no ledger = legacy relay"
+    );
+    // A fresh unjoined hostless device: hostless branch eligible, but not "joined" for /mcp/all.
+    assert!(
+        !ledger_present_at(&dir),
+        "no ledger yet → joined_for is false → not_joined"
+    );
+    // A corrupt hostless ledger file: the file exists → fail closed to the hostless branch.
+    let ledger = crate::group::fence::HostlessStore::new(&dir).ledger_path();
+    std::fs::create_dir_all(ledger.parent().unwrap()).expect("ledger dir");
+    std::fs::write(&ledger, b"{not-json").expect("corrupt ledger");
+    assert!(ledger_present_at(&dir));
+    assert!(
+        enabled_with(ledger_present_at(&dir), false, legacy_host_present_at(&dir)),
+        "corrupt ledger fails closed to hostless, never the legacy relay"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn installed_hostless_node_with_legacy_config_and_no_ledger_is_not_mode_enabled() {
+    // Real installed node (no ledger) + a legacy group-client.json: the regression case.
+    let data = std::env::temp_dir().join(format!(
+        "summrise-mode-node-{}-{}",
+        std::process::id(),
+        crate::entry::auth::random_hex(6)
+    ));
+    std::fs::create_dir_all(&data).expect("temp dir");
+    let identity = identity_from_seed(0xaa);
+    let key = ed25519_dalek::SigningKey::from_bytes(&identity.private_bytes());
+    let transport = std::sync::Arc::new(crate::group::hostless::MeshTransport::new(
+        crate::mesh::DialSlot::new(),
+    ));
+    let node = matches!(
+        crate::group::hostless::HostlessNode::new(&data, key, transport, 0),
+        Ok(node)
+    );
+    if !node {
+        // The node constructor refuses some sandboxed temp paths; the pure rule test above still
+        // covers the mode decision and this test skips cleanly instead of failing the suite.
+        let _ = std::fs::remove_dir_all(&data);
+        return;
     }
-
-    #[tokio::test]
-    async fn installed_hostless_node_with_legacy_config_and_no_ledger_is_not_mode_enabled() {
-        // Real installed node (no ledger) + a legacy group-client.json: the regression case.
-        let data = std::env::temp_dir().join(format!(
-            "summrise-mode-node-{}-{}",
-            std::process::id(),
-            crate::entry::auth::random_hex(6)
-        ));
-        std::fs::create_dir_all(&data).expect("temp dir");
-        let identity = identity_from_seed(0xaa);
-        let key = ed25519_dalek::SigningKey::from_bytes(&identity.private_bytes());
-        let transport = std::sync::Arc::new(crate::group::hostless::MeshTransport::new(
-            crate::mesh::DialSlot::new(),
-        ));
-        let node = matches!(
-            crate::group::hostless::HostlessNode::new(&data, key, transport, 0),
-            Ok(node)
-        );
-        if !node {
-            // The node constructor refuses some sandboxed temp paths; the pure rule test above still
-            // covers the mode decision and this test skips cleanly instead of failing the suite.
+    // Recreate the node to install it (the first construction only checked availability).
+    let identity = identity_from_seed(0xaa);
+    let key = ed25519_dalek::SigningKey::from_bytes(&identity.private_bytes());
+    let transport = std::sync::Arc::new(crate::group::hostless::MeshTransport::new(
+        crate::mesh::DialSlot::new(),
+    ));
+    let node = match crate::group::hostless::HostlessNode::new(&data, key, transport, 0) {
+        Ok(node) => std::sync::Arc::new(node),
+        Err(_) => {
             let _ = std::fs::remove_dir_all(&data);
             return;
         }
-        // Recreate the node to install it (the first construction only checked availability).
-        let identity = identity_from_seed(0xaa);
-        let key = ed25519_dalek::SigningKey::from_bytes(&identity.private_bytes());
-        let transport = std::sync::Arc::new(crate::group::hostless::MeshTransport::new(
-            crate::mesh::DialSlot::new(),
-        ));
-        let node = match crate::group::hostless::HostlessNode::new(&data, key, transport, 0) {
-            Ok(node) => std::sync::Arc::new(node),
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&data);
-                return;
-            }
-        };
-        crate::group::hostless::install(node);
-        assert!(enabled(), "node installed");
-        assert!(!ledger_present_at(&data), "no ledger yet");
-        assert!(
-            enabled_with(
-                ledger_present_at(&data),
-                enabled(),
-                legacy_host_present_at(&data)
-            ),
-            "without legacy config a fresh node is hostless"
-        );
-        std::fs::write(data.join("group-client.json"), "{}").expect("legacy config");
-        assert!(
-            !enabled_with(
-                ledger_present_at(&data),
-                enabled(),
-                legacy_host_present_at(&data)
-            ),
-            "installed node + legacy group-client.json + no ledger must NOT take hostless branches"
-        );
-        crate::group::hostless::clear_installed();
-        let _ = std::fs::remove_dir_all(&data);
-    }
+    };
+    crate::group::hostless::install(node);
+    assert!(enabled(), "node installed");
+    assert!(!ledger_present_at(&data), "no ledger yet");
+    assert!(
+        enabled_with(
+            ledger_present_at(&data),
+            enabled(),
+            legacy_host_present_at(&data)
+        ),
+        "without legacy config a fresh node is hostless"
+    );
+    std::fs::write(data.join("group-client.json"), "{}").expect("legacy config");
+    assert!(
+        !enabled_with(
+            ledger_present_at(&data),
+            enabled(),
+            legacy_host_present_at(&data)
+        ),
+        "installed node + legacy group-client.json + no ledger must NOT take hostless branches"
+    );
+    crate::group::hostless::clear_installed();
+    let _ = std::fs::remove_dir_all(&data);
+}
 
-    #[tokio::test]
-    async fn same_epoch_removal_proof_refuses_the_caller_on_the_post_merge_view() {
-        let net = Net::new();
-        let owner = a_id();
-        let peer = b_id();
-        let token = fleet_token();
-        let now = net.clock.load(Ordering::SeqCst);
-        let tokens = vec![token_record(
-            &token,
-            &[&peer],
-            &["files.*"],
-            true,
-            3,
-            Some(now + 3_600_000),
-        )];
-        let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
-        let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
-        let dummy = dummy_fence(&net, &owner, &peer, 3, 1);
-        a.backend.proof.lock().unwrap().push(dummy);
-        // A same-epoch member-removal fence: the proof merges without bumping the epoch and removes
-        // the caller from canonical membership. Admission must run on the merged view and refuse.
-        *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
-        let failure = call_page(
-            net.backend(&owner),
-            Some(net.target(&owner)),
-            None,
-            &peer,
-            &tool_call(45, "files.list", json!({})),
-        )
+#[tokio::test]
+async fn same_epoch_removal_proof_refuses_the_caller_on_the_post_merge_view() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let dummy = dummy_fence(&net, &owner, &peer, 3, 1);
+    a.backend.proof.lock().unwrap().push(dummy);
+    // A same-epoch member-removal fence: the proof merges without bumping the epoch and removes
+    // the caller from canonical membership. Admission must run on the merged view and refuse.
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(45, "files.list", json!({})),
+    )
+    .await
+    .expect_err("same-epoch proof removal refuses the caller");
+    assert_eq!(failure.error.code, "not_a_member");
+    assert_eq!(failure.error.http_status(), 403);
+    assert!(
+        b.executor.calls().is_empty(),
+        "nothing executed after the refusal"
+    );
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows[0].role, RowRole::Target);
+    assert_eq!(b_rows[0].refusal.as_deref(), Some("not_a_member"));
+    let a_rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(a_rows[0].outcome, "refused");
+    assert_eq!(a_rows[0].refusal.as_deref(), Some("not_a_member"));
+    assert_eq!(
+        net.view(&peer).epoch,
+        3,
+        "same-epoch merge leaves the epoch unchanged"
+    );
+}
+
+#[tokio::test]
+async fn a_proof_that_advances_past_the_claimed_epoch_or_fails_is_stale_epoch() {
+    // Proof advances past the claimed epoch: stale_epoch, no execution.
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens.clone()));
+    let dummy = dummy_fence(&net, &owner, &peer, 3, 1);
+    a.backend.proof.lock().unwrap().push(dummy);
+    *b.backend.proof_advance_to.lock().unwrap() = Some(4);
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(46, "files.list", json!({})),
+    )
+    .await
+    .expect_err("proof ahead of the claim is stale");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(failure.error.http_status(), 401);
+    assert!(b.executor.calls().is_empty());
+    assert_eq!(
+        net.view(&peer).epoch,
+        4,
+        "the proof still merged; the caller must sync"
+    );
+
+    // A proof the target's ledger rejects: stale_epoch and the target epoch never changes.
+    let net2 = Net::new();
+    let tokens2 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        4,
+        Some(now + 3_600_000),
+    )];
+    let a2 = net2.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 4, tokens2.clone()),
+    );
+    let b2 = net2.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens2));
+    a2.backend
+        .proof
+        .lock()
+        .unwrap()
+        .push(dummy_fence(&net2, &owner, &peer, 4, 2));
+    // Neither proof_advance_to nor proof_remove_caller is set → the fake ledger rejects.
+    let failure = call_page(
+        net2.backend(&owner),
+        Some(net2.target(&owner)),
+        None,
+        &peer,
+        &tool_call(47, "files.list", json!({})),
+    )
+    .await
+    .expect_err("rejected proof is stale");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(
+        net2.view(&peer).epoch,
+        3,
+        "failed proof never mutates the target epoch"
+    );
+    assert!(b2.executor.calls().is_empty());
+}
+
+fn dummy_fence(
+    net: &Net,
+    owner: &str,
+    peer: &str,
+    epoch: u64,
+    generation: u64,
+) -> fence::FenceRecord {
+    let tokens = net.view(&peer).snapshot.tokens.clone();
+    let snapshot = view_with(peer, &[owner, peer], epoch, tokens).snapshot;
+    serde_json::from_value(json!({
+        "v": 1, "kind": "fence", "group_id": group(), "generation": generation,
+        "prev_fence": null, "reason": "epoch_bump", "as_of_ms": 1_700_000_000_000u64,
+        "genesis_nonce": null,
+        "snapshot": snapshot,
+        "ops": [], "signatures": [], "admin_acceptances": [], "member_acceptances": [],
+        "anchor_sig": null, "id": id("95")
+    }))
+    .expect("dummy fence record parses")
+}
+
+#[test]
+fn page_holder_header_is_strict_about_presence_duplicates_and_encoding() {
+    use axum::http::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    assert_eq!(
+        page_holder_from_header(&headers),
+        None,
+        "absent → default holder"
+    );
+    headers.insert(
+        "x-summrise-page-holder",
+        HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    assert_eq!(page_holder_from_header(&headers), Some("a".repeat(32)));
+    let mut dup = HeaderMap::new();
+    dup.append(
+        "x-summrise-page-holder",
+        HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    dup.append(
+        "x-summrise-page-holder",
+        HeaderValue::from_static("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+    );
+    assert_eq!(
+        page_holder_from_header(&dup),
+        Some(String::new()),
+        "duplicate headers are refused, never picked silently"
+    );
+    let mut empty = HeaderMap::new();
+    empty.insert("x-summrise-page-holder", HeaderValue::from_static("   "));
+    assert_eq!(page_holder_from_header(&empty), Some(String::new()));
+    let mut binary = HeaderMap::new();
+    binary.insert(
+        "x-summrise-page-holder",
+        HeaderValue::from_bytes(&[0xff, 0xfe]).expect("opaque header value"),
+    );
+    assert_eq!(page_holder_from_header(&binary), Some(String::new()));
+    // The sentinel is refused by resolve_page_holder as a closed 400.
+    assert!(
+        super::caller::resolve_page_holder(Some(""), &"11".repeat(32), &"22".repeat(32)).is_err()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn sixteen_member_activity_fans_out_parallel_and_marks_one_slow_peer_partial() {
+    let net = Net::new();
+    let seeds: Vec<u8> = (0u8..16).map(|index| 0x30 + index).collect();
+    let ids: Vec<String> = seeds
+        .iter()
+        .map(|seed| identity_from_seed(*seed).public_hex())
+        .collect();
+    let owner = ids[0].clone();
+    let member_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let devices: Vec<Arc<Device>> = seeds
+        .iter()
+        .enumerate()
+        .map(|(index, seed)| {
+            net.add_device(*seed, view_with(&ids[index], &member_refs, 5, Vec::new()))
+        })
+        .collect();
+
+    // Two peers have rows to contribute; one peer is slow (2 s > the 1.5 s per-peer budget).
+    let group_id = group();
+    let token_record_id = id(TOKEN_ID);
+    let make_row = |trace: &str, caller: &str, target: &str, ts: u64| {
+        let holder = format!("token:{token_record_id}:{caller}");
+        GroupAuditRow::new(RowFacts {
+            role: RowRole::Target,
+            ts_ms: ts,
+            trace,
+            group_id: &group_id,
+            caller_device_id: caller,
+            target_device_id: target,
+            door: "fleet",
+            credential_kind: "fleet_token",
+            credential_id: &token_record_id,
+            token_id: &token_record_id,
+            holder_id: &holder,
+            method: "tools/call",
+            tool: Some("files.list"),
+            session_id: None,
+            txn_id: None,
+            epoch: 5,
+            duration_ms: 5,
+            status: 200,
+            outcome: "ok",
+            refusal: None,
+            reached: true,
+        })
+    };
+    let trace_b = "b1".repeat(16);
+    let trace_c = "c1".repeat(16);
+    net.audit(&ids[1])
+        .append(&make_row(&trace_b, &owner, &ids[1], 2_000))
+        .await;
+    net.audit(&ids[2])
+        .append(&make_row(&trace_c, &owner, &ids[2], 2_010))
+        .await;
+    // 15th peer (index 15) is slow beyond its per-peer wait.
+    net.set_delay(&ids[15], Duration::from_millis(2_000));
+
+    let started = Instant::now();
+    let activity = activity_audit(net.backend(&owner), 50)
         .await
-        .expect_err("same-epoch proof removal refuses the caller");
-        assert_eq!(failure.error.code, "not_a_member");
-        assert_eq!(failure.error.http_status(), 403);
-        assert!(
-            b.executor.calls().is_empty(),
-            "nothing executed after the refusal"
-        );
-        let b_rows = net.audit(&peer).read_newest(50).await;
-        assert_eq!(b_rows[0].role, RowRole::Target);
-        assert_eq!(b_rows[0].refusal.as_deref(), Some("not_a_member"));
-        let a_rows = net.audit(&owner).read_newest(50).await;
-        assert_eq!(a_rows[0].outcome, "refused");
-        assert_eq!(a_rows[0].refusal.as_deref(), Some("not_a_member"));
-        assert_eq!(
-            net.view(&peer).epoch,
-            3,
-            "same-epoch merge leaves the epoch unchanged"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_proof_that_advances_past_the_claimed_epoch_or_fails_is_stale_epoch() {
-        // Proof advances past the claimed epoch: stale_epoch, no execution.
-        let net = Net::new();
-        let owner = a_id();
-        let peer = b_id();
-        let token = fleet_token();
-        let now = net.clock.load(Ordering::SeqCst);
-        let tokens = vec![token_record(
-            &token,
-            &[&peer],
-            &["files.*"],
-            true,
-            3,
-            Some(now + 3_600_000),
-        )];
-        let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
-        let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens.clone()));
-        let dummy = dummy_fence(&net, &owner, &peer, 3, 1);
-        a.backend.proof.lock().unwrap().push(dummy);
-        *b.backend.proof_advance_to.lock().unwrap() = Some(4);
-        let failure = call_page(
-            net.backend(&owner),
-            Some(net.target(&owner)),
-            None,
-            &peer,
-            &tool_call(46, "files.list", json!({})),
-        )
-        .await
-        .expect_err("proof ahead of the claim is stale");
-        assert_eq!(failure.error.code, "stale_epoch");
-        assert_eq!(failure.error.http_status(), 401);
-        assert!(b.executor.calls().is_empty());
-        assert_eq!(
-            net.view(&peer).epoch,
-            4,
-            "the proof still merged; the caller must sync"
-        );
-
-        // A proof the target's ledger rejects: stale_epoch and the target epoch never changes.
-        let net2 = Net::new();
-        let tokens2 = vec![token_record(
-            &token,
-            &[&peer],
-            &["files.*"],
-            true,
-            4,
-            Some(now + 3_600_000),
-        )];
-        let a2 = net2.add_device(
-            0xaa,
-            view_with(&owner, &[&owner, &peer], 4, tokens2.clone()),
-        );
-        let b2 = net2.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens2));
-        a2.backend
-            .proof
-            .lock()
-            .unwrap()
-            .push(dummy_fence(&net2, &owner, &peer, 4, 2));
-        // Neither proof_advance_to nor proof_remove_caller is set → the fake ledger rejects.
-        let failure = call_page(
-            net2.backend(&owner),
-            Some(net2.target(&owner)),
-            None,
-            &peer,
-            &tool_call(47, "files.list", json!({})),
-        )
-        .await
-        .expect_err("rejected proof is stale");
-        assert_eq!(failure.error.code, "stale_epoch");
-        assert_eq!(
-            net2.view(&peer).epoch,
-            3,
-            "failed proof never mutates the target epoch"
-        );
-        assert!(b2.executor.calls().is_empty());
-    }
-
-    fn dummy_fence(
-        net: &Net,
-        owner: &str,
-        peer: &str,
-        epoch: u64,
-        generation: u64,
-    ) -> fence::FenceRecord {
-        let tokens = net.view(&peer).snapshot.tokens.clone();
-        let snapshot = view_with(peer, &[owner, peer], epoch, tokens).snapshot;
-        serde_json::from_value(json!({
-            "v": 1, "kind": "fence", "group_id": group(), "generation": generation,
-            "prev_fence": null, "reason": "epoch_bump", "as_of_ms": 1_700_000_000_000u64,
-            "genesis_nonce": null,
-            "snapshot": snapshot,
-            "ops": [], "signatures": [], "admin_acceptances": [], "member_acceptances": [],
-            "anchor_sig": null, "id": id("95")
-        }))
-        .expect("dummy fence record parses")
-    }
-
-    #[test]
-    fn page_holder_header_is_strict_about_presence_duplicates_and_encoding() {
-        use axum::http::{HeaderMap, HeaderValue};
-        let mut headers = HeaderMap::new();
-        assert_eq!(
-            page_holder_from_header(&headers),
-            None,
-            "absent → default holder"
-        );
-        headers.insert(
-            "x-summrise-page-holder",
-            HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        );
-        assert_eq!(page_holder_from_header(&headers), Some("a".repeat(32)));
-        let mut dup = HeaderMap::new();
-        dup.append(
-            "x-summrise-page-holder",
-            HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        );
-        dup.append(
-            "x-summrise-page-holder",
-            HeaderValue::from_static("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-        );
-        assert_eq!(
-            page_holder_from_header(&dup),
-            Some(String::new()),
-            "duplicate headers are refused, never picked silently"
-        );
-        let mut empty = HeaderMap::new();
-        empty.insert("x-summrise-page-holder", HeaderValue::from_static("   "));
-        assert_eq!(page_holder_from_header(&empty), Some(String::new()));
-        let mut binary = HeaderMap::new();
-        binary.insert(
-            "x-summrise-page-holder",
-            HeaderValue::from_bytes(&[0xff, 0xfe]).expect("opaque header value"),
-        );
-        assert_eq!(page_holder_from_header(&binary), Some(String::new()));
-        // The sentinel is refused by resolve_page_holder as a closed 400.
-        assert!(
-            super::caller::resolve_page_holder(Some(""), &"11".repeat(32), &"22".repeat(32))
-                .is_err()
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn sixteen_member_activity_fans_out_parallel_and_marks_one_slow_peer_partial() {
-        let net = Net::new();
-        let seeds: Vec<u8> = (0u8..16).map(|index| 0x30 + index).collect();
-        let ids: Vec<String> = seeds
+        .expect("activity");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "virtual waits only; wall time is bounded"
+    );
+    let members = activity["members"].as_array().unwrap();
+    assert_eq!(members.len(), 16, "self + 15 peers");
+    assert_eq!(
+        members
             .iter()
-            .map(|seed| identity_from_seed(*seed).public_hex())
-            .collect();
-        let owner = ids[0].clone();
-        let member_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let devices: Vec<Arc<Device>> = seeds
-            .iter()
-            .enumerate()
-            .map(|(index, seed)| {
-                net.add_device(*seed, view_with(&ids[index], &member_refs, 5, Vec::new()))
-            })
-            .collect();
+            .filter(|member| member["reachable"] == true)
+            .count(),
+        15,
+        "self and 14 fast peers are reachable"
+    );
+    assert_eq!(activity["partial"], true);
+    let unreachable = activity["unreachable"].as_array().unwrap();
+    assert_eq!(unreachable.len(), 1);
+    assert_eq!(unreachable[0]["id"], ids[15].as_str());
+    assert_eq!(unreachable[0]["error"], "timeout");
+    let lines = activity["lines"].as_array().unwrap();
+    assert_eq!(
+        lines.len(),
+        2,
+        "rows from both reachable contributing peers: {lines:?}"
+    );
+    let traces: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line["trace"].as_str())
+        .collect();
+    assert!(traces.contains(&trace_b.as_str()));
+    assert!(traces.contains(&trace_c.as_str()));
+    assert_eq!(activity["window"]["returned"], 2);
+    // Keep the unused device handles alive until the fanout finishes (drop check).
+    assert_eq!(devices.len(), 16);
+    let _ = net;
+}
 
-        // Two peers have rows to contribute; one peer is slow (2 s > the 1.5 s per-peer budget).
-        let group_id = group();
-        let token_record_id = id(TOKEN_ID);
-        let make_row = |trace: &str, caller: &str, target: &str, ts: u64| {
-            let holder = format!("token:{token_record_id}:{caller}");
-            GroupAuditRow::new(RowFacts {
-                role: RowRole::Target,
-                ts_ms: ts,
-                trace,
-                group_id: &group_id,
-                caller_device_id: caller,
-                target_device_id: target,
-                door: "fleet",
-                credential_kind: "fleet_token",
-                credential_id: &token_record_id,
-                token_id: &token_record_id,
-                holder_id: &holder,
-                method: "tools/call",
-                tool: Some("files.list"),
-                session_id: None,
-                txn_id: None,
-                epoch: 5,
-                duration_ms: 5,
-                status: 200,
-                outcome: "ok",
-                refusal: None,
-                reached: true,
-            })
-        };
-        let trace_b = "b1".repeat(16);
-        let trace_c = "c1".repeat(16);
-        net.audit(&ids[1])
-            .append(&make_row(&trace_b, &owner, &ids[1], 2_000))
-            .await;
-        net.audit(&ids[2])
-            .append(&make_row(&trace_c, &owner, &ids[2], 2_010))
-            .await;
-        // 15th peer (index 15) is slow beyond its per-peer wait.
-        net.set_delay(&ids[15], Duration::from_millis(2_000));
+// ── Stage-2 R-3/R-4: production proof export, direction-correct advice, unsynced token ─────────
 
-        let started = Instant::now();
-        let activity = activity_audit(net.backend(&owner), 50)
+#[tokio::test]
+async fn production_backend_exports_epoch_proof_and_a_lagging_target_advances() {
+    use crate::group::hostless::HostlessNode;
+
+    let data = std::env::temp_dir().join(format!(
+        "summrise-proof-export-{}-{}",
+        std::process::id(),
+        crate::entry::auth::random_hex(6)
+    ));
+    std::fs::create_dir_all(&data).expect("temp dir");
+    let identity = identity_from_seed(0xaa);
+    let key = ed25519_dalek::SigningKey::from_bytes(&identity.private_bytes());
+    let transport: std::sync::Arc<dyn crate::group::hostless::Transport> = std::sync::Arc::new(
+        crate::group::hostless::MeshTransport::new(crate::mesh::DialSlot::new()),
+    );
+    let node = std::sync::Arc::new(
+        HostlessNode::new_with_clock(
+            &data,
+            key,
+            transport,
+            0,
+            std::sync::Arc::new(|| 1_900_000_000_000u64),
+        )
+        .expect("open hostless node"),
+    );
+    let anchor = identity_from_seed(0xdd).public_hex();
+    node.create("Proof Group", &anchor, None)
+        .await
+        .expect("create");
+    node.epoch_bump().await.expect("epoch bump");
+    let view_a = node.canonical_view().await.expect("canonical view");
+    assert!(
+        view_a.epoch >= 2,
+        "caller is ahead of a fresh target: {}",
+        view_a.epoch
+    );
+    let owner = view_a.this_device_id.clone();
+    assert_eq!(owner, a_id());
+
+    let audit = Arc::new(GroupAuditStore::new(&data));
+    let backend = super::wire::HostlessBackend::new(
+        Arc::clone(&node),
+        Arc::clone(&audit),
+        Some(identity_from_seed(0xaa)),
+    );
+    let proof = backend.epoch_proof(view_a.epoch).await;
+    assert!(
+        !proof.is_empty(),
+        "the production backend must export a non-empty canonical proof when the caller is ahead"
+    );
+    assert!(proof
+        .iter()
+        .all(|fence| fence.snapshot.epoch <= view_a.epoch));
+    let caller_proof = super::caller::caller_epoch_proof(&backend, view_a.epoch).await;
+    let proof_values = caller_proof.expect("caller_epoch_proof builds wire values from the export");
+    assert_eq!(proof_values.len(), proof.len());
+
+    // A lagging target (epoch 1, same group, members caller+target) receives the production proof
+    // and advances to the caller's epoch through its ledger adapter before admission.
+    let net = Net::new();
+    let peer = b_id();
+    let mut target_view = view_with(&peer, &[&owner, &peer], 1, Vec::new());
+    target_view.group_id = view_a.group_id.clone();
+    target_view.genesis_id = view_a.genesis_id.clone();
+    target_view.fence_id = view_a.fence_id.clone();
+    target_view.snapshot.anchor_pubkey = anchor.clone();
+    let b = net.add_device(0xbb, target_view);
+    *b.backend.proof_advance_to.lock().unwrap() = Some(view_a.epoch);
+
+    let build_params = |epoch_proof: Option<Vec<Value>>| {
+        let now = net.clock.load(Ordering::SeqCst);
+        let holder = default_page_holder(&owner, &peer);
+        let mut grant = frame::mint_page_grant(frame::GrantSpec {
+            group_id: &view_a.group_id,
+            caller: &owner,
+            target: &peer,
+            target_epoch: view_a.epoch,
+            scope: GrantScope::Page,
+            tool: Some("files.list"),
+            allow_destructive: false,
+            page_holder: &holder,
+            iat_ms: now,
+            exp_ms: now + frame::GRANT_TTL_MS,
+            jti: &crate::entry::auth::random_hex(16),
+        });
+        sign_page_grant_with_identity(&identity_from_seed(0xaa), &mut grant).expect("sign grant");
+        DirectCallParams {
+            group_id: view_a.group_id.clone(),
+            target: peer.clone(),
+            trace: "ab".repeat(16),
+            request: tool_call(90, "files.list", json!({})),
+            caller_device_id: owner.clone(),
+            epoch: view_a.epoch,
+            door: Door::Page,
+            credential: DirectCredential::PageGrant { grant },
+            deadline_ms: Some(5_000),
+            epoch_proof,
+        }
+    };
+
+    // Without the proof the lagging target refuses and names itself as the machine to sync.
+    let bare = serde_json::to_value(build_params(None)).expect("params");
+    let err = net
+        .target(&peer)
+        .mcp_call(&owner, &bare)
+        .await
+        .expect_err("a bare higher epoch is refused");
+    assert_eq!(err.code, "stale_epoch");
+    assert_eq!(err.cause, Some("target_behind"));
+    assert!(
+        err.message.contains("target"),
+        "target-behind message must name the target: {}",
+        err.message
+    );
+    assert_eq!(
+        net.view(&peer).epoch,
+        1,
+        "no proof → target epoch unchanged"
+    );
+    assert!(b.executor.calls().is_empty());
+
+    // With the production-exported proof the target merges, advances and admits the call.
+    let with_proof = serde_json::to_value(build_params(Some(proof_values))).expect("params");
+    let response = net
+        .target(&peer)
+        .mcp_call(&owner, &with_proof)
+        .await
+        .expect("the production proof lets the lagging target advance and admit");
+    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(net.view(&peer).epoch, view_a.epoch);
+    assert_eq!(b.executor.calls().len(), 1);
+
+    // The hook maps the target's internal direction onto the closed wire code the caller decodes.
+    // Reset the lagging target to its pre-merge epoch so the bare frame is refused again.
+    net.mutate_view(&peer, |view| {
+        view.epoch = 1;
+        view.generation = 1;
+        view.snapshot.epoch = 1;
+    });
+    let target = net.target(&peer);
+    let hook = super::wire::HostlessTargetHooks::new(Arc::clone(&target));
+    let mapped = super::wire::map_peer_error(
+        crate::group::hostless::HostlessMcpHook::handle_mcp_call(&hook, &owner, &bare)
             .await
-            .expect("activity");
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "virtual waits only; wall time is bounded"
-        );
-        let members = activity["members"].as_array().unwrap();
-        assert_eq!(members.len(), 16, "self + 15 peers");
-        assert_eq!(
-            members
-                .iter()
-                .filter(|member| member["reachable"] == true)
-                .count(),
-            15,
-            "self and 14 fast peers are reachable"
-        );
-        assert_eq!(activity["partial"], true);
-        let unreachable = activity["unreachable"].as_array().unwrap();
-        assert_eq!(unreachable.len(), 1);
-        assert_eq!(unreachable[0]["id"], ids[15].as_str());
-        assert_eq!(unreachable[0]["error"], "timeout");
-        let lines = activity["lines"].as_array().unwrap();
-        assert_eq!(
-            lines.len(),
-            2,
-            "rows from both reachable contributing peers: {lines:?}"
-        );
-        let traces: Vec<&str> = lines
-            .iter()
-            .filter_map(|line| line["trace"].as_str())
-            .collect();
-        assert!(traces.contains(&trace_b.as_str()));
-        assert!(traces.contains(&trace_c.as_str()));
-        assert_eq!(activity["window"]["returned"], 2);
-        // Keep the unused device handles alive until the fanout finishes (drop check).
-        assert_eq!(devices.len(), 16);
-        let _ = net;
-    }
+            .expect_err("bare epoch still refused through the hook"),
+    );
+    assert_eq!(mapped.code, "stale_epoch");
+    assert_eq!(mapped.cause, Some("target_behind"));
+
+    crate::group::hostless::clear_installed();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[tokio::test]
+async fn stale_epoch_and_unsynced_token_advise_the_right_machine() {
+    let token = fleet_token();
+
+    // 1. Caller ahead (epoch 4), target behind (epoch 3): sync/refresh the TARGET, never "sync
+    //    this device".
+    let ahead = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let now = ahead.clock.load(Ordering::SeqCst);
+    let tokens_4 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        4,
+        Some(now + 3_600_000),
+    )];
+    let _a = ahead.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 4, tokens_4.clone()),
+    );
+    let _b = ahead.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens_4));
+    let request = tool_call(95, "files.list", json!({ "device": peer }));
+    let failure = call_fleet(
+        ahead.backend(&owner),
+        Some(ahead.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect_err("caller ahead → target behind refusal");
+    assert!(failure.mcp_readable);
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(failure.error.cause, Some("target_behind"));
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "stale_epoch");
+    assert_eq!(data["cause"], "target_behind");
+    assert_eq!(data["retryable"], true);
+    assert_eq!(data["may_have_run"], false);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("target's group state is behind this machine's"),
+        "caller ahead must say the target is behind: {text}"
+    );
+    assert!(
+        !text.contains("this machine's group state is behind the target's"),
+        "caller ahead must not be told it is behind: {text}"
+    );
+    let next = data["next_action"].as_str().unwrap();
+    assert!(
+        next.contains("target"),
+        "next_action names the target: {next}"
+    );
+    assert!(
+        !next.contains("sync this device"),
+        "next_action must not tell the ahead caller to sync itself: {next}"
+    );
+    let rows = ahead.audit(&owner).read_newest(50).await;
+    assert_eq!(rows[0].status, 401);
+    assert_eq!(rows[0].refusal.as_deref(), Some("stale_epoch"));
+
+    // 2. Caller behind (epoch 3), target ahead (epoch 4): the caller syncs itself.
+    let behind = Net::new();
+    let now = behind.clock.load(Ordering::SeqCst);
+    let tokens_3 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a2 = behind.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens_3.clone()),
+    );
+    let _b2 = behind.add_device(0xbb, view_with(&peer, &[&owner, &peer], 4, tokens_3));
+    let failure = call_fleet(
+        behind.backend(&owner),
+        Some(behind.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect_err("caller behind refusal");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(failure.error.cause, Some("caller_behind"));
+    let (_, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["cause"], "caller_behind");
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("this machine's group state is behind the target's"),
+        "caller behind must say this machine is behind: {text}"
+    );
+    assert!(data["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("sync this device's group state"));
+
+    // 3. R12: target has no record of the token at the same epoch → token_not_synced, sync the
+    //    target instead of looping on re-mint.
+    let unsynced = Net::new();
+    let now = unsynced.clock.load(Ordering::SeqCst);
+    let tokens_3 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a3 = unsynced.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens_3.clone()),
+    );
+    let _b3 = unsynced.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, Vec::new()));
+    let failure = call_fleet(
+        unsynced.backend(&owner),
+        Some(unsynced.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect_err("unsynced mint refusal");
+    assert!(failure.mcp_readable);
+    assert_eq!(failure.error.code, "token_not_synced");
+    assert_eq!(failure.error.http_status(), 503);
+    assert!(!failure.may_have_run, "a token refusal runs nothing");
+    let (status, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert_eq!(status, 200);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "token_not_synced");
+    assert_eq!(data["cause"], "not_synced");
+    assert_eq!(data["retryable"], true);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("has not synced this fleet token's mint"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Re-mint the fleet token and retry"),
+        "{text}"
+    );
+    let next = data["next_action"].as_str().unwrap();
+    assert!(next.contains("sync or refresh the target"), "{next}");
+    assert!(next.contains("re-mint only if it persists"), "{next}");
+    let a_rows = unsynced.audit(&owner).read_newest(50).await;
+    assert_eq!(a_rows[0].refusal.as_deref(), Some("token_not_synced"));
+    assert_eq!(a_rows[0].status, 503);
+    let b_rows = unsynced.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows[0].role, RowRole::Target);
+    assert_eq!(b_rows[0].refusal.as_deref(), Some("token_not_synced"));
+    assert_eq!(b_rows[0].status, 503);
+
+    // 4. R12: a genuinely revoked token at the target → invalid_token, re-mint advice.
+    let revoked = Net::new();
+    let now = revoked.clock.load(Ordering::SeqCst);
+    let tokens_3 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a4 = revoked.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens_3.clone()),
+    );
+    let _b4 = revoked.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens_3));
+    revoked.mutate_view(&peer, |view| {
+        let record = view.snapshot.tokens[0].clone();
+        view.snapshot.revocations.push(fence::TokenRevocation {
+            token_id: record.id,
+            token_hash: record.token_hash,
+            expires_at_ms: None,
+        });
+    });
+    let failure = call_fleet(
+        revoked.backend(&owner),
+        Some(revoked.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect_err("revoked token refusal");
+    assert!(failure.mcp_readable);
+    assert_eq!(failure.error.code, "invalid_token");
+    let (_, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "invalid_token");
+    assert_eq!(data["retryable"], false);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Re-mint the token and retry"), "{text}");
+    assert!(data["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("re-mint the fleet token, then retry"));
+
+    // 5. R12: a genuinely expired token at the target → invalid_token, re-mint advice.
+    let expired = Net::new();
+    let now = expired.clock.load(Ordering::SeqCst);
+    let tokens_3 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a5 = expired.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens_3.clone()),
+    );
+    let _b5 = expired.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens_3));
+    expired.mutate_view(&peer, |view| {
+        view.snapshot.tokens[0].expires_at_ms = Some(1);
+    });
+    let failure = call_fleet(
+        expired.backend(&owner),
+        Some(expired.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect_err("expired token refusal");
+    assert_eq!(failure.error.code, "invalid_token");
+    let (_, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    assert!(body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Re-mint the token and retry"));
+
+    // 6. R5: a token minted for an older epoch at the target → stale_epoch cause token_stale;
+    //    re-mint advice (not target-sync advice).
+    let stale_token = Net::new();
+    let now = stale_token.clock.load(Ordering::SeqCst);
+    let tokens_3 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a6 = stale_token.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens_3.clone()),
+    );
+    let _b6 = stale_token.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens_3));
+    stale_token.mutate_view(&peer, |view| {
+        view.snapshot.tokens[0].epoch = 2;
+    });
+    let failure = call_fleet(
+        stale_token.backend(&owner),
+        Some(stale_token.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect_err("token minted for an older epoch");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(failure.error.cause, Some("token_stale"));
+    let (_, body) = response_json(caller::fleet_mcp_failure_response(
+        &failure.error,
+        &failure.trace,
+        &request,
+        &failure.target,
+        failure.may_have_run,
+    ))
+    .await;
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["cause"], "token_stale");
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("minted for an older group epoch"), "{text}");
+    assert!(text.contains("Re-mint the fleet token and retry"), "{text}");
+    let next = data["next_action"].as_str().unwrap();
+    assert_eq!(next, "re-mint the fleet token, then retry");
 }

@@ -67,6 +67,11 @@ pub struct DirectError {
     /// the caller audit row is `sent_unacked` and no target row exists. A refusal or timeout the
     /// target itself answered is `false` (the target wrote its own authoritative row).
     pub transport: bool,
+    /// Closed internal remediation direction/cause for codes with two meanings: `stale_epoch`
+    /// carries `target_behind` (caller ahead; target must sync/retry), `caller_behind` (caller
+    /// must sync) or `token_stale` (re-mint); never a raw message and never sent verbatim on the
+    /// wire (the target hook maps it to a closed wire code the caller maps back).
+    pub cause: Option<&'static str>,
 }
 
 impl DirectError {
@@ -76,6 +81,7 @@ impl DirectError {
             message: message.into(),
             retry_after_ms: None,
             transport: false,
+            cause: None,
         }
     }
 
@@ -86,6 +92,7 @@ impl DirectError {
             message: message.into(),
             retry_after_ms: Some(retry_after_ms),
             transport: false,
+            cause: None,
         }
     }
 
@@ -100,7 +107,14 @@ impl DirectError {
             message: message.into(),
             retry_after_ms,
             transport: true,
+            cause: None,
         }
+    }
+
+    /// Attach a closed remediation cause (see [`DirectError::cause`]).
+    pub fn with_cause(mut self, cause: &'static str) -> Self {
+        self.cause = Some(cause);
+        self
     }
 
     pub fn is(&self, code: &str) -> bool {
@@ -117,6 +131,8 @@ impl DirectError {
         matches!(
             self.code.as_str(),
             "stale_epoch"
+                | "target_behind"
+                | "token_stale"
                 | "invalid_grant"
                 | "invalid_token"
                 | "unsupported_credential"
@@ -151,6 +167,7 @@ impl From<crate::group::hostless::HostlessError> for DirectError {
             message: error.message,
             retry_after_ms: error.retry_after_ms,
             transport: false,
+            cause: None,
         }
     }
 }
@@ -170,6 +187,8 @@ pub fn http_status_for(code: &str) -> u16 {
     match code {
         "invalid_request" | "device_in_wrapper" => 400,
         "stale_epoch"
+        | "target_behind"
+        | "token_stale"
         | "invalid_grant"
         | "invalid_token"
         | "unsupported_credential"
@@ -191,6 +210,7 @@ pub fn http_status_for(code: &str) -> u16 {
         | "not_joined"
         | "group_unavailable"
         | "not_member"
+        | "token_not_synced"
         | "mcp_not_available"
         | "audit_not_available" => 503,
         "timeout" | "target_timeout" => 504,
@@ -345,11 +365,12 @@ pub trait DirectBackend: Send + Sync {
     /// Current unix time in milliseconds.
     fn now_ms(&self) -> u64;
 
-    /// Optional canonical fence copies proving this caller's current epoch, attached to a direct
-    /// frame so a lagging target can verify the advancement instead of refusing `stale_epoch`.
-    /// The first increment returns none; the node's proof export fills it later.
-    fn epoch_proof(&self) -> Vec<fence::FenceRecord> {
-        Vec::new()
+    /// Optional canonical fence copies proving this caller's current epoch (bounded by
+    /// `upto_epoch`), attached to a direct frame so a lagging target can verify the advancement
+    /// instead of refusing `stale_epoch` (review R5). Production overrides this with the node's
+    /// `epoch_proof_records`; the default is empty for test/legacy backends.
+    fn epoch_proof(&self, _upto_epoch: u64) -> DirectFuture<'_, Vec<fence::FenceRecord>> {
+        Box::pin(async { Vec::new() })
     }
 }
 

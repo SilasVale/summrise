@@ -215,6 +215,25 @@ fn filter_tools_list(response: &mut Value, patterns: &[String]) {
 /// (review R11). The class budget is the O10 `dial_wait` minus the same one-second margin the
 /// caller uses, so a caller cannot extend past the class ceiling and a shorter caller deadline
 /// is always respected; `MAX_EXEC_DEADLINE_MS` is the absolute bound.
+/// A direction-aware `stale_epoch` for proof/epoch refusals (review R5): `parsed_epoch` is the
+/// caller's claim and `target_epoch` this target's canonical epoch. When the caller is ahead the
+/// target must sync/retry; otherwise the caller must sync.
+fn proof_direction(parsed_epoch: u64, target_epoch: u64, why: &str) -> DirectError {
+    if parsed_epoch > target_epoch {
+        DirectError::new(
+            "stale_epoch",
+            format!("{why}; sync or refresh the target machine and retry"),
+        )
+        .with_cause("target_behind")
+    } else {
+        DirectError::new(
+            "stale_epoch",
+            format!("{why}; sync this device's group state and retry"),
+        )
+        .with_cause("caller_behind")
+    }
+}
+
 fn deadline_ms_for(call: &DirectCallParams) -> u64 {
     let class_ms = (crate::entry::mcp::forward::dial_wait(&call.request).as_millis() as u64)
         .saturating_sub(1_000)
@@ -314,9 +333,11 @@ impl DirectTarget {
                 return Err(error);
             }
             let Some(proof) = parsed.epoch_proof.as_deref() else {
-                let error = DirectError::new(
-                    "stale_epoch",
-                    "the caller's group epoch is ahead of this target and carries no canonical proof",
+                // R5 direction: caller ahead with no proof → the target is the machine to sync.
+                let error = proof_direction(
+                    parsed.epoch,
+                    view.epoch,
+                    "the target is behind the caller's group epoch and no canonical proof was attached",
                 );
                 self.record_raw_refusal(
                     peer,
@@ -333,6 +354,7 @@ impl DirectTarget {
             let records = match parse_epoch_proof(proof) {
                 Ok(records) => records,
                 Err(error) => {
+                    let error = proof_direction(parsed.epoch, view.epoch, &error.message);
                     self.record_raw_refusal(
                         peer,
                         params,
@@ -349,9 +371,10 @@ impl DirectTarget {
             match self.backend.merge_epoch_proof(records).await {
                 Ok(advanced) => view = advanced,
                 Err(_) => {
-                    let error = DirectError::new(
-                        "stale_epoch",
-                        "the caller's canonical epoch proof could not be verified; sync and retry",
+                    let error = proof_direction(
+                        parsed.epoch,
+                        view.epoch,
+                        "the target could not verify the caller's canonical epoch proof; the target may need to sync first",
                     );
                     self.record_raw_refusal(
                         peer,
@@ -367,9 +390,10 @@ impl DirectTarget {
                 }
             }
             if parsed.epoch != view.epoch {
-                let error = DirectError::new(
-                    "stale_epoch",
-                    "the caller's claimed group epoch does not match the verified canonical state; sync and retry",
+                let error = proof_direction(
+                    parsed.epoch,
+                    view.epoch,
+                    "the caller's claimed group epoch does not match the verified canonical state",
                 );
                 self.record_raw_refusal(
                     peer,

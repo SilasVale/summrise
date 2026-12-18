@@ -105,6 +105,27 @@ impl DirectBackend for HostlessBackend {
         })
     }
 
+    /// R5: export the node's bounded canonical fence records so a lagging target can verify a
+    /// newer caller epoch. A failed export never blocks the call — the frame goes without proof
+    /// and a lagging target answers `stale_epoch` (target-behind advice).
+    fn epoch_proof(
+        &self,
+        upto_epoch: u64,
+    ) -> DirectFuture<'_, Vec<crate::group::fence::FenceRecord>> {
+        Box::pin(async move {
+            match self.node.epoch_proof_records(upto_epoch).await {
+                Ok(records) => records,
+                Err(error) => {
+                    eprintln!(
+                        "summrise-device: direct MCP epoch proof export unavailable ({})",
+                        error.code
+                    );
+                    Vec::new()
+                }
+            }
+        })
+    }
+
     fn sign_page_grant(&self, grant: &mut PageGrant) -> Result<(), DirectError> {
         let Some(identity) = self.identity.as_ref() else {
             return Err(DirectError::new(
@@ -126,6 +147,12 @@ impl DirectBackend for HostlessBackend {
 
 /// Map one hostless transport/peer error to the direct-path closed error: a transport failure is
 /// marked `transport` (caller row `sent_unacked`); a target-answered refusal stays authoritative.
+///
+/// R5/R12: the target hook emits distinct closed wire codes for the two stale-epoch directions
+/// and for a stale token (`target_behind`, `token_stale`); the caller maps them back to
+/// `stale_epoch` plus the internal `cause` so page/HTTP codes stay `stale_epoch` while the
+/// remediation advice names the right machine. `token_not_synced` stays its own retryable code so
+/// `/mcp/all` advises syncing the target instead of looping on re-mint.
 pub fn map_peer_error(error: HostlessError) -> DirectError {
     let retry = error.retry_after_ms;
     match error.code.as_str() {
@@ -158,13 +185,40 @@ pub fn map_peer_error(error: HostlessError) -> DirectError {
             "timeout",
             "the target did not finish the call before its deadline",
         ),
+        "stale_epoch" => {
+            DirectError::new("stale_epoch", error.message).with_cause("caller_behind")
+        }
+        "target_behind" => {
+            DirectError::new("stale_epoch", error.message).with_cause("target_behind")
+        }
+        "token_stale" => DirectError::new("stale_epoch", error.message).with_cause("token_stale"),
+        "token_not_synced" => {
+            DirectError::retry("token_not_synced", error.message, retry.unwrap_or(1_000))
+        }
         _ => DirectError {
             code: error.code,
             message: error.message,
             retry_after_ms: error.retry_after_ms,
             transport: false,
+            cause: None,
         },
     }
+}
+
+/// Map a direct target error to the hostless wire envelope: a direction-bearing `stale_epoch`
+/// becomes its distinct closed wire code so the caller can name the right machine to sync; every
+/// other code passes through unchanged.
+fn target_error_to_hostless(error: DirectError) -> HostlessError {
+    let code = match (error.code.as_str(), error.cause) {
+        ("stale_epoch", Some("target_behind")) => "target_behind",
+        ("stale_epoch", Some("token_stale")) => "token_stale",
+        _ => error.code.as_str(),
+    };
+    let mut mapped = HostlessError::new(code, error.message);
+    if let Some(ms) = error.retry_after_ms {
+        mapped = mapped.with_retry_after_ms(ms);
+    }
+    mapped
 }
 
 /// The slice-2 hook implementations: `mcp.call` and `audit.read` both route to the installed
@@ -186,7 +240,7 @@ impl HostlessMcpHook for HostlessTargetHooks {
             self.target
                 .mcp_call(peer, params)
                 .await
-                .map_err(HostlessError::from)
+                .map_err(target_error_to_hostless)
         })
     }
 }
@@ -197,7 +251,7 @@ impl HostlessAuditHook for HostlessTargetHooks {
             self.target
                 .audit_read(peer, params)
                 .await
-                .map_err(HostlessError::from)
+                .map_err(target_error_to_hostless)
         })
     }
 }
@@ -265,5 +319,37 @@ mod tests {
         assert!(!target_timeout.transport);
         assert_eq!(target_timeout.code, "timeout");
         assert_eq!(target_timeout.http_status(), 504);
+
+        // R5/R12 direction and not-synced mappings.
+        let caller_behind = map_peer_error(HostlessError::new("stale_epoch", "caller behind"));
+        assert_eq!(caller_behind.code, "stale_epoch");
+        assert_eq!(caller_behind.cause, Some("caller_behind"));
+        assert_eq!(caller_behind.http_status(), 401);
+        let target_behind = map_peer_error(HostlessError::new("target_behind", "target behind"));
+        assert_eq!(target_behind.code, "stale_epoch");
+        assert_eq!(target_behind.cause, Some("target_behind"));
+        assert_eq!(target_behind.http_status(), 401);
+        let token_stale = map_peer_error(HostlessError::new("token_stale", "old mint epoch"));
+        assert_eq!(token_stale.code, "stale_epoch");
+        assert_eq!(token_stale.cause, Some("token_stale"));
+        let not_synced = map_peer_error(HostlessError::new("token_not_synced", "mint not synced"));
+        assert!(!not_synced.transport);
+        assert_eq!(not_synced.code, "token_not_synced");
+        assert_eq!(not_synced.http_status(), 503);
+        assert_eq!(not_synced.retry_after_ms(), Some(1_000));
+
+        // The hook maps a direction-bearing target error to its wire code; plain codes pass.
+        let wire = target_error_to_hostless(
+            DirectError::new("stale_epoch", "behind").with_cause("target_behind"),
+        );
+        assert_eq!(wire.code, "target_behind");
+        let wire = target_error_to_hostless(
+            DirectError::new("stale_epoch", "old mint").with_cause("token_stale"),
+        );
+        assert_eq!(wire.code, "token_stale");
+        let wire = target_error_to_hostless(DirectError::new("stale_epoch", "caller behind"));
+        assert_eq!(wire.code, "stale_epoch");
+        let wire = target_error_to_hostless(DirectError::new("token_not_synced", "mint"));
+        assert_eq!(wire.code, "token_not_synced");
     }
 }

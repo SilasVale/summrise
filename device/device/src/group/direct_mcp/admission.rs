@@ -78,11 +78,23 @@ fn not_a_member() -> DirectError {
     )
 }
 
+/// A stale-epoch refusal where the caller is behind the target (caller must sync).
 fn stale_epoch() -> DirectError {
     DirectError::new(
         "stale_epoch",
-        "the caller's group epoch is not the target's current canonical epoch; sync and retry",
+        "this machine's group state is behind the target's; sync this device's group state and retry",
     )
+    .with_cause("caller_behind")
+}
+
+/// A stale-epoch refusal where the caller is ahead of the target (target must sync/retry; review
+/// R5: the caller must not be told to sync itself when it is the machine that is ahead).
+fn stale_epoch_target_behind() -> DirectError {
+    DirectError::new(
+        "stale_epoch",
+        "the target's group state is behind the caller's; sync or refresh the target and retry",
+    )
+    .with_cause("target_behind")
 }
 
 fn invalid_grant(message: impl Into<String>) -> DirectError {
@@ -192,7 +204,11 @@ pub fn admit_target(
         return Err(not_a_member());
     }
     if params.epoch != view.epoch {
-        return Err(stale_epoch());
+        return Err(if params.epoch > view.epoch {
+            stale_epoch_target_behind()
+        } else {
+            stale_epoch()
+        });
     }
 
     // 4. Caller membership on every remote call, page or token.
@@ -239,8 +255,14 @@ fn admit_page_grant(
         ));
     }
     // An old-epoch grant is the page's one `stale_epoch` signal: refresh/sync, never loop.
+    // Direction: a grant ahead of the target means the target is behind; an older one means the
+    // caller/its page must refresh.
     if grant.target_epoch != view.epoch {
-        return Err(stale_epoch());
+        return Err(if grant.target_epoch > view.epoch {
+            stale_epoch_target_behind()
+        } else {
+            stale_epoch()
+        });
     }
     // Bounded clock skew for issue and expiry. A grant is valid strictly before its expiry plus
     // the skew allowance; an issue time too far in the future is refused.
@@ -365,13 +387,30 @@ fn admit_fleet_token(
     }
     let hash = token_hash(token);
     // The canonical snapshot is the only authority: match by hash, never by a frame-supplied id.
+    // R12: at the same canonical epoch a matching revocation tombstone is a genuinely revoked
+    // token (`invalid_token`, re-mint advice); a hash with no record and no tombstone is most
+    // likely a mint this target has not synced yet — a distinct retryable `token_not_synced` so
+    // the caller advises syncing the target instead of looping on re-mint. A foreign/forged token
+    // gets the same closed not-synced refusal and message (no token oracle).
     let Some(record) = view
         .snapshot
         .tokens
         .iter()
         .find(|record| record.token_hash == hash)
     else {
-        return Err(invalid_token());
+        if view
+            .snapshot
+            .revocations
+            .iter()
+            .any(|revocation| revocation.token_hash == hash)
+        {
+            return Err(invalid_token());
+        }
+        return Err(DirectError::retry(
+            "token_not_synced",
+            "this target has no record of that fleet token yet: it may not have synced the token mint, or the token is not valid for this target; sync the target and retry",
+            1_000,
+        ));
     };
     // A revocation tombstone for this id or hash (canonical invariants keep them disjoint; the
     // check is defense in depth) is the same closed refusal as unknown.
@@ -389,8 +428,13 @@ fn admit_fleet_token(
         }
     }
     // Token epoch is coupled to the canonical epoch: a fence/epoch bump invalidates old tokens.
+    // This is a genuinely stale mint (re-mint advice), not a target-behind epoch disagreement.
     if record.epoch != view.epoch {
-        return Err(stale_epoch());
+        return Err(DirectError::new(
+            "stale_epoch",
+            "the fleet token was minted for an older group epoch; re-mint it",
+        )
+        .with_cause("token_stale"));
     }
     // Scope is an explicit non-empty device list, never a wildcard.
     if record.device_ids.is_empty()
