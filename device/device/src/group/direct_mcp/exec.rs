@@ -732,6 +732,17 @@ mod tests {
     }
 
     #[test]
+    fn peer_rate_limit_is_bounded_and_recovers_after_the_window() {
+        let limit = PeerRateLimit::new(3, 60_000);
+        assert!(limit.allow("peer-a", 1_000));
+        assert!(limit.allow("peer-a", 1_001));
+        assert!(limit.allow("peer-a", 1_002));
+        assert!(!limit.allow("peer-a", 1_003), "fourth call in the window is limited");
+        assert!(limit.allow("peer-b", 1_003), "another peer is independent");
+        assert!(limit.allow("peer-a", 61_002), "the window slides after a minute");
+    }
+
+    #[test]
     fn response_outcome_names_errors_and_ok() {
         assert_eq!(response_outcome(&json!({"result": {"content": []}})), "ok");
         assert_eq!(

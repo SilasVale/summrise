@@ -252,6 +252,8 @@ struct FakeBackend {
     executor: Arc<FakeExecutor>,
     proof: Mutex<Vec<fence::FenceRecord>>,
     proof_advance_to: Mutex<Option<u64>>,
+    /// If set, a merged proof removes this caller from canonical membership (same-epoch fence).
+    proof_remove_caller: Mutex<Option<String>>,
 }
 
 impl DirectBackend for FakeBackend {
@@ -264,19 +266,26 @@ impl DirectBackend for FakeBackend {
         _proof: Vec<fence::FenceRecord>,
     ) -> DirectFuture<'a, Result<DirectStateView, DirectError>> {
         Box::pin(async move {
-            let Some(epoch) = *self.proof_advance_to.lock().unwrap() else {
+            let epoch = *self.proof_advance_to.lock().unwrap();
+            let removed = self.proof_remove_caller.lock().unwrap().clone();
+            if epoch.is_none() && removed.is_none() {
                 return Err(DirectError::new(
                     "stale_epoch",
                     "the test target did not accept the epoch proof",
                 ));
-            };
+            }
             let mut view = self.view.lock().unwrap();
-            view.epoch = epoch;
-            view.generation = epoch;
-            view.snapshot.epoch = epoch;
-            for token in &mut view.snapshot.tokens {
-                if token.epoch < epoch {
-                    token.epoch = epoch;
+            if let Some(caller) = removed {
+                view.snapshot.members.retain(|member| member != &caller);
+            }
+            if let Some(epoch) = epoch {
+                view.epoch = epoch;
+                view.generation = view.generation.max(epoch);
+                view.snapshot.epoch = epoch;
+                for token in &mut view.snapshot.tokens {
+                    if token.epoch < epoch {
+                        token.epoch = epoch;
+                    }
                 }
             }
             Ok(view.clone())
@@ -403,6 +412,7 @@ impl Net {
             executor: Arc::clone(&executor),
             proof: Mutex::new(Vec::new()),
             proof_advance_to: Mutex::new(None),
+            proof_remove_caller: Mutex::new(None),
         });
         let dyn_backend: Arc<dyn DirectBackend> = backend.clone();
         let dyn_executor: Arc<dyn DirectExecutor> = executor.clone();
@@ -2215,7 +2225,8 @@ async fn fleet_target_resolution_is_anti_oracle_200_minus_32602_with_real_audit_
     assert_eq!(denials.len(), 3);
     assert!(net.frames().is_empty(), "no resolution refusal ever dials");
 
-    let net2 = Net::new();
+    // For the SAME requested id, out-of-scope and unknown/removed must render byte-identical
+    // bodies (the id is echoed in data/message, so compare the same id across two group states).
     let tokens2 = vec![token_record(
         &token,
         &[&peer],
@@ -2224,43 +2235,50 @@ async fn fleet_target_resolution_is_anti_oracle_200_minus_32602_with_real_audit_
         3,
         Some(now + 3_600_000),
     )];
-    let _a2 = net2.add_device(
+    let out_of_scope_net = Net::new();
+    let _a2 = out_of_scope_net.add_device(
         0xaa,
         view_with(&owner, &[&owner, &peer, &other_member], 3, tokens2.clone()),
     );
-    // `other_member` is a group member but not in the token's scope; `ghost` is simply not a
-    // member. Both are "unavailable" and must render the exact same bytes for a given id.
-    let unknown = call_fleet(
-        net2.backend(&owner),
-        Some(net2.target(&owner)),
+    let _b2 = out_of_scope_net.add_device(
+        0xbb,
+        view_with(&peer, &[&owner, &peer, &other_member], 3, tokens2.clone()),
+    );
+    let oos = call_fleet(
+        out_of_scope_net.backend(&owner),
+        Some(out_of_scope_net.target(&owner)),
         &token,
-        &tool_call(71, "files.list", json!({ "device": "ghost" })),
+        &tool_call(71, "files.list", json!({ "device": other_member })),
     )
     .await
-    .expect("unknown");
-    let out_of_scope = call_fleet(
-        net2.backend(&owner),
-        Some(net2.target(&owner)),
+    .expect("out of scope");
+    let oos_bytes = serde_json::to_vec(&oos).unwrap();
+    let oos_rows = out_of_scope_net.audit(&owner).read_newest(50).await;
+    assert_eq!(oos_rows[0].refusal.as_deref(), Some("device_not_permitted"));
+    assert_eq!(oos_rows[0].target_device_id, "");
+
+    // Same device id, now removed/unknown (not a member): identical body bytes, real cause differs.
+    let removed_net = Net::new();
+    let _a3 = removed_net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens2.clone()),
+    );
+    let unknown = call_fleet(
+        removed_net.backend(&owner),
+        Some(removed_net.target(&owner)),
         &token,
         &tool_call(72, "files.list", json!({ "device": other_member })),
     )
     .await
-    .expect("out of scope");
-    assert_eq!(unknown["error"]["code"], -32602);
-    assert_eq!(out_of_scope["error"]["code"], -32602);
-    // Normalize the echoed id: the shape/type of every other field is identical.
-    let mut unknown_n = unknown.clone();
-    let mut oos_n = out_of_scope.clone();
-    unknown_n["error"]["data"]["device"] = json!("X");
-    oos_n["error"]["data"]["device"] = json!("X");
-    assert_eq!(unknown_n, oos_n, "unknown and out-of-scope differ only by the echoed id");
-    let rows = net2.audit(&owner).read_newest(50).await;
-    let refusals: Vec<&str> = rows
-        .iter()
-        .filter_map(|row| row.refusal.as_deref())
-        .collect();
-    assert!(refusals.contains(&"unknown_device"));
-    assert!(refusals.contains(&"device_not_permitted"));
+    .expect("unknown/removed");
+    let unknown_bytes = serde_json::to_vec(&unknown).unwrap();
+    assert_eq!(
+        unknown_bytes, oos_bytes,
+        "unknown/removed and out-of-scope bodies are byte-identical for the same requested id"
+    );
+    let removed_rows = removed_net.audit(&owner).read_newest(50).await;
+    assert_eq!(removed_rows[0].refusal.as_deref(), Some("unknown_device"));
+    assert_eq!(removed_rows[0].status, 404);
 }
 
 #[tokio::test]
@@ -2687,5 +2705,173 @@ async fn installed_hostless_node_with_legacy_config_and_no_ledger_is_not_mode_en
     );
     crate::group::hostless::clear_installed();
     let _ = std::fs::remove_dir_all(&data);
+}
+
+
+#[tokio::test]
+async fn same_epoch_removal_proof_refuses_the_caller_on_the_post_merge_view() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let dummy = dummy_fence(&net, &owner, &peer, 3, 1);
+    a.backend.proof.lock().unwrap().push(dummy);
+    // A same-epoch member-removal fence: the proof merges without bumping the epoch and removes
+    // the caller from canonical membership. Admission must run on the merged view and refuse.
+    *b.backend.proof_remove_caller.lock().unwrap() = Some(owner.clone());
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(45, "files.list", json!({})),
+    )
+    .await
+    .expect_err("same-epoch proof removal refuses the caller");
+    assert_eq!(failure.error.code, "not_a_member");
+    assert_eq!(failure.error.http_status(), 403);
+    assert!(b.executor.calls().is_empty(), "nothing executed after the refusal");
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows[0].role, RowRole::Target);
+    assert_eq!(b_rows[0].refusal.as_deref(), Some("not_a_member"));
+    let a_rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(a_rows[0].outcome, "refused");
+    assert_eq!(a_rows[0].refusal.as_deref(), Some("not_a_member"));
+    assert_eq!(net.view(&peer).epoch, 3, "same-epoch merge leaves the epoch unchanged");
+}
+
+#[tokio::test]
+async fn a_proof_that_advances_past_the_claimed_epoch_or_fails_is_stale_epoch() {
+    // Proof advances past the claimed epoch: stale_epoch, no execution.
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens.clone()));
+    let dummy = dummy_fence(&net, &owner, &peer, 3, 1);
+    a.backend.proof.lock().unwrap().push(dummy);
+    *b.backend.proof_advance_to.lock().unwrap() = Some(4);
+    let failure = call_page(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        None,
+        &peer,
+        &tool_call(46, "files.list", json!({})),
+    )
+    .await
+    .expect_err("proof ahead of the claim is stale");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(failure.error.http_status(), 401);
+    assert!(b.executor.calls().is_empty());
+    assert_eq!(net.view(&peer).epoch, 4, "the proof still merged; the caller must sync");
+
+    // A proof the target's ledger rejects: stale_epoch and the target epoch never changes.
+    let net2 = Net::new();
+    let tokens2 = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        4,
+        Some(now + 3_600_000),
+    )];
+    let a2 = net2.add_device(0xaa, view_with(&owner, &[&owner, &peer], 4, tokens2.clone()));
+    let b2 = net2.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens2));
+    a2.backend
+        .proof
+        .lock()
+        .unwrap()
+        .push(dummy_fence(&net2, &owner, &peer, 4, 2));
+    // Neither proof_advance_to nor proof_remove_caller is set → the fake ledger rejects.
+    let failure = call_page(
+        net2.backend(&owner),
+        Some(net2.target(&owner)),
+        None,
+        &peer,
+        &tool_call(47, "files.list", json!({})),
+    )
+    .await
+    .expect_err("rejected proof is stale");
+    assert_eq!(failure.error.code, "stale_epoch");
+    assert_eq!(net2.view(&peer).epoch, 3, "failed proof never mutates the target epoch");
+    assert!(b2.executor.calls().is_empty());
+}
+
+fn dummy_fence(
+    net: &Net,
+    owner: &str,
+    peer: &str,
+    epoch: u64,
+    generation: u64,
+) -> fence::FenceRecord {
+    let tokens = net.view(&peer).snapshot.tokens.clone();
+    let snapshot = view_with(peer, &[owner, peer], epoch, tokens).snapshot;
+    serde_json::from_value(json!({
+        "v": 1, "kind": "fence", "group_id": group(), "generation": generation,
+        "prev_fence": null, "reason": "epoch_bump", "as_of_ms": 1_700_000_000_000u64,
+        "genesis_nonce": null,
+        "snapshot": snapshot,
+        "ops": [], "signatures": [], "admin_acceptances": [], "member_acceptances": [],
+        "anchor_sig": null, "id": id("95")
+    }))
+    .expect("dummy fence record parses")
+}
+
+#[test]
+fn page_holder_header_is_strict_about_presence_duplicates_and_encoding() {
+    use axum::http::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    assert_eq!(page_holder_from_header(&headers), None, "absent → default holder");
+    headers.insert(
+        "x-summrise-page-holder",
+        HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    assert_eq!(page_holder_from_header(&headers), Some("a".repeat(32)));
+    let mut dup = HeaderMap::new();
+    dup.append(
+        "x-summrise-page-holder",
+        HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    dup.append(
+        "x-summrise-page-holder",
+        HeaderValue::from_static("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+    );
+    assert_eq!(
+        page_holder_from_header(&dup),
+        Some(String::new()),
+        "duplicate headers are refused, never picked silently"
+    );
+    let mut empty = HeaderMap::new();
+    empty.insert("x-summrise-page-holder", HeaderValue::from_static("   "));
+    assert_eq!(page_holder_from_header(&empty), Some(String::new()));
+    let mut binary = HeaderMap::new();
+    binary.insert(
+        "x-summrise-page-holder",
+        HeaderValue::from_bytes(&[0xff, 0xfe]).expect("opaque header value"),
+    );
+    assert_eq!(page_holder_from_header(&binary), Some(String::new()));
+    // The sentinel is refused by resolve_page_holder as a closed 400.
+    assert!(super::caller::resolve_page_holder(Some(""), &"11".repeat(32), &"22".repeat(32)).is_err());
 }
 }

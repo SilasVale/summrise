@@ -234,7 +234,7 @@ fn device_is_valid_id(device: &str) -> bool {
 /// Resolve the stable page-holder id: an optional valid `X-Summrise-Page-Holder` header, or the
 /// deterministic `(caller, target)` default. An invalid header is a closed 400 (never silently
 /// dropped). The value is a holder container id, never a secret, and is never logged.
-fn resolve_page_holder(
+pub(super) fn resolve_page_holder(
     header: Option<&str>,
     caller: &str,
     target: &str,

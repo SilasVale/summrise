@@ -470,13 +470,20 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// Extract the optional per-tab holder header value (never logged, never echoed).
+///
+/// Absent header → `None` (the deterministic default holder). A present header that is duplicated,
+/// non-UTF-8, empty or otherwise malformed is returned as `Some("")` so the caller refuses it
+/// explicitly (`invalid_request` 400) instead of silently falling back to the default (review R8).
 pub fn page_holder_from_header(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get("x-summrise-page-holder")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+    let mut values = headers.get_all("x-summrise-page-holder").iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return Some(String::new());
+    }
+    match first.to_str() {
+        Ok(value) => Some(value.trim().to_owned()),
+        Err(_) => Some(String::new()),
+    }
 }
 
 #[cfg(test)]
