@@ -4,6 +4,7 @@ mod browser_tests;
 mod dispatch;
 mod fixture;
 mod forward;
+mod holder;
 mod helpers;
 mod journal;
 mod misc;

@@ -672,6 +672,8 @@ mod tests {
                 kind: HolderKind::Token,
                 token_id: Some("srm_other".to_owned()),
             };
+            // O9: only the session's holder may begin a transaction on it (with or without a goal
+            // to write); a foreign holder is refused `session_not_owned`, not `not_goal_writer`.
             refuse(
                 &other,
                 BeginArgs {
@@ -679,7 +681,16 @@ mod tests {
                     session: Some(session.as_str().to_owned()),
                     goal: Some("must not be written".to_owned()),
                 },
-                "not_goal_writer",
+                "session_not_owned",
+            );
+            refuse(
+                &other,
+                BeginArgs {
+                    purpose: "valid work".to_owned(),
+                    session: Some(session.as_str().to_owned()),
+                    goal: None,
+                },
+                "session_not_owned",
             );
             refuse(
                 &fixture.by,
@@ -718,10 +729,29 @@ mod tests {
                 kind: HolderKind::Token,
                 token_id: Some("srm_other".to_owned()),
             };
-            let first = begin(
+            // O9: a foreign holder cannot begin on this session even when there is no goal to write.
+            let foreign = begin(
                 &fixture.terminal,
                 &fixture.txns,
                 &other,
+                BeginArgs {
+                    purpose: "foreign begin".to_owned(),
+                    session: Some(session.as_str().to_owned()),
+                    goal: None,
+                },
+            )
+            .expect_err("a foreign holder's begin is refused");
+            assert_declined(foreign, "session_not_owned");
+            assert_eq!(
+                fixture.txns.working_count(),
+                0,
+                "a foreign begin leaves no record behind"
+            );
+            // The owner's no-goal begin snapshots the current goal without writing it.
+            let first = begin(
+                &fixture.terminal,
+                &fixture.txns,
+                &fixture.by,
                 BeginArgs {
                     purpose: "read current goal".to_owned(),
                     session: Some(session.as_str().to_owned()),
@@ -735,10 +765,17 @@ mod tests {
                 .get(&TxnId::new(first["txn"].as_str().unwrap()))
                 .unwrap();
             assert_eq!(record.goal_at_start(), initial.as_ref());
-            assert_eq!(record.by(), &other);
+            assert_eq!(record.by(), &fixture.by);
             fixture
                 .txns
-                .end(record.id(), &other, TxnState::Committed, None, initial, 20)
+                .end(
+                    record.id(),
+                    &fixture.by,
+                    TxnState::Committed,
+                    None,
+                    initial,
+                    20,
+                )
                 .unwrap();
             fixture
                 .terminal

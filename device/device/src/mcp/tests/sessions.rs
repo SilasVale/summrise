@@ -204,13 +204,17 @@ async fn a_pty_session_round_trips_through_mcp() {
     );
     assert_eq!(
         session.as_object().expect("a list row is an object").len(),
-        5,
-        "the list row is exactly {{id, kind, started_at_ms, holder, goal}}: {session}"
+        6,
+        "the list row is exactly {{id, kind, started_at_ms, holder, owner_label, goal}}: {session}"
     );
     assert_eq!(
         session["holder"],
         json!({ "kind": "install", "token_id": null }),
         "the install door opened this session: {session}"
+    );
+    assert_eq!(
+        session["owner_label"], "the install door",
+        "the list names the owner in plain words: {session}"
     );
     assert!(session["goal"].is_null(), "no goal was declared: {session}");
     let closed = client.call("terminal.close", json!({ "id": id })).await;

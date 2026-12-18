@@ -712,7 +712,36 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
 #[tokio::test]
 async fn a_grant_that_consents_runs_the_destructive_call() {
     let (server, config, _dir) = console_server("console-destructive-allow");
-    let txn = fixture_session_txn(&server).await;
+    // O9: a holder may only ride its own transaction. The grant opens its own session and
+    // transaction (as a real grant client does) instead of riding an install-owned fixture.
+    let grant_holder = summrise_core::Holder {
+        kind: summrise_core::HolderKind::Mesh,
+        token_id: None,
+    };
+    let session = server
+        .terminal_registry()
+        .create(
+            grant_holder.clone(),
+            None,
+            terminal::CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the grant opens its own session");
+    let txn = server
+        .txns()
+        .begin(
+            grant_holder,
+            "grant work",
+            Some(summrise_core::SessionRef::new(session.as_str())),
+            None,
+            crate::http::now_ms(),
+        )
+        .expect("the grant opens its own transaction")
+        .id()
+        .as_str()
+        .to_owned();
     let grant = summrise_core::grant::Grant {
         device_id: "ab".repeat(32),
         tools: vec!["files.write".to_owned()],
