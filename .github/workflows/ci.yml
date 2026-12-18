@@ -69,6 +69,14 @@ jobs:
         run: node scripts/check-brand-assets.mjs
       - name: the brand-asset gate's regressions
         run: node --test scripts/check-brand-assets.test.mjs
+      # THE HOSTLESS COPY GATE. The active product docs and landing pages must describe the
+      # hostless group (members/admins, direct MCP doors, anchor offline tooling, honest
+      # canary/candidate state) and must not carry retired host-shaped authority wording.
+      # Historical 2.2.0 records, the approved design and the `host.facts` tool are allowlisted.
+      - name: hostless product copy has no retired host-shaped authority
+        run: node scripts/check-hostless-copy.mjs
+      - name: the hostless-copy gate's regressions
+        run: node --test scripts/check-hostless-copy.test.mjs
       # THE EXTENDED a11y GATE RUNS HERE WITH A REAL BROWSER, MATCHING THE VERIFIED LOCAL COMMAND
       # `CHROME=$(node scripts/chrome-path.mjs) node --test scripts/device-ui-a11y.test.mjs`
       # (25/25 locally; or via the pre-push step 8 shim, which puts that binary on PATH as
