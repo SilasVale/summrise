@@ -7,8 +7,8 @@ use super::client::{HostlessFuture, Transport};
 use super::node::{CanonicalView, Clock, HostlessNode};
 use super::{fencebuild, protocol, HostlessError};
 use crate::group::fence::{
-    derive_group_id, sign_recovery_anchor, FenceKind, FenceReason, FenceRecord, Ledger, OpRecord,
-    Snapshot, RECORD_VERSION,
+    derive_group_id, fold_operations, sign_recovery_anchor, FenceKind, FenceReason, FenceRecord,
+    Ledger, OpRecord, Snapshot, RECORD_VERSION,
 };
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
@@ -2208,4 +2208,279 @@ async fn b1_cap_compacts_legacy_oversize_live_set() {
         .await
         .expect("admin fence after legacy compact");
     assert_eq!(view(&node).await.snapshot.name, "AfterLegacyCompact");
+}
+
+// ── T1b fix regression: token mint to a freshly joined member (causal parent) ───────────────
+
+/// Regression for the real-process e2e fleet-token flake: a token minted for a member who joined
+/// in the current fence context used to carry no causal parents, so when the mint's random record
+/// id sorted before the member's `member_add`, the reducer saw the scoped device as absent and
+/// refused the mint `token_scope_not_member` (mapped to `invalid_token`). `mint_token` now cites
+/// every scoped device's live `member_add`, so the mint folds after the join(s).
+#[tokio::test]
+async fn mint_to_freshly_joined_member_cites_member_add_parents() {
+    let admin_key = device_key(0x8a);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let first_key = device_key(0x8b);
+    let first_id = fencebuild::device_id_of(&first_key);
+    let second_key = device_key(0x8c);
+    let second_id = fencebuild::device_id_of(&second_key);
+    let (node, data) = make_single_dir("mint-fresh-members", admin_key.clone());
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xb1)), None)
+        .await
+        .expect("create");
+    let v = view(&node).await;
+    let (first_invite, first_add) = invite_and_add_ops(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &first_key,
+        &"1".repeat(32),
+    );
+    let (second_invite, second_add) = invite_and_add_ops(
+        &admin_key,
+        &v.group_id,
+        &v.fence_id,
+        &second_key,
+        &"2".repeat(32),
+    );
+    let r = push(
+        &node,
+        vec![],
+        vec![
+            serde_json::to_value(&first_invite).unwrap(),
+            serde_json::to_value(&second_invite).unwrap(),
+            serde_json::to_value(&first_add).unwrap(),
+            serde_json::to_value(&second_add).unwrap(),
+        ],
+    )
+    .await;
+    assert!(
+        r["rejected"].as_array().unwrap().is_empty(),
+        "joins rejected: {r}"
+    );
+    let joined = view(&node).await;
+    assert!(joined.snapshot.members.contains(&first_id));
+    assert!(joined.snapshot.members.contains(&second_id));
+
+    // Both freshly joined devices are scoped: the mint must cite both member_add ops.
+    let minted = node
+        .mint_token(&json!({
+            "name": "fresh-pair",
+            "device_ids": [first_id.clone(), second_id.clone()],
+            "tools": ["runs.exec"],
+        }))
+        .await
+        .expect("mint to freshly joined members");
+    let token_id = minted["token_record"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
+    assert_eq!(view(&node).await.snapshot.tokens.len(), 1);
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    let mint_op = ledger_doc["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| {
+            op["payload"]["kind"].as_str() == Some("token_mint")
+                && op["payload"]["token_id"].as_str() == Some(token_id.as_str())
+        })
+        .expect("token_mint op in ledger");
+    let parents: Vec<&str> = mint_op["parents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        parents.contains(&first_add.id.as_str()),
+        "mint missing first member_add parent: {mint_op}"
+    );
+    assert!(
+        parents.contains(&second_add.id.as_str()),
+        "mint missing second member_add parent: {mint_op}"
+    );
+    assert_eq!(parents.len(), 2, "unexpected extra mint parents: {mint_op}");
+
+    // A scope of only devices already in the fence snapshot (the creator) cites no parent.
+    let snapshot_minted = node
+        .mint_token(&json!({
+            "name": "creator-only",
+            "device_ids": [admin_id],
+            "tools": ["runs.exec"],
+        }))
+        .await
+        .expect("mint to snapshot member");
+    let snapshot_token_id = snapshot_minted["token_record"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
+    let ledger_doc = read_json(&ledger_json_path(&data));
+    let mint_op = ledger_doc["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| {
+            op["payload"]["kind"].as_str() == Some("token_mint")
+                && op["payload"]["token_id"].as_str() == Some(snapshot_token_id.as_str())
+        })
+        .expect("creator token_mint op in ledger");
+    assert_eq!(
+        mint_op["parents"].as_array().unwrap().len(),
+        0,
+        "snapshot-only mint should have no parents: {mint_op}"
+    );
+}
+
+/// Regression for the same reorder hazard at the fence fold level: a `token_mint` scoped to a
+/// freshly joined member is applied by the core (and survives a compact fence carrying both ops)
+/// regardless of record-id order only when the mint cites the member's `member_add`. The test
+/// searches token ids so that both the parentless and the parented mint id sort before the add id,
+/// then shows the parentless mint is refused `token_scope_not_member` while the parented mint
+/// applies and the compact fence validates in strict fold order.
+#[test]
+fn mint_scoped_to_fresh_member_is_order_independent() {
+    let admin_key = device_key(0x8d);
+    let member_key = device_key(0x8e);
+    let member_id = fencebuild::device_id_of(&member_key);
+    let anchor = fencebuild::device_id_of(&device_key(0xb2));
+    let (genesis, _) = fencebuild::build_genesis(&admin_key, "Alpha", &anchor, NOW).unwrap();
+    let group_id = genesis.group_id.clone();
+    let (invite, add) = invite_and_add_ops(
+        &admin_key,
+        &group_id,
+        &genesis.id,
+        &member_key,
+        &"3".repeat(32),
+    );
+    let tools = vec!["runs.exec".to_owned()];
+    let mut chosen = None;
+    for i in 1u64..=4096 {
+        let token_id = format!("{i:064x}");
+        let token_hash = protocol::sha256_hex_str(format!("mint-order-{i}").as_bytes());
+        let parentless = fencebuild::build_token_mint_op(
+            &admin_key,
+            &group_id,
+            &genesis.id,
+            &[],
+            &token_id,
+            &token_hash,
+            "order-test",
+            &[member_id.clone()],
+            &tools,
+            false,
+            None,
+        )
+        .unwrap();
+        let parented = fencebuild::build_token_mint_op(
+            &admin_key,
+            &group_id,
+            &genesis.id,
+            &[add.id.clone()],
+            &token_id,
+            &token_hash,
+            "order-test",
+            &[member_id.clone()],
+            &tools,
+            false,
+            None,
+        )
+        .unwrap();
+        if parentless.id < add.id && parented.id < add.id {
+            chosen = Some((token_id, token_hash, parentless, parented));
+            break;
+        }
+    }
+    let (token_id, token_hash, parentless, parented) =
+        chosen.expect("no adversarial token id found");
+    assert!(
+        parentless.id < add.id,
+        "setup: parentless mint must sort before member_add"
+    );
+    assert!(
+        parented.id < add.id,
+        "setup: parented mint must sort before member_add"
+    );
+
+    // Without the causal parent the reducer applies record-id order and sees the scoped device
+    // before its join: the mint is rejected `token_scope_not_member`.
+    let folded = fold_operations(
+        &genesis.snapshot,
+        &[invite.clone(), add.clone(), parentless.clone()],
+        NOW,
+        None,
+    )
+    .expect("fold parentless mint");
+    assert_eq!(
+        folded.rejected.get(&parentless.id).map(String::as_str),
+        Some("token_scope_not_member"),
+        "parentless mint unexpectedly resolved: rejected={:?} applied={:?}",
+        folded.rejected,
+        folded.applied
+    );
+    assert!(
+        folded.tokens.is_empty(),
+        "parentless mint created a token: {:?}",
+        folded.tokens
+    );
+
+    // With the `member_add` parent the mint folds after the join regardless of its record id.
+    let folded = fold_operations(
+        &genesis.snapshot,
+        &[invite.clone(), add.clone(), parented.clone()],
+        NOW,
+        None,
+    )
+    .expect("fold parented mint");
+    assert!(
+        folded.rejected.is_empty(),
+        "parented mint rejected: {:?}",
+        folded.rejected
+    );
+    assert!(
+        folded.applied.contains(&parented.id),
+        "parented mint not applied: {:?}",
+        folded.applied
+    );
+    assert!(
+        folded
+            .tokens
+            .iter()
+            .any(|token| token.id == token_id && token.token_hash == token_hash),
+        "parented mint did not create the scoped token: {:?}",
+        folded.tokens
+    );
+
+    // A compact fence carrying the same operations validates in strict fold order and keeps the
+    // token; the parented mint folds after the join even though its id sorts first.
+    let mut ledger = Ledger::new(genesis).unwrap();
+    ledger.insert_op(invite).unwrap();
+    ledger.insert_op(add).unwrap();
+    ledger.insert_op(parented).unwrap();
+    let mut fence = fencebuild::build_fence_proposal(
+        &ledger,
+        &admin_key,
+        NOW,
+        &fencebuild::FenceChange::Compact,
+    )
+    .expect("compact fence over joined member token");
+    fencebuild::sign_fence_admin(&mut fence, &admin_key).unwrap();
+    ledger.insert_fence(fence.clone()).unwrap();
+    let resolved = ledger.resolve().expect("resolve compact fence");
+    assert_eq!(
+        resolved.head.id, fence.id,
+        "compact fence was not applied: {:?}",
+        resolved.head.reason
+    );
+    assert!(
+        resolved
+            .head
+            .snapshot
+            .tokens
+            .iter()
+            .any(|token| token.id == token_id),
+        "compact fence dropped the fresh member's token: {:?}",
+        resolved.head.snapshot.tokens
+    );
 }

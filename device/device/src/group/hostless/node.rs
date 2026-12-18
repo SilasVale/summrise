@@ -2086,7 +2086,7 @@ impl HostlessNode {
         ensure_live_op_room(&live)?;
         // B7: cite the live `member_add` that admitted this device so leaving right after joining
         // applies after the add regardless of record-id order.
-        let parents = member_add_parents_for(&ledger, &live, &self.device_id);
+        let parents = member_add_parents_for(&ledger, &live, [self.device_id.as_str()]);
         let op = fencebuild::build_leave_op(
             &self.signing_key,
             ledger.group_id(),
@@ -2183,7 +2183,7 @@ impl HostlessNode {
         // B7: cite the target's live `member_add` so removing a member right after they joined
         // applies after the add regardless of record-id order; a member already folded into the
         // fence snapshot needs no parent.
-        let parents = member_add_parents_for(&ledger, &live, target);
+        let parents = member_add_parents_for(&ledger, &live, [target]);
         let op = fencebuild::build_member_remove_op(
             &self.signing_key,
             ledger.group_id(),
@@ -3695,11 +3695,16 @@ impl HostlessNode {
         let token = format!("srm_{}", fencebuild::random_hex_32());
         let token_hash = protocol::sha256_hex_str(token.as_bytes());
         let token_id = fencebuild::random_hex_32();
+        // The reducer validates `token_mint` device_ids against `work.members`, so a mint scoped to
+        // a member who joined in the current fence context must be causally after that member's
+        // `member_add`. Without the parent, the random mint record id can sort before the add and
+        // the mint is refused `token_scope_not_member` (mapped to `invalid_token`).
+        let parents = member_add_parents_for(&ledger, &live, device_ids.iter().map(String::as_str));
         let op = fencebuild::build_token_mint_op(
             &self.signing_key,
             ledger.group_id(),
             &live.head.id,
-            &[],
+            &parents,
             &token_id,
             &token_hash,
             &name,
@@ -5979,17 +5984,27 @@ fn removal_parents_for(ledger: &Ledger, live: &Live, target: &str) -> Vec<String
     parents
 }
 
-/// Causal parents for a member removal or leave: every live `member_add` that admitted `target`
-/// in the current fence context. Citing them orders the removal after the join regardless of
-/// record-id order (B7); a device already present in the fence snapshot needs no parent.
-fn member_add_parents_for(ledger: &Ledger, live: &Live, target: &str) -> Vec<String> {
+/// Causal parents for operations validated against current membership (member removal/leave and
+/// token minting): every live `member_add` that admitted one of `targets` in the current fence
+/// context. Citing them orders the dependent operation after the join regardless of record-id
+/// order (B7 and token-scope minting); a device already present in the fence snapshot needs no
+/// parent.
+fn member_add_parents_for<'a>(
+    ledger: &Ledger,
+    live: &Live,
+    targets: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let targets: BTreeSet<&str> = targets.into_iter().collect();
+    if targets.is_empty() {
+        return Vec::new();
+    }
     let applied: BTreeSet<&str> = live.applied_ops.iter().map(String::as_str).collect();
     let mut parents: Vec<String> = ledger
         .ops()
         .into_iter()
         .filter(|op| {
             applied.contains(op.id.as_str())
-                && op.author == target
+                && targets.contains(op.author.as_str())
                 && op.payload.get("kind").and_then(Value::as_str) == Some("member_add")
         })
         .map(|op| op.id)
