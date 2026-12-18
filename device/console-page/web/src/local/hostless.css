@@ -1,0 +1,353 @@
+/*
+ * Hostless group panel additions (slice 4): warnings, inline field errors, invite and proposal
+ * lists, recovery steps and blobs, copy buttons and empty/result blocks. Uses only the palette
+ * tokens `local.css` already defines (--lf-*), so the page's existing contrast pairs carry over;
+ * no new palette values are introduced here.
+ */
+
+/* ── Shared blocks ────────────────────────────────────────────────────────────────────────── */
+
+.lf-group-error p {
+  margin: 0;
+}
+.lf-group-error {
+  align-items: flex-start;
+}
+.lf-error-actions {
+  flex-shrink: 0;
+}
+
+.lf-warning {
+  display: grid;
+  gap: 4px;
+  padding: 9px 12px;
+  border: 1px solid #f2dfb8;
+  border-radius: 8px;
+  background: var(--lf-warn-soft);
+  color: var(--lf-warn-text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.lf-warning strong {
+  font-weight: 650;
+}
+.lf-warning code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.lf-field-error {
+  margin: 0;
+  color: var(--lf-danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.lf-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lf-link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--lf-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.lf-link-button:hover {
+  color: var(--lf-ink);
+}
+.lf-link-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+.lf-result-block {
+  display: grid;
+  gap: 6px;
+  padding: 11px 12px;
+  border: 1px solid var(--lf-line);
+  border-radius: 10px;
+  background: var(--lf-surface);
+}
+.lf-result-block h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+.lf-result-block .lf-muted {
+  margin: 0;
+}
+
+.lf-anchor-note {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--lf-line);
+  border-radius: 10px;
+  background: var(--lf-surface);
+}
+.lf-anchor-note code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.lf-anchor-facts {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ── Conflict / deadlock ──────────────────────────────────────────────────────────────────── */
+
+.lf-conflict {
+  padding: 12px;
+  border: 1px solid #f2dfb8;
+  border-radius: 10px;
+  background: var(--lf-warn-soft);
+}
+.lf-conflict h3 {
+  color: var(--lf-warn-text);
+}
+.lf-conflict .lf-facts dt {
+  color: var(--lf-warn-text);
+}
+.lf-conflict .lf-facts dd {
+  color: var(--lf-ink);
+}
+
+.lf-candidate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.lf-candidate-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border: 1px solid var(--lf-line);
+  border-radius: 8px;
+  background: var(--lf-bg);
+  font-size: 12px;
+}
+.lf-candidate-list code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* ── Invites ──────────────────────────────────────────────────────────────────────────────── */
+
+.lf-invites,
+.lf-proposals,
+.lf-recovery {
+  display: grid;
+  gap: 11px;
+  min-width: 0;
+}
+.lf-invites h3,
+.lf-proposals h3,
+.lf-recovery h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.lf-invite-created {
+  gap: 9px;
+}
+.lf-facts-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lf-hints {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px dashed var(--lf-line-strong);
+  border-radius: 10px;
+  background: var(--lf-bg);
+}
+.lf-hints h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+.lf-hint-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.lf-hint-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.lf-hint-list code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.lf-invite-list,
+.lf-proposal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.lf-invite-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border: 1px solid var(--lf-line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.lf-invite-list code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.lf-invite-closed {
+  font-size: 12px;
+  color: var(--lf-muted);
+}
+.lf-invite-closed summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+.lf-invite-closed .lf-invite-list {
+  margin-top: 5px;
+}
+
+/* ── Proposals / acceptance ───────────────────────────────────────────────────────────────── */
+
+.lf-acceptance {
+  padding: 11px 12px;
+  border: 1px solid var(--lf-line);
+  border-radius: 10px;
+  background: var(--lf-surface);
+}
+.lf-acceptance h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.lf-proposal {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--lf-line);
+  border-radius: 10px;
+  background: var(--lf-bg);
+}
+.lf-proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.lf-proposal-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+/* ── Recovery ─────────────────────────────────────────────────────────────────────────────── */
+
+.lf-step-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 13px;
+}
+.lf-step-list > li {
+  display: grid;
+  gap: 6px;
+  padding-left: 2px;
+}
+.lf-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.lf-blob {
+  width: 100%;
+  min-height: 68px;
+  padding: 8px 10px;
+  border: 1px solid var(--lf-line-strong);
+  border-radius: 8px;
+  background: var(--lf-bg);
+  color: var(--lf-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+.lf-blob:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.lf-group-panel .lf-blob:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.lf-import-form {
+  max-width: 520px;
+}
+
+.lf-recovery-pending {
+  border-color: var(--lf-line-strong);
+  background: var(--lf-surface);
+}
+
+/* ── Small member/panel helpers ───────────────────────────────────────────────────────────── */
+
+.lf-member-id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--lf-muted);
+}
+
+.lf-group-panel .lf-panel-actions {
+  row-gap: 7px;
+}
+
+@media (max-width: 640px) {
+  .lf-step-head {
+    align-items: flex-start;
+  }
+  .lf-proposal-head {
+    align-items: flex-start;
+  }
+}
