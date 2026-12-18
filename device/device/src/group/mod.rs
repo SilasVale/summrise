@@ -26,6 +26,8 @@
 mod adapter;
 /// Hostless group state core (slice 1; not yet wired into the runtime).
 pub mod fence;
+/// Hostless membership and peer transport (slice 2).
+pub mod hostless;
 pub mod hook;
 pub mod host;
 pub mod proto;

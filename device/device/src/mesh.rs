@@ -1317,6 +1317,14 @@ async fn answer_group_frame(peer: &str, payload: &Value) -> Value {
     reply
 }
 
+/// Dispatch one hostless group frame to the process-level hostless node. The peer is the
+/// mesh-authenticated channel identity; a device with no installed hostless node answers a
+/// closed `hostless_unavailable` envelope. Never touches streams, `remote::admit`, the MCP
+/// server, the audit log or the legacy group host.
+async fn answer_hostless_frame(peer: &str, payload: &Value) -> Value {
+    crate::group::hostless::handle_mesh_frame(peer, payload).await
+}
+
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
 ///
 /// `device_id` is the id a frame's grant must name: this device's peer id.
@@ -1380,6 +1388,26 @@ async fn handle_channel(
     while let Ok(frame) = recv_half.recv_frame().await {
         producers.retain(|_, (handle, _)| !handle.is_finished());
         match frame.kind {
+            // Hostless group RPC rides the mesh in its own namespace
+            // (`{"hostless":{"op","params","id"}}`), beside the legacy host bridge. The single
+            // top-level `hostless` key decides; a hostless frame never reaches stream/MCP
+            // admission or the legacy `{"group":...}` host. The peer is the channel's
+            // authenticated identity, never a payload field.
+            Kind::Req if crate::group::hostless::protocol::is_hostless_payload(&frame.payload) => {
+                let payload = frame.payload.clone();
+                let frame_id = frame.id;
+                let peer = peer.clone();
+                let send = Arc::clone(&send);
+                tokio::spawn(async move {
+                    let reply = answer_hostless_frame(&peer, &payload).await;
+                    let response = Frame {
+                        kind: Kind::Res,
+                        id: frame_id,
+                        payload: reply,
+                    };
+                    let _ = send.lock().await.send_frame(&response).await;
+                });
+            }
             // Group control RPC rides the mesh in its own namespace. The top-level `group`
             // key decides, and it is checked first: a group frame (including a malformed or
             // mixed one) is answered here and never reaches stream/MCP admission, the audit
