@@ -146,15 +146,31 @@ impl Holder {
     /// Hostless page and fleet-token holders already carry their caller in `token_id`; every other
     /// door keeps its legacy identity (`install`, `panel`, `console:operator`, `token:<id>`,
     /// `grant`, `mesh`).
+    ///
+    /// Only a **full** fleet-token composite (`token:<nonempty record_id>:<nonempty caller>`) keeps
+    /// the raw composite identity. A legacy console token id that merely starts with `token:`
+    /// (`token:`, `token:x:`) is not a hostless holder and keeps the legacy `token:<id>` identity
+    /// (`token:token:`, `token:token:x:`), so it can never be mistaken for a composite caller.
     pub fn identity(&self) -> String {
         match self.token_id.as_deref() {
             Some(id) if matches!(self.kind, HolderKind::Page) => id.to_owned(),
-            Some(id) if matches!(self.kind, HolderKind::Token) && id.starts_with("token:") => {
+            Some(id) if matches!(self.kind, HolderKind::Token) && Self::is_token_composite(id) => {
                 id.to_owned()
             }
             Some(id) => format!("{}:{id}", self.kind.as_str()),
             None => self.kind.as_str().to_owned(),
         }
+    }
+
+    /// Whether a token id has the full hostless composite shape
+    /// `token:<nonempty record_id>:<nonempty caller_device_id>`.
+    ///
+    /// The direct path's parser validates the same shape before minting a composite holder; a
+    /// legacy console token id that merely starts with `token:` is not one.
+    fn is_token_composite(id: &str) -> bool {
+        id.strip_prefix("token:")
+            .and_then(|rest| rest.rsplit_once(':'))
+            .is_some_and(|(record_id, caller)| !record_id.is_empty() && !caller.is_empty())
     }
 
     /// The caller device id a hostless holder is bound to, when it is one.
@@ -170,10 +186,9 @@ impl Holder {
             HolderKind::Token => self
                 .token_id
                 .as_deref()
-                .and_then(|id| id.strip_prefix("token:"))
-                .and_then(|rest| rest.rsplit_once(':'))
-                .map(|(_, caller)| caller)
-                .filter(|caller| !caller.is_empty()),
+                .filter(|id| Self::is_token_composite(id))
+                .and_then(|id| id.rsplit_once(':'))
+                .map(|(_, caller)| caller),
             _ => None,
         }
     }
@@ -200,12 +215,12 @@ impl Holder {
             return None;
         }
         let id = self.token_id.as_deref()?;
-        match id.strip_prefix("token:") {
-            Some(rest) => rest
-                .rsplit_once(':')
+        if Self::is_token_composite(id) {
+            id.strip_prefix("token:")
+                .and_then(|rest| rest.rsplit_once(':'))
                 .map(|(token_id, _)| token_id)
-                .filter(|token_id| !token_id.is_empty()),
-            None => Some(id),
+        } else {
+            Some(id)
         }
     }
 
@@ -371,6 +386,62 @@ mod tests {
         assert_ne!(
             Holder::direct_token("page", &caller),
             Holder::page(&caller, &"b".repeat(32))
+        );
+    }
+
+    #[test]
+    fn a_malformed_token_composite_keeps_the_legacy_identity() {
+        // A legacy console token id that merely starts with `token:` is not a hostless composite:
+        // only `token:<nonempty record>:<nonempty caller>` is one. Malformed ids fall back to the
+        // legacy `token:<id>` identity and bind to no caller.
+        let real_caller = "c".repeat(64);
+        for malformed in ["token:", "token:x:", "token::caller", "token::"] {
+            let legacy = Holder {
+                kind: HolderKind::Token,
+                token_id: Some(malformed.to_owned()),
+            };
+            assert_eq!(
+                legacy.identity(),
+                format!("token:{malformed}"),
+                "a malformed composite keeps the legacy identity"
+            );
+            assert_eq!(
+                legacy.caller_device_id(),
+                None,
+                "{malformed} binds to no caller"
+            );
+            assert_eq!(
+                legacy.token_record_id(),
+                Some(malformed),
+                "{malformed} is its own record id"
+            );
+            assert_ne!(
+                legacy.identity(),
+                Holder::direct_token("token", &real_caller).identity(),
+                "a legacy token id never collides with a full composite"
+            );
+        }
+        // The full composite shape keeps its raw identity and its caller.
+        let caller = "a".repeat(64);
+        let direct = Holder::direct_token("tok-9", &caller);
+        assert_eq!(direct.identity(), format!("token:tok-9:{caller}"));
+        assert_eq!(direct.caller_device_id(), Some(caller.as_str()));
+        assert_eq!(direct.token_record_id(), Some("tok-9"));
+        // A composite with a record id that itself contains a colon still keeps the caller last.
+        let second_caller = "b".repeat(64);
+        let colon_record = Holder::direct_token("tok:9", &second_caller);
+        assert_eq!(
+            colon_record.identity(),
+            format!("token:tok:9:{second_caller}")
+        );
+        assert_eq!(
+            colon_record.token_record_id(),
+            Some("tok:9"),
+            "the caller is the rightmost field"
+        );
+        assert_eq!(
+            colon_record.caller_device_id(),
+            Some(second_caller.as_str())
         );
     }
 

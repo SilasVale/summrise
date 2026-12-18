@@ -67,11 +67,10 @@ fn working(txns: &TxnRegistry, tool: &str, id: &TxnId) -> Result<Txn, ToolError>
         ));
     };
     if txn.state().is_ended() {
-        return Err(declined(
-            tool,
-            "txn_ended",
-            "that transaction has ended; begin a new one",
-        ));
+        // O9: the refusal names the next action, the same sentence `TxnError::Ended` carries in
+        // the gate (`txn_lifecycle.rs`): `txn.begin {session, purpose}` for session work, or the
+        // device-scope `txn.begin {purpose}` on the machine.
+        return Err(txn_error(tool, summrise_core::txn::TxnError::Ended));
     }
     Ok(txn)
 }

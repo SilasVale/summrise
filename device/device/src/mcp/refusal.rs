@@ -248,8 +248,8 @@ impl RefusalLimiter {
                 .min_by_key(|(_, bucket)| bucket.window_start_ms)
                 .map(|(key, _)| key.clone())
             {
-                if let Some(bucket) = inner.remove(&oldest) {
-                    if let Some(row) = self.flush(&bucket, now_ms) {
+                if let Some(mut bucket) = inner.remove(&oldest) {
+                    if let Some(row) = self.flush(&mut bucket, now_ms) {
                         aggregates.push(row);
                     }
                 }
@@ -307,10 +307,16 @@ impl RefusalLimiter {
     }
 
     /// Turn a bucket's pending suppressions into one aggregate row (and reset the counter).
-    fn flush(&self, bucket: &Bucket, now_ms: i64) -> Option<RefusalAggregateRow> {
+    ///
+    /// Resetting the counter is what keeps the aggregate bounded: the first 16 suppressions of a
+    /// storm become one row, the next 16 another, and the rest wait for the window to roll or the
+    /// bucket to be evicted — never one row per suppressed call.
+    fn flush(&self, bucket: &mut Bucket, now_ms: i64) -> Option<RefusalAggregateRow> {
         if bucket.suppressed == 0 {
             return None;
         }
+        let count = bucket.suppressed;
+        bucket.suppressed = 0;
         let window_ms = self.limits.window_ms.max(0) as u64;
         Some(RefusalAggregateRow {
             ts_ms: now_ms,
@@ -323,7 +329,7 @@ impl RefusalLimiter {
             },
             tool: String::new(),
             reason: bucket.last_reason,
-            count: bucket.suppressed,
+            count,
             window_ms,
             retry_after_ms: self.retry_after(bucket, now_ms),
             holder_kind: bucket.facts.holder_kind,
@@ -463,14 +469,25 @@ mod tests {
         let k = key(&caller, "terminal.read");
         let mut now = 0i64;
         for _ in 0..6 {
-            let _ = limiter.check(&k, now);
-            let _ = limiter.record_refusal(
-                &k,
-                "session_not_owned",
-                facts(&caller, &"d".repeat(32)),
-                "group",
-                now,
-            );
+            // Mirror `execute_call`: `record_refusal` is only reached by a call the limiter let
+            // through (`check` answered `Allow`) and that the gate then refused. A call `check`
+            // short-circuits as `RateLimited` returns before dispatch and records nothing — so a
+            // suppressed call counts once, not twice.
+            match limiter.check(&k, now) {
+                RefusalCheck::Allow { aggregates } => {
+                    assert!(aggregates.is_empty(), "nothing is due yet: {aggregates:?}");
+                    let _ = limiter.record_refusal(
+                        &k,
+                        "session_not_owned",
+                        facts(&caller, &"d".repeat(32)),
+                        "group",
+                        now,
+                    );
+                }
+                RefusalCheck::RateLimited { aggregates, .. } => {
+                    assert!(aggregates.is_empty(), "nothing is due yet: {aggregates:?}");
+                }
+            }
             now += 10;
         }
         // Budget 2 audited; 4 suppressed in the window. After the window rolls, the next check

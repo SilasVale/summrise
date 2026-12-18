@@ -553,34 +553,86 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
         );
     }
 
-    // The audit log is bounded: exactly five audited refusal pairs for `terminal.read` from
-    // install in this window, plus at least one folded aggregate row — never 35 pairs.
+    // The audit log is bounded by the budget, not by the number of calls: the storm's first 16
+    // suppressions fold into ONE aggregate row (the remaining 12 stay pending in the bounded
+    // bucket); only the five budgeted refusals write deny begin/end pairs. A rate-limited answer
+    // short-circuits before dispatch, so it never writes a per-call pair.
     let lines = audit_lines_of(&config);
-    let read_begins = lines
+    let read_begins: Vec<&Value> = lines
         .iter()
         .filter(|line| line["event"] == "begin" && line["tool"] == "terminal.read")
+        .collect();
+    let denied_begins = read_begins
+        .iter()
+        .filter(|line| line["decision"] == "deny")
         .count();
     assert_eq!(
-        read_begins, 5,
-        "only the budgeted refusals write begin/end pairs: {lines:?}"
+        denied_begins, 5,
+        "only the five budgeted refusals write deny begin/end pairs: {lines:?}"
+    );
+    assert_eq!(
+        read_begins.len(),
+        6,
+        "five refused reads + the legitimate read taken while under budget: {lines:?}"
+    );
+    let legit_begin = read_begins
+        .iter()
+        .find(|line| line["decision"] == "allow")
+        .unwrap_or_else(|| panic!("the legitimate read's begin row is in {lines:?}"));
+    assert_eq!(
+        legit_begin["session"],
+        own_session.as_str(),
+        "{legit_begin}"
+    );
+    assert_eq!(legit_begin["holder_kind"], "install", "{legit_begin}");
+    let legit_end = lines
+        .iter()
+        .find(|line| line["event"] == "end" && line["id"] == legit_begin["id"])
+        .expect("the legitimate read's end row");
+    assert_eq!(legit_end["ok"], true, "{legit_end}");
+    assert_eq!(legit_end["result"], "ok", "{legit_end}");
+    assert!(
+        legit_end.get("error_kind").is_none(),
+        "the legitimate read is not a refusal: {legit_end}"
+    );
+    let refusal_ends: Vec<&Value> = lines
+        .iter()
+        .filter(|line| {
+            line["event"] == "end"
+                && line["tool"] == "terminal.read"
+                && line["error_kind"] == "session_not_owned"
+        })
+        .collect();
+    assert_eq!(
+        refusal_ends.len(),
+        5,
+        "the five budgeted refusals are the only refused reads audited: {lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| { line["event"] == "end" && line["error_kind"] == "rate_limited" }),
+        "rate-limited answers short-circuit before dispatch: no per-call audit pair: {lines:?}"
     );
     let aggregates: Vec<&Value> = lines
         .iter()
         .filter(|line| line["event"] == "refusal.aggregate")
         .collect();
-    assert!(
-        !aggregates.is_empty(),
-        "suppressed refusals are folded into an aggregate row: {lines:?}"
+    assert_eq!(
+        aggregates.len(),
+        1,
+        "28 suppressed refusals fold into one batch of 16 now (12 stay pending in the bounded bucket) — never one row per call: {aggregates:?}"
     );
     let total_folded: u64 = aggregates
         .iter()
         .filter_map(|row| row["count"].as_u64())
         .sum();
-    assert!(
-        total_folded >= 16,
-        "the aggregate row counts the suppressed storm: {aggregates:?}"
+    assert_eq!(
+        total_folded, 16,
+        "the aggregate row folds exactly one batch: {aggregates:?}"
     );
     for row in &aggregates {
+        assert_eq!(row["count"], 16, "one batch per row: {row}");
         assert_eq!(row["tool"], "terminal.read", "{row}");
         assert_eq!(row["reason"], "session_not_owned", "{row}");
         assert_eq!(row["holder_kind"], "install", "{row}");
@@ -590,21 +642,13 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
             "an aggregate row carries no payload: {row}"
         );
     }
-    let refusal_lines = lines
+    let terminal_read_lines = lines
         .iter()
-        .filter(|line| {
-            (line["event"] == "begin" && line["tool"] == "terminal.read")
-                || (line["event"] == "end"
-                    && matches!(
-                        line["error_kind"].as_str(),
-                        Some("session_not_owned" | "rate_limited")
-                    ))
-                || line["event"] == "refusal.aggregate"
-        })
+        .filter(|line| line["event"] != "refusal.aggregate" && line["tool"] == "terminal.read")
         .count();
-    assert!(
-        refusal_lines <= 12,
-        "35 refused reads produce at most 5 pairs + aggregate rows, got {refusal_lines}: {lines:?}"
+    assert_eq!(
+        terminal_read_lines, 12,
+        "35 refused reads + 1 legitimate read produce 5 deny pairs + 1 allow pair (12 lines) + one aggregate row: {lines:?}"
     );
 
     // The storm did not throttle another caller on the same tool: the page owner still reads its
@@ -659,14 +703,15 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
         .as_str()
         .expect("a session id")
         .to_owned();
-    for tool in ["terminal.read", "terminal.screen"] {
-        let reply = call_as(
-            &server,
-            Caller::Owner,
-            tool,
+    for (tool, arguments) in [
+        (
+            "terminal.read",
             json!({ "id": install_session, "cursor": 0 }),
-        )
-        .await;
+        ),
+        // `terminal.screen` takes `{id, lines?}` and no `cursor`.
+        ("terminal.screen", json!({ "id": install_session })),
+    ] {
+        let reply = call_as(&server, Caller::Owner, tool, arguments).await;
         assert_eq!(
             reply["result"]["isError"], false,
             "the owner's diagnostic {tool} needs no transaction: {reply}"
@@ -713,14 +758,11 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
         .as_str()
         .expect("a session id")
         .to_owned();
-    for tool in ["terminal.read", "terminal.screen"] {
-        let reply = call_as(
-            &server,
-            page_caller,
-            tool,
-            json!({ "id": page_session, "cursor": 0 }),
-        )
-        .await;
+    for (tool, arguments) in [
+        ("terminal.read", json!({ "id": page_session, "cursor": 0 })),
+        ("terminal.screen", json!({ "id": page_session })),
+    ] {
+        let reply = call_as(&server, page_caller, tool, arguments).await;
         assert_eq!(
             reply["result"]["isError"], false,
             "the page owner's diagnostic {tool} needs no transaction: {reply}"
@@ -950,7 +992,11 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
     // The legacy install read: install holder, install credential, local scope, no caller device.
     let install_begin = lines
         .iter()
-        .find(|line| line["event"] == "begin" && line["tool"] == "terminal.read")
+        .find(|line| {
+            line["event"] == "begin"
+                && line["tool"] == "terminal.read"
+                && line["holder_kind"] == "install"
+        })
         .expect("the install read's begin");
     let install_end = lines
         .iter()
