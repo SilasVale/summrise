@@ -55,7 +55,7 @@ const CONFLICT = {
   ]
 };
 
-/** The canonical head fence the offline tools take (`anchor-prepare` / `anchor-sign --prev-fence`). */
+/** The display-only canonical head fence (`anchor-head --out` writes the same file); the CLI takes the chain proof. */
 const HEAD_FENCE = {
   id: FENCE_1,
   group_id: GROUP_ID,
@@ -148,13 +148,43 @@ describe("recovery facts and anchor", () => {
     expect(hook("[data-lf-recovery-head]")).toHaveTextContent("Local");
     expect(document.body.textContent).toMatch(/The page never holds the anchor private key\./);
     expect(document.body.textContent).toMatch(/Only an anchor-signed recovery change can resolve a deadlock or reset members and admins; admin quorum cannot rotate the anchor\./);
-    // The offline ceremony names the real producer/signer/verifier order; anchor-sign only signs.
+    // The offline ceremony names the real landed flags and the proof/blob flow; anchor-sign only signs.
     const text = document.body.textContent ?? "";
     for (const command of [ANCHOR_HEAD_COMMAND, ANCHOR_PREPARE_COMMAND, ANCHOR_SIGN_COMMAND, ANCHOR_VERIFY_COMMAND]) {
       expect(text).toContain(command);
     }
-    expect(hook("[data-lf-anchor-flow]")).toHaveTextContent(/anchor-head.*anchor-prepare.*anchor-sign.*anchor-verify/);
-    expect(hook("[data-lf-recovery-flow]")).toHaveTextContent(/anchor-prepare builds the unsigned recovery fence; anchor-sign only signs that prepared proposal; anchor-verify checks the signed fence/);
+    expect(ANCHOR_HEAD_COMMAND).toContain(
+      "anchor-head --data <synced-member-data> --out canonical-head.json --proof-out canonical-head-proof.json"
+    );
+    expect(ANCHOR_PREPARE_COMMAND).toContain(
+      "anchor-prepare --prev-fence canonical-head-proof.json --out recovery-proposal.json"
+    );
+    expect(ANCHOR_SIGN_COMMAND).toContain(
+      "anchor-sign --fence recovery-proposal.json --prev-fence canonical-head-proof.json --seed-file anchor.seed --out signed-recovery-fence.json"
+    );
+    expect(ANCHOR_VERIFY_COMMAND).toContain(
+      "anchor-verify --fence signed-recovery-fence.json --prev-fence canonical-head-proof.json --import-out recovery-import-wrapper.json --blob-out recovery-import.blob"
+    );
+    const anchorFlow = hook("[data-lf-anchor-flow]");
+    expect(anchorFlow).toHaveTextContent(/anchor-head --proof-out.*anchor-prepare.*anchor-sign.*anchor-verify/);
+    expect(anchorFlow).toHaveTextContent(/canonical-head\.json is display-only, not a chain proof/);
+    expect(anchorFlow).toHaveTextContent(/wrapper\/blob \(fresh or removed machine\)/);
+    const flow = hook("[data-lf-recovery-flow]");
+    expect(flow).toHaveTextContent(
+      /anchor-prepare builds the unsigned recovery fence from the chain proof; anchor-sign only signs that prepared proposal; anchor-verify checks the signed fence against the same chain proof and writes the import wrapper\/blob \(--import-out\/--blob-out\)/
+    );
+    expect(flow).toHaveTextContent(/A bare non-genesis canonical-head\.json is display-only and is refused as --prev-fence/);
+    expect(hook("[data-lf-recovery-prepare-hint]")).toHaveTextContent(/--members.*--admins.*--epoch.*--anchor-pubkey/);
+    expect(hook("[data-lf-recovery-prepare-hint]")).toHaveTextContent(/--allow-pending-acceptances/);
+    const importHint = hook("[data-lf-recovery-import-hint]");
+    expect(importHint).toHaveTextContent(/Existing-ledger member.*paste the plain signed fence JSON that anchor-sign wrote/);
+    expect(importHint).toHaveTextContent(/Fresh machine, or a last head that is not the recovery.s previous head: paste the proof wrapper JSON from anchor-verify --import-out/);
+    expect(screen.getByLabelText("Signed recovery change")).toHaveAttribute(
+      "placeholder",
+      "Paste the signed recovery fence JSON, the anchor-verify wrapper JSON, or a base64url blob"
+    );
+    expect(text).not.toMatch(/Copy the plain head JSON for anchor-prepare/);
+    expect(text).not.toMatch(/save it as canonical-head\.json for anchor-prepare/);
     expect(text).not.toMatch(/build and sign the recovery change/);
     expect(text).not.toMatch(/anchor-sign builds the fence/);
     expect(screen.getAllByRole("link", { name: /Offline anchor tool and runbook/ })[0].getAttribute("href")).toContain("QUICKSTART.md");
@@ -203,7 +233,7 @@ describe("recovery facts and anchor", () => {
     });
     await waitFor(() => expect(hook("[data-lf-recovery-needed='true']")).toHaveTextContent(/The admins needed for this change are lost or offline/));
     expect(document.body.textContent).toMatch(
-      /Export the canonical head JSON under Recovery, prepare and sign a recovery proposal offline with the anchor tools, and import the signed change\./
+      /Export the chain-proof recovery head under Recovery \(or run anchor-head --proof-out\), prepare and sign a recovery proposal offline with the anchor tools, and import the signed change\./
     );
   });
 
@@ -259,7 +289,7 @@ describe("recovery facts and anchor", () => {
 });
 
 describe("export the recovery head", () => {
-  it("exports the plain head fence JSON and the blob, offers copy and download, keeps it in memory only and logs nothing", async () => {
+  it("exports the chain-proof blob and the display-only head JSON, offers copy and download, keeps it in memory only and logs nothing", async () => {
     const clipboard = stubClipboard();
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -273,7 +303,8 @@ describe("export the recovery head", () => {
       await waitFor(() => expect(hook("[data-lf-recovery-exported]")).toBeInTheDocument());
       expect(calls.find((call) => call.url === "/api/group/recovery/export")?.body).toEqual({});
       expect(hook("[data-lf-recovery-exported]")).toHaveTextContent(/head 111111111111/);
-      // The plain canonical-head fence JSON is decoded from the blob for anchor-prepare / --prev-fence.
+      // The plain canonical-head fence JSON is decoded for display only (anchor-head --out writes the
+      // same file); the chain-proof blob is what anchor-prepare/sign/verify --prev-fence take.
       expect(hook("[data-lf-recovery-head-json]")).toHaveValue(EXPORTED_HEAD_JSON);
       expect(JSON.parse((hook("[data-lf-recovery-head-json]") as HTMLTextAreaElement).value)).toEqual(HEAD_FENCE);
       const download = hook("[data-lf-recovery-head-download]");
@@ -281,8 +312,20 @@ describe("export the recovery head", () => {
       expect(download.getAttribute("href")).toContain("data:application/json");
       expect(decodeURIComponent((download.getAttribute("href") ?? "").split(",")[1] ?? "")).toBe(EXPORTED_HEAD_JSON);
       expect(document.querySelector("[data-lf-recovery-blob]")).toHaveValue(EXPORTED.blob);
-      expect(document.body.textContent).toMatch(/Copy the plain head JSON for anchor-prepare\/anchor-sign/);
-      expect(document.body.textContent).toMatch(/Move this blob to the offline anchor medium/);
+      expect(document.body.textContent).toMatch(
+        /Move the chain-proof blob to the offline anchor medium as recovery-head\.blob for anchor-prepare\/anchor-sign\/anchor-verify --prev-fence/
+      );
+      expect(document.body.textContent).toMatch(/Plain head fence JSON — display only/);
+      expect(document.body.textContent).toMatch(
+        /It is not a chain proof; anchor-prepare \/ anchor-sign \/ anchor-verify refuse a bare non-genesis head as --prev-fence/
+      );
+      expect(document.body.textContent).toMatch(
+        /Chain-proof recovery_head blob — save it as recovery-head\.blob and pass it as --prev-fence to anchor-prepare \/ anchor-sign \/ anchor-verify/
+      );
+      const caveat = hook("[data-lf-recovery-ops-caveat]");
+      expect(caveat).toHaveTextContent(/Operation-carrying heads \(for example after a committed token revocation\): this page blob omits ops, so the anchor tools refuse it/);
+      expect(caveat).toHaveTextContent(/anchor-head --data <synced-member-data> --proof-out canonical-head-proof\.json/);
+      expect(caveat).toHaveTextContent(/A machine with no ledger yet also needs the ledger first before it can import a recovery after a revocation/);
       fireEvent.click(screen.getByRole("button", { name: "Copy head JSON" }));
       await waitFor(() => expect(clipboard.written).toEqual([EXPORTED_HEAD_JSON]));
       fireEvent.click(screen.getByRole("button", { name: "Copy head blob" }));
@@ -341,7 +384,7 @@ describe("export the recovery head", () => {
     const { fetchFn } = recoveryRoutes(view, { "POST /api/group/recovery/export": () => reply(200, { ...EXPORTED, head: { ...HEAD, verified: false } }) });
     renderPanel({ view: "recovery", status: removedStatus(), fetchFn });
     await waitFor(() => expect(hook("[data-lf-recovery-head-state]")).toHaveTextContent("Not verified"));
-    expect(hook("[data-lf-warning='recovery-stale-head']")).toHaveTextContent(/Recovered from a removed or offline device: import the canonical head from an honest member first — a stale prev_fence is invalid/);
+    expect(hook("[data-lf-warning='recovery-stale-head']")).toHaveTextContent(/Recovered from a removed or offline device: import the canonical head and its chain proof from an honest member first — a stale prev_fence is invalid/);
     expect(hook("[data-lf-recovery-not-joined]")).toHaveTextContent(/This machine was removed from the group\. Local data is kept\./);
     expect(hook("[data-lf-recovery-export]")).toBeEnabled();
     fireEvent.click(hook("[data-lf-recovery-export]"));
@@ -432,7 +475,7 @@ describe("import a signed recovery change", () => {
     ["{not json", /looks like JSON but is not valid JSON/],
     ['{"hello":"world"}', /not a signed recovery fence/],
     ['{"fence":{"bad":"shape"}}', /not a signed recovery fence/],
-    ["not a recovery blob!", /neither a signed recovery fence JSON nor a base64url recovery blob/]
+    ["not a recovery blob!", /neither a signed recovery fence JSON, a proof wrapper, nor a base64url recovery blob/]
   ])("refuses malformed recovery input %s locally and posts nothing", async (value, pattern) => {
     const { fetchFn, calls } = recoveryRoutes(BASE_VIEW);
     renderPanel({ view: "recovery", status: ADMIN, fetchFn });
@@ -456,7 +499,7 @@ describe("import a signed recovery change", () => {
     fireEvent.click(hook("[data-lf-recovery-import]"));
     await waitFor(() =>
       expect(hook("[data-lf-group-error='recovery-error']")).toHaveTextContent(
-        /This machine has no group state yet, so a raw signed fence alone cannot be verified here\. Paste the base64url recovery blob that carries the chain proof from the anchor operator, or join with a fresh invite\. Nothing was applied\./
+        /This machine has no group state yet, so a raw signed fence alone cannot be verified here\. Paste the proof wrapper or base64url blob that anchor-verify --import-out\/--blob-out wrote \(after an operation-carrying head, this machine needs the ledger first\), or join with a fresh invite\. Nothing was applied\./
       )
     );
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -542,7 +585,7 @@ describe("import a signed recovery change", () => {
     renderPanel({ view: "recovery", status: ADMIN, fetchFn });
     fireEvent.change(screen.getByLabelText("Signed recovery change"), { target: { value: "c2lnbmVk" } });
     fireEvent.click(hook("[data-lf-recovery-import]"));
-    await waitFor(() => expect(hook("[data-lf-group-error='recovery-error']")).toHaveTextContent(/based on an older group state, not the current canonical head\. Export a fresh head from an honest member and sign it again\./));
+    await waitFor(() => expect(hook("[data-lf-group-error='recovery-error']")).toHaveTextContent(/based on an older group state, not the current canonical head\. Export a fresh chain proof from an honest member \(anchor-head --proof-out\) and prepare and sign it again\./));
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(document.querySelector("[data-lf-recovery-result]")).toBeNull();
   });

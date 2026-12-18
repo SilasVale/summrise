@@ -893,7 +893,7 @@ describe("hostless action adapters", () => {
     expect(importFn).not.toHaveBeenCalled();
   });
 
-  it("decodes an export blob into the plain canonical-head fence JSON the CLI takes", () => {
+  it("decodes an export blob into the display-only plain canonical-head fence JSON", () => {
     const fence = { id: FENCE, group_id: PEER, generation: 4, snapshot: { epoch: 2, name: "home", members: [DEVICE] } };
     const envelope = { v: 1, kind: "recovery_head", fence, genesis: { id: "0".repeat(64) }, fences: [], created_ms: 1 };
     const blob = Buffer.from(JSON.stringify(envelope)).toString("base64url");

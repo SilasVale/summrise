@@ -1180,11 +1180,12 @@ export type RecoveryImportEncoding =
  * Normalize what the operator pastes into the Recovery import sheet into the `{blob}` body the
  * node's `/api/group/recovery/import` decodes.
  *
- * `anchor-sign` writes a plain signed recovery fence JSON; the node expects base64url JSON (or a
- * raw JSON body). The minimal compatible path is to UTF-8/base64url-encode a JSON fence here, so
- * the wire body stays `{blob}` for every build. A recovery wrapper that already carries the chain
- * proof (`{fence, genesis, fences}`) is encoded the same way, and a blob the operator already has
- * is sent through unchanged. Malformed input is refused locally with a named sentence.
+ * `anchor-sign` writes a plain signed recovery fence JSON that a member already holding the ledger
+ * can import; `anchor-verify --import-out`/`--blob-out` writes the `{fence, genesis, fences[, ops]}`
+ * proof wrapper/blob a fresh or removed machine needs. The node expects base64url JSON (or a raw
+ * JSON body); the minimal compatible path is to UTF-8/base64url-encode JSON here, so the wire body
+ * stays `{blob}` for every build. A blob the operator already has is sent through unchanged.
+ * Malformed input is refused locally with a named sentence.
  */
 export function encodeRecoveryImport(input: string): RecoveryImportEncoding {
   const text = input.trim();
@@ -1223,8 +1224,9 @@ export type RecoveryHeadJson =
 
 /**
  * Decode the `recovery_head` export blob into the plain canonical-head fence JSON that
- * `anchor-sign --prev-fence` and `anchor-prepare` take. The page only decodes public data; the
- * anchor seed never enters this path.
+ * `anchor-head --out` also writes. That bare head is display-only: the anchor tools take the
+ * chain-proof blob itself (or `anchor-head --proof-out` / `--data`). The page only decodes public
+ * data; the anchor seed never enters this path.
  */
 export function recoveryHeadJsonFromBlob(blob: string): RecoveryHeadJson {
   const text = base64UrlDecodeUtf8(blob);

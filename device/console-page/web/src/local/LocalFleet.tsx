@@ -705,9 +705,9 @@ function recoveryReasonSentence(reason: string | null): string {
     case "admin_conflict":
       return "Two valid admin changes at the same generation conflict, so admin changes are paused at the previous group state. Only an anchor-signed recovery change resolves it.";
     case "anchor_required":
-      return "This admin change needs the offline recovery anchor. Export the recovery head, sign it with the anchor key offline, and import the signed change.";
+      return "This admin change needs the offline recovery anchor. Export the chain-proof recovery head under Recovery (or run anchor-head --proof-out), prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.";
     case "lost_admin":
-      return "The admins needed for this change are lost or offline. Export the recovery head, sign it with the anchor key offline, and import the signed change.";
+      return "The admins needed for this change are lost or offline. Export the chain-proof recovery head under Recovery (or run anchor-head --proof-out), prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.";
     default:
       return "The group needs an anchor-signed recovery change before admin changes can continue.";
   }
@@ -941,7 +941,7 @@ export function LocalOverview({
               </p>
               <p className="lf-warning" data-lf-anchor-missing={!status.anchor.configured ? "true" : "false"}>
                 {status.anchor.configured
-                  ? "Only a recovery change signed with the offline anchor resolves this conflict: export the recovery head, sign it with the anchor key offline, and import the signed change."
+                  ? "Only a recovery change signed with the offline anchor resolves this conflict: export the chain-proof recovery head (or run anchor-head --proof-out), prepare and sign a recovery proposal offline, and import the signed change."
                   : "No recovery anchor is on record for this group, so the anchor cannot resolve this conflict — restore from backup or create a new group."}
               </p>
             </>

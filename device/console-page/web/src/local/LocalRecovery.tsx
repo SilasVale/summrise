@@ -2,12 +2,13 @@
  * The Recovery panel: anchor facts, the canonical head, the offline signing steps, signed-change
  * import and acceptance. Also the deadlock explanation and the "not in the recovered set" state.
  *
- * The page only ever carries public data: the anchor public key/fingerprint, the plain canonical
- * head JSON and its base64url blob for the offline anchor medium, and the signed recovery change
- * to import (either the plain signed fence JSON or a base64url blob). The anchor private key never
- * enters this page, this device's storage or any request; preparing, signing and verifying happen
- * on the offline medium with the slice-5 offline anchor tooling (`anchor-head` → `anchor-prepare`
- * → `anchor-sign` → `anchor-verify`).
+ * The page only ever carries public data: the anchor public key/fingerprint, the chain-proof
+ * `recovery_head` blob for the offline anchor medium (plus the display-only plain head fence
+ * JSON), and the signed recovery change to import (raw signed fence JSON, the `anchor-verify`
+ * proof wrapper, or a base64url blob). The anchor private key never enters this page, this
+ * device's storage or any request; preparing, signing and verifying happen on the offline medium
+ * with the slice-5 offline anchor tooling (`anchor-head --proof-out` → `anchor-prepare` →
+ * `anchor-sign` → `anchor-verify`).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FetchLike } from "../localApi";
@@ -168,7 +169,7 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
       const decoded = recoveryHeadJsonFromBlob(result.value.blob);
       setExportedHead(decoded.ok ? { json: decoded.json, error: null } : { json: "", error: decoded.message });
       runner.setNotice(
-        "Recovery head exported. Copy the plain head JSON for anchor-prepare/anchor-sign, or move the blob to the offline anchor medium; sign it there, then import the signed change below."
+        "Recovery head exported. Move the chain-proof blob to the offline anchor medium as recovery-head.blob for anchor-prepare/anchor-sign/anchor-verify --prev-fence (or use anchor-head --proof-out); sign it there, then import the signed change below."
       );
     });
   };
@@ -317,18 +318,18 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
         </dl>
         {!head.verified && (
           <Warning testId="recovery-stale-head">
-            Recovered from a removed or offline device: import the canonical head from an honest
-            member first — a stale <code>prev_fence</code> is invalid. Exporting here is allowed, but
-            sign only a head an honest member confirmed.
+            Recovered from a removed or offline device: import the canonical head and its chain
+            proof from an honest member first — a stale <code>prev_fence</code> is invalid. Exporting
+            here is allowed, but sign only a head an honest member confirmed.
           </Warning>
         )}
         {!joined && (
           <p className="lf-muted" data-lf-recovery-not-joined="true">
             {status.removed
-              ? "This machine was removed from the group. Local data is kept. A signed recovery change can re-admit it; if it is not in the recovered member set, it stays removed. Re-joining with a fresh invite from an admin also works."
+              ? "This machine was removed from the group. Local data is kept. A signed recovery change can re-admit it; if it is not in the recovered member set, it stays removed. A removed machine that kept its ledger imports the raw signed fence directly; if its last head is not the recovery's previous head, import the anchor-verify wrapper/blob instead. Re-joining with a fresh invite from an admin also works."
               : status.left
                 ? "This machine left the group. A signed recovery change can re-admit it, or an admin can send a fresh invite."
-                : "This machine is not in a group. Import a signed recovery change to join or re-admit it — a machine with no group state also needs the chain proof blob from the anchor operator — or create/join a group from the Group panel."}
+                : "This machine is not in a group. Import a signed recovery change to join or re-admit it — a machine with no ledger needs the anchor-verify proof wrapper or blob (and, after an operation-carrying head, the ledger first) — or create/join a group from the Group panel."}
           </p>
         )}
         {migration !== null && (
@@ -360,15 +361,17 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               </button>
             </div>
             <p className="lf-muted">
-              Exports the canonical head (fence, generation, epoch, group header) as plain
-              head-fence JSON for <code>anchor-prepare</code> / <code>anchor-sign --prev-fence</code>,
-              plus a base64url <code>recovery_head</code> blob for the offline medium. It carries no
-              secret.
+              Exports the canonical head and its chain proof as a base64url{" "}
+              <code>recovery_head</code> blob for <code>anchor-prepare</code> /{" "}
+              <code>anchor-sign</code> / <code>anchor-verify --prev-fence</code> (or pass{" "}
+              <code>--data &lt;synced-member-data&gt;</code>), plus the plain head fence JSON for
+              display only. It carries no secret.
             </p>
             {!canExport && (
               <p className="lf-muted">
                 Only a machine in the group (or a removed machine with its last head) can export. Ask
-                an honest member to export the head, or import the signed change below.
+                an honest member to export the head and chain proof, or import the signed change
+                below.
               </p>
             )}
             {exported !== null && (
@@ -376,7 +379,7 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
                 <p className="lf-muted">
                   Exported {formatMoment(exported.createdMs)} — head {shortDeviceName(exported.head?.fenceId ?? head.fenceId ?? "")}
                   {exported.head?.verified === false ? " (unverified)" : ""}. Move this blob to the
-                  offline anchor medium.
+                  offline anchor medium as <code>recovery-head.blob</code>.
                 </p>
                 {exportedHead !== null && exportedHead.error !== null && (
                   <p className="lf-muted" data-lf-recovery-head-json-error="true">
@@ -386,9 +389,11 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
                 {exportedHead !== null && exportedHead.error === null && (
                   <>
                     <p className="lf-muted">
-                      Plain head fence JSON — save it as <code>canonical-head.json</code> for{" "}
-                      <code>anchor-prepare</code> or <code>anchor-sign --prev-fence</code> (the same
-                      file <code>anchor-head --out</code> writes):
+                      Plain head fence JSON — display only (the same file{" "}
+                      <code>anchor-head --out</code> writes). It is not a chain proof;{" "}
+                      <code>anchor-prepare</code> / <code>anchor-sign</code> /{" "}
+                      <code>anchor-verify</code> refuse a bare non-genesis head as{" "}
+                      <code>--prev-fence</code>:
                     </p>
                     <textarea
                       className="lf-blob"
@@ -412,8 +417,11 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
                   </>
                 )}
                 <p className="lf-muted">
-                  Base64url <code>recovery_head</code> blob (the relay form of the same head, with
-                  its chain proof; it is not itself a signed recovery change):
+                  Chain-proof <code>recovery_head</code> blob — save it as{" "}
+                  <code>recovery-head.blob</code> and pass it as <code>--prev-fence</code> to{" "}
+                  <code>anchor-prepare</code> / <code>anchor-sign</code> /{" "}
+                  <code>anchor-verify</code> (or pass <code>--data</code>). It is not itself a signed
+                  recovery change:
                 </p>
                 <textarea
                   className="lf-blob"
@@ -424,6 +432,14 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
                   value={exported.blob}
                 />
                 <CopyButton text={exported.blob} label="Copy head blob" hook="recovery-head" />
+                <p className="lf-muted" data-lf-recovery-ops-caveat="true">
+                  Operation-carrying heads (for example after a committed token revocation): this
+                  page blob omits <code>ops</code>, so the anchor tools refuse it — export{" "}
+                  <code>canonical-head-proof.json</code> on an honest synced member with{" "}
+                  <code>anchor-head --data &lt;synced-member-data&gt; --proof-out canonical-head-proof.json</code>{" "}
+                  (or pass <code>--data</code>). A machine with no ledger yet also needs the ledger
+                  first before it can import a recovery after a revocation.
+                </p>
               </div>
             )}
           </li>
@@ -432,15 +448,24 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               <strong>Prepare, sign and verify it offline with the anchor private key</strong>
             </div>
             <p className="lf-muted">
-              On the offline anchor medium, build the unsigned recovery proposal from the plain
-              head JSON above (or from <code>anchor-head</code> on a synced honest member:{" "}
-              <code>{ANCHOR_HEAD_COMMAND}</code>) with <code>anchor-prepare</code>:
-              run <code>{ANCHOR_PREPARE_COMMAND}</code> with that canonical head and the
-              member/admin/anchor changes you want; its <code>--help</code> lists the spec fields.
-              It writes the unsigned recovery proposal (<code>recovery-proposal.json</code>).
-              Then sign the proposal with the anchor key and check the signed fence:
+              On the offline anchor medium, pass the chain-proof blob above (or a proof from an
+              honest synced member, or <code>--data</code>) as <code>--prev-fence</code>. To export
+              the proof from a member&rsquo;s synced ledger: <code>{ANCHOR_HEAD_COMMAND}</code> —{" "}
+              <code>--out</code> is the display head; <code>--proof-out</code> is the chain proof
+              the anchor tools accept. Build the unsigned recovery proposal with{" "}
+              <code>anchor-prepare</code>, sign it, then verify it:
+            </p>
+            <p className="lf-muted" data-lf-recovery-prepare-hint="true">
+              <code>anchor-prepare --help</code> lists the spec fields (<code>--members</code>,{" "}
+              <code>--admins</code>, <code>--epoch</code>, <code>--anchor-pubkey</code>). For a
+              recovery that adds or re-admits machines, add <code>--allow-pending-acceptances</code>{" "}
+              to <code>anchor-sign</code> and <code>anchor-verify</code>; each named machine then
+              accepts on its Recovery page.
             </p>
             <ol className="lf-step-list" data-lf-recovery-commands="true">
+              <li>
+                <code>{ANCHOR_PREPARE_COMMAND}</code>
+              </li>
               <li>
                 <code>{ANCHOR_SIGN_COMMAND}</code>
               </li>
@@ -449,10 +474,13 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               </li>
             </ol>
             <p className="lf-muted" data-lf-recovery-flow="true">
-              <code>anchor-prepare</code> builds the unsigned recovery fence; <code>anchor-sign</code>{" "}
-              only signs that prepared proposal; <code>anchor-verify</code> checks the signed fence
-              against the same canonical head. The private key stays on the offline medium; this page
-              never sees it.{" "}
+              <code>anchor-prepare</code> builds the unsigned recovery fence from the chain proof;{" "}
+              <code>anchor-sign</code> only signs that prepared proposal; <code>anchor-verify</code>{" "}
+              checks the signed fence against the same chain proof and writes the import wrapper/blob
+              (<code>--import-out</code>/<code>--blob-out</code>). A bare non-genesis{" "}
+              <code>canonical-head.json</code> is display-only and is refused as{" "}
+              <code>--prev-fence</code>. The private key stays on the offline medium; this page never
+              sees it.{" "}
               <a className="lf-link" href={ANCHOR_TOOLING_URL} target="_blank" rel="noreferrer">Offline anchor tool and runbook</a>.
             </p>
           </li>
@@ -461,9 +489,12 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
               <strong>Import the signed recovery change</strong>
             </div>
             <p className="lf-muted" data-lf-recovery-import-hint="true">
-              Paste the plain signed fence JSON that <code>anchor-sign</code> wrote (the page wraps
-              it as <code>{"{blob}"}</code> before importing), or paste a base64url recovery blob
-              that the anchor operator produced for import.
+              Existing-ledger member (or removed machine whose chain contains the recovery&rsquo;s
+              previous head): paste the plain signed fence JSON that <code>anchor-sign</code> wrote —
+              the page wraps it as <code>{"{blob}"}</code> before importing. Fresh machine, or a last
+              head that is not the recovery&rsquo;s previous head: paste the proof wrapper JSON from{" "}
+              <code>anchor-verify --import-out</code>, or the base64url blob from{" "}
+              <code>--blob-out</code> / <code>anchor-blob</code>.
             </p>
             <form
               className="lf-form"
@@ -480,7 +511,7 @@ export function LocalRecovery({ status, groupView, fetchFn, onChanged, onBack }:
                   data-lf-recovery-import-input="true"
                   rows={3}
                   value={importBlob}
-                  placeholder="Paste the signed recovery fence JSON from anchor-sign, or its base64url blob"
+                  placeholder="Paste the signed recovery fence JSON, the anchor-verify wrapper JSON, or a base64url blob"
                   spellCheck={false}
                   disabled={runner.busy}
                   onChange={(event) => setImportBlob(event.target.value)}

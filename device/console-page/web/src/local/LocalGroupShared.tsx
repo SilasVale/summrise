@@ -19,13 +19,14 @@ export const ANCHOR_TOOLING_URL = "https://github.com/SilasVale/summrise/blob/ma
 export const ANCHOR_KEYGEN_COMMAND = "summrise-device hostless-genesis anchor-keygen --out <offline-dir>";
 /** Canonical head export from an honest member's synced data (alternative to the page's plain head JSON). */
 export const ANCHOR_HEAD_COMMAND =
-  "summrise-device hostless-genesis anchor-head --data <synced-member-data> --out canonical-head.json";
-/** Builds the unsigned recovery proposal from the canonical head and the member/admin/anchor spec. */
-export const ANCHOR_PREPARE_COMMAND = "summrise-device hostless-genesis anchor-prepare";
+  "summrise-device hostless-genesis anchor-head --data <synced-member-data> --out canonical-head.json --proof-out canonical-head-proof.json";
+/** Builds the unsigned recovery proposal from the chain proof and the member/admin/anchor spec. */
+export const ANCHOR_PREPARE_COMMAND =
+  "summrise-device hostless-genesis anchor-prepare --prev-fence canonical-head-proof.json --out recovery-proposal.json";
 export const ANCHOR_SIGN_COMMAND =
-  "summrise-device hostless-genesis anchor-sign --fence <recovery-proposal.json> --prev-fence <canonical-head.json> --seed-file <anchor.seed> --out <signed-recovery-fence.json>";
+  "summrise-device hostless-genesis anchor-sign --fence recovery-proposal.json --prev-fence canonical-head-proof.json --seed-file anchor.seed --out signed-recovery-fence.json";
 export const ANCHOR_VERIFY_COMMAND =
-  "summrise-device hostless-genesis anchor-verify --fence <signed-recovery-fence.json> --prev-fence <canonical-head.json>";
+  "summrise-device hostless-genesis anchor-verify --fence signed-recovery-fence.json --prev-fence canonical-head-proof.json --import-out recovery-import-wrapper.json --blob-out recovery-import.blob";
 
 export type PanelError = { message: string; code?: string | null; retry?: () => void };
 
@@ -103,7 +104,7 @@ const CODE_SENTENCES: Record<string, string> = {
     "Admin changes are paused: two valid admin changes at the same generation conflict. Only an anchor-signed recovery change resolves it.",
   recovery_required: "Admin changes are paused until an anchor-signed recovery change is imported.",
   anchor_recovery_required:
-    "Removing an admin in a group with one or two admins needs the offline recovery anchor. Export the canonical head JSON under Recovery, prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.",
+    "Removing an admin in a group with one or two admins needs the offline recovery anchor. Export the chain-proof recovery head under Recovery (or run anchor-head --proof-out), prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.",
   sole_admin_anchor_required: "You are the only admin. Promote another admin first, or use anchor recovery to leave.",
   last_admin: "The group must keep at least one admin; promote another admin first.",
   cannot_remove_self: "Use Leave group to remove this machine.",
@@ -112,13 +113,13 @@ const CODE_SENTENCES: Record<string, string> = {
   fence_advanced: "The group changed since this admin change was created. Re-read the group state and propose it again.",
   snapshot_mismatch: "This change's group state does not match this machine's canonical state. Nothing was applied.",
   stale_prev_fence:
-    "This recovery change is based on an older group state, not the current canonical head. Export a fresh head from an honest member and sign it again.",
+    "This recovery change is based on an older group state, not the current canonical head. Export a fresh chain proof from an honest member (anchor-head --proof-out) and prepare and sign it again.",
   recovery_import_json_invalid:
-    "That looks like JSON but is not valid JSON. Paste the signed recovery fence JSON from anchor-sign, or the base64url recovery blob. Nothing was imported.",
+    "That looks like JSON but is not valid JSON. Paste the signed recovery fence JSON from anchor-sign, the anchor-verify wrapper JSON, or a base64url recovery blob. Nothing was imported.",
   recovery_import_not_fence:
-    "That JSON is not a signed recovery fence. Paste the signed recovery fence JSON from anchor-sign, or the base64url recovery blob. Nothing was imported.",
+    "That JSON is not a signed recovery fence or a proof wrapper. Paste the signed fence JSON from anchor-sign, the anchor-verify wrapper JSON, or a base64url blob. Nothing was imported.",
   recovery_import_not_blob:
-    "That is neither a signed recovery fence JSON nor a base64url recovery blob. Paste the JSON file anchor-sign wrote, or the blob. Nothing was imported.",
+    "That is neither a signed recovery fence JSON, a proof wrapper, nor a base64url recovery blob. Paste the JSON file anchor-sign or anchor-verify wrote, or the blob. Nothing was imported.",
   anchor_signature_invalid: "The recovery change's anchor signature did not verify. Nothing was applied.",
   wrong_anchor: "This recovery change was signed by a key that is not this group's recovery anchor. Nothing was applied.",
   wrong_group: "This change belongs to a different group. Nothing was applied.",
@@ -232,7 +233,7 @@ export function describeFailure(
       status: info.status,
       retryAfterMs: null,
       message:
-        "This machine has no group state yet, so a raw signed fence alone cannot be verified here. Paste the base64url recovery blob that carries the chain proof from the anchor operator, or join with a fresh invite. Nothing was applied.",
+        "This machine has no group state yet, so a raw signed fence alone cannot be verified here. Paste the proof wrapper or base64url blob that anchor-verify --import-out/--blob-out wrote (after an operation-carrying head, this machine needs the ledger first), or join with a fresh invite. Nothing was applied.",
       retryable: false,
       recovery: false,
       proposals: false,
@@ -475,9 +476,9 @@ export function recoveryReasonText(reason: string | null | undefined): string {
     case "admin_conflict":
       return "Two valid admin changes at the same generation conflict, so admin changes are paused at the previous group state. Only an anchor-signed recovery change resolves it.";
     case "anchor_required":
-      return "This admin change needs the offline recovery anchor. Export the canonical head JSON under Recovery, prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.";
+      return "This admin change needs the offline recovery anchor. Export the chain-proof recovery head under Recovery (or run anchor-head --proof-out), prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.";
     case "lost_admin":
-      return "The admins needed for this change are lost or offline. Export the canonical head JSON under Recovery, prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.";
+      return "The admins needed for this change are lost or offline. Export the chain-proof recovery head under Recovery (or run anchor-head --proof-out), prepare and sign a recovery proposal offline with the anchor tools, and import the signed change.";
     default:
       return "The group needs an anchor-signed recovery change before admin changes can continue.";
   }
@@ -580,11 +581,13 @@ export function AnchorToolingNote({ compact = false }: { compact?: boolean }) {
         </p>
       )}
       <p className="lf-muted" data-lf-anchor-flow="true">
-        Break-glass recovery runs <code>anchor-head</code> (or the plain head JSON exported under
-        Recovery) → <code>anchor-prepare</code> → <code>anchor-sign</code> →{" "}
-        <code>anchor-verify</code>; paste the signed fence JSON or base64url blob into Recovery.
-        <code>anchor-sign</code> only signs the prepared proposal; it never builds the fence on its
-        own.
+        Break-glass recovery runs <code>anchor-head --proof-out</code> (or the page&rsquo;s exported
+        chain-proof <code>recovery_head</code> blob) → <code>anchor-prepare</code> →{" "}
+        <code>anchor-sign</code> → <code>anchor-verify</code>; a bare{" "}
+        <code>canonical-head.json</code> is display-only, not a chain proof. Paste the raw signed
+        fence JSON (member with the ledger) or the <code>anchor-verify</code> wrapper/blob (fresh or
+        removed machine) into Recovery. <code>anchor-sign</code> only signs the prepared proposal;
+        it never builds the fence on its own.
       </p>
       <p className="lf-muted">
         <a className="lf-link" href={ANCHOR_TOOLING_URL} target="_blank" rel="noreferrer">

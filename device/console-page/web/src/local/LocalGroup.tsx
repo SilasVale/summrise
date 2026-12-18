@@ -1555,10 +1555,11 @@ export function LocalGroupPanel({
                   <>
                     <strong>Removing {target.name} from admins needs the offline recovery anchor.</strong>{" "}
                     With one or two admins, no admin change can remove an admin; the device answers{" "}
-                    <code>anchor_recovery_required</code>. Export the recovery head under Recovery and
-                    sign it offline. When a removal does apply, the token epoch advances: existing
-                    fleet tokens stop working and must be re-minted. The target keeps its local data
-                    and needs a fresh invite to re-join.
+                    <code>anchor_recovery_required</code>. Export the chain-proof recovery head under
+                    Recovery (or run <code>anchor-head --proof-out</code>), prepare and sign a
+                    recovery proposal offline, and import the signed change. When a removal does
+                    apply, the token epoch advances: existing fleet tokens stop working and must be
+                    re-minted. The target keeps its local data and needs a fresh invite to re-join.
                   </>
                 ) : (
                   <>
