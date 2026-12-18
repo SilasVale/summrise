@@ -591,9 +591,13 @@ pub(crate) fn record_directory(state: &McpState, route: &IssuedRoute) {
 /// Map a prepare refusal to its closed wire answer.
 pub(crate) fn prepare_refusal_response(refusal: PrepareRefusal) -> Response {
     match refusal {
-        PrepareRefusal::Unavailable => {
-            super::wire::WireError::unavailable("unavailable").into_response()
-        }
+        PrepareRefusal::Unavailable => super::wire::WireError::unavailable("unavailable")
+            .saying(
+                "the gateway has no route to that machine right now (it may be offline or \
+                 restarting); no tool ran, retry once it is reachable",
+            )
+            .retrying(super::wire::RETRY_AFTER_MS)
+            .into_response(),
         PrepareRefusal::BadFacts => super::wire::WireError::bad_gateway().into_response(),
     }
 }
@@ -1777,6 +1781,80 @@ mod tests {
         assert_eq!(row["stages"]["prepare_ms"], 33);
         assert_eq!(row["stages"]["response_ms"], 0);
         assert!(row["trace"].as_str().is_some());
+    }
+
+    /// The page is the outermost caller (O10): its deadlines must not abort a call the gateway
+    /// and target were entitled to answer. Read the shipped page table directly so a drift
+    /// between `net/timeouts.ts` and the Rust class table fails here, not in the field.
+    #[test]
+    fn the_page_caller_deadline_floors_cover_the_gateway_and_target_budgets() {
+        let page = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../console-page/web/src/net/timeouts.ts"
+        ))
+        .expect("the local page timeout table is readable");
+        fn number_after(text: &str, needle: &str) -> u64 {
+            let start = text
+                .find(needle)
+                .unwrap_or_else(|| panic!("the page table names {needle}"))
+                + needle.len();
+            let digits: String = text[start..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '_')
+                .filter(|c| *c != '_')
+                .collect();
+            digits
+                .parse()
+                .unwrap_or_else(|_| panic!("{needle} is followed by a number: {digits:?}"))
+        }
+        // Shipped `long` is the first `long:` after the shipped table starts (the test table has
+        // its own shorter `long`).
+        let shipped = &page[page
+            .find("export const SHIPPED_TIMEOUT_MS")
+            .expect("the shipped timeout table")..];
+        let shipped_long = number_after(shipped, "long:");
+        let floors = &page[page
+            .find("export const MCP_CALLER_FLOOR_MS")
+            .expect("the page MCP caller floor table")..];
+        let non_tools_floor = number_after(floors, "nonTools:");
+        let tools_call_floor = number_after(floors, "toolsCall:");
+        let runs_floor = number_after(floors, "runs:");
+
+        assert_eq!(
+            (non_tools_floor, tools_call_floor, runs_floor),
+            (35_000, 65_000, 640_000),
+            "the O10 caller floors are 35 s / 65 s / 640 s"
+        );
+        assert!(
+            shipped_long >= runs_floor,
+            "the page's long deadline {shipped_long} ms must cover the {runs_floor} ms runs floor"
+        );
+
+        let call = |name: &str| {
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name": name,"arguments":{}}})
+        };
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        let ordinary = call("state.get");
+        let runs = call("runs.exec");
+
+        // Every gateway budget plus its answer travel fits under the page floor.
+        assert!(
+            call_budget(&list).as_millis() as u64 + 5_000 <= non_tools_floor,
+            "non-tools gateway budget fits under the page floor"
+        );
+        assert!(
+            call_budget(&ordinary).as_millis() as u64 + 5_000 <= tools_call_floor,
+            "ordinary tools/call gateway budget fits under the page floor"
+        );
+        assert!(
+            call_budget(&runs).as_millis() as u64 + 10_000 <= shipped_long,
+            "runs.* gateway budget leaves the page 10 s to receive the answer"
+        );
+        // Target tool budget < target execute deadline < gateway answer wait < gateway budget.
+        assert!(tool_budget(&ordinary) < dial_wait(&ordinary));
+        assert!(tool_budget(&runs) < dial_wait(&runs));
+        assert!(dial_wait(&runs).as_millis() as u64 <= runs_floor - 10_000);
     }
 
     #[test]

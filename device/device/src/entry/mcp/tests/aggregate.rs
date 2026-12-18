@@ -1188,8 +1188,84 @@ async fn a_prepare_refusal_is_a_200_tool_error_that_says_no_tool_ran() {
     assert!(text.contains("Beta"), "the message names the machine: {text}");
     assert!(text.contains("No tool ran"), "the message says nothing ran: {text}");
     assert!(text.contains("Retry in about 1 second"), "the message gives a next action: {text}");
+    // The client-facing error is actionable: a closed code, retry advice, the target, a trace
+    // that joins the stage row, and the plain fact that no tool ran.
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["code"], "unavailable");
+    assert_eq!(data["cause"], "unavailable");
+    assert_eq!(data["target"], env.target.wire_id);
+    assert_eq!(data["retryable"], true);
+    assert_eq!(data["retry_after_ms"], 1_000);
+    assert_eq!(data["may_have_run"], false);
+    let trace = data["trace"].as_str().expect("the refusal carries its trace");
+    assert_eq!(trace.len(), 32, "a 32-hex trace: {trace}");
     assert!(env.dialer.calls().is_empty());
-    assert!(env.ingress_rows().is_empty());
+    assert!(env.ingress_rows().is_empty(), "no entry_route row for a pre-dial refusal");
+    // The gateway still records what it spent resolving the target, so a slow lookup is visible
+    // even when it ends in a refusal instead of a call.
+    let stages = env.stage_rows();
+    assert_eq!(stages.len(), 1, "one gateway mcp_stage row: {stages:?}");
+    assert_eq!(stages[0]["kind"], "mcp_stage");
+    assert_eq!(stages[0]["side"], "gateway");
+    assert_eq!(stages[0]["status"], 503);
+    assert_eq!(stages[0]["cause"], "unavailable");
+    assert_eq!(stages[0]["trace"], trace, "the stage row joins the error data trace");
+    assert_eq!(stages[0]["tool"], "files.read");
+    assert_eq!(stages[0]["target"], env.target.peer_id);
+    assert!(stages[0]["auth_ms"].as_u64().is_some());
+    assert!(stages[0]["lookup_ms"].as_u64().is_some());
+    assert!(stages[0]["prepare_ms"].as_u64().is_some());
+}
+
+/// A route lookup that takes longer than the retired 3 s broker cap must not turn a reachable
+/// target into a 3 s opaque 503: the forwarding path waits for the lookup (the control broker
+/// caps its own lookup at 5 s and serves cached candidates first) and records how long it held
+/// the call. A real 4.2 s sleep is used so the assertion is about wall-clock behaviour, not a
+/// fake-clock artefact.
+#[tokio::test]
+async fn a_four_second_route_lookup_is_not_cut_into_a_three_second_503() {
+    let env = Env::new();
+    let token = armed(&env, "r4", &["files.read"]);
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
+    env.dialer
+        .set_reply(Ok(json!({"jsonrpc":"2.0","id":1,"result":{"content":[]}})));
+    *env.control.prepare_delay.lock().unwrap() = Some(std::time::Duration::from_millis(4_200));
+    let started = std::time::Instant::now();
+    let (status, body) = reply_json(
+        &env,
+        with_bearer(
+            request(DOOR, Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"files.read","arguments":{"device": env.target.wire_id}}}))),
+            &token,
+        ),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, 200, "a slow lookup is not a 3 s 503: {body}");
+    assert_ne!(body["result"]["isError"], true, "the tool ran: {body}");
+    assert!(
+        elapsed >= std::time::Duration::from_millis(4_000),
+        "the lookup actually took its time: {elapsed:?}"
+    );
+    assert_eq!(
+        env.dialer.calls().len(),
+        1,
+        "the target was dialled after the lookup finished"
+    );
+    let rows = env.ingress_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], 200);
+    assert!(
+        rows[0]["stages"]["prepare_ms"].as_u64().unwrap_or(0) >= 4_000,
+        "the stage row exposes the slow lookup: {}",
+        rows[0]["stages"]
+    );
+    assert!(
+        env.stage_rows().is_empty(),
+        "a successful call writes no gateway refusal stage"
+    );
 }
 
 /// `tools/list` cannot answer with a tool result, so the same backend failure arrives as a
@@ -1214,9 +1290,19 @@ async fn a_tools_list_backend_failure_is_a_200_jsonrpc_error_with_machine_and_re
     assert!(text.contains("Beta"), "the message names the machine: {text}");
     assert!(text.contains("Retry in about 1 second"), "the message gives a next action: {text}");
     assert_eq!(body["error"]["data"]["code"], "unavailable");
+    assert_eq!(body["error"]["data"]["cause"], "unavailable");
     assert_eq!(body["error"]["data"]["retryable"], true);
     assert_eq!(body["error"]["data"]["retry_after_ms"], 1000);
     assert_eq!(body["error"]["data"]["target"], env.target.wire_id);
+    assert_eq!(body["error"]["data"]["may_have_run"], false);
+    let trace = body["error"]["data"]["trace"]
+        .as_str()
+        .expect("a list refusal carries a trace");
+    assert_eq!(trace.len(), 32);
+    let stages = env.stage_rows();
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0]["trace"], trace);
+    assert_eq!(stages[0]["status"], 503);
 }
 
 /// A broken target answer is not retryable in the same way as an offline machine: the error

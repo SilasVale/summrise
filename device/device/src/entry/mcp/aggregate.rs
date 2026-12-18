@@ -188,6 +188,7 @@ async fn shape_backend_answer(
     id: &Value,
     tool: Option<&str>,
     target: &super::control::DeviceRef,
+    pre_dial_trace: Option<&str>,
 ) -> Response {
     if response.status().is_success() {
         return response;
@@ -208,19 +209,28 @@ async fn shape_backend_answer(
         .clone()
         .unwrap_or_else(|| target.wire_id.clone());
     let text = backend_failure_text(&failure, tool, &target_name);
+    let pre_dial = pre_dial_trace.is_some();
+    let code = failure.code.clone();
     let mut structured = json!({
-        "code": failure.code,
+        "code": code,
         "target": target.wire_id,
         "retryable": failure.retryable,
         "retry_after_ms": failure.retry_after_ms,
     });
-    if let Some(trace) = &failure.trace {
+    if let Some(trace) = failure.trace.as_deref().or(pre_dial_trace) {
         structured["trace"] = json!(trace);
     }
-    if let Some(cause) = &failure.cause {
+    // A refusal that failed before the dial never reached the target: name the cause and say
+    // plainly that no tool ran. Forward-path failures bring their own cause/may_have_run from the
+    // closed body (e.g. a timeout with may_have_run: true).
+    if let Some(cause) = failure
+        .cause
+        .as_deref()
+        .or_else(|| pre_dial.then_some(failure.code.as_str()))
+    {
         structured["cause"] = json!(cause);
     }
-    if let Some(may_have_run) = failure.may_have_run {
+    if let Some(may_have_run) = failure.may_have_run.or_else(|| pre_dial.then_some(false)) {
         structured["may_have_run"] = json!(may_have_run);
     }
     if tool.is_some() {
@@ -462,7 +472,7 @@ async fn tools_list(
                 },
             )
             .await;
-            return shape_backend_answer(response, &id, None, &target).await;
+            return shape_backend_answer(response, &id, None, &target, Some(&trace)).await;
         }
     };
     let prepare_ms = elapsed_ms(prepare_started);
@@ -511,7 +521,7 @@ async fn tools_list(
         }),
     )
     .await;
-    shape_backend_answer(answer, &id, None, &prepared.target).await
+    shape_backend_answer(answer, &id, None, &prepared.target, None).await
 }
 
 /// Forward `tools/call`: resolve the device argument, shape aliases, prepare, forward.
@@ -636,7 +646,7 @@ async fn tools_call(
                 },
             )
             .await;
-            return shape_backend_answer(response, &id, tool.as_deref(), &target).await;
+            return shape_backend_answer(response, &id, tool.as_deref(), &target, Some(&trace)).await;
         }
     };
     let prepare_ms = elapsed_ms(prepare_started);
@@ -663,5 +673,5 @@ async fn tools_call(
         }),
     )
     .await;
-    shape_backend_answer(answer, &id, tool.as_deref(), &prepared.target).await
+    shape_backend_answer(answer, &id, tool.as_deref(), &prepared.target, None).await
 }

@@ -399,17 +399,24 @@ async fn a_malformed_target_answer_is_502_bad_gateway_and_a_route_refusal_is_pre
             .lock()
             .unwrap()
             .replace(Err(refusal));
-        let (status, _, bytes) = {
+        let (status, headers, bytes) = {
             let wrapper = wrapper_for(&env.target, inner_call("files.read"));
             let header = header_for(&env, &env.target, &wrapper);
             reply(&env, request_with_principal("/mcp", wrapper, &header)).await
         };
         if refusal == PrepareRefusal::Unavailable {
+            // A closed 503 names the cause, says nothing ran and carries retry advice (O10);
+            // the aggregate doors additionally reshape it into an HTTP 200 MCP error.
             assert_eq!(status, 503);
             assert_eq!(
                 serde_json::from_slice::<Value>(&bytes).unwrap(),
-                json!({"error":"unavailable"})
+                json!({
+                    "error":"unavailable",
+                    "message":"the gateway has no route to that machine right now (it may be offline or restarting); no tool ran, retry once it is reachable",
+                    "retry_after_ms": 1000,
+                })
             );
+            assert_eq!(headers.get("retry-after").unwrap(), "1");
         } else {
             assert_eq!(status, 502);
             assert_eq!(

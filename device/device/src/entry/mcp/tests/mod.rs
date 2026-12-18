@@ -344,6 +344,9 @@ pub(crate) struct FakeControl {
     pub wire_devices: Mutex<HashMap<String, Result<DeviceRef, WireRefusal>>>,
     pub grants: Mutex<HashMap<String, GrantReply>>,
     pub prepare_override: Mutex<Option<Result<Prepared, PrepareRefusal>>>,
+    /// How long `prepare` waits before answering: models a slow route lookup / broker on the
+    /// forwarding path (e.g. 4 s over a DERP-relayed path) without a fake clock.
+    pub prepare_delay: Mutex<Option<Duration>>,
     pub issue_override: Mutex<Option<Result<IssuedRoute, PrepareRefusal>>>,
     pub calls: Mutex<Vec<String>>,
     pub used: Mutex<Vec<String>>,
@@ -363,6 +366,7 @@ impl FakeControl {
             wire_devices: Mutex::new(HashMap::new()),
             grants: Mutex::new(HashMap::new()),
             prepare_override: Mutex::new(None),
+            prepare_delay: Mutex::new(None),
             issue_override: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             used: Mutex::new(Vec::new()),
@@ -555,6 +559,10 @@ impl McpControl for FakeControl {
         now_ms: u64,
     ) -> Result<Prepared, PrepareRefusal> {
         self.calls.lock().unwrap().push("prepare".to_owned());
+        let delay = *self.prepare_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         if let Some(overridden) = self.prepare_override.lock().unwrap().clone() {
             return overridden;
         }
