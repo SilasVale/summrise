@@ -214,3 +214,65 @@ async fn an_exhausted_client_path_recovers_when_the_peer_returns() {
 
     serve.abort();
 }
+
+/// A signed route already names the target's candidates; a seeded client connect uses them
+/// instead of asking the broker a second time (the 2.2.0 canary measured one route lookup and one
+/// connect lookup per remote call, 2.3-3.2 s each).
+#[tokio::test]
+async fn a_seeded_client_connect_uses_the_signed_candidates_instead_of_the_broker() {
+    let broker = start_broker().await;
+    let listener_identity = Identity::generate();
+    let listener_peer = listener_identity.public_hex();
+    let listener = Arc::new(
+        MeshSession::join(
+            listener_identity.clone(),
+            config(&broker, None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the listener joins"),
+    );
+    let live = listener
+        .endpoint
+        .local_addr()
+        .expect("the listener's bound address");
+    // Replace the broker's answer with an address nobody listens on: any lookup from here names
+    // a dead candidate, so only a seeded connect can reach the listener.
+    Rendezvous::new(
+        listener_identity,
+        vec![Candidate::new(
+            CandidateKind::Udp,
+            "127.0.0.1:9",
+            now_ms(),
+        )],
+        REGISTRATION_TTL_MS,
+    )
+    .register(&broker)
+    .await
+    .expect("the dead candidate registers");
+    let serve = spawn_serve(&listener, |_peer, channel| echo_frames(channel));
+
+    let mut dialer = MeshSession::join(
+        Identity::generate(),
+        config(&broker, None, DIRECT_TIMEOUT_MS),
+    )
+    .await
+    .expect("the dialer joins");
+
+    let mut channel = timeout(
+        PATIENCE,
+        dialer.connect_as_client_with_candidates(&listener_peer, now_ms(), vec![live]),
+    )
+    .await
+    .expect("the seeded connect resolves")
+    .expect("the signed candidate reaches the listener without a broker lookup");
+    assert_eq!(echo_some(&mut channel, 21).await["id"], 21);
+    drop(channel);
+
+    // The broker's dead answer is what an unseeded connect would have used.
+    let unseeded = timeout(PATIENCE, dialer.connect_as_client(&listener_peer, now_ms()))
+        .await
+        .expect("the unseeded connect resolves");
+    assert!(unseeded.is_err(), "the broker's candidate is dead");
+
+    serve.abort();
+}

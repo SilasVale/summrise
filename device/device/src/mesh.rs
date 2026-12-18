@@ -36,7 +36,7 @@
 //! the authorization decision. S5 P4 retired the `SUMMRISE_P5_DIAL`/`SUMMRISE_P5_MESH` gates: the
 //! dial and the served route binding are unconditional (rollback is the previous signed release).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -54,7 +54,9 @@ use summrise_mesh::{
     parse_relay_list, BrokerEndpoint, BrokerTrust, Channel, DialHandle, Frame, Identity, Kind,
     MeshConfig, MeshSession, ServeHalf, SessionError,
 };
-use summrise_protocol::route::{RouteError, RouteGrantEnvelope};
+use summrise_protocol::route::{
+    CandidateKind as RouteCandidateKind, RouteError, RouteGrantEnvelope,
+};
 
 use crate::config::{Config, MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG};
 use crate::identity;
@@ -428,6 +430,27 @@ pub(crate) struct Dialer {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
+/// How many signed route candidates one connect carries. The mesh lookup caps its own candidate
+/// list; a signed route is already bounded by the route issuer, this only guards a hostile list.
+const MAX_ROUTE_DIAL_CANDIDATES: usize = 16;
+
+/// The signed route's UDP candidates, in the route's order, as socket addresses.
+///
+/// The mesh connect dials UDP candidates only; a route whose candidates are all TCP or unparseable
+/// yields an empty list, and the dialer falls back to a broker lookup.
+fn route_dial_candidates(route: &RouteGrantEnvelope) -> Vec<SocketAddr> {
+    let mut seen = HashSet::new();
+    route
+        .route_grant
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.kind == RouteCandidateKind::Udp)
+        .filter_map(|candidate| candidate.addr.parse::<SocketAddr>().ok())
+        .filter(|address| seen.insert(*address))
+        .take(MAX_ROUTE_DIAL_CANDIDATES)
+        .collect()
+}
+
 impl Dialer {
     /// A dialer over `link`. Nothing is opened until a dial needs it.
     pub(crate) fn new(
@@ -887,10 +910,18 @@ impl Dialer {
             self.session = Some(joined);
         }
         let session = self.session.as_mut().expect("the session was just joined");
-        let channel = session
-            .connect_as_client(&body.target, now)
-            .await
-            .map_err(DialError::Session)?;
+        // The signed route already names the target's candidates; connecting with them skips the
+        // second broker lookup the dialer used to make (the route issuer asked moments earlier).
+        // An empty or TCP-only list falls back to the broker lookup inside the session.
+        let seeded = route_dial_candidates(route);
+        let channel = if seeded.is_empty() {
+            session.connect_as_client(&body.target, now).await
+        } else {
+            session
+                .connect_as_client_with_candidates(&body.target, now, seeded)
+                .await
+        }
+        .map_err(DialError::Session)?;
         if channel.peer_id() != body.target {
             return Err(DialError::TargetMismatch);
         }

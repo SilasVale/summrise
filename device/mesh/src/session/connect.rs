@@ -83,7 +83,7 @@ impl MeshSession {
     /// relay consumes the retry budget instead of looking like a path that was
     /// up for a minute.
     pub async fn connect(&mut self, peer: &PeerId, now_ms: u64) -> Result<Channel, SessionError> {
-        self.connect_inner(peer, now_ms, false).await
+        self.connect_inner(peer, now_ms, false, None).await
     }
 
     /// Reach `peer` as the dialing side and return a channel to the peer's serve half.
@@ -114,7 +114,24 @@ impl MeshSession {
         peer: &PeerId,
         now_ms: u64,
     ) -> Result<Channel, SessionError> {
-        self.connect_inner(peer, now_ms, true).await
+        self.connect_inner(peer, now_ms, true, None).await
+    }
+
+    /// Reach `peer` as the dialing side using candidates a signed route already named.
+    ///
+    /// The first rendezvous uses `seeded_candidates` instead of a broker lookup, so a route dial
+    /// does not pay a second lookup after the route issuer's own (2.3-3.2 s each on the 2.2.0
+    /// canary). Everything else is [`connect_as_client`]: direct punch, relay floor, path retries.
+    /// If the seed does not open a channel and the path retries, the retry looks the candidates up
+    /// fresh, so a stale or empty seed degrades to the old behaviour rather than a dead end.
+    pub async fn connect_as_client_with_candidates(
+        &mut self,
+        peer: &PeerId,
+        now_ms: u64,
+        seeded_candidates: Vec<SocketAddr>,
+    ) -> Result<Channel, SessionError> {
+        self.connect_inner(peer, now_ms, true, Some(seeded_candidates))
+            .await
     }
 
     async fn connect_inner(
@@ -122,6 +139,7 @@ impl MeshSession {
         peer: &PeerId,
         now_ms: u64,
         as_client: bool,
+        seeded_candidates: Option<Vec<SocketAddr>>,
     ) -> Result<Channel, SessionError> {
         let peer_key = Identity::public_from_hex(peer)
             .map_err(|_| SessionError::BadPeerId(peer.to_owned()))?;
@@ -214,11 +232,24 @@ impl MeshSession {
         }
 
         let mut candidates: Vec<SocketAddr> = Vec::new();
+        let mut seeded = seeded_candidates.filter(|candidates| !candidates.is_empty());
         let mut direct: Option<PeerSession> = None;
 
         while let Some(action) = actions.pop_front() {
             match action {
                 PathAction::RequestRendezvous => {
+                    if let Some(found) = seeded.take() {
+                        // The route issuer already asked the broker; use its signed candidates
+                        // for this attempt. Discard the deadline armed at Start so a later retry
+                        // that falls back to a real lookup derives a fresh one.
+                        rendezvous_deadline_ms.take();
+                        candidates = found;
+                        let produced = self
+                            .path
+                            .apply(PathEvent::Candidates { fresh: true }, clock.now());
+                        actions.extend(produced);
+                        continue;
+                    }
                     let now = clock.now();
                     // The deadline `Path` armed when its `Start` produced this
                     // action. A lookup is bounded by it; it never outlives the
