@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::codec::is_id;
 use super::model::{
-    inspect_op_body, invite_code_hash, is_invite_code, normalize_group_name, normalize_token_name,
-    validate_token_mint_body, InviteView, OpBody, OpRecord, Snapshot, TokenRecord, TokenRevocation,
+    inspect_op_body, normalize_group_name, normalize_token_name, validate_token_mint_body,
+    verify_invite_witness, InviteView, OpBody, OpRecord, Snapshot, TokenRecord, TokenRevocation,
     MAX_LIVE_INVITES, MAX_MEMBERS, MAX_TOKENS, MAX_TOKEN_LIFETIME_MS,
 };
 
@@ -23,6 +23,8 @@ struct InviteState {
     expires_at_ms: u64,
     target_device_id: Option<String>,
     used_by: Option<String>,
+    consumed_by: Option<String>,
+    consumed_reason: Option<String>,
     revoked: bool,
     ancestors: BTreeSet<String>,
 }
@@ -41,13 +43,114 @@ struct Work {
     renames: Vec<Rename>,
 }
 
+/// Which admin's membership may be removed inside the fence that removes that admin from
+/// the admin set: `member_remove(target)` only in an `admin_remove` fence, `leave` signed
+/// by the target only in an `admin_leave` fence.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AdminRemovalAllowance<'a> {
+    pub member_remove: Option<&'a str>,
+    pub leave: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevokeKind {
+    Invite,
+    Token,
+}
+
+/// Admin revoke operations whose entire ancestry is present. Whether each is eligible to
+/// veto a concurrent create/add/mint is decided from the no-veto pre-pass statuses.
+#[derive(Default)]
+struct RevokeCandidates {
+    /// revoke op id -> (target kind, target id)
+    targets: BTreeMap<String, (RevokeKind, String)>,
+}
+
+impl RevokeCandidates {
+    fn collect(
+        base: &Snapshot,
+        ops: &BTreeMap<String, &OpRecord>,
+        ancestors: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Self {
+        let mut candidates = Self::default();
+        for (id, op) in ops {
+            // A revoke with a missing/cyclic ancestry can never apply; it must not veto.
+            if !ancestors.contains_key(id) {
+                continue;
+            }
+            if !base.admins.iter().any(|admin| admin == &op.author) {
+                continue;
+            }
+            match inspect_op_body(&op.payload) {
+                Ok(OpBody::InviteRevoke(body)) => {
+                    candidates
+                        .targets
+                        .insert(id.clone(), (RevokeKind::Invite, body.invite_id));
+                }
+                Ok(OpBody::TokenRevoke(body)) => {
+                    candidates
+                        .targets
+                        .insert(id.clone(), (RevokeKind::Token, body.token_id));
+                }
+                _ => {}
+            }
+        }
+        candidates
+    }
+
+    fn veto_set(&self, statuses: &BTreeMap<String, Status>) -> VetoSet {
+        let mut veto = VetoSet::default();
+        for (id, (kind, target)) in &self.targets {
+            let eligible = match statuses.get(id) {
+                Some(Status::Applied) | Some(Status::Ignored) => true,
+                // A revoke that lost the pre-pass race to a concurrent create/add is still
+                // an applicable revoke and must win over that concurrent create. A revoke
+                // rejected because its own ancestry is invalid (parent_rejected, ...) or
+                // still pending is not applicable and must not veto.
+                Some(Status::Rejected(reason)) => match kind {
+                    RevokeKind::Invite => matches!(
+                        reason.as_str(),
+                        "unknown_invite" | "invite_used" | "invite_revoked" | "invite_consumed"
+                    ),
+                    RevokeKind::Token => {
+                        matches!(reason.as_str(), "unknown_token" | "token_revoked")
+                    }
+                },
+                _ => false,
+            };
+            if !eligible {
+                continue;
+            }
+            match kind {
+                RevokeKind::Invite => veto
+                    .invite_revokes
+                    .entry(target.clone())
+                    .or_default()
+                    .push(id.clone()),
+                RevokeKind::Token => veto
+                    .token_revokes
+                    .entry(target.clone())
+                    .or_default()
+                    .push(id.clone()),
+            }
+        }
+        veto
+    }
+}
+
+#[derive(Default, Clone)]
+struct VetoSet {
+    invite_revokes: BTreeMap<String, Vec<String>>,
+    token_revokes: BTreeMap<String, Vec<String>>,
+}
+
 struct Context<'a> {
     base: &'a Snapshot,
     ancestors: &'a BTreeMap<String, BTreeSet<String>>,
-    invite_revokes: BTreeMap<String, Vec<String>>,
-    token_revokes: BTreeMap<String, Vec<String>>,
+    veto: &'a VetoSet,
     invite_creates: BTreeSet<String>,
     token_mints: BTreeMap<String, Vec<String>>,
+    allowed_admin_removal: AdminRemovalAllowance<'a>,
 }
 
 /// Result of folding one fence context's operations.
@@ -128,18 +231,63 @@ fn compute_ancestors(ops: &BTreeMap<String, &OpRecord>) -> BTreeMap<String, BTre
 /// `strict` is used when validating a fence snapshot: missing parents, cycles and any
 /// rejected operation return an error. Non-strict (live) mode reports pending/rejected
 /// operations and applies everything that is valid.
+///
+/// Revoke applicability (R2): a first pass runs without revoke vetoes. Only revokes whose
+/// own ancestry resolved and which were not rejected for an ancestry/authorization reason
+/// may veto a concurrent create/add/mint. Pending or rejected orphan revokes therefore
+/// never retract valid state, while a concurrent applicable revoke still wins over an
+/// invite, `member.add` or `token.mint`.
 pub(crate) fn reduce_ops(
     base: &Snapshot,
     ops: BTreeMap<String, &OpRecord>,
     now_ms: u64,
     strict: bool,
+    allowed_admin_removal: AdminRemovalAllowance<'_>,
 ) -> std::result::Result<Reduction, String> {
     let ancestors = compute_ancestors(&ops);
-    let mut invite_revokes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut token_revokes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let candidates = RevokeCandidates::collect(base, &ops, &ancestors);
+    let empty = VetoSet::default();
+    let (pre, pre_statuses) = reduce_once(
+        base,
+        &ops,
+        now_ms,
+        strict,
+        allowed_admin_removal,
+        &empty,
+        &ancestors,
+    )?;
+    if candidates.targets.is_empty() {
+        return Ok(pre);
+    }
+    let veto = candidates.veto_set(&pre_statuses);
+    if veto.invite_revokes.is_empty() && veto.token_revokes.is_empty() {
+        return Ok(pre);
+    }
+    let (reduction, _statuses) = reduce_once(
+        base,
+        &ops,
+        now_ms,
+        strict,
+        allowed_admin_removal,
+        &veto,
+        &ancestors,
+    )?;
+    Ok(reduction)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reduce_once(
+    base: &Snapshot,
+    ops: &BTreeMap<String, &OpRecord>,
+    now_ms: u64,
+    strict: bool,
+    allowed_admin_removal: AdminRemovalAllowance<'_>,
+    veto: &VetoSet,
+    ancestors: &BTreeMap<String, BTreeSet<String>>,
+) -> std::result::Result<(Reduction, BTreeMap<String, Status>), String> {
     let mut invite_creates: BTreeSet<String> = BTreeSet::new();
     let mut token_mints: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (id, op) in &ops {
+    for (id, op) in ops {
         let Ok(body) = inspect_op_body(&op.payload) else {
             continue;
         };
@@ -155,32 +303,14 @@ pub(crate) fn reduce_ops(
             }
             _ => {}
         }
-        if !base.admins.iter().any(|admin| admin == &op.author) {
-            continue;
-        }
-        match body {
-            OpBody::InviteRevoke(body) => {
-                invite_revokes
-                    .entry(body.invite_id)
-                    .or_default()
-                    .push(id.clone());
-            }
-            OpBody::TokenRevoke(body) => {
-                token_revokes
-                    .entry(body.token_id)
-                    .or_default()
-                    .push(id.clone());
-            }
-            _ => {}
-        }
     }
     let ctx = Context {
         base,
-        ancestors: &ancestors,
-        invite_revokes,
-        token_revokes,
+        ancestors,
+        veto,
         invite_creates,
         token_mints,
+        allowed_admin_removal,
     };
     let mut work = Work {
         members: base.members.iter().cloned().collect(),
@@ -304,7 +434,7 @@ pub(crate) fn reduce_ops(
         unresolved.remove(&id);
     }
 
-    let name = resolve_name(&base.name, &work.renames, &ancestors);
+    let name = resolve_name(&base.name, &work.renames, ancestors);
     let mut applied = Vec::new();
     let mut ignored = Vec::new();
     let mut pending = Vec::new();
@@ -332,22 +462,27 @@ pub(crate) fn reduce_ops(
                     expires_at_ms: invite.expires_at_ms,
                     target_device_id: invite.target_device_id,
                     used_by: invite.used_by,
+                    consumed_by: invite.consumed_by,
+                    consumed_reason: invite.consumed_reason,
                     revoked: invite.revoked,
                 },
             )
         })
         .collect();
-    Ok(Reduction {
-        name,
-        members: work.members.into_iter().collect(),
-        tokens: work.tokens.into_values().collect(),
-        revocations: work.revocations.into_values().collect(),
-        invites,
-        applied,
-        ignored,
-        pending,
-        rejected,
-    })
+    Ok((
+        Reduction {
+            name,
+            members: work.members.into_iter().collect(),
+            tokens: work.tokens.into_values().collect(),
+            revocations: work.revocations.into_values().collect(),
+            invites,
+            applied,
+            ignored,
+            pending,
+            rejected,
+        },
+        statuses,
+    ))
 }
 
 fn resolve_name(
@@ -401,7 +536,10 @@ fn live_invite_count(work: &Work, now_ms: u64) -> usize {
     work.invites
         .values()
         .filter(|invite| {
-            invite.used_by.is_none() && !invite.revoked && invite.expires_at_ms > now_ms
+            invite.used_by.is_none()
+                && invite.consumed_by.is_none()
+                && !invite.revoked
+                && invite.expires_at_ms > now_ms
         })
         .count()
 }
@@ -469,6 +607,7 @@ fn tombstone_scoped(work: &mut Work, device: &str) {
                 TokenRevocation {
                     token_id: id,
                     token_hash: token.token_hash,
+                    expires_at_ms: token.expires_at_ms,
                 },
             );
         }
@@ -508,7 +647,7 @@ fn apply_op(
             if live_invite_count(work, now_ms) >= MAX_LIVE_INVITES {
                 return Err("cap_exceeded".to_owned());
             }
-            if let Some(candidates) = ctx.invite_revokes.get(&op.id) {
+            if let Some(candidates) = ctx.veto.invite_revokes.get(&op.id) {
                 if revoke_wins(&op.id, candidates, ctx) {
                     return Err("invite_revoked".to_owned());
                 }
@@ -522,6 +661,8 @@ fn apply_op(
                     expires_at_ms: body.expires_at_ms,
                     target_device_id: body.target_device_id.clone(),
                     used_by: None,
+                    consumed_by: None,
+                    consumed_reason: None,
                     revoked: false,
                     ancestors: ctx.ancestors.get(&op.id).cloned().unwrap_or_default(),
                 },
@@ -544,56 +685,89 @@ fn apply_op(
             if invite.revoked {
                 return Err("invite_revoked".to_owned());
             }
+            // A consumed-but-unused invite is already dead; marking it revoked keeps an
+            // explicit revoke idempotent and visible.
             invite.revoked = true;
             Ok(Outcome::Applied)
         }
         OpBody::MemberAdd(body) => {
-            if !is_id(&body.invite_id) {
-                return Err("invalid_invite".to_owned());
+            // Unknown, used or already-dead invites cannot verify a witness binding.
+            let (code_hash, expires_at_ms, target_device_id, invite_ancestors) = {
+                let Some(invite) = work.invites.get(&body.invite_id) else {
+                    return Err("unknown_invite".to_owned());
+                };
+                if invite.used_by.is_some() {
+                    // Replay of the winning add, or a loser of the single-use race:
+                    // ignored, as the approved single-use rule specifies.
+                    return Ok(Outcome::Ignored);
+                }
+                if invite.revoked {
+                    return Err("invite_revoked".to_owned());
+                }
+                if invite.consumed_by.is_some() {
+                    return Err("invite_consumed".to_owned());
+                }
+                (
+                    invite.code_hash.clone(),
+                    invite.expires_at_ms,
+                    invite.target_device_id.clone(),
+                    invite.ancestors.clone(),
+                )
+            };
+            // The witness is the code-matching proof: a current admin attests that it
+            // verified the presented one-time code against the replicated hash, bound to
+            // this invite, fence and joining device. No raw code is replicated.
+            let witness_valid = is_admin(&body.witness.signer, ctx)
+                && verify_invite_witness(
+                    &body.witness,
+                    &op.group_id,
+                    &op.fence_id,
+                    &body.invite_id,
+                    &code_hash,
+                    &op.author,
+                );
+            if !witness_valid {
+                return Err("invalid_witness".to_owned());
             }
+            // From here on the code was matched. Every rejection consumes the invite so a
+            // rejected attempt can never leave it live for a fresh key to redeem (R3).
+            let reject = |work: &mut Work,
+                          reason: &'static str|
+             -> std::result::Result<Outcome, String> {
+                if let Some(invite) = work.invites.get_mut(&body.invite_id) {
+                    invite.consumed_by = Some(op.id.clone());
+                    invite.consumed_reason = Some(reason.to_owned());
+                }
+                Err(reason.to_owned())
+            };
             // The invite is the sole parent: every valid `member.add` for one invite
             // becomes ready together, so ascending record_id is the lowest-id winner.
             if op.parents.as_slice() != [body.invite_id.as_str()] {
-                return Err("invalid_parent".to_owned());
+                return reject(work, "invalid_parent");
             }
-            let Some(invite) = work.invites.get(&body.invite_id) else {
-                return Err("unknown_invite".to_owned());
-            };
-            if invite.used_by.is_some() {
-                return Ok(Outcome::Ignored);
+            if let Some(candidates) = ctx.veto.invite_revokes.get(&body.invite_id) {
+                if revoke_wins(&op.id, candidates, ctx) {
+                    return reject(work, "invite_revoked");
+                }
             }
-            if invite.revoked {
-                return Err("invite_revoked".to_owned());
+            if expires_at_ms <= now_ms {
+                return reject(work, "invite_expired");
             }
-            if invite.expires_at_ms <= now_ms {
-                return Err("invite_expired".to_owned());
-            }
-            if let Some(target) = &invite.target_device_id {
+            if let Some(target) = &target_device_id {
                 if target != author {
-                    return Err("invite_target".to_owned());
+                    return reject(work, "invite_target");
                 }
             }
             if work.members.contains(author) {
-                return Err("already_member".to_owned());
-            }
-            if !is_invite_code(&body.code) {
-                return Err("invalid_code".to_owned());
-            }
-            if invite.code_hash != invite_code_hash(&body.code) {
-                return Err("invalid_code".to_owned());
+                return reject(work, "already_member");
             }
             if let Some(removal) = work.removals.get(author) {
-                if !invite.ancestors.contains(removal) {
-                    return Err("stale_invite".to_owned());
-                }
-            }
-            if let Some(candidates) = ctx.invite_revokes.get(&body.invite_id) {
-                if revoke_wins(&op.id, candidates, ctx) {
-                    return Err("invite_revoked".to_owned());
+                if !invite_ancestors.contains(removal) {
+                    return reject(work, "stale_invite");
                 }
             }
             if work.members.len() >= MAX_MEMBERS {
-                return Err("cap_exceeded".to_owned());
+                return reject(work, "cap_exceeded");
             }
             work.members.insert(author.to_owned());
             if let Some(invite) = work.invites.get_mut(&body.invite_id) {
@@ -608,7 +782,9 @@ fn apply_op(
             if !is_id(&body.device_id) {
                 return Err("invalid_device".to_owned());
             }
-            if ctx.base.admins.iter().any(|admin| admin == &body.device_id) {
+            if ctx.base.admins.iter().any(|admin| admin == &body.device_id)
+                && ctx.allowed_admin_removal.member_remove != Some(body.device_id.as_str())
+            {
                 return Err("admin_removal_requires_fence".to_owned());
             }
             if !work.members.contains(&body.device_id) {
@@ -620,7 +796,9 @@ fn apply_op(
             Ok(Outcome::Applied)
         }
         OpBody::Leave(_) => {
-            if ctx.base.admins.iter().any(|admin| admin == author) {
+            if ctx.base.admins.iter().any(|admin| admin == author)
+                && ctx.allowed_admin_removal.leave != Some(author)
+            {
                 return Err("admin_leave_requires_fence".to_owned());
             }
             if !work.members.contains(author) {
@@ -653,19 +831,24 @@ fn apply_op(
                 }
             }
             if work.tokens.contains_key(&body.token_id)
-                || work.revocations.contains_key(&body.token_id)
                 || work
                     .tokens
                     .values()
                     .any(|token| token.token_hash == body.token_hash)
+            {
+                return Err("duplicate_token".to_owned());
+            }
+            // Monotonic revocation (R5): an unexpired/never-expiring tombstone for the
+            // same id or hash refuses a re-mint, so an old bearer can never be revived.
+            if work.revocations.contains_key(&body.token_id)
                 || work
                     .revocations
                     .values()
                     .any(|revocation| revocation.token_hash == body.token_hash)
             {
-                return Err("duplicate_token".to_owned());
+                return Err("token_revoked".to_owned());
             }
-            if let Some(candidates) = ctx.token_revokes.get(&body.token_id) {
+            if let Some(candidates) = ctx.veto.token_revokes.get(&body.token_id) {
                 if revoke_wins(&op.id, candidates, ctx) {
                     return Err("token_revoked".to_owned());
                 }
@@ -705,6 +888,7 @@ fn apply_op(
                 TokenRevocation {
                     token_id: body.token_id.clone(),
                     token_hash: token.token_hash,
+                    expires_at_ms: token.expires_at_ms,
                 },
             );
             Ok(Outcome::Applied)
@@ -722,5 +906,7 @@ fn apply_op(
             });
             Ok(Outcome::Applied)
         }
+        // Unknown future kinds are retained/ignored (design §6.1), never applied.
+        OpBody::Unknown => Ok(Outcome::Ignored),
     }
 }

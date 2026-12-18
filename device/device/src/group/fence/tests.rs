@@ -4,14 +4,20 @@
 use ed25519_dalek::SigningKey;
 use serde_json::json;
 
-use super::chain::Ledger;
-use super::codec::{encode_hex, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT};
+use super::chain::{
+    fold_operations, inspect_fence_candidate, Ledger, FenceInspection, FoldedOperations,
+};
+use super::codec::{
+    encode_hex, sign_domain, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT,
+};
 use super::model::{
-    invite_code_hash, sign_recovery_anchor, FenceKind, FenceReason, FenceRecord, GroupPolicy,
-    OpRecord, SignatureEntry, Snapshot, TokenRecord, TokenRevocation,
+    build_genesis, derive_group_id, invite_code_hash, sign_invite_witness, sign_recovery_anchor,
+    verify_invite_witness, FenceKind, FenceReason, FenceRecord, GroupPolicy, OpRecord,
+    SignatureEntry, Snapshot, TokenRecord, TokenRevocation,
 };
 
 const T0: u64 = 1_700_000_000_000;
+const TEST_NONCE: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 
 fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
@@ -157,11 +163,12 @@ fn genesis_with(
     let mut fence = FenceRecord {
         v: 1,
         kind: FenceKind::Genesis,
-        group_id: gid(),
+        group_id: String::new(),
         generation: 0,
         prev_fence: None,
         reason: FenceReason::Genesis,
         as_of_ms,
+        genesis_nonce: Some(TEST_NONCE.to_owned()),
         snapshot: snapshot(
             name,
             &member_ids,
@@ -179,6 +186,7 @@ fn genesis_with(
         anchor_sig: None,
         id: String::new(),
     };
+    fence.group_id = fence.derive_group_id().expect("genesis group id");
     fence.id = fence.compute_id().expect("genesis id");
     sign_admin_entries(&mut fence, admins);
     fence
@@ -211,6 +219,7 @@ fn fence(
         prev_fence: Some(prev.id.clone()),
         reason,
         as_of_ms,
+        genesis_nonce: None,
         snapshot,
         ops,
         signatures: Vec::new(),
@@ -226,16 +235,16 @@ fn fence(
 
 fn op(
     key: &SigningKey,
-    fence_id: &str,
+    prev: &FenceRecord,
     parents: &[String],
     payload: serde_json::Value,
 ) -> OpRecord {
-    OpRecord::sign(key, &gid(), fence_id, parents, payload).expect("signed op")
+    OpRecord::sign(key, &prev.group_id, &prev.id, parents, payload).expect("signed op")
 }
 
 fn invite(
     admin: &SigningKey,
-    fence_id: &str,
+    prev: &FenceRecord,
     parents: &[String],
     code_number: u32,
     expires_at_ms: u64,
@@ -243,7 +252,7 @@ fn invite(
 ) -> OpRecord {
     op(
         admin,
-        fence_id,
+        prev,
         parents,
         json!({
             "kind": "invite",
@@ -254,27 +263,50 @@ fn invite(
     )
 }
 
-fn add_member(
+/// An admin-verified invite witness for `joiner`, as the join flow would obtain it.
+fn witness(
+    admin: &SigningKey,
+    prev: &FenceRecord,
+    invite_id: &str,
+    code_number: u32,
     joiner: &SigningKey,
-    fence_id: &str,
+) -> super::model::InviteWitness {
+    let joiner_id = encode_hex(&joiner.verifying_key().to_bytes());
+    let code_hash = invite_code_hash(&code(code_number));
+    sign_invite_witness(
+        admin,
+        &prev.group_id,
+        &prev.id,
+        invite_id,
+        &code_hash,
+        &joiner_id,
+    )
+    .expect("invite witness")
+}
+
+fn add_member(
+    admin: &SigningKey,
+    joiner: &SigningKey,
+    prev: &FenceRecord,
     invite: &OpRecord,
     code_number: u32,
 ) -> OpRecord {
+    let witness = witness(admin, prev, &invite.id, code_number, joiner);
     op(
         joiner,
-        fence_id,
+        prev,
         std::slice::from_ref(&invite.id),
         json!({
             "kind": "member_add",
             "invite_id": invite.id,
-            "code": code(code_number),
+            "witness": witness,
         }),
     )
 }
 
 fn token_mint(
     admin: &SigningKey,
-    fence_id: &str,
+    prev: &FenceRecord,
     id_byte: u8,
     hash_byte: u8,
     devices: &[String],
@@ -282,7 +314,7 @@ fn token_mint(
 ) -> OpRecord {
     op(
         admin,
-        fence_id,
+        prev,
         &[],
         json!({
             "kind": "token_mint",
@@ -299,31 +331,31 @@ fn token_mint(
 
 fn token_revoke(
     admin: &SigningKey,
-    fence_id: &str,
+    prev: &FenceRecord,
     token_id: &str,
     parents: &[String],
 ) -> OpRecord {
     op(
         admin,
-        fence_id,
+        prev,
         parents,
         json!({"kind": "token_revoke", "token_id": token_id}),
     )
 }
 
-fn remove_member(admin: &SigningKey, fence_id: &str, device: &str) -> OpRecord {
+fn remove_member(admin: &SigningKey, prev: &FenceRecord, device: &str) -> OpRecord {
     op(
         admin,
-        fence_id,
+        prev,
         &[],
         json!({"kind": "member_remove", "device_id": device}),
     )
 }
 
-fn rename_op(key: &SigningKey, fence_id: &str, parents: &[String], name: &str) -> OpRecord {
+fn rename_op(key: &SigningKey, prev: &FenceRecord, parents: &[String], name: &str) -> OpRecord {
     op(
         key,
-        fence_id,
+        prev,
         parents,
         json!({"kind": "rename", "name": name}),
     )
@@ -868,7 +900,7 @@ fn anchor_recovery_accepts_new_devices_and_restores_removed_ones() {
     let g = genesis("Local", &[&a, &b, &c, &d], &[&a, &b, &c]);
 
     // Rogue quorum {a,b} removes admin c and member d in one valid admin fence.
-    let remove_member_d = remove_member(&a, &g.id, &dev(4));
+    let remove_member_d = remove_member(&a, &g, &dev(4));
     let rogue_snap = snapshot(
         "Local",
         &ids(&[&a, &b, &c]),
@@ -988,7 +1020,7 @@ fn recovery_wins_over_a_concurrent_admin_fence_and_clears_old_tokens() {
     let b = key(2);
     let g = genesis("Local", &[&a, &b], &[&a]);
     let mut led = ledger(g.clone());
-    let mint = token_mint(&a, &g.id, 0x31, 0x32, &[dev(1)], None);
+    let mint = token_mint(&a, &g, 0x31, 0x32, &[dev(1)], None);
     insert_all(&mut led, std::slice::from_ref(&mint));
     let live_before = live(&led, T0);
     assert_eq!(live_before.snapshot.tokens.len(), 1);
@@ -1037,12 +1069,12 @@ fn token_mint_revoke_and_concurrent_revoke_wins() {
     let b = key(2);
     let g = genesis("Local", &[&a, &b], &[&a]);
     let mut led = ledger(g.clone());
-    let mint = token_mint(&a, &g.id, 0x31, 0x32, &[dev(2)], None);
+    let mint = token_mint(&a, &g, 0x31, 0x32, &[dev(2)], None);
     insert_all(&mut led, std::slice::from_ref(&mint));
     assert_eq!(live(&led, T0).snapshot.tokens.len(), 1);
 
     // Causal revoke after the mint revokes it.
-    let revoke = token_revoke(&a, &g.id, &hid(0x31), std::slice::from_ref(&mint.id));
+    let revoke = token_revoke(&a, &g, &hid(0x31), std::slice::from_ref(&mint.id));
     insert_all(&mut led, std::slice::from_ref(&revoke));
     let after = live(&led, T0);
     assert!(after.snapshot.tokens.is_empty());
@@ -1051,8 +1083,8 @@ fn token_mint_revoke_and_concurrent_revoke_wins() {
 
     // Concurrent mint + revoke of the same token id: the revoke wins; no token becomes active.
     let g2 = genesis("Local", &[&a, &b], &[&a]);
-    let mint2 = token_mint(&a, &g2.id, 0x41, 0x42, &[dev(2)], None);
-    let revoke2 = token_revoke(&a, &g2.id, &hid(0x41), &[]);
+    let mint2 = token_mint(&a, &g2, 0x41, 0x42, &[dev(2)], None);
+    let revoke2 = token_revoke(&a, &g2, &hid(0x41), &[]);
     let mut led2 = ledger(g2);
     insert_all(&mut led2, &[mint2, revoke2]);
     let state = live(&led2, T0);
@@ -1067,9 +1099,15 @@ fn member_removal_tombstones_scoped_tokens_without_epoch_bump() {
     let c = key(3);
     let g = genesis("Local", &[&a, &b, &c], &[&a]);
     let mut led = ledger(g.clone());
-    let t1 = token_mint(&a, &g.id, 0x51, 0x52, &[dev(2)], None);
-    let t2 = token_mint(&a, &g.id, 0x53, 0x54, &[dev(3)], None);
-    let remove_b = remove_member(&a, &g.id, &dev(2));
+    let t1 = token_mint(&a, &g, 0x51, 0x52, &[dev(2)], None);
+    let t2 = token_mint(&a, &g, 0x53, 0x54, &[dev(3)], None);
+    // Causal parents keep the mints before the removal regardless of record-id ordering.
+    let remove_b = op(
+        &a,
+        &g,
+        &[t1.id.clone(), t2.id.clone()],
+        json!({"kind": "member_remove", "device_id": dev(2)}),
+    );
     insert_all(&mut led, &[t1, t2, remove_b.clone()]);
     let state = live(&led, T0);
     assert!(!state.snapshot.members.contains(&dev(2)));
@@ -1079,10 +1117,11 @@ fn member_removal_tombstones_scoped_tokens_without_epoch_bump() {
     assert_eq!(state.snapshot.revocations.len(), 1);
     assert_eq!(state.snapshot.revocations[0].token_id, hid(0x51));
 
-    // A token mint scoped to the removed device is refused.
-    let late = token_mint(&a, &g.id, 0x55, 0x56, &[dev(2)], None);
+    // A token mint scoped to the removed device is refused (or tombstoned if it races).
+    let late = token_mint(&a, &g, 0x55, 0x56, &[dev(2)], None);
+    let remove_b_plain = remove_member(&a, &g, &dev(2));
     let mut led = ledger(g);
-    insert_all(&mut led, &[remove_b, late]);
+    insert_all(&mut led, &[remove_b_plain, late]);
     assert!(live(&led, T0).snapshot.tokens.is_empty());
 }
 
@@ -1290,10 +1329,10 @@ fn invite_race_has_one_lowest_id_winner_even_when_inserted_out_of_order() {
     let c = key(3);
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 1, T0 + 600_000, None);
+    let inv = invite(&a, &g, &[], 1, T0 + 600_000, None);
     insert_all(&mut led, std::slice::from_ref(&inv));
-    let add_b = add_member(&b, &g.id, &inv, 1);
-    let add_c = add_member(&c, &g.id, &inv, 1);
+    let add_b = add_member(&a, &b, &g, &inv, 1);
+    let add_c = add_member(&a, &c, &g, &inv, 1);
     let (winner, loser, winner_key, loser_key) = if add_b.id < add_c.id {
         (add_b.clone(), add_c.clone(), &b, &c)
     } else {
@@ -1325,11 +1364,11 @@ fn invite_revoke_wins_over_concurrent_member_add() {
     let b = key(2);
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 2, T0 + 600_000, None);
-    let add = add_member(&b, &g.id, &inv, 2);
+    let inv = invite(&a, &g, &[], 2, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 2);
     let revoke = op(
         &a,
-        &g.id,
+        &g,
         &[],
         json!({"kind": "invite_revoke", "invite_id": inv.id}),
     );
@@ -1348,11 +1387,11 @@ fn invite_revoke_wins_over_concurrent_member_add() {
     // still blocks a concurrent member.add for that invite.
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 3, T0 + 600_000, None);
-    let add = add_member(&b, &g.id, &inv, 3);
+    let inv = invite(&a, &g, &[], 3, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 3);
     let revoke = op(
         &a,
-        &g.id,
+        &g,
         std::slice::from_ref(&inv.id),
         json!({"kind": "invite_revoke", "invite_id": inv.id}),
     );
@@ -1369,13 +1408,13 @@ fn removed_device_needs_a_fresh_invite_and_a_fence_clears_invites() {
     let c = key(3);
     let g = genesis("Local", &[&a, &b], &[&a]);
     let mut led = ledger(g.clone());
-    let remove_b = remove_member(&a, &g.id, &dev(2));
+    let remove_b = remove_member(&a, &g, &dev(2));
     // Find an invite signed before the removal whose id sorts after the removal, so the
     // removal is applied first and the stale-invite check is exercised deterministically.
     let mut old_invite = None;
     let mut old_code = 0;
     for candidate in 10..200u32 {
-        let inv = invite(&a, &g.id, &[], candidate, T0 + 600_000, None);
+        let inv = invite(&a, &g, &[], candidate, T0 + 600_000, None);
         if inv.id > remove_b.id {
             old_code = candidate;
             old_invite = Some(inv);
@@ -1383,7 +1422,7 @@ fn removed_device_needs_a_fresh_invite_and_a_fence_clears_invites() {
         }
     }
     let old_invite = old_invite.expect("a pre-removal invite id after the removal");
-    let old_add = add_member(&b, &g.id, &old_invite, old_code);
+    let old_add = add_member(&a, &b, &g, &old_invite, old_code);
     insert_all(&mut led, &[remove_b.clone(), old_invite, old_add.clone()]);
     let state = live(&led, T0 + 1_000);
     assert!(!state.snapshot.members.contains(&dev(2)));
@@ -1395,20 +1434,20 @@ fn removed_device_needs_a_fresh_invite_and_a_fence_clears_invites() {
     // A fresh invite causally after the removal re-admits b.
     let fresh = invite(
         &a,
-        &g.id,
+        &g,
         std::slice::from_ref(&remove_b.id),
         500,
         T0 + 600_000,
         None,
     );
-    let fresh_add = add_member(&b, &g.id, &fresh, 500);
+    let fresh_add = add_member(&a, &b, &g, &fresh, 500);
     insert_all(&mut led, &[fresh, fresh_add]);
     assert!(live(&led, T0 + 1_000).snapshot.members.contains(&dev(2)));
 
     // A fence clears outstanding invites: an invite referencing the old head/epoch cannot
     // be redeemed after the admin fence advances the head.
-    let inv = invite(&a, &g.id, &[], 600, T0 + 600_000, None);
-    let add_c = add_member(&c, &g.id, &inv, 600);
+    let inv = invite(&a, &g, &[], 600, T0 + 600_000, None);
+    let add_c = add_member(&a, &c, &g, &inv, 600);
     let g2 = genesis("Local", &[&a, &b], &[&a]);
     let mut led2 = ledger(g2.clone());
     insert_all(&mut led2, &[inv]);
@@ -1441,19 +1480,28 @@ fn invite_binding_expiry_and_live_cap_are_enforced() {
     let c = key(3);
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let bound = invite(&a, &g.id, &[], 3, T0 + 600_000, Some(&dev(2)));
-    let wrong = add_member(&c, &g.id, &bound, 3);
-    let right = add_member(&b, &g.id, &bound, 3);
-    insert_all(&mut led, &[bound.clone(), wrong.clone(), right.clone()]);
+    let bound = invite(&a, &g, &[], 3, T0 + 600_000, Some(&dev(2)));
+    let wrong = add_member(&a, &c, &g, &bound, 3);
+    insert_all(&mut led, &[bound.clone(), wrong.clone()]);
     let state = live(&led, T0 + 1_000);
-    assert!(state.snapshot.members.contains(&dev(2)));
     assert!(!state.snapshot.members.contains(&dev(3)));
     assert!(state.rejected_ops.contains_key(&wrong.id));
+    // A rejected witness-verified attempt consumes the target-bound invite (R3), so the
+    // expected device needs a fresh invite.
+    let bound_view = state.invites.get(&bound.id).expect("invite view");
+    assert_eq!(bound_view.consumed_reason.as_deref(), Some("invite_target"));
+    assert!(!bound_view.is_live(T0 + 1_000));
+    let fresh_bound = invite(&a, &g, &[], 4, T0 + 600_000, Some(&dev(2)));
+    let right = add_member(&a, &b, &g, &fresh_bound, 4);
+    let mut led2 = ledger(g.clone());
+    insert_all(&mut led2, &[fresh_bound, right]);
+    let state = live(&led2, T0 + 1_000);
+    assert!(state.snapshot.members.contains(&dev(2)));
 
     // 17th live invite is refused (cap 16).
     let mut many = ledger(g.clone());
     for n in 0..17u32 {
-        many.insert_op(invite(&a, &g.id, &[], 100 + n, T0 + 600_000, None))
+        many.insert_op(invite(&a, &g, &[], 100 + n, T0 + 600_000, None))
             .expect("insert invite");
     }
     let state = live(&many, T0 + 1_000);
@@ -1462,13 +1510,13 @@ fn invite_binding_expiry_and_live_cap_are_enforced() {
 
     // Expired invites are not live and cannot admit.
     let mut expired = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 7, T0 + 10, None);
+    let inv = invite(&a, &g, &[], 7, T0 + 10, None);
     insert_all(&mut expired, &[inv]);
     let state = live(&expired, T0 + 100);
     assert!(state.invites.is_empty());
     let mut expired_add = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 7, T0 + 10, None);
-    let add = add_member(&b, &g.id, &inv, 7);
+    let inv = invite(&a, &g, &[], 7, T0 + 10, None);
+    let add = add_member(&a, &b, &g, &inv, 7);
     insert_all(&mut expired_add, &[inv, add]);
     assert!(!live(&expired_add, T0 + 100)
         .snapshot
@@ -1482,8 +1530,8 @@ fn fence_snapshot_must_match_folded_operations_and_pending_fence_waits() {
     let b = key(2);
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 8, T0 + 600_000, None);
-    let add = add_member(&b, &g.id, &inv, 8);
+    let inv = invite(&a, &g, &[], 8, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 8);
     let snap = snapshot(
         "Local",
         &ids(&[&a, &b]),
@@ -1516,8 +1564,8 @@ fn fence_snapshot_must_match_folded_operations_and_pending_fence_waits() {
     // A fence whose snapshot claims members the operations did not add is invalid.
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 9, T0 + 600_000, None);
-    let add = add_member(&b, &g.id, &inv, 9);
+    let inv = invite(&a, &g, &[], 9, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 9);
     let wrong = fence(
         &g,
         FenceReason::EpochBump,
@@ -1571,8 +1619,8 @@ fn rename_is_causal_last_writer_with_lowest_id_tie_break() {
     let (a, b) = (key(1), key(2));
     let g = genesis("Local", &[&a, &b], &[&a, &b]);
     let mut led = ledger(g.clone());
-    let r1 = rename_op(&a, &g.id, &[], "Alpha");
-    let r2 = rename_op(&b, &g.id, &[], "Beta");
+    let r1 = rename_op(&a, &g, &[], "Alpha");
+    let r2 = rename_op(&b, &g, &[], "Beta");
     let winner = if r1.id < r2.id { &r1 } else { &r2 };
     let expected = if winner.id == r1.id { "Alpha" } else { "Beta" };
     insert_all(&mut led, &[r1.clone(), r2.clone()]);
@@ -1581,7 +1629,7 @@ fn rename_is_causal_last_writer_with_lowest_id_tie_break() {
 
     // A rename causally after both concurrent maximal renames is the unambiguously last
     // writer and wins regardless of record-id order.
-    let later = rename_op(&a, &g.id, &[r1.id.clone(), r2.id.clone()], "Later");
+    let later = rename_op(&a, &g, &[r1.id.clone(), r2.id.clone()], "Later");
     insert_all(&mut led, &[later]);
     assert_eq!(live(&led, T0).snapshot.name, "Later");
 }
@@ -1592,14 +1640,14 @@ fn non_admin_or_removed_admin_operations_are_refused() {
     let g = genesis("Local", &[&a, &b], &[&a]);
     let mut led = ledger(g.clone());
     // Non-admin invite is a valid signed record but is rejected by the reducer.
-    let bad_invite = invite(&b, &g.id, &[], 11, T0 + 600_000, None);
+    let bad_invite = invite(&b, &g, &[], 11, T0 + 600_000, None);
     insert_all(&mut led, &[bad_invite]);
     assert!(live(&led, T0 + 1_000).invites.is_empty());
     assert!(!live(&led, T0 + 1_000).rejected_ops.is_empty());
 
     // Removed admin authority is not recognized even in the same epoch; after an epoch
     // bump old-fence ops are ignored entirely.
-    let mint = token_mint(&a, &g.id, 0x81, 0x82, &[dev(1)], None);
+    let mint = token_mint(&a, &g, 0x81, 0x82, &[dev(1)], None);
     let bump = fence(
         &g,
         FenceReason::EpochBump,
@@ -1639,6 +1687,7 @@ fn caps_and_shape_limits_are_enforced() {
     let members: Vec<String> = (0..17u8).map(|n| dev(100 + n)).collect();
     let mut bad = genesis("Local", &[&a], &[&a]);
     bad.snapshot.members = members;
+    bad.group_id = bad.derive_group_id().expect("group id");
     bad.id = bad.compute_id().expect("id");
     assert!(Ledger::new(bad).is_err());
 
@@ -1670,18 +1719,19 @@ fn caps_and_shape_limits_are_enforced() {
     );
     let mut bad = g.clone();
     bad.snapshot = over;
+    bad.group_id = bad.derive_group_id().expect("group id");
     bad.id = bad.compute_id().expect("id");
     assert!(Ledger::new(bad).is_err());
 
     // 65th token mint op is refused.
     let mut led = ledger(g.clone());
     for n in 0..64u8 {
-        let mint = token_mint(&a, &g.id, 0x20 + n, 0x60 + n, &[dev(1)], None);
+        let mint = token_mint(&a, &g, 0x20 + n, 0x60 + n, &[dev(1)], None);
         insert_all(&mut led, &[mint]);
     }
     let state = live(&led, T0);
     assert_eq!(state.snapshot.tokens.len(), 64);
-    let extra = token_mint(&a, &g.id, 0xa0, 0xa1, &[dev(1)], None);
+    let extra = token_mint(&a, &g, 0xa0, 0xa1, &[dev(1)], None);
     insert_all(&mut led, &[extra]);
     let state = live(&led, T0);
     assert_eq!(state.snapshot.tokens.len(), 64);
@@ -1951,8 +2001,8 @@ fn leave_vs_nonconsensual_removal_deadlocks_and_removed_admin_ops_are_refused() 
     // old-head operation is ignored; neither changes state.
     let mut led = ledger(g.clone());
     ledger_insert(&mut led, remove_c.clone());
-    let old_head_mint = token_mint(&a, &g.id, 0x31, 0x32, &[dev(2)], None);
-    let new_head_mint_by_removed = token_mint(&c, &remove_c.id, 0x33, 0x34, &[dev(2)], None);
+    let old_head_mint = token_mint(&a, &g, 0x31, 0x32, &[dev(2)], None);
+    let new_head_mint_by_removed = token_mint(&c, &remove_c, 0x33, 0x34, &[dev(2)], None);
     insert_all(&mut led, &[old_head_mint, new_head_mint_by_removed]);
     let state = live(&led, T0);
     assert!(state.snapshot.tokens.is_empty());
@@ -1967,8 +2017,8 @@ fn duplicate_and_wrong_group_records_are_handled() {
     let (a, b) = (key(1), key(2));
     let g = genesis("Local", &[&a], &[&a]);
     let mut led = ledger(g.clone());
-    let inv = invite(&a, &g.id, &[], 5, T0 + 600_000, None);
-    let add = add_member(&b, &g.id, &inv, 5);
+    let inv = invite(&a, &g, &[], 5, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 5);
     insert_all(
         &mut led,
         &[inv.clone(), inv.clone(), add.clone(), add.clone()],
@@ -2000,10 +2050,16 @@ fn duplicate_and_wrong_group_records_are_handled() {
     ledger_insert(&mut led, bump.clone());
     assert_eq!(led.resolve().expect("resolve").head.id, bump.id);
 
+    // Unknown future operation kinds are retained/ignored (design §6.1), not applied:
+    // they are valid records but change no state.
+    let unknown_kind = OpRecord::sign(&a, &g.group_id, &bump.id, &[], json!({"kind": "future_op"}))
+        .expect("unknown future op kind is retained");
+    led.insert_op(unknown_kind.clone()).expect("insert unknown kind");
+    let state = live(&led, T0 + 100);
+    assert!(state.ignored_ops.contains(&unknown_kind.id));
+
     // A record from another group is refused at insertion rather than stored.
     let other_group = "77".repeat(32);
-    let wrong_op = OpRecord::sign(&a, &other_group, &g.id, &[], json!({"kind": "epoch_bump"}));
-    assert!(wrong_op.is_err(), "unknown op kind is refused");
     let wrong_op = OpRecord::sign(
         &a,
         &other_group,
@@ -2147,15 +2203,15 @@ fn shuffled<T: Clone>(items: &[T], seed: u64) -> Vec<T> {
 fn insertion_order_does_not_change_live_state_or_chain_resolution() {
     let (a, b, c, d, e) = (key(1), key(2), key(3), key(4), key(5));
     let g = genesis("Local", &[&a, &b, &c], &[&a, &b, &c]);
-    let inv = invite(&a, &g.id, &[], 77, T0 + 600_000, None);
-    let add_d = add_member(&d, &g.id, &inv, 77);
-    let add_e = add_member(&e, &g.id, &inv, 77);
-    let mint = token_mint(&a, &g.id, 0x41, 0x42, &[dev(4)], None);
-    let rename_one = rename_op(&a, &g.id, &[], "One");
-    let rename_two = rename_op(&a, &g.id, &[], "Two");
+    let inv = invite(&a, &g, &[], 77, T0 + 600_000, None);
+    let add_d = add_member(&a, &d, &g, &inv, 77);
+    let add_e = add_member(&a, &e, &g, &inv, 77);
+    let mint = token_mint(&a, &g, 0x41, 0x42, &[dev(4)], None);
+    let rename_one = rename_op(&a, &g, &[], "One");
+    let rename_two = rename_op(&a, &g, &[], "Two");
     let rename_final = rename_op(
         &a,
-        &g.id,
+        &g,
         &[rename_one.id.clone(), rename_two.id.clone()],
         "Final",
     );
@@ -2317,7 +2373,7 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                 0 => {
                     let expires = now + 60_000 + (rng_next(&mut rng) % 300_000);
                     let code_number = step as u32 + 1;
-                    let op = invite(author, &g.id, &[], code_number, expires, None);
+                    let op = invite(author, &g, &[], code_number, expires, None);
                     known_invites.push((op.id.clone(), code_number));
                     op
                 }
@@ -2326,15 +2382,22 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                         .get((rng_next(&mut rng) as usize) % known_invites.len().max(1))
                         .cloned()
                         .unwrap_or_else(|| (hid(0xaa), 0));
+                    let witness = witness(
+                        &pool[0],
+                        &g,
+                        &invite_id,
+                        code_number,
+                        author,
+                    );
                     OpRecord::sign(
                         author,
-                        &gid(),
+                        &g.group_id,
                         &g.id,
                         std::slice::from_ref(&invite_id),
                         json!({
                             "kind": "member_add",
                             "invite_id": invite_id,
-                            "code": code(code_number),
+                            "witness": witness,
                         }),
                     )
                     .expect("member add")
@@ -2349,7 +2412,7 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                     known_tokens.push(token_id.clone());
                     op(
                         author,
-                        &g.id,
+                        &g,
                         &[],
                         json!({
                             "kind": "token_mint",
@@ -2368,11 +2431,11 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                         .get((rng_next(&mut rng) as usize) % known_tokens.len().max(1))
                         .cloned()
                         .unwrap_or_else(|| hid(0xee));
-                    token_revoke(author, &g.id, &target, &[])
+                    token_revoke(author, &g, &target, &[])
                 }
-                5 => remove_member(author, &g.id, &dev(((rng_next(&mut rng) % 6) + 1) as u8)),
-                6 => op(author, &g.id, &[], json!({"kind": "leave"})),
-                7 => rename_op(author, &g.id, &[], &format!("Name{step}")),
+                5 => remove_member(author, &g, &dev(((rng_next(&mut rng) % 6) + 1) as u8)),
+                6 => op(author, &g, &[], json!({"kind": "leave"})),
+                7 => rename_op(author, &g, &[], &format!("Name{step}")),
                 _ => {
                     let target = known_invites
                         .get((rng_next(&mut rng) as usize) % known_invites.len().max(1))
@@ -2380,7 +2443,7 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                         .unwrap_or_else(|| hid(0xdd));
                     op(
                         author,
-                        &g.id,
+                        &g,
                         &[],
                         json!({"kind": "invite_revoke", "invite_id": target}),
                     )
@@ -2407,7 +2470,10 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
                     .invites
                     .values()
                     .filter(|invite| {
-                        invite.used_by.is_none() && !invite.revoked && invite.expires_at_ms > now
+                        invite.used_by.is_none()
+                            && invite.consumed_by.is_none()
+                            && !invite.revoked
+                            && invite.expires_at_ms > now
                     })
                     .count();
                 assert!(live_invites <= 16);
@@ -2426,7 +2492,7 @@ fn random_operation_sequences_preserve_invariants_and_replay_identically() {
 fn malformed_records_are_refused_without_panicking() {
     let (a, b) = (key(1), key(2));
     let g = genesis("Local", &[&a, &b], &[&a]);
-    let valid_op = invite(&a, &g.id, &[], 1, T0 + 600_000, None);
+    let valid_op = invite(&a, &g, &[], 1, T0 + 600_000, None);
     let mut led = ledger(g.clone());
     insert_all(&mut led, std::slice::from_ref(&valid_op));
 
@@ -2515,8 +2581,8 @@ fn malformed_records_are_refused_without_panicking() {
 fn ops_included_in_retracted_fences_are_not_replayed_live() {
     let (a, b, c, d) = (key(1), key(2), key(3), key(4));
     let g = genesis("Local", &[&a, &b, &c], &[&a, &b, &c]);
-    let inv = invite(&a, &g.id, &[], 31, T0 + 600_000, None);
-    let add = add_member(&d, &g.id, &inv, 31);
+    let inv = invite(&a, &g, &[], 31, T0 + 600_000, None);
+    let add = add_member(&a, &d, &g, &inv, 31);
 
     // F1 is a valid epoch_bump fence that includes (and consumes) the invite and join.
     let f1 = fence(
@@ -2543,7 +2609,7 @@ fn ops_included_in_retracted_fences_are_not_replayed_live() {
     assert!(live(&led, T0 + 100).snapshot.members.contains(&dev(4)));
 
     // A mint derived from F1 applies live while F1 is canonical.
-    let derived = token_mint(&a, &f1.id, 0x51, 0x52, &[dev(4)], None);
+    let derived = token_mint(&a, &f1, 0x51, 0x52, &[dev(4)], None);
     insert_all(&mut led, std::slice::from_ref(&derived));
     assert_eq!(live(&led, T0 + 100).snapshot.tokens.len(), 1);
 
@@ -2633,10 +2699,10 @@ fn ops_included_in_retracted_fences_are_not_replayed_live() {
 
 #[test]
 fn pending_operation_parent_and_invite_code_shape_are_enforced() {
-    let (a, b) = (key(1), key(2));
+    let (a, b, c) = (key(1), key(2), key(3));
     let g = genesis("Local", &[&a], &[&a]);
-    let inv = invite(&a, &g.id, &[], 41, T0 + 600_000, None);
-    let add = add_member(&b, &g.id, &inv, 41);
+    let inv = invite(&a, &g, &[], 41, T0 + 600_000, None);
+    let add = add_member(&a, &b, &g, &inv, 41);
     let mut led = ledger(g.clone());
     led.insert_op(add.clone()).expect("insert child first");
     let state = live(&led, T0 + 100);
@@ -2647,33 +2713,72 @@ fn pending_operation_parent_and_invite_code_shape_are_enforced() {
     assert!(state.snapshot.members.contains(&dev(2)));
     assert!(state.pending_ops.is_empty());
 
-    // The member.add code must be a 128-bit lowercase-hex invite code, even when an admin
-    // signed an invite whose hash commits to some other string.
-    let odd_invite = op(
-        &a,
+    // A witness must be signed by a current admin (non-admin/forged witnesses are refused
+    // and do not consume the invite).
+    let real_invite = invite(&a, &g, &[], 41, T0 + 600_000, None);
+    let non_admin_witness = sign_invite_witness(
+        &b,
+        &g.group_id,
         &g.id,
-        &[],
+        &real_invite.id,
+        &invite_code_hash(&code(41)),
+        &dev(3),
+    )
+    .expect("witness");
+    let forged = op(
+        &c,
+        &g,
+        std::slice::from_ref(&real_invite.id),
         json!({
-            "kind": "invite",
-            "code_hash": invite_code_hash("abc"),
-            "expires_at_ms": T0 + 600_000,
-            "target_device_id": null,
+            "kind": "member_add",
+            "invite_id": real_invite.id,
+            "witness": non_admin_witness,
         }),
     );
-    let odd_add = op(
-        &b,
-        &g.id,
-        std::slice::from_ref(&odd_invite.id),
-        json!({"kind": "member_add", "invite_id": odd_invite.id, "code": "abc"}),
-    );
-    let mut led = ledger(g);
-    insert_all(&mut led, &[odd_invite, odd_add.clone()]);
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[real_invite.clone(), forged.clone()]);
     let state = live(&led, T0 + 100);
-    assert!(!state.snapshot.members.contains(&dev(2)));
+    assert!(!state.snapshot.members.contains(&dev(3)));
     assert_eq!(
-        state.rejected_ops.get(&odd_add.id).map(String::as_str),
-        Some("invalid_code")
+        state.rejected_ops.get(&forged.id).map(String::as_str),
+        Some("invalid_witness")
     );
+    assert!(state.invites.get(&real_invite.id).expect("invite").is_live(T0 + 100));
+
+    // A valid witness signature with a mismatched device binding is refused as well.
+    let c_witness = super::model::sign_invite_witness(
+        &a,
+        &g.group_id,
+        &g.id,
+        &real_invite.id,
+        &invite_code_hash(&code(41)),
+        &dev(2),
+    )
+    .expect("witness for b");
+    let wrong_device = op(
+        &c,
+        &g,
+        std::slice::from_ref(&real_invite.id),
+        json!({
+            "kind": "member_add",
+            "invite_id": real_invite.id,
+            "witness": c_witness,
+        }),
+    );
+    let mut led = ledger(g.clone());
+    insert_all(&mut led, &[real_invite.clone(), wrong_device.clone()]);
+    let state = live(&led, T0 + 100);
+    assert!(!state.snapshot.members.contains(&dev(3)));
+    assert_eq!(
+        state.rejected_ops.get(&wrong_device.id).map(String::as_str),
+        Some("invalid_witness")
+    );
+    assert!(state.invites.get(&real_invite.id).expect("invite").is_live(T0 + 100));
+
+    // The right witness admits b and uses the invite.
+    let add_b = add_member(&a, &b, &g, &real_invite, 41);
+    insert_all(&mut led, &[add_b]);
+    assert!(live(&led, T0 + 100).snapshot.members.contains(&dev(2)));
 }
 
 #[test]
@@ -2693,13 +2798,16 @@ fn snapshot_shape_refuses_duplicate_revocation_hashes() {
             TokenRevocation {
                 token_id: hid(0x11),
                 token_hash: hid(0x99),
+                expires_at_ms: None,
             },
             TokenRevocation {
                 token_id: hid(0x12),
                 token_hash: hid(0x99),
+                expires_at_ms: None,
             },
         ],
     );
+    bad.group_id = bad.derive_group_id().expect("group id");
     bad.id = bad.compute_id().expect("id");
     let error = Ledger::new(bad).expect_err("duplicate revocation hashes are refused");
     assert_eq!(error.code, "duplicate_token_hash");

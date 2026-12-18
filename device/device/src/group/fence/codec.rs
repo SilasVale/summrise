@@ -11,7 +11,9 @@ use sha2::{Digest, Sha256};
 use super::{err, FenceError, Result};
 
 /// Record-id domain. A record id is `sha256(DOMAIN_RECORD || 0x00 || canonical unsigned)`.
-pub const DOMAIN_RECORD: &str = "summrise-group-record-v1";
+pub const DOMAIN_RECORD: &str = "summrise-group-record-id-v1";
+/// Group-id domain derived from the canonical genesis body (without `group_id`).
+pub const DOMAIN_GROUP_ID: &str = "summrise-group-id-v1";
 /// Admin-quorum (and genesis) fence signature domain.
 pub const DOMAIN_FENCE: &str = "summrise-group-fence-v1";
 /// Offline-anchor recovery signature domain.
@@ -20,6 +22,9 @@ pub const DOMAIN_RECOVERY: &str = "summrise-group-anchor-recovery-v1";
 pub const DOMAIN_ADMIN_ACCEPT: &str = "summrise-group-admin-accept-v1";
 /// Membership acceptance domain (a device newly added/re-admitted by recovery).
 pub const DOMAIN_MEMBER_ACCEPT: &str = "summrise-group-member-accept-v1";
+/// Invite-witness domain: a current admin attests that it verified the invite code
+/// presented by a joining device, binding the invite, its code hash and that device.
+pub const DOMAIN_INVITE_WITNESS: &str = "summrise-group-invite-witness-v1";
 /// Operation author signature domain.
 pub const DOMAIN_OP: &str = "summrise-group-op-v1";
 

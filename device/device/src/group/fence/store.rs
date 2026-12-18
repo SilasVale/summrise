@@ -203,14 +203,15 @@ mod tests {
     use super::*;
     use crate::group::fence::codec::{encode_hex, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE};
     use crate::group::fence::model::{
-        invite_code_hash, FenceKind, FenceReason, GroupPolicy, OpRecord, SignatureEntry, Snapshot,
+        invite_code_hash, sign_invite_witness, FenceKind, FenceReason, GroupPolicy, OpRecord,
+        SignatureEntry, Snapshot,
     };
     use crate::test_support::TempDir;
     use ed25519_dalek::SigningKey;
     use serde_json::json;
 
     const T0: u64 = 1_700_000_000_000;
-    const GROUP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TEST_NONCE: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
@@ -264,11 +265,12 @@ mod tests {
         let mut fence = FenceRecord {
             v: 1,
             kind: FenceKind::Genesis,
-            group_id: GROUP.to_owned(),
+            group_id: String::new(),
             generation: 0,
             prev_fence: None,
             reason: FenceReason::Genesis,
             as_of_ms: T0,
+            genesis_nonce: Some(TEST_NONCE.to_owned()),
             snapshot: empty_snapshot("Local", &member_ids, &admin_ids, 1),
             ops: Vec::new(),
             signatures: Vec::new(),
@@ -277,6 +279,7 @@ mod tests {
             anchor_sig: None,
             id: String::new(),
         };
+        fence.group_id = fence.derive_group_id().expect("genesis group id");
         fence.id = fence.compute_id().expect("genesis id");
         let payload = fence.signing_payload().expect("genesis payload");
         for admin in admins {
@@ -292,11 +295,16 @@ mod tests {
         genesis_with_members(admins, &[])
     }
 
-    fn invite_op(admin: &SigningKey, fence_id: &str, code_number: u32) -> OpRecord {
+    fn invite_op(
+        admin: &SigningKey,
+        group_id: &str,
+        fence_id: &str,
+        code_number: u32,
+    ) -> OpRecord {
         let code = format!("{code_number:032x}");
         OpRecord::sign(
             admin,
-            GROUP,
+            group_id,
             fence_id,
             &[],
             json!({
@@ -310,18 +318,29 @@ mod tests {
     }
 
     fn add_op(
+        admin: &SigningKey,
         joiner: &SigningKey,
+        group_id: &str,
         fence_id: &str,
         invite: &OpRecord,
         code_number: u32,
     ) -> OpRecord {
         let code = format!("{code_number:032x}");
+        let witness = sign_invite_witness(
+            admin,
+            group_id,
+            fence_id,
+            &invite.id,
+            &invite_code_hash(&code),
+            &encode_hex(&joiner.verifying_key().to_bytes()),
+        )
+        .expect("invite witness");
         OpRecord::sign(
             joiner,
-            GROUP,
+            group_id,
             fence_id,
             std::slice::from_ref(&invite.id),
-            json!({"kind": "member_add", "invite_id": invite.id, "code": code}),
+            json!({"kind": "member_add", "invite_id": invite.id, "witness": witness}),
         )
         .expect("member add op")
     }
@@ -346,11 +365,12 @@ mod tests {
         let mut partial = FenceRecord {
             v: 1,
             kind: FenceKind::Fence,
-            group_id: GROUP.to_owned(),
+            group_id: base.group_id.clone(),
             generation: 1,
             prev_fence: Some(base.id.clone()),
             reason: FenceReason::AdminAdd,
             as_of_ms: T0,
+            genesis_nonce: None,
             snapshot: snap,
             ops: Vec::new(),
             signatures: Vec::new(),
@@ -375,8 +395,8 @@ mod tests {
         assert_eq!(initial.resolve().expect("resolve").head.id, full.id);
 
         // A pending epoch_bump fence cites an invite + member.add not yet stored.
-        let invite = invite_op(&a, &full.id, 1);
-        let add = add_op(&d, &full.id, &invite, 1);
+        let invite = invite_op(&a, &base.group_id, &full.id, 1);
+        let add = add_op(&a, &d, &base.group_id, &full.id, &invite, 1);
         let bump_snap = empty_snapshot(
             "Local",
             &[dev(1), dev(2), dev(3), dev(4)],
@@ -386,11 +406,12 @@ mod tests {
         let mut pending = FenceRecord {
             v: 1,
             kind: FenceKind::Fence,
-            group_id: GROUP.to_owned(),
+            group_id: base.group_id.clone(),
             generation: 2,
             prev_fence: Some(full.id.clone()),
             reason: FenceReason::EpochBump,
             as_of_ms: T0 + 10,
+            genesis_nonce: None,
             snapshot: bump_snap,
             ops: {
                 let mut ops = vec![invite.id.clone(), add.id.clone()];
