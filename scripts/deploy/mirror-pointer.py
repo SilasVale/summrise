@@ -179,11 +179,17 @@ def check_version_dir(rep: Report, root: Path, version: str, channel: str, roles
     return {"sums": sums, "doc": doc, "dir": d, "doc_name": doc_name}
 
 
+# A release leaf can be hundreds of MiB (the 2.2.0 Setup is ~216 MiB and the 2.2.0 device is
+# ~37 MiB). Reading a fixed 8 MiB prefix used to make origin.device-sha hash only the first 8 MiB of
+# the device and fail a correct mirror; read the whole leaf (bounded well above the largest asset).
+MAX_ORIGIN_BODY_BYTES = 512 << 20
+
+
 def origin_get(url: str, timeout: float):
     req = urllib.request.Request(url, method="GET", headers={"Accept": "*/*"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, dict(resp.headers.items()), resp.read(8 << 20)
+            return resp.status, dict(resp.headers.items()), resp.read(MAX_ORIGIN_BODY_BYTES)
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers.items()), exc.read(1 << 20)
     except Exception as exc:

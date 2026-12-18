@@ -2456,6 +2456,43 @@ class MirrorPointerTests(unittest.TestCase):
         self.assertEqual(rows["previous.device"], "PASS")
         self.assertEqual(rows["previous.setup"], "PASS")
 
+    def test_origin_reads_device_leaf_larger_than_old_8mib_prefix(self):
+        # 2.2.0's device leaf is ~37 MiB; the old origin_get read only 8 MiB, hashed a prefix
+        # and failed origin.device-sha on a correct mirror. This leaf is 9 MiB + 17 bytes.
+        self.make_final_mirror()
+        d = self.mirror / "releases" / "v2.1.0" / "canary"
+        dev = d / "summrise-device-2.1.0-canary.exe"
+        dev.write_bytes(b"P" * ((9 << 20) + 17))
+        new_sha = sha(dev.read_bytes())
+        rel = d / "release-2.1.0-canary.json"
+        doc = json.loads(rel.read_text())
+        doc["sha256"] = new_sha
+        rel.write_text(json.dumps(doc) + "\n")
+        ptr = self.mirror / "channels" / "release-canary.json"
+        pd = json.loads(ptr.read_text())
+        pd["sha256"] = new_sha
+        ptr.write_text(json.dumps(pd) + "\n")
+        names = [line.split("  ", 1)[1] for line in (d / "SHA256SUMS").read_text().splitlines()]
+        lines = [f"{sha((d / name).read_bytes())}  {name}" for name in names]
+        sums = ("\n".join(lines) + "\n").encode()
+        (d / "SHA256SUMS").write_bytes(sums)
+        (d / "READY").write_bytes((sha(sums) + "\n").encode())
+        _MirrorHandler.root = self.mirror
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MirrorHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_address[1]}"
+            out = self.tmp / "origin-large.json"
+            proc = self.check("--version", "2.1.0", "--origin", origin, "--out", str(out))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("MIRROR_POINTER_OK", proc.stdout)
+            rows = {r["id"]: r["status"] for r in json.loads(out.read_text())["rows"]}
+            self.assertEqual(rows.get("origin.device-status"), "PASS")
+            self.assertEqual(rows.get("origin.device-sha"), "PASS")
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_c5e_interim_three_roles_twelve_assets(self):
         write_mirror_version(self.mirror, "2.1.0", "canary", ["launch", "device", "setup"], 12, pointer=True)
         proc = self.check("--version", "2.1.0", "--roles", "launch,device,setup", "--expect-assets", "12",
