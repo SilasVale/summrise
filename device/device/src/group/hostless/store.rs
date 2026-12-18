@@ -130,6 +130,11 @@ pub struct PendingRecovery {
     /// Additional signed fences proving the chain up to `prev_fence` (for a stale device).
     #[serde(default)]
     pub proof: Vec<Value>,
+    /// Operations referenced by the chain proof's fences (for example a committed token
+    /// revocation); kept so a fresh device can rebuild an ops-bearing base chain when it later
+    /// accepts the pending recovery. Older pending records omit this field (empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<Value>,
     pub imported_ms: u64,
 }
 

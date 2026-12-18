@@ -10,6 +10,7 @@ use crate::group::fence::{
     derive_group_id, fold_operations, sign_recovery_anchor, FenceKind, FenceReason, FenceRecord,
     Ledger, OpRecord, Snapshot, RECORD_VERSION,
 };
+use crate::group::migration::anchor as migration_anchor;
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -509,7 +510,7 @@ async fn p5_fresh_device_accepts_pending_recovery() {
     let envelope =
         protocol::decode_blob(export["blob"].as_str().expect("blob")).expect("decode blob");
 
-    let fresh = make_single("p5-fresh-device", fresh_key);
+    let (fresh, fresh_data) = make_single_dir("p5-fresh-device", fresh_key.clone());
     let imported = fresh
         .recovery_import(&json!({
             "fence": serde_json::to_value(&recovery).unwrap(),
@@ -530,6 +531,14 @@ async fn p5_fresh_device_accepts_pending_recovery() {
             .iter()
             .any(|row| row["id"].as_str() == Some(fresh_id.as_str())),
         "fresh device is not asked to accept: {imported}"
+    );
+
+    // The pending node.json is the first hostless state file this fresh device wrote (no ledger
+    // exists yet); restart it and confirm the owner-only namespace left behind can be reopened.
+    drop(fresh);
+    let fresh = Arc::new(
+        HostlessNode::new_with_clock(&fresh_data, fresh_key, Arc::new(NoPeer), 0, clock())
+            .expect("reopen fresh device with pending recovery"),
     );
 
     // P5: the fresh device rebuilds the chain from the pending proof, signs its acceptance and
@@ -2367,7 +2376,7 @@ fn mint_scoped_to_fresh_member_is_order_independent() {
             &token_id,
             &token_hash,
             "order-test",
-            &[member_id.clone()],
+            std::slice::from_ref(&member_id),
             &tools,
             false,
             None,
@@ -2377,11 +2386,11 @@ fn mint_scoped_to_fresh_member_is_order_independent() {
             &admin_key,
             &group_id,
             &genesis.id,
-            &[add.id.clone()],
+            std::slice::from_ref(&add.id),
             &token_id,
             &token_hash,
             "order-test",
-            &[member_id.clone()],
+            std::slice::from_ref(&member_id),
             &tools,
             false,
             None,
@@ -2483,4 +2492,287 @@ fn mint_scoped_to_fresh_member_is_order_independent() {
         "compact fence dropped the fresh member's token: {:?}",
         resolved.head.snapshot.tokens
     );
+}
+
+// ── P1-3 regression: recovery export/import around an operation-carrying head ──────────────
+
+/// Create a hostless admin node whose canonical head carries operations: mint a token, revoke it
+/// and fold the revocation into an epoch-bump admin fence. The resulting head fence has non-empty
+/// `ops` and the snapshot keeps the revocation tombstone, so a chain proof without the stored
+/// operations cannot re-validate it.
+async fn ops_head_node(
+    tag: &str,
+    admin_key: SigningKey,
+    anchor_key: &SigningKey,
+) -> (Arc<HostlessNode>, PathBuf, CanonicalView) {
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let anchor_id = fencebuild::device_id_of(anchor_key);
+    let (node, data) = make_single_dir(tag, admin_key);
+    node.create("Alpha", &anchor_id, None)
+        .await
+        .expect("create");
+    let minted = node
+        .mint_token(&json!({
+            "name": "ops-head-token",
+            "device_ids": [admin_id.clone()],
+            "tools": ["runs.exec"],
+        }))
+        .await
+        .expect("mint ops-head token");
+    let token_id = minted["token_record"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
+    node.revoke_token(&token_id)
+        .await
+        .expect("revoke ops-head token");
+    node.epoch_bump().await.expect("epoch bump");
+    let v = view(&node).await;
+    assert_eq!(v.snapshot.admins, vec![admin_id]);
+    assert!(
+        v.snapshot.tokens.is_empty(),
+        "epoch bump left live tokens: {v:?}"
+    );
+    assert_eq!(
+        v.snapshot.revocations.len(),
+        1,
+        "epoch bump lost the revocation tombstone: {v:?}"
+    );
+    (node, data, v)
+}
+
+/// Build a valid recovery fence that extends the op-bearing `v` head, bumps the epoch, keeps the
+/// tombstone and adds `added_members` (whose acceptances the caller attaches).
+fn recovery_after_ops_head(
+    v: &CanonicalView,
+    anchor_key: &SigningKey,
+    added_members: &[String],
+) -> FenceRecord {
+    let mut snapshot = v.snapshot.clone();
+    snapshot.epoch += 1;
+    snapshot.tokens.clear();
+    for member in added_members {
+        if !snapshot.members.contains(member) {
+            snapshot.members.push(member.clone());
+        }
+    }
+    snapshot.members.sort();
+    snapshot.members.dedup();
+    recovery_fence(
+        &v.group_id,
+        &v.fence_id,
+        anchor_key,
+        snapshot,
+        v.generation + 1,
+    )
+}
+
+/// Canonical-head proof from the admin's persisted ledger (the `anchor-head --proof-out` source).
+fn proof_for_ops_head(
+    data: &std::path::Path,
+    fence_id: &str,
+) -> migration_anchor::CanonicalHeadProof {
+    let (head, proof) = migration_anchor::canonical_head_proof_from_ledger(data, Some(fence_id))
+        .expect("canonical head proof from admin data");
+    assert_eq!(head.id, fence_id);
+    assert!(
+        !proof.ops.is_empty(),
+        "ops-bearing canonical-head proof lost its operations"
+    );
+    proof
+}
+
+/// Regression (P1-3, page export): after a `token_revoke` + epoch-bump head, the page
+/// `recovery_export` blob must carry the stored operations so it is a complete canonical-head
+/// proof usable as `--prev-fence`. Before the fix the blob resolved to genesis
+/// (`prev_fence_invalid`).
+#[tokio::test]
+async fn p1_recovery_export_blob_serves_as_prev_fence_after_ops_head() {
+    let anchor_key = device_key(0xad);
+    let admin_key = device_key(0x7c);
+    let (admin, data, v) = ops_head_node("p1-page-prev-fence", admin_key, &anchor_key).await;
+    assert!(
+        !v.snapshot.revocations.is_empty(),
+        "setup: head snapshot must keep the tombstone"
+    );
+    let export = admin.recovery_export().await.expect("recovery export");
+    let blob = export["blob"].as_str().expect("export blob").to_owned();
+    let envelope = protocol::decode_blob(&blob).expect("decode export blob");
+    let ops = envelope["ops"]
+        .as_array()
+        .expect("page recovery export carries ops");
+    assert!(
+        ops.iter()
+            .any(|op| op["payload"]["kind"].as_str() == Some("token_revoke")),
+        "page recovery export lost the revoke operation: {envelope}"
+    );
+    assert_eq!(
+        export["head"]["fence_id"].as_str(),
+        Some(v.fence_id.as_str())
+    );
+    // The operator saves the page blob and passes it as `anchor-prepare ... --prev-fence`; the
+    // anchor tool reads it as a canonical-head proof and resolves it to the declared op head.
+    let blob_path = data.join("recovery-head-ops.blob");
+    std::fs::write(&blob_path, format!("{blob}\n")).expect("write page blob");
+    let proof = migration_anchor::read_head_proof(&blob_path)
+        .expect("page recovery blob parses as a head proof");
+    assert_eq!(proof.head.id, v.fence_id);
+    assert!(
+        !proof.ops.is_empty(),
+        "page recovery proof carries no operations for the op head"
+    );
+    let context = migration_anchor::resolve_prev_context(&proof.head, Some(&proof), None)
+        .expect("page recovery blob resolves as --prev-fence proof");
+    assert_eq!(context.head.id, v.fence_id);
+    assert_eq!(context.head.snapshot, v.snapshot);
+    assert!(
+        !context.proof.ops.is_empty(),
+        "resolved --prev-fence context lost the proof operations"
+    );
+}
+
+/// Regression (P1-3, fresh device): a fresh/wiped device importing the anchor's recovery wrapper
+/// (or its page `{blob}` form) after an ops-bearing head must rebuild the chain from the wrapper's
+/// `ops` and apply the recovery. Before the fix both raw and blob imports failed `stale_prev_fence`
+/// because the wrapper operations were ignored.
+#[tokio::test]
+async fn p1_fresh_recovery_wrapper_and_blob_after_ops_head_apply() {
+    let anchor_key = device_key(0xab);
+    let admin_key = device_key(0x77);
+    let first_key = device_key(0x78);
+    let second_key = device_key(0x79);
+    let first_id = fencebuild::device_id_of(&first_key);
+    let second_id = fencebuild::device_id_of(&second_key);
+    let (_admin, data, v) = ops_head_node("p1-fresh-ops-wrapper", admin_key, &anchor_key).await;
+    let proof = proof_for_ops_head(&data, &v.fence_id);
+    let mut recovery =
+        recovery_after_ops_head(&v, &anchor_key, &[first_id.clone(), second_id.clone()]);
+    fencebuild::sign_fence_member_acceptance(&mut recovery, &first_key)
+        .expect("first fresh member acceptance");
+    fencebuild::sign_fence_member_acceptance(&mut recovery, &second_key)
+        .expect("second fresh member acceptance");
+    let wrapper =
+        migration_anchor::recovery_import_wrapper(&recovery, &proof).expect("recovery wrapper");
+    assert!(
+        !wrapper["ops"].as_array().expect("wrapper ops").is_empty(),
+        "recovery wrapper carries no operations: {wrapper}"
+    );
+    assert_eq!(wrapper["fence"]["id"].as_str(), Some(recovery.id.as_str()));
+
+    // (1) Raw wrapper JSON, as `anchor-verify --import-out` writes it.
+    let (fresh_raw, _raw_data) = make_single_dir("p1-fresh-ops-raw", first_key);
+    let imported = fresh_raw
+        .recovery_import(&wrapper)
+        .await
+        .expect("fresh raw wrapper import");
+    assert_eq!(
+        imported["applied"], true,
+        "raw wrapper import not applied: {imported}"
+    );
+    assert_eq!(imported["state"], "applied", "unexpected state: {imported}");
+    let raw_view = view(&fresh_raw).await;
+    assert_eq!(raw_view.fence_id, recovery.id);
+    assert_eq!(raw_view.snapshot.epoch, v.snapshot.epoch + 1);
+    assert_eq!(
+        raw_view.snapshot.revocations, v.snapshot.revocations,
+        "fresh import lost the head tombstone"
+    );
+    assert!(raw_view.snapshot.members.contains(&first_id));
+    assert!(raw_view.snapshot.members.contains(&second_id));
+
+    // (2) The same wrapper through the page's `{blob}` request body.
+    let (fresh_blob, _blob_data) = make_single_dir("p1-fresh-ops-blob", second_key);
+    let imported = fresh_blob
+        .recovery_import(&json!({ "blob": protocol::encode_blob(&wrapper) }))
+        .await
+        .expect("fresh blob wrapper import");
+    assert_eq!(
+        imported["applied"], true,
+        "blob wrapper import not applied: {imported}"
+    );
+    assert_eq!(imported["state"], "applied", "unexpected state: {imported}");
+    assert_eq!(view(&fresh_blob).await.fence_id, recovery.id);
+}
+
+/// Regression (P1-3, pending acceptance path): a fresh device importing an op-carrying wrapper
+/// that still needs its own acceptance must keep the wrapper `ops` in the stored pending proof,
+/// survive a reopen, and rebuild the ops-bearing base chain in `recovery_accept` before
+/// re-importing. Before the fix the pending accept could not resolve `prev_fence`.
+#[tokio::test]
+async fn p1_recovery_pending_acceptance_preserves_ops_after_ops_head() {
+    let anchor_key = device_key(0xac);
+    let admin_key = device_key(0x7a);
+    let fresh_key = device_key(0x7b);
+    let fresh_id = fencebuild::device_id_of(&fresh_key);
+    let (_admin, data, v) = ops_head_node("p1-pending-ops", admin_key, &anchor_key).await;
+    let proof = proof_for_ops_head(&data, &v.fence_id);
+    // No fresh member acceptance yet: the fresh device must accept before the recovery can apply.
+    let recovery = recovery_after_ops_head(&v, &anchor_key, std::slice::from_ref(&fresh_id));
+    let wrapper =
+        migration_anchor::recovery_import_wrapper(&recovery, &proof).expect("recovery wrapper");
+    assert!(
+        !wrapper["ops"].as_array().expect("wrapper ops").is_empty(),
+        "recovery wrapper carries no operations: {wrapper}"
+    );
+    // Plain fresh data dir (no pre-created hostless namespace): the pending save itself must leave
+    // an owner-only namespace so the restart below works.
+    let fresh_data = data_dir("p1-pending-ops-fresh");
+    let fresh = Arc::new(
+        HostlessNode::new_with_clock(&fresh_data, fresh_key.clone(), Arc::new(NoPeer), 0, clock())
+            .expect("open fresh node"),
+    );
+    let imported = fresh
+        .recovery_import(&json!({ "blob": protocol::encode_blob(&wrapper) }))
+        .await
+        .expect("fresh pending import");
+    assert_eq!(
+        imported["applied"], false,
+        "pending import unexpectedly applied: {imported}"
+    );
+    assert_eq!(
+        imported["state"], "awaiting_acceptance",
+        "unexpected pending state: {imported}"
+    );
+    let fence_id = imported["fence_id"].as_str().expect("fence id").to_owned();
+    assert_eq!(fence_id, recovery.id);
+    assert!(
+        imported["needs_acceptance_from"]
+            .as_array()
+            .expect("needs")
+            .iter()
+            .any(|row| row["id"].as_str() == Some(fresh_id.as_str())),
+        "fresh device is not asked to accept: {imported}"
+    );
+
+    // The pending proof keeps the wrapper operations, and they survive a node restart.
+    let doc = read_json(&node_json_path(&fresh_data));
+    let pending_ops = doc["pending_recovery"]["ops"]
+        .as_array()
+        .expect("pending recovery ops in node.json");
+    assert!(
+        !pending_ops.is_empty(),
+        "pending recovery lost the wrapper operations: {doc}"
+    );
+    drop(fresh);
+    let fresh = Arc::new(
+        HostlessNode::new_with_clock(&fresh_data, fresh_key, Arc::new(NoPeer), 0, clock())
+            .expect("reopen fresh node"),
+    );
+    let accepted = fresh
+        .recovery_accept(&fence_id)
+        .await
+        .expect("fresh device accepts pending ops-head recovery");
+    assert_eq!(accepted["accepted"], true, "unexpected accept: {accepted}");
+    assert_eq!(
+        accepted["applied"], true,
+        "accepted recovery not applied: {accepted}"
+    );
+    let fv = view(&fresh).await;
+    assert_eq!(fv.fence_id, fence_id, "recovery fence not canonical");
+    assert_eq!(fv.snapshot.epoch, v.snapshot.epoch + 1);
+    assert_eq!(
+        fv.snapshot.revocations, v.snapshot.revocations,
+        "accepted recovery lost the head tombstone"
+    );
+    assert!(fv.snapshot.members.contains(&fresh_id));
 }

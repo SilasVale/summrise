@@ -51,17 +51,49 @@ pub(crate) fn create_private_dir(directory: &Path) -> io::Result<()> {
     if directory.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(directory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Read back rather than assume: `create_dir_all` honours the umask, and a mode that was
-        // narrowed by it is still owner-only, but a mode the umask left at `0755` is what this call
-        // exists to prevent.
-        let mut permissions = fs::metadata(directory)?.permissions();
-        if permissions.mode() & 0o777 != 0o700 {
-            permissions.set_mode(0o700);
-            fs::set_permissions(directory, permissions)?;
+    // `create_dir_all` applies the umask to every intermediate directory, so narrowing only the
+    // leaf would leave e.g. `<data>/group-hostless` at 0755 while `<data>/group-hostless/v1` is
+    // 0700. Walk up to the first existing ancestor and create each missing component privately;
+    // an existing ancestor keeps its mode (deliberately widened directories are not narrowed).
+    let mut missing: Vec<&Path> = Vec::new();
+    let mut cursor = Some(directory);
+    while let Some(current) = cursor {
+        if current.as_os_str().is_empty() {
+            break;
+        }
+        match fs::metadata(current) {
+            Ok(metadata) => {
+                if !metadata.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("{} exists and is not a directory", current.display()),
+                    ));
+                }
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(current);
+                cursor = current.parent();
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    for dir in missing.into_iter().rev() {
+        let created = match fs::create_dir(dir) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => false,
+            Err(error) => return Err(error),
+        };
+        if created {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(dir)?.permissions();
+                if permissions.mode() & 0o777 != 0o700 {
+                    permissions.set_mode(0o700);
+                    fs::set_permissions(dir, permissions)?;
+                }
+            }
         }
     }
     Ok(())
@@ -378,15 +410,21 @@ mod tests {
         // A nested path is protected at the leaf too, not just at its first component.
         let nested = dir.join("a/b/c");
         create_private_dir(&nested).expect("the nested directory is created");
-        let mode = fs::metadata(&nested)
-            .expect("the nested directory exists")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(
-            mode, 0o700,
-            "a nested protected directory is owner-only: {mode:o}"
-        );
+        // Every component created here is owner-only, not just the leaf (a 0755 intermediate
+        // would make the state directory traversable and fail a later owner-only load check).
+        for component in [dir.join("a"), dir.join("a/b"), nested.clone()] {
+            let mode = fs::metadata(&component)
+                .expect("the nested directory exists")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "a newly created nested directory is owner-only ({}): {mode:o}",
+                component.display()
+            );
+        }
     }
 
     #[cfg(unix)]

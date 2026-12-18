@@ -2915,7 +2915,8 @@ impl HostlessNode {
 
     // ── Recovery ───────────────────────────────────────────────────────────────────────────
 
-    /// `POST /api/group/recovery/export`: canonical head + chain proof for the offline anchor tool.
+    /// `POST /api/group/recovery/export`: canonical head + chain proof (fences and stored
+    /// operations) for the offline anchor tool.
     pub async fn recovery_export(&self) -> Result<Value, HostlessError> {
         let now = self.now();
         let guard = self.inner.lock().await;
@@ -2937,6 +2938,10 @@ impl HostlessNode {
             "fence": live.head,
             "genesis": ledger.genesis(),
             "fences": ledger.fences(),
+            // P1-3: a head fence may carry operations (for example a token_revoke folded by an
+            // epoch-bump fence). The anchor tool re-validates the head from the proof, so the
+            // page blob must carry the stored operations too; otherwise it resolves to genesis.
+            "ops": ledger.ops(),
             "chain": resolved.chain,
             "created_ms": now,
         });
@@ -3045,6 +3050,22 @@ impl HostlessNode {
             .or_else(|| proof_value.as_ref().and_then(|p| p.get("fences").cloned()))
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
+        // P1-3: ops-bearing heads (for example token_revoke + epoch bump) cannot be re-validated
+        // without the operations their fences reference. `anchor-verify --import-out` wrappers and
+        // page recovery exports carry them as `ops`; older op-free blobs omit the field.
+        let proof_ops: Vec<OpRecord> = match envelope
+            .get("ops")
+            .cloned()
+            .or_else(|| proof_value.as_ref().and_then(|p| p.get("ops").cloned()))
+        {
+            None | Some(Value::Null) => Vec::new(),
+            Some(value) => serde_json::from_value(value).map_err(|_| {
+                HostlessError::new(
+                    "invalid_recovery_blob",
+                    "the recovery proof operations are malformed",
+                )
+            })?,
+        };
         let base_ledger = match (&guard.ledger, &proof_genesis, &fence) {
             (Some(ledger), _, _) => ledger.clone(),
             (None, Some(genesis), _) => {
@@ -3077,6 +3098,14 @@ impl HostlessNode {
         }
         // Insert proof fences so a stale/removed device can verify prev_fence.
         let mut base = base_ledger.clone();
+        for op in &proof_ops {
+            base.insert_op(op.clone()).map_err(|error| {
+                HostlessError::new(
+                    "invalid_recovery_blob",
+                    format!("the recovery proof operations are invalid: {error}"),
+                )
+            })?;
+        }
         for copy in &proof_fences {
             if copy.id == base_ledger.genesis_id() || copy.group_id != base.group_id() {
                 continue;
@@ -3165,9 +3194,17 @@ impl HostlessNode {
                 .unwrap_or_else(|| "invalid_recovery_blob".to_owned());
             return Err(map_candidate_error(&code));
         }
+        // P1-3: keep the proof's operations with the pending body so a later `recovery_accept`
+        // can rebuild an ops-bearing base chain and re-import with the same proof.
+        let pending_ops: Vec<Value> = proof_ops
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(HostlessError::internal)?;
         let pending = PendingRecovery {
             fence: serde_json::to_value(&merged_fence).map_err(HostlessError::internal)?,
             proof: proof_records,
+            ops: pending_ops,
             imported_ms: now,
         };
         let ready = candidate.ready;
@@ -3297,8 +3334,33 @@ impl HostlessNode {
         // pending body and the signed chain proof. Rebuild the base chain from the proof so the
         // device can verify `prev_fence`, inspect the body and sign its acceptance.
         let proof_records = pending.proof.clone();
+        let pending_ops_values = pending.ops.clone();
+        let pending_ops: Vec<OpRecord> = pending
+            .ops
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                HostlessError::new(
+                    "invalid_recovery_blob",
+                    "the pending recovery proof operations are malformed",
+                )
+            })?;
         let ledger = match guard.ledger.clone() {
-            Some(ledger) => ledger,
+            Some(mut ledger) => {
+                // Keep the pending wrapper's operations available for `prev_fence` verification
+                // and for the re-import below; duplicate insertions are idempotent.
+                for op in &pending_ops {
+                    ledger.insert_op(op.clone()).map_err(|error| {
+                        HostlessError::new(
+                            "invalid_recovery_blob",
+                            format!("the pending recovery proof operations are invalid: {error}"),
+                        )
+                    })?;
+                }
+                ledger
+            }
             None => {
                 let records: Vec<FenceRecord> = proof_records
                     .iter()
@@ -3322,6 +3384,14 @@ impl HostlessNode {
                         "the recovery chain proof genesis is invalid",
                     )
                 })?;
+                for op in &pending_ops {
+                    rebuilt.insert_op(op.clone()).map_err(|error| {
+                        HostlessError::new(
+                            "invalid_recovery_blob",
+                            format!("the pending recovery proof operations are invalid: {error}"),
+                        )
+                    })?;
+                }
                 for copy in records {
                     if copy.id != genesis.id {
                         let _ = rebuilt.insert_fence(copy);
@@ -3395,6 +3465,7 @@ impl HostlessNode {
         doc.pending_recovery = Some(PendingRecovery {
             fence: serde_json::to_value(&fence).map_err(HostlessError::internal)?,
             proof: pending.proof,
+            ops: pending.ops,
             imported_ms: pending.imported_ms,
         });
         self.node_store.save_node(&doc)?;
@@ -3412,6 +3483,9 @@ impl HostlessNode {
             if let Some(first) = proof_records.first() {
                 let rest: Vec<Value> = proof_records.iter().skip(1).cloned().collect();
                 import_body["proof"] = json!({ "genesis": first, "fences": rest });
+            }
+            if !pending_ops_values.is_empty() {
+                import_body["ops"] = json!(pending_ops_values);
             }
             let applied = self.recovery_import(&import_body).await?;
             return Ok(json!({
@@ -6171,11 +6245,11 @@ fn parse_sync_response(result: &Value) -> Result<SyncResponse, HostlessError> {
 }
 
 /// Build the ledger view whose canonical head is the fence named by a recovery fence's
-/// `prev_fence` (all fences at or before that generation). A recovery that re-folds a
-/// same-generation branch or names an ancestor must be inspected against the fence it names, not
-/// against the current canonical head (whose generation may already be past it or on the losing
-/// branch); the core `resolve` on the full ledger then decides whether the recovery becomes
-/// canonical (P5).
+/// `prev_fence` (all fences at or before that generation, plus the stored operations whose
+/// fences may reference them). A recovery that re-folds a same-generation branch or names an
+/// ancestor must be inspected against the fence it names, not against the current canonical head
+/// (whose generation may already be past it or on the losing branch); the core `resolve` on the
+/// full ledger then decides whether the recovery becomes canonical (P5).
 fn recovery_inspect_base(base: &Ledger, fence: &FenceRecord) -> Result<Ledger, HostlessError> {
     let Some(prev_id) = fence.prev_fence.as_deref() else {
         return Err(HostlessError::new(
@@ -6202,6 +6276,11 @@ fn recovery_inspect_base(base: &Ledger, fence: &FenceRecord) -> Result<Ledger, H
         }
     };
     let mut trimmed = Ledger::new(base.genesis().clone())?;
+    // P1-3: an ops-bearing fence cannot be re-validated without its operations; include them in
+    // the trimmed base too (operations for fences past the cap are simply unreferenced).
+    for op in base.ops() {
+        let _ = trimmed.insert_op(op);
+    }
     for copy in base.fences() {
         if copy.generation > cap_generation {
             continue;
