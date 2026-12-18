@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { Session } from "../api";
 import { exactMoment } from "../format";
 import {
-  GROUP_REQUEST_MS,
+  GROUP_ACTION_REQUEST_MS,
+  GROUP_READ_REQUEST_MS,
   HOST_UNREACHABLE_REASON,
+  SHIPPED_GROUP_REQUEST_MS,
   groupAction,
   isGroupAddress,
   localMachineFacts,
@@ -305,16 +307,33 @@ describe("group reads", () => {
     });
   });
 
-  it("bounds a silent group read so an unreachable host cannot hang the page", async () => {
-    expect(GROUP_REQUEST_MS).toBeLessThanOrEqual(500);
-    const started = Date.now();
-    const fetchFn: FetchLike = (_input, init) =>
+  it("keeps both group bounds above the device budgets and bounds a silent read and action", async () => {
+    // The device gives group RPC reads 5 s and actions 8 s (group_client.rs READ_BUDGET /
+    // ACTION_BUDGET) and answers with a named result; the page waits 7 s / 10 s so the device's
+    // answer arrives before the page abandons the fetch. A silent host still ends in a failure.
+    expect(SHIPPED_GROUP_REQUEST_MS.read).toBeGreaterThan(5_000);
+    expect(SHIPPED_GROUP_REQUEST_MS.action).toBeGreaterThan(8_000);
+    expect(SHIPPED_GROUP_REQUEST_MS.action).toBeGreaterThan(SHIPPED_GROUP_REQUEST_MS.read);
+    expect(GROUP_READ_REQUEST_MS).toBeLessThanOrEqual(500);
+    expect(GROUP_ACTION_REQUEST_MS).toBeLessThanOrEqual(500);
+
+    const silent: FetchLike = (_input, init) =>
       new Promise((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(new Error("the request did not answer in time")));
       });
-    const result = await readGroupStatus(fetchFn);
+
+    const started = Date.now();
+    const result = await readGroupStatus(silent);
     expect(result).toEqual({ kind: "failed", reason: "the request did not answer in time" });
     expect(Date.now() - started).toBeLessThan(2_000);
+
+    const actionStarted = Date.now();
+    await expect(groupAction("/api/group/leave", {}, silent)).resolves.toEqual({
+      kind: "failed",
+      status: 0,
+      reason: "the request did not answer in time"
+    });
+    expect(Date.now() - actionStarted).toBeLessThan(2_000);
   });
 
   it("reads group machines from {machines}, {devices}, {members} or a bare array", async () => {

@@ -12,7 +12,7 @@
  *     not answer, so the page keeps the cached facts from that document (merged with the last known
  *     local cache) and draws an explicit host error + Retry, while Fleet reads stay suppressed.
  *   - any other refusal/timeout on a read is **failed**: a named reason + Retry, bounded by
- *     {@link GROUP_REQUEST_MS} so a silent host can never hold a pill or a page in loading.
+ *     {@link GROUP_READ_REQUEST_MS} so a silent host can never hold a pill or a page in loading.
  *   - an action's 404/405/501 is **unavailable**: the panel says the group service is not on this
  *     machine yet, explicitly.
  *
@@ -29,8 +29,32 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
-/** How long a group read or action may stay silent before it becomes a named failure. */
-export const GROUP_REQUEST_MS = import.meta.env.MODE === "test" ? 400 : 5_000;
+/**
+ * The shipped group-request bounds, in milliseconds, exported for the policy test.
+ *
+ * **THE PAGE BOUND MUST STAY ABOVE THE DEVICE BUDGET.** The device gives group RPC reads
+ * `READ_BUDGET = 5 s` and mutating actions `ACTION_BUDGET = 8 s` (`device/device/src/http/group_client.rs`),
+ * then answers with a named result (status `200 {reachable:false, cached:true}`, other reads
+ * `503 host_unreachable`, actions a host refusal). The page's read bound is 7 s and its action
+ * bound is 10 s, so each device answer has 2 s to reach the page and be parsed before the page
+ * abandons the fetch: a dead or slow host is a named failure, never a silent abort, and a
+ * mutating action is not abandoned before the device can say whether it happened.
+ *
+ * These bounds are only for `/api/group/*`. The page's remote MCP calls ride O10's own MCP
+ * classes (35 s / 65 s / 640 s floors), not these two.
+ */
+export const SHIPPED_GROUP_REQUEST_MS = {
+  read: 7_000,
+  action: 10_000
+} as const;
+
+/** How long a group read may stay silent before it becomes a named failure. */
+export const GROUP_READ_REQUEST_MS =
+  import.meta.env.MODE === "test" ? 400 : SHIPPED_GROUP_REQUEST_MS.read;
+
+/** How long a group action may stay silent before it becomes a named failure. */
+export const GROUP_ACTION_REQUEST_MS =
+  import.meta.env.MODE === "test" ? 400 : SHIPPED_GROUP_REQUEST_MS.action;
 
 /**
  * The group address: the host's 64-hex mesh peer id shown in the host's Group panel. It is not an
@@ -116,7 +140,8 @@ function messageOf(body: unknown): string | null {
 async function groupRequest<T>(
   path: string,
   init: RequestInit = {},
-  fetchFn: FetchLike = defaultFetch
+  fetchFn: FetchLike = defaultFetch,
+  timeoutMs: number = GROUP_READ_REQUEST_MS
 ): Promise<GroupAnswer<T>> {
   let response: Response;
   try {
@@ -131,7 +156,7 @@ async function groupRequest<T>(
           ...((init.headers as Record<string, string> | undefined) ?? {})
         }
       },
-      GROUP_REQUEST_MS
+      timeoutMs
     );
   } catch (cause) {
     return { kind: "failed", status: 0, reason: describeError(cause) };
@@ -602,7 +627,8 @@ export async function groupAction(
       method,
       ...(method === "DELETE" ? {} : { body: JSON.stringify(body ?? {}) })
     },
-    fetchFn
+    fetchFn,
+    GROUP_ACTION_REQUEST_MS
   );
   if (answer.kind === "unavailable") return { kind: "unavailable" };
   if (answer.kind === "failed") return { kind: "failed", status: answer.status, reason: answer.reason };
