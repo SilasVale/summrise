@@ -1,5 +1,11 @@
 # Local-first page and self-hosted group: 2.2.0 acceptance checklist
 
+> **2026-12-18 hostless candidate:** this is the 2.2.0 host-based canary checklist. The approved
+> hostless replacement has its own draft checklist,
+> [`2026-12-18-hostless-acceptance-checklist.md`](2026-12-18-hostless-acceptance-checklist.md), and
+> the candidate is on branch `mcp-ux` under review (not released; status doc §2.2.3, `docs/RELEASE.md`).
+> The 2.2.0 canary remains the only published release; rows below still describe the 2.2.0 state.
+
 **Status (at writing, 2026-12-17 evening CST; updated 2026-12-18 after slice 2 landed):**
 acceptance plan for the **2.2.0** canary; **not executed yet**. `main` carries **slice 1** (local-first
 page, `POST /api/local/mcp`, desktop shell, light brand, landing audit) committed as `d86a90e8` on

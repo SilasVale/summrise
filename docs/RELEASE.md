@@ -1,6 +1,6 @@
 # Release status
 
-> **Current as of 2026-12-18 ~14:20 CST, after the 2.2.0 canary publication and the first vm2/9VH/84T acceptance work.** This page replaces the 1,500-line 2.1.0/M6
+> **Current as of 2026-12-18 ~21:15 CST, after the 2.2.0 canary publication/acceptance work and during the hostless candidate integration on branch `mcp-ux`.** This page replaces the 1,500-line 2.1.0/M6
 > release manual that lived here; the old manual (and `RELEASE-FINALIZE.md`, the release notes and
 > the M6 deploy runbooks) is in git history only and must not be run as the 2.2.0 procedure.
 
@@ -10,6 +10,7 @@
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
 | **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. `main` is ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs. |
+| **2.2.1 / hostless candidate** (branch `mcp-ux`) | **In integration — not released, not deployed, no tag/version chosen.** Implements the approved hostless (decentralized) group design in Slices 1–5 plus the MCP usability/reliability incident work (M1–M8) and O8/O9/O10. Independent reviews, Lead integration gates, the real test-group pilot and operator sign-off are still required (`/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`, `docs/design/2026-12-18-hostless-acceptance-checklist.md`). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer stay untouched; **live 2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not being changed further** (incident: `2.2.1-mcp-ux/vm2-route-lookup-incident.md`). |
 | **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.0 (D3). |
 
 ### 2.2.0 canary record (2026-12-18)
@@ -66,6 +67,42 @@
   in the status document §3.
   Next architecture direction chosen by the operator: fully hostless/decentralized group, starting
   with design + independent review (not a host migration).
+
+### 2.2.1 / hostless candidate (branch `mcp-ux`, 2026-12-18 — in integration, not released)
+
+- **MCP usability incident (top priority).** The 2026-12-18 84T/work MCP failures have **two**
+  causes that both have to be fixed: (1) transport/network — the 2.2.0 hub's per-call 3 s broker
+  route lookup over DERP/TLS made remote calls return HTTP 503 `unavailable` at ~3.0 s, and the
+  30 s QUIC idle close without keep-alive produced the 43 s `runs.exec` / 31 s gateway 502 pair;
+  (2) MCP semantics/error shapes — DSH maps non-2xx responses to opaque
+  `CLIENT_HTTP_NOT_IMPLEMENTED`, the page's 1 Hz denied `terminal.read` loop produced 5,234
+  `txn_required` denies, foreign session/txn use was reported as the wrong error, and page polling
+  and 2 s budgets amplified the failures. The candidate replaces the relay with direct one-hop
+  hostless delivery, caches/seeds candidates (no per-call 3 s cliff), keeps QUIC channels alive
+  (900 s idle / 10 s keep-alive), and shapes every backend failure as a DSH-readable HTTP-200 MCP
+  error/`isError` result (audit keeps the real status). Acceptance requirements are **M1–M8** in
+  `2.2.1-mcp-ux/vm2-route-lookup-incident.md` and the hostless acceptance checklist.
+- **Slices 1–5 on `mcp-ux`:** slice 1 hostless state core + independent review fixes (admin
+  membership, invite witnesses, order-independent revokes, caps/auth, fsync, nonce-derived group
+  id, co-sign inspection); slice 2 membership node/peer protocol/store/transport; slice 3 direct
+  one-hop `/api/group/mcp` + `/mcp/all` with audit join and MCP-readable failures; slice 4 page
+  (hostless group/fleet/access/recovery), tray, copy/landing; slice 5 genesis/migration/
+  rollback/anchor tooling, runbook and acceptance checklist. The commit table, review verdicts,
+  gate exits and open items are the living Lead record
+  `/mnt/build/lanes24/lf-evidence/hostless-design/release-checklist.md`.
+- **Not yet done (release-blocking):** independent review sign-off of every security-relevant
+  slice, Lead integration gates (cargo workspace tests/clippy/fmt, page typecheck/tests/build,
+  `gate:local`, release-bundle regressions, static gates), real-group pilot and real-browser
+  joined-group run, operator decisions (version/tag, migration window, admin set, anchor custody,
+  rollback option, token re-mint, deployment/root actions), and the actual install/cutover/canary
+  acceptance. **Do not describe the hostless candidate as released or deployed until those are
+  complete and signed off.**
+- **Live canary untouched.** `v2.2.0` = `b4bf79e1`, its release/mirror/pointer and the running
+  vm2/9VH/84T services are not modified by candidate work. The only live change after the 20:16
+  vm2 reboot was re-pointing the oracle forwarder target file at the hub's new UDP port `58151`
+  (`/home/ubuntu/hub_mesh_target.txt`); the canary workarounds (84T local broker, oracle
+  STUN/proxy, hub target file, work reverse tunnel) remain until a hostless flag day removes them
+  (`docs/operations/hostless-migration-runbook.md` §1/§4.7).
 
 The 2.2.0 canary boundaries are recorded in
 [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) and
