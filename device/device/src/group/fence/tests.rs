@@ -1107,14 +1107,31 @@ fn token_mint_revoke_and_concurrent_revoke_wins() {
     assert_eq!(after.snapshot.revocations[0].token_hash, hid(0x32));
 
     // Concurrent mint + revoke of the same token id: the revoke wins; no token becomes active.
+    // Both apply in the no-veto pre-pass and the revoke that already applied must not veto its
+    // own target (B2), so the tombstone is retained and a re-mint is refused.
     let g2 = genesis("Local", &[&a, &b], &[&a]);
     let mint2 = token_mint(&a, &g2, 0x41, 0x42, &[dev(2)], None);
     let revoke2 = token_revoke(&a, &g2, &hid(0x41), &[]);
-    let mut led2 = ledger(g2);
+    let mut led2 = ledger(g2.clone());
     insert_all(&mut led2, &[mint2, revoke2]);
     let state = live(&led2, T0);
     assert!(state.snapshot.tokens.is_empty());
-    assert!(state.snapshot.revocations.is_empty());
+    assert_eq!(
+        state.snapshot.revocations,
+        vec![TokenRevocation {
+            token_id: hid(0x41),
+            token_hash: hid(0x42),
+            expires_at_ms: None,
+        }]
+    );
+    let remint = token_mint(&a, &g2, 0x41, 0x42, &[dev(2)], None);
+    insert_all(&mut led2, std::slice::from_ref(&remint));
+    let state = live(&led2, T0);
+    assert_eq!(
+        state.rejected_ops.get(&remint.id).map(String::as_str),
+        Some("token_revoked")
+    );
+    assert!(state.snapshot.tokens.is_empty());
 }
 
 #[test]
@@ -3280,15 +3297,32 @@ fn applied_concurrent_revoke_still_wins_over_create_and_add() {
     assert!(!state.snapshot.members.contains(&dev(2)));
     assert!(state.invites.values().all(|i| !i.is_live(T0 + 100)));
 
-    // Concurrent token mint + token_revoke: revoke wins, no token becomes active.
+    // Concurrent token mint + token_revoke: revoke wins, no token becomes active. The mint
+    // applies in the no-veto pre-pass and the revoke removes it, leaving its tombstone; the
+    // already-applied revoke must not veto its own target (B2). A re-mint is refused.
     let g2 = genesis("Local", &[&a], &[&a]);
     let mint = token_mint(&a, &g2, 0x57, 0x58, &[dev(2)], None);
     let revoke = token_revoke(&a, &g2, &hid(0x57), &[]);
-    let mut led = ledger(g2);
+    let mut led = ledger(g2.clone());
     insert_all(&mut led, &[mint, revoke]);
     let state = live(&led, T0 + 100);
     assert!(state.snapshot.tokens.is_empty());
-    assert!(state.snapshot.revocations.is_empty());
+    assert_eq!(
+        state.snapshot.revocations,
+        vec![TokenRevocation {
+            token_id: hid(0x57),
+            token_hash: hid(0x58),
+            expires_at_ms: None,
+        }]
+    );
+    let remint = token_mint(&a, &g2, 0x57, 0x58, &[dev(2)], None);
+    insert_all(&mut led, std::slice::from_ref(&remint));
+    let state = live(&led, T0 + 100);
+    assert_eq!(
+        state.rejected_ops.get(&remint.id).map(String::as_str),
+        Some("token_revoked")
+    );
+    assert!(state.snapshot.tokens.is_empty());
 }
 
 // ---------------------------------------------------------------------------
