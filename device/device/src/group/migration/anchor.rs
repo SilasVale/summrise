@@ -1234,17 +1234,14 @@ fn read_head_input(path: &Path) -> Result<HeadInput> {
 pub fn read_head_proof(path: &Path) -> Result<CanonicalHeadProof> {
     match read_head_input(path)? {
         HeadInput::Proof(proof) => Ok(*proof),
-        HeadInput::Bare(fence) if fence.kind == FenceKind::Genesis => {
-            let fence = *fence;
-            Ok(CanonicalHeadProof {
-                format: CANONICAL_HEAD_FORMAT.to_owned(),
-                version: CANONICAL_HEAD_VERSION,
-                head: fence.clone(),
-                genesis: fence,
-                fences: Vec::new(),
-                ops: Vec::new(),
-            })
-        }
+        HeadInput::Bare(fence) if fence.kind == FenceKind::Genesis => Ok(CanonicalHeadProof {
+            format: CANONICAL_HEAD_FORMAT.to_owned(),
+            version: CANONICAL_HEAD_VERSION,
+            head: (*fence).clone(),
+            genesis: *fence,
+            fences: Vec::new(),
+            ops: Vec::new(),
+        }),
         HeadInput::Bare(fence) => err(
             "prev_fence_unverified",
             format!(
