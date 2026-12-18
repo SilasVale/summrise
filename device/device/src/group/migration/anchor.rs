@@ -143,7 +143,7 @@ pub struct CanonicalHeadProof {
     pub fences: Vec<FenceRecord>,
     /// Stored operations referenced by the chain's fences (for example a committed token
     /// revocation). A fence whose `ops` are missing cannot be re-validated by the state core, so
-    /// the proof carries them; older proofs and the page recovery blob may omit them (empty).
+    /// the proof carries them; older proofs or a proof exported without --data may omit them (empty).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ops: Vec<OpRecord>,
 }
@@ -933,7 +933,7 @@ pub fn verify_head_proof(proof: &CanonicalHeadProof) -> Result<Ledger> {
         || resolved.head.reason != proof.head.reason
     {
         let ops_hint = if !proof.head.ops.is_empty() && proof.ops.is_empty() {
-            "; the proof carries no operations referenced by the head fence (the page recovery blob does not include operations yet) — export the head with `anchor-head --data <synced-member-data> --proof-out <proof.json>` or pass --data"
+            "; the proof carries no operations referenced by the head fence (an older page blob, or a proof exported without --data, may omit them) — export the head with `anchor-head --data <synced-member-data> --proof-out <proof.json>` or pass --data"
         } else {
             ""
         };
