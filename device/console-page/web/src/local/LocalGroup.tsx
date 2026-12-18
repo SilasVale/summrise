@@ -893,6 +893,12 @@ export function LocalGroupPanel({
           machine list; the page never uses it. No machine in the group routes another machine&rsquo;s
           calls.
         </p>
+        <p className="lf-muted" data-lf-mcp-pilot="true">
+          The group MCP path is a pilot on this candidate: the hostless group is the direction and is
+          not deployed until cutover, and remote calls over the operator&rsquo;s private network can be
+          slow or unreachable while the canary is being validated. A failed call names the target and
+          the reason; the page does not retry it forever.
+        </p>
       </section>
     );
   };

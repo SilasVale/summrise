@@ -405,6 +405,20 @@ describe("joined group facts (admin)", () => {
     expectNoHostCopy();
   });
 
+  it("renders MCP access with both doors, the direct page path, pilot honesty and no all-machines scope", () => {
+    renderPanel({ view: "mcp", status: parsedStatus({}), fetchFn: makeFetch({}).fetchFn });
+    expect(screen.getByRole("dialog", { name: "MCP access" })).toBeInTheDocument();
+    expect(hook("[data-lf-mcp-local]")).toHaveTextContent("/mcp");
+    expect(hook("[data-lf-mcp-group]")).toHaveTextContent("/mcp/all");
+    expect(hook("[data-lf-mcp-page]")).toHaveTextContent("/api/group/mcp");
+    expect(document.body.textContent).toMatch(/reaches only the machines the token names/);
+    expect(document.body.textContent).toMatch(/page never uses it/);
+    expect(hook("[data-lf-mcp-pilot]")).toHaveTextContent(/pilot on this candidate: the hostless group is the direction and is not deployed until cutover/);
+    expect(hook("[data-lf-mcp-pilot]")).toHaveTextContent(/can be slow or unreachable while the canary is being validated/);
+    expect(document.body.textContent).toMatch(/does not retry it forever/);
+    expectNoHostCopy();
+  });
+
   it.each([
     [[DEV_A, DEV_B], /Two admins: every admin change needs both signatures/],
     [[DEV_A, DEV_B, DEV_C], /Three admins: removing one needs the other two signatures/]
