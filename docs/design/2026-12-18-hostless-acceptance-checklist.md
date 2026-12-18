@@ -38,32 +38,43 @@ M1–M8, the real test-group pilot and the operator sign-off are release gates.
 
 ## 2. Migration and rollback gates (slice 5)
 
-Automated CLI-level proof (2026-12-18 synthetic fixture; no live host) is committed with the
-migration module and run by:
+Automated proof has two levels, and only the first is library-level:
 
-`cargo test -p summrise-device --bin summrise-device group::migration` (24 tests; see
-`/mnt/build/lanes24/lf-evidence/hostless-design/slice5/tests.log` for the recorded run). It
-covers: bundle shape/determinism/token mapping/allowlist/CPH exclusion/no plaintext; missing/
-mismatched host store and unsafe anchor refusals; per-row validation; genesis prepare/sign/
-build/verify/import/idempotence/tamper; old-host-not-genesis-authority; legacy grant/route/
-control-fact/subkey/old-RPC refusal and domain separation; 2.2.0 vs hostless store namespace
-isolation (old host cannot open/authorize hostless, old host records from `control/`;
-hostless store ignores `control/`); legacy inventory/retirement moves only authority; anchor
-keygen/inspect/runtime-dir refusal; recovery rotation/reset, stale prev, missing/bad acceptance,
-wrong anchor, next-generation chain; rollback clean and lossy with real `token_revoke`/`token_mint`
-tombstone expiry, named revocations, hostless-minted lost, rollback mismatch; CLI-level-shaped
-refusals via the same code paths.
+- **Library unit tests** — `cargo test -p summrise-device --bin summrise-device group::migration`
+  (24 tests; recorded in `/mnt/build/lanes24/lf-evidence/hostless-design/slice5/tests.log`)
+  exercise the migration library functions directly; no test calls `cli::one_shot` or a CLI
+  handler. They cover: bundle shape/determinism/token mapping/allowlist/CPH exclusion/no
+  plaintext; missing/mismatched host store and unsafe anchor refusals; per-row validation;
+  genesis prepare/sign/build/verify/import/idempotence/tamper; old-host-not-genesis-authority;
+  legacy classifier/domain-separation unit tests for old grant/route/control-fact/subkey/old-RPC
+  shapes (the `refuse_legacy_target_frame` seam has no production caller yet; the direct-MCP
+  parser independently refuses legacy credential kinds — see S5.6); 2.2.0 vs hostless store
+  namespace isolation (old host cannot open/authorize hostless, old host records from
+  `control/`; hostless store ignores `control/`); legacy inventory/retirement moves only
+  authority; anchor keygen/inspect/runtime-dir refusal; recovery rotation/reset, stale prev,
+  missing/bad acceptance, wrong anchor, next-generation chain; rollback clean and lossy with real
+  `token_revoke`/`token_mint` tombstone expiry, named revocations, hostless-minted lost, rollback
+  mismatch.
+- **Process-level CLI proof** is `scripts/deploy/hostless-dry-run.sh`, which drives
+  `summrise-device hostless-genesis ...` as real processes, parses the actual JSON reports and
+  stderr refusal lines (`summrise-device: hostless-genesis <cmd>: <code>: <detail>`), and asserts
+  the documented shapes. Executed 2026-12-18 on a built binary
+  (`/mnt/build/target-lead/debug/summrise-device`, built from the `6d652502` line; migration
+  sources identical to `77eddd3d`) against the synthetic 2.2.0 fixture: **exit 0**, evidence
+  `/mnt/build/lanes24/lf-evidence/hostless-design/slice5-fixes/dry-run.json` + `dry-run.log`.
+  The dry-run covers the CLI dispatch/report/exit-code path; it is not a substitute for the
+  candidate/pilot rerun in S5.1–S5.9.
 
 Rows to execute and record on the candidate/pilot:
 
 | # | Check | Expected | Evidence |
 |---|---|---|---|
-| S5.1 | Dry run on synthetic fixture (`scripts/deploy/hostless-dry-run.sh --device-bin <candidate>`) | exit 0; bundle verified; pre-retirement import refused `legacy_authority_present`; retirement moved control/secrets/role; 3 member imports; clean rollback plan (5 named tokens); anchor-head matches genesis; named refusals | `slice5/dry-run.json`, `slice5/dry-run.log` |
+| S5.1 | Dry run on synthetic fixture (`scripts/deploy/hostless-dry-run.sh --device-bin <candidate>`) | exit 0; bundle verified; pre-retirement import refused `legacy_authority_present`; retirement moved control/secrets/role; 3 member imports; clean rollback plan (5 named tokens); anchor-head matches genesis; named refusals. **Run 2026-12-18 on the built local binary (`6d652502` line): exit 0**, `slice5-fixes/dry-run.json` + `dry-run.log`; rerun on the final candidate/pilot build still to record | `slice5-fixes/dry-run.json`, `slice5-fixes/dry-run.log` (synthetic local run) |
 | S5.2 | Real pilot on a new test group (3 members: create/invite/join/partition/recovery/direct MCP with host stopped) | all steps pass; no invite codes in bundle; rollback clean and option (b) exercised; evidence recorded | pilot evidence dir |
 | S5.3 | Migrate `Local`: preflight, backup, promote 9VH+84T, anchor keygen/backup, export/verify bundle, co-sign/build/verify genesis, stop old host, import+retire each member, rollback plan/check, topology retirement | each command exit 0; report fields match runbook §3/§4; `v2.2.0` tag/mirror untouched | slice 5 window evidence |
 | S5.4 | Rollback clean before hostless admin write | restore backup/reinstall 2.2.0; old host serves; no hostless state used; record | window evidence |
 | S5.5 | Rollback option (b) after hostless admin write | restore backup/reinstall; revoke every named pre-cutover token; re-enroll all; every member leaves host mode (old config/credentials removed, old `/mcp/all` host service disabled); fresh hostless retry only after clean rollback-check; hostless-minted tokens lost; no E+1 dependency | window evidence, rollback plan/check |
-| S5.6 | Legacy authority refused on hostless targets; 2.2.0 cannot open hostless namespace; hostless ignores old `control/`/`group.json`/`group-client.json` | automated tests pass on candidate; spot-check on real members | tests.log, spot-check log |
+| S5.6 | Legacy authority refused on hostless targets; 2.2.0 cannot open hostless namespace; hostless ignores old `control/`/`group.json`/`group-client.json` | library tests pass: legacy classifier/domain separation and direct-MCP legacy-credential refusals; 2.2.0 cannot open/authorize hostless and hostless ignores old `control/`/`group.json`/`group-client.json`. The `refuse_legacy_target_frame` seam has no production caller (pure classifier only; old remote/group frames rely on retired state/old paths) — do not count it as endpoint proof. Spot-check on real members still required | tests.log, spot-check log |
 | S5.7 | Anchor backup/rotation/recovery ceremony | offline seed backup/fingerprint verified; canonical head from honest member/backup (`anchor-head`); stale prev rejected; outgoing anchor signs rotation; new anchor signs next recovery; no raw invite codes/secrets in proposal; acceptance only newly added/re-admitted | tests.log + pilot evidence |
 | S5.8 | Canary topology retired and post-cutover topology recorded | runbook §4.7 done; no oracle/84T broker/hub UDP target/reverse tunnel/hub relay in hostless MCP path; direct hub-stopped calls pass; work bridge intact | `slice5/topology/` |
 | S5.9 | Fresh invites after cutover; no invite-code reuse/leak | invite flow works; bundle/evidence free of raw codes; re-add requires fresh invite | pilot evidence |

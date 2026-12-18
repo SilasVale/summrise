@@ -66,11 +66,15 @@ expect_refusal() {
     cat "$WORK/refusal.err" >&2 || true
   fi
   python3 - "$expected" "$WORK" <<'PY'
-import json, sys
+import os, re, sys
 expected, work = sys.argv[1], sys.argv[2]
-# The refusal is on stderr as `code: detail`; the wrapper captures it in refusal.err.
-text = open(f"{work}/refusal.err").read() if __import__('os').path.exists(f"{work}/refusal.err") else ""
-if not text.startswith(expected + ":"):
+# A refusal is printed to stderr as
+# `summrise-device: hostless-genesis <command>: <code>: <detail>` and exits 1 (usage errors
+# print a different sentence and exit 2), so the code is parsed from the refusal line only.
+path = f"{work}/refusal.err"
+text = open(path).read() if os.path.exists(path) else ""
+match = re.match(r"^summrise-device: hostless-genesis \S+: ([a-z0-9_]+): ", text)
+if match is None or match.group(1) != expected:
     raise SystemExit(f"expected refusal code {expected}, got: {text!r}")
 PY
 }
@@ -177,10 +181,18 @@ python3 - "$WORK" <<'PY'
 import json, sys
 work = sys.argv[1]
 r = json.load(open(f"{work}/export-report.json"))
-assert r["members"] == 3, r["members"]
-assert r["admins"] == 3, r["admins"]
-assert r["migrated_tokens"] == 3 and r["excluded_tokens"] == 2 and r["pre_cutover_tokens"] == 5, r
+# export-bundle prints the verification report nested under `report`; the top-level fields are
+# the written path, excluded token rows, pre-cutover count and materialized scopes.
+assert r["status"] == "exported", r
+report = r["report"]
+assert len(report["members"]) == 3, report["members"]
+assert len(report["admins"]) == 3, report["admins"]
+assert report["migrated_tokens"] == 3 and report["excluded_tokens"] == 2 and report["pre_cutover_tokens"] == 5, report
+assert r["pre_cutover_tokens"] == 5 and len(r["excluded_tokens"]) == 2, r
+assert {t["name"] for t in r["excluded_tokens"]} == {"expired-fleet", "local-84t"}, r["excluded_tokens"]
 bundle = json.load(open(f"{work}/bundle.json"))
+assert report["bundle_hash"] == bundle["bundle_hash"], (report["bundle_hash"], bundle["bundle_hash"])
+assert report["epoch"] == bundle["body"]["epoch"] == 1
 assert len(bundle["body"]["members"]) == 3
 names = {t["name"] for t in bundle["body"]["tokens"]}
 assert names == {"work-dsh-mcp", "future-fleet", "legacy-fleet"}, names
@@ -190,7 +202,7 @@ assert "plugin.work" in work_token["tools"] and work_token["allow_destructive"] 
 assert work_token["device_ids"] and "" not in work_token["device_ids"]
 assert bundle["body"]["materialized_legacy_scopes"] == []
 assert not any("srm_" in json.dumps(bundle) for _ in [0])
-print("bundle:", r["bundle_hash"], "epoch", r["epoch"])
+print("bundle:", report["bundle_hash"], "epoch", report["epoch"])
 PY
 run verify-bundle --bundle "$WORK/bundle.json" --host-pubkey "$HUB_PUB" > "$WORK/verify-bundle.json"
 run verify-bundle --bundle "$WORK/bundle.json" > "$WORK/verify-bundle-nohost.json"
@@ -206,12 +218,17 @@ run verify --genesis "$WORK/genesis.json" > "$WORK/verify-genesis.json"
 python3 - "$WORK" <<'PY'
 import json, sys
 work = sys.argv[1]
-b, g, v = (json.load(open(f"{work}/{name}")) for name in ("build-report.json", "genesis.json", "verify-genesis.json"))
-assert v["complete"] is True and len(v["admins"]) == 3 and v["tokens"] == 3, v
-assert g["genesis_nonce"] == "0123456789abcdef" * 4, g["genesis_nonce"]
-assert g["group_id"] == g["fence"]["group_id"] and g["fence"]["snapshot"]["epoch"] == 1
+g, v = (json.load(open(f"{work}/{name}")) for name in ("genesis.json", "verify-genesis.json"))
+# verify prints `{"status":"valid","genesis":...,"report":{...}}`; the facts are in report.
+assert v["status"] == "valid", v
+vr = v["report"]
+assert vr["complete"] is True and len(vr["admins"]) == 3 and vr["tokens"] == 3, vr
+assert g["genesis_nonce"] == vr["genesis_nonce"] == "0123456789abcdef" * 4, g["genesis_nonce"]
+assert g["group_id"] == g["fence"]["group_id"] == vr["group_id"], g["group_id"]
+assert g["fence"]["snapshot"]["epoch"] == 1 and vr["epoch"] == 1
 assert g["fence"]["snapshot"]["revocations"] == []
-print("genesis:", v["genesis_id"], "group", v["group_id"])
+assert g["fence"]["id"] == vr["genesis_id"], (g["fence"]["id"], vr["genesis_id"])
+print("genesis:", vr["genesis_id"], "group", vr["group_id"])
 PY
 # Before retirement the old host authority is present: hostless writes must be refused.
 expect_refusal legacy_authority_present import --genesis "$WORK/genesis.json" --data "$WORK/hub-data" --now-ms "$NOW_MS"
@@ -223,16 +240,20 @@ python3 - "$WORK" <<'PY'
 import json, os, pathlib, sys
 work = pathlib.Path(sys.argv[1])
 r = json.load(open(work / "import-hub.json"))
-assert r["status"] == "imported" and r["retired"]["moved"], r
+# import prints `{"status":"imported","report":{...}}`; the retirement facts live in report.
+report = r["report"]
+assert r["status"] == "imported" and report["status"] == "imported", r
+moved = [m["relative_path"] for m in report["retired"]["moved"]]
+assert set(moved) == {"role.json", "control", "secrets"}, moved
 data = work / "hub-data"
-assert not (data / "control").exists() and not (data / "secrets").exists()
+assert not (data / "control").exists() and not (data / "secrets").exists() and not (data / "role.json").exists()
 assert (data / "identity.key").is_file() and (data / "audit.db").is_file() and (data / "console.json").is_file()
 backup = work / "offline" / "hub-legacy"
 assert (backup / "control" / "group.json").is_file() and (backup / "secrets" / "epoch-1.seed").is_file()
 assert (backup / "retirement-manifest.json").is_file()
 ledger_text = (data / "group-hostless" / "v1" / "ledger.json").read_text()
 assert "host_peer_id" not in ledger_text and "hub_peer_id" not in ledger_text
-print("hub import:", r["status"], "retired", [m["relative_path"] for m in r["retired"]["moved"]])
+print("hub import:", r["status"], "retired", moved)
 PY
 run import --genesis "$WORK/genesis.json" --data "$WORK/members/nine" \
   --retire-legacy "$WORK/offline/9vh-legacy" --now-ms "$NOW_MS" > "$WORK/import-nine.json"
@@ -242,10 +263,12 @@ import json, pathlib, sys
 work = pathlib.Path(sys.argv[1])
 for name in ("nine", "eight"):
     r = json.load(open(work / f"import-{name}.json"))
-    assert r["status"] == "imported", r
+    assert r["status"] == "imported" and r["report"]["status"] == "imported", r
     assert (work / "members" / name / "group-hostless" / "v1" / "ledger.json").is_file()
 nine = json.load(open(work / "import-nine.json"))
+assert [m["relative_path"] for m in nine["report"]["retired"]["moved"]] == ["group-client.json"], nine
 assert (work / "offline" / "9vh-legacy" / "group-client.json").is_file(), nine
+assert (work / "offline" / "9vh-legacy" / "retirement-manifest.json").is_file(), nine
 print("members imported")
 PY
 
@@ -260,19 +283,32 @@ python3 - "$WORK" <<'PY'
 import json, pathlib, sys
 work = pathlib.Path(sys.argv[1])
 facts = json.load(open(work / "inspect-hub.json"))
-assert facts["hard_files"] == [] and facts["hostless_state_present"] is True, facts
+# inspect prints the old-authority facts under `legacy`; the top-level also names the ledger path.
+legacy = facts["legacy"]
+assert legacy["hard_files"] == [] and legacy["hostless_state_present"] is True, facts
+assert legacy["host_mode"] is False and facts["hostless_ledger"] is True, facts
+assert facts["identity_error"] is None, facts
 plan = json.load(open(work / "rollback-plan.json"))
-assert plan["rollbackClass"] == "clean" and plan["rollbackOption"] == "clean_restore", plan
-assert plan["hostlessOpsApplied"] == 0 and plan["hostlessAdminWrites"] is False
-assert len(plan["revokeOnRestoredHost"]) == 5
-assert [t["name"] for t in plan["deviceKindReplacementRequired"]] == ["local-84t"]
-assert len(plan["reEnrollMembers"]) == 3
-assert plan["optionA"]["available"] is False and plan["optionA"]["canaryAvailable"] is False
+# The plan is snake_case (`rollback.rs`): class/option, counters, named tokens and option_a.
+assert plan["rollback_class"] == "clean" and plan["rollback_option"] == "clean_restore", plan
+assert plan["hostless_ops_applied"] == 0 and plan["hostless_admin_writes"] is False
+assert len(plan["revoke_on_restored_host"]) == 5
+assert {t["name"] for t in plan["revoke_on_restored_host"]} == {
+    "work-dsh-mcp", "future-fleet", "legacy-fleet", "expired-fleet", "local-84t",
+}, plan["revoke_on_restored_host"]
+assert [t["name"] for t in plan["device_kind_replacement_required"]] == ["local-84t"]
+assert len(plan["re_enroll_members"]) == 3
+assert plan["option_a"]["available"] is False and plan["option_a"]["canary_available"] is False
 check = json.load(open(work / "rollback-check.json"))
-assert check["clean"] is True and all(d["clean"] for d in check["dirs"]), check
-head = json.load(open(work / "head.json"))
-assert head["id"] == plan["lastHostlessFence"] == plan["genesisId"], (head["id"], plan["lastHostlessFence"])
-print("rollback clean; named pre-cutover tokens:", [t["name"] for t in plan["revokeOnRestoredHost"]])
+# rollback-check prints `{"status":"clean","report":{...}}`; exit 0 only when every dir is clean.
+assert check["status"] == "clean" and check["report"]["clean"] is True, check
+assert len(check["report"]["dirs"]) == 3 and all(d["clean"] for d in check["report"]["dirs"]), check
+head = json.load(open(work / "head-report.json"))
+assert head["status"] == "exported" and head["head_fence"] == plan["last_hostless_fence"] == plan["genesis_id"], (
+    head["head_fence"], plan["last_hostless_fence"], plan["genesis_id"])
+head_fence = json.load(open(work / "head.json"))
+assert head_fence["id"] == head["head_fence"] and head_fence["kind"] == "genesis", head_fence
+print("rollback clean; named pre-cutover tokens:", sorted(t["name"] for t in plan["revoke_on_restored_host"]))
 PY
 
 step "named refusals (no allowlist, tampered bundle, runtime-dir anchor)"
@@ -289,14 +325,16 @@ expect_refusal bundle_hash_mismatch verify-bundle --bundle "$WORK/bundle-tampere
 expect_refusal anchor_in_runtime_dir anchor-keygen --out "$WORK/hub-data"
 
 step "record"
-python3 - "$WORK" "$OUT" <<'PY'
+python3 - "$WORK" "$OUT" "$BIN" <<'PY'
 import hashlib, json, pathlib, sys
-work = pathlib.Path(sys.argv[1]); out = sys.argv[2]
+work = pathlib.Path(sys.argv[1]); out = sys.argv[2]; binary = sys.argv[3]
 def sha(p): return hashlib.sha256((work / p).read_bytes()).hexdigest()
+def sha_path(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
 record = {
     "format": "summrise-hostless-migration-dry-run",
     "version": 1,
     "fixture": "synthetic 2.2.0 host store; deterministic shape, generated test keys; no live host",
+    "device_bin": {"path": str(pathlib.Path(binary).resolve()), "sha256": sha_path(binary)},
     "checks": {
         "bundle_verified": True,
         "genesis_verified": True,
@@ -314,8 +352,11 @@ record = {
         "rollback_plan": sha("rollback-plan.json"),
         "ledger": sha("hub-data/group-hostless/v1/ledger.json"),
     },
-    "evidence_files": ["bundle.json", "genesis.json", "import-hub.json", "rollback-plan.json",
-                       "rollback-check.json", "inspect-hub.json", "head.json", "anchor-keygen.json"],
+    "evidence_files": ["export-report.json", "verify-bundle.json", "build-report.json",
+                       "verify-genesis.json", "import-hub.json", "import-nine.json",
+                       "import-eight.json", "inspect-hub.json", "rollback-plan.json",
+                       "rollback-check.json", "head-report.json", "head.json",
+                       "anchor-keygen.json", "bundle.json", "genesis.json"],
 }
 text = json.dumps(record, indent=2) + "\n"
 if out:
