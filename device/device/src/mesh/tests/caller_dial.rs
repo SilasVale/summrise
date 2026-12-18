@@ -40,6 +40,94 @@ async fn a_serving_device_can_also_dial_on_a_second_session_with_the_same_key() 
     assert!(dialer.has_session(), "the dial opened its own session");
 }
 
+/// A `Dialer`'s outbound session is client-only: the device's served registration stays the
+/// broker's entry for its peer id, and the serve half still answers afterwards.
+///
+/// Regression: `Dialer` joined a full mesh session, publishing a second registration under the
+/// same peer id and replacing the served endpoint with an unserved UDP port (the same bug class
+/// as the hostless dial pool).
+#[tokio::test]
+async fn a_dialer_dial_leaves_the_served_registration_answering() {
+    let broker = start_broker().await;
+    let relay = start_relay().await;
+    let (dialer_device, target) = ordered(
+        device("mesh-dialer-reg-a", &broker, Some(relay)),
+        device("mesh-dialer-reg-b", &broker, Some(relay)),
+    );
+    let _own_serving = start_serving(&dialer_device).await;
+    let _target_serving = start_serving(&target).await;
+    // A third device dials the first one's serve half after its Dialer has dialed out.
+    let peer = device("mesh-dialer-reg-c", &broker, Some(relay));
+
+    let before = Rendezvous::new(
+        dialer_device.link.identity.clone(),
+        Vec::new(),
+        REGISTRATION_TTL_MS,
+    )
+    .with_timeout(Duration::from_millis(summrise_mesh::LOOKUP_TIMEOUT_MS))
+    .lookup(&broker, &dialer_device.peer_id())
+    .await
+    .expect("the served registration is published");
+    assert!(
+        !before.is_empty(),
+        "the served session registers its candidates: {before:?}"
+    );
+
+    let mut outbound = dialer(&dialer_device);
+    outbound.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+    let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+    let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+    let dialed = timeout(
+        PATIENCE,
+        outbound.dial(
+            &route,
+            &signing().verifying_key(),
+            state_call(201),
+            Some(grant),
+            "call-201",
+        ),
+    )
+    .await
+    .expect("the dial timed out")
+    .expect("the dialer reaches the target");
+    assert_eq!(dialed.answer["result"]["id"], 201, "{}", dialed.answer);
+
+    // The outbound session published nothing: the broker still names the served endpoint.
+    let after = Rendezvous::new(
+        dialer_device.link.identity.clone(),
+        Vec::new(),
+        REGISTRATION_TTL_MS,
+    )
+    .with_timeout(Duration::from_millis(summrise_mesh::LOOKUP_TIMEOUT_MS))
+    .lookup(&broker, &dialer_device.peer_id())
+    .await
+    .expect("the served registration is still published");
+    assert_eq!(
+        after, before,
+        "the dialer's outbound session must not replace the served registration"
+    );
+
+    // And a peer that asks the broker still reaches the dialer device's serve half.
+    let mut reverse = dialer(&peer);
+    reverse.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+    let back_route = route_for(&peer.peer_id(), &dialer_device.peer_id(), Vec::new());
+    let back_grant = grant_for(&dialer_device.peer_id(), &["state.get"], now_ms() + 60_000);
+    let answered = timeout(
+        PATIENCE,
+        reverse.dial(
+            &back_route,
+            &signing().verifying_key(),
+            state_call(301),
+            Some(back_grant),
+            "call-301",
+        ),
+    )
+    .await
+    .expect("the reverse dial timed out")
+    .expect("the serve half answers through the served registration");
+    assert_eq!(answered.answer["result"]["id"], 301, "{}", answered.answer);
+}
+
 #[tokio::test]
 async fn a_route_grant_names_the_peer_the_channel_authenticated() {
     let broker = start_broker().await;

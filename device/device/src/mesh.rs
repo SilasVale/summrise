@@ -935,9 +935,13 @@ impl Dialer {
         }
 
         if self.session.is_none() {
-            let joined = MeshSession::join(self.link.identity.clone(), self.link.mesh_config())
-                .await
-                .map_err(DialError::Session)?;
+            // Client-only: the dialer never serves a channel (`serve` owns the device's one
+            // serving session), so this outbound session must not publish a registration under
+            // the device's peer id and replace the served broker entry with an unserved port.
+            let joined =
+                MeshSession::join_client(self.link.identity.clone(), self.link.mesh_config())
+                    .await
+                    .map_err(DialError::Session)?;
             self.session = Some(joined);
         }
         let session = self.session.as_mut().expect("the session was just joined");
