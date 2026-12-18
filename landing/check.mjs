@@ -19,6 +19,8 @@
 //   7. the download rows, the hero preview image and the no-JS state are present;
 //   8. the social card is a 1200x630 PNG and both social URLs point at it;
 //   9. the page carries no reference to the retired console.saisi.online operator view.
+//  10. retired host-shaped copy is checked by scripts/check-hostless-copy.mjs (the page's rendered
+//      strings by the page jsdom suite); this gate owns the page's languages, anchors and brand.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,7 +53,7 @@ function readAsset(base, ext) {
 const sandbox = { window: {} };
 vm.runInNewContext(readAsset("lang-zh", "js"), sandbox);
 const zh = sandbox.window.SUMMRISE_ZH;
-if (!zh || typeof zh !== "object") fail("assets/lang-zh.46a4ad7f03.js did not define window.SUMMRISE_ZH");
+if (!zh || typeof zh !== "object") fail("assets/lang-zh.6f1cc4f399.js did not define window.SUMMRISE_ZH");
 
 const used = new Set();
 for (const m of html.matchAll(/data-i18n(?:-(?:alt|aria-label))?="([^"]+)"/g)) {
@@ -92,7 +94,7 @@ if (!/<html lang="en"/.test(html)) fail('the page must default to lang="en"');
 if (!html.includes('id="lang-toggle"')) fail("no language switch (#lang-toggle)");
 if (!/<title>[^<]{10,}<\/title>/.test(html)) fail("missing or too-short <title>");
 if (!/<meta name="description" content="[^"]{40,}"/.test(html)) fail("missing or too-short meta description");
-if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.46a4ad7f03.js is not loaded");
+if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.6f1cc4f399.js is not loaded");
 if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.610df8d232.js is not loaded");
 if (!html.includes('class="skip"')) fail("no skip link");
 if (!/<meta name="color-scheme" content="light dark">/.test(html)) fail("no light/dark color-scheme declaration");

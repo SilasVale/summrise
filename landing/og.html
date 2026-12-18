@@ -1,8 +1,8 @@
 <!doctype html>
 <!-- Social card, 1200x630. Same tokens and hero copy as public/index.html; the window on the
-     right is a miniature of the local-first page (six Machine tabs, Fleet when joined, group
-     panel and MCP endpoints) rendered from the approved design preview, not a live capture.
-     Render with ./render-og.sh. -->
+     right is a miniature of the hostless local-first page (six Machine tabs, Fleet when joined,
+     group card with admins and sync state, and MCP endpoints) derived from the design preview,
+     not a live capture. Render with ./render-og.sh. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -103,7 +103,7 @@
     <div class="brand"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="1" y="1" width="46" height="46" rx="10" fill="#FFFFFF" stroke="#121214" stroke-width="2"/><g transform="translate(24 24) scale(0.9) translate(-24 -24)"><path d="M32.5 17 H20 C16.9 17 15.5 19.2 15.5 22.5 C15.5 25.8 18 28 21.5 28 H26.5 C30 28 32.5 30.2 32.5 33.5 C32.5 36.8 31.1 39 28 39 H15.5" fill="none" stroke="#121214" stroke-width="7" stroke-linecap="square" stroke-linejoin="round"/><path d="M27.5 7.65 A5 5 0 0 1 37.5 7.65" fill="none" stroke="#e8590c" stroke-width="4.5" stroke-linecap="round"/></g></svg>Summrise</div>
     <p class="eyebrow">Local first. Private group. Your control.</p>
     <h1>Your machines.<br><span>Your AI’s workspace.</span></h1>
-    <p class="description">A local-first workspace for AI on your real Windows machines: six machine tabs, a private group you host, and a record of every call.</p>
+    <p class="description">A local-first workspace for AI on your real Windows machines: six machine tabs, a private group of your own machines, and a record of every call.</p>
     <span class="cta">Install on Windows ↓</span>
     <p class="platform">Windows 10/11 · x64 · signed installer · starts on loopback</p>
     <p class="url">summrise.saisi.online</p>
@@ -127,16 +127,16 @@
           <div class="item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="5" height="4.4" rx="1"/><rect x="9" y="2.5" width="5" height="4.4" rx="1"/><rect x="2" y="9.1" width="5" height="4.4" rx="1"/><rect x="9" y="9.1" width="5" height="4.4" rx="1"/></svg>Machines</div>
           <div class="item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 8.4h2.6l1.5-4 2.2 7.2 1.6-3.2h4.5"/></svg>Activity</div>
           <div class="item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.2" cy="8" r="2.6"/><path d="M7.8 8h6M11.4 8v2.4"/></svg>Access</div>
-          <div class="rail-foot"><strong>Group: home</strong><span>host · your private network<br>Admin · 5 machines</span></div>
+          <div class="rail-foot"><strong>Group: home</strong><span>admins · 2 of 5<br>Admin · 5 machines</span></div>
         </aside>
         <div class="main">
           <div class="topbar">
             <div class="crumb"><strong>DESKTOP-STUDIO</strong> / Terminal</div>
-            <div class="top-right"><span class="pill"><span class="dot"></span>Online</span><span class="pill">Group: home ▾</span></div>
+            <div class="top-right"><span class="pill"><span class="dot"></span>In sync</span><span class="pill">Group: home ▾</span></div>
           </div>
           <div class="content">
             <div class="title"><h2>This machine</h2><span class="badge"><span class="dot"></span>Local workspace</span></div>
-            <p class="sub">Works directly on this machine with no group and no sign-in.</p>
+            <p class="sub">The machine’s own workspace — Fleet appears when joined and in sync.</p>
             <div class="term">
               <div class="term-head"><span>Terminal · this machine</span><span class="right">live session</span></div>
               <pre><span class="muted">PS C:\work&gt;</span> git status --short
@@ -149,15 +149,15 @@
               <div class="row"><span class="time">12:00:00</span><span class="kind">TERMINAL</span><span>Opened a terminal on this machine</span><span class="done">Done</span></div>
             </div>
             <div class="card">
-              <div class="card-head">Group “home”<span class="online"><span class="dot"></span>Online</span></div>
-              <div class="kv"><span class="k">Host</span><span class="v">this machine · private network</span></div>
+              <div class="card-head">Group “home”<span class="online"><span class="dot"></span>In sync</span></div>
+              <div class="kv"><span class="k">Admins</span><span class="v">2 of 5 machines</span></div>
               <div class="kv"><span class="k">Your role</span><span class="v">Admin</span></div>
-              <div class="kv"><span class="k">Members</span><span class="v">5 machines · 2 online</span></div>
+              <div class="kv"><span class="k">Members</span><span class="v">5 machines · 2 reachable</span></div>
             </div>
             <div class="card">
               <div class="card-head">MCP endpoints <span>· for AI clients</span></div>
-              <div class="kv"><span class="k"><code>/mcp</code></span><span class="v">this machine · device token</span></div>
-              <div class="kv"><span class="k"><code>/mcp/all</code></span><span class="v">every machine in the group · fleet token</span></div>
+              <div class="kv"><span class="k"><code>/mcp</code></span><span class="v">this machine · install token</span></div>
+              <div class="kv"><span class="k"><code>/mcp/all</code></span><span class="v">machines the token names · fleet token</span></div>
             </div>
             <p class="hint">Design preview · sample machine, group and values</p>
           </div>

@@ -9,10 +9,10 @@
 <p align="center"><a href="https://github.com/SilasVale/summrise/releases"><img src="https://img.shields.io/github/v/release/SilasVale/summrise?include_prereleases&label=release&color=6f6a60" alt="Release"></a> <a href="https://github.com/SilasVale/summrise/actions/workflows/ci.yml"><img src="https://github.com/SilasVale/summrise/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="docs/QUICKSTART.md"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-6f6a60" alt="Windows 10 and 11"></a></p>
 
 <!-- Hero: the landing's labelled design preview, sample data only. The file is content-addressed
-     (landing/public/assets/local-page-preview.a9708f405f.png); landing/fingerprint.mjs rewrites the
+     (landing/public/assets/local-page-preview.ded1da9ffa.png); landing/fingerprint.mjs rewrites the
      landing page and its README, not this root README, so update this src by hand if a preview
      replacement renames the file. See landing/README.md. -->
-<p align="center"><img src="landing/public/assets/local-page-preview.a9708f405f.png" width="860" alt="Design preview of the Summrise local-first page, with sample data"></p>
+<p align="center"><img src="landing/public/assets/local-page-preview.ded1da9ffa.png" width="860" alt="Design preview of the Summrise local-first page with the hostless group panel, sample data"></p>
 
 An AI client can already talk. Summrise is what lets it **work**: a real Windows machine behind one
 MCP endpoint, a record of everything it did there, and a person who can watch and reverse it.
@@ -51,7 +51,7 @@ The page shows this machine, and the fleet when you join a group: every call and
 <td width="50%" valign="top">
 
 **Reach it anywhere**<br>
-The device dials out; the group host listens on loopback or the operator's private network only, never a public listener. The page is this machine's own at `127.0.0.1`, and its six machine tabs keep working when the group host is unreachable.
+The device dials only the machines in its own group over the operator's private network; no public listener. The page is this machine's own at `127.0.0.1`, and its six machine tabs keep working when peers are unreachable or the group is out of sync.
 
 </td>
 </tr>
@@ -63,13 +63,21 @@ The device dials out; the group host listens on loopback or the operator's priva
 :: 1. install (Windows 10/11; the current installer is on the releases page)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 :: 2. open Summrise on this machine's local page: use it alone, or create/join a group
-::    (no browser console and no public console origin; a join uses the host's private
-::    address and a one-time code)
+::    (no browser console and no public console origin; a join uses an invite link from an
+::    admin)
 :: 3. connect a client and make the first call
 ::    MCP access on the page (avatar menu; Fleet -> Access when joined): this machine's
 ::    http://127.0.0.1:<port>/mcp with its install token, or the group's /mcp/all with
-::    a fleet token and the target device
+::    a fleet token and the target device (the token's explicit machine list)
 ```
+
+The approved direction is a **hostless group**: no fixed host, admins approve changes together,
+every call goes directly from caller to target, and creating a group requires an offline-generated
+recovery-anchor public key. The 2.2.0 canary still runs the earlier host-based group until the
+operator-run migration and cutover; its remote MCP through the `vm2` hub is currently unreliable
+(2026-12-18 incident), and the hostless candidate is not deployed yet. The cutover removes the hub
+relay and the temporary canary transport workarounds and replaces them with direct calls. See
+[Release](docs/RELEASE.md) and [Quick start](docs/QUICKSTART.md) for what is current.
 
 ## Docs
 
