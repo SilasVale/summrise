@@ -117,6 +117,23 @@ impl Ledger {
         &self.genesis.id
     }
 
+    /// The genesis fence record.
+    pub fn genesis(&self) -> &FenceRecord {
+        &self.genesis
+    }
+
+    /// Every stored non-genesis fence copy, in deterministic order (id, then serialized
+    /// copy). The genesis is returned by [`Ledger::genesis`]; sync/join sends
+    /// `genesis()` plus these copies so a peer can union-assemble a co-signed fence.
+    pub fn fences(&self) -> Vec<FenceRecord> {
+        self.persisted_fences()
+    }
+
+    /// Every stored operation, sorted by record id (deterministic).
+    pub fn ops(&self) -> Vec<OpRecord> {
+        self.persisted_ops()
+    }
+
     pub fn group_id(&self) -> &str {
         &self.group_id
     }

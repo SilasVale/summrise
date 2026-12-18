@@ -71,7 +71,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Decode a canonical 64-hex Ed25519 public key (device id or anchor key).
-pub(crate) fn decode_key(text: &str) -> Option<VerifyingKey> {
+pub fn decode_key(text: &str) -> Option<VerifyingKey> {
     let bytes = decode_hex(text, 32)?;
     let bytes: [u8; 32] = bytes.try_into().ok()?;
     VerifyingKey::from_bytes(&bytes).ok()

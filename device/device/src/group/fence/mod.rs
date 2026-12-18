@@ -28,6 +28,31 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub use chain::{
+    current_snapshot, is_member_add, snapshot_fits_frame, Ledger, Live, Resolved,
+};
+pub use codec::{
+    canonical_json, decode_key, encode_hex, is_id, is_signature, sha256_hex, sign_domain,
+    verify_domain, DOMAIN_ADMIN_ACCEPT, DOMAIN_FENCE, DOMAIN_MEMBER_ACCEPT, DOMAIN_OP,
+    DOMAIN_RECORD, DOMAIN_RECOVERY,
+};
+pub use model::{
+    invite_code_hash, is_invite_code, normalize_group_name, normalize_token_name,
+    sign_recovery_anchor, verify_acceptance, verify_fence_signature, verify_recovery_anchor,
+    FenceKind, FenceReason, FenceRecord, GroupPolicy, InviteBody, InviteRevokeBody, InviteView,
+    LeaveBody, MemberAddBody, MemberRemoveBody, OpBody, OpRecord, RenameBody, SignatureEntry,
+    Snapshot, TokenMintBody, TokenRecord, TokenRevocation, TokenRevokeBody, INVITE_CODE_HEX_LEN,
+    KIND_FENCE, KIND_GENESIS, MAX_FENCE_OPS, MAX_GROUP_NAME_CHARS, MAX_LIVE_INVITES,
+    MAX_MEMBERS, MAX_PARENTS, MAX_SNAPSHOT_BYTES, MAX_TOKENS, MAX_TOOLS, MAX_TOOL_NAME_CHARS,
+    MAX_TOKEN_LIFETIME_MS, MAX_TOKEN_NAME_CHARS, MAX_INVITE_TTL_MS, MIN_INVITE_TTL_MS,
+    RECORD_VERSION, REASON_ADMIN_ADD, REASON_ADMIN_LEAVE, REASON_ADMIN_REMOVE,
+    REASON_COMPACT, REASON_EPOCH_BUMP, REASON_GENESIS, REASON_POLICY, REASON_RECOVERY,
+};
+pub use store::{
+    HostlessStore, StoreError, HOSTLESS_NAMESPACE, HOSTLESS_VERSION_DIR, LEDGER_FILE,
+    LEDGER_FORMAT, LEDGER_VERSION,
+};
+
 /// A stable, named refusal. `code` is for tests and later wire/log projection; `detail`
 /// explains the refusal for tests and diagnostics and is never a secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
