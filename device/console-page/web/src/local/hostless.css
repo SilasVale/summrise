@@ -21,7 +21,7 @@
   display: grid;
   gap: 4px;
   padding: 9px 12px;
-  border: 1px solid #f2dfb8;
+  border: 1px solid var(--lf-warn);
   border-radius: 8px;
   background: var(--lf-warn-soft);
   color: var(--lf-warn-text);
@@ -111,7 +111,7 @@
 
 .lf-conflict {
   padding: 12px;
-  border: 1px solid #f2dfb8;
+  border: 1px solid var(--lf-warn);
   border-radius: 10px;
   background: var(--lf-warn-soft);
 }

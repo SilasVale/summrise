@@ -2,6 +2,7 @@
  * Test kit for the hostless group panel suites: a hostless status fixture builder, a recording
  * fetch mock, a panel/onboarding render harness and a clipboard stub. Test-only; not shipped.
  */
+import { createElement } from "react";
 import { render } from "@testing-library/react";
 import { vi } from "vitest";
 import type { FetchLike } from "../localApi";
@@ -271,7 +272,9 @@ export function renderPanel(options: PanelRenderOptions) {
     readFailed: options.readFailed,
     readReason: options.readReason
   };
-  const utils = render(<LocalGroupPanel {...props} />);
+  // No JSX in the test kit: keeping this helper a .ts file means the design-ratchet tsx
+  // inventory counts only shipping UI components, not test fixtures.
+  const utils = render(createElement(LocalGroupPanel, props));
   return { ...utils, onClose, onChanged, onJoined, onLeft, onRetryStatus };
 }
 
@@ -280,7 +283,7 @@ export function renderOnboarding() {
   const onUseAlone = vi.fn();
   const onCreate = vi.fn();
   const onJoin = vi.fn();
-  const utils = render(<LocalOnboarding onUseAlone={onUseAlone} onCreate={onCreate} onJoin={onJoin} />);
+  const utils = render(createElement(LocalOnboarding, { onUseAlone, onCreate, onJoin }));
   return { ...utils, onUseAlone, onCreate, onJoin };
 }
 
