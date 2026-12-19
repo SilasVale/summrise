@@ -251,6 +251,20 @@ async fn call_scoped(
             Ok(json!({ "closed": true }).to_string())
         }
         "browser.shutdown" => {
+            // B2: shutdown destroys every page in the browser. It is allowed only when every
+            // live page is one the caller may operate; an operator-held page blocks the AI's
+            // shutdown (and any lookup failure fails closed), so takeover pages survive.
+            if let Some(holder) = scope.holder {
+                if !browser.all_targets_operable_by(holder).await {
+                    return Err(declined(
+                        "session_not_owned",
+                        format!(
+                            "{tool}: session_not_owned: the browser holds pages this caller may \
+                             not operate; close only your own targets instead of shutting down"
+                        ),
+                    ));
+                }
+            }
             let stopped = browser.shutdown().await;
             Ok(json!({ "stopped": stopped }).to_string())
         }

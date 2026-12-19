@@ -101,16 +101,48 @@ type CastSlot = (
     Arc<std::sync::Mutex<Option<CastFrame>>>,
     Arc<AtomicU64>,
     tokio::task::AbortHandle,
+    Arc<tokio::sync::Notify>,
 );
 
 /// One running screencast: the newest frame, the stop signal, and the task that reads Chrome.
 struct Cast {
     latest: Arc<std::sync::Mutex<Option<CastFrame>>>,
     stop: Arc<tokio::sync::Notify>,
+    /// Woken whenever the reader stores a new frame for a live observer.
+    notify: Arc<tokio::sync::Notify>,
     /// When the console last asked for a frame, in Unix milliseconds. The task stops the stream
     /// after [`CAST_IDLE_MS`] without an ask.
     asked_at_ms: Arc<std::sync::atomic::AtomicU64>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// One observer's view of a running screencast: the newest frame slot, the notify the reader
+/// bumps on each new frame, and the idle timestamp the observer refreshes while it watches.
+pub(crate) struct CastObservation {
+    latest: Arc<std::sync::Mutex<Option<CastFrame>>>,
+    asked_at_ms: Arc<AtomicU64>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl CastObservation {
+    /// The newest frame, if Chrome has pushed one since the stream started.
+    pub(crate) fn latest(&self) -> Option<CastFrame> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Keep the screencast alive while an observer is still attached (the reader stops itself
+    /// after [`CAST_IDLE_MS`] without an ask).
+    pub(crate) fn keep_alive(&self) {
+        self.asked_at_ms.store(now_unix_ms(), Ordering::Relaxed);
+    }
+
+    /// Park until the reader stores another frame.
+    pub(crate) async fn changed(&self) {
+        self.notify.notified().await;
+    }
 }
 
 impl BrowserRegistry {
@@ -372,6 +404,27 @@ impl BrowserRegistry {
         may_operate_session(&owner.holder, holder)
     }
 
+    /// The operator's own doors (local page, legacy console): they may continue a task's pages
+    /// without naming the task, while the local AI (`install`) must name the task it works on.
+    fn operator_door(holder: &Holder) -> bool {
+        matches!(
+            holder.kind,
+            summrise_core::HolderKind::Panel | summrise_core::HolderKind::Console
+        )
+    }
+
+    /// B1: strict task attribution for explicit targets. A task-owned page is reachable only by
+    /// a caller bound to that same task; the local AI without a task (e.g. a legacy `txn.begin`
+    /// call) is refused (`task_session_mismatch`), so a partial takeover's unselected pages stay
+    /// out of reach. The operator's own doors may still continue a task's pages without naming it.
+    fn task_scope_matches(owner: &TargetOwner, scope_task: Option<&TaskId>, holder: &Holder) -> bool {
+        match (&owner.task, scope_task) {
+            (Some(owner_task), Some(caller_task)) => owner_task == caller_task,
+            (Some(_), None) => Self::operator_door(holder),
+            _ => true,
+        }
+    }
+
     /// Whether persisted ownership explicitly attributes `target` to this concrete Session.
     /// Missing ownership and Machine-owned targets provide no Session evidence.
     pub(crate) fn target_owned_by(&self, target: &str, session: &str) -> bool {
@@ -489,10 +542,8 @@ impl BrowserRegistry {
                 if !Self::page_operable_by(&owner, holder) {
                     return Err(TargetError::NotOwned);
                 }
-                if let (Some(owner_task), Some(caller_task)) = (&owner.task, scope.task) {
-                    if owner_task != caller_task {
-                        return Err(TargetError::TaskMismatch);
-                    }
+                if !Self::task_scope_matches(&owner, scope.task, holder) {
+                    return Err(TargetError::TaskMismatch);
                 }
             }
             return Ok(target.to_owned());
@@ -637,7 +688,7 @@ impl BrowserRegistry {
     }
 
     async fn wait_for_cast(&self, slot: CastSlot) -> Result<CastFrame, BrowserError> {
-        let (latest, asked_at_ms, reader) = slot;
+        let (latest, asked_at_ms, reader, notify) = slot;
         asked_at_ms.store(now_unix_ms(), Ordering::Relaxed);
         let deadline = Instant::now() + Duration::from_millis(CAST_WAIT_MS);
         loop {
@@ -661,8 +712,40 @@ impl BrowserRegistry {
                     timeout_ms: CAST_WAIT_MS,
                 });
             }
-            tokio::time::sleep(Duration::from_millis(CAST_POLL_MS)).await;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            tokio::select! {
+                _ = notify.notified() => {}
+                _ = tokio::time::sleep(remaining) => {}
+            }
         }
+    }
+
+    /// Start (or join) the screencast for an existing page and hand the observer its frame slot
+    /// and wake notify. Never launches a browser or opens a page: an absent browser or unknown
+    /// target is refused. The first observer starts the stream; the caller stops it with
+    /// [`Self::cast_stop`] when the last observer detaches.
+    pub(crate) async fn begin_observe_cast(
+        &self,
+        target: &str,
+    ) -> Result<CastObservation, BrowserError> {
+        let (latest, asked_at_ms, reader, notify) = self.cast_slot_existing(target).await?;
+        drop(reader);
+        Ok(CastObservation {
+            latest,
+            asked_at_ms,
+            notify,
+        })
+    }
+
+    /// One existing-page screenshot for an observer's first frame: only an already-live browser
+    /// and an existing target; never launches or opens anything.
+    pub(crate) async fn observe_screenshot(
+        &self,
+        target: &str,
+    ) -> Result<Screenshot, BrowserError> {
+        let mut slot = self.browser_existing().await?;
+        let browser = slot.as_mut().expect("the registry just found it live");
+        browser.screenshot(target).await
     }
 
     /// Read a screencast only for an owned target in an already-live browser.
@@ -715,8 +798,8 @@ impl BrowserRegistry {
         target: &str,
         existing_only: bool,
     ) -> Result<CastSlot, BrowserError> {
-        if let Some((latest, asked_at_ms, reader)) = self.live_cast(target) {
-            return Ok((latest, asked_at_ms, reader));
+        if let Some((latest, asked_at_ms, reader, notify)) = self.live_cast(target) {
+            return Ok((latest, asked_at_ms, reader, notify));
         }
         // No live stream: resolve the page's endpoint through the browser, then spawn its reader.
         let url = {
@@ -748,17 +831,20 @@ impl BrowserRegistry {
                     cast.latest.clone(),
                     cast.asked_at_ms.clone(),
                     cast.task.abort_handle(),
+                    cast.notify.clone(),
                 ));
             }
         }
         let latest = Arc::new(std::sync::Mutex::new(None));
         let stop = Arc::new(tokio::sync::Notify::new());
+        let notify = Arc::new(tokio::sync::Notify::new());
         let asked_at_ms = Arc::new(AtomicU64::new(now_unix_ms()));
         let task = tokio::spawn(run_cast(
             url,
             latest.clone(),
             stop.clone(),
             asked_at_ms.clone(),
+            notify.clone(),
         ));
         let reader = task.abort_handle();
         casts.insert(
@@ -766,11 +852,12 @@ impl BrowserRegistry {
             Cast {
                 latest: latest.clone(),
                 stop,
+                notify: notify.clone(),
                 asked_at_ms: asked_at_ms.clone(),
                 task,
             },
         );
-        Ok((latest, asked_at_ms, reader))
+        Ok((latest, asked_at_ms, reader, notify))
     }
 
     /// The live cast for `target`, if its reader has not ended.
@@ -790,6 +877,7 @@ impl BrowserRegistry {
             cast.latest.clone(),
             cast.asked_at_ms.clone(),
             cast.task.abort_handle(),
+            cast.notify.clone(),
         ))
     }
 
@@ -861,6 +949,33 @@ impl BrowserRegistry {
     /// end paths call; a device in `off`/`shadow` mode has no broker contexts, so it is a no-op there.
     pub async fn close_broker_session(&self, session: &str) {
         self.broker.close_session(session).await;
+    }
+
+    /// B2: whether `holder` may shut the whole browser down, i.e. every live page target is one
+    /// it may operate. Operator-held pages block an AI `browser.shutdown` (`session_not_owned`),
+    /// and a failed listing fails closed. When the browser was never launched there is nothing
+    /// to destroy and this answers `true`.
+    pub async fn all_targets_operable_by(&self, holder: &Holder) -> bool {
+        let targets = match self.list_existing().await {
+            Ok(targets) => targets,
+            // No live browser: there is no page to close; ownership rows, if any, are still
+            // checked below so a stale operator-held row keeps the AI's shutdown refused.
+            Err(BrowserError::Stopped) => Vec::new(),
+            Err(_) => return false,
+        };
+        let owners: Vec<TargetOwner> = self
+            .target_owners
+            .lock()
+            .expect("the target ownership table")
+            .values()
+            .cloned()
+            .collect();
+        targets
+            .iter()
+            .all(|target| Self::page_operable_by(&self.owner_or_machine(&target.id), holder))
+            && owners
+                .iter()
+                .all(|owner| Self::page_operable_by(owner, holder))
     }
 
     /// Shutdown, and how many page targets were closed before the kill.

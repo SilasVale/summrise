@@ -1062,3 +1062,96 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
         .expect("the handover row lists the page it really moved");
     assert_eq!(browser_row["to"]["holder_kind"], "panel");
 }
+
+#[tokio::test]
+async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdown() {
+    use summrise_core::{Holder, SessionRef};
+
+    let (server, _config, _dir) = approval_server("op-partial-takeover-browser");
+    relax_policy(&server);
+    let now = now_ms();
+    let begun = raw_tool(
+        &server,
+        1,
+        "task.begin",
+        json!({ "title": "Partial browser takeover" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_key = TaskId::parse(&task_id).expect("task id");
+    for target in ["target-a", "target-b"] {
+        server
+            .txns
+            .attach_session(
+                &task_key,
+                &SessionRef::new(format!("browser:{target}").as_str()),
+                "browser",
+                "browser.open",
+                &Holder::install(),
+                now,
+            )
+            .expect("browser session attaches");
+        server
+            .browser
+            .test_seed_owner(target, Holder::install(), Some(task_key.clone()), None);
+    }
+
+    // B1: partial takeover moves only target-a; target-b stays AI-owned but the task is handed
+    // over, so the AI's legacy txn (no task scope) must not reach target-b.
+    let takeover = server
+        .operator_takeover(&task_id, Some(&["browser:target-a".to_owned()]))
+        .await
+        .expect("partial takeover");
+    assert_eq!(takeover["state"], "handed_over");
+    assert_eq!(
+        server.browser.owner_of("target-a").expect("owner").holder,
+        Holder::panel()
+    );
+    let legacy = server
+        .txns
+        .begin(Holder::install(), "legacy partial takeover bypass", None, None, now)
+        .expect("legacy txn")
+        .id()
+        .clone();
+    let bypass = raw_tool(
+        &server,
+        2,
+        "browser.navigate",
+        json!({ "target": "target-b", "url": "https://example.invalid/", "txn": legacy.as_str() }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(bypass["result"]["isError"], true, "B1 legacy navigate blocked: {bypass}");
+    assert_eq!(code_of(&bypass), "task_session_mismatch", "{bypass}");
+
+    // B2: the AI's browser.shutdown must not destroy the operator-held page (or the task's
+    // remaining page); every ownership row stays, and the operator may still shut down.
+    let shutdown = raw_tool(
+        &server,
+        3,
+        "browser.shutdown",
+        json!({}),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(shutdown["result"]["isError"], true, "B2 AI shutdown blocked: {shutdown}");
+    assert_eq!(code_of(&shutdown), "session_not_owned", "{shutdown}");
+    assert_eq!(
+        server.browser.owner_of("target-a").expect("owner").holder,
+        Holder::panel(),
+        "the operator's page survived the AI's shutdown attempt"
+    );
+    assert!(server.browser.owner_of("target-b").is_some(), "the task's page survived");
+    assert!(
+        server
+            .browser
+            .all_targets_operable_by(&Holder::panel())
+            .await,
+        "the operator may still shut the browser down"
+    );
+}
