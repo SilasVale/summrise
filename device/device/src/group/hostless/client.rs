@@ -70,6 +70,24 @@ pub trait Transport: Send + Sync {
     /// Teach the transport direct/bootstrap addresses learned from hints (untrusted; only used to
     /// seed an authenticated mesh dial, never to authorize). Default: no-op (fake transports).
     fn seed_hints(&self, _hints: &[PeerHint]) {}
+
+    /// Open one long-lived hostless stream to `peer`: send the request frame and return the open
+    /// channel without waiting for an answer. The caller reads `Kind::Stream` frames (or one
+    /// `Kind::Res` refusal) itself. The default refuses (fake and unary-only transports).
+    fn open_stream<'a>(
+        &'a self,
+        _peer: &'a str,
+        _op: &'a str,
+        _params: Value,
+        _budget_ms: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<Channel, HostlessError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(HostlessError::new(
+                "stream_unavailable",
+                "this transport does not support long-lived streams",
+            ))
+        })
+    }
 }
 
 static NEXT_FRAME_ID: AtomicU64 = AtomicU64::new(1);
@@ -397,6 +415,20 @@ async fn send_and_recv(
     }
 }
 
+/// Send one hostless request frame on an already-open channel without waiting for an answer: the
+/// open half of a long-lived stream (`observe.follow`).
+async fn send_open_frame(channel: &mut Channel, payload: Value) -> Result<(), HostlessError> {
+    let frame = Frame {
+        kind: Kind::Req,
+        id: next_frame_id(),
+        payload,
+    };
+    channel
+        .send_frame(&frame)
+        .await
+        .map_err(|error| map_session_error(&error))
+}
+
 // ── Session pool (independent concurrent dials) ─────────────────────────────────────────────
 
 struct SessionPool {
@@ -680,6 +712,157 @@ impl MeshTransport {
         self.pool.release(session, permit).await;
         result
     }
+
+    /// Open one channel to `peer` with the same cached/seeded dial policy as [`Self::dial_via_pool`]
+    /// and send the request frame, returning the open channel for a long-lived stream.
+    async fn open_via_pool(
+        &self,
+        link: &crate::mesh::MeshLink,
+        peer: &str,
+        payload: Value,
+        budget_ms: u64,
+    ) -> Result<Channel, HostlessError> {
+        let deadline = Instant::now() + Duration::from_millis(budget_ms.max(100));
+        let start_now = now_ms();
+        let steps = plan_dial(&self.cache, peer, start_now, budget_ms);
+        if steps.is_empty() {
+            return Err(no_route_error());
+        }
+        let (permit, mut session) = self.pool.acquire(link).await?;
+        let mut candidate_error: Option<HostlessError> = None;
+        let mut last_error: Option<HostlessError> = None;
+        let result: Result<Channel, HostlessError> = 'dial: {
+            for step in steps {
+                match step {
+                    DialStep::Candidates {
+                        addrs,
+                        fresh,
+                        bound_ms,
+                    } => {
+                        let remaining = remaining_ms(deadline);
+                        if remaining < 100 {
+                            break 'dial Err(timeout_error(
+                                "the call budget ran out before the peer dial",
+                            ));
+                        }
+                        let bound = bound_ms.min(remaining);
+                        let connect = session.connect_as_client_with_candidates(
+                            peer,
+                            now_ms(),
+                            addrs.clone(),
+                        );
+                        match tokio::time::timeout(Duration::from_millis(bound), connect).await {
+                            Ok(Ok(mut channel)) => {
+                                self.cache.record_success(peer, now_ms(), fresh);
+                                if let Err(error) =
+                                    send_open_frame(&mut channel, payload.clone()).await
+                                {
+                                    break 'dial Err(error);
+                                }
+                                break 'dial Ok(channel);
+                            }
+                            Ok(Err(error)) => {
+                                let mapped = map_session_error(&error);
+                                candidate_error = Some(mapped.clone());
+                                last_error = Some(mapped);
+                            }
+                            Err(_) => {
+                                let mapped = timeout_error(
+                                    "the cached peer candidate did not open a channel within the bounded wait",
+                                );
+                                candidate_error = Some(mapped.clone());
+                                last_error = Some(mapped);
+                            }
+                        }
+                    }
+                    DialStep::Lookup { bound_ms } => {
+                        let remaining = remaining_ms(deadline);
+                        if remaining < MIN_LOOKUP_MS {
+                            break 'dial Err(last_error.unwrap_or_else(|| {
+                                timeout_error("the call budget ran out before the peer lookup")
+                            }));
+                        }
+                        let bound = bound_ms.min(remaining);
+                        match tokio::time::timeout(
+                            Duration::from_millis(bound),
+                            session.lookup_candidates(peer, now_ms(), bound),
+                        )
+                        .await
+                        {
+                            Ok(Ok(Some(found))) if !found.is_empty() => {
+                                self.cache.store_broker(peer, &found, now_ms());
+                                let remaining = remaining_ms(deadline);
+                                if remaining < 100 {
+                                    break 'dial Err(timeout_error(
+                                        "the call budget ran out before the peer punch",
+                                    ));
+                                }
+                                let connect = session.connect_as_client_with_candidates(
+                                    peer,
+                                    now_ms(),
+                                    found.clone(),
+                                );
+                                let connect_bound = remaining.min(protocol_punch_bound_ms());
+                                match tokio::time::timeout(
+                                    Duration::from_millis(connect_bound),
+                                    connect,
+                                )
+                                .await
+                                {
+                                    Ok(Ok(mut channel)) => {
+                                        self.cache.record_success(peer, now_ms(), true);
+                                        if let Err(error) =
+                                            send_open_frame(&mut channel, payload.clone()).await
+                                        {
+                                            break 'dial Err(error);
+                                        }
+                                        break 'dial Ok(channel);
+                                    }
+                                    Ok(Err(error)) => {
+                                        last_error = Some(map_session_error(&error));
+                                        break 'dial Err(last_error.take().unwrap());
+                                    }
+                                    Err(_) => {
+                                        last_error = Some(timeout_error(
+                                            "the peer did not complete the direct handshake within the bounded wait",
+                                        ));
+                                        break 'dial Err(last_error.take().unwrap());
+                                    }
+                                }
+                            }
+                            Ok(Ok(Some(_))) => {
+                                last_error = Some(unreachable_error(
+                                    "the broker returned no usable candidate for this peer",
+                                ));
+                                break 'dial Err(last_error.take().unwrap());
+                            }
+                            Ok(Ok(None)) => {
+                                last_error = Some(timeout_error(
+                                    "the broker lookup did not finish within the bounded wait; retry",
+                                ));
+                                break 'dial Err(last_error.take().unwrap());
+                            }
+                            Ok(Err(error)) => {
+                                last_error = Some(map_session_error(&error));
+                                break 'dial Err(last_error.take().unwrap());
+                            }
+                            Err(_) => {
+                                last_error = Some(timeout_error(
+                                    "the broker lookup did not finish within the bounded wait; retry",
+                                ));
+                                break 'dial Err(last_error.take().unwrap());
+                            }
+                        }
+                    }
+                }
+            }
+            Err(last_error
+                .or(candidate_error)
+                .unwrap_or_else(|| unreachable_error("the peer could not be reached")))
+        };
+        self.pool.release(session, permit).await;
+        result
+    }
 }
 
 /// Punch/handshake budget used after a broker lookup: the mesh default `PUNCH_TIMEOUT_MS` (5 s).
@@ -709,6 +892,60 @@ impl Transport for MeshTransport {
 
     fn seed_hints(&self, hints: &[PeerHint]) {
         self.cache.seed_hints(hints);
+    }
+
+    fn open_stream<'a>(
+        &'a self,
+        peer: &'a str,
+        op: &'a str,
+        params: Value,
+        budget_ms: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<Channel, HostlessError>> + Send + 'a>> {
+        let peer = peer.to_owned();
+        let op = op.to_owned();
+        let transport = self.clone();
+        Box::pin(async move {
+            let id = next_frame_id();
+            let payload = request_envelope(&op, params, id);
+            if !payload_fits_frame(&payload) {
+                return Err(HostlessError::new(
+                    "payload_too_large",
+                    "the request is larger than the 1 MiB mesh frame limit",
+                ));
+            }
+            let budget_ms = budget_ms.max(100);
+            match &transport.link {
+                Some(link) => {
+                    transport
+                        .open_via_pool(link, &peer, payload, budget_ms)
+                        .await
+                }
+                None => {
+                    let deadline = Instant::now() + Duration::from_millis(budget_ms);
+                    let (_, handle) = transport.dial.snapshot();
+                    let Some(handle) = handle else {
+                        return Err(no_route_error());
+                    };
+                    let connect = handle.connect_as_client(&peer, now_ms());
+                    let mut channel = match tokio::time::timeout(
+                        Duration::from_millis(remaining_ms(deadline)),
+                        connect,
+                    )
+                    .await
+                    {
+                        Ok(Ok(channel)) => channel,
+                        Ok(Err(error)) => return Err(map_session_error(&error)),
+                        Err(_) => {
+                            return Err(timeout_error(
+                                "the peer connect did not finish within the bounded wait",
+                            ))
+                        }
+                    };
+                    send_open_frame(&mut channel, payload).await?;
+                    Ok(channel)
+                }
+            }
+        })
     }
 }
 

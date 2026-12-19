@@ -75,7 +75,7 @@ mod txn_facts;
 use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
 use local_mcp::local_mcp_call;
-use observe::local_observe;
+use observe::{group_observe, group_tasks, local_observe};
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
 pub(crate) use panel_audit::panel_call_end;
@@ -299,6 +299,10 @@ thread_local! {
     // The single-Overview page no longer prints `data-boot`; the cursor contract still needs this
     // boot to be asserted by the route tests. Capture the router's own id without a product DTO.
     static PANEL_TEST_BOOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // The observation dependencies the last router built on this thread (group unit tests use
+    // them without racing the process-level slot against other tests).
+    pub(crate) static PANEL_TEST_OBSERVE: std::cell::RefCell<Option<Arc<crate::observe::ObserveDeps>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, unix))]
@@ -459,7 +463,7 @@ async fn register_helper(State(app): State<AppState>, headers: HeaderMap, body: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use crate::http::panel_call::panel_transaction;

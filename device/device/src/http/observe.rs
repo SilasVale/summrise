@@ -75,6 +75,101 @@ pub(super) async fn local_observe(
     observe::stream_local(&deps, task_id, session).await
 }
 
+/// `GET /api/group/observe?device=<target>[&task=<task_id>[&session=<session_id>]]` — the caller
+/// page's read-only SSE bridge over the target's long-lived `observe.follow` mesh stream. Without
+/// a task the stream pushes the target's read-only task summaries (`observe.tasks`/`observe.task`).
+/// Local browser gate + loopback only; the target performs the member + epoch admission.
+pub(super) async fn group_observe(
+    State(_app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return super::status_wire::error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    for key in params.keys() {
+        if key != "device" && key != "task" && key != "session" {
+            return bad_request(
+                "unknown query parameter; group observe takes device and optional task/session",
+            );
+        }
+    }
+    let Some(device) = params.get("device").filter(|value| !value.is_empty()) else {
+        return bad_request("device is required");
+    };
+    if !crate::group::fence::is_id(device) {
+        return bad_request("device must be a 64-hex device id");
+    }
+    let session = match params.get("session") {
+        Some(value) if value.is_empty() => return bad_request("session must not be empty"),
+        Some(value) => Some(value.clone()),
+        None => None,
+    };
+    let task_raw = params.get("task").map(String::as_str);
+    if task_raw == Some("") {
+        return bad_request("task must not be empty");
+    }
+    if session.is_some() && task_raw.is_none() {
+        return bad_request("session requires a task");
+    }
+    let task = match task_raw {
+        Some(raw) => match TaskId::parse(raw) {
+            Some(task) => Some(task),
+            None => return observe::open_error_response(OpenError::TaskUnknown),
+        },
+        None => None,
+    };
+    if let Err(error) = observe::group::caller_checks(device).await {
+        return observe::group::error_response(&error);
+    }
+    let follow =
+        match observe::group::caller_params(device, task.as_ref(), session.as_deref()).await {
+            Ok(params) => params,
+            Err(error) => return observe::group::error_response(&error),
+        };
+    let channel = match observe::group::caller_open_follow(device, follow).await {
+        Ok(channel) => channel,
+        Err(error) => return observe::group::error_response(&error),
+    };
+    let queue = observe::EventQueue::new(task.as_ref().map(|task| task.as_str()));
+    tokio::spawn(observe::group::bridge_channel(channel, queue.clone(), task));
+    observe::sse_response(queue)
+}
+
+/// `GET /api/group/tasks?device=<target>` — one bounded, read-only fallback read of the target's
+/// task summaries (reconnect/error fallback only; the happy path is the stream's pushed summaries).
+pub(super) async fn group_tasks(
+    State(_app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return super::status_wire::error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    for key in params.keys() {
+        if key != "device" {
+            return bad_request("unknown query parameter; group tasks takes device");
+        }
+    }
+    let Some(device) = params.get("device").filter(|value| !value.is_empty()) else {
+        return bad_request("device is required");
+    };
+    if !crate::group::fence::is_id(device) {
+        return bad_request("device must be a 64-hex device id");
+    }
+    if let Err(error) = observe::group::caller_checks(device).await {
+        return observe::group::error_response(&error);
+    }
+    let read = match observe::group::caller_params(device, None, None).await {
+        Ok(params) => params,
+        Err(error) => return observe::group::error_response(&error),
+    };
+    match observe::group::caller_read_tasks(device, read).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(error) => observe::group::error_response(&error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

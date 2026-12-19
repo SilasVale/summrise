@@ -187,7 +187,7 @@ pub(super) fn router_with_browser(
     // The process-level mesh/shutdown hooks (group `observe.follow`, `observe.tasks`, device
     // shutdown) read the observation dependencies through this handle; in production one device
     // process builds one router.
-    crate::observe::install_deps(Arc::new(crate::observe::ObserveDeps {
+    let observe_deps = Arc::new(crate::observe::ObserveDeps {
         device_id: state.operator.device_id().to_owned(),
         audit: state.audit.clone(),
         bus: state.bus.clone(),
@@ -198,7 +198,10 @@ pub(super) fn router_with_browser(
         runs: state.runs.clone(),
         calls: state.calls.clone(),
         hub: state.observe.clone(),
-    }));
+    });
+    crate::observe::install_deps(Arc::clone(&observe_deps));
+    #[cfg(test)]
+    PANEL_TEST_OBSERVE.with(|slot| *slot.borrow_mut() = Some(observe_deps));
 
     // `/mcp` is the same secret as `/api/state`: the gate runs before the MCP service sees the
     // request, so an unauthenticated caller cannot even start a handshake. The body limit is inside
@@ -368,6 +371,11 @@ pub(super) fn router_with_browser(
     // same 8 MiB body bound as `/api/local/mcp`; the other routes take tiny JSON bodies.
     let group_mcp = Router::new()
         .route("/api/group/mcp", post(super::group::group_mcp))
+        // Read-only group observation: the caller page's SSE bridge over the target's long-lived
+        // `observe.follow` mesh stream and the bounded `observe.tasks` fallback read. No group
+        // decide/pause/takeover/end route exists here.
+        .route("/api/group/observe", get(group_observe))
+        .route("/api/group/tasks", get(group_tasks))
         .route_layer(middleware::from_fn(crate::mcp::limit_request_body))
         .route_layer(axum::extract::DefaultBodyLimit::disable());
     let group_routes = Router::new()

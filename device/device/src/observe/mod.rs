@@ -48,8 +48,21 @@ pub(crate) fn install_deps(deps: Arc<ObserveDeps>) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(deps);
 }
 
+/// Test-only override so group unit tests never race another test's router over the process
+/// slot; production never sets it.
+#[cfg(test)]
+pub(crate) static TEST_DEPS: Mutex<Option<Arc<ObserveDeps>>> = Mutex::new(None);
+
 /// The installed dependencies, when a router built them.
 pub(crate) fn installed_deps() -> Option<Arc<ObserveDeps>> {
+    #[cfg(test)]
+    if let Some(deps) = TEST_DEPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return Some(deps);
+    }
     INSTALLED_DEPS
         .get_or_init(|| RwLock::new(None))
         .read()
@@ -297,6 +310,12 @@ impl EventQueue {
         Some(sse_bytes(&item.event, &item.data))
     }
 
+    /// Pop one raw `(event, data)` pair for the group target's `Kind::Stream` pump.
+    pub(crate) fn pop_item(&self) -> Option<(String, Value)> {
+        let item = self.lock().items.pop_front()?;
+        Some((item.event, item.data))
+    }
+
     /// Wait until an item is queued or the connection closes.
     pub(crate) async fn wait(&self) {
         loop {
@@ -432,7 +451,7 @@ pub(crate) struct ObserveDeps {
 
 /// One task session the producer observes: a terminal screen, a browser page target or a run.
 #[derive(Clone, Debug)]
-struct ObservedSession {
+pub(crate) struct ObservedSession {
     /// The session id the ready snapshot and every frame carry (`session-N`, `browser:<id>`,
     /// `run:<id>`).
     id: String,
@@ -1848,7 +1867,7 @@ fn approval_frame(approval: &Value) -> Value {
 
 /// The read-only summary a remote page may see: state/title/plan/counters/paused/ai_detached and
 /// sessions. Never holder, credential, client or call-argument details.
-fn remote_task_summary(task: &Task) -> Value {
+pub(crate) fn remote_task_summary(task: &Task) -> Value {
     let sessions: Vec<Value> = task
         .sessions
         .values()

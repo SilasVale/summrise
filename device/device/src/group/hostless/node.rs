@@ -350,6 +350,34 @@ impl HostlessNode {
         self.transport.call(peer, &op, params, budget_ms).await
     }
 
+    /// Open one long-lived raw hostless stream to `peer`: the caller side of `observe.follow`.
+    /// Answers the open mesh channel; frames (or a pre-open `Kind::Res` refusal) are read from it.
+    pub async fn open_stream_raw(
+        &self,
+        peer: &str,
+        payload: Value,
+        budget_ms: u64,
+    ) -> Result<summrise_mesh::Channel, HostlessError> {
+        if !super::client::payload_fits_frame(&payload) {
+            return Err(HostlessError::new(
+                "payload_too_large",
+                "the request is larger than the 1 MiB mesh frame limit",
+            ));
+        }
+        let op = payload
+            .get(protocol::HOSTLESS_KEY)
+            .and_then(|value| value.get("op"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let params = payload
+            .get(protocol::HOSTLESS_KEY)
+            .and_then(|value| value.get("params"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        self.transport.open_stream(peer, &op, params, budget_ms).await
+    }
+
     // ── Read model: status / fleet / epoch / invites / tokens / proposals / recovery ───────
 
     fn mcp_view(&self) -> Value {
@@ -5895,6 +5923,8 @@ pub async fn handle_mesh_frame_controlled(
                 "direct group MCP is not available on this device",
             )),
         }
+    } else if request.op == "observe.tasks" {
+        crate::observe::group::handle_tasks_op(peer, &request.params).await
     } else if request.op == OP_AUDIT_READ {
         match installed() {
             Some(node) => {

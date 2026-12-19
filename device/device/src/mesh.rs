@@ -1146,6 +1146,29 @@ async fn handle_channel(
             // top-level `hostless` key decides; a hostless frame never reaches stream/MCP
             // admission or the legacy `{"group":...}` host. The peer is the channel's
             // authenticated identity, never a payload field.
+            // Hostless read-only observation (`observe.follow`): one long-lived subscription
+            // stream. Admitted like a direct call (member + canonical epoch, target self only);
+            // after admission the producer writes `Kind::Stream` frames on this channel until it
+            // ends or the subscriber's channel closes (which closes the lease and stops the
+            // producer). A pre-open refusal is one `Kind::Res` hostless error envelope.
+            Kind::Req
+                if crate::group::hostless::protocol::is_hostless_payload(&frame.payload)
+                    && frame
+                        .payload
+                        .get("hostless")
+                        .and_then(|hostless| hostless.get("op"))
+                        .and_then(Value::as_str)
+                        == Some("observe.follow") =>
+            {
+                let payload = frame.payload.clone();
+                let frame_id = frame.id;
+                let peer = peer.clone();
+                let send = Arc::clone(&send);
+                let closed = closed_rx.clone();
+                tokio::spawn(async move {
+                    crate::observe::group::serve_follow(peer, payload, frame_id, send, closed).await;
+                });
+            }
             Kind::Req if crate::group::hostless::protocol::is_hostless_payload(&frame.payload) => {
                 let payload = frame.payload.clone();
                 let frame_id = frame.id;
