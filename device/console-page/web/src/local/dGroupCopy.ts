@@ -1,21 +1,51 @@
 /**
- * Shared Chinese copy and small view helpers for the D Fleet pages and group panel. Keeps the
- * legacy English components/tests untouched while every rendered group surface speaks the D
- * Chinese vocabulary (technical nouns Local/Group/MCP/Anchor/epoch preserved where they are names).
+ * Shared copy and small view helpers for the D Fleet pages, group panel, onboarding and shell
+ * banners. English is the page default and Chinese comes from the locale store; technical nouns
+ * (Local, Group, Fleet, MCP, Anchor, epoch) stay names.
  */
 import { groupErrorOf, type HostlessActionResult, type HostlessFailure, type HostlessRead } from "../localApi";
+import { getLocale, tr, type Locale } from "./locale";
 import type { GroupView, HostlessFleet, HostlessFleetMachine, HostlessStatus } from "./localGroupModel";
 
-export const D_ROLE: Record<string, string> = { admin: "管理员", member: "成员" };
-export const D_SYNC: Record<string, string> = {
+const ROLE_ZH: Record<string, string> = { admin: "管理员", member: "成员" };
+const ROLE_EN: Record<string, string> = { admin: "Admin", member: "Member" };
+
+const SYNC_ZH: Record<string, string> = {
   fresh: "已同步",
   syncing: "同步中",
   stale: "待同步",
   waiting_for_peers: "等待其他机器"
 };
-export const D_PRESENCE: Record<string, string> = { online: "在线", offline: "离线", unknown: "尚未观测" };
+const SYNC_EN: Record<string, string> = {
+  fresh: "In sync",
+  syncing: "Syncing",
+  stale: "Pending sync",
+  waiting_for_peers: "Waiting for peers"
+};
 
-const D_CODE_TEXT: Record<string, string> = {
+const PRESENCE_ZH: Record<string, string> = { online: "在线", offline: "离线", unknown: "尚未观测" };
+const PRESENCE_EN: Record<string, string> = { online: "Online", offline: "Offline", unknown: "Not observed yet" };
+
+/** A label map whose lookups follow the active UI language at access time. */
+function localeMap(zh: Record<string, string>, en: Record<string, string>): Record<string, string> {
+  return new Proxy(zh, {
+    get(_target, property) {
+      if (typeof property !== "string") return undefined;
+      return (getLocale() === "zh" ? zh : en)[property];
+    }
+  });
+}
+
+export const D_ROLE: Record<string, string> = localeMap(ROLE_ZH, ROLE_EN);
+export const D_SYNC: Record<string, string> = localeMap(SYNC_ZH, SYNC_EN);
+export const D_PRESENCE: Record<string, string> = localeMap(PRESENCE_ZH, PRESENCE_EN);
+
+/** Presence word for a component that already subscribed to the locale store through `useLocale`. */
+export function dPresenceLabel(presence: string, locale: Locale = getLocale()): string {
+  return (locale === "zh" ? PRESENCE_ZH : PRESENCE_EN)[presence] ?? presence;
+}
+
+const D_CODE_TEXT_ZH: Record<string, string> = {
   admin_required: "此操作仅群组管理员可执行。",
   not_joined: "这台机器当前不在群组中。",
   not_a_member: "这台机器已不是群组成员。",
@@ -42,20 +72,48 @@ const D_CODE_TEXT: Record<string, string> = {
   invalid_request: "请求内容不完整或格式不正确。"
 };
 
-/** One Chinese failure sentence for a group action / read; never echoes raw English server prose. */
+const D_CODE_TEXT_EN: Record<string, string> = {
+  admin_required: "Only a group admin can do this.",
+  not_joined: "This machine is not in a group.",
+  not_a_member: "This machine is no longer a member of the group.",
+  removed: "This machine was removed from the group; rejoining needs a fresh invite from an admin.",
+  stale_epoch: "The group epoch has changed; sync the group state and try again.",
+  wrong_group: "That invite or recovery content belongs to another group.",
+  admin_conflict: "Two admin changes conflict; only anchor-signed recovery can continue.",
+  admin_change_in_progress: "An admin change is already waiting for co-signing; handle it under Pending changes.",
+  recovery_required: "This action requires anchor-signed recovery.",
+  cannot_remove_self: "You cannot remove this machine; use Leave group to leave the group.",
+  sole_admin_anchor_required: "This machine is the only admin: promote another admin first, or use anchor recovery.",
+  last_admin: "Cannot remove the last admin.",
+  invalid_invite: "The invite link or code is invalid; check it and try again.",
+  invite_expired: "The invite has expired; ask an admin to issue a new one.",
+  invite_revoked: "The invite was revoked; ask an admin to issue a new one.",
+  invalid_recovery_blob: "Recovery content could not be verified; paste the proof wrapper or base64url blob from anchor-verify.",
+  invalid_policy: "The policy is invalid.",
+  rate_limited: "Too many requests; try again later.",
+  audit_unavailable: "The audit log cannot be written right now, so the action was not run; check the data directory and try again.",
+  unavailable: "The group service is unavailable.",
+  network: "The local backend did not answer; check that the device is still running and try again.",
+  timeout: "The request timed out; no change was confirmed. Reload the state and try again.",
+  no_such_token: "The token is no longer in the group state; the list will refresh.",
+  invalid_request: "The request is incomplete or malformed."
+};
+
+/** One failure sentence for a group action / read; never echoes raw English server prose. */
 export function dFailureText(result: HostlessFailure | HostlessRead<unknown> | HostlessActionResult): string {
   const info = groupErrorOf(result);
   if (info === null) return "";
   const code = info.code;
-  if (code !== null && D_CODE_TEXT[code] !== undefined) return D_CODE_TEXT[code];
-  if (code === "cannot_remove_self") return D_CODE_TEXT.cannot_remove_self;
-  if (info.status === 0) return D_CODE_TEXT.network;
-  if (info.status === 429) return D_CODE_TEXT.rate_limited;
-  if (info.status === 403) return "当前凭据或角色无权执行此操作。";
-  if (info.status === 404) return "目标不存在或尚未同步到此机器。";
-  if (info.status >= 500) return "群组服务暂时不可用，未确认更改；请稍后重试。";
-  if (code !== null) return `操作未完成（${code}）。未更改任何状态。`;
-  return `操作未完成（HTTP ${info.status}）。未更改任何状态。`;
+  const codeText = getLocale() === "zh" ? D_CODE_TEXT_ZH : D_CODE_TEXT_EN;
+  if (code !== null && codeText[code] !== undefined) return codeText[code];
+  if (code === "cannot_remove_self") return codeText.cannot_remove_self;
+  if (info.status === 0) return codeText.network;
+  if (info.status === 429) return codeText.rate_limited;
+  if (info.status === 403) return tr("当前凭据或角色无权执行此操作。", "This credential or role is not allowed to do this.");
+  if (info.status === 404) return tr("目标不存在或尚未同步到此机器。", "The target does not exist or has not synced to this machine yet.");
+  if (info.status >= 500) return tr("群组服务暂时不可用，未确认更改；请稍后重试。", "The group service is temporarily unavailable; no change was confirmed. Try again later.");
+  if (code !== null) return tr(`操作未完成（${code}）。未更改任何状态。`, `Action did not complete (${code}). Nothing was changed.`);
+  return tr(`操作未完成（HTTP ${info.status}）。未更改任何状态。`, `Action did not complete (HTTP ${info.status}). Nothing was changed.`);
 }
 
 export type DMachineRow = {
@@ -114,62 +172,135 @@ export function dDeviceName(status: HostlessStatus | null, id: string): string {
 export function dSyncLine(status: HostlessStatus | null): string {
   if (status === null) return "—";
   const label = D_SYNC[status.sync.state] ?? status.sync.state;
-  const merged = status.sync.lastSyncedMs !== null ? ` · 最近合并 ${new Date(status.sync.lastSyncedMs).toISOString().replace("T", " ").slice(0, 16)} UTC` : "";
+  const merged = status.sync.lastSyncedMs !== null
+    ? tr(
+        ` · 最近合并 ${new Date(status.sync.lastSyncedMs).toISOString().replace("T", " ").slice(0, 16)} UTC`,
+        ` · last merged ${new Date(status.sync.lastSyncedMs).toISOString().replace("T", " ").slice(0, 16)} UTC`
+      )
+    : "";
   return `${label}${merged}`;
 }
 
 export function dAnchorLine(status: HostlessStatus | null): string {
-  if (status === null || !status.anchor.configured) return "未配置";
-  return status.anchor.fingerprint !== null ? `已配置 · ${status.anchor.fingerprint}` : "已配置";
+  if (status === null || !status.anchor.configured) return tr("未配置", "Not configured");
+  return status.anchor.fingerprint !== null
+    ? tr(`已配置 · ${status.anchor.fingerprint}`, `Configured · ${status.anchor.fingerprint}`)
+    : tr("已配置", "Configured");
 }
 
-/** Banner copy in Chinese for the shell's group-state banners (model keeps its English copy). */
+/** Banner copy for the shell's group-state banners (the model keeps its English copy). */
 export function dBannerText(bannerId: string, status: HostlessStatus | null, groupName: string | null, readReason: string | null): { title: string; body: string } | null {
   const name = groupName ?? status?.group?.name ?? "group";
   switch (bannerId) {
     case "read-failed":
-      return { title: "无法读取群组状态", body: `群组读取失败（${readReason ?? "无应答"}）。本机机器标签页仍可正常使用。` };
+      return {
+        title: tr("无法读取群组状态", "Could not read group state"),
+        body: tr(
+          `群组读取失败（${readReason ?? "无应答"}）。本机机器标签页仍可正常使用。`,
+          `Failed to read the group (${readReason ?? "no response"}). The local machine tabs are still usable.`
+        )
+      };
     case "removed":
-      return { title: "已被移出群组", body: `这台机器已被移出群组 ${name}。本机数据保留；重新加入需要管理员的新邀请。` };
+      return {
+        title: tr("已被移出群组", "Removed from the group"),
+        body: tr(
+          `这台机器已被移出群组 ${name}。本机数据保留；重新加入需要管理员的新邀请。`,
+          `This machine was removed from group ${name}. Local data is kept; rejoining needs a fresh invite from an admin.`
+        )
+      };
     case "left":
-      return { title: "已离开群组", body: `这台机器已离开群组 ${name}。本机数据保留。` };
+      return {
+        title: tr("已离开群组", "Left the group"),
+        body: tr(
+          `这台机器已离开群组 ${name}。本机数据保留。`,
+          `This machine left group ${name}. Local data is kept.`
+        )
+      };
     case "legacy-pending":
-      return { title: "本机仍有旧版 host 群组", body: "这台机器曾在 2.2.0 host 群组中。旧 host 权威已退役或正在迁移；迁移完成后请用新邀请加入 hostless 群组。" };
+      return {
+        title: tr("本机仍有旧版 host 群组", "This machine still has a legacy host group"),
+        body: tr(
+          "这台机器曾在 2.2.0 host 群组中。旧 host 权威已退役或正在迁移；迁移完成后请用新邀请加入 hostless 群组。",
+          "This machine was in a 2.2.0 host group. The old host authority is retired or migrating; once migration completes, join the hostless group with a fresh invite."
+        )
+      };
     case "admin-conflict":
-      return { title: "管理员变更暂停：两项有效变更冲突", body: "同一世代出现两项冲突的管理员变更。群组保持上一状态；只有锚点签名的恢复才能解除。被撤回的变更及其邀请已丢弃，需要重新签发。" };
+      return {
+        title: tr("管理员变更暂停：两项有效变更冲突", "Admin changes paused: two valid changes conflict"),
+        body: tr(
+          "同一世代出现两项冲突的管理员变更。群组保持上一状态；只有锚点签名的恢复才能解除。被撤回的变更及其邀请已丢弃，需要重新签发。",
+          "Two conflicting admin changes appeared at the same generation. The group stays at its previous state; only an anchor-signed recovery can resolve this. The retracted change and its invites were discarded and must be reissued."
+        )
+      };
     case "recovery-needed":
-      return { title: "群组需要恢复", body: "管理员冲突或恢复状态要求使用离线锚点密钥签署恢复。请打开恢复流程，导出恢复头并用锚点签名后导入。" };
+      return {
+        title: tr("群组需要恢复", "Recovery needed"),
+        body: tr(
+          "管理员冲突或恢复状态要求使用离线锚点密钥签署恢复。请打开恢复流程，导出恢复头并用锚点签名后导入。",
+          "The admin conflict or recovery state requires signing a recovery with the offline anchor key. Open Recovery, export the recovery head, sign it with the anchor and import it."
+        )
+      };
     case "out-of-sync":
-      return { title: "群组状态待同步", body: "本机看到的群组状态可能落后于其他机器；本机标签页仍可用。同步后状态会更新。" };
+      return {
+        title: tr("群组状态待同步", "Group state pending sync"),
+        body: tr(
+          "本机看到的群组状态可能落后于其他机器；本机标签页仍可用。同步后状态会更新。",
+          "This machine's view of the group may lag behind other machines; local tabs are still usable. The state updates after sync."
+        )
+      };
     case "waiting-for-peers":
-      return { title: "等待其他机器", body: "当前没有可达的其他机器；本机仍可继续本机操作，其他机器上线后会同步。" };
+      return {
+        title: tr("等待其他机器", "Waiting for other machines"),
+        body: tr(
+          "当前没有可达的其他机器；本机仍可继续本机操作，其他机器上线后会同步。",
+          "No other machines are reachable right now; you can keep working on this machine, and state will sync when other machines come online."
+        )
+      };
     case "pending-acceptance":
-      return { title: "有待接受的变更", body: "有一项管理员变更等待这台机器接受；请在群组面板的待处理变更中查看。" };
+      return {
+        title: tr("有待接受的变更", "Changes awaiting acceptance"),
+        body: tr(
+          "有一项管理员变更等待这台机器接受；请在群组面板的待处理变更中查看。",
+          "An admin change is waiting for this machine to accept; view it under Pending changes in the group panel."
+        )
+      };
     case "invite-reissue":
-      return { title: "邀请需要重新签发", body: "群组令牌世代或管理员变更后，旧邀请已失效；请管理员重新签发邀请。" };
+      return {
+        title: tr("邀请需要重新签发", "Invites need to be reissued"),
+        body: tr(
+          "群组令牌世代或管理员变更后，旧邀请已失效；请管理员重新签发邀请。",
+          "After a group token epoch or admin change, old invites are no longer valid; ask an admin to reissue them."
+        )
+      };
     case "migration":
-      return { title: "群组已从 2.2.0 迁移", body: "这台机器已从旧版 host 群组迁入 hostless 群组；旧 host 门不再使用。" };
+      return {
+        title: tr("群组已从 2.2.0 迁移", "Group migrated from 2.2.0"),
+        body: tr(
+          "这台机器已从旧版 host 群组迁入 hostless 群组；旧 host 门不再使用。",
+          "This machine moved from the legacy host group to the hostless group; the old host door is no longer used."
+        )
+      };
     default:
       return null;
   }
 }
 
 export function dGroupPhaseLabel(view: GroupView | null): string {
-  if (view === null) return "检查中";
+  if (view === null) return tr("检查中", "Checking");
   switch (view.phase) {
     case "joined":
-      return "已加入群组";
+      return tr("已加入群组", "Joined");
     case "local-only":
-      return "仅本机";
+      return tr("仅本机", "This machine only");
     case "removed":
-      return "已被移出";
+      return tr("已被移出", "Removed");
     case "left":
-      return "已离开群组";
+      return tr("已离开群组", "Left");
     case "legacy-pending":
-      return "旧版群组待迁移";
+      return tr("旧版群组待迁移", "Legacy group pending migration");
     case "failed":
-      return "群组不可用";
+      return tr("群组不可用", "Group unavailable");
     default:
-      return "检查中";
+      return tr("检查中", "Checking");
   }
 }

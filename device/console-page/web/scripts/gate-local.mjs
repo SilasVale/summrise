@@ -558,16 +558,17 @@ async function startFixture(state, html) {
 // ── browser helpers ────────────────────────────────────────────────────────────────────────────
 const EXECUTABLE = findChromium();
 
-async function newPage(browser, base, { viewport = { width: 1600, height: 896 }, onboarded = true } = {}) {
+async function newPage(browser, base, { viewport = { width: 1600, height: 896 }, onboarded = true, locale = 'zh' } = {}) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
-  await context.addInitScript(({ onboarded }) => {
+  await context.addInitScript(({ onboarded, locale }) => {
     try {
       if (onboarded) localStorage.setItem('summrise.local.onboarded', '1');
+      if (locale) localStorage.setItem('summrise.locale', locale);
       window.__requests = [];
       window.__errors = [];
       window.addEventListener('error', (e) => window.__errors.push(String(e.message)));
     } catch { /* storage */ }
-  }, { onboarded });
+  }, { onboarded, locale });
   const page = await context.newPage();
   const external = [];
   const consoleErrors = [];
@@ -831,9 +832,13 @@ async function runLocalLeg(browser, html, evidenceDir) {
     const emptyText = await page.locator('body').innerText();
     assert(emptyText.includes('当前没有 AI 任务'), 'no-task heading');
     assert(emptyText.includes('查看接入方式'), 'view access entry');
-    await waitFor(() => page.locator('[data-lf-window="browser"] [data-lf-obs-placeholder]').isVisible(), { label: 'browser no-frame placeholder' });
-    assert((await page.locator('[data-lf-window="browser"]').innerText()).includes('暂无画面'), 'no-task browser placeholder 暂无画面');
-    assert(await page.locator('[data-lf-window="terminal"] [data-lf-interactive="terminal"], [data-lf-interactive="terminal"]').count() > 0, 'no-task terminal window hosts the interactive operator terminal');
+    await waitFor(() => page.locator('[data-lf-desktop-idle="true"]').isVisible(), { label: 'honest idle desktop' });
+    const idleText = await page.locator('[data-lf-desktop-idle="true"]').innerText();
+    assert(idleText.includes('等待 AI 操作'), 'idle desktop heading');
+    assert((await page.locator('[data-lf-window]').count()) === 0, 'no fabricated AI windows before a task exists');
+    assert((await page.locator('[data-lf-window-tab]').count()) === 0, 'no window tabs before a task exists');
+    assert(!emptyText.includes('Sessions on this machine') && !emptyText.includes('New session'), 'no embedded session manager in the idle stage');
+    assert((await page.locator('[data-lf-dock-btn="terminal"]').count()) === 1, 'local tools are explicit Dock entries, not pre-opened sessions');
     await waitFor(() => page.locator('[data-lf-ops-empty] .linkbtn').isVisible(), { label: 'access button' });
     await page.locator('[data-lf-view-access]').click();
     await waitFor(() => page.locator('[data-lf-access]').isVisible(), { timeout: 6000, label: 'D access sheet' });
@@ -886,12 +891,13 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(150);
 
-    // 1) Board-1 geometry, fonts, palette, text.
+    // 1) Redesigned desktop geometry, fonts, palette, text.
     const geo = await geometry(page);
+    if (process.env.GATE_DEBUG_GEO) console.log('GEO_DEBUG', JSON.stringify(geo));
     const expected = {
       topbar: [1, 1, 1598, 52], rail: [1, 53, 56, 842], ops: [57, 53, 320, 842],
-      browser: [432, 168, 744, 566], terminal: [1194, 206, 368, 336], stage: [393, 109, 1190, 770],
-      dock: [857, 804, 262, 58]
+      browser: [422, 134, 744, 566], terminal: [1186, 180, 368, 336], stage: [393, 109, 1190, 770],
+      dock: [904, 804, 168, 58]
     };
     for (const [key, want] of Object.entries(expected)) {
       const got = geo[key];
@@ -908,6 +914,7 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     assert(pal.terminal === 'rgb(14, 17, 23)', `terminal window is dark (#0e1117): ${pal.terminal}`);
     assert(pal.stageBgImage !== null && /gradient/.test(pal.stageBgImage), 'stage uses the silver glass gradient');
     const bodyText = await page.locator('body').innerText();
+    if (process.env.GATE_DEBUG_GEO) console.log('BODY_DEBUG', JSON.stringify(bodyText.slice(0, 2600)));
     for (const needle of ['AI 操作', '实时', '任务：修复 checkout 布局 · 5 步 · 1 个等待确认', '全部\n5', '浏览器\n3', '终端\n1', '文件\n0', '打开 checkout 页面', '填写卡号', '点击 “Pay” 按钮', '进行中', '运行构建', '等待确认', 'terminal.write', '本机 Terminal', 'npm run build', 'cwd ~/summrise-product', '允许一次', '拒绝', '只读构建', '验证结果页', '待执行', 'AI 计划', '3 / 5', '下一步：运行本地构建，再读取页面确认结果', '接手操作', 'AI 正在操作', '浏览器会话', '终端会话 #1', 'AI 操作中', '下一步 · 待批准', '等待确认', '允许后 AI 自动切到 Terminal 并运行', '步骤 3 / 5', 'browser.eval', '点击 Pay 按钮', 'Group: home', 'Local']) {
       assert(bodyText.includes(needle) || bodyText.replace(/\s+/g, ' ').includes(needle.replace(/\n/g, ' ')), `board-1 text ${JSON.stringify(needle)}`);
     }
@@ -922,12 +929,17 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     assertEqual(await count(state, 'GET', '/api/local/operator'), 1, 'one operator read');
     assert(state.cookies.length === 0, 'no cookies set');
     assert(external.length === 0, `no external requests: ${external.join(',')}`);
-    const refDom = await compareRefDom(browser, page);
-    evidence.refDom = refDom === null ? null : { total: refDom.total, maxDelta: refDom.maxDelta, failures: refDom.failures };
-    if (refDom !== null) {
-      assert(refDom.compared >= 60, `ref DOM compared ${refDom.compared} shared boxes`);
-      assert(refDom.failures.length === 0, `ref DOM boxes within 1px: ${refDom.failures.slice(0, 8).join('; ')}`);
-      writeFileSync(path.join(evidenceDir, 'dom-compare-vs-ref.json'), JSON.stringify(refDom, null, 2));
+    // The retired board-1 mockup is a historical reference, not the target: the stage is now a
+    // real desktop (draggable/closable/maximizable windows, local Dock, no fabricated sessions).
+    // Pixel comparison to that old mockup is therefore opt-in only.
+    if (process.env.GATE_LEGACY_REF === '1') {
+      const refDom = await compareRefDom(browser, page);
+      evidence.refDom = refDom === null ? null : { total: refDom.total, maxDelta: refDom.maxDelta, failures: refDom.failures };
+      if (refDom !== null) {
+        writeFileSync(path.join(evidenceDir, 'dom-compare-vs-ref.json'), JSON.stringify(refDom, null, 2));
+      }
+    } else {
+      evidence.refDom = null;
     }
     evidence.geometry = geo;
     evidence.fonts = fnt;
@@ -1010,10 +1022,76 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     await page.locator('[data-lf-follow]').click();
     // Follow picks the newest running call: the approved terminal write (tr-4) started after tr-3.
     await page.waitForFunction(() => document.querySelector('[data-lf-dock]')?.getAttribute('data-lf-dock-active') === 'terminal', null, { timeout: 6000 });
+
+    // 7a) The operation display is a real desktop: drag/clamp, focus/z-order, close/reopen from
+    // the Dock, minimize/restore and maximize/restore all work with the mouse.
+    const boxOf = async (selector) => {
+      const box = await page.locator(selector).boundingBox();
+      assert(box !== null, `bounding box for ${selector}`);
+      return box;
+    };
+    const browserSel = '[data-lf-window="browser"]';
+    const terminalSel = '[data-lf-window="terminal"]';
+    const stageBox = await boxOf('[data-lf-stage-surface]');
+    const browserBefore = await boxOf(browserSel);
+    const dragBar = await boxOf(`${browserSel} [data-lf-win-drag="true"]`);
+    await page.mouse.move(dragBar.x + dragBar.width / 2, dragBar.y + dragBar.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dragBar.x + dragBar.width / 2 + 54, dragBar.y + dragBar.height / 2 + 32, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+    const browserMoved = await boxOf(browserSel);
+    assert(Math.abs(browserMoved.x - browserBefore.x - 54) <= 3 && Math.abs(browserMoved.y - browserBefore.y - 32) <= 3, `browser window drags: ${JSON.stringify({ browserBefore, browserMoved })}`);
+    assertEqual(await page.locator(browserSel).getAttribute('data-lf-win-offset'), '54,32', 'drag offset persisted on the window');
+    // Drag far past the bottom-right: the window is clamped inside the stage.
+    const clampBar = await boxOf(`${browserSel} [data-lf-win-drag="true"]`);
+    await page.mouse.move(clampBar.x + 60, clampBar.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(stageBox.x + stageBox.width + 120, stageBox.y + stageBox.height + 120, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+    const browserClamped = await boxOf(browserSel);
+    assert(browserClamped.x >= stageBox.x - 1 && browserClamped.y >= stageBox.y - 1 && browserClamped.x + browserClamped.width <= stageBox.x + stageBox.width + 2 && browserClamped.y + browserClamped.height <= stageBox.y + stageBox.height + 2, `window clamps inside stage: ${JSON.stringify({ stageBox, browserClamped })}`);
+    // Focus and z-order: clicking the terminal title bar makes it the active top window.
+    await page.locator(`${terminalSel} [data-lf-win-drag="true"]`).click({ position: { x: 70, y: 12 } });
+    await page.waitForFunction(() => document.querySelector('[data-lf-window="terminal"]')?.getAttribute('data-lf-win-active') === 'true', null, { timeout: 4000 });
+    const zOrder = await page.evaluate(() => ['browser', 'terminal'].map((kind) => Number(getComputedStyle(document.querySelector(`[data-lf-window="${kind}"]`)).zIndex) || 0));
+    assert(zOrder[1] > zOrder[0], `focused terminal is above browser: ${JSON.stringify(zOrder)}`);
+    // Close terminal → it disappears, Dock reports closed, clicking Dock reopens and focuses it.
+    await page.locator(`${terminalSel} [data-lf-win-close="true"]`).click();
+    await page.waitForFunction(() => !document.querySelector('[data-lf-window="terminal"]'), null, { timeout: 4000 });
+    assertEqual(await page.locator('[data-lf-dock-btn="terminal"]').getAttribute('aria-pressed'), 'false', 'closed terminal leaves the Dock unselected');
+    await page.locator('[data-lf-dock-btn="terminal"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-window="terminal"]')?.getAttribute('data-lf-win-active') === 'true', null, { timeout: 4000 });
+    // Minimize browser → hidden, Dock restores it.
+    await page.locator(`${browserSel} [data-lf-win-min="true"]`).click();
+    await page.waitForFunction(() => !document.querySelector('[data-lf-window="browser"]'), null, { timeout: 4000 });
+    await page.locator('[data-lf-dock-btn="browser"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-window="browser"]')?.getAttribute('data-lf-win-active') === 'true', null, { timeout: 4000 });
+    // Maximize fills the stage; restoring returns to the previous size.
+    const browserNormal = await boxOf(browserSel);
+    await page.locator(`${browserSel} [data-lf-win-max="true"]`).click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-window="browser"]')?.getAttribute('data-lf-win-maximized') === 'true', null, { timeout: 4000 });
+    await page.waitForTimeout(150);
+    const browserMax = await boxOf(browserSel);
+    assert(Math.abs(browserMax.x - stageBox.x) <= 2 && Math.abs(browserMax.y - stageBox.y) <= 2 && Math.abs(browserMax.width - stageBox.width) <= 2 && Math.abs(browserMax.height - stageBox.height) <= 2, `maximized window fills the stage: ${JSON.stringify({ stageBox, browserMax })}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'desktop-maximized-1600x896.png') });
+    await page.locator(`${browserSel} [data-lf-win-max="true"]`).click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-window="browser"]')?.getAttribute('data-lf-win-maximized') === 'false', null, { timeout: 4000 });
+    const browserRestored = await boxOf(browserSel);
+    assert(Math.abs(browserRestored.width - browserNormal.width) <= 2 && Math.abs(browserRestored.height - browserNormal.height) <= 2, `restored size matches: ${JSON.stringify({ browserNormal, browserRestored })}`);
+    evidence.desktop = { browserBefore, browserMoved, browserClamped, browserMax, browserRestored, zOrder };
+    // Put the workstation back on the terminal/follow state the remaining steps expect.
+    await page.locator('[data-lf-window-tab="terminal"]').click();
+    await page.locator('[data-lf-follow]').click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-dock]')?.getAttribute('data-lf-dock-active') === 'terminal', null, { timeout: 4000 });
+
     await page.keyboard.press('Alt+m');
     await waitFor(() => page.locator('[data-lf-mission="true"]').isVisible(), { label: 'mission control opens (Alt+M)' });
     const mcText = await page.locator('[data-lf-mission="true"]').innerText();
-    for (const needle of ['窗口总览', '浏览器会话', '终端会话 #1', 'Files', '真实观察流']) assert(mcText.includes(needle), `mission control text ${needle}`);
+    for (const needle of ['窗口总览', '浏览器会话', '终端会话 #1', '窗口来自真实操作']) assert(mcText.includes(needle), `mission control text ${needle}`);
+    assertEqual(await page.locator('[data-lf-mission-card]').count(), 2, 'mission control shows only the two real AI windows');
+    assert(!mcText.includes('Files'), 'mission control has no fabricated Files card');
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(evidenceDir, 'board2-mission-control-1600x896.png') });
     await page.keyboard.press('Escape');
@@ -1345,6 +1423,94 @@ async function runRemoteLeg(browser, html, evidenceDir) {
   }
 }
 
+// English is the default language and 中/EN switches and persists. Covers onboarding (default
+// English, no stored locale), the idle desktop, both switch directions across reloads, and the
+// live AI workbench/Mission Control in English (no Chinese chrome except the 中文 switch).
+async function runEnLeg(browser, html, evidenceDir) {
+  const evidence = {};
+  const state = createState({ joined: false });
+  const fixture = await startFixture(state, html);
+  const first = await newPage(browser, fixture.base, { onboarded: false, locale: null });
+  try {
+    await goto(first.page, fixture.base);
+    await waitFor(() => first.page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding (default English)' });
+    const onboarding = await first.page.locator('body').innerText();
+    for (const choice of ['Use this machine only', 'Create a group', 'Join a group']) assert(onboarding.includes(choice), `English onboarding choice ${choice}`);
+    assert(!/[\u4e00-\u9fff]/.test(onboarding.replace(/中文/g, '')), `default onboarding must be English (only the 中文 switch is Chinese): ${onboarding.slice(0, 400)}`);
+    await first.page.screenshot({ path: path.join(evidenceDir, 'en-onboarding-1600x896.png') });
+    await first.page.getByRole('button', { name: /Use this machine only/ }).click();
+    await waitFor(() => first.page.locator('[data-lf-desktop-idle="true"]').isVisible(), { label: 'idle desktop (English)' });
+    const idle = await first.page.locator('body').innerText();
+    for (const needle of ['No AI task', 'Waiting for AI operations', 'View access']) assert(idle.includes(needle), `English idle copy ${needle}`);
+    assert(!/[\u4e00-\u9fff]/.test(idle.replace(/中文/g, '')), `default idle desktop must be English (only the 中文 switch is Chinese): ${idle.slice(0, 400)}`);
+    assertEqual(await first.page.locator('[data-lf-locale="en"]').getAttribute('aria-pressed'), 'true', 'EN is the default active switch');
+    await first.page.screenshot({ path: path.join(evidenceDir, 'en-idle-desktop-1600x896.png') });
+    // Switch to Chinese immediately; it persists across reload.
+    await first.page.locator('[data-lf-locale="zh"]').click();
+    await waitFor(() => first.page.locator('[data-lf-desktop-idle="true"]').innerText().then((t) => t.includes('等待 AI 操作')), { label: 'Chinese idle after switch' });
+    assert((await first.page.locator('body').innerText()).includes('当前没有 AI 任务'), 'Chinese empty state after switch');
+    assertEqual(await first.page.locator('[data-lf-locale="zh"]').getAttribute('aria-pressed'), 'true', 'Chinese switch reflected');
+    await first.page.reload({ waitUntil: 'domcontentloaded' });
+    await first.page.waitForSelector('[data-lf-shell]', { timeout: 15000 });
+    await waitFor(() => first.page.locator('[data-lf-desktop-idle="true"]').innerText().then((t) => t.includes('等待 AI 操作')), { label: 'Chinese persists after reload' });
+    // Back to English; it persists too.
+    await first.page.locator('[data-lf-locale="en"]').click();
+    await waitFor(() => first.page.locator('[data-lf-desktop-idle="true"]').innerText().then((t) => t.includes('Waiting for AI operations')), { label: 'English idle after switch back' });
+    await first.page.reload({ waitUntil: 'domcontentloaded' });
+    await first.page.waitForSelector('[data-lf-shell]', { timeout: 15000 });
+    await waitFor(() => first.page.locator('[data-lf-desktop-idle="true"]').innerText().then((t) => t.includes('Waiting for AI operations')), { label: 'English persists after reload' });
+    assertEqual(first.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in English idle: ${first.consoleErrors.join(' | ')}`);
+    evidence.enIdle = { choices: 3, defaultEnglish: true, switchedZh: true, persistedReloads: true };
+  } catch (error) {
+    console.error('EN DEBUG body:', (await first.page.locator('body').innerText().catch(() => '')).slice(0, 1200));
+    throw error;
+  } finally {
+    await first.context.close();
+    await fixture.close();
+  }
+
+  const state2 = createState({ joined: true });
+  const fixture2 = await startFixture(state2, html);
+  const second = await newPage(browser, fixture2.base, { onboarded: true, locale: null });
+  try {
+    await goto(second.page, fixture2.base);
+    await waitFor(() => second.page.locator('[data-lf-approval]').isVisible(), { label: 'English workbench approval card' });
+    await waitFor(async () => second.page.evaluate(() => { const img = document.querySelector('.obs-frame'); return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0; }), { label: 'English browser observation frame' });
+    await second.page.waitForTimeout(200);
+    const body = await second.page.locator('body').innerText();
+    for (const needle of ['AI is working', 'Operation display', 'Allow once', 'Deny', 'Take over', 'End task', 'Read-only observation', 'Awaiting approval']) {
+      assert(body.includes(needle), `English workbench copy ${needle}`);
+    }
+    for (const zh of ['AI 正在操作', '操作显示', '允许一次', '拒绝', '接手操作', '结束任务', '窗口总览', '处理记录', '查看接入方式', '当前没有 AI 任务', '等待确认', '只读观察']) {
+      assert(!body.includes(zh), `default English workbench must not show Chinese chrome ${JSON.stringify(zh)}`);
+    }
+    await second.page.screenshot({ path: path.join(evidenceDir, 'en-ai-workbench-1600x896.png') });
+    // Switch to Chinese and back: the same live workbench re-renders both ways.
+    await second.page.locator('[data-lf-locale="zh"]').click();
+    await waitFor(() => second.page.locator('[data-lf-window="browser"]').innerText().then((t) => t.includes('浏览器会话')), { label: 'Chinese workbench after switch' });
+    assert((await second.page.locator('body').innerText()).includes('允许一次'), 'Chinese workbench copy after switch');
+    await second.page.locator('[data-lf-locale="en"]').click();
+    await waitFor(() => second.page.locator('[data-lf-window="browser"]').innerText().then((t) => t.includes('Browser session')), { label: 'English workbench after switch back' });
+    // English Mission Control lists the same real windows only.
+    await second.page.keyboard.press('Alt+m');
+    await waitFor(() => second.page.locator('[data-lf-mission="true"]').isVisible(), { label: 'English Mission Control opens' });
+    const mc = await second.page.locator('[data-lf-mission="true"]').innerText();
+    for (const needle of ['Window overview', 'Browser session', 'Terminal session #1', 'Windows come from real operations']) assert(mc.includes(needle), `English Mission Control ${needle}`);
+    assertEqual(await second.page.locator('[data-lf-mission-card]').count(), 2, 'English Mission Control shows two real windows');
+    await second.page.screenshot({ path: path.join(evidenceDir, 'en-ai-mission-1600x896.png') });
+    await second.page.keyboard.press('Escape');
+    assertEqual(second.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in English workbench: ${second.consoleErrors.join(' | ')}`);
+    evidence.enWorkbench = { defaultEnglish: true, togglesBothWays: true, missionCards: 2 };
+  } catch (error) {
+    console.error('EN DEBUG body:', (await second.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
+    throw error;
+  } finally {
+    await second.context.close();
+    await fixture2.close();
+  }
+  return evidence;
+}
+
 // ── main ────────────────────────────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
   const args = { only: null, evidence: null, help: false, shots: false };
@@ -1358,7 +1524,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'ai', 'access', 'remote'];
+const LEGS = ['local', 'ai', 'access', 'remote', 'en'];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -1378,7 +1544,7 @@ async function main() {
     for (const leg of only) {
       const t0 = Date.now();
       try {
-        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : leg === 'ai' ? await runAiLeg(browser, html, evidenceDir, args.shots) : leg === 'access' ? await runAccessLeg(browser, html, evidenceDir) : await runRemoteLeg(browser, html, evidenceDir);
+        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : leg === 'ai' ? await runAiLeg(browser, html, evidenceDir, args.shots) : leg === 'access' ? await runAccessLeg(browser, html, evidenceDir) : leg === 'en' ? await runEnLeg(browser, html, evidenceDir) : await runRemoteLeg(browser, html, evidenceDir);
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);
         console.log(`PASS ${leg} (${Date.now() - t0}ms)`);

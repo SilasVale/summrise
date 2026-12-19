@@ -453,17 +453,20 @@ describe("the Option D hostless page shell", () => {
     expect(document.querySelector("[data-lf-topbar] [data-lf-brand]")?.textContent ?? "").toContain("Summrise");
     expect(document.querySelector("[data-lf-rail] [data-lf-brand]")).toBeNull();
     expect(document.querySelector("[data-lf-topbar] [data-lf-breadcrumb]")).toBeTruthy();
-    // No-task state in the ops column and the ordinary local sessions in the stage.
+    // No-task state in the ops column and an honest idle desktop (no fabricated session windows).
     await waitFor(() => expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务"));
     expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("查看接入方式");
     expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("AI 操作");
     expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
-    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-window]")).toBeNull();
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作");
     expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
-    // The rail `…` menu carries the five windows plus the local/group destinations (no Fleet while local).
+    // The rail `…` menu carries local/group destinations (no Fleet while local); window state lives
+    // in the real desktop Dock/tabs, not a duplicated fake window menu.
     fireEvent.click(document.querySelector('[data-lf-rail-btn="more"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-more-window="files"]')).toBeTruthy());
-    expect(document.querySelector('[data-lf-more-window="screen"]')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector("[data-lf-more-menu]")).toBeTruthy());
+    expect(document.querySelector("[data-lf-more-window]")).toBeNull();
+    expect(document.querySelector("[data-lf-more-menu] [data-lf-open-tools]")).toBeTruthy();
     expect(document.querySelector("[data-lf-rail-menu] [data-lf-open-fleet]")).toBeNull();
     // One bounded boot read of the task list; no AI action posts, no approvals read with no task.
     expect(server.paths().filter((path) => path === "/api/local/tasks").length).toBe(1);
@@ -610,7 +613,8 @@ describe("the Option D hostless page shell", () => {
     const banner = document.querySelector('[data-lf-banner="removed"]')!;
     expect(banner.textContent ?? "").toContain("新邀请");
     expect(document.querySelector("[data-lf-group-chip]")).toBeNull();
-    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-window]")).toBeNull();
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')).toBeTruthy();
     fireEvent.click(document.querySelector('[data-lf-banner-action="join"]') as HTMLButtonElement);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="join"]')).toBeTruthy());
@@ -694,14 +698,14 @@ describe("the hostless page route table", () => {
     expect(server.statusCalls()).toBeGreaterThanOrEqual(1);
   });
 
-  it("restores the remembered machine route on first run and focuses that window", async () => {
+  it("restores the remembered machine route on first run while the idle desktop stays honest", async () => {
     seedOnboarded();
     localStorage.setItem(REMEMBERED_ROUTE_KEY, "#machine/this/files");
     makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     await waitFor(() => expect(window.location.hash).toBe("#machine/this/files"));
-    expect(document.querySelector("[data-lf-dock]")?.getAttribute("data-lf-dock-active")).toBe("files");
-    expect(document.querySelector('[data-lf-window="files"]')).toBeTruthy();
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')).toBeTruthy();
+    expect(document.querySelector('[data-lf-window="files"]')).toBeNull();
   });
 });

@@ -79,7 +79,8 @@ import { DGroupPanel } from "./DGroupPanel";
 import { DOnboarding } from "./DOnboarding";
 import { DFleetActivity, DFleetCommonProps, DFleetMachines, DFleetOverview } from "./DFleet";
 import { D_ROLE, dBannerText } from "./dGroupCopy";
-import { AI_COPY, aiErrorSentence } from "./localAiCopy";
+import { aiErrorSentence, useAiCopy } from "./localAiCopy";
+import { useLocale } from "./locale";
 import {
   aiDefaultWindow,
   aiFollowTarget,
@@ -145,6 +146,8 @@ export function LocalApp({
   /** Membership refresh interval while joined; defaults to {@link GROUP_STATUS_REFRESH_MS}. */
   statusRefreshMs?: number;
 }) {
+  const C = useAiCopy();
+  const [locale] = useLocale();
   const fetchFn = useMemo(() => fetchProp ?? defaultFetch, [fetchProp]);
   const refreshMs =
     typeof statusRefreshMs === "number" && Number.isFinite(statusRefreshMs) && statusRefreshMs > 0
@@ -722,7 +725,7 @@ export function LocalApp({
       const code = result.code;
       if (code === "timeout" || code === "network") {
         // The outcome is unknown: one bounded reconcile read, never an automatic resend.
-        setDecisionError({ approvalId: approval.approvalId, decision, text: AI_COPY.unknownResult, retry: true });
+        setDecisionError({ approvalId: approval.approvalId, decision, text: C.unknownResult, retry: true });
         void loadApprovals(selectedTaskId);
       } else if (
         code === "approval_not_pending" ||
@@ -732,16 +735,16 @@ export function LocalApp({
       ) {
         const text =
           code === "approval_not_pending"
-            ? AI_COPY.alreadyHandled
+            ? C.alreadyHandled
             : code === "approval_expired"
-              ? AI_COPY.expiredShort
+              ? C.expiredShort
               : code === "approval_cancelled"
-                ? AI_COPY.cancelledShort
-                : AI_COPY.unavailable;
+                ? C.cancelledShort
+                : C.unavailable;
         setDecisionError({ approvalId: approval.approvalId, decision, text, retry: false });
         void loadApprovals(selectedTaskId);
       } else {
-        setDecisionError({ approvalId: approval.approvalId, decision, text: aiErrorSentence(code), retry: true });
+        setDecisionError({ approvalId: approval.approvalId, decision, text: aiErrorSentence(code, C), retry: true });
       }
     },
     [decidingApprovalId, fetchFn, applyAi, loadApprovals, selectedTaskId]
@@ -749,18 +752,18 @@ export function LocalApp({
 
   // ── Onboarding / group / address helpers ──────────────────────────────────────────────────
   const fleetPageZh: Record<"overview" | "machines" | "activity" | "access", string> = {
-    overview: "总览 · Overview",
-    machines: "设备 · Machines",
-    activity: "动态 · Activity",
-    access: "接入 · Access"
+    overview: C.fleetPageOverview,
+    machines: C.fleetPageMachines,
+    activity: C.fleetPageActivity,
+    access: C.fleetPageAccess
   };
   useEffect(() => {
     document.title = onboarding
-      ? "开始设置 · Summrise"
+      ? C.titleSetup
       : route.kind === "fleet"
         ? `${fleetPageZh[route.page]} · Summrise`
-        : "本机 AI 操作 · Summrise";
-  }, [onboarding, route]);
+        : C.titleWorkbench;
+  }, [onboarding, route, locale, C]);
 
   const localEndpoint = status?.mcp.local ?? snapshot?.mcpEndpoint ?? `${window.location.origin}/mcp`;
   const groupEndpoint = status?.mcp.group ?? `${window.location.origin}/mcp/all`;
@@ -868,7 +871,7 @@ export function LocalApp({
   }, [pageObservation.phase, taskForPage?.id]);
 
   const taskWindows = useMemo(() => (taskForPage !== null ? aiTaskWindows(taskForPage) : []), [taskForPage]);
-  const windowTabs: AiWindowKind[] = taskForPage !== null ? taskWindows : ["browser", "terminal", "files"];
+  const windowTabs: AiWindowKind[] = taskForPage !== null ? taskWindows : [];
   const followTarget = useMemo(
     () => (taskForPage !== null ? aiFollowTarget(taskForPage, taskForPage.calls, follow ? null : lockedWindow) : null),
     [taskForPage, follow, lockedWindow]
@@ -953,7 +956,7 @@ export function LocalApp({
         });
         return;
       }
-      setPauseError(AI_COPY.pauseFailed);
+      setPauseError(C.pauseFailed);
       if (
         result.code === "task_unknown" ||
         result.code === "task_ended" ||
@@ -1009,7 +1012,7 @@ export function LocalApp({
       return;
     }
     setInflightCalls([]);
-    setTakeoverError(aiErrorSentence(result.code));
+    setTakeoverError(aiErrorSentence(result.code, C));
     if (
       result.code === "timeout" ||
       result.code === "network" ||
@@ -1040,7 +1043,7 @@ export function LocalApp({
       if (!mountedRef.current) return;
       if (result.kind !== "ok") {
         setTakeoverBusyBoth(false);
-        setTakeoverError(`${AI_COPY.cancelCallFailed} · ${aiErrorSentence(result.code)}`);
+        setTakeoverError(`${C.cancelCallFailed} · ${aiErrorSentence(result.code, C)}`);
         return;
       }
     }
@@ -1070,7 +1073,7 @@ export function LocalApp({
       });
       return;
     }
-    setHandbackError(aiErrorSentence(result.code));
+    setHandbackError(aiErrorSentence(result.code, C));
     if (
       result.code === "timeout" ||
       result.code === "network" ||
@@ -1098,7 +1101,7 @@ export function LocalApp({
         if (!mountedRef.current) return;
         if (paused.kind !== "ok") {
           setEndBusy(false);
-          setEndError(aiErrorSentence(paused.code));
+          setEndError(aiErrorSentence(paused.code, C));
           return;
         }
         applyTaskPatch(taskForPage.id, { paused: true, updatedAtMs: Date.now() });
@@ -1117,10 +1120,10 @@ export function LocalApp({
         setMissionOpen(false);
         return;
       }
-      setEndError(aiErrorSentence(result.code));
+      setEndError(aiErrorSentence(result.code, C));
       if (result.code === "calls_in_flight") {
         const names = (result.calls ?? []).map((call) => call.tool || call.trace).filter((name) => name !== "");
-        if (names.length > 0) setEndError(`${aiErrorSentence(result.code)}：${names.join("、")}；先取消或等它结束`);
+        if (names.length > 0) setEndError(`${aiErrorSentence(result.code, C)}${C.endWaitNames(names.join(locale === "zh" ? "、" : ", "))}`);
         void loadTaskDetail(taskForPage.id);
         void loadOperator();
         return;
@@ -1167,7 +1170,7 @@ export function LocalApp({
         }
         return;
       }
-      setCancelError({ trace, text: aiErrorSentence(result.code) });
+      setCancelError({ trace, text: aiErrorSentence(result.code, C) });
       if ((result.code === "timeout" || result.code === "network" || result.code === "call_unknown") && taskForPage !== null) {
         void loadTaskDetail(taskForPage.id);
       }
@@ -1365,21 +1368,21 @@ export function LocalApp({
         mainRef.current?.focus();
       }}
     >
-      跳到内容
+      {C.skipToContent}
     </a>
   );
 
   // Banner stack (group state facts keep their existing actions; only the chrome is D).
   const bannerActionLabel = (action: string): string =>
-    action === "retry" ? "重试" : action === "sync" ? "立即同步" : action === "recovery" ? "恢复" : action === "accept" ? "查看" : action === "join" ? "重新加入" : action;
+    action === "retry" ? C.bannerRetry : action === "sync" ? C.syncNow : action === "recovery" ? C.bannerRecovery : action === "accept" ? C.bannerAccept : action === "join" ? C.bannerJoin : action;
   const bannerNodes =
     syncError === null && view.banners.length === 0 ? null : (
       <div className="d-banners" data-lf-banners="true">
         {syncError !== null && (
           <div className="lf-error" role="alert" data-lf-sync-error="true">
-            <span>同步没有执行：{syncError}</span>
+            <span>{C.syncNotApplied}{syncError}</span>
             <button type="button" className="lf-btn lf-btn-small" disabled={syncing} onClick={() => void syncNow()}>
-              {syncing ? "正在同步…" : "重试同步"}
+              {syncing ? C.syncingNow : C.retrySync}
             </button>
           </div>
         )}
@@ -1470,13 +1473,13 @@ export function LocalApp({
         if (event.target === event.currentTarget) setPanel(null);
       }}
     >
-      <div className="d-sheet d-access-sheet" data-lf-panel-view="mcp" role="dialog" aria-modal="true" aria-label="接入与策略">
+      <div className="d-sheet d-access-sheet" data-lf-panel-view="mcp" role="dialog" aria-modal="true" aria-label={C.accessPolicyTitle}>
         <div className="d-sheet-head">
           <div className="d-sheet-title">
-            <span>接入与策略</span>
+            <span>{C.accessPolicyTitle}</span>
             <span className="tag">MCP</span>
           </div>
-          <button type="button" className="d-sheet-close" data-lf-access-close="true" aria-label="关闭接入与策略" onClick={() => setPanel(null)}>
+          <button type="button" className="d-sheet-close" data-lf-access-close="true" aria-label={C.closeAccess} onClick={() => setPanel(null)}>
             ×
           </button>
         </div>
@@ -1534,16 +1537,16 @@ export function LocalApp({
         ? "joined"
         : "local";
   const groupChipLabel = checking
-    ? "检查群组…"
+    ? C.checkingGroup
     : view.chipKind === "local"
       ? null
       : view.chipKind === "group"
         ? `Group: ${groupName ?? "group"}`
         : view.phase === "failed"
           ? groupName !== null
-            ? `Group: ${groupName} · 离线`
-            : "群组不可用"
-          : `Group: ${groupName ?? "group"} · 待同步`;
+            ? C.groupOffline(groupName)
+            : C.groupUnavailable
+          : C.groupPending(groupName);
 
   const auxTab = route.kind === "machine" && (route.tab === "tools" || route.tab === "machine") ? route.tab : null;
   const wbProps: DWorkbenchProps = {
@@ -1643,13 +1646,13 @@ export function LocalApp({
 
       {auxTab !== null && (
         <div className="d-sheet-backdrop" data-lf-aux-sheet={auxTab} role="presentation" onClick={(event) => { if (event.target === event.currentTarget) goTab("terminal"); }}>
-          <div className="d-sheet" role="dialog" aria-modal="true" aria-label={auxTab === "tools" ? "工具 · Tools" : "机器 · Machine"}>
+          <div className="d-sheet" role="dialog" aria-modal="true" aria-label={auxTab === "tools" ? C.toolsLabel : C.machineLabel}>
             <div className="d-sheet-head">
               <div className="d-sheet-title">
-                <span>{auxTab === "tools" ? "工具 · Tools" : "机器 · Machine"}</span>
-                <span className="tag">{auxTab === "tools" ? "MCP" : "本机"}</span>
+                <span>{auxTab === "tools" ? C.toolsLabel : C.machineLabel}</span>
+                <span className="tag">{auxTab === "tools" ? "MCP" : C.localLabel}</span>
               </div>
-              <button type="button" className="d-sheet-close" data-lf-aux-close="true" aria-label="关闭" onClick={() => goTab("terminal")}>×</button>
+              <button type="button" className="d-sheet-close" data-lf-aux-close="true" aria-label={C.closeLabel} onClick={() => goTab("terminal")}>×</button>
             </div>
             <div className="d-sheet-body legacy-embed">
               {auxTab === "tools" ? (
@@ -1698,7 +1701,7 @@ export function LocalApp({
             <div className="d-sheet-head">
               <div className="d-sheet-title">
                 <span>Fleet · {fleetPageZh[route.page]}</span>
-                <span className="tag">{route.page === "access" ? "本机可改" : "只读"}</span>
+                <span className="tag">{route.page === "access" ? C.localEditable : C.readOnlyShort}</span>
               </div>
               <div className="d-fleet-nav">
                 {(["overview", "machines", "activity", "access"] as const).map((page) => (
@@ -1718,7 +1721,7 @@ export function LocalApp({
                 type="button"
                 className="d-sheet-close"
                 data-lf-fleet-close="true"
-                aria-label="关闭 Fleet"
+                aria-label={C.closeFleet}
                 onClick={() => go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch")}
               >
                 ×
@@ -1726,7 +1729,7 @@ export function LocalApp({
             </div>
             <div className="d-sheet-body" data-lf-fleet="true" data-lf-fleet-page={route.page}>
               {status === null ? (
-                <p className="d-muted" role="status">正在读取群组状态…</p>
+                <p className="d-muted" role="status">{C.readingGroup}</p>
               ) : route.page === "access" ? (
                 accessNode
               ) : route.page === "overview" ? (
@@ -1742,7 +1745,7 @@ export function LocalApp({
       )}
 
       {refreshing && (
-        <p className="sr-only" role="status">正在检查群组…</p>
+        <p className="sr-only" role="status">{C.checkingGroup}</p>
       )}
 
       {accessSheet}

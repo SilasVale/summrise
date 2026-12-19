@@ -4585,7 +4585,7 @@ describe("Access is hub-only", () => {
 
     // Option D: one 56px icon rail with a single aria-current (the workbench), no Access entry and
     // no Fleet group while local; the 320px AI-ops column shows the no-task state and the stage
-    // holds the ordinary local session windows with the monochrome Dock.
+    // shows an honest idle AI-operations desktop (no fabricated local session windows) with the Dock.
     const rail = screen.getByRole("navigation", { name: "主导航" });
     expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Fleet" })).toBeNull();
@@ -4600,7 +4600,8 @@ describe("Access is hub-only", () => {
     expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务");
     expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
     expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
-    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-window]")).toBeNull();
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')).toBeTruthy();
 
     // None of the hub's reads ran: no fleet, tokens, audit, tools, health or workspace calls.
     for (const read of [

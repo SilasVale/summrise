@@ -1,19 +1,20 @@
 /**
  * Option D workbench (design/d-monochrome board-1 default; board-2 Mission Control).
  *
- * The app frame is ported 1:1 from `summrise-d.html` / `d.css`: 52px topbar, 56px icon rail,
- * 320px AI-ops sidebar, stagewrap with the silver-glass stage and overlapping Browser
- * (observation frame) + dark Terminal (observation text) windows, centered Dock and caption.
- * Everything is driven by the real task/event state passed from `LocalApp`; the only fixture is
- * the backend that feeds it. Observation windows are read-only (no inputs, no controls, no
- * editable surface): frames are validated `<img>`/text from `useTaskObserve`, with honest
- * placeholders. After takeover (`handed_over`) the same windows host the interactive operator
- * views (`你已接手`). No-task state is the same workbench with an empty ops sidebar
- * (`当前没有 AI 任务`) and this machine's normal sessions in the stage.
+ * The app frame keeps the D chrome: 52px topbar, 56px icon rail, 320px AI-ops sidebar and the
+ * silver-glass stage. The stage is a real simulated desktop, not a pasted mockup: windows exist
+ * only for what the task actually referenced (plus explicit local tools opened from the Dock),
+ * and each can be freely dragged, focused, minimized, maximized, closed and reopened. Mission
+ * Control shows those same real windows. Everything is driven by the task/event state passed
+ * from `LocalApp`; the only fixture is the backend that feeds it. Observation windows are
+ * read-only until takeover; after takeover (`handed_over`) the same windows host the interactive
+ * operator views. With no AI task the ops sidebar says so honestly and the desktop shows an idle
+ * card; no fake Browser/Terminal windows or session-manager copy is rendered before a task uses
+ * them. UI copy is bilingual: English by default and Chinese via the topbar 中/EN switch.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import logoUrl from "../logo.svg";
-import { AI_COPY as C } from "./localAiCopy";
+import { AI_COPY_ZH, useAiCopy } from "./localAiCopy";
 import {
   aiApprovalView,
   aiCallTitle,
@@ -35,7 +36,6 @@ import {
   dBrowserAddress,
   dBrowserTitle,
   dCallMeta,
-  dClockMinutes,
   dClockSeconds,
   dFilteredCards,
   dFilteredSteps,
@@ -56,6 +56,10 @@ import {
   observeSessions,
   type ObserveState
 } from "./observeState";
+import { useLocale } from "./locale";
+
+/** Current copy table, refreshed by the top-level workbench on every locale render. */
+let C: typeof AI_COPY_ZH = AI_COPY_ZH;
 
 export type DMachineOption = { key: string; name: string; online: boolean; remote: boolean };
 
@@ -196,9 +200,7 @@ function callClassOf(call: AiCallView): StepClass {
 }
 
 function formatCallTime(call: AiCallView): string {
-  if (call.state === "running") return "进行中";
-  if (call.state === "waiting") return "等待确认";
-  if (call.state === "pending") return "待执行";
+  if (call.state === "running" || call.state === "waiting" || call.state === "pending") return C.callState[call.state];
   if (call.durationMs !== null && call.durationMs >= 0) {
     return call.durationMs >= 10_000 ? `${Math.round(call.durationMs / 1000)}s` : `${(Math.round(call.durationMs / 100) / 10).toFixed(1)}s`;
   }
@@ -223,16 +225,6 @@ function approvalStateWord(state: AiApprovalState): string {
 }
 
 /* ── icons (mockup geometry) ─────────────────────────────────────────────────────────────── */
-
-function Lights() {
-  return (
-    <div className="lights" aria-hidden="true">
-      <i className="r" />
-      <i className="y" />
-      <i className="g" />
-    </div>
-  );
-}
 
 function IconSparkle() {
   return (
@@ -281,21 +273,6 @@ function IconMore() {
       <circle cx="5" cy="12" r="1.5" />
       <circle cx="12" cy="12" r="1.5" />
       <circle cx="19" cy="12" r="1.5" />
-    </svg>
-  );
-}
-function IconBrowser() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M3 12h18M12 3c2.6 2.6 4 5.6 4 9s-1.4 6.4-4 9c-2.6-2.6-4-5.6-4-9s1.4-6.4 4-9z" />
-    </svg>
-  );
-}
-function IconFolder() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.4H18a2.5 2.5 0 0 1 2.5 2.5v6.6A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5V7.5z" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -350,6 +327,7 @@ function IconLock() {
 /* ── Topbar ──────────────────────────────────────────────────────────────────────────────── */
 
 function DTopbar(props: DWorkbenchProps) {
+  const [locale, setLocale] = useLocale();
   const { task, liveStatus, operatorPaused, pausedForTask, nowMs } = props;
   const [accountOpen, setAccountOpen] = useState(false);
   const [taskMenuOpen, setTaskMenuOpen] = useState(false);
@@ -392,30 +370,30 @@ function DTopbar(props: DWorkbenchProps) {
             <span className="ds">Summrise</span>
           </button>
           <span className="vsep" aria-hidden="true" />
-          <nav className="crumb" data-lf-breadcrumb="true" aria-label="当前位置">
+          <nav className="crumb" data-lf-breadcrumb="true" aria-label={C.currentPositionLabel}>
             <svg className="csvg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
               <path d="M4 6h16M4 12h10M4 18h13" strokeLinecap="round" />
             </svg>
-            <span>本机</span>
+            <span>{C.localLabel}</span>
             <span className="slash" aria-hidden="true">/</span>
             {(() => {
               const current = props.machineOptions.find((option) => option.key === props.machineKey);
-              const label = current === undefined ? (props.machineOptions[0]?.name ?? "本机") : `${current.name}${current.remote ? "（群组）" : ""}`;
+              const label = current === undefined ? (props.machineOptions[0]?.name ?? C.localLabel) : `${current.name}${current.remote ? C.groupSuffix : ""}`;
               return (
                 <span className="crumb-machine" data-lf-machine-wrap="true">
                   <span className="crumb-machine-text" data-lf-machine-text="true" aria-hidden="true">{label}</span>
                   <select
                     className="crumb-select"
                     data-lf-machine-selector="true"
-                    aria-label="选择机器"
-                    title={`机器 / ${label} · 切换`}
+                    aria-label={C.selectMachine}
+                    title={C.machineSwitchTitle(label)}
                     value={props.machineKey}
                     onChange={(event) => props.onSelectMachine(event.target.value)}
                   >
                     {props.machineOptions.map((option) => (
                       <option key={option.key} value={option.key}>
                         {option.name}
-                        {option.remote ? "（群组）" : ""}
+                        {option.remote ? C.groupSuffix : ""}
                       </option>
                     ))}
                   </select>
@@ -425,7 +403,7 @@ function DTopbar(props: DWorkbenchProps) {
             {task !== null ? (
               <>
                 <span className="cd" aria-hidden="true" />
-                <span>任务</span>
+                <span>{C.task}</span>
                 <span className="slash" aria-hidden="true">/</span>
                 <button
                   type="button"
@@ -434,7 +412,7 @@ function DTopbar(props: DWorkbenchProps) {
                   data-lf-task-picker="true"
                   aria-haspopup="menu"
                   aria-expanded={taskMenuOpen}
-                  title={`${C.task} / ${task.title || C.untitledTask} · 切换任务`}
+                  title={`${C.task} / ${task.title || C.untitledTask} · ${C.switchTaskLabel}`}
                   onClick={() => setTaskMenuOpen((open) => !open)}
                 >
                   {task.title || C.untitledTask}
@@ -443,7 +421,7 @@ function DTopbar(props: DWorkbenchProps) {
             ) : props.remote ? (
               <>
                 <span className="cd" aria-hidden="true" />
-                <b>只读观察</b>
+                <b>{C.observe}</b>
               </>
             ) : null}
           </nav>
@@ -458,6 +436,26 @@ function DTopbar(props: DWorkbenchProps) {
           )}
         </div>
         <div className="tr">
+          <div className="langswitch" role="group" aria-label={C.languageLabel} data-lf-locale-switch="true">
+            <button
+              type="button"
+              className={locale === "en" ? "on" : ""}
+              aria-pressed={locale === "en"}
+              data-lf-locale="en"
+              onClick={() => setLocale("en")}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              className={locale === "zh" ? "on" : ""}
+              aria-pressed={locale === "zh"}
+              data-lf-locale="zh"
+              onClick={() => setLocale("zh")}
+            >
+              中文
+            </button>
+          </div>
           <span className="pchip" data-lf-local-chip="true">
             <i aria-hidden="true" />
             Local
@@ -502,7 +500,7 @@ function DTopbar(props: DWorkbenchProps) {
             type="button"
             className="avatar"
             data-lf-avatar="true"
-            aria-label="账户与菜单"
+            aria-label={C.accountMenuLabel}
             aria-haspopup="menu"
             aria-expanded={accountOpen}
             onClick={() => setAccountOpen((open) => !open)}
@@ -514,9 +512,9 @@ function DTopbar(props: DWorkbenchProps) {
       {taskMenuOpen && (
         <>
           <div className="d-pop-backdrop" onClick={() => setTaskMenuOpen(false)} />
-          <div className="d-pop task-menu" role="menu" aria-label="切换 AI 任务" data-lf-task-menu="true">
-            <h4>AI 任务</h4>
-            {taskChoices.length === 0 && <div className="d-menu-note">还没有任务</div>}
+          <div className="d-pop task-menu" role="menu" aria-label={C.switchTaskLabel} data-lf-task-menu="true">
+            <h4>{C.aiTasks}</h4>
+            {taskChoices.length === 0 && <div className="d-menu-note">{C.noTasksYet}</div>}
             {taskChoices.map((entry) => (
               <button
                 key={entry.id}
@@ -539,28 +537,28 @@ function DTopbar(props: DWorkbenchProps) {
       {accountOpen && (
         <>
           <div className="d-pop-backdrop" onClick={() => setAccountOpen(false)} />
-          <div className="d-pop right" role="menu" aria-label="账户与菜单" data-lf-account-menu="true">
-            <h4>本机与群组</h4>
+          <div className="d-pop right" role="menu" aria-label={C.accountMenuLabel} data-lf-account-menu="true">
+            <h4>{C.localAndGroup}</h4>
             <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); props.onOpenMCP(); }}>
-              <span>AI 接入与令牌</span>
+              <span>{C.aiAccessAndTokens}</span>
               <span className="sub">MCP</span>
             </button>
             <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); props.onOpenGroupPanel(); }}>
-              <span>群组面板</span>
-              <span className="sub">{props.hasGroup ? "成员 / 邀请" : "加入或创建"}</span>
+              <span>{C.groupPanel}</span>
+              <span className="sub">{props.hasGroup ? C.membersInvites : C.joinOrCreate}</span>
             </button>
             {props.hasGroup && (
               <button type="button" role="menuitem" data-lf-open-fleet="true" onClick={() => { setAccountOpen(false); props.onOpenFleet("overview"); }}>
-                <span>群组总览与 Fleet</span>
-                <span className="sub">只读</span>
+                <span>{C.fleetOverview}</span>
+                <span className="sub">{C.readOnlyShort}</span>
               </button>
             )}
             <hr />
             <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); props.onRefresh(); }}>
-              <span>重新读取群组状态</span>
+              <span>{C.reloadGroupState}</span>
             </button>
             <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); props.onReloadTasks(); }}>
-              <span>重新读取 AI 任务</span>
+              <span>{C.reloadAiTasks}</span>
             </button>
           </div>
         </>
@@ -577,22 +575,22 @@ function DRail(props: DWorkbenchProps) {
   const close = () => setMoreOpen(false);
   return (
     <>
-      <nav className="rail" data-lf-rail="true" aria-label="主导航">
-        <button type="button" className="ricon" data-lf-rail-btn="ai" title="AI 接入" aria-label="AI 接入" onClick={props.onOpenMCP}>
+      <nav className="rail" data-lf-rail="true" aria-label={C.mainNav}>
+        <button type="button" className="ricon" data-lf-rail-btn="ai" title={C.aiAccess} aria-label={C.aiAccess} onClick={props.onOpenMCP}>
           <IconSparkle />
         </button>
-        <button type="button" className="ricon" data-lf-rail-btn="group" title={hasGroup ? "群组与 Fleet" : "群组"} aria-label="群组" onClick={props.onOpenGroup}>
+        <button type="button" className="ricon" data-lf-rail-btn="group" title={hasGroup ? C.groupAndFleet : C.groupNav} aria-label={C.groupNav} onClick={props.onOpenGroup}>
           <IconChat />
         </button>
-        <button type="button" className="ricon on" data-lf-rail-btn="workbench" aria-current="page" title="AI 操作台" aria-label="AI 操作台" onClick={props.onRailHome}>
+        <button type="button" className="ricon on" data-lf-rail-btn="workbench" aria-current="page" title={C.aiWorkbench} aria-label={C.aiWorkbench} onClick={props.onRailHome}>
           <IconTerminal />
         </button>
         <button
           type="button"
           className="ricon"
           data-lf-rail-btn="mission"
-          title={task !== null ? C.windowOverview : "机器工具"}
-          aria-label={task !== null ? C.windowOverview : "机器工具"}
+          title={task !== null ? C.windowOverview : C.machineTools}
+          aria-label={task !== null ? C.windowOverview : C.machineTools}
           onClick={() => {
             if (task !== null) props.onOpenMission();
             else props.onOpenTools();
@@ -600,7 +598,7 @@ function DRail(props: DWorkbenchProps) {
         >
           <IconGrid />
         </button>
-        <button type="button" className="ricon" data-lf-rail-btn="settings" title="接入与策略" aria-label="接入与策略" onClick={props.onOpenMCP}>
+        <button type="button" className="ricon" data-lf-rail-btn="settings" title={C.accessAndPolicy} aria-label={C.accessAndPolicy} onClick={props.onOpenMCP}>
           <IconGear />
         </button>
         <span className="grow" />
@@ -608,8 +606,8 @@ function DRail(props: DWorkbenchProps) {
           type="button"
           className="ricon"
           data-lf-rail-btn="more"
-          title="更多窗口与页面"
-          aria-label="更多窗口与页面"
+          title={C.morePages}
+          aria-label={C.morePages}
           aria-haspopup="menu"
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen((open) => !open)}
@@ -620,56 +618,37 @@ function DRail(props: DWorkbenchProps) {
       {moreOpen && (
         <>
           <div className="d-pop-backdrop" onClick={close} />
-          <div className="d-pop rail" role="menu" aria-label="更多窗口与页面" data-lf-more-menu="true">
-            <h4>窗口</h4>
-            <button type="button" role="menuitem" data-lf-more-window="browser" onClick={() => { close(); props.onFocusWindow("browser"); }}>
-              <span>Browser 浏览器窗口</span>
-              <span className="sub">观察画面</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-more-window="terminal" onClick={() => { close(); props.onFocusWindow("terminal"); }}>
-              <span>Terminal 终端窗口</span>
-              <span className="sub">观察 / 本机会话</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-more-window="files" onClick={() => { close(); props.onFocusWindow("files"); }}>
-              <span>Files 文件窗口</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-more-window="runs" onClick={() => { close(); props.onFocusWindow("runs"); }}>
-              <span>Runs 运行窗口</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-more-window="screen" onClick={() => { close(); props.onFocusWindow("screen"); }}>
-              <span>Screen 屏幕窗口</span>
-            </button>
-            <hr />
-            <h4>本机页面</h4>
+          <div className="d-pop rail" role="menu" aria-label={C.morePages} data-lf-more-menu="true">
+            <h4>{C.localPages}</h4>
             <button type="button" role="menuitem" data-lf-open-mcp="true" onClick={() => { close(); props.onOpenMCP(); }}>
-              <span>AI 接入 (MCP)</span>
-              <span className="sub">令牌 / 端点</span>
+              <span>{C.mcpAccess}</span>
+              <span className="sub">{C.tokensEndpoints}</span>
             </button>
             <button type="button" role="menuitem" data-lf-open-group-panel="true" onClick={() => { close(); props.onOpenGroupPanel(); }}>
-              <span>群组面板</span>
+              <span>{C.groupPanel}</span>
             </button>
             <button type="button" role="menuitem" data-lf-open-tools="true" onClick={() => { close(); props.onOpenTools(); }}>
-              <span>工具 · Tools</span>
+              <span>{C.toolsLabel}</span>
             </button>
             <button type="button" role="menuitem" data-lf-open-system="true" onClick={() => { close(); props.onOpenSystem(); }}>
-              <span>机器 · Machine</span>
-              <span className="sub">系统与健康</span>
+              <span>{C.machineLabel}</span>
+              <span className="sub">{C.systemHealth}</span>
             </button>
             {hasGroup && (
               <>
                 <hr />
-                <h4>群组 Fleet（只读）</h4>
+                <h4>{C.fleetReadOnly}</h4>
                 <button type="button" role="menuitem" data-lf-open-fleet="overview" onClick={() => { close(); props.onOpenFleet("overview"); }}>
-                  <span>总览 · Overview</span>
+                  <span>{C.overviewLabel}</span>
                 </button>
                 <button type="button" role="menuitem" data-lf-open-fleet="machines" onClick={() => { close(); props.onOpenFleet("machines"); }}>
-                  <span>设备 · Machines</span>
+                  <span>{C.machinesLabel}</span>
                 </button>
                 <button type="button" role="menuitem" data-lf-open-fleet="activity" onClick={() => { close(); props.onOpenFleet("activity"); }}>
-                  <span>动态 · Activity</span>
+                  <span>{C.activityLabel}</span>
                 </button>
                 <button type="button" role="menuitem" data-lf-open-fleet="access" onClick={() => { close(); props.onOpenFleet("access"); }}>
-                  <span>接入与令牌 · Access</span>
+                  <span>{C.accessTokensLabel}</span>
                 </button>
               </>
             )}
@@ -759,7 +738,7 @@ function ApprovalBox(props: {
           </>
         )}
         <span className="approve-note" data-lf-approval-note="true">
-          {view.state === "pending" || view.state === "expired" ? `预计 ${Math.max(1, Math.round(view.remainingMs / 1000))}s · ` : ""}
+          {view.state === "pending" || view.state === "expired" ? C.approxSeconds(Math.max(1, Math.round(view.remainingMs / 1000))) : ""}
           {view.state === "expired" ? C.expiredShort : note.readonly ? note.text : note.text}
         </span>
       </div>
@@ -852,7 +831,7 @@ function DStepRow(props: {
         )}
         {cls === "active" && runningCall !== null && (
           <div className="step-detail" data-lf-call={runningCall.trace} data-lf-call-state={runningCall.state}>
-            AI 正在页面内执行 {stepDetailArg(runningCall)}，并等待页面响应。敏感输入只在本机内使用，<b>不写入操作日志</b>。
+            {C.pageEvalWaitBefore(stepDetailArg(runningCall))}<b>{C.pageEvalWaitStrong}</b>{C.pageEvalWaitAfter}
           </div>
         )}
         {cls === "failed" && lastCall !== null && lastCall.refusal !== null && (
@@ -933,7 +912,7 @@ function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps }) {
         </div>
         {cls === "active" && (
           <div className="step-detail">
-            AI 正在页面内执行 {stepDetailArg(call)}，并等待页面响应。敏感输入只在本机内使用，<b>不写入操作日志</b>。
+            {C.pageEvalWaitBefore(stepDetailArg(call))}<b>{C.pageEvalWaitStrong}</b>{C.pageEvalWaitAfter}
           </div>
         )}
         {cls === "approve" && pendingApproval !== null && (
@@ -965,7 +944,7 @@ function DOps(props: DWorkbenchProps) {
   }, [task?.id]);
   if (task === null || view === null) {
     return (
-      <aside className="ops" data-lf-ops="true" aria-label="AI 操作">
+      <aside className="ops" data-lf-ops="true" aria-label={C.ops}>
         <div className="ops-head">
           <div className="ops-title">
             {C.ops} <span className={"live-dot off"}><i />{props.tasksState === "failed" ? C.offline : C.live}</span>
@@ -979,10 +958,10 @@ function DOps(props: DWorkbenchProps) {
           <p data-lf-ops-remote={props.remote ? "true" : undefined}>
             {props.remote
               ? props.tasksState === "failed"
-                ? "远程任务列表读取失败；请确认目标机器在线后重试。"
+                ? C.remoteTasksFailedHint
                 : props.tasksState === "connecting"
-                  ? "正在读取远程只读任务…"
-                  : "此机器当前没有 AI 任务。只读观察会在这里列出远程任务；暂停、接管与确认只在目标机器的本机页面操作。"
+                  ? C.remoteTasksLoading
+                  : C.remoteNoTasksNote
               : props.tasksState === "failed"
                 ? C.feedFailed
                 : props.tasksState === "connecting"
@@ -991,13 +970,13 @@ function DOps(props: DWorkbenchProps) {
           </p>
           {props.tasksState === "failed" && (
             <div className="ops-notice error" role="alert">
-              {props.remote ? "远程任务列表读取失败" : C.feedFailed}
+              {props.remote ? C.remoteTasksFailed : C.feedFailed}
               <button type="button" onClick={props.onReloadTasks}>{C.retry}</button>
             </div>
           )}
           {props.recentTasks.length > 0 && (
             <div className="recent" data-lf-recent-tasks="true">
-              <b>{props.remote ? "此机器的 AI 任务（只读）" : C.recent}</b>
+              <b>{props.remote ? C.remoteTasksTitle : C.recent}</b>
               {props.recentTasks.slice(0, 4).map((entry) => (
                 <button key={entry.id} type="button" data-lf-recent-task={entry.id} onClick={() => props.onSelectTask(entry.id)}>
                   <span>{entry.title || C.untitledTask}</span>
@@ -1050,7 +1029,7 @@ function DOps(props: DWorkbenchProps) {
   const filteredCards = dFilteredCards(view, filter);
   const historyRows = history.slice(0, 4);
   return (
-    <aside className={"ops" + (props.opsOpen ? "" : " ops-closed")} data-lf-ops="true" aria-label="AI 操作">
+    <aside className={"ops" + (props.opsOpen ? "" : " ops-closed")} data-lf-ops="true" aria-label={C.ops}>
       <div className="ops-head">
         <div className="ops-title">
           {C.ops}{" "}
@@ -1072,13 +1051,13 @@ function DOps(props: DWorkbenchProps) {
       {(task.state === "completed" || task.state === "aborted" || task.state === "expired") && (
         <div className="ops-notice" data-lf-ended-note="true">{C.taskEndedNote}</div>
       )}
-      <div className="chips" role="group" aria-label="按窗口筛选">
+      <div className="chips" role="group" aria-label={C.filterLabel}>
         {(
           [
-            ["all", "全部", counts.all],
-            ["browser", "浏览器", counts.browser],
-            ["terminal", "终端", counts.terminal],
-            ["files", "文件", counts.files]
+            ["all", C.filterAll, counts.all],
+            ["browser", C.filterBrowser, counts.browser],
+            ["terminal", C.filterTerminal, counts.terminal],
+            ["files", C.filterFiles, counts.files]
           ] as [DOpsFilter, string, number][]
         ).map(([key, label, count]) => (
           <button
@@ -1132,12 +1111,12 @@ function DOps(props: DWorkbenchProps) {
       <div className="steps">
         {view.hasPlan ? (
           filteredSteps.length === 0 ? (
-            <div className="ops-notice" data-lf-ops-filter-empty="true">此分类暂无调用</div>
+            <div className="ops-notice" data-lf-ops-filter-empty="true">{C.filterEmpty}</div>
           ) : (
             filteredSteps.map((step) => <DStepRow key={step.index} step={step} index={step.index} wb={props} filterActive={filter !== "all"} />)
           )
         ) : filteredCards.length === 0 ? (
-          <div className="ops-notice" data-lf-ops-filter-empty="true">此分类暂无调用</div>
+          <div className="ops-notice" data-lf-ops-filter-empty="true">{C.filterEmpty}</div>
         ) : (
           filteredCards.map((call) => <DCallCard key={call.trace} call={call} wb={props} />)
         )}
@@ -1239,9 +1218,9 @@ function DOps(props: DWorkbenchProps) {
             </button>
           </div>
         )}
-        {showHandback && <div className="hint">交还后 AI 恢复操作 · 任务保持在你手中直到交还</div>}
+        {showHandback && <div className="hint">{C.handbackHint}</div>}
         {props.remote && task.state === "running" && (
-          <div className="hint" data-lf-remote-readonly-hint="true">只读观察 · 暂停、接管、交还、结束与确认只在目标机器的本机页面操作</div>
+          <div className="hint" data-lf-remote-readonly-hint="true">{C.remoteReadonlyHint}</div>
         )}
         {!showTakeover && !showHandback && !(props.remote && task.state === "running") && (
           <div className="hint" data-lf-task-ended-hint="true">{C.taskEndedNote}</div>
@@ -1302,28 +1281,434 @@ function TerminalLines(props: { text: string; limit?: number }) {
   );
 }
 
+const DESKTOP_WINDOW_ORDER: readonly AiWindowKind[] = ["browser", "terminal", "files", "runs", "screen"];
+
+function desktopWindowOfKind(kind: string): AiWindowKind | null {
+  if (kind === "browser" || kind === "terminal" || kind === "files" || kind === "screen") return kind;
+  if (kind === "run" || kind === "runs") return "runs";
+  return null;
+}
+
+type DFrameOffset = { x: number; y: number };
+
+type DWindowFrameProps = {
+  kind: AiWindowKind;
+  title: ReactNode;
+  ariaLabel: string;
+  pill: { text: string; cls: string } | null;
+  readOnly: boolean;
+  active: boolean;
+  maximized: boolean;
+  offset: DFrameOffset;
+  zIndex: number;
+  onFocus: (kind: AiWindowKind) => void;
+  onClose: (kind: AiWindowKind) => void;
+  onMinimize: (kind: AiWindowKind) => void;
+  onToggleMaximize: (kind: AiWindowKind) => void;
+  onOffset: (kind: AiWindowKind, offset: DFrameOffset) => void;
+  children: ReactNode;
+};
+
+/**
+ * One real desktop window: a title bar that moves the window with the pointer (clamped to the
+ * stage), working close/minimize/maximize controls, focus and z-order. It is not a static mock:
+ * a window appears only when the task or an explicitly opened local tool actually runs it.
+ */
+function DWindowFrame(props: DWindowFrameProps) {
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    stageW: number;
+    stageH: number;
+    baseLeft: number;
+    baseTop: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const pointerIdOf = (event: ReactPointerEvent<HTMLDivElement>): number => event.pointerId ?? 0;
+  const onBarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (props.maximized || event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("button")) return;
+    const win = event.currentTarget.closest(".win") as HTMLElement | null;
+    const stage = event.currentTarget.closest(".stage") as HTMLElement | null;
+    if (win === null || stage === null) return;
+    const winRect = win.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    drag.current = {
+      pointerId: pointerIdOf(event),
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: props.offset.x,
+      originY: props.offset.y,
+      stageW: stageRect.width,
+      stageH: stageRect.height,
+      baseLeft: winRect.left - stageRect.left - props.offset.x,
+      baseTop: winRect.top - stageRect.top - props.offset.y,
+      width: winRect.width,
+      height: winRect.height
+    };
+    try {
+      event.currentTarget.setPointerCapture(pointerIdOf(event));
+    } catch {
+      /* jsdom/older browsers may not implement pointer capture */
+    }
+    setDragging(true);
+    event.stopPropagation();
+    props.onFocus(props.kind);
+    event.preventDefault();
+  };
+  const onBarPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (current === null || pointerIdOf(event) !== current.pointerId) return;
+    let x = current.originX + (event.clientX - current.startX);
+    let y = current.originY + (event.clientY - current.startY);
+    if (current.stageW > 0 && current.width > 0) {
+      const maxX = current.stageW - current.width - current.baseLeft;
+      const maxY = current.stageH - current.height - current.baseTop;
+      const minX = Math.min(-current.baseLeft, maxX);
+      const maxBoundX = Math.max(-current.baseLeft, maxX);
+      const minY = Math.min(-current.baseTop, maxY);
+      const maxBoundY = Math.max(-current.baseTop, maxY);
+      x = Math.min(Math.max(x, minX), maxBoundX);
+      y = Math.min(Math.max(y, minY), maxBoundY);
+    }
+    props.onOffset(props.kind, { x: Math.round(x), y: Math.round(y) });
+  };
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (current === null || pointerIdOf(event) !== current.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+    try {
+      event.currentTarget.releasePointerCapture(pointerIdOf(event));
+    } catch {
+      /* ignore */
+    }
+  };
+  return (
+    <div
+      className={`win ${props.kind}-win${props.active ? " focus-win is-active" : ""}${props.maximized ? " is-maxed" : ""}${dragging ? " is-dragging" : ""}`}
+      data-lf-window={props.kind}
+      data-lf-win-active={props.active ? "true" : "false"}
+      data-lf-win-maximized={props.maximized ? "true" : "false"}
+      data-lf-win-offset={`${props.offset.x},${props.offset.y}`}
+      data-lf-readonly={props.readOnly ? "true" : "false"}
+      role="group"
+      aria-label={props.ariaLabel}
+      style={{ transform: `translate(${props.offset.x}px, ${props.offset.y}px)`, zIndex: props.zIndex }}
+      onPointerDown={() => {
+        if (!props.active) props.onFocus(props.kind);
+      }}
+    >
+      <div
+        className="winbar"
+        data-lf-win-drag="true"
+        title={C.dragWindowTitle}
+        onPointerDown={onBarPointerDown}
+        onPointerMove={onBarPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onDoubleClick={(event) => {
+          if ((event.target as HTMLElement).closest("button")) return;
+          props.onToggleMaximize(props.kind);
+        }}
+      >
+        <div className="lights" role="group" aria-label={C.windowControlsLabel}>
+          <button
+            type="button"
+            className="wbtn close"
+            data-lf-win-close="true"
+            aria-label={`${C.closeWindow} ${props.ariaLabel}`}
+            title={C.closeWindow}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onClose(props.kind);
+            }}
+          >
+            <i className="r" />
+          </button>
+          <button
+            type="button"
+            className="wbtn min"
+            data-lf-win-min="true"
+            aria-label={`${C.minimizeWindow} ${props.ariaLabel}`}
+            title={C.minimizeWindow}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onMinimize(props.kind);
+            }}
+          >
+            <i className="y" />
+          </button>
+          <button
+            type="button"
+            className="wbtn max"
+            data-lf-win-max="true"
+            aria-label={`${props.maximized ? C.restoreWindow : C.maximizeWindow} ${props.ariaLabel}`}
+            title={props.maximized ? C.restoreWindow : C.maximizeWindow}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onToggleMaximize(props.kind);
+            }}
+          >
+            <i className="g" />
+          </button>
+        </div>
+        <div className="win-title">{props.title}</div>
+        <div className="wtools">
+          {props.pill !== null && <span className={`wpill ${props.pill.cls}`} data-lf-win-pill={props.kind}>{props.pill.text}</span>}
+        </div>
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+function DDesktopIcon({ kind }: { kind: AiWindowKind }) {
+  if (kind === "browser") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.6" />
+        <path d="M3.5 12h17M12 3.4c2.5 2.5 3.9 5.4 3.9 8.6s-1.4 6.1-3.9 8.6c-2.5-2.5-3.9-5.4-3.9-8.6S9.5 5.9 12 3.4z" />
+      </svg>
+    );
+  }
+  if (kind === "terminal") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="3" stroke="none" />
+        <path d="M7 9l3 3-3 3M12.5 15H17" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (kind === "files") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+        <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.4H18a2.5 2.5 0 0 1 2.5 2.5v6.6A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5V7.5z" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (kind === "runs") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+        <rect x="3.5" y="5" width="17" height="14" rx="3" />
+        <path d="M10 8.8l5.2 3.2-5.2 3.2V8.8z" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+      <rect x="3.5" y="5" width="17" height="14" rx="2.4" />
+      <circle cx="9" cy="10" r="1.6" fill="currentColor" stroke="none" />
+      <path d="M5 17l4.5-4 3.2 2.8L16 12l3 3.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function DIdleCard(props: { title: string; body: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="desk-idle" data-lf-desktop-idle="true" role="status">
+      <div className="desk-idle-art" aria-hidden="true">
+        <span className="di-pane di-pane-a" />
+        <span className="di-pane di-pane-b" />
+        <span className="di-pane di-pane-c" />
+        <span className="di-cursor" />
+      </div>
+      <h3 className="desk-idle-title">{props.title}</h3>
+      <p className="desk-idle-body">{props.body}</p>
+      {props.action !== undefined && <div className="desk-idle-action-row">{props.action}</div>}
+      {props.hint !== undefined && props.hint !== "" && <p className="desk-idle-hint">{props.hint}</p>}
+    </div>
+  );
+}
+
 function DStage(props: DWorkbenchProps) {
-  const { task, view, observation, nowMs, focusedWindow } = props;
+  const C = useAiCopy();
+  const { task, view, observation, nowMs } = props;
   const [frameNow, setFrameNow] = useState(nowMs);
   useEffect(() => setFrameNow(nowMs), [nowMs]);
+
+  const taskId = task?.id ?? null;
+  const [offsets, setOffsets] = useState<Record<string, DFrameOffset>>({});
+  const [zOrder, setZOrder] = useState<AiWindowKind[]>([]);
+  const [closedAi, setClosedAi] = useState<Set<AiWindowKind>>(() => new Set());
+  const [minimizedAi, setMinimizedAi] = useState<Set<AiWindowKind>>(() => new Set());
+  const [maximized, setMaximized] = useState<AiWindowKind | null>(null);
+  const [openLocal, setOpenLocal] = useState<Set<AiWindowKind>>(() => new Set());
+  const [minimizedLocal, setMinimizedLocal] = useState<Set<AiWindowKind>>(() => new Set());
+  const [localActive, setLocalActive] = useState<AiWindowKind | null>(null);
+  const lastTaskId = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (lastTaskId.current === taskId) return;
+    lastTaskId.current = taskId;
+    setOffsets({});
+    setZOrder([]);
+    setClosedAi(new Set());
+    setMinimizedAi(new Set());
+    setMaximized(null);
+    setOpenLocal(new Set());
+    setMinimizedLocal(new Set());
+    setLocalActive(null);
+  }, [taskId]);
+
+  const observedKinds: AiWindowKind[] = (() => {
+    const found: AiWindowKind[] = [];
+    const add = (kind: string) => {
+      const window = desktopWindowOfKind(kind);
+      if (window !== null && !found.includes(window)) found.push(window);
+    };
+    if (observation.ready !== null) for (const session of observation.ready.sessions) add(session.kind);
+    for (const frame of Object.values(observation.frames)) add(frame.kind);
+    return found;
+  })();
+
+  const aiWindows: AiWindowKind[] = task !== null
+    ? DESKTOP_WINDOW_ORDER.filter((window) => props.windowTabs.includes(window) || observedKinds.includes(window))
+    : [];
+  const localApps: AiWindowKind[] = props.remote
+    ? []
+    : (["terminal", "files", "runs", "screen"] as AiWindowKind[]).filter((window) =>
+        window === "terminal"
+          ? props.interactiveTerminal !== null
+          : window === "files"
+            ? props.embeddedFiles !== null
+            : window === "runs"
+              ? props.embeddedRuns !== null
+              : props.embeddedScreen !== null
+      );
+
+  const openAi = aiWindows.filter((window) => !closedAi.has(window));
+  const visibleAi = openAi.filter((window) => !minimizedAi.has(window));
+  const openLocalWindows = localApps.filter((window) => openLocal.has(window));
+  const visibleLocal = openLocalWindows.filter((window) => !minimizedLocal.has(window));
+  const visible = task !== null ? visibleAi : visibleLocal;
+  const dockApps = task !== null ? aiWindows : localApps;
+  const focused = task !== null ? props.focusedWindow : null;
+
+  const orderedVisible = zOrder.filter((window) => visible.includes(window));
+  const fallbackActive = orderedVisible.length > 0 ? orderedVisible[orderedVisible.length - 1] : visible[0] ?? null;
+  const active: AiWindowKind | null = task !== null
+    ? (focused !== null && visible.includes(focused) ? focused : fallbackActive)
+    : (localActive !== null && visible.includes(localActive) ? localActive : fallbackActive);
+
+  const activate = (kind: AiWindowKind) => {
+    setZOrder((previous) => [...previous.filter((window) => window !== kind), kind]);
+    if (task !== null) props.onFocusWindow(kind);
+    else setLocalActive(kind);
+  };
+
+  const openOrFocus = (kind: AiWindowKind) => {
+    setZOrder((previous) => [...previous.filter((window) => window !== kind), kind]);
+    if (task !== null) {
+      setClosedAi((previous) => {
+        if (!previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.delete(kind);
+        return next;
+      });
+      setMinimizedAi((previous) => {
+        if (!previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.delete(kind);
+        return next;
+      });
+      props.onFocusWindow(kind);
+    } else {
+      setOpenLocal((previous) => {
+        if (previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.add(kind);
+        return next;
+      });
+      setMinimizedLocal((previous) => {
+        if (!previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.delete(kind);
+        return next;
+      });
+      setLocalActive(kind);
+    }
+  };
+
+  const closeWindow = (kind: AiWindowKind) => {
+    setMaximized((current) => (current === kind ? null : current));
+    if (task !== null) {
+      setClosedAi((previous) => new Set(previous).add(kind));
+      setMinimizedAi((previous) => {
+        if (!previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.delete(kind);
+        return next;
+      });
+    } else {
+      setOpenLocal((previous) => {
+        if (!previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.delete(kind);
+        return next;
+      });
+      setMinimizedLocal((previous) => {
+        if (!previous.has(kind)) return previous;
+        const next = new Set(previous);
+        next.delete(kind);
+        return next;
+      });
+      const remaining = visibleLocal.filter((window) => window !== kind);
+      setLocalActive(remaining.length > 0 ? remaining[remaining.length - 1] : null);
+    }
+  };
+
+  const minimizeWindow = (kind: AiWindowKind) => {
+    setMaximized((current) => (current === kind ? null : current));
+    if (task !== null) {
+      setMinimizedAi((previous) => new Set(previous).add(kind));
+    } else {
+      setMinimizedLocal((previous) => new Set(previous).add(kind));
+      const remaining = visibleLocal.filter((window) => window !== kind);
+      setLocalActive(remaining.length > 0 ? remaining[remaining.length - 1] : null);
+    }
+  };
+
+  const toggleMaximize = (kind: AiWindowKind) => {
+    if (active !== kind) activate(kind);
+    setMaximized((current) => (current === kind ? null : kind));
+  };
+
+  const setWindowOffset = (kind: AiWindowKind, offset: DFrameOffset) => {
+    setOffsets((previous) => ({ ...previous, [kind]: offset }));
+  };
+  const zIndexFor = (kind: AiWindowKind): number => {
+    if (active === kind) return 30;
+    const rank = orderedVisible.indexOf(kind);
+    return 10 + (rank < 0 ? 0 : rank);
+  };
+  const offsetFor = (kind: AiWindowKind): DFrameOffset => offsets[kind] ?? { x: 0, y: 0 };
+  const isMaximized = (kind: AiWindowKind): boolean => maximized === kind;
+
   const pendingApprovals = props.pendingApprovals;
   const terminalApproval = pendingApprovals.find(
     (approval) => approval.state === "pending" && approval.tool.startsWith("terminal.")
   ) ?? null;
   const plan = dPlanDisplay(view);
-  const order = ["browser", "terminal", "files", "runs"] as const;
   const tabLabel = (window: AiWindowKind): string =>
     window === "browser" ? C.windowTabs.browser : window === "terminal" ? C.windowTabs.terminal : window === "files" ? C.windowTabs.files : window === "runs" ? C.windowTabs.runs : C.windowTabs.screen;
   const subLabel = (() => {
-    if (task === null) return props.remote ? "只读观察" : "本机会话";
+    if (task === null) return props.remote ? C.observe : C.desktopLocalStatus;
+    const activeLabel = active !== null ? tabLabel(active) : C.operationDisplay;
     if (props.remote) {
-      if (plan !== null) return `${tabLabel(focusedWindow)} · 只读观察 · ${C.stepOf(plan.handled, plan.total)}`;
-      if (view !== null) return `${tabLabel(focusedWindow)} · 只读观察 · ${C.callsExecuted(view.executedCalls)}`;
-      return `${tabLabel(focusedWindow)} · 只读观察`;
+      if (plan !== null) return `${activeLabel} · ${C.observe} · ${C.stepOf(plan.handled, plan.total)}`;
+      if (view !== null) return `${activeLabel} · ${C.observe} · ${C.callsExecuted(view.executedCalls)}`;
+      return `${activeLabel} · ${C.observe}`;
     }
-    if (plan !== null) return `${tabLabel(focusedWindow)} · ${C.stepOf(plan.handled, plan.total)}`;
-    if (view !== null) return `${tabLabel(focusedWindow)} · ${C.callsExecuted(view.executedCalls)}`;
-    return tabLabel(focusedWindow);
+    if (plan !== null) return `${activeLabel} · ${C.stepOf(plan.handled, plan.total)}`;
+    if (view !== null) return `${activeLabel} · ${C.callsExecuted(view.executedCalls)}`;
+    return activeLabel;
   })();
 
   // Observation slots (read-only).
@@ -1354,6 +1739,7 @@ function DStage(props: DWorkbenchProps) {
       })
     : null;
   const terminalOrdinal = terminalPrimary?.ordinal ?? 1;
+  const terminalSessions = observeSessions(observation.ready, "terminal").length;
   const terminalCommand = dTerminalTitleCommand(task, pendingApprovals);
   const browserTitle = task !== null ? dBrowserTitle(task) : "";
   const address = task !== null ? dBrowserAddress(task) : { host: "", path: "", page: "" };
@@ -1385,13 +1771,12 @@ function DStage(props: DWorkbenchProps) {
   const elapsedText = task !== null
     ? aiElapsedClock(aiElapsedMs(task.startedAtMs, task.state === "running" ? nowMs : task.endedAtMs ?? nowMs))
     : "";
-  const browserLabel = task !== null ? (browserSlot?.ended === true ? `${C.observeBrowser} · ${C.sessionEnded}` : C.observeBrowser) : undefined;
-  const terminalReadOnly = task !== null && !handedOver;
-  const terminalLabel = terminalReadOnly ? C.observeTerminal(terminalOrdinal) : C.terminalSession(terminalOrdinal);
-  const terminalInteractive = (task === null || handedOver) && props.interactiveTerminal !== null;
+  const browserReadOnly = !(handedOver && props.interactiveBrowser !== null);
+  const terminalReadOnly = task !== null ? !(handedOver && props.interactiveTerminal !== null) : false;
   const browserInteractive = handedOver && props.interactiveBrowser !== null;
+  const terminalInteractive = (task === null || handedOver) && props.interactiveTerminal !== null;
 
-  const browserPage = (() => {
+  const browserBody = (() => {
     if (browserInteractive) {
       return (
         <div className="page obs-page interactive-page" data-lf-interactive="browser">
@@ -1399,36 +1784,16 @@ function DStage(props: DWorkbenchProps) {
         </div>
       );
     }
-    if (task === null) {
-      if (props.remote) {
-        return (
-          <div className="page obs-page" data-lf-obs="browser" data-lf-obs-placeholder-kind="remote">
-            <ObsPlaceholder
-              title={C.observe}
-              note="此机器当前没有 AI 任务 · 有任务时这里显示远程 Browser 只读观察画面"
-            />
-          </div>
-        );
-      }
-      return (
-        <div className="page obs-page" data-lf-obs="browser" data-lf-obs-placeholder-kind="empty">
-          <ObsPlaceholder
-            title={C.noFrame}
-            note="当前没有 AI 任务 · 等待 AI 接入后显示只读观察画面"
-            action={<button type="button" className="obs-retry" data-lf-browser-access="true" onClick={props.onOpenMCP}>{C.viewAccess}</button>}
-          />
-        </div>
-      );
-    }
+    if (task === null) return null;
     if (browserSlot !== null && browserSlot.frame !== null && browserSlot.frame.frame !== null && browserSlot.frame.frame.format === "image" && browserSlot.frame.frame.data !== undefined) {
       const body = browserSlot.frame.frame;
       const src = `data:${body.mime ?? "image/png"};base64,${body.data ?? ""}`;
       return (
         <div className="page obs-page" data-lf-obs="browser" data-lf-obs-frame="image" data-lf-obs-session={browserPrimary?.sessionId ?? ""}>
-          <div className="obs-badges" data-lf-observe-label="true"><i aria-hidden="true" />{C.observeBrowser} · 不接受输入</div>
-          <img className="obs-frame" src={src} alt={`${C.observeBrowser} 画面`} draggable={false} />
+          <div className="obs-badges" data-lf-observe-label="true"><i aria-hidden="true" />{C.observeBrowser} · {C.observeNoInput}</div>
+          <img className="obs-frame" src={src} alt={`${C.observeBrowser}`} draggable={false} />
           <span className="obs-status" data-lf-obs-updated="true">
-            {browserSlot.note !== null ? `${browserSlot.note} · ` : ""}更新于 {dClockSeconds(browserSlot.frame.atMs ?? observation.updatedAtMs)}
+            {browserSlot.note !== null ? `${browserSlot.note} · ` : ""}{dClockSeconds(browserSlot.frame.atMs ?? observation.updatedAtMs)}
           </span>
         </div>
       );
@@ -1438,7 +1803,7 @@ function DStage(props: DWorkbenchProps) {
       <div className="page obs-page" data-lf-obs="browser" data-lf-obs-placeholder-kind={ph.kind}>
         <ObsPlaceholder
           title={ph.title}
-          note={ph.note}
+          note={props.remote ? `${C.observe} · ${C.remoteListPending}` : ph.note}
           retry={ph.kind === "error" || ph.kind === "unavailable" ? props.onObserveRetry : undefined}
         />
       </div>
@@ -1446,22 +1811,22 @@ function DStage(props: DWorkbenchProps) {
   })();
 
   const terminalBody = (() => {
+    if (task === null) {
+      if (props.interactiveTerminal !== null) {
+        return (
+          <div className="lf-win-body" data-lf-interactive="terminal">
+            {props.interactiveTerminal}
+          </div>
+        );
+      }
+      return <div className="term-body" data-lf-obs="terminal" data-lf-obs-placeholder-kind="empty"><ObsPlaceholder dark title={C.localTerminalTitle} note={C.emptyHint} /></div>;
+    }
     if (terminalInteractive) {
       return (
         <div className="lf-win-body" data-lf-interactive="terminal">
           {props.interactiveTerminal}
         </div>
       );
-    }
-    if (task === null) {
-      if (props.remote) {
-        return (
-          <div className="term-body" data-lf-obs="terminal" data-lf-obs-placeholder-kind="remote">
-            <ObsPlaceholder dark title={C.observe} note="此机器当前没有 AI 任务 · 有任务时这里显示远程 Terminal 只读观察画面" />
-          </div>
-        );
-      }
-      return null;
     }
     if (terminalSlot !== null && terminalSlot.frame !== null && terminalSlot.frame.frame !== null && terminalSlot.frame.frame.format !== "image") {
       const frame = terminalSlot.frame.frame;
@@ -1470,7 +1835,7 @@ function DStage(props: DWorkbenchProps) {
         <>
           <div className="obs-caption" data-lf-observe-label="true">
             <b>{C.observeTerminal(terminalOrdinal)}</b>
-            <span>{terminalSlot.note !== null ? `${terminalSlot.note} · ` : ""}更新于 {dClockSeconds(terminalSlot.frame.atMs ?? observation.updatedAtMs)}</span>
+            <span>{terminalSlot.note !== null ? `${terminalSlot.note} · ` : ""}{dClockSeconds(terminalSlot.frame.atMs ?? observation.updatedAtMs)}</span>
           </div>
           <div className="term-body" data-lf-obs="terminal" data-lf-obs-frame="text">
             {text !== "" ? <TerminalLines text={text} /> : (
@@ -1486,182 +1851,232 @@ function DStage(props: DWorkbenchProps) {
         <ObsPlaceholder
           dark
           title={ph.title}
-          note={ph.note}
+          note={props.remote ? `${C.observe} · ${C.remoteListPending}` : ph.note}
           retry={ph.kind === "error" || ph.kind === "unavailable" ? props.onObserveRetry : undefined}
         />
       </div>
     );
   })();
 
-  const missionStepText = task === null
-    ? "本机会话"
-    : plan !== null
-      ? C.stepOf(plan.handled, plan.total)
-      : view !== null
-        ? C.callsExecuted(view.executedCalls)
-      : "";
-
-  const remoteRunFrames = props.remote ? Object.values(observation.frames).filter((frame) => frame.kind === "run" || frame.kind === "runs") : [];
+  const remoteRunFrames = task !== null && props.remote ? Object.values(observation.frames).filter((frame) => frame.kind === "run" || frame.kind === "runs") : [];
   const remoteRunsBody = remoteRunFrames.length > 0 ? (
     <>
       <div className="obs-caption" data-lf-observe-label="true">
         <b>{C.observe} · Runs</b>
-        <span>更新于 {dClockSeconds(remoteRunFrames[remoteRunFrames.length - 1]?.atMs ?? observation.updatedAtMs)}</span>
+        <span>{dClockSeconds(remoteRunFrames[remoteRunFrames.length - 1]?.atMs ?? observation.updatedAtMs)}</span>
       </div>
       <div className="term-body" data-lf-obs="runs" data-lf-obs-frame="run">
-        <TerminalLines text={remoteRunFrames.map((frame) => frame.frame?.tail ?? frame.frame?.text ?? "").filter((text) => text !== "").join("\n") || "等待运行输出"} />
+        <TerminalLines text={remoteRunFrames.map((frame) => frame.frame?.tail ?? frame.frame?.text ?? "").filter((text) => text !== "").join("\n") || C.waitingFrame} />
       </div>
     </>
   ) : (
-    <ObsPlaceholder title={C.observe} note="远程 Runs 以只读观察显示；当前没有运行画面。暂停、接管与结束只在目标机器本机页面操作。" />
+    <ObsPlaceholder title={C.runsWindow} note={C.observeNoInput} />
   );
 
-  const filesWin = focusedWindow === "files" ? (
-    <div className="win files-win focus-win" data-lf-window="files" role="region" aria-label={C.filesWindow}>
-      <div className="winbar">
-        <Lights />
-        <div className="win-title">Files <span className="dim">— {props.remote ? "远程只读" : "本机文件"}</span></div>
-        <div className="wtools"><span className="wpill">Files</span></div>
-      </div>
-      <div className="lf-win-body" data-lf-embedded="files">
-        {props.remote
-          ? <ObsPlaceholder title="Files" note="远程机器不提供 Files 只读观察；只读观察覆盖 Terminal、Browser 与 Runs。" />
-          : (props.embeddedFiles ?? <ObsPlaceholder title="Files" note="正在读取本机文件…" />)}
-      </div>
-    </div>
-  ) : null;
-  const runsWin = focusedWindow === "runs" ? (
-    <div className="win runs-win focus-win" data-lf-window="runs" role="region" aria-label={C.runsWindow}>
-      <div className="winbar">
-        <Lights />
-        <div className="win-title">{C.runsWindow} <span className="dim">— {props.remote ? "远程只读观察" : "本机运行"}</span></div>
-        <div className="wtools"><span className="wpill">{C.runsWindow}</span></div>
-      </div>
-      <div className="lf-win-body" data-lf-embedded="runs">
-        {props.remote
-          ? remoteRunsBody
-          : (props.embeddedRuns ?? <ObsPlaceholder title={C.runsWindow} note="正在读取运行记录…" />)}
-      </div>
-    </div>
-  ) : null;
-  const screenWin = focusedWindow === "screen" ? (
-    <div className="win screen-win focus-win" data-lf-window="screen" role="region" aria-label={C.screenWindow}>
-      <div className="winbar">
-        <Lights />
-        <div className="win-title">{C.screenWindow} <span className="dim">— {props.remote ? "远程只读" : "本机屏幕"}</span></div>
-        <div className="wtools"><span className="wpill">{C.screenWindow}</span></div>
-      </div>
-      <div className="lf-win-body" data-lf-embedded="screen">
-        {props.remote
-          ? <ObsPlaceholder title={C.screenWindow} note="远程机器不提供 Screen 只读观察；只读观察覆盖 Terminal、Browser 与 Runs。" />
-          : (props.embeddedScreen ?? <ObsPlaceholder title={C.screenWindow} note="正在读取本机屏幕…" />)}
-      </div>
-    </div>
-  ) : null;
+  const filesBody = props.remote
+    ? <ObsPlaceholder title={C.filesWindow} note={C.remoteReadOnly} />
+    : (props.embeddedFiles ?? <ObsPlaceholder title={C.filesWindow} note={C.loading} />);
+  const runsBody = task !== null && props.remote
+    ? remoteRunsBody
+    : (props.embeddedRuns ?? <ObsPlaceholder title={C.runsWindow} note={C.loading} />);
+  const screenBody = props.remote
+    ? <ObsPlaceholder title={C.screenWindow} note={C.remoteReadOnly} />
+    : (props.embeddedScreen ?? <ObsPlaceholder title={C.screenWindow} note={C.loading} />);
+
+  const windowTitle = (kind: AiWindowKind): ReactNode => {
+    if (kind === "browser") {
+      return (<>{C.browserSession} {browserTitle !== "" && <span className="dim">— {browserTitle}</span>}</>);
+    }
+    if (kind === "terminal") {
+      if (task === null) return (<>{C.localTerminalTitle}</>);
+      return (<>{C.terminalSession(terminalOrdinal)} {terminalCommand !== null && <span className="dim">— {terminalCommand}</span>}</>);
+    }
+    if (kind === "files") return task === null ? (<>{C.localFilesTitle}</>) : (<>{C.filesWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);
+    if (kind === "runs") return task === null ? (<>{C.localRunsTitle}</>) : (<>{C.runsWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);
+    return task === null ? (<>{C.localScreenTitle}</>) : (<>{C.screenWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);
+  };
+
+  const windowAria = (kind: AiWindowKind): string => {
+    if (kind === "browser") return C.browserSession;
+    if (kind === "terminal") return task === null ? C.localTerminalTitle : C.terminalSession(terminalOrdinal);
+    if (kind === "files") return C.filesWindow;
+    if (kind === "runs") return C.runsWindow;
+    return C.screenWindow;
+  };
+
+  const windowNode = (kind: AiWindowKind): ReactNode => {
+    const pill = kind === "browser" ? browserPill : kind === "terminal" ? terminalPill : null;
+    const children = (() => {
+      if (kind === "browser") {
+        return (
+          <>
+            <div className="bbar">
+              <span className="bn" aria-hidden="true">←</span>
+              <span className="bn dim" aria-hidden="true">→</span>
+              <span className="bn" aria-hidden="true">⟳</span>
+              <div className="urlbar">
+                <IconLock />
+                {address.host !== "" ? (
+                  <>
+                    <span className="u">{address.host}</span>
+                    <span className="upath">{address.path}</span>
+                  </>
+                ) : (
+                  <span className="u">{task === null ? C.localTag : C.waitingFrame}</span>
+                )}
+                <span className="uai">AI</span>
+              </div>
+              <div className="bavatar" aria-hidden="true" />
+            </div>
+            {browserBody}
+          </>
+        );
+      }
+      if (kind === "terminal") {
+        return (
+          <>
+            {terminalBody}
+            {task !== null && terminalApproval !== null && !handedOver && (
+              <div className="term-approve" data-lf-term-approve="true">
+                <b>{C.pendingTag}</b> · {C.approvalWaitingHint}
+              </div>
+            )}
+          </>
+        );
+      }
+      return <div className="lf-win-body" data-lf-embedded={kind}>{kind === "files" ? filesBody : kind === "runs" ? runsBody : screenBody}</div>;
+    })();
+    return (
+      <DWindowFrame
+        key={kind}
+        kind={kind}
+        title={windowTitle(kind)}
+        ariaLabel={windowAria(kind)}
+        pill={pill}
+        readOnly={kind === "browser" ? browserReadOnly : kind === "terminal" ? terminalReadOnly : props.remote}
+        active={active === kind}
+        maximized={isMaximized(kind)}
+        offset={offsetFor(kind)}
+        zIndex={zIndexFor(kind)}
+        onFocus={activate}
+        onClose={closeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximize}
+        onOffset={setWindowOffset}
+      >
+        {children}
+      </DWindowFrame>
+    );
+  };
+
+  const idle = (() => {
+    if (visible.length > 0) return null;
+    const available = task !== null ? aiWindows.length > 0 : false;
+    if (task === null) {
+      if (props.remote) {
+        return <DIdleCard title={C.desktopRemoteIdleTitle} body={C.desktopRemoteIdleBody} />;
+      }
+      return (
+        <DIdleCard
+          title={C.desktopIdleTitle}
+          body={C.desktopIdleBody}
+          action={<button type="button" className="desk-idle-btn" data-lf-browser-access="true" onClick={props.onOpenMCP}>{C.viewAccess}</button>}
+          hint={localApps.length > 0 ? C.desktopIdleLocalHint : undefined}
+        />
+      );
+    }
+    if (available) {
+      return <DIdleCard title={C.desktopHiddenTitle} body={C.desktopHiddenBody} />;
+    }
+    if (task.state === "completed" || task.state === "aborted" || task.state === "expired") {
+      return <DIdleCard title={C.desktopEndedTitle} body={C.desktopEndedBody} />;
+    }
+    return <DIdleCard title={C.desktopWaitingTitle} body={C.desktopWaitingBody} />;
+  })();
 
   const dockPending = pendingApprovals.filter((approval) => approval.state === "pending" && approval.tool.startsWith("terminal.")).length;
-  const terminalSessions = observeSessions(observation.ready, "terminal").length;
   const dockBadge = dockPending > 0 ? dockPending : terminalSessions > 0 ? terminalSessions : 0;
+  const dockLabelFor = (kind: AiWindowKind): string => {
+    if (task === null) {
+      if (kind === "terminal") return C.dockLocalTerminal;
+      if (kind === "files") return C.dockLocalFiles;
+      if (kind === "runs") return C.dockLocalRuns;
+      return C.dockLocalScreen;
+    }
+    if (kind === "browser") return C.dockBrowser;
+    if (kind === "terminal") return C.dockTerminal;
+    if (kind === "files") return C.dockFiles;
+    if (kind === "runs") return C.dockRuns;
+    return C.dockScreen;
+  };
+  const dockClassFor = (kind: AiWindowKind): string => (kind === "screen" ? "preview" : kind);
 
-  const missionCard = (() => {
-    if (!props.missionOpen) return null;
-    const mSlot = browserSlot;
-    const mPeer = terminalSlot;
-    return (
-      <div className="mc-overlay" data-lf-mission="true" role="region" aria-label={C.windowOverview}>
-        <div className="mc-head">
-          <div className="mc-title">
-            {C.windowOverview}
-            <kbd>Esc</kbd>
-          </div>
-          <div className="mc-sub">
-            AI 当前操作：{task !== null ? tabLabel(focusedWindow) : "本机"} · {missionStepText}
-          </div>
+  const missionStepText = task === null
+    ? C.desktopLocalStatus
+    : plan !== null
+      ? C.stepOf(plan.handled, plan.total)
+      : view !== null
+        ? C.callsExecuted(view.executedCalls)
+        : C.operationDisplay;
+
+  const missionCard = props.missionOpen && task !== null ? (
+    <div className="mc-overlay" data-lf-mission="true" role="region" aria-label={C.windowOverview}>
+      <div className="mc-head">
+        <div className="mc-title">
+          {C.windowOverview}
+          <kbd>Esc</kbd>
         </div>
-        <button type="button" className="mc-close" data-lf-mission-close="true" aria-label="关闭窗口总览" onClick={props.onCloseMission}>×</button>
-        <div className="mc-grid">
-          <button
-            type="button"
-            className="mccard mc-browser mc-card sel"
-            data-lf-mission-card="browser"
-            onClick={() => { props.onFocusWindow("browser"); props.onCloseMission(); }}
-          >
-            <div className="mc-label">
-              <span className="l">浏览器会话 <span className="dim">{C.windowTabs.browser} · {browserTitle || "等待画面"}</span></span>
-              <span className="ai-dot"><i />{handedOver ? C.youTookOver : C.aiActive}</span>
-            </div>
-            <div className="mini-page">
-              {mSlot !== null && mSlot.frame !== null && mSlot.frame.frame !== null && mSlot.frame.frame.format === "image" && mSlot.frame.frame.data !== undefined ? (
-                <img src={`data:${mSlot.frame.frame.mime ?? "image/png"};base64,${mSlot.frame.frame.data}`} alt="" draggable={false} />
-              ) : (
-                <div className="mc-mini-empty">{mSlot?.placeholder?.title ?? C.noFrame}</div>
-              )}
-            </div>
-          </button>
-          <div className="mc-col">
-            <button
-              type="button"
-              className="mccard mc-card"
-              data-lf-mission-card="terminal"
-              onClick={() => { props.onFocusWindow("terminal"); props.onCloseMission(); }}
-            >
-              <div className="mc-label">
-                <span className="l">{C.terminalSession(terminalOrdinal)} <span className="dim">{C.windowTabs.terminal}{terminalCommand !== null ? ` · ${terminalCommand}` : ""}</span></span>
-                <span className="ai-dot"><i />{handedOver ? C.youTookOver : paused ? C.aiPaused : C.aiActive}</span>
-              </div>
-              {mPeer !== null && mPeer.frame !== null && mPeer.frame.frame !== null && mPeer.frame.frame.format !== "image" ? (
-                <div className="mc-term-body">
-                  {(() => {
-                    const raw = (mPeer.frame.frame.text ?? mPeer.frame.frame.tail ?? "").replace(/\r/g, "").split("\n").filter((line, idx, arr) => !(line === "" && idx === arr.length - 1));
-                    const lines = raw.slice(-11);
-                    return lines.map((line, index) => (
-                      <div className={`tline${line.length > 50 ? " wrap" : ""}`} key={index}>
-                        {dTerminalSegments(line).map((segment, segIndex) => (
-                          <span key={segIndex} className={segment.cls}>{segment.text}</span>
-                        ))}
-                      </div>
-                    ));
-                  })()}
-                </div>
-              ) : terminalInteractive ? (
-                <div className="mc-mini-empty">{C.youTookOver}</div>
-              ) : (
-                <div className="mc-mini-empty">{mPeer?.placeholder?.title ?? C.waitingFrame}</div>
-              )}
-            </button>
-            <button
-              type="button"
-              className="mccard mc-card"
-              data-lf-mission-card="files"
-              onClick={() => { props.onFocusWindow("files"); props.onCloseMission(); }}
-            >
-              <div className="mc-label">
-                <span className="l">{C.filesWindow} <span className="dim">本机文件 · 只读</span></span>
-                <span className="ai-dot"><i />{C.observe}</span>
-              </div>
-              <div className="mc-files">
-                {(() => {
-                  const fileCalls = view?.cards.filter((call) => call.window === "files") ?? [];
-                  if (fileCalls.length === 0) {
-                    return <div className="row"><span className="dim">本会话还没有文件调用</span><span className="dim">只读</span></div>;
-                  }
-                  return fileCalls.slice(-6).map((call) => (
-                    <div className="row" key={call.trace}>
-                      <span>{dCallMeta(call)}</span>
-                      <span className="dim">{call.tool.split(".").slice(1).join(".") || call.tool}</span>
-                    </div>
-                  ));
-                })()}
-              </div>
-            </button>
-          </div>
-          <div className="mc-note">
-            <span className="pill"><i aria-hidden="true" />窗口内容来自真实观察流，不是静态截图{browserSlot?.frame !== null && browserSlot?.frame !== undefined ? " · 更新于 " + dClockSeconds(browserSlot.frame.atMs) : ""}</span>
-          </div>
+        <div className="mc-sub">
+          {C.aiMode}: {active !== null ? tabLabel(active) : C.operationDisplay} · {missionStepText}
         </div>
       </div>
-    );
-  })();
+      <button type="button" className="mc-close" data-lf-mission-close="true" aria-label={C.closeWindow} onClick={props.onCloseMission}>×</button>
+      <div className="mc-grid mc-desktop-grid">
+        {aiWindows.length === 0 ? (
+          <div className="mc-empty">{C.noWindowOverview}</div>
+        ) : aiWindows.map((kind) => {
+          const open = openAi.includes(kind);
+          const visibleNow = visibleAi.includes(kind);
+          const stateText = visibleNow ? C.windowOpen : open ? C.windowMinimized : C.windowClosed;
+          return (
+            <button
+              key={kind}
+              type="button"
+              className={"mccard d-mc-card" + (active === kind ? " sel" : "")}
+              data-lf-mission-card={kind}
+              data-lf-mission-open={visibleNow ? "true" : "false"}
+              onClick={() => {
+                openOrFocus(kind);
+                props.onCloseMission();
+              }}
+            >
+              <div className="mc-label">
+                <span className="l">
+                  <DDesktopIcon kind={kind} />
+                  {windowTitle(kind)}
+                </span>
+                <span className="ai-dot"><i />{stateText}</span>
+              </div>
+              <div className="d-mc-preview">
+                {kind === "browser" && browserSlot?.frame?.frame?.format === "image" && browserSlot.frame.frame.data !== undefined ? (
+                  <img src={`data:${browserSlot.frame.frame.mime ?? "image/png"};base64,${browserSlot.frame.frame.data}`} alt="" draggable={false} />
+                ) : kind === "terminal" && terminalSlot?.frame?.frame?.format !== "image" && (terminalSlot?.frame?.frame?.text ?? terminalSlot?.frame?.frame?.tail ?? "") !== "" ? (
+                  <TerminalLines text={terminalSlot?.frame?.frame?.text ?? terminalSlot?.frame?.frame?.tail ?? ""} limit={7} />
+                ) : (
+                  <span className="d-mc-empty">{C.windowPreview}</span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <div className="mc-note">
+        <span className="pill"><i aria-hidden="true" />{C.windowOverviewNote}</span>
+      </div>
+    </div>
+  ) : null;
+
+  const showMissionButton = task !== null && aiWindows.length > 0;
 
   return (
     <main className="stagewrap" data-lf-stage="true">
@@ -1670,211 +2085,105 @@ function DStage(props: DWorkbenchProps) {
           <span className="sb-title">{C.operationDisplay}</span>
           <span className="sb-sub" data-lf-stage-sub="true">{subLabel}</span>
         </div>
-        <div className="win-tabs" role="tablist" aria-label={C.windowTabsLabel}>
-          {order
-            .filter((window) => props.windowTabs.includes(window))
-            .map((window) => (
+        {task !== null && aiWindows.length > 0 && (
+          <div className="win-tabs" role="tablist" aria-label={C.windowTabsLabel}>
+            {DESKTOP_WINDOW_ORDER.filter((window) => aiWindows.includes(window)).map((window) => (
               <button
                 key={window}
                 type="button"
                 role="tab"
-                aria-selected={focusedWindow === window}
-                className={"wtab" + (focusedWindow === window ? " on" : "")}
+                aria-selected={active === window}
+                className={"wtab" + (active === window ? " on" : "")}
                 data-lf-window-tab={window}
-                data-lf-window-tab-active={focusedWindow === window ? "true" : "false"}
-                onClick={() => props.onFocusWindow(window)}
+                data-lf-window-tab-active={active === window ? "true" : "false"}
+                data-lf-window-tab-open={openAi.includes(window) ? "true" : "false"}
+                onClick={() => openOrFocus(window)}
               >
-                {window === "browser" ? <IconBrowser /> : window === "terminal" ? <IconTerminal /> : window === "files" ? <IconFolder /> : <IconGrid />}
+                <DDesktopIcon kind={window} />
                 {tabLabel(window)}
                 <i className="dot" aria-hidden="true" />
               </button>
             ))}
-        </div>
+          </div>
+        )}
         <div className="sb-right">
-          <button
-            type="button"
-            className="follow"
-            role="switch"
-            aria-checked={props.follow}
-            aria-label={C.followAi}
-            data-lf-follow="true"
-            data-lf-follow-on={props.follow ? "true" : "false"}
-            onClick={props.onToggleFollow}
-          >
-            <i className="switch" aria-hidden="true" />
-            {C.followAi}
-          </button>
-          <button type="button" className="iconbtn" data-lf-mission-open="true" aria-label={C.windowOverview} title={C.windowOverview} onClick={props.onOpenMission}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" width="15" height="15" aria-hidden="true">
-              <path d="M9 4H5a1 1 0 0 0-1 1v4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4M15 20h4a1 1 0 0 0 1-1v-4" strokeLinecap="round" />
-            </svg>
-          </button>
+          {task !== null && (
+            <button
+              type="button"
+              className="follow"
+              role="switch"
+              aria-checked={props.follow}
+              aria-label={C.followAi}
+              data-lf-follow="true"
+              data-lf-follow-on={props.follow ? "true" : "false"}
+              onClick={props.onToggleFollow}
+            >
+              <i className="switch" aria-hidden="true" />
+              {C.followAi}
+            </button>
+          )}
+          {showMissionButton && (
+            <button type="button" className="iconbtn" data-lf-mission-open="true" aria-label={C.windowOverview} title={C.windowOverview} onClick={props.onOpenMission}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" width="15" height="15" aria-hidden="true">
+                <path d="M9 4H5a1 1 0 0 0-1 1v4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4M15 20h4a1 1 0 0 0 1-1v-4" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
 
       <div className={"stage" + (props.missionOpen ? " mission-open" : "")} data-lf-stage-surface="true">
-        <div className="menubar" aria-hidden="true">
-          <div className="mbar-l">
-            <span className="m-logo"><img className="smark" src={logoUrl} alt="" width={17} height={17} /></span>
-            <b>Browser</b>
-            <span className="mlink">File</span>
-            <span className="mlink">Edit</span>
-            <span className="mlink">View</span>
-            <span className="mlink">History</span>
-            <span className="mlink">Bookmarks</span>
-          </div>
-          <div className="mbar-r">
-            <span className="aipill">
-              <i />
-              {task === null ? (props.remote ? "只读观察" : "本机会话") : handedOver ? C.youTookOver : task.state !== "running" ? C.taskState[task.state] : props.remote ? C.observe : paused ? C.aiPaused : C.aiControl}
-            </span>
-            <span className="kbdhint">⌘1–3 切换窗口</span>
-            <span className="mbar-ico">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 9a12 12 0 0 1 16 0M7 12.5a8 8 0 0 1 10 0M10 16a4 4 0 0 1 4 0" strokeLinecap="round" /><circle cx="12" cy="19" r="1" fill="currentColor" /></svg>
-            </span>
-            <span className="mbar-ico">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="2.5" y="7" width="17" height="10" rx="2.2" /><path d="M21 10.5v3" strokeLinecap="round" /><rect x="5" y="9.5" width="10" height="5" rx="1" fill="currentColor" stroke="none" /></svg>
-            </span>
-            <span className="mtime">{dClockMinutes(frameNow)}</span>
-          </div>
-        </div>
-
-        <button type="button" className="switch-hint" data-lf-mission-hint="true" onClick={props.onOpenMission}>
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" strokeLinecap="round" /></svg>
-          {C.windowOverview} <kbd>⌘Tab</kbd>
-        </button>
-
-        <div
-          className={"win browser-win" + (focusedWindow === "browser" ? " focus-win" : "")}
-          data-lf-window="browser"
-          role="group"
-          aria-label={browserLabel ?? C.browserSession}
-          data-lf-readonly={browserInteractive ? "false" : "true"}
-        >
-          <div className="winbar">
-            <Lights />
-            <div className="win-title">
-              {C.browserSession} {browserTitle !== "" && <span className="dim">— {browserTitle}</span>}
-            </div>
-            <div className="wtools">{browserPill !== null && <span className={`wpill ${browserPill.cls}`} data-lf-win-pill="browser">{browserPill.text}</span>}</div>
-          </div>
-          <div className="bbar">
-            <span className="bn" aria-hidden="true">←</span>
-            <span className="bn dim" aria-hidden="true">→</span>
-            <span className="bn" aria-hidden="true">⟳</span>
-            <div className="urlbar">
-              <IconLock />
-              {address.host !== "" ? (
-                <>
-                  <span className="u">{address.host}</span>
-                  <span className="upath">{address.path}</span>
-                </>
-              ) : (
-                <span className="u">{task === null ? "本机" : "等待观察画面"}</span>
-              )}
-              <span className="uai">AI</span>
-            </div>
-            <div className="bavatar" aria-hidden="true" />
-          </div>
-          {browserPage}
-        </div>
-
-        <div
-          className={"win terminal-win" + (focusedWindow === "terminal" || focusedWindow === "screen" || focusedWindow === "runs" ? " focus-win" : "") + (terminalApproval !== null && task !== null && !handedOver ? " has-approve" : "")}
-          data-lf-window="terminal"
-          role="group"
-          aria-label={terminalLabel}
-          data-lf-readonly={terminalReadOnly ? "true" : "false"}
-        >
-          <div className="winbar">
-            <Lights />
-            <div className="win-title">
-              {C.terminalSession(terminalOrdinal)} {terminalCommand !== null && <span className="dim">— {terminalCommand}</span>}
-              {task === null && <span className="dim">— 本机</span>}
-            </div>
-            <div className="wtools">{terminalPill !== null && <span className={`wpill ${terminalPill.cls}`} data-lf-win-pill="terminal">{terminalPill.text}</span>}</div>
-          </div>
-          {terminalBody}
-          {terminalApproval !== null && task !== null && !handedOver && (
-            <div className="term-approve" data-lf-term-approve="true">
-              <b>{C.pendingTag}</b> · {C.approvalWaitingHint}
-            </div>
-          )}
-        </div>
-
-        {filesWin}
-        {runsWin}
-        {screenWin}
+        {idle}
+        {visible.map((kind) => windowNode(kind))}
         {missionCard}
 
-        <div className="dock" data-lf-dock="true" data-lf-dock-active={focusedWindow} role="toolbar" aria-label={C.dockLabel}>
-          <button
-            type="button"
-            className={"dicon browser" + (focusedWindow === "browser" ? " active" : "")}
-            data-lf-dock-btn="browser"
-            aria-label={C.dockBrowser}
-            aria-pressed={focusedWindow === "browser"}
-            onClick={() => props.onFocusWindow("browser")}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><circle cx="12" cy="12" r="8.6" /><path d="M3.5 12h17M12 3.4c2.5 2.5 3.9 5.4 3.9 8.6s-1.4 6.1-3.9 8.6c-2.5-2.5-3.9-5.4-3.9-8.6S9.5 5.9 12 3.4z" /></svg>
-            <span className="dot" aria-hidden="true" />
-            <span className="tip">{C.dockBrowser}</span>
-          </button>
-          <button
-            type="button"
-            className={"dicon terminal" + (focusedWindow === "terminal" ? " active" : "")}
-            data-lf-dock-btn="terminal"
-            aria-label={C.dockTerminal}
-            aria-pressed={focusedWindow === "terminal"}
-            onClick={() => props.onFocusWindow("terminal")}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" stroke="none" /><path d="M7 9l3 3-3 3M12.5 15H17" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            {dockBadge > 0 && <span className="num" data-lf-dock-badge="true">{dockBadge}</span>}
-            <span className="tip">{C.dockTerminal}</span>
-          </button>
-          <button
-            type="button"
-            className={"dicon files" + (focusedWindow === "files" ? " active" : "")}
-            data-lf-dock-btn="files"
-            aria-label={C.dockFiles}
-            aria-pressed={focusedWindow === "files"}
-            onClick={() => props.onFocusWindow("files")}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.4H18a2.5 2.5 0 0 1 2.5 2.5v6.6A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5V7.5z" strokeLinejoin="round" /></svg>
-            <span className="tip">{C.dockFiles}</span>
-          </button>
-          <button
-            type="button"
-            className={"dicon preview" + (focusedWindow === "screen" ? " active" : "")}
-            data-lf-dock-btn="screen"
-            aria-label={C.dockScreen}
-            aria-pressed={focusedWindow === "screen"}
-            onClick={() => props.onFocusWindow("screen")}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.4" /><circle cx="9" cy="10" r="1.6" fill="currentColor" stroke="none" /><path d="M5 17l4.5-4 3.2 2.8L16 12l3 3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            <span className="tip">{C.dockScreen}</span>
-          </button>
-          <span className="dsep" aria-hidden="true" />
-          <button
-            type="button"
-            className={"dicon mission" + (props.missionOpen ? " active" : "")}
-            data-lf-dock-btn="mission"
-            aria-label={C.dockMission}
-            aria-pressed={props.missionOpen}
-            onClick={props.onOpenMission}
-          >
-            <IconMission />
-            <span className="tip">{C.dockMission}</span>
-          </button>
-        </div>
+        {dockApps.length > 0 && (
+          <div className="dock" data-lf-dock="true" data-lf-dock-active={active ?? ""} data-lf-dock-mode={task === null ? "local" : "ai"} role="toolbar" aria-label={C.dockLabel}>
+            {dockApps.map((kind) => {
+              const isOpen = task !== null ? openAi.includes(kind) : openLocal.has(kind);
+              const isActive = active === kind;
+              const badge = task !== null && kind === "terminal" ? dockBadge : 0;
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`dicon ${dockClassFor(kind)}${isOpen ? " open" : ""}${isActive ? " active" : ""}`}
+                  data-lf-dock-btn={kind}
+                  aria-label={dockLabelFor(kind)}
+                  aria-pressed={isActive}
+                  onClick={() => openOrFocus(kind)}
+                >
+                  <DDesktopIcon kind={kind} />
+                  <span className="dot" aria-hidden="true" />
+                  {badge > 0 && <span className="num" data-lf-dock-badge="true">{badge}</span>}
+                  <span className="tip">{dockLabelFor(kind)}</span>
+                </button>
+              );
+            })}
+            {task !== null && aiWindows.length > 0 && (
+              <>
+                <span className="dsep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={"dicon mission" + (props.missionOpen ? " active" : "")}
+                  data-lf-dock-btn="mission"
+                  aria-label={C.dockMission}
+                  aria-pressed={props.missionOpen}
+                  onClick={props.onOpenMission}
+                >
+                  <IconMission />
+                  <span className="tip">{C.dockMission}</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="stage-caption" data-lf-stage-caption="true">
           <span className="dot" aria-hidden="true" />
           {task === null ? (
             <>
-              <b>本机会话</b>
-              <span className="sep" aria-hidden="true" />
-              <span>Terminal · 等待 AI 任务</span>
+              <b>{C.desktopLocalStatus}</b>
             </>
           ) : (
             <>
@@ -1925,14 +2234,14 @@ function DEndDialog(props: DWorkbenchProps) {
           <p>{C.endDialogNote}</p>
         </div>
         <div className="d-dialog-body">
-          <div className="d-dialog-choice" role="group" aria-label="结束方式">
+          <div className="d-dialog-choice" role="group" aria-label={C.endOutcomeLabel}>
             <button type="button" className={outcome === "completed" ? "on" : ""} data-lf-end-outcome="completed" aria-pressed={outcome === "completed"} onClick={() => setOutcome("completed")}>
               <b>{C.markCompleted}</b>
-              <span>任务按已完成收尾，记录保留</span>
+              <span>{C.endCompletedNote}</span>
             </button>
             <button type="button" className={outcome === "aborted" ? "on" : ""} data-lf-end-outcome="aborted" aria-pressed={outcome === "aborted"} onClick={() => setOutcome("aborted")}>
               <b>{C.abort}</b>
-              <span>停止后续调用并标记中止</span>
+              <span>{C.endAbortedNote}</span>
             </button>
           </div>
           <div>
@@ -1971,6 +2280,7 @@ function DEndDialog(props: DWorkbenchProps) {
 /* ── Workbench composition ───────────────────────────────────────────────────────────────── */
 
 export function DWorkbench(props: DWorkbenchProps) {
+  C = useAiCopy();
   return (
     <>
       <DTopbar {...props} />

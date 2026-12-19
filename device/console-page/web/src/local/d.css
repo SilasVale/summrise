@@ -668,6 +668,118 @@ body { overflow: hidden; }
 .d-profile-card{border:1px solid #eef0f3; border-radius:11px; padding:10px 12px; background:#fff}
 .d-profile-head{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; font-size:12px}
 .d-profile-card p{margin:0 0 6px; color:#737784; font-size:11px; line-height:1.45}
+
+/* ── Operation desktop: real window manager, idle state and window overview ─────────────── */
+.app .win{
+  box-shadow:0 18px 48px rgba(18,26,52,.24), 0 4px 12px rgba(18,26,52,.12);
+  transition:box-shadow .16s ease;
+  will-change:transform;
+}
+.app .win.is-active{
+  box-shadow:0 30px 70px rgba(18,26,52,.30), 0 8px 20px rgba(18,26,52,.14), 0 0 0 1px rgba(18,19,24,.08);
+}
+.app .win.is-dragging{transition:none; box-shadow:0 36px 84px rgba(18,26,52,.34), 0 10px 24px rgba(18,26,52,.18);}
+.app .winbar{cursor:grab; user-select:none; touch-action:none; gap:8px}
+.app .win.is-maximized .winbar,.app .win.is-maxed .winbar{cursor:default}
+.app .win.is-dragging .winbar{cursor:grabbing}
+.app .winbar .win-title{position:static; transform:none; flex:1 1 auto; min-width:0; max-width:none; text-align:center; pointer-events:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.app .approve-actions button{white-space:nowrap}
+.app .winbar .wtools{pointer-events:auto}
+.app .lights{align-items:center; gap:3px}
+.app .wbtn{appearance:none; border:0; background:transparent; padding:0; margin:0; width:19px; height:19px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:0 0 auto}
+.app .wbtn i{width:11px; height:11px; border-radius:50%; display:block; transition:transform .12s ease, filter .12s ease}
+.app .wbtn.close i{background:#ff5f57}
+.app .wbtn.min i{background:#febc2e}
+.app .wbtn.max i{background:#28c840}
+.app .wbtn:hover i{transform:scale(1.16); filter:brightness(.94)}
+.app .wbtn:active i{transform:scale(.94)}
+.app .wbtn:focus-visible{outline:2px solid #121318; outline-offset:1px}
+.app .win.is-maxed{left:0 !important; right:0 !important; top:0 !important; bottom:0 !important; width:auto !important; height:auto !important; max-width:none !important; max-height:none !important; border-radius:0 !important; transform:none !important}
+
+/* Default window placement on the desktop; dragging adds a translate offset and clamps to the stage. */
+.app .browser-win{left:28px; top:24px; width:744px; height:566px; max-width:calc(100% - 56px); max-height:calc(100% - 116px); z-index:6}
+.app .terminal-win{left:auto; right:28px; top:70px; width:368px; height:336px; max-width:calc(100% - 56px); max-height:calc(100% - 150px); z-index:4}
+.app .win.files-win{left:48px; top:40px; width:744px; height:566px; max-width:calc(100% - 72px); max-height:calc(100% - 124px); z-index:8}
+.app .win.runs-win{left:96px; top:58px; width:700px; height:536px; max-width:calc(100% - 120px); max-height:calc(100% - 140px); z-index:8}
+.app .win.screen-win{left:36px; top:32px; width:760px; height:566px; max-width:calc(100% - 64px); max-height:calc(100% - 120px); z-index:8}
+
+/* Idle state: one calm card, shown only when no operation window is visible. */
+.app .desk-idle{position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:28px 28px 96px; pointer-events:none}
+.app .desk-idle-art{position:relative; width:156px; height:106px; margin-bottom:22px; opacity:.96}
+.app .desk-idle-art .di-pane{position:absolute; display:block; border-radius:13px; border:1px solid rgba(18,19,24,.12); background:rgba(255,255,255,.78); box-shadow:0 16px 34px rgba(24,32,58,.12), inset 0 1px 0 rgba(255,255,255,.9); backdrop-filter:blur(8px)}
+.app .desk-idle-art .di-pane:before{content:''; position:absolute; left:11px; top:10px; width:30px; height:4px; border-radius:99px; background:rgba(18,19,24,.16)}
+.app .desk-idle-art .di-pane:after{content:''; position:absolute; left:11px; top:20px; right:14px; height:1px; background:rgba(18,19,24,.08)}
+.app .desk-idle-art .di-pane-a{left:2px; top:14px; width:86px; height:62px; transform:rotate(-5deg); background:rgba(255,255,255,.62)}
+.app .desk-idle-art .di-pane-b{left:42px; top:0; width:96px; height:72px; transform:rotate(2deg); background:rgba(255,255,255,.9)}
+.app .desk-idle-art .di-pane-c{left:78px; top:28px; width:68px; height:56px; transform:rotate(7deg); background:#151a22; border-color:rgba(255,255,255,.16)}
+.app .desk-idle-art .di-pane-c:before{background:#78e0a6; opacity:.8; width:22px}
+.app .desk-idle-art .di-pane-c:after{background:rgba(255,255,255,.14); right:10px}
+.app .desk-idle-art .di-cursor{position:absolute; left:88px; top:48px; width:0; height:0; border-left:7px solid #fff; border-right:5px solid transparent; border-bottom:12px solid #fff; transform:rotate(-14deg); filter:drop-shadow(0 2px 3px rgba(10,16,34,.35)); z-index:3}
+.app .desk-idle-art .di-cursor:after{content:''; position:absolute; left:2px; top:10px; width:8px; height:8px; background:#fff; transform:rotate(32deg); border-radius:0 0 1px 0}
+.app .desk-idle-title{margin:0; font-size:20px; font-weight:700; letter-spacing:-.35px; color:#16181e}
+.app .desk-idle-body{margin:9px 0 0; max-width:480px; font-size:12px; line-height:1.65; color:#5d6270; font-family:'Inter','Noto SC',system-ui,sans-serif}
+.app .desk-idle-action-row{margin-top:16px; pointer-events:auto}
+.app .desk-idle-btn{appearance:none; border:0; height:34px; padding:0 15px; border-radius:10px; background:#121318; color:#fff; font:inherit; font-family:'Inter','Noto SC',system-ui,sans-serif; font-size:11.5px; font-weight:600; cursor:pointer; box-shadow:0 8px 20px rgba(18,19,24,.2)}
+.app .desk-idle-btn:hover{background:#26282f}
+.app .desk-idle-btn:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.app .desk-idle-hint{margin:12px 0 0; max-width:440px; font-size:10.5px; line-height:1.6; color:#8a8f9b; font-family:'Inter','Noto SC',system-ui,sans-serif}
+
+/* Dock: a window is reachable after close/minimize; the dot marks open, full ink is active. */
+.app .dock{z-index:40}
+.app .dicon.open .dot{opacity:.45}
+.app .dicon.active .dot{opacity:1}
+.app .dicon.runs{background:linear-gradient(160deg,#6e7480,#353a44); color:#fff}
+.app .dicon{transition:transform .13s ease, filter .13s ease}
+.app .dicon:hover{transform:translateY(-2px); filter:brightness(1.04)}
+.app .dicon:active{transform:translateY(0) scale(.97)}
+.app .langswitch{display:inline-flex; align-items:center; gap:0; padding:2px; border:1px solid var(--line); border-radius:999px; background:#fff; height:28px; flex:0 0 auto}
+.app .langswitch button{appearance:none; border:0; background:transparent; border-radius:999px; padding:0 8px; height:22px; font:inherit; font-family:'Inter','Noto SC',system-ui,sans-serif; font-size:10px; font-weight:700; color:#737784; cursor:pointer; line-height:1}
+.app .langswitch button.on{background:#121318; color:#fff}
+.app .langswitch button:hover:not(.on){color:#121318}
+.app .langswitch button:focus-visible{outline:2px solid #121318; outline-offset:1px}
+
+/* Window overview: reflects the real AI windows, not a fixed board-2 mockup. */
+.app .mc-overlay{z-index:60; padding:42px 24px 24px; overflow:auto}
+.app .mc-grid.mc-desktop-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px; width:min(1040px,calc(100% - 32px)); align-items:stretch}
+.app .d-mc-card{display:flex; flex-direction:column; width:100%; appearance:none; border:1px solid rgba(18,19,24,.1); border-radius:14px; background:#fff; overflow:hidden; text-align:left; font:inherit; pointer-events:auto; cursor:pointer; box-shadow:0 16px 38px rgba(18,26,52,.16)}
+.app .d-mc-card.sel{border-color:#121318; box-shadow:0 18px 44px rgba(18,26,52,.24), 0 0 0 2px rgba(18,19,24,.14)}
+.app .d-mc-card .mc-label{padding:9px 11px; gap:8px}
+.app .d-mc-card .mc-label .l{min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; gap:6px}
+.app .d-mc-card .mc-label .l svg{width:14px; height:14px; flex:none}
+.app .d-mc-preview{height:118px; background:#f6f7f9; border-top:1px solid #eef0f3; display:flex; align-items:center; justify-content:center; overflow:hidden; text-align:center}
+.app .d-mc-preview img{width:100%; height:100%; object-fit:cover; object-position:top center; display:block}
+.app .d-mc-preview .obs-lines{width:100%; height:100%; overflow:hidden; padding:10px 12px; background:#0e1117; color:#b9c2d6; text-align:left; font-family:var(--mono-cjk); font-size:10px; line-height:1.55}
+.app .d-mc-empty{padding:0 18px; font-size:10.5px; color:#8a8f9b; line-height:1.55}
+.app .mc-empty{grid-column:1 / -1; text-align:center; padding:36px 16px; border:1px dashed rgba(18,19,24,.16); border-radius:14px; background:rgba(255,255,255,.55); color:#5d6270; font-size:12px}
+.app .mc-overlay .mc-note{margin-top:16px}
+.app .mc-overlay .mc-head{margin-bottom:14px}
+
+@media (max-width: 1360px){
+  .app .browser-win{left:24px; top:22px; width:calc(100% - 330px); height:calc(100% - 118px); min-width:420px; max-width:none; max-height:none}
+  .app .terminal-win{left:auto; right:20px; top:70px; width:296px; height:330px; max-width:calc(100% - 40px); max-height:none}
+  .app .win.files-win{left:40px; top:36px; width:calc(100% - 350px); height:calc(100% - 120px); max-width:none; max-height:none}
+  .app .win.runs-win{left:56px; top:44px; width:calc(100% - 390px); height:calc(100% - 132px); max-width:none; max-height:none}
+  .app .win.screen-win{left:32px; top:28px; width:calc(100% - 340px); height:calc(100% - 116px); max-width:none; max-height:none}
+}
+@media (max-width: 1100px){
+  .app .browser-win{left:16px; top:20px; width:calc(100% - 16px); height:calc(100% - 112px); min-width:0}
+  .app .terminal-win{left:auto; right:14px; top:62px; width:270px; height:300px}
+  .app .win.files-win,.app .win.runs-win,.app .win.screen-win{left:20px; top:30px; width:calc(100% - 40px); height:calc(100% - 116px)}
+  .app .desk-idle-title{font-size:18px}
+}
+@media (max-width: 860px){
+  .app .browser-win{left:10px; top:16px; width:calc(100% - 20px); height:calc(100% - 96px)}
+  .app .terminal-win{left:10px; right:10px; top:auto; bottom:50px; width:auto; height:190px}
+  .app .win.files-win,.app .win.runs-win,.app .win.screen-win{left:10px; top:16px; width:calc(100% - 20px); height:calc(100% - 96px)}
+  .app .desk-idle{padding:20px 18px 84px}
+  .app .desk-idle-art{transform:scale(.86); margin-bottom:14px}
+  .app .desk-idle-title{font-size:16px}
+  .app .desk-idle-body{font-size:11px}
+  .app .mc-overlay{padding:24px 12px 12px}
+  .app .mc-grid.mc-desktop-grid{width:calc(100% - 8px); grid-template-columns:1fr}
+  .app .d-mc-preview{height:90px}
+  .app .langswitch{height:26px}
+}
 .d-tool-chips{display:flex; flex-wrap:wrap; gap:4px}
 .d-tool-chips code{font-family:'JetBrains Mono',ui-monospace,monospace; font-size:10px; color:#4a4e5a; background:#f7f8fa; border:1px solid #e7e8ee; border-radius:5px; padding:1px 5px}
 .d-profile-note{grid-column:1 / -1; margin:2px 0 0}

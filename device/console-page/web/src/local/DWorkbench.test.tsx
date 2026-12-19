@@ -5,6 +5,7 @@ import { resetLocalDoorForTest } from "../localDoor";
 import { resetPageTxnForTest } from "../terminalTxn";
 import { ONBOARDED_KEY } from "../localRoutes";
 import { LocalApp, resetLocalPageForTest } from "./LocalApp";
+import { LOCALE_STORAGE_KEY, resetLocaleForTest } from "./locale";
 
 const SESSION: Session = {
   authenticated: true,
@@ -313,11 +314,11 @@ describe("Option D workbench on the local page", () => {
     expect(approval.querySelector("[data-lf-approval-deny]")?.textContent).toContain("拒绝");
     expect(document.querySelector("[data-lf-approval-history]")).toBeNull();
 
-    // Stage: Browser/Terminal/Files tabs, follow on, browser + terminal windows, Dock + caption.
+    // Stage: tabs for the windows the task actually uses, follow on, real draggable windows, Dock.
     const stage = document.querySelector("[data-lf-stage]")!;
     expect(stage.textContent ?? "").toContain("操作显示");
     expect(document.querySelector("[data-lf-stage-sub]")?.textContent).toContain("Browser · 步骤 3 / 5");
-    expect([...document.querySelectorAll("[data-lf-window-tab]")].map((tab) => tab.getAttribute("data-lf-window-tab"))).toEqual(["browser", "terminal", "files"]);
+    expect([...document.querySelectorAll("[data-lf-window-tab]")].map((tab) => tab.getAttribute("data-lf-window-tab"))).toEqual(["browser", "terminal"]);
     expect(document.querySelector("[data-lf-follow]")?.getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("浏览器会话");
     expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("终端会话 #1");
@@ -505,7 +506,7 @@ describe("Option D workbench on the local page", () => {
     expect(document.querySelector("[data-lf-task-chip]")?.textContent).toContain("自动巡检测试");
   });
 
-  it("shows the empty no-task state with access entry and a placeholder stage", async () => {
+  it("shows the empty no-task state with access entry and an honest idle desktop (no fabricated sessions)", async () => {
     seed();
     makeWorkbench({ tasks: [], details: {}, pending: [] });
     vi.stubGlobal("EventSource", FakeSource);
@@ -513,8 +514,12 @@ describe("Option D workbench on the local page", () => {
     await waitFor(() => expect(document.querySelector("[data-lf-ops-empty]")).toBeTruthy(), { timeout: 4_000 });
     expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务");
     expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("查看接入方式");
-    expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("暂无画面");
-    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-window]")).toBeNull();
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作");
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").not.toContain("New session");
+    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").not.toContain("Sessions on this machine");
+    expect(document.querySelector('[data-lf-dock]')?.getAttribute("data-lf-dock-mode")).toBe("local");
+    expect(document.querySelector("[data-lf-window-tab]")).toBeNull();
     expect(document.querySelector("[data-lf-live-chip]")).toBeNull();
   });
 
@@ -554,6 +559,37 @@ describe("Option D workbench on the local page", () => {
     await waitFor(() => expect(document.querySelector('[data-lf-mission="true"]')).toBeNull(), { timeout: 4_000 });
   });
 
+  it("moves, closes, restores, minimizes and maximizes real desktop windows", async () => {
+    seed();
+    mountDemo();
+    await waitForApproval();
+    await live();
+    const browserWin = () => document.querySelector('[data-lf-window="browser"]');
+    expect(browserWin()?.getAttribute("data-lf-win-offset")).toBe("0,0");
+    const bar = browserWin()?.querySelector('[data-lf-win-drag="true"]') as HTMLElement;
+    expect(bar).toBeTruthy();
+    fireEvent.pointerDown(bar, { button: 0, pointerId: 7, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(bar, { pointerId: 7, clientX: 148, clientY: 132 });
+    fireEvent.pointerUp(bar, { pointerId: 7, clientX: 148, clientY: 132 });
+    await waitFor(() => expect(browserWin()?.getAttribute("data-lf-win-offset")).toBe("48,32"), { timeout: 4_000 });
+
+    fireEvent.click(document.querySelector('[data-lf-window="terminal"] [data-lf-win-close="true"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window="terminal"]')).toBeNull(), { timeout: 4_000 });
+    expect(document.querySelector('[data-lf-dock-btn="terminal"]')?.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(document.querySelector('[data-lf-dock-btn="terminal"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window="terminal"]')).toBeTruthy(), { timeout: 4_000 });
+
+    fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-min="true"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')).toBeNull(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-dock-btn="browser"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')).toBeTruthy(), { timeout: 4_000 });
+
+    fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-max="true"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')?.getAttribute("data-lf-win-maximized")).toBe("true"), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-max="true"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')?.getAttribute("data-lf-win-maximized")).toBe("false"), { timeout: 4_000 });
+  });
+
   it("opens Mission Control with Alt+M and toggles follow/window focus from the stage tabs", async () => {
     seed();
     mountDemo();
@@ -569,4 +605,47 @@ describe("Option D workbench on the local page", () => {
     fireEvent.click(document.querySelector("[data-lf-follow]")!);
     await waitFor(() => expect(document.querySelector("[data-lf-follow]")?.getAttribute("aria-checked")).toBe("true"), { timeout: 4_000 });
   });
+
+  it("defaults to English and switches 中/EN both ways, persisting the choice", async () => {
+    resetLocaleForTest("en");
+    seed();
+    makeWorkbench({ tasks: [], details: {}, pending: [] });
+    vi.stubGlobal("EventSource", FakeSource);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitFor(() => expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("Waiting for AI operations"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("No AI task");
+    expect(document.querySelector('[data-lf-locale="en"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.body.textContent ?? "").toContain("Operation display");
+    fireEvent.click(document.querySelector('[data-lf-locale="zh"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("当前没有 AI 任务");
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("zh");
+    fireEvent.click(document.querySelector('[data-lf-locale="en"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("Waiting for AI operations"), { timeout: 4_000 });
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("en");
+  });
+
+  it("renders the active AI desktop in English by default and re-renders in Chinese after the switch", async () => {
+    resetLocaleForTest("en");
+    seed();
+    mountDemo();
+    await waitForApproval();
+    await waitFor(() => expect(eventsSource()).toBeTruthy(), { timeout: 4_000 });
+    act(() => {
+      eventsSource()!.emit("snapshot", { lines: [], running: [] });
+    });
+    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI is working"), { timeout: 4_000 });
+    await waitFor(() => expect(document.querySelector("[data-lf-approval]")?.textContent ?? "").toContain("Allow once"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-approval]")?.textContent ?? "").toContain("Deny");
+    expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("Browser session");
+    expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("Terminal session #1");
+    expect(document.querySelector("[data-lf-stage]")?.textContent ?? "").toContain("Operation display");
+    expect(document.querySelector('[data-lf-locale="en"]')?.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(document.querySelector('[data-lf-locale="zh"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-approval]")?.textContent ?? "").toContain("允许一次"), { timeout: 4_000 });
+    expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("浏览器会话");
+    expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("终端会话 #1");
+    expect(document.querySelector("[data-lf-stage]")?.textContent ?? "").toContain("操作显示");
+  });
+
 });

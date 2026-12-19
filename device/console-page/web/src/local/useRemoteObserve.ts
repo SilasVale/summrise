@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FetchLike } from "../localApi";
 import { openObserve, type ObserveApproval, type ObserveFeed } from "./observeApi";
+import { tr } from "./locale";
 import {
   emptyObserveState,
   observeApplyApproval,
@@ -229,7 +230,7 @@ export function useRemoteObserve(options: {
         if (cancelled || !alive.current) return;
         if (!response.ok) {
           setTasksState((current) => (current === "ok" ? current : "failed"));
-          setTasksError("远程任务列表读取失败；只读观察会在重新连接后重试。");
+          setTasksError(tr("远程任务列表读取失败；只读观察会在重新连接后重试。", "Could not read remote tasks; read-only observation will retry after reconnecting."));
           return;
         }
         const list = parseAiTaskList(body);
@@ -243,7 +244,7 @@ export function useRemoteObserve(options: {
       } catch {
         if (cancelled || !alive.current) return;
         setTasksState((current) => (current === "ok" ? current : "failed"));
-        setTasksError("远程任务列表读取失败；请确认目标机器在线后重试。");
+        setTasksError(tr("远程任务列表读取失败；请确认目标机器在线后重试。", "Could not read remote tasks; check that the target machine is online and try again."));
       } finally {
         fallbackInFlight.current = false;
       }
@@ -279,16 +280,16 @@ export function useRemoteObserve(options: {
           if (cancelled || !alive.current) return;
           setTasksState((current) => (current === "ok" ? current : "failed"));
           if (end.reason === "not_a_member" || end.reason === "stale_epoch") {
-            setTasksError("这台机器已不是群组成员或群组世代已变化；请同步群组后重试。");
+            setTasksError(tr("这台机器已不是群组成员或群组世代已变化；请同步群组后重试。", "This machine is no longer a group member or the group epoch changed; sync the group and try again."));
           } else if (end.reason !== "server_stop") {
-            setTasksError("远程任务推送已结束；可重试读取或等待重新连接。");
+            setTasksError(tr("远程任务推送已结束；可重试读取或等待重新连接。", "Remote task streaming ended; retry or wait for a reconnect."));
           }
         }
       }
     });
     if (feed === null) {
       setTasksState("failed");
-      setTasksError("当前环境无法打开群组观察流。");
+      setTasksError(tr("当前环境无法打开群组观察流。", "Group observation cannot be opened in this environment."));
     } else {
       // If the stream is open but pushes nothing within a short bound, fall back to one bounded
       // read (a backend may only implement the read form of discovery).

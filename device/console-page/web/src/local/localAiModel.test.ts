@@ -327,8 +327,11 @@ describe("window mapping and follow/lock target", () => {
     expect(aiWindowOfTool("runs.exec")).toBe("runs");
     expect(aiWindowOfTool("files.read")).toBe("files");
     expect(aiWindowOfTool("host.restart")).toBeNull();
-    expect(aiTaskWindows(task())).toEqual(["browser", "terminal", "files"]);
-    expect(aiTaskWindows(task({ calls: [call({ tool: "runs.exec" })] }))).toEqual(["browser", "terminal", "files", "runs"]);
+    // No window is invented for a task that has not used one yet; only referenced windows open.
+    expect(aiTaskWindows(task())).toEqual([]);
+    expect(aiTaskWindows(task({ calls: [call({ tool: "browser.open" }), call({ tool: "terminal.write" }), call({ tool: "files.read" })] }))).toEqual(["browser", "terminal", "files"]);
+    expect(aiTaskWindows(task({ calls: [call({ tool: "runs.exec" })] }))).toEqual(["runs"]);
+    expect(aiTaskWindows(task({ sessions: [{ sessionId: "s-term", kind: "terminal", tool: "terminal.write", state: "running", startedAtMs: 1_000 }] }))).toEqual(["terminal"]);
   });
 
   it("follows the newest running/waiting call's window, falls back to the latest call, and locks", () => {

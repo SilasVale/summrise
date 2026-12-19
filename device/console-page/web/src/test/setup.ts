@@ -1,7 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
 import { wasmReady } from "../logic";
+import { resetLocaleForTest } from "../local/locale";
 
 // The page's wasm initializes asynchronously now (logic.ts exports `wasmReady` instead of awaiting
 // it at module scope, so the boot shell can paint first). Test files still compute wasm fixtures at
@@ -15,6 +16,13 @@ await wasmReady;
 // it once here is the reason no test file has to remember; the explicit cleanups that remain are
 // harmless.
 afterEach(() => cleanup());
+
+// The product default is English. The legacy page suite asserts the Chinese chrome this repository
+// shipped before the bilingual switch; pin those cases to Chinese and let the local i18n/default
+// tests explicitly exercise the English default (and the topbar switch).
+beforeEach(() => {
+  resetLocaleForTest("zh");
+});
 
 // A WAIT FOR DATA IS NOT A HANG. `findBy*`/`waitFor` give the DOM one second by default to catch up
 // with an async answer. On this shared 6-core box (load average 50-70 while many lanes run) the

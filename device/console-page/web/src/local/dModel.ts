@@ -14,6 +14,7 @@ import {
   type AiTaskView
 } from "./localAiModel";
 import type { ObserveState } from "./observeState";
+import { tr } from "./locale";
 
 export type DOpsFilter = "all" | "browser" | "terminal" | "files";
 
@@ -80,7 +81,7 @@ export function dNextStepNote(view: AiTaskView | null): string | null {
   const call = next.calls[0];
   // The server title (if any) is the step's human sentence; never AI prose.
   const text = call !== undefined && call.call.title !== null && call.call.title !== "" ? call.call.title : next.title;
-  return `下一步：${text}`;
+  return tr(`下一步：${text}`, `Next: ${text}`);
 }
 
 /** `0.8s` style duration for a finished step; the latest finished call wins. */
@@ -108,7 +109,7 @@ export function dClockSeconds(atMs: number | null): string {
 
 /** The sidebar meta for a call: tool + a scrubbed argument digest (`本机 Terminal` for terminal). */
 export function dCallMeta(call: AiCallView): string {
-  if (call.tool.startsWith("terminal.")) return "本机 Terminal";
+  if (call.tool.startsWith("terminal.")) return tr("本机 Terminal", "Local Terminal");
   return call.meta !== "" ? call.meta : call.title;
 }
 
@@ -239,53 +240,86 @@ export function dFrameSlot(input: {
   const ended = sessionId !== null && observation.endedSessions[sessionId] !== undefined;
   const picked = sessionId !== null ? observation.frames[sessionId] : undefined;
   if (taskEnded === true) {
-    return { frame: null, placeholder: { kind: "ended", title: "任务已结束", note: "只读观察已结束，窗口保留到关闭" }, ended: true, note: null };
+    return {
+      frame: null,
+      placeholder: { kind: "ended", title: tr("任务已结束", "Task ended"), note: tr("只读观察已结束，窗口保留到关闭", "Read-only observation ended; the window stays until you close it") },
+      ended: true,
+      note: null
+    };
   }
   if (taskHandedOver === true) {
-    return { frame: null, placeholder: { kind: "ended", title: "你已接手", note: "AI 已暂停；本窗口现在是操作者会话" }, ended: false, note: null };
+    return {
+      frame: null,
+      placeholder: { kind: "ended", title: tr("你已接手", "You took over"), note: tr("AI 已暂停；本窗口现在是操作者会话", "AI is paused; this window is now your operator session") },
+      ended: false,
+      note: null
+    };
   }
   if (picked !== undefined) {
     if (picked.problem === "too_large") {
-      return { frame: null, placeholder: { kind: "error", title: "画面过大", note: "单帧超过上限，已跳过；不重放旧帧" }, ended, note: null };
+      return {
+        frame: null,
+        placeholder: { kind: "error", title: tr("画面过大", "Frame too large"), note: tr("单帧超过上限，已跳过；不重放旧帧", "This frame exceeded the size limit and was skipped; old frames are not replayed") },
+        ended,
+        note: null
+      };
     }
     if (picked.problem === "malformed") {
-      return { frame: null, placeholder: { kind: "error", title: "画面不可用", note: "这一帧格式无效，已忽略" }, ended, note: null };
+      return {
+        frame: null,
+        placeholder: { kind: "error", title: tr("画面不可用", "Frame unavailable"), note: tr("这一帧格式无效，已忽略", "This frame was malformed and ignored") },
+        ended,
+        note: null
+      };
     }
     const notes: string[] = [];
-    if (observation.lagged > 0) notes.push("画面可能不完整");
-    if (ended) notes.push("会话已结束");
+    if (observation.lagged > 0) notes.push(tr("画面可能不完整", "The frame may be incomplete"));
+    if (ended) notes.push(tr("会话已结束", "Session ended"));
     return { frame: picked, placeholder: null, ended, note: notes.length > 0 ? notes.join(" · ") : null };
   }
   if (ended) {
-    return { frame: null, placeholder: { kind: "ended", title: "会话已结束", note: "该会话的只读观察已结束" }, ended: true, note: null };
+    return {
+      frame: null,
+      placeholder: { kind: "ended", title: tr("会话已结束", "Session ended"), note: tr("该会话的只读观察已结束", "Read-only observation for this session has ended") },
+      ended: true,
+      note: null
+    };
   }
   switch (observation.phase) {
     case "idle":
-      return { frame: null, placeholder: { kind: "waiting", title: "等待第一帧…", note: "观察连接尚未开始" }, ended: false, note: null };
+      return { frame: null, placeholder: { kind: "waiting", title: tr("等待第一帧…", "Waiting for the first frame…"), note: tr("观察连接尚未开始", "Observation has not started yet") }, ended: false, note: null };
     case "connecting":
-      return { frame: null, placeholder: { kind: "waiting", title: "等待第一帧…", note: "只读观察连接中" }, ended: false, note: null };
+      return { frame: null, placeholder: { kind: "waiting", title: tr("等待第一帧…", "Waiting for the first frame…"), note: tr("只读观察连接中", "Connecting read-only observation") }, ended: false, note: null };
     case "reconnecting":
       return {
         frame: null,
-        placeholder: { kind: "error", title: "观察连接已断开", note: observation.attempt > 1 ? `正在重新连接（第 ${observation.attempt} 次）…` : "正在重新连接…" },
+        placeholder: {
+          kind: "error",
+          title: tr("观察连接已断开", "Observation disconnected"),
+          note: observation.attempt > 1 ? tr(`正在重新连接（第 ${observation.attempt} 次）…`, `Reconnecting (attempt ${observation.attempt})…`) : tr("正在重新连接…", "Reconnecting…")
+        },
         ended: false,
         note: null
       };
     case "unavailable":
-      return { frame: null, placeholder: { kind: "unavailable", title: "只读观察暂不可用", note: "此环境没有可用的观察连接" }, ended: false, note: null };
+      return { frame: null, placeholder: { kind: "unavailable", title: tr("只读观察暂不可用", "Read-only observation unavailable"), note: tr("此环境没有可用的观察连接", "No observation connection is available in this environment") }, ended: false, note: null };
     case "ended":
       return {
         frame: null,
-        placeholder: { kind: "ended", title: "只读观察已结束", note: input.endedReason !== null && input.endedReason !== undefined ? dEndReasonSentence(input.endedReason) : "任务已结束" },
+        placeholder: {
+          kind: "ended",
+          title: tr("只读观察已结束", "Read-only observation ended"),
+          note: input.endedReason !== null && input.endedReason !== undefined ? dEndReasonSentence(input.endedReason) : tr("任务已结束", "Task ended")
+        },
         ended: true,
         note: null
       };
     case "live": {
       const since = liveSinceMs ?? nowMs;
       if (nowMs - since >= D_NO_FRAME_MS) {
-        return { frame: null, placeholder: { kind: "empty", title: "暂无画面", note: "还没有收到这一会话的画面帧" }, ended: false, note: null };
+        return { frame: null, placeholder: { kind: "empty", title: tr("暂无画面", "No frame yet"), note: tr("还没有收到这一会话的画面帧", "No frames received for this session yet") }, ended: false, note: null };
       }
-      return { frame: null, placeholder: { kind: "waiting", title: "等待第一帧…", note: "已连接，等待画面帧" }, ended: false, note: null };
+      return { frame: null, placeholder: { kind: "waiting", title: tr("等待第一帧…", "Waiting for the first frame…"), note: tr("已连接，等待画面帧", "Connected; waiting for frames") }, ended: false, note: null };
     }
   }
 }
@@ -295,23 +329,23 @@ export function dEndReasonSentence(reason: string): string {
     case "task_ended":
     case "task_completed":
     case "task_aborted":
-      return "任务已结束";
+      return tr("任务已结束", "Task ended");
     case "task_expired":
-      return "任务已过期";
+      return tr("任务已过期", "Task expired");
     case "task_handed_over":
-      return "任务已被接手";
+      return tr("任务已被接手", "Task was taken over");
     case "holder_changed":
-      return "会话持有者已变化";
+      return tr("会话持有者已变化", "Session holder changed");
     case "server_stop":
-      return "服务已停止";
+      return tr("服务已停止", "Service stopped");
     case "target_unreachable":
-      return "目标机器不可达";
+      return tr("目标机器不可达", "Target machine unreachable");
     case "not_a_member":
-      return "已不再是群组成员";
+      return tr("已不再是群组成员", "No longer a group member");
     case "stale_epoch":
-      return "群组状态已更新";
+      return tr("群组状态已更新", "Group state was updated");
     default:
-      return "只读观察已结束";
+      return tr("只读观察已结束", "Read-only observation ended");
   }
 }
 
@@ -319,11 +353,11 @@ export function dEndReasonSentence(reason: string): string {
 export function dApprovalNote(approval: AiApproval, _remainingSeconds: number, command: string): { readonly: boolean; text: string } {
   const tool = approval.tool;
   const build = tool.startsWith("terminal.") && /\bbuild\b|npm run|pnpm |yarn |cargo build|vite build/i.test(command);
-  if (build) return { readonly: true, text: `只读构建` };
+  if (build) return { readonly: true, text: tr("只读构建", "Read-only build") };
   if (tool.startsWith("browser.") || tool.startsWith("files.") || tool.startsWith("screen.") || tool === "terminal.read" || tool === "runs.read") {
-    return { readonly: true, text: "只读" };
+    return { readonly: true, text: tr("只读", "Read-only") };
   }
-  return { readonly: false, text: "等待确认" };
+  return { readonly: false, text: tr("等待确认", "Awaiting confirmation") };
 }
 
 /** Compact fallback label for a call that only has a tool. */
@@ -342,12 +376,16 @@ export function dLiveChip(input: {
 }): DLiveChip {
   const { task, liveStatus, operatorPaused, elapsedMs } = input;
   if (task === null) return { text: "", timer: null, tone: "none" };
-  if (task.state === "handed_over") return { text: "你已接手 · AI 已暂停", timer: null, tone: "handed" };
-  if (task.state === "completed") return { text: "任务已完成", timer: null, tone: "muted" };
-  if (task.state === "aborted") return { text: "任务已中止", timer: null, tone: "muted" };
-  if (task.state === "expired") return { text: "任务已过期", timer: null, tone: "muted" };
-  if (liveStatus === "observe") return { text: "只读观察", timer: null, tone: "muted" };
-  if (liveStatus === "detached") return { text: "AI 已断开", timer: null, tone: "detached" };
-  if (liveStatus === "paused" || task.paused || operatorPaused) return { text: "AI 已暂停", timer: null, tone: "paused" };
-  return { text: "AI 正在操作", timer: `${String(Math.floor(Math.max(0, elapsedMs) / 60000)).padStart(2, "0")}:${String(Math.floor((Math.max(0, elapsedMs) % 60000) / 1000)).padStart(2, "0")}`, tone: "operating" };
+  if (task.state === "handed_over") return { text: tr("你已接手 · AI 已暂停", "You took over · AI paused"), timer: null, tone: "handed" };
+  if (task.state === "completed") return { text: tr("任务已完成", "Task completed"), timer: null, tone: "muted" };
+  if (task.state === "aborted") return { text: tr("任务已中止", "Task aborted"), timer: null, tone: "muted" };
+  if (task.state === "expired") return { text: tr("任务已过期", "Task expired"), timer: null, tone: "muted" };
+  if (liveStatus === "observe") return { text: tr("只读观察", "Read-only observation"), timer: null, tone: "muted" };
+  if (liveStatus === "detached") return { text: tr("AI 已断开", "AI disconnected"), timer: null, tone: "detached" };
+  if (liveStatus === "paused" || task.paused || operatorPaused) return { text: tr("AI 已暂停", "AI paused"), timer: null, tone: "paused" };
+  return {
+    text: tr("AI 正在操作", "AI is working"),
+    timer: `${String(Math.floor(Math.max(0, elapsedMs) / 60000)).padStart(2, "0")}:${String(Math.floor((Math.max(0, elapsedMs) % 60000) / 1000)).padStart(2, "0")}`,
+    tone: "operating"
+  };
 }

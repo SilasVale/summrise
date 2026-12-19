@@ -734,15 +734,24 @@ export function aiWindowForTab(tab: string, screenView: "desktop" | "browser" = 
 const STEP_WINDOW_ORDER: readonly AiWindowKind[] = ["browser", "terminal", "files", "runs", "screen"];
 
 /**
- * The windows a task may show on the stage: Browser/Terminal/Files always, Runs only when the task
- * actually references a run. Screen is the destination's own capture, never a session window.
+ * The windows a task has actually referenced: only the windows named by its calls or sessions.
+ * No window is invented for a task that has not used it yet; observation can add sessions later.
  */
 export function aiTaskWindows(task: AiTask | null): AiWindowKind[] {
-  const windows: AiWindowKind[] = ["browser", "terminal", "files"];
-  if (task !== null && (task.calls.some((call) => call.window === "runs" || call.tool.startsWith("runs.")) || task.sessions.some((session) => session.kind === "run"))) {
-    windows.push("runs");
+  if (task === null) return [];
+  const found = new Set<AiWindowKind>();
+  for (const call of aiOrderedCalls(task)) {
+    const window = call.window ?? aiWindowOfTool(call.tool);
+    if (window !== null) found.add(window);
   }
-  return windows;
+  for (const session of task.sessions) {
+    if (session.kind === "browser" || session.kind === "terminal" || session.kind === "files" || session.kind === "screen") {
+      found.add(session.kind);
+    } else if (session.kind === "run" || session.kind === "runs") {
+      found.add("runs");
+    }
+  }
+  return STEP_WINDOW_ORDER.filter((window) => found.has(window));
 }
 
 /** Order a task's calls deterministically: started order, then arrival order. */

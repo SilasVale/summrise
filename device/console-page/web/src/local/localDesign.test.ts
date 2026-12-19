@@ -14,6 +14,7 @@ const dCss = readFileSync(path.join(here, "d.css"), "utf8");
 const component = readFileSync(path.join(here, "DWorkbench.tsx"), "utf8");
 const model = readFileSync(path.join(here, "dModel.ts"), "utf8");
 const localApp = readFileSync(path.join(here, "LocalApp.tsx"), "utf8");
+const copy = readFileSync(path.join(here, "localAiCopy.ts"), "utf8");
 
 function rgb(hex: string): [number, number, number] {
   const value = hex.replace("#", "");
@@ -120,13 +121,21 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(vite).toMatch(/assetsInlineLimit:\s*10\s*\*\s*1024\s*\*\s*1024/);
   });
 
-  it("keeps the literal D geometry: 52 topbar / 56 rail / 320 ops / 744×566 browser / 368×336 terminal / monochrome Dock", () => {
+  it("keeps the D chrome and the real desktop geometry: 52 topbar / 56 rail / 320 ops / default windows / monochrome Dock", () => {
     expect(dCss).toMatch(/\.app \.topbar\{\s*height:52px; flex:0 0 52px;/);
     expect(dCss).toMatch(/\.app \.body\{[^}]*display:grid; grid-template-columns:56px 320px 1fr/);
     expect(dCss).toMatch(/\.app \.rail\{[^}]*padding:13px 0 12px/);
     expect(dCss).toMatch(/\.app \.ricon\{width:38px; height:38px; border-radius:11px/);
-    expect(dCss).toMatch(/\.app \.browser-win\{left:38px; top:58px; width:744px; height:566px/);
-    expect(dCss).toMatch(/\.app \.terminal-win\{left:800px; top:96px; width:368px; height:336px/);
+    expect(dCss).toMatch(/\.app \.browser-win\{left:28px; top:24px; width:744px; height:566px/);
+    expect(dCss).toMatch(/\.app \.terminal-win\{left:auto; right:28px; top:70px; width:368px; height:336px/);
+    // The stage is a real window manager, not a static mock: drag cursor, working controls, maximize.
+    expect(dCss).toMatch(/\.app \.winbar\{cursor:grab; user-select:none; touch-action:none/);
+    expect(dCss).toMatch(/\.app \.wbtn\{appearance:none/);
+    expect(dCss).toMatch(/\.app \.win\.is-maxed\{[^}]*transform:none !important/);
+    expect(component).toContain("data-lf-win-drag");
+    expect(component).toContain("data-lf-win-close");
+    expect(component).toContain("data-lf-win-min");
+    expect(component).toContain("data-lf-win-max");
     expect(dCss).toMatch(/\.app \.dock\{[^}]*left:50%; bottom:16px/);
     expect(dCss).toMatch(/\.app \.dicon\.browser\{background:linear-gradient\(160deg,#4a4d55,#121318\)\}/);
     // Stage is neutral silver glass (no blue/purple gradient).
@@ -149,7 +158,8 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(component).toContain("data-lf-live-chip");
     expect(component).toContain("data-lf-approval");
     expect(component).toContain("data-lf-mission");
-    expect(component).toContain("窗口总览");
+    expect(copy).toContain("窗口总览");
+    expect(component).toContain("useAiCopy");
     expect(model).toContain("AI 正在操作");
     expect(model).toContain("任务已完成");
     // No visible ellipsis hack on the machine crumb; the select is an invisible overlay so the
