@@ -1389,3 +1389,242 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
         "the operator may still shut the browser down with both task pages present"
     );
 }
+
+// ── M2: late operator-action failures append refusal rows (failpoint tests) ────────────────────
+
+#[tokio::test]
+async fn operator_end_failure_appends_refusal_row_and_keeps_state() {
+    use summrise_core::Holder;
+
+    let (server, config, _dir) = approval_server("op-end-failure");
+    relax_policy(&server);
+    let now = now_ms();
+
+    // (a) Pre-paused running task: the write-ahead end row is matched by task.end_refused, the
+    // task stays running+paused, no holder moved, and no operator.resumed row is invented.
+    let (task_a, key_a) = begin_task_for(&server, 1, "Pre-paused end failure").await;
+    let term_a = raw_tool(
+        &server,
+        2,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        Some(json!({ "task": task_a })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(term_a["result"]["isError"], false, "{term_a}");
+    let sid_a = SessionId::parse(json_of(&term_a)["id"].as_str().expect("session id")).expect("session");
+    assert!(server.txns.set_task_paused(&key_a, true, now).is_ok());
+    crate::mcp::operator::force_end_failure_for(&task_a);
+    let error = server
+        .operator_end(&task_a, "aborted", Some("try ending paused"))
+        .await
+        .expect_err("the forced end failure answers an error");
+    assert_eq!(error.code, "task_not_owned", "{}", error.message);
+    let after_a = server.txns.task(&key_a).expect("task a");
+    assert_eq!(after_a.state, TaskState::Running, "the task was not ended");
+    assert!(after_a.paused, "the pre-paused task stays paused");
+    assert_eq!(
+        server.terminal.holder_of(&sid_a),
+        Some(Holder::install()),
+        "a failed end swapped no holder"
+    );
+    let lines = audit_lines_of(&config);
+    let ended_a = lines
+        .iter()
+        .find(|row| row["event"] == "task.ended_by_operator" && row["task_id"] == task_a)
+        .expect("the write-ahead end row");
+    let refused_a = lines
+        .iter()
+        .find(|row| row["event"] == "task.end_refused" && row["task_id"] == task_a)
+        .expect("task.end_refused for the failed end");
+    assert_eq!(refused_a["handover_id"], ended_a["handover_id"]);
+    assert_eq!(refused_a["cause"], "task_not_owned");
+    assert_eq!(refused_a["outcome"], "aborted");
+    assert_eq!(refused_a["requested_reason"], "try ending paused");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|row| row["event"] == "task.end_refused" && row["task_id"] == task_a)
+            .count(),
+        1,
+        "one refusal row per failed end"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|row| row["event"] == "operator.resumed" && row["task_id"] == task_a),
+        "no pause was added, so no operator.resumed row is emitted"
+    );
+
+    // (b) Handed-over task: the same failure leaves the task handed over and the terminal with
+    // the operator, and the refusal row matches the write-ahead row.
+    let (task_b, key_b) = begin_task_for(&server, 3, "Handed-over end failure").await;
+    let term_b = raw_tool(
+        &server,
+        4,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        Some(json!({ "task": task_b })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(term_b["result"]["isError"], false, "{term_b}");
+    let sid_b = SessionId::parse(json_of(&term_b)["id"].as_str().expect("session id")).expect("session");
+    server.operator_takeover(&task_b, None).await.expect("takeover");
+    assert_eq!(server.terminal.holder_of(&sid_b), Some(Holder::panel()));
+    crate::mcp::operator::force_end_failure_for(&task_b);
+    let error = server
+        .operator_end(&task_b, "completed", Some("try ending handed over"))
+        .await
+        .expect_err("the forced end failure answers an error");
+    assert_eq!(error.code, "task_not_owned", "{}", error.message);
+    let after_b = server.txns.task(&key_b).expect("task b");
+    assert_eq!(
+        after_b.state,
+        TaskState::HandedOver,
+        "the handed-over task stays handed over"
+    );
+    assert_eq!(
+        server.terminal.holder_of(&sid_b),
+        Some(Holder::panel()),
+        "the operator keeps the terminal after the failed end"
+    );
+    let lines = audit_lines_of(&config);
+    let ended_b = lines
+        .iter()
+        .find(|row| row["event"] == "task.ended_by_operator" && row["task_id"] == task_b)
+        .expect("the write-ahead end row for b");
+    let refused_b = lines
+        .iter()
+        .find(|row| row["event"] == "task.end_refused" && row["task_id"] == task_b)
+        .expect("task.end_refused for b");
+    assert_eq!(refused_b["handover_id"], ended_b["handover_id"]);
+    assert_eq!(refused_b["cause"], "task_not_owned");
+    assert_eq!(refused_b["outcome"], "completed");
+    // A retry without the failpoint ends normally and writes no second refusal row.
+    let ended = server
+        .operator_end(&task_b, "completed", Some("retry succeeds"))
+        .await
+        .expect("the retry ends the task");
+    assert_eq!(ended["state"], "completed");
+    let after_retry = audit_lines_of(&config);
+    assert_eq!(
+        after_retry
+            .iter()
+            .filter(|row| row["event"] == "task.end_refused" && row["task_id"] == task_b)
+            .count(),
+        1,
+        "the successful retry adds no refusal row"
+    );
+    assert_eq!(
+        after_retry
+            .iter()
+            .filter(|row| row["event"] == "task.ended_by_operator" && row["task_id"] == task_b)
+            .count(),
+        2,
+        "the retry writes its own committed end row"
+    );
+}
+
+#[tokio::test]
+async fn takeover_handover_failure_appends_refusal_and_rolls_back() {
+    use summrise_core::{Holder, SessionRef};
+
+    let (server, config, _dir) = approval_server("op-handover-failure");
+    relax_policy(&server);
+    let now = now_ms();
+    let (task_id, task_key) = begin_task_for(&server, 1, "Handover failure").await;
+    let term = raw_tool(
+        &server,
+        2,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        Some(json!({ "task": task_id })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(term["result"]["isError"], false, "{term}");
+    let sid = SessionId::parse(json_of(&term)["id"].as_str().expect("session id")).expect("session");
+    server
+        .txns
+        .attach_session(
+            &task_key,
+            &SessionRef::new("browser:target-f"),
+            "browser",
+            "browser.open",
+            &Holder::install(),
+            now,
+        )
+        .expect("browser session attaches");
+    server
+        .browser
+        .test_seed_owner("target-f", Holder::install(), Some(task_key.clone()), None);
+
+    crate::mcp::operator::force_handover_failure_for(&task_id);
+    let error = server
+        .operator_takeover(&task_id, None)
+        .await
+        .expect_err("the forced handover_task failure answers an error");
+    assert_eq!(error.code, "task_ended", "{}", error.message);
+    assert_eq!(error.status, 409);
+
+    // Runtime rollback: terminal and browser page are back with the AI, the task is running, and
+    // nothing claims it was handed over.
+    assert_eq!(
+        server.terminal.holder_of(&sid),
+        Some(Holder::install()),
+        "the terminal holder rolled back"
+    );
+    let owner = server.browser.owner_of("target-f").expect("browser owner row");
+    assert_eq!(owner.holder, Holder::install(), "the browser page rolled back");
+    assert_eq!(owner.task.as_ref(), Some(&task_key));
+    let task = server.txns.task(&task_key).expect("task");
+    assert_eq!(task.state, TaskState::Running);
+    assert!(task.handed_to.is_none());
+
+    // Audit: write-ahead `handover` row matched by `handover.refused`, pause rolled back, no
+    // `task.handed_over` row.
+    let lines = audit_lines_of(&config);
+    let handover = lines
+        .iter()
+        .find(|row| row["event"] == "handover" && row["task_id"] == task_id)
+        .expect("the write-ahead handover row");
+    let refused = lines
+        .iter()
+        .find(|row| row["event"] == "handover.refused" && row["task_id"] == task_id)
+        .expect("handover.refused for the failed handover_task");
+    assert_eq!(refused["handover_id"], handover["handover_id"]);
+    assert_eq!(refused["reason"], "task_ended");
+    assert_eq!(refused["mode"], "takeover");
+    assert!(
+        lines
+            .iter()
+            .any(|row| row["event"] == "operator.paused" && row["task_id"] == task_id),
+        "the takeover paused the task"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|row| row["event"] == "operator.resumed" && row["task_id"] == task_id),
+        "the failed takeover resumed the task"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|row| row["event"] == "task.handed_over" && row["task_id"] == task_id),
+        "no task.handed_over row for a failed takeover"
+    );
+
+    // The failpoint is one-shot and the rollback left the task take-over-able.
+    let retry = server
+        .operator_takeover(&task_id, None)
+        .await
+        .expect("takeover succeeds after the failed attempt");
+    assert_eq!(retry["state"], "handed_over");
+    assert_eq!(server.terminal.holder_of(&sid), Some(Holder::panel()));
+    assert_eq!(
+        server.browser.owner_of("target-f").expect("owner").holder,
+        Holder::panel()
+    );
+}

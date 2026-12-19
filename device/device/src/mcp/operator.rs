@@ -1394,7 +1394,15 @@ impl DeviceServer {
                     .await);
             }
         }
-        let updated = match self.txns.handover_task(&task_id, &Holder::panel(), now_ms) {
+        let handover_result = if take_handover_failure(task_id.as_str()) {
+            // Failpoint: the AI ended the task in the pause/drain -> handover window.
+            Err(crate::txns::TaskError::Ended {
+                state: TaskState::Aborted,
+            })
+        } else {
+            self.txns.handover_task(&task_id, &Holder::panel(), now_ms)
+        };
+        let updated = match handover_result {
             Ok(updated) => updated,
             Err(error) => {
                 for target in moved_browsers.iter().rev() {
@@ -1406,6 +1414,10 @@ impl DeviceServer {
                 }
                 let (status, code, extra) = task_error_status(&error);
                 self.rollback_handover_pause(&task_id, now_ms, "handover_refused").await;
+                // The write-ahead `handover` row is matched by a refusal row, so a reader can
+                // tell this takeover aborted (no `task.handed_over` row or event follows).
+                self.emit_handover_refused(&task_id, &handover_id, now_ms, code)
+                    .await;
                 return Err(OperatorError::new(
                     status,
                     code,
@@ -1509,16 +1521,15 @@ impl DeviceServer {
         let _ = self.emit_operator(row, now_ms).await;
     }
 
-    /// Abort a takeover after the pause was set (a session vanished mid-transfer): roll back the
-    /// pause, record `handover.refused` and answer 409.
-    async fn abort_handover(
+    /// Append the refusal counterpart of a write-ahead `handover` row (event + audit through
+    /// `emit_operator`): every aborted takeover ends with `handover.refused` naming the cause.
+    async fn emit_handover_refused(
         &self,
         task_id: &TaskId,
         handover_id: &str,
         now_ms: i64,
         reason: &str,
-    ) -> OperatorError {
-        self.rollback_handover_pause(task_id, now_ms, "handover_refused").await;
+    ) {
         let refused = EmittedRow::new(
             "handover.refused",
             "local",
@@ -1532,6 +1543,20 @@ impl DeviceServer {
             }),
         );
         let _ = self.emit_operator(refused, now_ms).await;
+    }
+
+    /// Abort a takeover after the pause was set (a session vanished mid-transfer): roll back the
+    /// pause, record `handover.refused` and answer 409.
+    async fn abort_handover(
+        &self,
+        task_id: &TaskId,
+        handover_id: &str,
+        now_ms: i64,
+        reason: &str,
+    ) -> OperatorError {
+        self.rollback_handover_pause(task_id, now_ms, "handover_refused").await;
+        self.emit_handover_refused(task_id, handover_id, now_ms, reason)
+            .await;
         OperatorError::new(
             409,
             "no_handover_sessions",
@@ -1870,6 +1895,8 @@ impl DeviceServer {
                 "at_ms": now_ms,
             }),
         );
+        // Write-ahead intent row: if the end commit below fails, `task.end_refused` is appended
+        // as its refusal counterpart (the committed outcome is `task.ended` + the event).
         if !events::write_audit_only(self.audit.as_ref(), &ended_row, now_ms).await {
             if !was_paused {
                 self.rollback_handover_pause(&task_id, now_ms, "operator_end_aborted")
@@ -1877,19 +1904,41 @@ impl DeviceServer {
             }
             return Err(audit_unavailable_error());
         }
-        let updated = match self
-            .txns
-            .end_task_by_operator(&task_id, state, reason.as_deref(), now_ms)
-        {
+        let end_result = if take_end_failure(task_id.as_str()) {
+            // Failpoint: a late end failure after the write-ahead row (e.g. the AI ended the task
+            // in the pause/drain -> end window, or the task ended underneath us).
+            Err(crate::txns::TaskError::NotOwned)
+        } else {
+            self.txns
+                .end_task_by_operator(&task_id, state, reason.as_deref(), now_ms)
+        };
+        let updated = match end_result {
             Ok(updated) => updated,
             Err(error) => {
-                // The audit row is written, but no session or pause state has moved: the task
-                // and its sessions stay consistent for a retry. Put back the pause we added.
+                // The write-ahead row is on disk, but no session or pause state has moved: the
+                // task and its sessions stay consistent for a retry. Put back the pause we
+                // added, then append the refusal counterpart of the end row.
                 if !was_paused {
                     self.rollback_handover_pause(&task_id, now_ms, "operator_end_refused")
                         .await;
                 }
                 let (status, code, extra) = task_error_status(&error);
+                let refused = EmittedRow::new(
+                    "task.end_refused",
+                    "local",
+                    self.operator.device_id(),
+                    json!({
+                        "task_id": task_id.as_str(),
+                        "handover_id": handover_id,
+                        "state": state.as_str(),
+                        "outcome": outcome,
+                        "ended_by": holder_facts(&Holder::panel()),
+                        "cause": code,
+                        "requested_reason": reason,
+                        "at_ms": now_ms,
+                    }),
+                );
+                let _ = self.emit_operator(refused, now_ms).await;
                 return Err(OperatorError::new(
                     status,
                     code,
@@ -2113,6 +2162,70 @@ pub(crate) fn attach_holder_tasks(server: &DeviceServer, holder: &Holder, trace:
             }
         }
     }
+}
+
+// ── Test failure injection for late operator-action failures (M2) ─────────────────────────────
+// One-shot, task-scoped failpoints used by the operator tests to force the post-write-ahead
+// failure branches (the AI ending the task in the pause/drain → handover/end window). They are
+// compiled out of non-test builds.
+
+#[cfg(test)]
+static TEST_END_FAILURE_TASK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static TEST_HANDOVER_FAILURE_TASK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Force the next `operator_end` of `task_id` to fail at the task-end commit, after its
+/// write-ahead `task.ended_by_operator` row was written.
+#[cfg(test)]
+pub(crate) fn force_end_failure_for(task_id: &str) {
+    *TEST_END_FAILURE_TASK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(task_id.to_owned());
+}
+
+/// Force the next takeover of `task_id` to fail at `handover_task`, after the write-ahead
+/// `handover` row and the terminal/browser transfers.
+#[cfg(test)]
+pub(crate) fn force_handover_failure_for(task_id: &str) {
+    *TEST_HANDOVER_FAILURE_TASK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(task_id.to_owned());
+}
+
+#[cfg(test)]
+fn take_end_failure(task_id: &str) -> bool {
+    let mut guard = TEST_END_FAILURE_TASK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if guard.as_deref() == Some(task_id) {
+        guard.take();
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+fn take_handover_failure(task_id: &str) -> bool {
+    let mut guard = TEST_HANDOVER_FAILURE_TASK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if guard.as_deref() == Some(task_id) {
+        guard.take();
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(not(test))]
+fn take_end_failure(_task_id: &str) -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn take_handover_failure(_task_id: &str) -> bool {
+    false
 }
 
 /// Publish `task.attached` when the same holder resumes a detached task (called by scope
