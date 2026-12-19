@@ -160,7 +160,26 @@ impl Browser {
 
     async fn page_client(&mut self, target: &str) -> Result<CdpClient, BrowserError> {
         let url = self.page_url(target).await?;
-        CdpClient::connect(&url).await
+        match CdpClient::connect(&url).await {
+            Ok(client) => Ok(client),
+            Err(BrowserError::WebSocket { message }) => {
+                // `Target.closeTarget` can answer before Chrome's `/json/list` drops the target, and
+                // a socket dialled to that torn-down endpoint is answered with HTTP 500. Re-list
+                // briefly: when the target is gone the caller's answer is the typed
+                // `UnknownTarget`, not a transport failure; a target that stays listed keeps the
+                // original WebSocket error.
+                for _ in 0..50 {
+                    match self.page_url(target).await {
+                        Err(BrowserError::UnknownTarget) => {
+                            return Err(BrowserError::UnknownTarget)
+                        }
+                        _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                    }
+                }
+                Err(BrowserError::WebSocket { message })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Create a tab and wait for its document to be parsed.
