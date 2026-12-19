@@ -201,6 +201,22 @@ pub async fn call(
         "task.status" => {
             let arguments: StatusArgs = parse(arguments, tool)?;
             let id = task_id(tool, &arguments.task_id)?;
+            // Reconnect (D10): the same holder reading its detached task clears `ai_detached` and
+            // publishes `task.attached` before the status view is built, so the answer already
+            // shows the task attached and resumable. A foreign holder's read never clears it.
+            if let Some(task) = ctx.txns.task(&id) {
+                if task.ai_detached && task.effective_holder() == &ctx.holder {
+                    if let Some(updated) = ctx.txns.mark_task_attached(&id, now) {
+                        let _ = crate::mcp::publish_task_event(
+                            ctx.bus,
+                            "task.attached",
+                            ctx.subject,
+                            Some(ctx.trace),
+                            updated.event_facts(Some(ctx.trace)),
+                        );
+                    }
+                }
+            }
             let task = ctx
                 .txns
                 .status_task(&id, &ctx.holder, now)

@@ -98,15 +98,50 @@ impl ServerHandler for DeviceServer {
                 })
             })
             .unwrap_or_else(|| ClientAttribution::fallback(LOCAL_AI_CLIENT_NAME));
+        // D10 stateful disconnect: every tool call of a stateful `/mcp` session carries a
+        // cancellation control linked to the request token (an explicit cancel or the session
+        // closing cancels the in-flight tool), and the session registry remembers the call's
+        // control plus the connection handle, so a closed session or an abandoned request stream
+        // cancels the call, cancels its pending approval and marks the task `ai_detached`.
+        let mcp_session = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.headers.get("mcp-session-id"))
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let control = crate::remote::CallControl::new(u64::MAX);
+        let bridge = {
+            let control = control.clone();
+            let request_ct = context.ct.clone();
+            tokio::spawn(async move {
+                request_ct.cancelled().await;
+                control.cancel(crate::remote::CancelReason::CallerDisconnected);
+            })
+        };
+        if let Some(sid) = &mcp_session {
+            self.operator()
+                .calls
+                .session_begin(sid, &self.session_handle(), &control);
+        }
         let call_context = super::CallContext {
             meta,
             client: Some(client),
             session: Some(self.session_handle()),
         };
-        match self
-            .execute_call_with_context(&name, arguments, Caller::Owner, None, call_context)
-            .await
-        {
+        let outcome = self
+            .execute_call_with_context(
+                &name,
+                arguments,
+                Caller::Owner,
+                Some(control.clone()),
+                call_context,
+            )
+            .await;
+        bridge.abort();
+        if let Some(sid) = &mcp_session {
+            self.operator().calls.session_end(sid, &control);
+        }
+        match outcome {
             (Ok(result), _) => Ok(result.into()),
             (Err(CallFailure::Refused(message)), _) => {
                 Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())

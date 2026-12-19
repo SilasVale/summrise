@@ -28,7 +28,6 @@ use crate::restart;
 use crate::store::Store;
 use crate::txns::TxnRegistry;
 use rmcp::model::CallToolResult;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Map, Value};
 use summrise_core::grant::Grant as ConsoleGrant;
@@ -54,6 +53,7 @@ mod registry;
 mod server;
 mod service;
 mod session;
+mod session_watch;
 mod task_lifecycle;
 mod txn_lifecycle;
 
@@ -73,6 +73,7 @@ use registry::alias_target;
 #[cfg(test)]
 use registry::{input_schema, registry_tools, with_working_txn_arg};
 pub(crate) use registry::{parse, ToolError};
+pub(crate) use session::SessionHandle;
 pub(crate) use server::TxnResolution;
 pub(crate) use server::{Answer, Call, CallContext, DeviceServer};
 #[cfg(test)]

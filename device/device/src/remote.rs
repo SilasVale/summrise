@@ -118,6 +118,14 @@ impl CallControl {
         });
     }
 
+    /// Whether `other` observes the same cancellation signal as this control (both clones of one
+    /// call's control). Used to find the in-flight entries of a closed session.
+    pub(crate) fn same_signal(&self, other: &CallControl) -> bool {
+        self.cancel
+            .subscribe()
+            .same_channel(&other.cancel.subscribe())
+    }
+
     /// The reason the call is cancelled, when it is.
     pub(crate) fn reason(&self) -> Option<CancelReason> {
         *self.cancel.borrow()

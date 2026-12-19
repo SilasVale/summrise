@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 
 use crate::remote::{CallControl, CancelReason};
 
+mod sessions;
+
 /// One live call as the operator read model sees it.
 #[derive(Clone)]
 pub(crate) struct InFlightCall {
@@ -39,6 +41,8 @@ struct Inner {
 pub(crate) struct OperatorCalls {
     inner: Mutex<Inner>,
     next_guard: AtomicU64,
+    /// Live stateful `/mcp` session bindings (stateful disconnect observation, D10).
+    sessions: sessions::OperatorSessions,
 }
 
 impl OperatorCalls {
@@ -49,7 +53,43 @@ impl OperatorCalls {
                 next_guard: 0,
             }),
             next_guard: AtomicU64::new(1),
+            sessions: sessions::OperatorSessions::new(),
         }
+    }
+
+    /// Record one dispatched stateful `/mcp` call under its transport session id.
+    pub(crate) fn session_begin(
+        &self,
+        sid: &str,
+        handle: &crate::mcp::SessionHandle,
+        control: &CallControl,
+    ) {
+        self.sessions
+            .begin(sid, std::sync::Arc::clone(handle), control);
+    }
+
+    /// Forget a finished call's control (the session binding stays until close).
+    pub(crate) fn session_end(&self, sid: &str, control: &CallControl) {
+        self.sessions.end(sid, control);
+    }
+
+    /// Take a closed stateful session's binding plus the in-flight calls still on its controls.
+    /// The caller cancels those controls and marks the affected running tasks `ai_detached`.
+    pub(crate) fn session_gone(&self, sid: &str) -> Option<sessions::ClosedSession> {
+        let mut closed = self.sessions.take(sid)?;
+        let inner = self.lock();
+        for entry in inner.entries.values() {
+            if closed
+                .controls
+                .iter()
+                .any(|control| entry.control.same_signal(control))
+            {
+                closed
+                    .in_flight
+                    .push((entry.task_id.clone(), entry.trace.clone()));
+            }
+        }
+        Some(closed)
     }
 
     /// Register one dispatched call. The returned guard removes it and signals its `done` watch on
@@ -109,7 +149,11 @@ impl OperatorCalls {
 
     /// Cancel one in-flight call by its trace. Answers the cancelled call's summary when a live
     /// entry existed (its `CallControl` is cancelled; the waiter/capability observes it).
-    pub(crate) fn cancel_trace(&self, trace: &str, reason: CancelReason) -> Option<InFlightSummary> {
+    pub(crate) fn cancel_trace(
+        &self,
+        trace: &str,
+        reason: CancelReason,
+    ) -> Option<InFlightSummary> {
         let inner = self.lock();
         let entry = inner.entries.get(trace)?;
         entry.control.cancel(reason);
@@ -132,7 +176,11 @@ impl OperatorCalls {
 
     /// Wait until no in-flight call of `task_id` remains, up to `timeout`. Answers the calls still
     /// in flight when the deadline passed (the 409 `calls_in_flight` body).
-    pub(crate) async fn drain_task(&self, task_id: &str, timeout: Duration) -> Vec<InFlightSummary> {
+    pub(crate) async fn drain_task(
+        &self,
+        task_id: &str,
+        timeout: Duration,
+    ) -> Vec<InFlightSummary> {
         let mut waiters: Vec<tokio::sync::watch::Receiver<bool>> = {
             let inner = self.lock();
             inner
@@ -305,7 +353,9 @@ mod tests {
         assert!(cancelled.is_some());
         assert_eq!(one.reason(), Some(CancelReason::CallerCancelled));
         assert_eq!(two.reason(), None);
-        assert!(calls.cancel_trace("missing", CancelReason::CallerCancelled).is_none());
+        assert!(calls
+            .cancel_trace("missing", CancelReason::CallerCancelled)
+            .is_none());
     }
 
     #[tokio::test]
@@ -313,20 +363,50 @@ mod tests {
         let calls = Arc::new(OperatorCalls::new());
         let one = CallControl::new(u64::MAX);
         let two = CallControl::new(u64::MAX);
-        let g1 = calls.register("t1", "runs.exec", Some("task-a"), Vec::new(), "install", &one, 0);
-        let g2 = calls.register("t2", "runs.exec", Some("task-a"), Vec::new(), "install", &two, 0);
-        let g3 = calls.register("t3", "runs.exec", Some("task-b"), Vec::new(), "install", &two, 0);
+        let g1 = calls.register(
+            "t1",
+            "runs.exec",
+            Some("task-a"),
+            Vec::new(),
+            "install",
+            &one,
+            0,
+        );
+        let g2 = calls.register(
+            "t2",
+            "runs.exec",
+            Some("task-a"),
+            Vec::new(),
+            "install",
+            &two,
+            0,
+        );
+        let g3 = calls.register(
+            "t3",
+            "runs.exec",
+            Some("task-b"),
+            Vec::new(),
+            "install",
+            &two,
+            0,
+        );
         // A drain that can finish: drop both task-a guards while the drain is waiting.
         let calls_clone = Arc::clone(&calls);
         let dropper = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
             drop(g1);
             drop(g2);
-            assert!(calls_clone.contains("t3"), "another task's call is untouched");
+            assert!(
+                calls_clone.contains("t3"),
+                "another task's call is untouched"
+            );
         });
         let remaining = calls.drain_task("task-a", Duration::from_millis(500)).await;
         dropper.await.unwrap();
-        assert!(remaining.is_empty(), "the drain completed when both calls ended");
+        assert!(
+            remaining.is_empty(),
+            "the drain completed when both calls ended"
+        );
 
         // A drain that cannot finish reports the call still in flight.
         let remaining = calls.drain_task("task-b", Duration::from_millis(30)).await;
@@ -340,8 +420,24 @@ mod tests {
         let calls = Arc::new(OperatorCalls::new());
         let a = CallControl::new(u64::MAX);
         let b = CallControl::new(u64::MAX);
-        let _ga = calls.register("ta", "runs.exec", Some("task-a"), Vec::new(), "install", &a, 0);
-        let _gb = calls.register("tb", "runs.exec", Some("task-b"), Vec::new(), "install", &b, 0);
+        let _ga = calls.register(
+            "ta",
+            "runs.exec",
+            Some("task-a"),
+            Vec::new(),
+            "install",
+            &a,
+            0,
+        );
+        let _gb = calls.register(
+            "tb",
+            "runs.exec",
+            Some("task-b"),
+            Vec::new(),
+            "install",
+            &b,
+            0,
+        );
         let cancelled = calls.cancel_task("task-a", CancelReason::CallerCancelled);
         assert_eq!(cancelled.len(), 1);
         assert_eq!(a.reason(), Some(CancelReason::CallerCancelled));

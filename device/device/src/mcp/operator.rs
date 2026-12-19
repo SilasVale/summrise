@@ -1787,6 +1787,38 @@ fn session_not_held_error() -> OperatorError {
     )
 }
 
+impl DeviceServer {
+    /// The one stateful `/mcp` disconnect hook (D10): a closed session or an abandoned request
+    /// stream cancels its in-flight calls (and with them their pending approvals) and marks each
+    /// affected running task `ai_detached` + `task.detached`. No auto-retry: the same holder
+    /// resumes via `_meta.task` / `task.status` / `task.list` / a task-bound call, which clears
+    /// the flag and publishes `task.attached`.
+    pub(crate) async fn operator_session_gone(&self, sid: &str, cause: &str) {
+        let Some(closed) = self.operator.calls.session_gone(sid) else {
+            return;
+        };
+        // First reason wins: a call already cancelled by the operator keeps its reason; the rest
+        // observe caller disconnect and finish `cancelled` with the structured answer.
+        for control in &closed.controls {
+            control.cancel(CancelReason::CallerDisconnected);
+        }
+        let mut tasks: Vec<(TaskId, Option<String>)> = Vec::new();
+        if let Some(task) = closed.current_task.as_deref().and_then(TaskId::parse) {
+            tasks.push((task, None));
+        }
+        for (task_id, trace) in &closed.in_flight {
+            if let Some(task) = task_id.as_deref().and_then(TaskId::parse) {
+                tasks.push((task, Some(trace.clone())));
+            }
+        }
+        tasks.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        tasks.dedup_by(|a, b| a.0 == b.0);
+        for (task, trace) in tasks {
+            mark_task_detached(self, &task, trace.as_deref(), cause).await;
+        }
+    }
+}
+
 /// The one disconnect hook for the stateful `/mcp` door: cancel in-flight work and pending
 /// approvals of a closed connection, then mark each affected running task `ai_detached` and
 /// publish `task.detached`. Never auto-retries; the same holder resumes via `_meta.task` /

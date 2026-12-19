@@ -13,7 +13,7 @@ use super::*;
 /// The service and the registries the device owns behind it. Named so the run loop can take the
 /// runs handle without another long tuple in every caller's signature.
 pub(crate) type ServiceWithRegistries = (
-    StreamableHttpService<DeviceServer, LocalSessionManager>,
+    StreamableHttpService<DeviceServer, super::session_watch::ObservedSessionManager>,
     Arc<terminal::PtyRegistry>,
     Arc<browser::BrowserRegistry>,
     Arc<TxnRegistry>,
@@ -164,12 +164,15 @@ pub(crate) fn service_with_terminal_and_baselines(
         // P7) read the same slot, so no second session is joined under the device identity.
         crate::mesh::spawn(link, (*server).clone(), mesh_dial);
     }
+    // D10: the session manager wraps rmcp's local manager to observe stateful disconnects (a
+    // closed session / abandoned request stream cancels in-flight calls and marks the task
+    // `ai_detached`), while keeping rmcp's session semantics for resumable GET streams.
     let service = StreamableHttpService::new(
         {
             let server = Arc::clone(&server);
             move || Ok((*server).clone())
         },
-        Default::default(),
+        Arc::new(super::session_watch::ObservedSessionManager::new(Arc::downgrade(&server))),
         StreamableHttpServerConfig::default(),
     );
     (service, terminal, browser, txns, runs, server)
