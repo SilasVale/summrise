@@ -116,7 +116,10 @@ pub(crate) struct PolicyScope {
 impl Default for PolicyScope {
     fn default() -> Self {
         Self {
-            ask_tools: DEFAULT_ASK_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(),
+            ask_tools: DEFAULT_ASK_TOOLS
+                .iter()
+                .map(|tool| (*tool).to_owned())
+                .collect(),
             browser_actions: BrowserActionPolicy::Allow,
         }
     }
@@ -276,6 +279,9 @@ struct PolicyInner {
 pub(crate) struct PolicyStore {
     path: PathBuf,
     inner: Mutex<PolicyInner>,
+    /// Serializes policy updates from plan through commit and audit, so a CAS re-check and the
+    /// audit row can never describe a revision another update just replaced.
+    update_gate: tokio::sync::Mutex<()>,
 }
 
 impl PolicyStore {
@@ -321,7 +327,36 @@ impl PolicyStore {
                 file,
                 labels: BTreeMap::new(),
             }),
+            update_gate: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Hold the update gate for one policy update (plan → commit → audit). Only the local policy
+    /// route takes it; readers keep reading the last committed document.
+    pub(crate) async fn update_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.update_gate.lock().await
+    }
+
+    /// The full committed document, as a rollback snapshot for a failed post-commit audit.
+    pub(crate) fn file_snapshot(&self) -> PolicyFile {
+        self.lock().file.clone()
+    }
+
+    /// Put back a previously committed document when the audit row for a just-committed update
+    /// could not be written. Atomic like `commit`; the caller holds the update gate.
+    pub(crate) fn restore(&self, file: PolicyFile) -> Result<(), PolicyError> {
+        let mut inner = self.lock();
+        let bytes = serde_json::to_vec_pretty(&file).map_err(|error| {
+            PolicyError::invalid(format!("policy could not be serialized: {error}"))
+        })?;
+        write_atomic(&self.path, &bytes).map_err(|error| PolicyError {
+            status: 500,
+            code: "policy_write_failed",
+            message: format!("the approval policy could not be restored: {error}"),
+            revision: None,
+        })?;
+        inner.file = file;
+        Ok(())
     }
 
     /// The current revision.
@@ -461,8 +496,9 @@ impl PolicyStore {
         }
         planned.file.updated_at_ms = now_ms;
         planned.file.validate()?;
-        let bytes = serde_json::to_vec_pretty(&planned.file)
-            .map_err(|error| PolicyError::invalid(format!("policy could not be serialized: {error}")))?;
+        let bytes = serde_json::to_vec_pretty(&planned.file).map_err(|error| {
+            PolicyError::invalid(format!("policy could not be serialized: {error}"))
+        })?;
         write_atomic(&self.path, &bytes).map_err(|error| PolicyError {
             status: 500,
             code: "policy_write_failed",
@@ -586,14 +622,20 @@ mod tests {
         assert_eq!(view["v"], 1);
         assert_eq!(view["revision"], 1);
         assert_eq!(view["updated_at_ms"], 0);
-        assert_eq!(view["default"]["ask_tools"], serde_json::json!(DEFAULT_ASK_TOOLS));
+        assert_eq!(
+            view["default"]["ask_tools"],
+            serde_json::json!(DEFAULT_ASK_TOOLS)
+        );
         assert_eq!(view["default"]["browser_actions"], "allow");
         assert_eq!(view["clients"], serde_json::json!({}));
         assert_eq!(view["limits"]["max_pending"], 32);
         assert_eq!(view["limits"]["ttl_max_ms"], 60_000);
         for tool in DEFAULT_ASK_TOOLS {
             assert_eq!(
-                store.effective("install").ask_tools.contains(&tool.to_owned()),
+                store
+                    .effective("install")
+                    .ask_tools
+                    .contains(&tool.to_owned()),
                 true,
                 "{tool} is asked by default"
             );
@@ -637,8 +679,14 @@ mod tests {
             assert_eq!(policy_action(tool, &explicit, false), PolicyAction::Ask);
         }
         // Any other tool follows authorize.
-        assert_eq!(policy_action("terminal.create", &default, false), PolicyAction::Allow);
-        assert_eq!(policy_action("terminal.create", &default, true), PolicyAction::Ask);
+        assert_eq!(
+            policy_action("terminal.create", &default, false),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            policy_action("terminal.create", &default, true),
+            PolicyAction::Ask
+        );
     }
 
     #[test]
@@ -675,7 +723,10 @@ mod tests {
             client_key: Some("bad key!".to_owned()),
             ..Default::default()
         };
-        assert_eq!(store.plan_update(&bad_key).unwrap_err().code, "invalid_policy");
+        assert_eq!(
+            store.plan_update(&bad_key).unwrap_err().code,
+            "invalid_policy"
+        );
     }
 
     #[test]
@@ -704,12 +755,18 @@ mod tests {
         );
         assert_eq!(view["clients"]["install"]["browser_actions"], "ask");
         // The default scope is untouched by a client-key update.
-        assert_eq!(view["default"]["ask_tools"], serde_json::json!(DEFAULT_ASK_TOOLS));
+        assert_eq!(
+            view["default"]["ask_tools"],
+            serde_json::json!(DEFAULT_ASK_TOOLS)
+        );
 
         // A reload from disk answers the same document.
         let reloaded = PolicyStore::load(dir.as_ref());
         assert_eq!(reloaded.revision(), 2);
-        assert_eq!(reloaded.effective("install").browser_actions, BrowserActionPolicy::Ask);
+        assert_eq!(
+            reloaded.effective("install").browser_actions,
+            BrowserActionPolicy::Ask
+        );
         assert_eq!(reloaded.effective("token:other"), PolicyScope::default());
         #[cfg(unix)]
         {
@@ -741,11 +798,22 @@ mod tests {
             expected_revision: Some(2),
             ..Default::default()
         };
-        let planned = store.plan_update(&default_update).expect("valid default update");
+        let planned = store
+            .plan_update(&default_update)
+            .expect("valid default update");
         let view = store.commit(planned, 13_000).expect("commit");
         assert_eq!(view["revision"], 3);
-        assert_eq!(view["default"]["ask_tools"], serde_json::json!(["files.write"]));
-        assert_eq!(view["clients"]["install"]["ask_tools"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            view["default"]["ask_tools"],
+            serde_json::json!(["files.write"])
+        );
+        assert_eq!(
+            view["clients"]["install"]["ask_tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]
@@ -788,7 +856,10 @@ mod tests {
         .unwrap();
         let store = PolicyStore::load(dir.as_ref());
         assert_eq!(store.revision(), 1);
-        assert_eq!(store.effective("install").ask_tools, DEFAULT_ASK_TOOLS.to_vec());
+        assert_eq!(
+            store.effective("install").ask_tools,
+            DEFAULT_ASK_TOOLS.to_vec()
+        );
 
         // A wrong version or unknown key is corrupt as well.
         std::fs::write(
@@ -810,9 +881,15 @@ mod tests {
         let store = PolicyStore::load(&*dir("policy-labels"));
         store.note_label("install", "DeepSeek Harness 0.4.0");
         let view = store.view();
-        assert_eq!(view["clients"]["install"]["label"], "DeepSeek Harness 0.4.0");
+        assert_eq!(
+            view["clients"]["install"]["label"],
+            "DeepSeek Harness 0.4.0"
+        );
         // A label never changes the effective policy: the unlisted key still follows the default.
-        assert_eq!(view["clients"]["install"]["ask_tools"], serde_json::json!(DEFAULT_ASK_TOOLS));
+        assert_eq!(
+            view["clients"]["install"]["ask_tools"],
+            serde_json::json!(DEFAULT_ASK_TOOLS)
+        );
         assert_eq!(store.effective("install"), PolicyScope::default());
         assert_eq!(store.revision(), 1, "labels are not a policy change");
     }

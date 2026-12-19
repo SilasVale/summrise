@@ -135,6 +135,9 @@ pub(super) async fn post_approval_policy(
         browser_actions: body.browser_actions,
         expected_revision: body.expected_revision,
     };
+    // One update at a time from plan through commit and audit: a concurrent update cannot
+    // slip between the CAS check and the commit, and a refused CAS writes no audit row.
+    let _update = app.operator.policy.update_guard().await;
     let planned = match app.operator.policy.plan_update(&update) {
         Ok(planned) => planned,
         Err(error) => {
@@ -145,60 +148,44 @@ pub(super) async fn post_approval_policy(
             return operator_error(refusal);
         }
     };
-    // Re-check the CAS right before auditing: an audit row must not describe a revision that
-    // never commits.
-    if app.operator.policy.revision() != planned.previous_revision {
-        return operator_error(
-            OperatorError::new(
-                409,
-                "policy_conflict",
-                "the policy changed since it was read",
-            )
-            .with_extra(json!({ "revision": app.operator.policy.revision() })),
-        );
-    }
     let now_ms = crate::http::now_ms();
     let revision = planned.file.revision;
-    let payload = policy::policy_updated_payload(
-        revision,
-        now_ms,
-        planned.client_key.as_deref(),
-        &planned.scope,
-    );
+    let client_key = planned.client_key.clone();
+    let scope = planned.scope.clone();
+    let before = app.operator.policy.file_snapshot();
+    // Commit first: a failed CAS or a failed file write returns before any audit row or event,
+    // so `approval.policy.updated` always describes a revision that actually committed.
+    let mut view = match app.operator.policy.commit(planned, now_ms) {
+        Ok(view) => view,
+        Err(error) => {
+            let mut refusal = OperatorError::new(error.status as u16, error.code, error.message);
+            if let Some(revision) = error.revision {
+                refusal = refusal.with_extra(json!({ "revision": revision }));
+            }
+            return operator_error(refusal);
+        }
+    };
+    let payload = policy::policy_updated_payload(revision, now_ms, client_key.as_deref(), &scope);
     let row = EmittedRow::new(
         "approval.policy.updated",
         "local",
         app.operator.device_id(),
         payload,
     );
-    if !events::emit(
-        app.audit.as_ref(),
-        app.bus.as_deref(),
-        row,
-        now_ms,
-    )
-    .await
-    {
-        return operator_error(OperatorError::new(
-            503,
-            "audit_unavailable",
-            "the audit log is not writable; the policy was not changed",
-        ));
-    }
-    match app.operator.policy.commit(planned, now_ms) {
-        Ok(mut view) => {
-            view["page_present"] = json!(app.operator.presence.is_present());
-            view["pending"] = json!(app.operator.approvals.pending_count());
-            json_response(StatusCode::OK, view)
-        }
-        Err(error) => {
-            let mut refusal = OperatorError::new(error.status as u16, error.code, error.message);
-            if let Some(revision) = error.revision {
-                refusal = refusal.with_extra(json!({ "revision": revision }));
+    if !events::emit(app.audit.as_ref(), app.bus.as_deref(), row, now_ms).await {
+        // The audit log is not writable: put the previously committed document back, so the 503
+        // changed nothing (and no row/event exists for the revision that was rolled back).
+        let message = match app.operator.policy.restore(before) {
+            Ok(()) => "the audit log is not writable; the policy was not changed",
+            Err(_) => {
+                "the audit log is not writable and the policy could not be rolled back; inspect the policy"
             }
-            operator_error(refusal)
-        }
+        };
+        return operator_error(OperatorError::new(503, "audit_unavailable", message));
     }
+    view["page_present"] = json!(app.operator.presence.is_present());
+    view["pending"] = json!(app.operator.approvals.pending_count());
+    json_response(StatusCode::OK, view)
 }
 
 // ── Pending approvals ────────────────────────────────────────────────────────────────────────
@@ -260,12 +247,7 @@ pub(super) async fn decide_approval(
     let decision = match body.decision.as_str() {
         "allow_once" => Decision::AllowOnce,
         "deny" => Decision::Deny,
-        _ => {
-            return bad_request(
-                "invalid_request",
-                "decision must be `allow_once` or `deny`",
-            )
-        }
+        _ => return bad_request("invalid_request", "decision must be `allow_once` or `deny`"),
     };
     if id.len() > 64 || !id.starts_with("apr_") {
         return operator_error(OperatorError::new(
@@ -275,24 +257,14 @@ pub(super) async fn decide_approval(
         ));
     }
     let now_ms = crate::http::now_ms();
-    let claimed = match app
-        .operator
-        .approvals
-        .claim_decision(&id, decision, now_ms)
-    {
+    let claimed = match app.operator.approvals.claim_decision(&id, decision, now_ms) {
         Ok(claimed) => claimed,
         Err(failure) => {
             // A claim that crossed the TTL transitioned the entry to expired: audit that
             // transition before answering 409.
             if let Some(transition) = &failure.transition {
                 let row = transition.decided_row();
-                let _ = events::emit(
-                    app.audit.as_ref(),
-                    app.bus.as_deref(),
-                    row,
-                    now_ms,
-                )
-                .await;
+                let _ = events::emit(app.audit.as_ref(), app.bus.as_deref(), row, now_ms).await;
             }
             let mut extra = json!({});
             if let Some(state) = failure.state {
@@ -533,13 +505,18 @@ mod tests {
             Some("allow_once".to_owned())
         );
         assert!(
-            parse_body::<DecisionBody>(&Bytes::from_static(br#"{"decision":"allow_once","args":{"x":1}}"#)).is_err(),
+            parse_body::<DecisionBody>(&Bytes::from_static(
+                br#"{"decision":"allow_once","args":{"x":1}}"#
+            ))
+            .is_err(),
             "extra fields (a replay route) are refused"
         );
         assert!(parse_body::<DecisionBody>(&Bytes::from_static(b"not json")).is_err());
         assert!(parse_body::<PauseBody>(&Bytes::from_static(br#"[]"#)).is_err());
         let big = Bytes::from(vec![b' '; MAX_BODY_BYTES + 1]);
-        let refused = parse_body::<DecisionBody>(&big).err().expect("oversize refused");
+        let refused = parse_body::<DecisionBody>(&big)
+            .err()
+            .expect("oversize refused");
         assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
