@@ -282,26 +282,64 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         info.capabilities
     );
 
-    // 3. `tools/list` is exactly the registry: the names, their order, and each description are
-    //    read from the same table the authorization decision reads.
+    // 3. `tools/list` is the install credential's default `core` profile: the registry minus the
+    //    full-only management tools, `txn.*` and `browser.cast`. Names, order and descriptions
+    //    are read from the same table the authorization decision reads.
     let tools = client
         .list_all_tools()
         .await
         .expect("tools/list answers through the real client");
-    let registry: Vec<&str> = summrise_core::registry::CAPABILITIES
-        .iter()
-        .flat_map(|capability| capability.tools)
-        .map(|tool| tool.name)
-        .collect();
     let advertised: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(
-        tools.len(),
-        registry.len(),
-        "the registry's tools, and no others"
+        advertised,
+        [
+            "files.read",
+            "files.write",
+            "files.mkdir",
+            "files.list",
+            "memory.append",
+            "memory.update",
+            "memory.delete",
+            "memory.search",
+            "memory.list",
+            "memory.export",
+            "terminal.create",
+            "terminal.write",
+            "terminal.read",
+            "terminal.resize",
+            "terminal.close",
+            "terminal.list",
+            "terminal.goal",
+            "terminal.screen",
+            "browser.list",
+            "browser.open",
+            "browser.navigate",
+            "browser.eval",
+            "browser.click",
+            "browser.type",
+            "browser.screenshot",
+            "browser.close",
+            "runs.exec",
+            "runs.list",
+            "runs.get",
+            "runs.status",
+            "host.facts",
+            "screen.capture",
+            "state.get",
+            "task.begin",
+            "task.update",
+            "task.end",
+            "task.status",
+            "task.list",
+        ],
+        "the default /mcp surface is the core AI profile, in registry order"
     );
-    assert_eq!(
-        advertised, registry,
-        "tools/list is a reading of the registry"
+    assert_eq!(advertised.len(), 38, "core profile tool count");
+    assert!(
+        advertised.iter().all(|name| !name.starts_with("txn.")
+            && *name != "browser.cast"
+            && *name != "browser.shutdown"),
+        "internal txn.*, browser.cast and full-only management never appear in core: {advertised:?}"
     );
     for tool in &tools {
         let declared = summrise_core::registry::tool(&tool.name)
@@ -352,6 +390,103 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         json!(["path", "content"]),
         "a write needs both the destination and its bytes"
     );
+
+    // 3a. The Access routes are the real binary's profile authority: the install credential is
+    //     listed connected on the default core profile; opting it into `full` through the local
+    //     same-origin route adds the management tools to tools/list; switching it back to `core`
+    //     restores the default surface. `txn.*` and `browser.cast` stay hidden in both profiles.
+    let clients = http
+        .get(device.url("/api/local/clients"))
+        .send()
+        .await
+        .expect("GET /api/local/clients answers");
+    assert_eq!(clients.status(), 200);
+    let clients: Value = serde_json::from_str(
+        &clients.text().await.expect("the clients body is readable"),
+    )
+    .expect("the clients body is JSON");
+    assert_eq!(clients["v"], 1, "{clients}");
+    assert_eq!(
+        clients["profiles"]["core"]["tools"]
+            .as_array()
+            .map(Vec::len),
+        Some(38),
+        "the core profile table has its 38 tools: {clients}"
+    );
+    assert_eq!(
+        clients["profiles"]["full"]["tools"]
+            .as_array()
+            .map(Vec::len),
+        Some(22),
+        "the full profile table has its 22 management tools: {clients}"
+    );
+    let install = clients["clients"]
+        .as_array()
+        .expect("clients is an array")
+        .iter()
+        .find(|row| row["client_key"] == "install")
+        .unwrap_or_else(|| panic!("the install credential is listed: {clients}"));
+    assert_eq!(
+        install["credential"]["kind"], "install_token",
+        "the page-pinned credential kind: {install}"
+    );
+    assert_eq!(install["tools_profile"], "core", "{install}");
+    assert_eq!(install["connected"], true, "the live session is connected: {install}");
+    let origin = format!("http://127.0.0.1:{}", device.port);
+    let set_profile = |profile: &'static str| {
+        let http = http.clone();
+        let url = device.url("/api/local/clients/profile");
+        let origin = origin.clone();
+        async move {
+            let response = http
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::ORIGIN, origin)
+                .body(json!({ "client_key": "install", "profile": profile }).to_string())
+                .send()
+                .await
+                .expect("POST /api/local/clients/profile answers");
+            let status = response.status().as_u16();
+            let text = response.text().await.expect("the profile body is readable");
+            (status, text)
+        }
+    };
+    let (status, text) = set_profile("full").await;
+    assert_eq!(status, 200, "opt the install credential into full: {text}");
+    let set: Value = serde_json::from_str(&text).expect("the profile answer is JSON");
+    assert_eq!(
+        set,
+        json!({ "client_key": "install", "tools_profile": "full" }),
+        "the profile switch answers the pinned shape"
+    );
+    let full = client
+        .list_all_tools()
+        .await
+        .expect("full tools/list answers through the real client");
+    let full_names: Vec<&str> = full.iter().map(|tool| tool.name.as_ref()).collect();
+    let expected_full: Vec<&str> = summrise_core::registry::CAPABILITIES
+        .iter()
+        .flat_map(|capability| capability.tools)
+        .map(|tool| tool.name)
+        .filter(|name| !name.starts_with("txn.") && *name != "browser.cast")
+        .collect();
+    assert_eq!(
+        full_names, expected_full,
+        "full profile is the registry minus txn.* and browser.cast"
+    );
+    assert_eq!(full_names.len(), 60, "full profile tool count");
+    assert!(
+        full_names.contains(&"forward.add") && full_names.contains(&"browser.shutdown"),
+        "full adds management: {full_names:?}"
+    );
+    let (status, text) = set_profile("core").await;
+    assert_eq!(status, 200, "switch the install credential back to core: {text}");
+    let core_again = client
+        .list_all_tools()
+        .await
+        .expect("core tools/list answers again");
+    let core_again: Vec<&str> = core_again.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(core_again, advertised, "switching back to core restores the default list");
 
     // 4. Every machine call needs a working transaction, so the client begins one explicitly: the
     //    direct `/mcp` door is `install`, which has no device-scope slot to inherit from. This is

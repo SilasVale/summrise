@@ -332,7 +332,12 @@ pub(crate) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
 
     // Hostless: validate the fleet token locally, resolve the target and call it directly.
     if direct_mcp::enabled_for(&app.data) {
-        return direct_mcp::caller::fleet_mcp(&token, &request).await;
+        return direct_mcp::caller::fleet_mcp_observed(
+            &token,
+            &request,
+            Some(&app.operator.access),
+        )
+        .await;
     }
     let budget = mcp_budget(&request);
     let params = json!({

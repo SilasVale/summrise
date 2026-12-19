@@ -60,6 +60,9 @@ impl ServerHandler for DeviceServer {
             Some(request.client_info.version.as_str()),
         );
         self.set_session_client(client);
+        // Access observations: this stateful `/mcp` session's captured clientInfo and presence
+        // (display attribution only; the session's weak handle is how `connected` is derived).
+        self.note_install_session(self.session_client(), crate::http::now_ms());
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }
@@ -69,7 +72,13 @@ impl ServerHandler for DeviceServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(self.advertised_tools()))
+        self.note_install_activity(self.session_client(), crate::http::now_ms());
+        // `/mcp` authenticates the install token: its tools/list is filtered by the install
+        // credential's profile (core default / full opt-in), never advertising `txn.*` or
+        // `browser.cast`. The page bridge and every legacy door keep the whole registry.
+        Ok(ListToolsResult::with_all_items(
+            self.advertised_tools_for(Caller::Owner),
+        ))
     }
 
     async fn call_tool(
@@ -79,6 +88,7 @@ impl ServerHandler for DeviceServer {
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref().to_owned();
         let arguments = request.arguments.unwrap_or_default();
+        self.note_install_activity(self.session_client(), crate::http::now_ms());
         // `_meta.summrise`: explicit task/plan_step binding (plus server-stamped client on raw
         // doors). A malformed shape is a protocol-level `-32602`; the task lookup and the plan
         // step range are decided by the call gate as tool-level refusals.

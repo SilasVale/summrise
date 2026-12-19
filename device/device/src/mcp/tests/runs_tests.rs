@@ -827,6 +827,21 @@ async fn a_grant_that_consents_runs_the_destructive_call() {
 async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_call() {
     let (server, config, _dir, launcher, _source) = server_with_plugin("mcp-plugin-route").await;
 
+    // The owner direct handle is the install credential; the full profile is what exposes the
+    // plugin-management built-ins this test inspects (`plugins.add` etc.). Plugin tools
+    // themselves are advertised after every built-in regardless of profile.
+    let planned = server
+        .operator()
+        .access
+        .profiles
+        .plan_set("install", crate::operator::access::AiProfile::Full)
+        .expect("plan install full");
+    server
+        .operator()
+        .access
+        .profiles
+        .commit(planned, 1_000)
+        .expect("commit install full");
     let reply = server
         .handle(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
@@ -840,14 +855,14 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
         .iter()
         .map(|tool| tool["name"].as_str().expect("a name"))
         .collect();
-    let builtin_count: usize = CAPABILITIES
-        .iter()
-        .map(|capability| capability.tools.len())
-        .sum();
+    // Every advertised built-in: the full profile is core plus management, i.e. the registry
+    // minus the internal `txn.*` and `browser.cast`.
+    let builtin_count = crate::operator::access::AI_CORE_TOOLS.len()
+        + crate::operator::access::AI_FULL_TOOLS.len();
     assert_eq!(
         names.len(),
         builtin_count + 1,
-        "the catalogue is the built-ins plus the running plugin's tools"
+        "the catalogue is the full-profile built-ins plus the running plugin's tools"
     );
     assert_eq!(
         names[builtin_count], "hello.greet",

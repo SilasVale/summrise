@@ -14,6 +14,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use summrise_core::task::{device_prefix, TaskId};
 use tokio::task::JoinSet;
 
 use crate::group::fence;
@@ -357,6 +358,16 @@ fn fleet_initialize_result(devices: &[String]) -> Value {
     })
 }
 
+/// The `initialize.clientInfo` of a fleet call, as bounded display attribution. A missing,
+/// malformed or empty `clientInfo` is `None` (the fallback label is the token name); initialize
+/// itself is never refused over display text.
+fn parse_client_info(request: &Value) -> Option<summrise_core::ClientAttribution> {
+    let info = request.pointer("/params/clientInfo")?.as_object()?;
+    let name = info.get("name").and_then(Value::as_str)?;
+    let version = info.get("version").and_then(Value::as_str);
+    summrise_core::ClientAttribution::sanitized(name, version)
+}
+
 /// Extract and remove `params.arguments.device` from a fleet-token request.
 enum TakenDevice {
     Absent,
@@ -401,39 +412,210 @@ fn resolve_fleet_target(
 ) -> Result<String, FleetTargetRefusal> {
     match taken {
         TakenDevice::Invalid => Err(FleetTargetRefusal::Invalid(
-            "invalid params: params.arguments.device must be a non-empty machine id",
+            "invalid params: params.arguments.device must be a non-empty machine id".to_owned(),
         )),
-        TakenDevice::Named(device) => {
-            if !device_is_valid_id(&device) || !view.is_member(&device) {
-                return Err(FleetTargetRefusal::Unavailable {
-                    device,
-                    cause: "unknown_device",
-                });
-            }
-            if !record.device_ids.iter().any(|id| id == &device) {
-                return Err(FleetTargetRefusal::Unavailable {
-                    device,
-                    cause: "device_not_permitted",
-                });
-            }
-            Ok(device)
-        }
+        TakenDevice::Named(device) => resolve_explicit_device(&device, record, view),
         TakenDevice::Absent => {
-            let in_scope: Vec<&String> = record
-                .device_ids
-                .iter()
-                .filter(|id| view.is_member(id))
-                .collect();
+            let in_scope = in_scope_devices(record, view);
             match in_scope.as_slice() {
                 [only] => Ok((*only).clone()),
                 [] => Err(FleetTargetRefusal::Invalid(
-                    "invalid params: omitted params.arguments.device, and no machine is in this token's scope",
+                    "invalid params: omitted params.arguments.device, and no machine is in this token's scope"
+                        .to_owned(),
                 )),
                 _ if method == "tools/list" => Err(FleetTargetRefusal::AmbiguousList),
                 _ => Err(FleetTargetRefusal::Ambiguous),
             }
         }
     }
+}
+
+/// The token's explicit machine list intersected with this device's canonical members.
+fn in_scope_devices(record: &fence::TokenRecord, view: &DirectStateView) -> Vec<String> {
+    record
+        .device_ids
+        .iter()
+        .filter(|id| view.is_member(id))
+        .cloned()
+        .collect()
+}
+
+/// Validate one explicit `device`: a well-formed member id that is in the token's explicit list.
+fn resolve_explicit_device(
+    device: &str,
+    record: &fence::TokenRecord,
+    view: &DirectStateView,
+) -> Result<String, FleetTargetRefusal> {
+    if !device_is_valid_id(device) || !view.is_member(device) {
+        return Err(FleetTargetRefusal::Unavailable {
+            device: device.to_owned(),
+            cause: "unknown_device",
+        });
+    }
+    if !record.device_ids.iter().any(|id| id == device) {
+        return Err(FleetTargetRefusal::Unavailable {
+            device: device.to_owned(),
+            cause: "device_not_permitted",
+        });
+    }
+    Ok(device.to_owned())
+}
+
+/// Where a fleet `tools/call` resolved to, or why it was refused before any dial.
+enum FleetCallRoute {
+    Target(String),
+    Refusal(FleetTargetRefusal),
+    /// `task.update`/`task.end`/`task.status` with a task id whose 16-hex device prefix matches
+    /// zero or several in-scope machines (or an explicit device that is not that machine): the
+    /// closed tool-level `task_unknown`, never a guess and never a cross-device dial.
+    TaskUnknown,
+}
+
+/// Route one fleet `tools/call` per the Task API contract:
+///
+/// * `task.begin`: optional `device`; omitted → this gateway's own device when it is in scope,
+///   else the token's single in-scope machine, else `-32602` ambiguous;
+/// * `task.update`/`task.end`/`task.status`: route by the task id's 16-hex device prefix when
+///   `device` is omitted; an explicit `device` must resolve to that same machine; a prefix that
+///   matches zero or several in-scope machines is `task_unknown` (never guessed);
+/// * every other tool: the existing explicit-or-single-device rule.
+fn resolve_call_target(
+    tool: Option<&str>,
+    taken: TakenDevice,
+    request: &Value,
+    record: &fence::TokenRecord,
+    view: &DirectStateView,
+    self_id: &str,
+    method: &str,
+) -> FleetCallRoute {
+    if method == "tools/call" {
+        match tool {
+            Some("task.begin") => return resolve_task_begin(taken, record, view, self_id),
+            Some(tool @ ("task.update" | "task.end" | "task.status")) => {
+                return resolve_task_by_prefix(tool, taken, request, record, view);
+            }
+            _ => {}
+        }
+    }
+    match resolve_fleet_target(taken, record, view, method) {
+        Ok(target) => FleetCallRoute::Target(target),
+        Err(refusal) => FleetCallRoute::Refusal(refusal),
+    }
+}
+
+/// `task.begin` target: explicit device, else the gateway's own device when in scope, else the
+/// token's single in-scope machine, else ambiguous `-32602` (or no machine in scope).
+fn resolve_task_begin(
+    taken: TakenDevice,
+    record: &fence::TokenRecord,
+    view: &DirectStateView,
+    self_id: &str,
+) -> FleetCallRoute {
+    match taken {
+        TakenDevice::Invalid => FleetCallRoute::Refusal(FleetTargetRefusal::Invalid(
+            "invalid params: params.arguments.device must be a non-empty machine id".to_owned(),
+        )),
+        TakenDevice::Named(device) => match resolve_explicit_device(&device, record, view) {
+            Ok(target) => FleetCallRoute::Target(target),
+            Err(refusal) => FleetCallRoute::Refusal(refusal),
+        },
+        TakenDevice::Absent => {
+            // The gateway's own device wins when the token includes it.
+            if record.device_ids.iter().any(|id| id == self_id) && view.is_member(self_id) {
+                return FleetCallRoute::Target(self_id.to_owned());
+            }
+            match in_scope_devices(record, view).as_slice() {
+                [only] => FleetCallRoute::Target(only.clone()),
+                [] => FleetCallRoute::Refusal(FleetTargetRefusal::Invalid(
+                    "invalid params: omitted params.arguments.device, and no machine is in this token's scope"
+                        .to_owned(),
+                )),
+                _ => FleetCallRoute::Refusal(FleetTargetRefusal::Ambiguous),
+            }
+        }
+    }
+}
+
+/// The 16-hex device prefix a task id starts with, when the id has the closed task shape.
+fn task_id_prefix(request: &Value) -> Option<&str> {
+    let text = request
+        .pointer("/params/arguments/task_id")
+        .and_then(Value::as_str)?;
+    // Validate the closed task shape first; the 16-hex prefix is then the fixed slice after
+    // `task-` in the caller's own string (never echoed back in any answer).
+    TaskId::parse(text)?;
+    text.strip_prefix("task-").map(|rest| &rest[..16])
+}
+
+/// Whether the task-id argument is present with the right JSON shape; a missing or non-string
+/// `task_id` is a `-32602` argument error, a malformed id string is `task_unknown`.
+fn task_id_argument_shape_ok(request: &Value) -> bool {
+    request
+        .pointer("/params/arguments/task_id")
+        .is_some_and(Value::is_string)
+}
+
+/// `task.update`/`task.end`/`task.status` target selection by task-id device prefix.
+fn resolve_task_by_prefix(
+    tool: &str,
+    taken: TakenDevice,
+    request: &Value,
+    record: &fence::TokenRecord,
+    view: &DirectStateView,
+) -> FleetCallRoute {
+    if !task_id_argument_shape_ok(request) {
+        return FleetCallRoute::Refusal(FleetTargetRefusal::Invalid(format!(
+            "invalid params: {tool} requires arguments.task_id as a string"
+        )));
+    }
+    let Some(prefix) = task_id_prefix(request) else {
+        // Malformed id shape: `task_unknown` at the tool level, exactly as a target answers for
+        // an id it did not mint. No dial.
+        return FleetCallRoute::TaskUnknown;
+    };
+    match taken {
+        TakenDevice::Invalid => FleetCallRoute::Refusal(FleetTargetRefusal::Invalid(
+            "invalid params: params.arguments.device must be a non-empty machine id".to_owned(),
+        )),
+        TakenDevice::Named(device) => match resolve_explicit_device(&device, record, view) {
+            Err(refusal) => FleetCallRoute::Refusal(refusal),
+            Ok(target) => {
+                // An explicit device must resolve to the same machine the task id names.
+                if device_prefix(&target) == prefix {
+                    FleetCallRoute::Target(target)
+                } else {
+                    FleetCallRoute::TaskUnknown
+                }
+            }
+        },
+        TakenDevice::Absent => {
+            let matching: Vec<String> = in_scope_devices(record, view)
+                .into_iter()
+                .filter(|id| device_prefix(id) == prefix)
+                .collect();
+            match matching.as_slice() {
+                [only] => FleetCallRoute::Target(only.clone()),
+                // Zero or several in-scope machines share the prefix: never guess, never dial.
+                _ => FleetCallRoute::TaskUnknown,
+            }
+        }
+    }
+}
+
+/// The closed tool-level `task_unknown` answer for a gateway-side task routing refusal.
+fn task_unknown_tool_result(id: Value, tool: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{
+                "type": "text",
+                "text": format!("{tool}: task_unknown: no task in this token's scope matches that task id"),
+            }],
+            "isError": true,
+            "structuredContent": { "code": "task_unknown" },
+        },
+    })
 }
 
 enum FleetTargetRefusal {
@@ -445,11 +627,11 @@ enum FleetTargetRefusal {
     Ambiguous,
     /// Multi-device `tools/list` without a selector: name the documented extension.
     AmbiguousList,
-    Invalid(&'static str),
+    Invalid(String),
 }
 
 impl FleetTargetRefusal {
-    fn jsonrpc_message(&self) -> &'static str {
+    fn jsonrpc_message(&self) -> &str {
         match self {
             FleetTargetRefusal::Ambiguous => {
                 "invalid params: this fleet token reaches more than one machine; pass params.arguments.device on tools/call to choose the target"
@@ -457,7 +639,7 @@ impl FleetTargetRefusal {
             FleetTargetRefusal::AmbiguousList => {
                 "invalid params: this fleet token reaches more than one machine; pass params.arguments.device on tools/list to choose which machine's catalogue to list (or mint one token per machine)"
             }
-            FleetTargetRefusal::Invalid(message) => message,
+            FleetTargetRefusal::Invalid(message) => message.as_str(),
             FleetTargetRefusal::Unavailable { .. } => "",
         }
     }
@@ -942,7 +1124,10 @@ fn validate_target_response(request: &Value, response: &Value) -> Result<(), Dir
 
 /// Keep only tools the token's `tools` allowlist covers (exact names and patterns via the core's
 /// `permits`; the control-plane exemption lives there too). The target applies the same filter,
-/// and the gateway re-applies it before presenting the catalogue (review R6).
+/// and the gateway re-applies it before presenting the catalogue (review R6). `txn.*` and
+/// `browser.cast` are never advertised to an AI client on any profile, so the gateway strips them
+/// even if an upstream answer carried them (defense in depth; the target already filters by the
+/// credential's profile).
 fn filter_fleet_tools_list(response: &mut Value, patterns: &[String]) {
     if let Some(tools) = response
         .pointer_mut("/result/tools")
@@ -951,7 +1136,11 @@ fn filter_fleet_tools_list(response: &mut Value, patterns: &[String]) {
         tools.retain(|tool| {
             tool.get("name")
                 .and_then(Value::as_str)
-                .map(|name| summrise_core::auth::permits(patterns, name))
+                .map(|name| {
+                    !name.starts_with("txn.")
+                        && name != "browser.cast"
+                        && summrise_core::auth::permits(patterns, name)
+                })
                 .unwrap_or(false)
         });
     }
@@ -1015,6 +1204,20 @@ pub async fn call_fleet(
     target_hook: Option<Arc<DirectTarget>>,
     token: &str,
     request: &Value,
+) -> Result<Value, CallError> {
+    call_fleet_observed(backend, target_hook, token, request, None).await
+}
+
+/// [`call_fleet`] with the gateway's boot-scoped Access state, so the observed `/mcp/all`
+/// `initialize.clientInfo` (display attribution only) and last activity reach
+/// `GET /api/local/clients`. Production passes `Some`; tests without an HTTP route pass `None`.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn call_fleet_observed(
+    backend: Arc<dyn DirectBackend>,
+    target_hook: Option<Arc<DirectTarget>>,
+    token: &str,
+    request: &Value,
+    access: Option<&crate::operator::access::AccessState>,
 ) -> Result<Value, CallError> {
     let started = Instant::now();
     let trace = crate::entry::mcp::forward::mint_trace();
@@ -1174,6 +1377,20 @@ pub async fn call_fleet(
         .cloned()
         .collect();
 
+    // Gateway-side Access observation: last initialize's clientInfo (display attribution only;
+    // "last initialize wins") and any holder activity on this device. Stateless between calls —
+    // the observation is boot-scoped memory, never a claim about a live connection.
+    if let Some(access) = access {
+        let client = if method == "initialize" {
+            parse_client_info(request)
+        } else {
+            None
+        };
+        access
+            .observed
+            .note_fleet_activity(&token_id, client, crate::http::now_ms());
+    }
+
     // Local methods: initialize/ping describe/answer the gateway without a target dial.
     if method == "initialize" {
         audit!(
@@ -1234,12 +1451,41 @@ pub async fn call_fleet(
         ));
     }
 
-    // Target selection: explicit device argument, or the single-device default.
+    // Target selection: Task API routing for `task.begin`/`task.update`/`task.end`/`task.status`,
+    // else the explicit-device-or-single-device default.
     let mut forwarded = request.clone();
     let taken = take_device_argument(&mut forwarded);
-    let target = match resolve_fleet_target(taken, record, &view, &method) {
-        Ok(target) => target,
-        Err(FleetTargetRefusal::Unavailable { device, cause }) => {
+    let target = match resolve_call_target(
+        tool.as_deref(),
+        taken,
+        request,
+        record,
+        &view,
+        &self_id,
+        &method,
+    ) {
+        FleetCallRoute::Target(target) => target,
+        FleetCallRoute::TaskUnknown => {
+            audit!(
+                "",
+                &token_id,
+                &holder_id,
+                &method,
+                tool.as_deref(),
+                "refused",
+                Some("task_unknown"),
+                200,
+                false,
+                started,
+                None,
+                None
+            );
+            return Ok(task_unknown_tool_result(
+                id,
+                tool.as_deref().unwrap_or("task"),
+            ));
+        }
+        FleetCallRoute::Refusal(FleetTargetRefusal::Unavailable { device, cause }) => {
             let status = if cause == "unknown_device" { 404 } else { 403 };
             audit!(
                 "",
@@ -1262,7 +1508,7 @@ pub async fn call_fleet(
                 json!({ "device": device }),
             ));
         }
-        Err(refusal) => {
+        FleetCallRoute::Refusal(refusal) => {
             let message = refusal.jsonrpc_message();
             let cause = refusal.audit_code();
             let status = refusal.audit_status();
@@ -1959,6 +2205,15 @@ pub(super) fn fleet_mcp_failure_response(
 /// `POST /mcp/all` hostless branch; the caller (`http/group.rs`) has already applied the body,
 /// content-type, Accept, bearer-shape and JSON-RPC checks.
 pub async fn fleet_mcp(token: &str, request: &Value) -> Response {
+    fleet_mcp_observed(token, request, None).await
+}
+
+/// [`fleet_mcp`] with the gateway's boot-scoped Access state for `/mcp/all` observations.
+pub(crate) async fn fleet_mcp_observed(
+    token: &str,
+    request: &Value,
+    access: Option<&crate::operator::access::AccessState>,
+) -> Response {
     let Some(backend) = super::installed_backend() else {
         let error = DirectError::retry(
             "group_unavailable",
@@ -1968,7 +2223,7 @@ pub async fn fleet_mcp(token: &str, request: &Value) -> Response {
         return fleet_mcp_failure_response(&error, "", request, "", false);
     };
     let target = super::installed_target();
-    match call_fleet(backend, target, token, request).await {
+    match call_fleet_observed(backend, target, token, request, access).await {
         Ok(value) => json_ok(value),
         Err(failure) => {
             if failure.mcp_readable {

@@ -1,6 +1,7 @@
 use super::super::*;
 use super::fixture::*;
 use super::helpers::*;
+use crate::operator::access::AiProfile;
 
 #[test]
 fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
@@ -367,6 +368,8 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
 }
 #[tokio::test]
 async fn the_tool_list_is_exactly_the_registrys_tools() {
+    // Final contract §5 / D6: `/mcp` authenticates the install token, whose default AI profile
+    // is `core`; the list is the registry filtered by that profile in registry order.
     let device = start("mcp-tools-list").await;
     let mut client = Client::authorized(&device);
     client.initialize().await;
@@ -410,47 +413,28 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
             "browser.click",
             "browser.type",
             "browser.screenshot",
-            "browser.cast",
             "browser.close",
-            "browser.shutdown",
-            "monitor.add",
-            "monitor.remove",
-            "monitor.list",
-            "monitor.probe",
-            "monitor.status",
             "runs.exec",
             "runs.list",
             "runs.get",
             "runs.status",
-            "system.process_list",
-            "system.process_kill",
-            "system.net_test",
             "host.facts",
-            "host.restart",
             "screen.capture",
-            "forward.add",
-            "forward.remove",
-            "forward.list",
             "state.get",
-            "journal.get",
-            "journal.read",
-            "journal.day",
-            "plugins.list",
-            "plugins.inspect",
-            "plugins.add",
-            "plugins.remove",
-            "plugins.restart",
-            "plugins.logs",
-            "txn.begin",
-            "txn.commit",
-            "txn.abort",
             "task.begin",
             "task.update",
             "task.end",
             "task.status",
             "task.list",
         ],
-        "the wire surface is the registry's surface"
+        "the default /mcp surface is the core AI profile, in registry order"
+    );
+    assert_eq!(names.len(), 38, "core profile tool count");
+    assert!(
+        names.iter().all(|name| !name.starts_with("txn.")
+            && *name != "browser.cast"
+            && *name != "browser.shutdown"),
+        "internal txn.*, browser.cast and full-only management never appear in core: {names:?}"
     );
     for tool in tools {
         let name = tool["name"].as_str().expect("a tool name");
@@ -473,6 +457,232 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
         assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
     }
 }
+
+fn tool_names_of(reply: &Value) -> Vec<String> {
+    reply["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list answers tools: {reply}"))
+        .iter()
+        .map(|tool| {
+            tool["name"]
+                .as_str()
+                .expect("a tool name")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The expected wire order for one profile: the registry's order filtered by the one profile
+/// table (so drift between the table and the door's order is caught on the wire).
+fn expected_profile_tools(profile: AiProfile) -> Vec<String> {
+    CAPABILITIES
+        .iter()
+        .flat_map(|capability| capability.tools)
+        .map(|tool| tool.name)
+        .filter(|name| crate::operator::access::profile_allows(profile, name))
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn access_get(base: &str, path: &str) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .get(format!("{base}{path}"))
+        .send()
+        .await
+        .expect("GET answers");
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn access_post(base: &str, path: &str, body: Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{base}{path}"))
+        .header(CONTENT_TYPE, "application/json")
+        // The page's same-origin fetch metadata; the fixture runs with config.port = 0, so the
+        // browser's `Sec-Fetch-Site` form is the exact-origin proof here.
+        .header("sec-fetch-site", "same-origin")
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("POST answers");
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    (status, value)
+}
+
+#[tokio::test]
+async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_txn_or_cast() {
+    let device = start("mcp-profile-install").await;
+    let base = device.mcp_url.trim_end_matches("/mcp").to_owned();
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+
+    // The live `/mcp` session is observed by the Access list: connected, with its captured
+    // initialize.clientInfo as display attribution and the install credential's core profile.
+    let (status, clients) = access_get(&base, "/api/local/clients").await;
+    assert_eq!(status, 200, "{clients}");
+    assert_eq!(clients["v"], 1);
+    assert_eq!(
+        clients["profiles"]["core"]["tools"].as_array().unwrap().len(),
+        38
+    );
+    assert_eq!(
+        clients["profiles"]["full"]["tools"].as_array().unwrap().len(),
+        22
+    );
+    let install = clients["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["client_key"] == "install")
+        .expect("the install credential row");
+    assert_eq!(install["connected"], true, "the live /mcp session is connected");
+    assert_eq!(install["client"]["name"], "device-test");
+    assert_eq!(install["client"]["version"], "0.1.0");
+    assert_eq!(install["label"], "device-test 0.1.0");
+    assert_eq!(install["tools_profile"], "core");
+    assert!(install["last_seen_ms"].as_i64().is_some(), "{install}");
+
+    // Default core on the wire.
+    let message = message_json(client.request("tools/list", json!({})).await).await;
+    assert_eq!(tool_names_of(&message), expected_profile_tools(AiProfile::Core));
+
+    // Opt in to full through the local Access route: the same live session's next tools/list is
+    // the full profile (core + management), still without txn.* or browser.cast.
+    let (status, answer) = access_post(
+        &base,
+        "/api/local/clients/profile",
+        json!({ "client_key": "install", "profile": "full" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer, json!({ "client_key": "install", "tools_profile": "full" }));
+    let message = message_json(client.request("tools/list", json!({})).await).await;
+    let full = tool_names_of(&message);
+    assert_eq!(full, expected_profile_tools(AiProfile::Full));
+    assert_eq!(full.len(), 60, "core 38 + full 22");
+    for expected in [
+        "forward.add",
+        "forward.remove",
+        "forward.list",
+        "monitor.add",
+        "plugins.logs",
+        "system.net_test",
+        "journal.day",
+        "host.restart",
+        "browser.shutdown",
+    ] {
+        assert!(full.iter().any(|name| name == expected), "full advertises {expected}: {full:?}");
+    }
+    for hidden in [
+        "txn.begin",
+        "txn.commit",
+        "txn.abort",
+        "browser.cast",
+    ] {
+        assert!(!full.iter().any(|name| name == hidden), "{hidden} is never advertised");
+    }
+    // The change is reflected in the Access read and persisted for the install credential.
+    let (_, clients) = access_get(&base, "/api/local/clients").await;
+    let install = clients["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["client_key"] == "install")
+        .expect("install row");
+    assert_eq!(install["tools_profile"], "full");
+    assert_eq!(install["connected"], true, "the session stays connected");
+
+    // Swapping back to core hides the management tools again.
+    let (status, answer) = access_post(
+        &base,
+        "/api/local/clients/profile",
+        json!({ "client_key": "install", "profile": "core" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    let message = message_json(client.request("tools/list", json!({})).await).await;
+    assert_eq!(tool_names_of(&message), expected_profile_tools(AiProfile::Core));
+}
+
+#[tokio::test]
+async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_the_catalogue() {
+    let (server, _config, _dir) = console_server("mcp-profile-fleet");
+    let caller_id = "ab".repeat(32);
+    let composite = format!("token:tok-9:{caller_id}");
+    let scopes = vec!["*".to_owned()];
+    let fleet = Caller::Console {
+        token_id: &composite,
+        scopes: &scopes,
+        allow_destructive: true,
+        arrival: Arrival::Mesh,
+        trace: None,
+    };
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+
+    // A fleet token on a `/mcp/all` target gets the token record's profile (default core).
+    let reply = server.handle(&request, fleet).await;
+    assert_eq!(tool_names_of(&reply), expected_profile_tools(AiProfile::Core));
+
+    // Opt the token record in to full: core + management, never txn.* or browser.cast.
+    let planned = server
+        .operator()
+        .access
+        .profiles
+        .plan_set("token:tok-9", AiProfile::Full)
+        .expect("plan");
+    server
+        .operator()
+        .access
+        .profiles
+        .commit(planned, 10_000)
+        .expect("commit");
+    let reply = server.handle(&request, fleet).await;
+    let full = tool_names_of(&reply);
+    assert_eq!(full, expected_profile_tools(AiProfile::Full));
+    assert_eq!(full.len(), 60);
+    assert!(full.iter().any(|name| name == "forward.add"));
+    assert!(full.iter().any(|name| name == "browser.shutdown"));
+    assert!(!full.iter().any(|name| name.starts_with("txn.")));
+    assert!(!full.iter().any(|name| name == "browser.cast"));
+
+    // Another token record is isolated: its profile stays core.
+    let other_composite = format!("token:tok-other:{caller_id}");
+    let other = Caller::Console {
+        token_id: &other_composite,
+        scopes: &scopes,
+        allow_destructive: true,
+        arrival: Arrival::Mesh,
+        trace: None,
+    };
+    assert_eq!(
+        tool_names_of(&server.handle(&request, other).await),
+        expected_profile_tools(AiProfile::Core),
+        "profiles are per verified credential"
+    );
+
+    // Non-AI/legacy doors keep the whole catalogue: the page bridge (Caller::Panel) and a legacy
+    // console token (a holder without a fleet caller identity) are not profile-filtered, so the
+    // internal txn.* machinery and browser.cast stay available where legacy callers need them.
+    let page = tool_names_of(&server.handle(&request, Caller::Panel).await);
+    assert_eq!(page.len(), 64, "the page bridge catalogue is the whole registry");
+    assert!(page.iter().any(|name| name == "txn.begin"));
+    assert!(page.iter().any(|name| name == "browser.cast"));
+    let legacy = Caller::Console {
+        token_id: "legacy-tok",
+        scopes: &scopes,
+        allow_destructive: true,
+        arrival: Arrival::Mesh,
+        trace: None,
+    };
+    let legacy_names = tool_names_of(&server.handle(&request, legacy).await);
+    assert_eq!(legacy_names.len(), 64, "legacy tokens keep the legacy catalogue");
+    assert!(legacy_names.iter().any(|name| name == "txn.begin"));
+}
+
 #[tokio::test]
 async fn an_unknown_tool_is_an_mcp_error() {
     let device = start("mcp-unknown-tool").await;

@@ -131,6 +131,7 @@ struct ExecRecord {
     caller: String,
     token_id: Option<String>,
     tool: Option<String>,
+    arguments: Option<Value>,
     scope: Vec<String>,
     allow_destructive: bool,
     trace: String,
@@ -173,6 +174,7 @@ impl DirectExecutor for FakeExecutor {
                 caller: call.caller_device_id.clone(),
                 token_id: call.token_id.clone(),
                 tool: call.tool.clone(),
+                arguments: call.request.pointer("/params/arguments").cloned(),
                 scope: call.scope.clone(),
                 allow_destructive: call.allow_destructive,
                 trace: call.trace.clone(),
@@ -232,6 +234,7 @@ impl DirectExecutor for FakeExecutor {
                 caller: call.caller_device_id.clone(),
                 token_id: call.token_id.clone(),
                 tool: call.tool.clone(),
+                arguments: call.request.pointer("/params/arguments").cloned(),
                 scope: call.scope.clone(),
                 allow_destructive: call.allow_destructive,
                 trace: call.trace.clone(),
@@ -4386,4 +4389,656 @@ async fn mesh_channel_close_cancels_an_in_flight_call_and_audits_cancelled() {
     assert_eq!(row.outcome, "cancelled");
     assert_eq!(row.refusal.as_deref(), Some("caller_disconnected"));
     assert_eq!(row.status, 200, "the structured cancelled answer is a 200 tool result");
+}
+
+// ── Final Task API routing on `/mcp/all`, profile filtering and gateway catalogue ───────────
+
+use crate::operator::access::{AccessState, AiProfile};
+use summrise_core::task::TaskId;
+
+fn call_names(response: &Value) -> Vec<String> {
+    response["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list answers tools: {response}"))
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a tool name").to_owned())
+        .collect()
+}
+
+fn task_unknown(response: &Value) -> bool {
+    response["result"]["isError"] == true
+        && response["result"]["structuredContent"]["code"] == "task_unknown"
+}
+
+#[tokio::test]
+async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_then_ambiguous() {
+    // 1. The gateway's own device is in the token's scope: an omitted `device` targets the
+    //    gateway itself (in-process, no mesh hop), and the injected selector never reaches the
+    //    target's arguments.
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let expiry = net.clock.load(Ordering::SeqCst) + 3_600_000;
+    let tokens = vec![token_record(
+        &token,
+        &[&owner, &peer],
+        &["task.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens.clone()),
+    );
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let begun = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(70, "task.begin", json!({ "title": "Inspect the build" })),
+    )
+    .await
+    .expect("task.begin with the gateway in scope");
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    assert!(
+        net.frames().is_empty(),
+        "the gateway's own device is targeted with no mesh hop"
+    );
+    let calls = a.executor.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tool.as_deref(), Some("task.begin"));
+    assert_eq!(
+        calls[0].arguments.as_ref().and_then(|args| args.get("device")),
+        None,
+        "the gateway strips the injected device before the target: {:?}",
+        calls[0].arguments
+    );
+    assert_eq!(
+        calls[0].holder,
+        format!("token:{}:{owner}", id(TOKEN_ID)),
+        "holder = token record + caller"
+    );
+    assert!(b.executor.calls().is_empty(), "the peer was not dialed");
+
+    // 2. The gateway is outside the token's scope: omitted `device` falls back to the token's
+    //    single in-scope machine (the peer), over one mesh hop.
+    let net = Net::new();
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["task.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, tokens.clone()),
+    );
+    let peer_device = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let begun = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(71, "task.begin", json!({ "title": "Inspect the build" })),
+    )
+    .await
+    .expect("task.begin to the single in-scope machine");
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let frames = net.frames();
+    assert_eq!(frames.len(), 1, "one direct hop to the single in-scope machine");
+    assert_eq!(frames[0].to, peer);
+    assert_eq!(frames[0].op, "mcp.call");
+    assert_eq!(
+        frames[0].params.pointer("/request/params/arguments/device"),
+        None,
+        "device is stripped from the forwarded frame: {}",
+        frames[0].params
+    );
+    let calls = peer_device.executor.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tool.as_deref(), Some("task.begin"));
+    assert_eq!(calls[0].arguments.as_ref().and_then(|args| args.get("device")), None);
+
+    // 3. The gateway is out of scope and two machines are in scope: `-32602` ambiguous, no dial.
+    let net = Net::new();
+    let c = c_id();
+    let tokens = vec![token_record(
+        &token,
+        &[&peer, &c],
+        &["task.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer, &c], 3, tokens),
+    );
+    let ambiguous = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(72, "task.begin", json!({ "title": "Inspect the build" })),
+    )
+    .await
+    .expect("ambiguous is a served -32602");
+    assert_eq!(ambiguous["error"]["code"], -32602, "{ambiguous}");
+    assert!(
+        ambiguous["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("more than one machine"),
+        "{ambiguous}"
+    );
+    assert!(net.frames().is_empty(), "ambiguous never dials");
+
+    // 4. An explicit device outside the token's explicit machine list is refused before any frame.
+    let net = Net::new();
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["task.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer, &c], 3, tokens),
+    );
+    let refused = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(
+            73,
+            "task.begin",
+            json!({ "title": "Inspect", "device": c }),
+        ),
+    )
+    .await
+    .expect("out-of-scope explicit device is a served -32602");
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    assert_eq!(refused["error"]["data"]["device"], c, "{refused}");
+    assert!(net.frames().is_empty(), "out-of-scope device never dials");
+}
+
+#[tokio::test]
+async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let c = c_id();
+    let token = fleet_token();
+    let expiry = net.clock.load(Ordering::SeqCst) + 3_600_000;
+    let tokens = vec![token_record(
+        &token,
+        &[&owner, &peer, &c],
+        &["task.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer, &c], 3, tokens.clone()),
+    );
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer, &c], 3, tokens.clone()));
+    let c_device = net.add_device(0xcc, view_with(&c, &[&owner, &peer, &c], 3, tokens));
+    let peer_task = TaskId::mint(&peer, "boot", 7);
+    let peer_task = peer_task.as_str().to_owned();
+    let c_task = TaskId::mint(&c, "boot", 9);
+    let c_task = c_task.as_str().to_owned();
+    let owner_holder = format!("token:{}:{owner}", id(TOKEN_ID));
+
+    // 1. Omitted `device`: task.update / task.end / task.status each route to the one in-scope
+    //    machine whose 16-hex device prefix the task id carries, over one hop, device stripped.
+    for (id, tool, arguments) in [
+        (
+            80,
+            "task.update",
+            json!({ "task_id": peer_task, "title": "Renamed" }),
+        ),
+        (
+            81,
+            "task.end",
+            json!({ "task_id": peer_task, "outcome": "completed" }),
+        ),
+        (82, "task.status", json!({ "task_id": peer_task })),
+    ] {
+        let frames_before = net.frames().len();
+        let calls_before = b.executor.calls().len();
+        let answer = call_fleet(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            &token,
+            &tool_call(id, tool, arguments),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{tool} routes by prefix: {error:?}"));
+        assert_eq!(answer["result"]["isError"], false, "{tool}: {answer}");
+        let frames = net.frames();
+        assert_eq!(frames.len(), frames_before + 1, "{tool}: one hop");
+        let frame = frames.last().expect("the frame");
+        assert_eq!(frame.to, peer, "{tool} routed to the prefix machine");
+        assert_eq!(
+            frame.params.pointer("/request/params/arguments/device"),
+            None,
+            "{tool}: device is not a base task argument on the target"
+        );
+        let calls = b.executor.calls();
+        assert_eq!(calls.len(), calls_before + 1, "{tool} executed on the target");
+        let last = calls.last().expect("the call");
+        assert_eq!(last.tool.as_deref(), Some(tool));
+        assert_eq!(last.holder, owner_holder);
+    }
+
+    // 2. A different prefix in scope routes to that machine too.
+    let frames_before = net.frames().len();
+    let answer = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(83, "task.status", json!({ "task_id": c_task })),
+    )
+    .await
+    .expect("task.status for the other in-scope machine");
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    assert_eq!(net.frames().len(), frames_before + 1);
+    assert_eq!(net.frames().last().unwrap().to, c);
+    assert_eq!(c_device.executor.calls().len(), 1);
+
+    // 3. Explicit device that resolves in scope but is NOT the task id's machine: `task_unknown`
+    //    at the tool level, never a dial to the wrong machine.
+    let frames_before = net.frames().len();
+    let calls_before = b.executor.calls().len() + c_device.executor.calls().len();
+    let answer = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(
+            84,
+            "task.update",
+            json!({ "task_id": peer_task, "title": "Renamed", "device": owner }),
+        ),
+    )
+    .await
+    .expect("mismatch is a served tool error");
+    assert!(task_unknown(&answer), "explicit device must match the prefix: {answer}");
+    assert_eq!(net.frames().len(), frames_before, "mismatch never dials");
+    assert_eq!(
+        b.executor.calls().len() + c_device.executor.calls().len(),
+        calls_before,
+        "mismatch never executes"
+    );
+
+    // 4. Explicit device that matches the prefix routes there.
+    let frames_before = net.frames().len();
+    let answer = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(
+            85,
+            "task.end",
+            json!({ "task_id": peer_task, "outcome": "aborted", "device": peer }),
+        ),
+    )
+    .await
+    .expect("matching explicit device");
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    assert_eq!(net.frames().len(), frames_before + 1);
+    assert_eq!(net.frames().last().unwrap().to, peer);
+    assert_eq!(
+        net.frames()
+            .last()
+            .unwrap()
+            .params
+            .pointer("/request/params/arguments/device"),
+        None
+    );
+
+    // 5. A malformed task id shape is `task_unknown`, no dial: never echoed or guessed.
+    let frames_before = net.frames().len();
+    for (id, tool, args) in [
+        (86, "task.status", json!({ "task_id": "task-not-a-real-id" })),
+        (87, "task.end", json!({ "task_id": "not-even-a-task" })),
+        (
+            88,
+            "task.update",
+            json!({ "task_id": "task-0123456789ABCDEF-boot-1", "title": "x" }),
+        ),
+    ] {
+        let answer = call_fleet(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            &token,
+            &tool_call(id, tool, args),
+        )
+        .await
+        .expect("malformed id is a served tool error");
+        assert!(task_unknown(&answer), "{tool} malformed id: {answer}");
+    }
+    assert_eq!(net.frames().len(), frames_before, "malformed ids never dial");
+
+    // 6. A well-formed task id minted by a machine outside the token's scope matches zero
+    //    in-scope machines: `task_unknown`, no dial.
+    let outside = TaskId::mint(&d_id(), "boot", 1);
+    let frames_before = net.frames().len();
+    let answer = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(89, "task.status", json!({ "task_id": outside.as_str() })),
+    )
+    .await
+    .expect("outside prefix is a served tool error");
+    assert!(task_unknown(&answer), "{answer}");
+    assert_eq!(net.frames().len(), frames_before, "zero matches never dials");
+
+    // 7. Malformed arguments (missing or non-string task_id) stay `-32602` argument errors.
+    let frames_before = net.frames().len();
+    for (id, tool, args) in [
+        (90, "task.update", json!({ "title": "Renamed" })),
+        (91, "task.status", json!({ "task_id": 5 })),
+        (92, "task.status", json!({})),
+    ] {
+        let answer = call_fleet(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            &token,
+            &tool_call(id, tool, args),
+        )
+        .await
+        .expect("bad arguments are a served -32602");
+        assert_eq!(answer["error"]["code"], -32602, "{tool}: {answer}");
+    }
+    assert_eq!(net.frames().len(), frames_before, "bad arguments never dial");
+
+    // 8. Two in-scope machines whose device ids share the task id's 16-hex prefix: the routing
+    //    is ambiguous, so `task_unknown` and never a guess.
+    let net = Net::new();
+    let twin = format!("{}{}", &peer[..16], "0".repeat(48));
+    assert_ne!(twin, peer);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer, &twin],
+        &["task.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer, &twin], 3, tokens),
+    );
+    let answer = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(93, "task.status", json!({ "task_id": peer_task })),
+    )
+    .await
+    .expect("ambiguous prefix is a served tool error");
+    assert!(
+        task_unknown(&answer),
+        "several in-scope machines share the prefix: {answer}"
+    );
+    assert!(net.frames().is_empty(), "ambiguous prefix never dials");
+}
+
+#[tokio::test]
+async fn fleet_tools_list_never_advertises_txn_or_cast_and_initialize_is_observed() {
+    let net = Net::new();
+    let owner = a_id();
+    let token = fleet_token();
+    let expiry = net.clock.load(Ordering::SeqCst) + 3_600_000;
+    let tokens = vec![token_record(
+        &token,
+        &[&owner],
+        &["files.*", "forward.*", "browser.*", "txn.*", "monitor.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let device = net.add_device(0xaa, view_with(&owner, &[&owner], 3, tokens));
+    // The upstream answer carries the whole registry (a compromised/legacy target): the gateway
+    // still strips txn.* and browser.cast and intersects the token's allowlist.
+    device.executor.set_result(json!({
+        "tools": [
+            {"name": "files.list"},
+            {"name": "terminal.create"},
+            {"name": "forward.add"},
+            {"name": "browser.shutdown"},
+            {"name": "browser.cast"},
+            {"name": "txn.begin"},
+            {"name": "txn.commit"},
+            {"name": "monitor.add"}
+        ]
+    }));
+    let dir = crate::test_support::TempDir::new("direct-mcp-access-observed");
+    let access = AccessState::load(&dir);
+    let listed = super::caller::call_fleet_observed(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tools_list(94),
+        Some(&access),
+    )
+    .await
+    .expect("fleet tools/list");
+    let names = call_names(&listed);
+    assert_eq!(
+        names,
+        vec![
+            "files.list",
+            "forward.add",
+            "browser.shutdown",
+            "monitor.add"
+        ],
+        "allowlist intersection minus txn.* and browser.cast"
+    );
+    assert!(!names.iter().any(|name| name.starts_with("txn.")));
+    assert!(!names.iter().any(|name| name == "browser.cast"));
+
+    // The gateway's `initialize` is local and records the last clientInfo for the token record.
+    let record_id = id(TOKEN_ID);
+    let initialize = |version: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 95,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "DeepSeek Harness", "version": version }
+            }
+        })
+    };
+    let first = super::caller::call_fleet_observed(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &initialize("0.4.0"),
+        Some(&access),
+    )
+    .await
+    .expect("initialize");
+    assert_eq!(first["result"]["serverInfo"]["name"], "summrise-group-gateway");
+    let observed = access.observed.fleet_view(&record_id, crate::http::now_ms());
+    assert_eq!(observed.client.as_ref().map(|c| c.name.as_str()), Some("DeepSeek Harness"));
+    assert_eq!(
+        observed.client.as_ref().and_then(|c| c.version.as_deref()),
+        Some("0.4.0")
+    );
+    assert!(observed.connected, "recent gateway activity counts as connected");
+    assert!(observed.last_seen_ms.is_some());
+
+    // Last initialize wins; a later version replaces the first.
+    let second = super::caller::call_fleet_observed(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &initialize("0.5.0"),
+        Some(&access),
+    )
+    .await
+    .expect("second initialize");
+    assert_eq!(second["result"]["serverInfo"]["name"], "summrise-group-gateway");
+    let observed = access.observed.fleet_view(&record_id, crate::http::now_ms());
+    assert_eq!(
+        observed.client.as_ref().and_then(|c| c.version.as_deref()),
+        Some("0.5.0"),
+        "last initialize wins"
+    );
+}
+
+#[tokio::test]
+async fn target_tools_list_intersects_the_token_allowlist_with_the_credentials_profile() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let record_id = id(TOKEN_ID);
+    let expiry = net.clock.load(Ordering::SeqCst) + 3_600_000;
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*", "forward.*", "browser.*", "txn.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    // A real device server as the target executor, on this device's default profile (core).
+    let dir = crate::test_support::TempDir::new("direct-mcp-target-profile");
+    let install = dir.join("install");
+    let data = dir.join("data");
+    let files_root = dir.join("workspace");
+    for path in [&install, &data, &files_root] {
+        std::fs::create_dir_all(path).expect("fixture directory");
+    }
+    let config = crate::config::Config {
+        install,
+        data,
+        port: 0,
+        token_file: dir.join("token"),
+        files_root,
+        files_shared_root: None,
+        release_version: None,
+        release_sha: None,
+        release_channel: None,
+        supervised: false,
+        hub_origin: None,
+        mesh_broker: None,
+        mesh_relay: None,
+        mesh_stun: None,
+        mesh_broker_pin: None,
+        mesh_broker_pin_next: None,
+        mesh_broker_allow_insecure: false,
+        role: crate::config::RoleConfig::default(),
+    };
+    let server = Arc::new(crate::mcp::DeviceServer::new(
+        &config,
+        crate::capabilities::terminal::Limits::default(),
+    ));
+    let executor: Arc<dyn DirectExecutor> =
+        Arc::new(super::exec::DeviceServerExecutor::new(Arc::clone(&server)));
+    let target = Arc::new(DirectTarget::new(net.backend(&peer), executor));
+    let params_for = |request: Value| {
+        serde_json::to_value(DirectCallParams {
+            group_id: group(),
+            target: peer.clone(),
+            trace: "cd".repeat(16),
+            request,
+            caller_device_id: owner.clone(),
+            epoch: 3,
+            door: Door::Fleet,
+            credential: DirectCredential::FleetToken { token: token.clone() },
+            deadline_ms: Some(5_000),
+            epoch_proof: None,
+        })
+        .expect("params serialize")
+    };
+
+    // Core profile (default) ∩ token allowlist: files.* and browser.* minus browser.cast and
+    // browser.shutdown; full-only forward.* is not advertised; txn.* never.
+    let core = target
+        .mcp_call(&owner, &params_for(tools_list(96)))
+        .await
+        .expect("target answers core tools/list");
+    let core_names = call_names(&core);
+    assert_eq!(
+        core_names,
+        vec![
+            "files.read",
+            "files.write",
+            "files.mkdir",
+            "files.list",
+            "browser.list",
+            "browser.open",
+            "browser.navigate",
+            "browser.eval",
+            "browser.click",
+            "browser.type",
+            "browser.screenshot",
+            "browser.close",
+        ],
+        "core profile ∩ token allowlist (in registry order)"
+    );
+    assert!(!core_names.iter().any(|name| name == "browser.cast"));
+    assert!(!core_names.iter().any(|name| name.starts_with("txn.")));
+    assert!(!core_names.iter().any(|name| name == "forward.add"));
+
+    // Full profile for this token record on the target: management allowed by the token appears;
+    // txn.*, browser.cast and tools outside the token allowlist (host.*, monitor.*) stay absent.
+    let key = format!("token:{record_id}");
+    let planned = server
+        .operator()
+        .access
+        .profiles
+        .plan_set(&key, AiProfile::Full)
+        .expect("plan full");
+    server
+        .operator()
+        .access
+        .profiles
+        .commit(planned, 1_000)
+        .expect("commit full");
+    let full = target
+        .mcp_call(&owner, &params_for(tools_list(97)))
+        .await
+        .expect("target answers full tools/list");
+    let full_names = call_names(&full);
+    assert_eq!(
+        full_names,
+        vec![
+            "files.read",
+            "files.write",
+            "files.mkdir",
+            "files.list",
+            "browser.list",
+            "browser.open",
+            "browser.navigate",
+            "browser.eval",
+            "browser.click",
+            "browser.type",
+            "browser.screenshot",
+            "browser.close",
+            "browser.shutdown",
+            "forward.add",
+            "forward.remove",
+            "forward.list",
+        ],
+        "full profile ∩ token allowlist (in registry order)"
+    );
+    assert!(!full_names.iter().any(|name| name == "browser.cast"));
+    assert!(!full_names.iter().any(|name| name.starts_with("txn.")));
+    assert!(!full_names.iter().any(|name| name == "host.facts"));
+    assert!(!full_names.iter().any(|name| name == "monitor.add"));
+    assert!(!full_names.iter().any(|name| name == "terminal.create"));
 }
