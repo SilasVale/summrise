@@ -234,3 +234,13 @@ pub(crate) async fn answer_group_frame(peer: &str, payload: &Value) -> Value {
 pub(crate) async fn answer_hostless_frame(peer: &str, payload: &Value) -> Value {
     crate::group::hostless::handle_mesh_frame(peer, payload).await
 }
+
+/// [`answer_hostless_frame`] with the mesh channel's caller-disconnect control, so a hostless
+/// `mcp.call` in flight when the channel closes is cancelled and drained (audit ends `cancelled`).
+pub(crate) async fn answer_hostless_frame_controlled(
+    peer: &str,
+    payload: &Value,
+    control: Option<crate::remote::CallControl>,
+) -> Value {
+    crate::group::hostless::handle_mesh_frame_controlled(peer, payload, control).await
+}

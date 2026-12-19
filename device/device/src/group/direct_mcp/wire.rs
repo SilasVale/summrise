@@ -237,6 +237,20 @@ impl HostlessMcpHook for HostlessTargetHooks {
                 .map_err(target_error_to_hostless)
         })
     }
+
+    fn handle_mcp_call_controlled<'a>(
+        &'a self,
+        peer: &'a str,
+        params: &'a Value,
+        control: Option<crate::remote::CallControl>,
+    ) -> HostlessFuture<'a> {
+        Box::pin(async move {
+            self.target
+                .mcp_call_controlled(peer, params, control)
+                .await
+                .map_err(target_error_to_hostless)
+        })
+    }
 }
 
 impl HostlessAuditHook for HostlessTargetHooks {

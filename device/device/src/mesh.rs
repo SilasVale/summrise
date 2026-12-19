@@ -1153,15 +1153,33 @@ async fn handle_channel(
                 let send = Arc::clone(&send);
                 let mut closed = closed_rx.clone();
                 tokio::spawn(async move {
+                    // The channel close is the caller-disconnect signal for a hostless call: a
+                    // cancel control rides into the target call, so an in-flight tool stops and
+                    // its audit row ends `cancelled`; after a bounded drain the answer (which no
+                    // caller is left to read) is dropped.
+                    let control = crate::remote::CallControl::new(u64::MAX);
+                    let mut reply_fut = std::pin::pin!(answer_hostless_frame_controlled(
+                        &peer,
+                        &payload,
+                        Some(control.clone()),
+                    ));
                     let reply = tokio::select! {
-                        reply = answer_hostless_frame(&peer, &payload) => reply,
+                        reply = &mut reply_fut => reply,
                         _ = async {
                             while closed.changed().await.is_ok() {
                                 if *closed.borrow() {
                                     return;
                                 }
                             }
-                        } => return,
+                        } => {
+                            control.cancel(crate::remote::CancelReason::CallerDisconnected);
+                            let _ = tokio::time::timeout(
+                                crate::remote::CANCEL_DRAIN_GRACE,
+                                &mut reply_fut,
+                            )
+                            .await;
+                            return;
+                        }
                     };
                     let response = Frame {
                         kind: Kind::Res,

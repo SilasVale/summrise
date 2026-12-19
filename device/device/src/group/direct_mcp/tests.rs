@@ -7,13 +7,14 @@
 //! relay and no second hop exist in the path under test.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::admission::{admit_target, AdmissionContext, AdmittedCall};
+use crate::remote::CallControl;
 use super::audit::{GroupAuditRow, GroupAuditStore, RowFacts, RowRole};
 use super::caller::{activity_audit, call_fleet, call_page};
 use super::exec::{DirectExecutor, DirectTarget, ExecOutcome};
@@ -140,6 +141,10 @@ struct FakeExecutor {
     calls: Mutex<Vec<ExecRecord>>,
     result: Mutex<Option<Value>>,
     delay_ms: AtomicU64,
+    /// When set, `execute_controlled` waits for the call's cancellation control (the mesh
+    /// channel-close / deadline signal) and returns the structured `cancelled` outcome a stopped
+    /// tool produces.
+    wait_for_cancel: AtomicBool,
 }
 
 impl FakeExecutor {
@@ -153,6 +158,10 @@ impl FakeExecutor {
 
     fn set_delay(&self, ms: u64) {
         self.delay_ms.store(ms, Ordering::SeqCst);
+    }
+
+    fn set_wait_for_cancel(&self, wait: bool) {
+        self.wait_for_cancel.store(wait, Ordering::SeqCst);
     }
 }
 
@@ -205,6 +214,47 @@ impl DirectExecutor for FakeExecutor {
                 txn_id: txn,
                 outcome,
                 refusal: None,
+            }
+        })
+    }
+
+    fn execute_controlled<'a>(
+        &'a self,
+        call: &'a AdmittedCall,
+        control: Option<CallControl>,
+    ) -> DirectFuture<'a, ExecOutcome> {
+        Box::pin(async move {
+            if !self.wait_for_cancel.load(Ordering::SeqCst) {
+                return self.execute(call).await;
+            }
+            self.calls.lock().unwrap().push(ExecRecord {
+                holder: call.hold.holder_id(),
+                caller: call.caller_device_id.clone(),
+                token_id: call.token_id.clone(),
+                tool: call.tool.clone(),
+                scope: call.scope.clone(),
+                allow_destructive: call.allow_destructive,
+                trace: call.trace.clone(),
+            });
+            // A real tool stops when its control is cancelled; the fake observes exactly that.
+            let reason = match control {
+                Some(control) => control.cancelled().await.cause(),
+                None => "uncancelled",
+            };
+            let id = call.request.get("id").cloned().unwrap_or(Value::Null);
+            ExecOutcome {
+                response: json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{"type": "text", "text": format!("cancelled: {reason}")}],
+                        "isError": true
+                    }
+                }),
+                session_id: None,
+                txn_id: None,
+                outcome: "cancelled",
+                refusal: Some(reason.to_owned()),
             }
         })
     }
@@ -4203,4 +4253,102 @@ async fn reordered_or_forged_proofs_cannot_hide_a_same_epoch_removal() {
         net.view(&peer).snapshot.members.contains(&owner),
         "membership is unchanged by a refused proof"
     );
+}
+
+#[tokio::test]
+async fn mesh_channel_close_cancels_an_in_flight_call_and_audits_cancelled() {
+    use crate::remote::{CallControl, CancelReason};
+
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let identity = net.identity(&owner);
+    let peer_view = net.view(&peer);
+    let holder = frame::default_page_holder(&owner, &peer);
+    let mut grant = frame::mint_page_grant(frame::GrantSpec {
+        group_id: &peer_view.group_id,
+        caller: &owner,
+        target: &peer,
+        target_epoch: peer_view.epoch,
+        scope: GrantScope::Page,
+        tool: Some("files.list"),
+        allow_destructive: false,
+        page_holder: &holder,
+        iat_ms: now,
+        exp_ms: now + frame::GRANT_TTL_MS,
+        jti: &short("51"),
+    });
+    frame::sign_page_grant_with_identity(&identity, &mut grant).expect("signs");
+    let frame_value = json!({
+        "group_id": peer_view.group_id,
+        "target": peer,
+        "trace": short(TRACE),
+        "request": tool_call(41, "files.list", json!({"path": "."})),
+        "caller_device_id": owner,
+        "epoch": peer_view.epoch,
+        "door": "page",
+        "credential": {"kind": "page_grant", "grant": grant},
+    });
+
+    // The mesh channel closes mid-call: its control cancels the target call. The fake executor
+    // stops on the control (as a real tool does) and the target's own row ends `cancelled` with
+    // the reason, never as a normal success.
+    b.executor.set_wait_for_cancel(true);
+    let control = CallControl::new(u64::MAX);
+    let target = net.target(&peer);
+    let peer_owner = owner.clone();
+    let frame_for_call = frame_value.clone();
+    let call_control = control.clone();
+    let call = tokio::spawn(async move {
+        target
+            .mcp_call_controlled(&peer_owner, &frame_for_call, Some(call_control))
+            .await
+    });
+    let mut started = false;
+    for _ in 0..400 {
+        if !b.executor.calls().is_empty() {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(started, "the target call reached the executor before the cancel");
+
+    // The channel-close signal: the external control cancels; the call ends promptly instead of
+    // waiting for a deadline, and answers the structured cancelled tool result.
+    control.cancel(CancelReason::CallerDisconnected);
+    let answer = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("a cancelled call ends promptly (no deadline wait)")
+        .expect("the target task joined")
+        .expect("a cancelled call returns its structured answer");
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text result");
+    assert!(
+        text.contains("cancelled") && text.contains("caller_disconnected"),
+        "the cancelled tool answer names the reason: {answer}"
+    );
+
+    let rows = net.audit(&peer).read_newest(50).await;
+    let row = rows
+        .iter()
+        .find(|row| row.tool.as_deref() == Some("files.list") && row.role == RowRole::Target)
+        .unwrap_or_else(|| panic!("a target row for the cancelled call: {rows:?}"));
+    assert_eq!(row.outcome, "cancelled");
+    assert_eq!(row.refusal.as_deref(), Some("caller_disconnected"));
+    assert_eq!(row.status, 200, "the structured cancelled answer is a 200 tool result");
 }

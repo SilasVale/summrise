@@ -5869,6 +5869,16 @@ enum CoSignKind {
 /// Handle one hostless mesh frame (`{"hostless":{op,params,id}}`) for the installed node at the
 /// mesh dispatch point. The caller has already authenticated `peer` and checked the namespace.
 pub async fn handle_mesh_frame(peer: &str, payload: &Value) -> Value {
+    handle_mesh_frame_controlled(peer, payload, None).await
+}
+
+/// [`handle_mesh_frame`] with the mesh channel's caller-disconnect control: an in-flight
+/// `mcp.call` observes it (the target call cancels and drains instead of running on unowned).
+pub async fn handle_mesh_frame_controlled(
+    peer: &str,
+    payload: &Value,
+    control: Option<crate::remote::CallControl>,
+) -> Value {
     let (op, id) = frame_meta(payload);
     let request = match parse_request(payload) {
         Ok(request) => request,
@@ -5876,7 +5886,10 @@ pub async fn handle_mesh_frame(peer: &str, payload: &Value) -> Value {
     };
     let result: Result<Value, HostlessError> = if request.op == OP_MCP_CALL {
         match mcp_hook() {
-            Some(hook) => hook.handle_mcp_call(peer, &request.params).await,
+            Some(hook) => {
+                hook.handle_mcp_call_controlled(peer, &request.params, control)
+                    .await
+            }
             None => Err(HostlessError::new(
                 "mcp_not_available",
                 "direct group MCP is not available on this device",

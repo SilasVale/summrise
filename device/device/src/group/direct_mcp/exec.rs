@@ -18,6 +18,10 @@ use super::admission::{
 use super::audit::{GroupAuditRow, RowFacts, RowRole};
 use super::frame::{parse_call_params, DirectCallParams, ReplayCache};
 use super::{DirectBackend, DirectError, DirectFuture, DirectHold, DirectStateView};
+use crate::remote::{CallControl, CancelReason};
+
+/// Bounded window a deadline-expired call gets to write its audit end row after cancellation.
+const CANCEL_AUDIT_GRACE: Duration = Duration::from_millis(600);
 
 /// The most live page-grant nonces one target retains (bounded; fail closed at the cap).
 pub const REPLAY_CACHE_CAP: usize = 4096;
@@ -102,6 +106,17 @@ pub struct ExecOutcome {
 /// MCP server; tests inject a deterministic recorder.
 pub trait DirectExecutor: Send + Sync {
     fn execute<'a>(&'a self, call: &'a AdmittedCall) -> DirectFuture<'a, ExecOutcome>;
+
+    /// [`DirectExecutor::execute`] with the call's cancellation control: a mesh channel close
+    /// cancels through it, so the in-flight tool stops and its audit row ends `cancelled`. Test
+    /// recorders keep implementing only `execute`.
+    fn execute_controlled<'a>(
+        &'a self,
+        call: &'a AdmittedCall,
+        _control: Option<CallControl>,
+    ) -> DirectFuture<'a, ExecOutcome> {
+        self.execute(call)
+    }
 }
 
 /// The production executor: one call into the device's existing MCP server, no network hop.
@@ -117,6 +132,14 @@ impl DeviceServerExecutor {
 
 impl DirectExecutor for DeviceServerExecutor {
     fn execute<'a>(&'a self, call: &'a AdmittedCall) -> DirectFuture<'a, ExecOutcome> {
+        self.execute_controlled(call, None)
+    }
+
+    fn execute_controlled<'a>(
+        &'a self,
+        call: &'a AdmittedCall,
+        control: Option<CallControl>,
+    ) -> DirectFuture<'a, ExecOutcome> {
         Box::pin(async move {
             // First cut (design §5): the verified holder identity is passed as the execution
             // context's token id plus exact tool scope, destructive consent and mesh arrival.
@@ -130,18 +153,34 @@ impl DirectExecutor for DeviceServerExecutor {
                 arrival: crate::mcp::Arrival::Mesh,
                 trace: Some(&call.trace),
             };
-            let mut response = self.server.handle(&call.request, caller).await;
+            let watched = control.clone();
+            let mut response = self
+                .server
+                .handle_controlled(&call.request, caller, control)
+                .await;
             if let Some(patterns) = &call.tool_list_filter {
                 filter_tools_list(&mut response, patterns);
             }
-            let outcome = response_outcome(&response);
+            // A cancelled call answers a structured tool error; the target row names the
+            // cancellation (`cancelled` / `timeout`) from the control's first reason.
+            let cancellation = watched.as_ref().and_then(CallControl::reason);
+            let (outcome, refusal) = match cancellation {
+                Some(reason) => {
+                    let refusal = match reason {
+                        CancelReason::Deadline => "timeout",
+                        other => other.cause(),
+                    };
+                    (reason.code(), Some(refusal.to_owned()))
+                }
+                None => (response_outcome(&response), None),
+            };
             let (session_id, txn_id) = extract_ids(&response, call);
             ExecOutcome {
                 response,
                 session_id,
                 txn_id,
                 outcome,
-                refusal: None,
+                refusal,
             }
         })
     }
@@ -155,6 +194,16 @@ fn response_outcome(response: &Value) -> &'static str {
         return "error";
     }
     "ok"
+}
+
+/// Aborts the external→internal cancellation bridge when the call ends, so a finished call
+/// leaves no lingering task or watch sender behind.
+struct BridgeGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for BridgeGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 fn bounded_id(value: Option<&Value>) -> Option<String> {
@@ -287,6 +336,18 @@ impl DirectTarget {
 
     /// Handle one `mcp.call` frame as the target.
     pub async fn mcp_call(&self, peer: &str, params: &Value) -> Result<Value, DirectError> {
+        self.mcp_call_controlled(peer, params, None).await
+    }
+
+    /// [`DirectTarget::mcp_call`] with the mesh channel's caller-disconnect control: cancelling
+    /// `external` cancels this call's own deadline-aware control, so an in-flight tool stops
+    /// (bounded) and its audit end row is `cancelled`.
+    pub async fn mcp_call_controlled(
+        &self,
+        peer: &str,
+        params: &Value,
+        external: Option<CallControl>,
+    ) -> Result<Value, DirectError> {
         let started = Instant::now();
         let now = self.backend.now_ms();
         let parsed = match parse_call_params(params) {
@@ -525,11 +586,32 @@ impl DirectTarget {
         };
 
         // Execute locally under the verified holder context, bounded by the caller's deadline so
-        // the target returns a structured timeout before the caller gives up.
-        let budget = Duration::from_millis(deadline_ms_for(&parsed));
-        let outcome = match tokio::time::timeout(budget, self.executor.execute(&admitted)).await {
-            Ok(outcome) => outcome,
+        // the target returns a structured timeout before the caller gives up. A mesh-channel
+        // close cancels the same call through a linked control (the first reason wins).
+        let deadline_ms = deadline_ms_for(&parsed);
+        let budget = Duration::from_millis(deadline_ms);
+        let control = CallControl::new(deadline_ms);
+        let bridge = external.map(|external| {
+            let control = control.clone();
+            BridgeGuard(tokio::spawn(async move {
+                let reason = external.cancelled().await;
+                control.cancel(reason);
+            }))
+        });
+        let mut exec = std::pin::pin!(self
+            .executor
+            .execute_controlled(&admitted, Some(control.clone())));
+        let outcome = match tokio::time::timeout(budget, &mut exec).await {
+            Ok(outcome) => {
+                drop(bridge);
+                outcome
+            }
             Err(_) => {
+                // Deadline: cancel the capability too, and give the cancelled call a short
+                // bounded window to write its audit end row before the target answers timeout.
+                control.cancel(CancelReason::Deadline);
+                let _ = tokio::time::timeout(CANCEL_AUDIT_GRACE, &mut exec).await;
+                drop(bridge);
                 let elapsed = started.elapsed().as_millis() as u64;
                 self.record_execution_row(
                     &admitted,
@@ -548,6 +630,22 @@ impl DirectTarget {
             }
         };
         let elapsed = started.elapsed().as_millis() as u64;
+        if outcome.outcome == "cancelled" {
+            // The caller disconnected mid-call: no one reads the answer, but the target's own
+            // row and the call audit both end `cancelled` (the response is the structured
+            // cancelled tool result, never a normal success).
+            self.record_execution_row(
+                &admitted,
+                &view,
+                "cancelled",
+                Some(outcome.refusal.as_deref().unwrap_or("cancelled")),
+                200,
+                elapsed,
+                now,
+            )
+            .await;
+            return Ok(outcome.response);
+        }
         if outcome.outcome == "timeout" {
             let refusal = outcome.refusal.as_deref().unwrap_or("timeout");
             self.record_execution_row(
@@ -581,6 +679,8 @@ impl DirectTarget {
         .await;
         Ok(outcome.response)
     }
+
+    /// Handle one member-authorized `audit.read` request: only this device's group-scope rows,
 
     /// Handle one member-authorized `audit.read` request: only this device's group-scope rows,
     /// never local-only rows, bounded to 200.

@@ -38,7 +38,7 @@ pub mod store;
 mod tests;
 
 pub use client::{HostlessFuture, MeshTransport, Transport};
-pub use node::{handle_mesh_frame, CanonicalView, HostlessNode};
+pub use node::{handle_mesh_frame, handle_mesh_frame_controlled, CanonicalView, HostlessNode};
 
 /// A stable, named hostless refusal: `code` is the wire/HTTP code, `message` a short sentence,
 /// and `retry_after_ms` is carried only for retryable refusals (429/503/504). Errors never carry
@@ -122,6 +122,20 @@ pub trait HostlessMcpHook: Send + Sync {
         peer: &'a str,
         params: &'a serde_json::Value,
     ) -> HostlessFuture<'a>;
+
+    /// [`HostlessMcpHook::handle_mcp_call`] for a call received on a mesh channel that carries a
+    /// cancellation control: cancelling it means the caller's channel closed mid-call. The
+    /// default ignores the control so old hooks keep compiling; the installed target hook links
+    /// it into the call's deadline-aware [`crate::remote::CallControl`] so the in-flight tool
+    /// stops and its audit row ends `cancelled`.
+    fn handle_mcp_call_controlled<'a>(
+        &'a self,
+        peer: &'a str,
+        params: &'a serde_json::Value,
+        _control: Option<crate::remote::CallControl>,
+    ) -> HostlessFuture<'a> {
+        self.handle_mcp_call(peer, params)
+    }
 }
 
 /// The slice-3 audit-fanout seam: a member-authenticated `audit.read` frame is handed to the
