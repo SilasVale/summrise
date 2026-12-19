@@ -28,5 +28,18 @@ explorations, forward/rules notes, program ledger) were removed from the working
   fixed-host parts of the approved architecture for the post-2.2.0 candidate; the shipped 2.2.0
   runtime/canary stay unchanged.
 
+## Final UI/MCP contract (2026-12-18; delivery in progress — not released)
+
+- [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) — **final MCP/API contract; delivery in progress
+  on branch `final-ui-mcp`; not released and not a release record.** English translation of the
+  operator's 2026-12-18 Chinese contract with dated repository annotations: operator-approved
+  amendments Q1=C (connection/holder-current task binding + auto ad-hoc task), Q2=B (core/full
+  tool profiles), Q3 (image blocks and lower caps), Q4 (interruption: 30 min idle expiry, no
+  restart resurrection), D6 (no legacy AI-client compatibility), plus operator-layer, page and
+  task-model pins. `v2.2.0` is untouched. The final acceptance checklist
+  `2026-12-19-final-ui-mcp-acceptance.md` is proposed in the plan and not yet in the tree. The
+  contract's page/AI-operations direction amends the page/visual parts of the earlier records;
+  their local-first, no-login and hostless rules remain.
+
 For the product statement see [../PRODUCT.md](../PRODUCT.md); for the full document index see
 [../README.md](../README.md).

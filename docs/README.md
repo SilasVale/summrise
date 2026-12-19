@@ -12,6 +12,7 @@ with these documents, these documents win.
 | [../README.md](../README.md) | What Summrise is, in one page. |
 | [PRODUCT.md](PRODUCT.md) | The canonical product statement: the one sentence, the model, the pillars, the page shape and the design rules. |
 | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) | **Current implementation status and handoff**: what landed on `main` (slice 1 `d86a90e8` with the landing deployed `0d46451d…`; slice 2 in the slice-2 commits), the 2.2.0 canary record and boundaries, the **hostless candidate on branch `mcp-ux` (§2.2.3, in integration, not released)**, known defects and next steps. |
+| [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md) | **Final MCP/API contract (2026-12-18; operator-approved amendments recorded 2026-12-19): final contract; delivery in progress on branch `final-ui-mcp`; not released and not a release record.** English translation of the operator's Task/Session/Call/Plan/Approval/Observation/Pause/Takeover/Handover contract plus dated repository annotations; source provenance and sha256 are in the file. |
 | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md) | The approved local-first page + self-hosted group architecture. |
 | [design/2026-12-18-hostless-group-architecture.md](design/2026-12-18-hostless-group-architecture.md) | **APPROVED for implementation 2026-12-18 — candidate Slices 1–5 implemented on branch `mcp-ux` under independent review/integration; not released or deployed.** The operator-chosen hostless (decentralized) group architecture: replicated admin-signed state, direct peer MCP, no fixed group host, 3 admins (hub+9VH+84T), offline recovery anchor, migration/rollback; decisions recorded in §13. |
 | [design/2026-12-18-system-design.md](design/2026-12-18-system-design.md) | **System design consolidation (2026-12-18, for review):** functional and non-functional requirements, core entities, high-level architecture diagrams, API design, deep dives, state flows, boundaries and traceability. Tags mark landed `[L]`, the hostless candidate on `mcp-ux` `[C]` (not released), and the final MCP/UI direction `[F]` (not implemented). |
@@ -20,6 +21,8 @@ with these documents, these documents win.
 | [CONNECT-MCP.md](CONNECT-MCP.md) | Connecting an AI client: local `/mcp`, the page's `/api/local/mcp` bridge, the local `/mcp/all` gateway, tokens and the group door status. |
 | [PLUGINS.md](PLUGINS.md) | Writing, installing and debugging a plugin; the manifest, protocol and errors. |
 | [contracts/](contracts/) | Live machine-read fixtures: `audit-buckets.json`, `layout-contract.json`, `c6-contract-fixture.json`. |
+
+**Final UI/MCP delivery:** [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md) is the final contract; delivery is in progress on branch `final-ui-mcp` and is **not released**. Its acceptance checklist `design/2026-12-19-final-ui-mcp-acceptance.md` is proposed in the plan and not yet in the tree; the final reconciliation of PRODUCT, CONNECT-MCP, ARCHITECTURE, system design, status and RELEASE follows at closeout.
 
 ## Operate, build and release
 
