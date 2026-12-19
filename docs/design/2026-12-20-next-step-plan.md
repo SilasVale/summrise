@@ -99,6 +99,10 @@ Tasks:
      on the hostless hub, point the harness at the hub's direct `/mcp/all` door, and use the
      designed group/page or direct-member path for 84T/9VH (including verifying the work DSH
      bridge that reaches 84T). Do not resurrect the old hub-entry aggregator.
+     The designed page-to-member hop `POST /api/group/mcp` on the hub is the likely
+     operator-free way to reach 84T/9VH through the hostless mesh from this harness; fleet
+     tokens still cover `/mcp/all` for AI clients (core/full profile tests), and the work
+     bridge covers the AI door on 84T.
    - Verify MCP `initialize`, `tools/list` (core profile), a task created through
      `task.*`/AI tools, observation frames, and the approval lifecycle; use this path to
      drive the page checks in W2 and record MCP request/response evidence.
@@ -266,3 +270,26 @@ as agreed, and residual risks/blockers are listed.
 - Temporary items from the flag day to remove at cleanup: background cutover HTTP server on
   port 8765, `/tmp/.askpass-lead`, Windows scheduled task `SummriseHostlessCutover`,
   cutover agent scripts, old harness MCP sessions/tabs, obsolete topology services.
+
+## 7. Expected effort (working estimate, 2026-12-20 01:35 CST)
+
+Assumes no new scope, uninterrupted agent work, and the Windows/CI runners being available
+when called. Cross-machine live checks and the Windows lifecycle/installer runs are the
+long poles; estimates are wall-clock, not hands-on time.
+
+| Deliverable | Estimate |
+|---|---|
+| Operation-display redesign in source + real-browser proof/screenshots + updated tests/gate | 2–4 hours (first usable build in ~1–2 hours) |
+| Cut a candidate with the page fix and get it visible on hub/84T/9VH | +1–2 hours after the page build is verified (rebuild, update, re-check) |
+| Hostless closeout: own-MCP live verification of hub/84T/9VH, topology retirement, cleanup, docs/acceptance correction | 4–8 hours, partly parallel with the UI work |
+| Data consolidation under `<install>\data`: installer/launcher/helper/update/uninstall/ACL, migration + rollback, tests, docs | 0.5–1 day |
+| Unattended local authorization: design addendum, runtime policy/audit, page UI, negative/positive tests | 0.5–1 day |
+| Full gates, Windows lifecycle verification, evidence, docs/RELEASE, release candidate and handoff | 2–4 hours |
+| **Total through a verified next candidate** | **~2–3 working days (roughly 24–36 focused hours)** |
+
+Fastest useful checkpoint: the redesigned operation display + real-browser evidence in
+source (~2–4 hours), then the live candidate update. The quickest operator-visible result is
+the page fix; data relocation and unattended authorization are the parts that make the full
+goal a multi-day next-version effort rather than a same-hour patch. If the operator wants
+the page fix shipped on its own first, that is the first candidate; data/policy changes
+follow as verified increments.
