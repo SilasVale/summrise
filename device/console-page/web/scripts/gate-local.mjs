@@ -26,7 +26,7 @@ const WEB = path.resolve(HERE, '..');
 const REPO = path.resolve(WEB, '../../..');
 const DIST_INDEX = process.env.LOCAL_GATE_DIST ? path.resolve(process.env.LOCAL_GATE_DIST) : path.join(WEB, 'dist', 'index.html');
 const FIXTURE_PAGE = path.join(HERE, 'fixtures', 'checkout-demo.png');
-const DEFAULT_EVIDENCE = '/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/page-p2';
+const DEFAULT_EVIDENCE = '/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/page-access';
 const EVIDENCE = path.resolve(
   process.env.LOCAL_GATE_EVIDENCE ||
     (existsSync(path.dirname(DEFAULT_EVIDENCE)) ? DEFAULT_EVIDENCE : path.join(os.tmpdir(), 'summrise-d-gate'))
@@ -53,6 +53,7 @@ const TERM_TEXT = [
   '➜ ~/summrise-product '
 ].join('\n');
 const AUTO_TEXT = ['$ echo ready', 'ready', '$ npm test', 'running 3 suites…'].join('\n');
+const REMOTE_TERM_TEXT = ['$ ssh workshop@10.0.0.12', '$ git status', 'On branch main', 'nothing to commit, working tree clean', '$ npm test'].join('\n');
 const PAGE_IMAGE = readFileSync(FIXTURE_PAGE);
 const PAGE_B64 = PAGE_IMAGE.toString('base64');
 
@@ -92,7 +93,7 @@ async function waitFor(check, { timeoutMs = 12000, interval = 80, label = 'condi
 }
 
 // ── in-process loopback fixture (AI task + observe + events + group status) ────────────────────
-function createState({ joined }) {
+function createState({ joined, role = 'admin' }) {
   const t = Date.now();
   const ttlMs = Number(process.env.GATE_APPROVAL_TTL_MS || 60_000);
   const demoCalls = () => [
@@ -142,7 +143,80 @@ function createState({ joined }) {
     operatorPaused: false,
     takeover409: true,
     cancelled: new Set(),
-    refusals: []
+    refusals: [],
+    role,
+    policy: {
+      revision: 2,
+      updated_at_ms: t - 5000,
+      fallback: true,
+      default: { ask_tools: ['terminal.write', 'runs.exec', 'files.write', 'files.mkdir', 'host.restart'], browser_actions: 'allow' },
+      clients: { 'token:tok1': { ask_tools: ['terminal.write', 'runs.exec', 'files.write', 'files.mkdir', 'host.restart'], browser_actions: 'allow', label: 'laptop-agent' } }
+    },
+    clients: [
+      { client_key: 'install', credential: { kind: 'install_token', id: 'install' }, label: 'DeepSeek Harness 0.4.0', client: { name: 'DeepSeek Harness', version: '0.4.0' }, connected: true, tools_profile: 'core', last_seen_ms: t - 2000, recent_task: { task_id: 'task-demo', title: '修复 checkout 布局', state: 'running' } },
+      { client_key: 'token:tok1', credential: { kind: 'fleet_token', id: 'tok1' }, label: 'laptop-agent', client: null, connected: false, tools_profile: 'full', last_seen_ms: null, recent_task: null }
+    ],
+    tokens: [
+      { id: 'tok1', name: 'laptop-agent', kind: 'fleet', device_ids: [DEVICE_ID, OTHER_ID], allow_destructive: true, created_ms: t - 90_000, expires_ms: null, revoked: false }
+    ],
+    tokenSeq: 1,
+    groupObserve: new Set(),
+    groupObserveConnections: 0
+  };
+}
+
+function policyDoc(state) {
+  const pending = state.demo.approval.state === 'pending' ? 1 : 0;
+  return {
+    v: 1,
+    revision: state.policy.revision,
+    updated_at_ms: state.policy.updated_at_ms,
+    default: state.policy.default,
+    clients: state.policy.clients,
+    limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 60000 },
+    page_present: true,
+    pending,
+    ...(state.policy.fallback ? { fallback: 'defaults' } : {})
+  };
+}
+
+function clientsDoc(state) {
+  return {
+    v: 1,
+    profiles: {
+      core: { tools: ['task.begin', 'task.update', 'task.end', 'task.status', 'task.list', 'browser.open', 'browser.navigate', 'browser.eval', 'browser.click', 'browser.type', 'browser.screenshot', 'browser.close', 'browser.list', 'terminal.create', 'terminal.write', 'terminal.read', 'terminal.resize', 'terminal.close', 'terminal.list', 'terminal.screen', 'terminal.goal', 'runs.exec', 'runs.status', 'runs.list', 'runs.get', 'files.read', 'files.write', 'files.mkdir', 'files.list', 'memory.append', 'memory.update', 'memory.delete', 'memory.search', 'memory.list', 'memory.export', 'state.get', 'host.facts', 'screen.capture', 'txn.begin'] },
+      full: { tools: ['forward.add', 'forward.remove', 'forward.list', 'monitor.add', 'monitor.remove', 'monitor.list', 'monitor.probe', 'monitor.status', 'plugins.add', 'plugins.remove', 'plugins.restart', 'plugins.list', 'plugins.inspect', 'plugins.logs', 'system.process_list', 'system.process_kill', 'system.net_test', 'journal.get', 'journal.read', 'journal.day', 'host.restart', 'browser.shutdown', 'txn.begin'] }
+    },
+    clients: state.clients
+  };
+}
+
+function remoteTaskOf(state) {
+  return {
+    task_id: 'task-remote-1', title: '巡检远程机器', state: 'running', origin: 'api', plan: ['查看远程终端', '读取远程页面'],
+    started_at_ms: state.at - 30_000, updated_at_ms: state.at - 1000, last_activity_ms: state.at - 1000, paused: false, ai_detached: false, current_step: 1,
+    sessions: [
+      { session_id: 'remote-term-1', kind: 'terminal', tool: 'terminal.write', state: 'running', started_at_ms: state.at - 8000 },
+      { session_id: 'remote-browser-1', kind: 'browser', tool: 'browser.open', state: 'waiting_approval', started_at_ms: state.at - 4000 }
+    ],
+    calls: [
+      { trace: 'tr-r1', task_id: 'task-remote-1', tool: 'terminal.write', plan_step: 0, title: '查看远程终端', args_summary: 'git status', state: 'done', started_at_ms: state.at - 7000, ended_at_ms: state.at - 6800, ms: 200, session_id: 'remote-term-1' },
+      { trace: 'tr-r2', task_id: 'task-remote-1', tool: 'terminal.write', plan_step: 0, title: '查看远程终端', args_summary: 'npm test', state: 'running', started_at_ms: state.at - 1500, session_id: 'remote-term-1' },
+      { trace: 'tr-r3', task_id: 'task-remote-1', tool: 'browser.navigate', plan_step: 1, title: '读取远程页面', args_summary: 'localhost:3000/dashboard', state: 'waiting_approval', started_at_ms: state.at - 800, session_id: 'remote-browser-1', approval_id: 'apr-remote-1' }
+    ],
+    client: { name: 'remote-agent', version: '2.0' }
+  };
+}
+
+function remoteReadyBody(state) {
+  return {
+    source: 'group', device_id: OTHER_ID, task_id: 'task-remote-1', state: 'running', paused: false,
+    sessions: [
+      { session_id: 'remote-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-r2', client: { name: 'remote-agent', version: '2.0' }, state: 'running' },
+      { session_id: 'remote-browser-1', kind: 'browser', tool: 'browser.navigate', call: 'tr-r3', client: { name: 'remote-agent', version: '2.0' }, state: 'waiting_approval' }
+    ],
+    pending_approvals: 1,
+    fps: 2, max_frame_bytes: 524288
   };
 }
 
@@ -183,11 +257,11 @@ function emit(state, type, payload) {
 function observeSend(state, event, data) {
   for (const res of state.observe) res.write(`event: observe.${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
-function groupStatus() {
+function groupStatus(role = 'admin') {
   const t = Date.now();
   return {
-    joined: true, removed: false, group: { id: GROUP_ID, name: GROUP_NAME }, role: 'admin', this_device_id: DEVICE_ID,
-    fence_id: 'f'.repeat(64), generation: 4, admins: [DEVICE_ID], token_epoch: 7,
+    joined: true, removed: false, group: { id: GROUP_ID, name: GROUP_NAME }, role, this_device_id: DEVICE_ID,
+    fence_id: 'f'.repeat(64), generation: 4, admins: role === 'admin' ? [DEVICE_ID] : [OTHER_ID], token_epoch: 7,
     policy: { member_page_destructive: false, invite_ttl_s: 600, page_grant_ttl_s: 300, max_members: 16, max_invites: 16, max_tokens: 64 },
     members: [{ id: DEVICE_ID, name: HOSTNAME, role: 'admin', is_self: true }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', role: 'member', is_self: false }],
     sync: { state: 'fresh', last_merged_fence: 'f'.repeat(64), last_synced_ms: t - 12000, reachable_peers: 1, total_peers: 1, pending_proposals: 0, pending_ops: 0, admin_conflict: null },
@@ -197,8 +271,8 @@ function groupStatus() {
     mcp: { local: `${'BASE'}/mcp`, group: `${'BASE'}/mcp/all` }, version: RELEASE, updated_at_ms: t
   };
 }
-function baseGroupStatus(base) {
-  return JSON.stringify(groupStatus()).replaceAll('BASE', base);
+function baseGroupStatus(base, role = 'admin') {
+  return JSON.stringify(groupStatus(role)).replaceAll('BASE', base);
 }
 
 async function readBody(req) {
@@ -235,10 +309,10 @@ function handle(state, req, res) {
   if (method === 'GET' && pathname === '/health') return reply(200, { status: 'ok', version: RELEASE, role: 'local', scope: 'local' });
   if (method === 'GET' && pathname === '/api/group/status') {
     if (!state.joined) return reply(200, { joined: false, removed: false, left: false, this_device_id: DEVICE_ID, role: 'member', anchor: { configured: false }, legacy: { host_config_present: false, host_authority: 'retired' }, mcp: { local: `${base}/mcp`, group: `${base}/mcp/all` } });
-    return reply(200, JSON.parse(baseGroupStatus(base)));
+    return reply(200, JSON.parse(baseGroupStatus(base, state.role)));
   }
   if (method === 'GET' && pathname === '/api/panel') return reply(200, { version: RELEASE, channel: 'gate', pid: 1, state: { state: 'running' }, data_dir: '/tmp/gate', mcp_endpoint: `${base}/mcp`, token_file: '/tmp/gate/token', token_command: 'cat /tmp/gate/token', events: [], updateEvents: [], forwardEvents: [] });
-  if (method === 'GET' && pathname === '/api/group/fleet') return reply(200, { machines: [{ id: DEVICE_ID, name: HOSTNAME, presence: 'online', version: RELEASE, role: 'admin' }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', presence: 'online', version: RELEASE, role: 'member' }], role: 'admin' });
+  if (method === 'GET' && pathname === '/api/group/fleet') return reply(200, { machines: [{ id: DEVICE_ID, name: HOSTNAME, presence: 'online', version: RELEASE, role: state.role }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', presence: 'online', version: RELEASE, role: state.role === 'admin' ? 'member' : 'admin' }], role: state.role });
   if (pathname === '/api/local/tasks' && method === 'GET') {
     return reply(200, { tasks: state.joined ? [demoTaskOf(state), autoTaskOf(state)] : [] });
   }
@@ -250,6 +324,46 @@ function handle(state, req, res) {
   if (method === 'GET' && pathname === '/api/local/approvals') {
     const a = state.demo.approval;
     return reply(200, { pending: state.joined && a.state === 'pending' ? [a] : [], recent: state.joined ? state.demo.recent : [], limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 3600000 }, revision: 7 });
+  }
+  if (method === 'GET' && pathname === '/api/local/approvals/policy') return reply(200, policyDoc(state));
+  if (method === 'POST' && pathname === '/api/local/approvals/policy') {
+    const body = state.lastBody ?? {};
+    const expected = typeof body.expected_revision === 'number' ? body.expected_revision : null;
+    if (state.policyConflictOnce === true) {
+      state.policyConflictOnce = false;
+      state.policy.revision = 3;
+      state.policy.updated_at_ms = Date.now();
+      return reply(409, { error: { code: 'policy_conflict', message: 'the policy changed since it was read' }, message: 'the policy changed since it was read', revision: 3 });
+    }
+    if (expected !== null && expected !== state.policy.revision) {
+      return reply(409, { error: { code: 'policy_conflict', message: 'the policy changed since it was read' }, message: 'the policy changed since it was read', revision: state.policy.revision });
+    }
+    const askTools = Array.isArray(body.ask_tools) ? body.ask_tools.filter((tool) => typeof tool === 'string') : null;
+    const browserActions = body.browser_actions === 'allow' || body.browser_actions === 'ask' || body.browser_actions === 'inherit' ? body.browser_actions : null;
+    const readOnly = new Set(['files.read', 'files.list', 'state.get', 'host.facts', 'terminal.read', 'terminal.list', 'terminal.screen', 'browser.list', 'browser.screenshot', 'runs.list', 'runs.status', 'runs.get', 'memory.search', 'memory.list', 'memory.export', 'monitor.list', 'monitor.status', 'forward.list', 'plugins.list', 'plugins.inspect', 'plugins.logs', 'system.process_list', 'journal.get', 'journal.read', 'journal.day', 'task.status', 'task.list']);
+    if (askTools !== null && askTools.some((tool) => readOnly.has(tool))) {
+      return reply(400, { error: { code: 'invalid_policy', message: 'read-only tools never ask for confirmation' }, message: 'read-only tools never ask for confirmation' });
+    }
+    const target = typeof body.client_key === 'string' && body.client_key !== '' ? state.policy.clients[body.client_key] ?? { ask_tools: [...state.policy.default.ask_tools], browser_actions: state.policy.default.browser_actions } : state.policy.default;
+    if (askTools !== null) target.ask_tools = askTools;
+    if (browserActions !== null) target.browser_actions = browserActions;
+    if (typeof body.client_key === 'string' && body.client_key !== '') state.policy.clients[body.client_key] = target;
+    state.policy.revision += 1;
+    state.policy.updated_at_ms = Date.now();
+    state.policy.fallback = false;
+    state.policySaves = (state.policySaves ?? 0) + 1;
+    return reply(200, policyDoc(state));
+  }
+  if (method === 'GET' && pathname === '/api/local/clients') return reply(200, clientsDoc(state));
+  if (method === 'POST' && pathname === '/api/local/clients/profile') {
+    const body = state.lastBody ?? {};
+    const key = typeof body.client_key === 'string' ? body.client_key : '';
+    const profile = body.profile === 'full' ? 'full' : 'core';
+    const client = state.clients.find((entry) => entry.client_key === key);
+    if (client === undefined) return reply(404, { error: 'client_unknown', message: 'no such AI credential' });
+    client.tools_profile = profile;
+    state.profileSwitches = (state.profileSwitches ?? 0) + 1;
+    return reply(200, { client_key: key, tools_profile: profile });
   }
   if (method === 'POST' && /^\/api\/local\/approvals\/[^/]+\/decision$/.test(pathname)) {
     const a = state.demo.approval;
@@ -319,6 +433,35 @@ function handle(state, req, res) {
     emit(state, 'call.finished', { trace, task_id: 'task-demo', tool: call.tool, state: 'cancelled', ended_at_ms: Date.now() });
     return reply(200, { trace, cancelled: true, state: 'cancelled' });
   }
+  if (method === 'GET' && pathname === '/api/group/tasks') {
+    const device = url.searchParams.get('device') ?? '';
+    if (device === '') return reply(400, { error: 'invalid_request', message: 'device is required' });
+    if (device === OTHER_ID) return reply(200, { tasks: [remoteTaskOf(state)] });
+    return reply(404, { error: 'task_unknown', message: 'no tasks for that device' });
+  }
+  if (method === 'GET' && pathname === '/api/group/observe') {
+    const device = url.searchParams.get('device') ?? '';
+    const taskId = url.searchParams.get('task') ?? '';
+    if (device !== OTHER_ID) return reply(404, { error: 'not_a_member', message: 'target is not a group member' });
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    res.write(': open\n\n');
+    state.groupObserve.add(res);
+    state.groupObserveConnections += 1;
+    if (taskId === '') {
+      res.write(`event: observe.tasks\ndata: ${JSON.stringify({ tasks: [remoteTaskOf(state)] })}\n\n`);
+    } else if (taskId === 'task-remote-1') {
+      const now = Date.now();
+      res.write(`event: observe.ready\ndata: ${JSON.stringify(remoteReadyBody(state))}\n\n`);
+      res.write(`event: observe.approval\ndata: ${JSON.stringify({ task_id: 'task-remote-1', session_id: 'remote-browser-1', call: 'tr-r3', tool: 'browser.navigate', args_summary: 'localhost:3000/dashboard', state: 'pending', expires_at_ms: now + 50_000 })}\n\n`);
+      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-remote-1', session_id: 'remote-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-r2', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: REMOTE_TERM_TEXT, lines: 5, bytes: REMOTE_TERM_TEXT.length } })}\n\n`);
+      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-remote-1', session_id: 'remote-browser-1', kind: 'browser', tool: 'browser.navigate', call: 'tr-r3', state: 'waiting_approval', seq: ++state.seq, at_ms: now, frame: { format: 'image', mime: 'image/png', data: PAGE_B64, bytes: PAGE_IMAGE.length, width: 742, height: 488 } })}\n\n`);
+    } else {
+      res.write(`event: observe.end\ndata: ${JSON.stringify({ reason: 'task_unknown', task_id: taskId })}\n\n`);
+    }
+    const cleanup = () => { state.groupObserve.delete(res); };
+    req.on('close', cleanup); res.on('close', cleanup);
+    return undefined;
+  }
   if (method === 'GET' && pathname === '/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     res.write(': open\n\n');
@@ -357,8 +500,28 @@ function handle(state, req, res) {
   }
   if (pathname.startsWith('/api/panel/') || pathname === '/journal/read') return reply(200, { lines: [], operations: [], entries: [], data: {} });
   if (pathname === '/api/group/audit') return reply(200, { lines: [] });
-  if (pathname === '/api/group/tokens') return reply(200, { tokens: [] });
-  if (pathname === '/api/group/epoch') return reply(200, { epoch: 7, tokens_epoch: 7 });
+  if (pathname === '/api/group/tokens' && method === 'GET') return reply(200, { tokens: state.tokens, token_epoch: 7, synced_ms: Date.now() - 1000, pending_ops: 0 });
+  if (pathname === '/api/group/tokens' && method === 'POST') {
+    const body = state.lastBody ?? {};
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const deviceIds = Array.isArray(body.device_ids) ? body.device_ids.filter((id) => typeof id === 'string') : [];
+    if (name === '') return reply(400, { error: 'invalid_request', message: 'a token name is required' });
+    if (deviceIds.length === 0) return reply(400, { error: 'invalid_request', message: 'choose at least one machine' });
+    state.tokenSeq += 1;
+    const id = `tok${state.tokenSeq}`;
+    const record = { id, name, kind: 'fleet', device_ids: deviceIds, allow_destructive: body.allow_destructive === true, created_ms: Date.now(), expires_ms: typeof body.expires_in_s === 'number' ? Date.now() + body.expires_in_s * 1000 : null, revoked: false };
+    state.tokens.push(record);
+    return reply(200, { token: `fleet-token-${id}-secret`, token_record: record, pending_sync: false });
+  }
+  if (method === 'DELETE' && /^\/api\/group\/tokens\/[^/]+$/.test(pathname)) {
+    const id = decodeURIComponent(pathname.split('/')[4]);
+    const token = state.tokens.find((entry) => entry.id === id);
+    if (token === undefined) return reply(404, { error: 'no_such_token', message: 'no such token' });
+    token.revoked = true;
+    return reply(200, { revoked: true, pending_sync: false });
+  }
+  if (pathname === '/api/group/epoch' && method === 'GET') return reply(200, { epoch: 7, tokens_epoch: 7 });
+  if (pathname === '/api/group/epoch/bump' && method === 'POST') return reply(200, { epoch: 8, tokens_epoch: 8 });
   if (pathname === '/api/group/proposals') return reply(200, { proposals: [] });
   if (pathname === '/api/group/recovery') return reply(200, { needed: false });
   if (pathname === '/api/group/invite') return reply(200, { invite: null });
@@ -645,7 +808,7 @@ async function runLocalLeg(browser, html, evidenceDir) {
     await goto(page, fixture.base);
     await waitFor(() => page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding card' });
     const text = await page.locator('body').innerText();
-    for (const choice of ['Use this machine only', 'Create a group', 'Join a group']) assert(text.includes(choice), `onboarding choice ${choice}`);
+    for (const choice of ['仅使用本机', '创建群组', '加入群组']) assert(text.includes(choice), `onboarding choice ${choice}`);
     assertEqual(await page.locator('input[type="password"], input[name*="token" i], input[name*="password" i]').count(), 0, 'no password/token input');
     assertEqual(await page.locator('button, a').filter({ hasText: /^(sign in|log in|login|operator token|use operator token)$/i }).count(), 0, 'no sign-in/token action');
     assert(!/\/(login|auth|logout)(\b|\/)/.test(page.url()), 'no login route');
@@ -653,7 +816,7 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assert(onboardingBox !== null && onboardingBox.width > 300, 'onboarding card is laid out');
     mkdirSync(evidenceDir, { recursive: true });
     await page.screenshot({ path: path.join(evidenceDir, 'local-onboarding-1600x896.png') });
-    await page.getByRole('button', { name: 'Use this machine only' }).click();
+    await page.getByRole('button', { name: /仅使用本机/ }).click();
     await page.waitForFunction(() => document.querySelector('[data-lf-shell]')?.getAttribute('data-onboarding') === 'false', null, { timeout: 12000 });
     await waitFor(() => page.locator('[data-lf-ops-empty]').isVisible(), { label: 'empty ops state' });
     await page.evaluate(() => document.fonts.ready);
@@ -673,10 +836,10 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assert(await page.locator('[data-lf-window="terminal"] [data-lf-interactive="terminal"], [data-lf-interactive="terminal"]').count() > 0, 'no-task terminal window hosts the interactive operator terminal');
     await waitFor(() => page.locator('[data-lf-ops-empty] .linkbtn').isVisible(), { label: 'access button' });
     await page.locator('[data-lf-view-access]').click();
-    await waitFor(() => page.locator('[data-lf-mcp-access], [data-lf-panel]').first().isVisible().catch(() => false), { timeout: 6000, label: 'access panel' }).catch(() => {});
-    await page.waitForTimeout(300);
+    await waitFor(() => page.locator('[data-lf-access]').isVisible(), { timeout: 6000, label: 'D access sheet' });
+    await page.waitForTimeout(200);
     const panelText = await page.locator('body').innerText();
-    assert(/MCP|AI access|接入/i.test(panelText), 'access panel opens from 查看接入方式');
+    assert(/接入与策略/.test(panelText), 'access sheet opens from 查看接入方式');
     // close panel (Escape) and verify the D shell remains
     await page.keyboard.press('Escape');
     await page.waitForTimeout(250);
@@ -942,6 +1105,246 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
   }
 }
 
+// ── Access leg: D Chinese Access surface (clients/profile, policy CAS, token lifecycle) ────────
+async function runAccessLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true });
+  state.policyConflictOnce = true;
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, viewport: { width: 1600, height: 896 } });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(() => page.locator('[data-lf-approval]').isVisible(), { label: 'pending approval' });
+    await page.click('[data-lf-group-chip]');
+    await waitFor(() => page.locator('[data-lf-fleet-nav="access"]').isVisible(), { label: 'Fleet sheet' });
+    await page.click('[data-lf-fleet-nav="access"]');
+    await waitFor(() => page.locator('[data-lf-access]').isVisible(), { label: 'D Access page' });
+    await waitFor(() => page.locator('[data-lf-policy-tool="terminal.write"]').isVisible(), { label: 'policy editor' });
+    await waitFor(() => page.locator('[data-lf-client-row="install"]').isVisible(), { label: 'client list' });
+    await waitFor(() => page.locator('[data-lf-token-row="tok1"]').isVisible(), { label: 'fleet token list' });
+
+    // 1) Chinese D chrome, endpoints, pending linkage and honest fallback note.
+    const text = await page.locator('[data-lf-access]').innerText();
+    for (const needle of ['接入与策略', '接入端点', 'AI 客户端', '确认策略', '等待确认与历史', '令牌', '仅本机页面可修改', 'AI 无法读取或更改', '接入与策略', 'DeepSeek Harness 0.4.0', 'laptop-agent', '核心 core（默认）', '完整 full（按凭据开启）', '只读工具永不询问', 'txn.*']) {
+      assert(text.includes(needle), `Access text ${JSON.stringify(needle)}`);
+    }
+    for (const needle of [fixture.base + '/mcp', fixture.base + '/mcp/all', '/api/local/mcp', '/api/group/mcp', '/tmp/gate/token']) {
+      assert(text.includes(needle), `Access endpoint ${JSON.stringify(needle)}`);
+    }
+    assert(!text.includes('txn.begin'), 'txn.* is never shown on the page');
+    assertEqual(await page.locator('[data-lf-access-pending-count]').getAttribute('data-lf-access-pending-count'), '1', 'Access pending count matches the topbar/sidebar pending approval');
+    assert(await page.locator('[data-lf-access-pending="apr_1"]').isVisible(), 'pending approval row shown');
+    assert(await page.locator('[data-lf-policy-fallback]').isVisible(), 'corrupt-fallback note shown when the policy reports defaults');
+    assertEqual(await count(state, 'GET', '/api/local/clients'), 1, 'one clients read on open');
+    assertEqual(await count(state, 'GET', '/api/local/approvals/policy'), 1, 'one policy read on open');
+    assertEqual(await count(state, 'GET', '/api/group/tokens'), 1, 'one token read on open');
+    assertEqual(await count(state, 'GET', '/api/local/approvals'), 2, 'one access approvals read (plus the task selection read)');
+
+    // 2) Per-credential tools profile switch (core -> full), no txn.* visible.
+    await page.click('[data-lf-client-profile-btn="install:full"]');
+    await waitFor(() => state.clients[0].tools_profile === 'full', { label: 'profile switch stored' });
+    await waitFor(() => page.locator('[data-lf-profile-notice]').isVisible(), { label: 'profile notice' });
+    assert((await page.locator('[data-lf-client-row="install"]').innerText()).includes('已连接'), 'client row keeps connected state');
+    assertEqual(state.profileSwitches, 1, 'one profile switch POST');
+    assert((await page.locator('[data-lf-profile-notice]').innerText()).includes('完整 full'), 'profile notice names full');
+
+    // 3) Policy CAS: first save conflicts (409), draft kept, reload, save again.
+    await page.uncheck('[data-lf-policy-tool="runs.exec"] input');
+    await page.check('[data-lf-policy-browser="ask"] input');
+    await page.click('[data-lf-policy-save]');
+    await waitFor(() => page.locator('[data-lf-policy-conflict]').isVisible(), { label: 'policy conflict banner' });
+    const conflictText = await page.locator('[data-lf-policy-conflict]').innerText();
+    assert(conflictText.includes('策略冲突'), `conflict banner: ${conflictText}`);
+    assert(conflictText.includes('3'), `conflict names server revision 3: ${conflictText}`);
+    assertEqual(await page.locator('[data-lf-policy-tool="runs.exec"] input').isChecked(), false, 'draft kept across conflict');
+    assertEqual(await page.locator('[data-lf-policy-tool="host.restart"] input').isChecked(), true, 'draft keeps other checks');
+    await page.click('[data-lf-policy-reload]');
+    await waitFor(async () => (await page.locator('[data-lf-policy-conflict]').count()) === 0, { label: 'conflict cleared after reload' });
+    await waitFor(async () => (await page.locator('[data-lf-policy-revision]').innerText()).includes('修订 3'), { label: 'reloaded policy revision 3' });
+    assertEqual(await page.locator('[data-lf-policy-tool="runs.exec"] input').isChecked(), true, 'reload replaces draft with server policy');
+    assertEqual(await count(state, 'GET', '/api/local/approvals/policy'), 2, 'one reload read after conflict');
+    await page.uncheck('[data-lf-policy-tool="runs.exec"] input');
+    await page.check('[data-lf-policy-browser="ask"] input');
+    await page.click('[data-lf-policy-save]');
+    await waitFor(() => state.policy.revision === 4, { label: 'default policy saved at revision 4' });
+    await waitFor(async () => (await page.locator('[data-lf-policy-notice]').innerText()).includes('修订 4'), { label: 'save notice revision 4' });
+    assertEqual(state.policy.default.browser_actions, 'ask', 'browser action class saved as ask');
+    assertEqual(JSON.stringify(state.policy.default.ask_tools), JSON.stringify(['terminal.write', 'files.write', 'files.mkdir', 'host.restart']), 'runs.exec removed from ask tools');
+    assertEqual(state.policy.fallback, false, 'save rewrote a corrupt policy file');
+    await waitFor(async () => (await page.locator('[data-lf-policy-fallback]').count()) === 0, { label: 'fallback note cleared after save' });
+
+    // 4) Per-credential override keyed by the verified credential, not clientInfo.
+    await page.click('[data-lf-policy-scope="token:tok1"]');
+    await waitFor(() => page.locator('[data-lf-policy-override-toggle] input').isChecked(), { label: 'existing override detected' });
+    await waitFor(async () => (await page.locator('[data-lf-policy-browser="allow"] input').isChecked()) === true, { label: 'override draft starts from its stored scope' });
+    await page.check('[data-lf-policy-browser="ask"] input');
+    await page.click('[data-lf-policy-save]');
+    await waitFor(() => state.policy.revision === 5, { label: 'override saved at revision 5' });
+    assertEqual(state.policy.clients['token:tok1'].browser_actions, 'ask', 'per-credential override saved under token:tok1');
+    assertEqual(await count(state, 'POST', '/api/local/approvals/policy'), 3, 'three policy POSTs (conflict, default, override)');
+
+    // 5) Token lifecycle: mint with explicit machines + reveal once, revoke, rotate epoch.
+    await page.fill('[data-lf-token-name]', 'gate-agent');
+    await page.click(`[data-lf-token-device="${DEVICE_ID}"] input`);
+    await page.click('[data-lf-token-allow-destructive] input');
+    await page.click('[data-lf-token-mint-submit]');
+    await waitFor(() => page.locator('[data-lf-token-reveal]').isVisible(), { label: 'token reveal' });
+    const revealText = await page.locator('[data-lf-token-reveal]').innerText();
+    assert(revealText.includes('fleet-token-tok2-secret'), `revealed token: ${revealText}`);
+    assert(revealText.includes('只显示这一次'), 'reveal is one-time');
+    await page.click('[data-lf-token-reveal-close]');
+    await waitFor(() => page.locator('[data-lf-token-row="tok2"]').isVisible(), { label: 'new token row' });
+    const minted = state.tokens.find((token) => token.id === 'tok2');
+    assertEqual(minted?.name, 'gate-agent', 'minted token name');
+    assertEqual(JSON.stringify(minted?.device_ids), JSON.stringify([DEVICE_ID]), 'minted token explicit scope');
+    assertEqual(minted?.allow_destructive, true, 'minted token destructive consent');
+    await page.click('[data-lf-token-revoke="tok2"]');
+    await page.click('[data-lf-token-confirm-revoke]');
+    await waitFor(() => state.tokens.find((token) => token.id === 'tok2')?.revoked === true, { label: 'token revoked' });
+    await waitFor(() => page.locator('[data-lf-token-notice]').isVisible(), { label: 'revoke notice' });
+    await page.click('[data-lf-token-rotate]');
+    await page.click('[data-lf-token-rotate-confirm]');
+    await waitFor(() => count(state, 'POST', '/api/group/epoch/bump') === 1, { label: 'epoch rotation' });
+    await waitFor(async () => (await page.locator('[data-lf-token-notice]').innerText()).includes('令牌世代已推进'), { label: 'rotation notice' });
+    assertEqual(await page.locator('[data-lf-token-epoch]').innerText(), '7', 'current token epoch shown');
+
+    // 6) No polling, no cookies, no external requests, no console errors beyond the expected 409.
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      const body = document.querySelector('.d-sheet-body');
+      if (body instanceof HTMLElement) body.scrollTop = 0;
+    });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'access-1600x896.png') });
+    await page.locator('[data-lf-access-section="policy"]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'access-policy-1600x896.png') });
+    await page.locator('[data-lf-access-section="tokens"]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'access-tokens-1600x896.png') });
+    const idleAt = state.requests.length;
+    await page.waitForTimeout(1300);
+    assertEqual(state.requests.length, idleAt, 'no requests while Access is idle');
+    assertEqual(await count(state, 'GET', '/api/local/approvals/policy'), 2, 'policy read only on open + conflict reload');
+    assertEqual(await count(state, 'GET', '/api/local/clients'), 1, 'clients read once');
+    assertEqual(await count(state, 'GET', '/api/group/tokens'), 4, 'token list read on open + after mint, revoke and rotate');
+    assertEqual(state.cookies.length, 0, 'no cookies');
+    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
+    assertEqual(consoleErrors.filter((e) => !/favicon|404|409/i.test(e)).length, 0, `no console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
+    evidence.text = { endpoints: 4, clients: state.clients.length, pendingLinkage: 1 };
+    evidence.policy = { revision: state.policy.revision, browserActions: state.policy.default.browser_actions, askTools: state.policy.default.ask_tools, override: state.policy.clients['token:tok1'] };
+    evidence.tokens = state.tokens.map((token) => ({ id: token.id, name: token.name, revoked: token.revoked }));
+    evidence.profileSwitches = state.profileSwitches;
+    evidence.requests = state.requests.length;
+    evidence.consoleErrors = consoleErrors;
+
+    // 7) Compact breakpoints: no horizontal overflow.
+    for (const [width, height, name] of [[1200, 800, 'access-1200x800.png'], [760, 900, 'access-760x900.png']]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => ({
+        doc: document.documentElement.scrollWidth - window.innerWidth,
+        body: document.body.scrollWidth - window.innerWidth
+      }));
+      assert(overflow.doc <= 1 && overflow.body <= 1, `no horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
+      await page.screenshot({ path: path.join(evidenceDir, name) });
+    }
+    evidence.breakpoints = { '1200x800': 'no-overflow', '760x900': 'no-overflow' };
+    return evidence;
+  } catch (error) {
+    console.error('ACCESS DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1200));
+    console.error('ACCESS DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
+    console.error('ACCESS DEBUG reqs:', state.requests.slice(-16).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
+    await page.screenshot({ path: '/tmp/gate-access-fail.png' }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+// ── Remote leg: read-only remote machine tasks/observe, no local task controls ────────────────
+async function runRemoteLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true, role: 'member' });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, viewport: { width: 1600, height: 896 } });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(() => page.locator('[data-lf-approval]').isVisible(), { label: 'local pending approval' });
+    const remoteKey = OTHER_ID.slice(0, 12);
+    await page.selectOption('[data-lf-machine-selector]', remoteKey);
+    await waitFor(() => page.evaluate((key) => window.location.hash.includes(key), remoteKey), { label: 'remote machine route' });
+    await waitFor(() => page.locator('[data-lf-task-chip]').isVisible(), { label: 'remote task selected from pushed summaries' });
+    await waitFor(() => page.evaluate(() => { const img = document.querySelector('.obs-frame'); return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0; }), { label: 'remote browser observation frame' });
+    await waitFor(() => page.locator('[data-lf-approval]').isVisible(), { label: 'remote approval card' });
+
+    // Remote machine facts and read-only state are stated in words.
+    const text = await page.locator('body').innerText();
+    for (const needle of ['DESKTOP-84T3LIN', '巡检远程机器', '只读观察', '只读观察 · 浏览器会话', '只读观察 · 终端会话 #1', 'git status']) {
+      assert(text.includes(needle), `remote read-only text ${JSON.stringify(needle)}`);
+    }
+    assert((await page.locator('[data-lf-live-chip]').innerText()).includes('只读观察'), 'topbar live chip says 只读观察');
+    assert((await page.locator('[data-lf-stage-sub]').innerText()).includes('只读观察'), 'stage sub says 只读观察');
+    assert((await page.locator('[data-lf-task-chip]').innerText()).includes('巡检远程机器'), 'task chip names remote task');
+    assert((await page.locator('[data-lf-machine-text]').innerText()).includes('DESKTOP-84T3LIN'), 'machine breadcrumb names remote machine');
+    assert((await page.locator('[data-lf-ops]').innerText()).includes('只读观察'), 'ops sidebar says 只读观察');
+    assertEqual(await page.locator('[data-lf-window="browser"]').getAttribute('data-lf-readonly'), 'true', 'remote browser window is read-only');
+    assertEqual(await page.locator('[data-lf-window="terminal"]').getAttribute('data-lf-readonly'), 'true', 'remote terminal window is read-only');
+
+    // No pause/takeover/handback/end/decision controls on a remote page.
+    assertEqual(await page.locator('[data-lf-pause]').count(), 0, 'no pause control for remote');
+    assertEqual(await page.locator('[data-lf-takeover]').count(), 0, 'no takeover control for remote');
+    assertEqual(await page.locator('[data-lf-handback]').count(), 0, 'no handback control for remote');
+    assertEqual(await page.locator('[data-lf-end-task]').count(), 0, 'no end control for remote');
+    assert(await page.locator('[data-lf-remote-readonly-hint]').isVisible(), 'read-only hint shown');
+    assert((await page.locator('[data-lf-remote-readonly-hint]').innerText()).includes('目标机器的本机页面'), 'hint names the target machine page');
+    assertEqual(await page.locator('[data-lf-approval-actionable="false"]').count(), 1, 'remote approval is not actionable');
+    assertEqual(await page.locator('[data-lf-approval-allow]').count(), 0, 'no allow button for remote approval');
+    assertEqual(await page.locator('[data-lf-approval-deny]').count(), 0, 'no deny button for remote approval');
+    assert((await page.locator('[data-lf-approval-blocked="remote"]').innerText()).includes('只读 · 在目标机器本机页面确认'), 'remote approval blocked note');
+
+    // Streams: discovery + task over the group observe route; no polling, no group/tasks read on
+    // the happy path (pushed summaries), no local observe read for a remote task.
+    assertEqual(await count(state, 'GET', '/api/group/observe'), 2, 'group observe stream: one discovery + one task');
+    assertEqual(await count(state, 'GET', '/api/group/tasks'), 0, 'pushed discovery needs no bounded tasks read');
+    assertEqual(await count(state, 'GET', '/api/local/observe'), 1, 'local observe closed after switching to the remote machine');
+    assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'local tasks list read once at boot');
+    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream');
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(evidenceDir, 'remote-readonly-1600x896.png') });
+    const idleAt = state.requests.length;
+    await page.waitForTimeout(1300);
+    assertEqual(state.requests.length, idleAt, 'no requests while watching a remote task');
+    assertEqual(state.cookies.length, 0, 'no cookies');
+    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
+    assertEqual(consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
+    evidence.remote = { machine: 'DESKTOP-84T3LIN', task: 'task-remote-1', observeStreams: 2, groupTasksReads: 0, requests: state.requests.length };
+    evidence.consoleErrors = consoleErrors;
+
+    for (const [width, height, name] of [[1200, 800, 'remote-readonly-1200x800.png'], [760, 900, 'remote-readonly-760x900.png']]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
+      assert(overflow.doc <= 1 && overflow.body <= 1, `no horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
+      await page.screenshot({ path: path.join(evidenceDir, name) });
+    }
+    evidence.breakpoints = { '1200x800': 'no-overflow', '760x900': 'no-overflow' };
+    return evidence;
+  } catch (error) {
+    console.error('REMOTE DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1400));
+    console.error('REMOTE DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
+    console.error('REMOTE DEBUG reqs:', state.requests.slice(-20).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
+    await page.screenshot({ path: '/tmp/gate-remote-fail.png' }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
 // ── main ────────────────────────────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
   const args = { only: null, evidence: null, help: false, shots: false };
@@ -955,7 +1358,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'ai'];
+const LEGS = ['local', 'ai', 'access', 'remote'];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -975,7 +1378,7 @@ async function main() {
     for (const leg of only) {
       const t0 = Date.now();
       try {
-        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : await runAiLeg(browser, html, evidenceDir, args.shots);
+        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : leg === 'ai' ? await runAiLeg(browser, html, evidenceDir, args.shots) : leg === 'access' ? await runAccessLeg(browser, html, evidenceDir) : await runRemoteLeg(browser, html, evidenceDir);
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);
         console.log(`PASS ${leg} (${Date.now() - t0}ms)`);

@@ -369,7 +369,7 @@ function DTopbar(props: DWorkbenchProps) {
   });
   const liveClass = live.tone === "operating" ? "" : live.tone === "paused" ? "warn" : live.tone === "handed" || live.tone === "detached" ? "ink" : "muted";
   const groupChip = props.groupChipLabel;
-  const showPause = task !== null && task.state === "running";
+  const showPause = task !== null && task.state === "running" && !props.remote;
   const canPause = showPause && !props.remote && !(task?.aiDetached === true);
   return (
     <>
@@ -453,7 +453,7 @@ function DTopbar(props: DWorkbenchProps) {
                 <rect x="3" y="4" width="18" height="13" rx="2" />
                 <path d="M8 21h8M12 17v4" strokeLinecap="round" />
               </svg>
-              {C.aiMode}
+              {props.remote ? C.observe : C.aiMode}
             </span>
           )}
         </div>
@@ -976,24 +976,28 @@ function DOps(props: DWorkbenchProps) {
         </div>
         <div className="ops-empty" data-lf-ops-empty="true">
           <h3>{C.empty}</h3>
-          <p>
+          <p data-lf-ops-remote={props.remote ? "true" : undefined}>
             {props.remote
-              ? C.remoteListPending
+              ? props.tasksState === "failed"
+                ? "远程任务列表读取失败；请确认目标机器在线后重试。"
+                : props.tasksState === "connecting"
+                  ? "正在读取远程只读任务…"
+                  : "此机器当前没有 AI 任务。只读观察会在这里列出远程任务；暂停、接管与确认只在目标机器的本机页面操作。"
               : props.tasksState === "failed"
                 ? C.feedFailed
                 : props.tasksState === "connecting"
                   ? C.loading
                   : C.emptyHint}
           </p>
-          {props.tasksState === "failed" && !props.remote && (
+          {props.tasksState === "failed" && (
             <div className="ops-notice error" role="alert">
-              {C.feedFailed}
+              {props.remote ? "远程任务列表读取失败" : C.feedFailed}
               <button type="button" onClick={props.onReloadTasks}>{C.retry}</button>
             </div>
           )}
           {props.recentTasks.length > 0 && (
             <div className="recent" data-lf-recent-tasks="true">
-              <b>{C.recent}</b>
+              <b>{props.remote ? "此机器的 AI 任务（只读）" : C.recent}</b>
               {props.recentTasks.slice(0, 4).map((entry) => (
                 <button key={entry.id} type="button" data-lf-recent-task={entry.id} onClick={() => props.onSelectTask(entry.id)}>
                   <span>{entry.title || C.untitledTask}</span>
@@ -1002,9 +1006,11 @@ function DOps(props: DWorkbenchProps) {
               ))}
             </div>
           )}
-          <button type="button" className="linkbtn" data-lf-view-access="true" onClick={props.onOpenMCP}>
-            {C.viewAccess}
-          </button>
+          {!props.remote && (
+            <button type="button" className="linkbtn" data-lf-view-access="true" onClick={props.onOpenMCP}>
+              {C.viewAccess}
+            </button>
+          )}
         </div>
       </aside>
     );
@@ -1018,6 +1024,8 @@ function DOps(props: DWorkbenchProps) {
       ? C.youTookOver
       : task.state !== "running"
         ? C.taskState[task.state]
+        : props.remote
+          ? C.observe
         : props.pausedForTask
           ? C.aiPaused
           : props.liveStatus === "detached"
@@ -1028,6 +1036,8 @@ function DOps(props: DWorkbenchProps) {
       ? "ink"
       : task.state !== "running"
         ? "off"
+        : props.remote
+          ? "off"
         : props.pausedForTask
           ? "paused"
           : props.liveStatus === "detached"
@@ -1230,7 +1240,10 @@ function DOps(props: DWorkbenchProps) {
           </div>
         )}
         {showHandback && <div className="hint">交还后 AI 恢复操作 · 任务保持在你手中直到交还</div>}
-        {!showTakeover && !showHandback && (
+        {props.remote && task.state === "running" && (
+          <div className="hint" data-lf-remote-readonly-hint="true">只读观察 · 暂停、接管、交还、结束与确认只在目标机器的本机页面操作</div>
+        )}
+        {!showTakeover && !showHandback && !(props.remote && task.state === "running") && (
           <div className="hint" data-lf-task-ended-hint="true">{C.taskEndedNote}</div>
         )}
       </div>
@@ -1302,7 +1315,12 @@ function DStage(props: DWorkbenchProps) {
   const tabLabel = (window: AiWindowKind): string =>
     window === "browser" ? C.windowTabs.browser : window === "terminal" ? C.windowTabs.terminal : window === "files" ? C.windowTabs.files : window === "runs" ? C.windowTabs.runs : C.windowTabs.screen;
   const subLabel = (() => {
-    if (task === null) return "本机会话";
+    if (task === null) return props.remote ? "只读观察" : "本机会话";
+    if (props.remote) {
+      if (plan !== null) return `${tabLabel(focusedWindow)} · 只读观察 · ${C.stepOf(plan.handled, plan.total)}`;
+      if (view !== null) return `${tabLabel(focusedWindow)} · 只读观察 · ${C.callsExecuted(view.executedCalls)}`;
+      return `${tabLabel(focusedWindow)} · 只读观察`;
+    }
     if (plan !== null) return `${tabLabel(focusedWindow)} · ${C.stepOf(plan.handled, plan.total)}`;
     if (view !== null) return `${tabLabel(focusedWindow)} · ${C.callsExecuted(view.executedCalls)}`;
     return tabLabel(focusedWindow);
@@ -1345,6 +1363,7 @@ function DStage(props: DWorkbenchProps) {
     if (task === null) return null;
     if (handedOver) return { text: C.youTookOver, cls: "green" };
     if (task.state !== "running") return { text: C.taskState[task.state], cls: "" };
+    if (props.remote) return { text: C.observe, cls: "blue" };
     if (paused) return { text: C.aiPaused, cls: "amber" };
     return { text: C.aiActive, cls: "blue" };
   })();
@@ -1353,6 +1372,7 @@ function DStage(props: DWorkbenchProps) {
     if (handedOver) return { text: C.youTookOver, cls: "green" };
     if (task.state !== "running") return { text: C.taskState[task.state], cls: "" };
     if (terminalApproval !== null) return { text: C.nextStepPendingTag, cls: "amber" };
+    if (props.remote) return { text: C.observe, cls: "blue" };
     if (paused) return { text: C.aiPaused, cls: "amber" };
     return { text: C.aiActive, cls: "blue" };
   })();
@@ -1380,6 +1400,16 @@ function DStage(props: DWorkbenchProps) {
       );
     }
     if (task === null) {
+      if (props.remote) {
+        return (
+          <div className="page obs-page" data-lf-obs="browser" data-lf-obs-placeholder-kind="remote">
+            <ObsPlaceholder
+              title={C.observe}
+              note="此机器当前没有 AI 任务 · 有任务时这里显示远程 Browser 只读观察画面"
+            />
+          </div>
+        );
+      }
       return (
         <div className="page obs-page" data-lf-obs="browser" data-lf-obs-placeholder-kind="empty">
           <ObsPlaceholder
@@ -1423,7 +1453,16 @@ function DStage(props: DWorkbenchProps) {
         </div>
       );
     }
-    if (task === null) return null;
+    if (task === null) {
+      if (props.remote) {
+        return (
+          <div className="term-body" data-lf-obs="terminal" data-lf-obs-placeholder-kind="remote">
+            <ObsPlaceholder dark title={C.observe} note="此机器当前没有 AI 任务 · 有任务时这里显示远程 Terminal 只读观察画面" />
+          </div>
+        );
+      }
+      return null;
+    }
     if (terminalSlot !== null && terminalSlot.frame !== null && terminalSlot.frame.frame !== null && terminalSlot.frame.frame.format !== "image") {
       const frame = terminalSlot.frame.frame;
       const text = frame.text ?? frame.tail ?? "";
@@ -1460,17 +1499,34 @@ function DStage(props: DWorkbenchProps) {
       ? C.stepOf(plan.handled, plan.total)
       : view !== null
         ? C.callsExecuted(view.executedCalls)
-        : "";
+      : "";
+
+  const remoteRunFrames = props.remote ? Object.values(observation.frames).filter((frame) => frame.kind === "run" || frame.kind === "runs") : [];
+  const remoteRunsBody = remoteRunFrames.length > 0 ? (
+    <>
+      <div className="obs-caption" data-lf-observe-label="true">
+        <b>{C.observe} · Runs</b>
+        <span>更新于 {dClockSeconds(remoteRunFrames[remoteRunFrames.length - 1]?.atMs ?? observation.updatedAtMs)}</span>
+      </div>
+      <div className="term-body" data-lf-obs="runs" data-lf-obs-frame="run">
+        <TerminalLines text={remoteRunFrames.map((frame) => frame.frame?.tail ?? frame.frame?.text ?? "").filter((text) => text !== "").join("\n") || "等待运行输出"} />
+      </div>
+    </>
+  ) : (
+    <ObsPlaceholder title={C.observe} note="远程 Runs 以只读观察显示；当前没有运行画面。暂停、接管与结束只在目标机器本机页面操作。" />
+  );
 
   const filesWin = focusedWindow === "files" ? (
     <div className="win files-win focus-win" data-lf-window="files" role="region" aria-label={C.filesWindow}>
       <div className="winbar">
         <Lights />
-        <div className="win-title">Files <span className="dim">— 本机文件</span></div>
+        <div className="win-title">Files <span className="dim">— {props.remote ? "远程只读" : "本机文件"}</span></div>
         <div className="wtools"><span className="wpill">Files</span></div>
       </div>
       <div className="lf-win-body" data-lf-embedded="files">
-        {props.embeddedFiles ?? <ObsPlaceholder title="Files" note="正在读取本机文件…" />}
+        {props.remote
+          ? <ObsPlaceholder title="Files" note="远程机器不提供 Files 只读观察；只读观察覆盖 Terminal、Browser 与 Runs。" />
+          : (props.embeddedFiles ?? <ObsPlaceholder title="Files" note="正在读取本机文件…" />)}
       </div>
     </div>
   ) : null;
@@ -1478,11 +1534,13 @@ function DStage(props: DWorkbenchProps) {
     <div className="win runs-win focus-win" data-lf-window="runs" role="region" aria-label={C.runsWindow}>
       <div className="winbar">
         <Lights />
-        <div className="win-title">{C.runsWindow} <span className="dim">— 本机运行</span></div>
+        <div className="win-title">{C.runsWindow} <span className="dim">— {props.remote ? "远程只读观察" : "本机运行"}</span></div>
         <div className="wtools"><span className="wpill">{C.runsWindow}</span></div>
       </div>
       <div className="lf-win-body" data-lf-embedded="runs">
-        {props.embeddedRuns ?? <ObsPlaceholder title={C.runsWindow} note="正在读取运行记录…" />}
+        {props.remote
+          ? remoteRunsBody
+          : (props.embeddedRuns ?? <ObsPlaceholder title={C.runsWindow} note="正在读取运行记录…" />)}
       </div>
     </div>
   ) : null;
@@ -1490,11 +1548,13 @@ function DStage(props: DWorkbenchProps) {
     <div className="win screen-win focus-win" data-lf-window="screen" role="region" aria-label={C.screenWindow}>
       <div className="winbar">
         <Lights />
-        <div className="win-title">{C.screenWindow} <span className="dim">— 本机屏幕</span></div>
+        <div className="win-title">{C.screenWindow} <span className="dim">— {props.remote ? "远程只读" : "本机屏幕"}</span></div>
         <div className="wtools"><span className="wpill">{C.screenWindow}</span></div>
       </div>
       <div className="lf-win-body" data-lf-embedded="screen">
-        {props.embeddedScreen ?? <ObsPlaceholder title={C.screenWindow} note="正在读取本机屏幕…" />}
+        {props.remote
+          ? <ObsPlaceholder title={C.screenWindow} note="远程机器不提供 Screen 只读观察；只读观察覆盖 Terminal、Browser 与 Runs。" />
+          : (props.embeddedScreen ?? <ObsPlaceholder title={C.screenWindow} note="正在读取本机屏幕…" />)}
       </div>
     </div>
   ) : null;
@@ -1666,7 +1726,7 @@ function DStage(props: DWorkbenchProps) {
           <div className="mbar-r">
             <span className="aipill">
               <i />
-              {task === null ? "本机会话" : handedOver ? C.youTookOver : task.state !== "running" ? C.taskState[task.state] : paused ? C.aiPaused : C.aiControl}
+              {task === null ? (props.remote ? "只读观察" : "本机会话") : handedOver ? C.youTookOver : task.state !== "running" ? C.taskState[task.state] : props.remote ? C.observe : paused ? C.aiPaused : C.aiControl}
             </span>
             <span className="kbdhint">⌘1–3 切换窗口</span>
             <span className="mbar-ico">
@@ -1923,4 +1983,3 @@ export function DWorkbench(props: DWorkbenchProps) {
     </>
   );
 }
-

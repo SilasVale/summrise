@@ -44,6 +44,8 @@ export type AiFailure = {
   calls?: AiInflightCall[];
   /** 409 `approval_not_pending` carries the approval's current state. */
   state?: string | null;
+  /** 409 `policy_conflict` carries the current server revision (reload before retrying). */
+  revision?: number | null;
 };
 
 export type AiResult<T> = { kind: "ok"; value: T } | AiFailure;
@@ -141,6 +143,7 @@ function failureOf(status: number, body: unknown, response: Response): AiFailure
   else closed = "http_error";
   const state = isRecord(body) && typeof body.state === "string" ? body.state : null;
   const calls = inflightCallsOf(body);
+  const revision = isRecord(body) && typeof body.revision === "number" && Number.isFinite(body.revision) ? body.revision : null;
   return {
     kind: "failed",
     code: closed,
@@ -149,7 +152,8 @@ function failureOf(status: number, body: unknown, response: Response): AiFailure
     retryAfterMs: retryAfterMsOf(body, response),
     serverCode: code,
     ...(state !== null ? { state } : {}),
-    ...(calls !== undefined ? { calls } : {})
+    ...(calls !== undefined ? { calls } : {}),
+    ...(revision !== null ? { revision } : {})
   };
 }
 

@@ -250,6 +250,11 @@ export type AiApprovalPolicy = {
   default: { askTools: string[]; browserActions: AiBrowserPolicy };
   clients: Record<string, { askTools: string[] | null; browserActions: AiBrowserPolicy | null; label: string | null }>;
   limits: AiApprovalLimits;
+  /** `GET /api/local/approvals/policy` extras (optional on older answers). */
+  pagePresent: boolean | null;
+  pendingCount: number | null;
+  /** Set when the policy file was corrupt/unreadable and the defaults were loaded. */
+  fallback: string | null;
 };
 
 export type AiOperatorTask = {
@@ -430,6 +435,7 @@ function policyOf(value: unknown): { askTools: string[]; browserActions: AiBrows
 export function parseAiApprovalPolicy(value: unknown): AiApprovalPolicy {
   const record = isRecord(value) ? value : {};
   const clients: AiApprovalPolicy["clients"] = {};
+  const fallback = record.fallback === "defaults" || record.corrupt === true ? "defaults" : null;
   if (isRecord(record.clients)) {
     for (const [key, entry] of Object.entries(record.clients)) {
       if (!isRecord(entry)) continue;
@@ -444,7 +450,10 @@ export function parseAiApprovalPolicy(value: unknown): AiApprovalPolicy {
     updatedAtMs: num(record.updated_at_ms),
     default: policyOf(record.default),
     clients,
-    limits: limitsOf(record.limits)
+    limits: limitsOf(record.limits),
+    pagePresent: typeof record.page_present === "boolean" ? record.page_present : null,
+    pendingCount: num(record.pending),
+    fallback
   };
 }
 

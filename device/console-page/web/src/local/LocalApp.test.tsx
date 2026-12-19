@@ -309,6 +309,19 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
     if (url.startsWith("/api/group/epoch")) {
       return reply(200, { epoch: 2, state: "ready", fence_id: FENCE, generation: 4, token_epoch: 2, anchor: { configured: true, pubkey: ANCHOR, fingerprint: "sha256:abcd1234" } });
     }
+    if (url === "/api/group/recovery") {
+      return reply(200, { needed: role === "admin" && mode === "deadlock", reason: mode === "deadlock" ? "admin_conflict" : null, anchor: { configured: true, pubkey: ANCHOR, fingerprint: "sha256:abcd1234" }, head: { fence_id: FENCE, generation: 5, epoch: 2, group_id: "grp-hostless-0001", group_name: "home", verified: true }, conflict: null, pending: null, last_recovery: null });
+    }
+    if (url === "/api/group/proposals") {
+      return reply(200, {
+        proposals: [],
+        incoming: mode === "pending"
+          ? [{ proposal_id: "prop-1", kind: "admin_add", fence_id: FENCE, generation: 5, summary: "attic asked to make this machine an admin", target_device_id: "dev-this-0001", target_name: "workshop", proposed_by: "dev-attic-0002", state: "pending", required_signers: ["dev-attic-0002"], collected_signers: [], missing_signers: ["dev-attic-0002"], target_accepted: false, needs_my_signature: false, needs_my_acceptance: true, signable: false }]
+          : [],
+        pending: mode === "pending" ? 1 : 0,
+        observed_ms: Date.now()
+      });
+    }
     if (url === "/api/group/join") {
       mode = "joined";
       role = "member";
@@ -482,13 +495,13 @@ describe("the Option D hostless page shell", () => {
     expect(panel.querySelector("[data-lf-group-panel]")?.getAttribute("data-lf-panel-view")).toBe("group");
     expect(panel.querySelector("[data-lf-group-id]")?.textContent ?? "").toContain("grp-hostless-0001");
     expect(panel.querySelector("[data-lf-group-name]")?.textContent ?? "").toContain("home");
-    expect(panel.querySelector("[data-lf-anchor-state]")?.textContent ?? "").toMatch(/Configured/);
+    expect(panel.querySelector("[data-lf-anchor-state]")?.textContent ?? "").toMatch(/已配置/);
     expect(panel.querySelector("[data-lf-mcp-local]")?.textContent ?? "").toContain("/mcp");
     expect(panel.querySelector("[data-lf-mcp-group]")?.textContent ?? "").toContain("/mcp/all");
     expect(panel.querySelector("[data-lf-admin-actions]")?.getAttribute("data-lf-admin-actions")).toBe("true");
     expect(panel.textContent ?? "").not.toMatch(/Group address|host_peer_id|group host|MCP \(all machines\)/i);
     expect(panel.textContent ?? "").not.toContain(GROUP_ADDRESS);
-    fireEvent.click(body.getByRole("button", { name: "Close" }));
+    fireEvent.click(body.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // The Fleet sheet opens from the account menu; Activity reads audit only, Access reads tokens only.
@@ -520,10 +533,10 @@ describe("the Option D hostless page shell", () => {
     await waitFor(() => expect(panel.querySelector("[data-lf-group-panel]")).toBeTruthy());
     expect(panel.querySelector("[data-lf-admin-actions]")?.getAttribute("data-lf-admin-actions")).toBe("false");
     expect(panel.querySelector("[data-lf-gated-note]")).toBeTruthy();
-    expect(within(panel).getByRole("button", { name: "Leave group" }).hasAttribute("disabled")).toBe(false);
-    expect(within(panel).getByRole("button", { name: "Pair this machine as admin" })).toBeTruthy();
-    expect(within(panel).queryByRole("button", { name: "Promote member" })).toBeNull();
-    fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    expect(panel.querySelector("[data-lf-group-leave]")?.hasAttribute("disabled")).toBe(false);
+    expect(panel.querySelector("[data-lf-group-pair]")).toBeTruthy();
+    expect(panel.querySelector("[data-lf-group-promote]")).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     fireEvent.click(document.querySelector("[data-lf-group-chip]")!);
@@ -560,11 +573,12 @@ describe("the Option D hostless page shell", () => {
     await waitChip("Group: home · 待同步");
     const banner = document.querySelector('[data-lf-banner="admin-conflict"]')!;
     expect(banner).toBeTruthy();
-    expect(banner.textContent ?? "").toMatch(/anchor-signed recovery/);
+    expect(banner.textContent ?? "").toMatch(/锚点签名的恢复/);
     fireEvent.click(document.querySelector('[data-lf-banner-action="recovery"]') as HTMLButtonElement);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="recovery"]')).toBeTruthy());
-    expect(panel.querySelector("[data-lf-recovery]")).toBeTruthy();
+    await waitFor(() => expect(panel.querySelector("[data-lf-recovery-facts]")).toBeTruthy());
+    expect(panel.querySelector('[data-lf-recovery-needed="true"]')).toBeTruthy();
   });
 
   it("keeps cached facts on a failed status read, sends no Fleet read, and recovers on 重试", async () => {
@@ -594,7 +608,7 @@ describe("the Option D hostless page shell", () => {
     await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     await waitFor(() => expect(document.querySelector('[data-lf-shell]')?.getAttribute("data-lf-group-phase")).toBe("removed"));
     const banner = document.querySelector('[data-lf-banner="removed"]')!;
-    expect(banner.textContent ?? "").toContain("fresh invite");
+    expect(banner.textContent ?? "").toContain("新邀请");
     expect(document.querySelector("[data-lf-group-chip]")).toBeNull();
     expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
     fireEvent.click(document.querySelector('[data-lf-banner-action="join"]') as HTMLButtonElement);
@@ -609,11 +623,12 @@ describe("the Option D hostless page shell", () => {
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Group: home");
     const banner = document.querySelector('[data-lf-banner="pending-acceptance"]')!;
-    expect(banner.textContent ?? "").toContain("needs this machine's acceptance");
+    expect(banner.textContent ?? "").toContain("等待这台机器接受");
     fireEvent.click(document.querySelector('[data-lf-banner-action="accept"]') as HTMLButtonElement);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="proposals"]')).toBeTruthy());
-    expect(panel.querySelector("[data-lf-incoming-acceptance]")).toBeTruthy();
+    await waitFor(() => expect(panel.querySelector('[data-lf-proposal-row="prop-1"]')).toBeTruthy());
+    expect(panel.querySelector('[data-lf-proposal-accept="prop-1"]')).toBeTruthy();
   });
 
   it("bridges a legacy host-shaped status into the hostless shell without host facts or old cache", async () => {

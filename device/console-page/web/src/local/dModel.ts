@@ -346,6 +346,7 @@ export function dLiveChip(input: {
   if (task.state === "completed") return { text: "任务已完成", timer: null, tone: "muted" };
   if (task.state === "aborted") return { text: "任务已中止", timer: null, tone: "muted" };
   if (task.state === "expired") return { text: "任务已过期", timer: null, tone: "muted" };
+  if (liveStatus === "observe") return { text: "只读观察", timer: null, tone: "muted" };
   if (liveStatus === "detached") return { text: "AI 已断开", timer: null, tone: "detached" };
   if (liveStatus === "paused" || task.paused || operatorPaused) return { text: "AI 已暂停", timer: null, tone: "paused" };
   return { text: "AI 正在操作", timer: `${String(Math.floor(Math.max(0, elapsedMs) / 60000)).padStart(2, "0")}:${String(Math.floor((Math.max(0, elapsedMs) % 60000) / 1000)).padStart(2, "0")}`, tone: "operating" };

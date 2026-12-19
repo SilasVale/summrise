@@ -4575,12 +4575,12 @@ describe("Access is hub-only", () => {
     render(<App />);
 
     // First run: the three-choice onboarding card, no sign-in and no operator token.
-    expect(await screen.findByRole("heading", { name: "This machine is ready", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "这台机器已就绪", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Sign in to the console" })).toBeNull();
     expect(screen.queryByLabelText("Operator token")).toBeNull();
     expect(screen.queryByRole("heading", { name: /Access is on the hub/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Use this machine only" }));
+    fireEvent.click(screen.getByRole("button", { name: /仅使用本机/ }));
     await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
 
     // Option D: one 56px icon rail with a single aria-current (the workbench), no Access entry and

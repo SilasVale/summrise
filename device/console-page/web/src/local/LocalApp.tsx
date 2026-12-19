@@ -33,7 +33,6 @@ import {
   writeRememberedRoute,
   writeSelectedTaskId,
   DEFAULT_LOCAL_HASH,
-  FLEET_PAGE_LABELS,
   machineKey,
   readCachedHostlessStatus,
   readOnboarded,
@@ -74,8 +73,12 @@ import { TerminalWorkspace } from "../TerminalWorkspace";
 import { ToolsTab } from "../ToolsTab";
 import type { Grant } from "../terminal";
 import { cancelCall, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
-import { FleetPage, LocalAccess, LocalActivity, LocalMachines, LocalOverview, roleLabel } from "./LocalFleet";
-import { LocalGroupPanel, LocalOnboarding, type PanelView } from "./LocalGroup";
+import type { PanelView } from "./LocalGroup";
+import { DAccess } from "./DAccess";
+import { DGroupPanel } from "./DGroupPanel";
+import { DOnboarding } from "./DOnboarding";
+import { DFleetActivity, DFleetCommonProps, DFleetMachines, DFleetOverview } from "./DFleet";
+import { D_ROLE, dBannerText } from "./dGroupCopy";
 import { AI_COPY, aiErrorSentence } from "./localAiCopy";
 import {
   aiDefaultWindow,
@@ -99,6 +102,7 @@ import {
 } from "./localAiModel";
 import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
+import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
 import { DWorkbench, type DDecisionError, type DWorkbenchProps } from "./DWorkbench";
 import "./local.css";
 import "./d.css";
@@ -397,7 +401,7 @@ export function LocalApp({
         name: facts.name,
         online: !readFailed,
         version: facts.version ?? snapshot?.version ?? null,
-        role: view.role !== "" ? roleLabel(view.role) : "",
+        role: view.role !== "" ? (D_ROLE[view.role] ?? view.role) : "",
         remote: false
       }
     ];
@@ -628,15 +632,42 @@ export function LocalApp({
     writeSelectedTaskId(fallback?.id ?? null);
   }, [tasksRead, ai]);
 
-  const selectedTask = selectedTaskId !== null ? ai.tasks[selectedTaskId] ?? null : null;
-  const pendingApprovals = useMemo(() => aiPendingApprovals(ai, selectedTaskId), [ai, selectedTaskId]);
+  // Remote machines are read-only observation: task summaries are pushed over the group stream
+  // (bounded `/api/group/tasks` only on reconnect/error), observation frames come from
+  // `/api/group/observe`, and every control that changes a task is absent for a remote target.
+  const remoteEnabled = onboarded && routeJoined && selected.remote && selected.id !== thisId;
+  const remote = useRemoteObserve({ targetId: selected.remote ? selected.id : null, enabled: remoteEnabled, fetchFn });
+  const remoteSelectedBase = remote.selectedTaskId !== null ? remote.tasks.find((task) => task.id === remote.selectedTaskId) ?? null : null;
+  useEffect(() => {
+    if (!remoteEnabled || remote.tasksState !== "ok") return;
+    const current = remote.selectedTaskId;
+    if (current !== null && remote.tasks.some((task) => task.id === current)) return;
+    const pick = remote.tasks.find((task) => task.state === "running" || task.state === "handed_over") ?? remote.tasks[0] ?? null;
+    if ((pick?.id ?? null) !== current) remote.selectTask(pick?.id ?? null);
+  }, [remoteEnabled, remote.tasksState, remote.tasks, remote.selectedTaskId, remote.selectTask]);
 
-  const selectTask = useCallback((taskId: string | null) => {
-    setSelectedTaskId(taskId);
-    writeSelectedTaskId(taskId);
-    setFollow(true);
-    setLockedWindow(null);
-  }, []);
+  const selectedTask = selectedTaskId !== null ? ai.tasks[selectedTaskId] ?? null : null;
+  const remoteTask = remoteSelectedBase !== null ? overlayRemoteTask(remoteSelectedBase, remote.observe, remote.approvals) : null;
+  const pendingApprovals = useMemo(
+    () => (selected.remote ? remote.approvals.filter((approval) => approval.state === "pending") : aiPendingApprovals(ai, selectedTaskId)),
+    [selected.remote, remote.approvals, ai, selectedTaskId]
+  );
+
+  const selectTask = useCallback(
+    (taskId: string | null) => {
+      if (selected.remote) {
+        remote.selectTask(taskId);
+        setFollow(true);
+        setLockedWindow(null);
+        return;
+      }
+      setSelectedTaskId(taskId);
+      writeSelectedTaskId(taskId);
+      setFollow(true);
+      setLockedWindow(null);
+    },
+    [selected.remote, remote.selectTask]
+  );
 
   const onDecide = useCallback(
     async (approval: AiApproval, decision: "allow_once" | "deny") => {
@@ -711,11 +742,17 @@ export function LocalApp({
   );
 
   // ── Onboarding / group / address helpers ──────────────────────────────────────────────────
+  const fleetPageZh: Record<"overview" | "machines" | "activity" | "access", string> = {
+    overview: "总览 · Overview",
+    machines: "设备 · Machines",
+    activity: "动态 · Activity",
+    access: "接入 · Access"
+  };
   useEffect(() => {
     document.title = onboarding
       ? "开始设置 · Summrise"
       : route.kind === "fleet"
-        ? `${FLEET_PAGE_LABELS[route.page]} · Summrise`
+        ? `${fleetPageZh[route.page]} · Summrise`
         : "本机 AI 操作 · Summrise";
   }, [onboarding, route]);
 
@@ -774,7 +811,7 @@ export function LocalApp({
     banner.action === "retry" ? refreshing : banner.action === "sync" ? syncing : false;
 
   // ── AI task + observation wiring ───────────────────────────────────────────────────────────
-  const taskForPage = selected.remote ? null : selectedTask;
+  const taskForPage = selected.remote ? remoteTask : selectedTask;
   const taskView = useMemo(
     () => (taskForPage !== null ? aiTaskView(taskForPage, { nowMs, approvals: pendingApprovals }) : null),
     [taskForPage, nowMs, pendingApprovals]
@@ -789,17 +826,40 @@ export function LocalApp({
       .sort((left, right) => (right.decidedAtMs ?? right.createdAtMs ?? 0) - (left.decidedAtMs ?? left.createdAtMs ?? 0))
       .slice(0, 5);
   }, [ai.approvals, selectedTaskId]);
+  /** Full decided-approval history for the Access page (event state is authoritative). */
+  const accessHistory = useMemo(
+    () =>
+      Object.values(ai.approvals)
+        .filter((approval) => approval.state !== "pending")
+        .sort((left, right) => (right.decidedAtMs ?? right.createdAtMs ?? 0) - (left.decidedAtMs ?? left.createdAtMs ?? 0)),
+    [ai.approvals]
+  );
   const recentTasks = useMemo(() => aiRecentTasks(ai, 4), [ai]);
+  const pageRecentTasks = useMemo(
+    () => (selected.remote ? remote.tasks.filter((task) => task.id !== remote.selectedTaskId) : recentTasks),
+    [selected.remote, remote.tasks, remote.selectedTaskId, recentTasks]
+  );
+  const remoteHistory = useMemo(
+    () =>
+      remote.approvals
+        .filter((approval) => approval.state !== "pending")
+        .sort((left, right) => (right.decidedAtMs ?? 0) - (left.decidedAtMs ?? 0))
+        .slice(0, 5),
+    [remote.approvals]
+  );
+  const pageHistory = selected.remote ? remoteHistory : history;
   const liveStatus = aiLiveStatus(taskForPage, ai.operatorPaused, selected.remote);
-  const pausedForTask = taskForPage !== null && (taskForPage.paused || ai.operatorPaused);
+  const pausedForTask = taskForPage !== null && (taskForPage.paused || (!selected.remote && ai.operatorPaused));
   const feedLive = live.state === "live";
-  const observeEnabled = onboarded && observeWanted(taskForPage, selected.remote, true);
+  const observeEnabled = onboarded && !selected.remote && observeWanted(taskForPage, false, true);
   const observe = useTaskObserve({ taskId: taskForPage?.id ?? null, enabled: observeEnabled });
+  const pageObservation = selected.remote ? remote.observe : observe.state;
+  const pageObserveRetry = selected.remote ? remote.retryObserve : observe.retry;
   const [observeLiveSinceMs, setObserveLiveSinceMs] = useState<number | null>(null);
   useEffect(() => {
-    if (observe.state.phase === "live") setObserveLiveSinceMs((current) => current ?? Date.now());
+    if (pageObservation.phase === "live") setObserveLiveSinceMs((current) => current ?? Date.now());
     else setObserveLiveSinceMs(null);
-  }, [observe.state.phase, taskForPage?.id]);
+  }, [pageObservation.phase, taskForPage?.id]);
 
   const taskWindows = useMemo(() => (taskForPage !== null ? aiTaskWindows(taskForPage) : []), [taskForPage]);
   const windowTabs: AiWindowKind[] = taskForPage !== null ? taskWindows : ["browser", "terminal", "files"];
@@ -1164,6 +1224,16 @@ export function LocalApp({
           setMissionOpen(false);
           return;
         }
+        if (panel !== null) {
+          event.preventDefault();
+          setPanel(null);
+          return;
+        }
+        if (route.kind === "fleet" && hasGroup) {
+          event.preventDefault();
+          go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch");
+          return;
+        }
         if (taskForPage !== null && taskForPage.state === "running" && !pausedForTask && !pauseBusy && !selected.remote) {
           event.preventDefault();
           void runPause("all", null, true);
@@ -1172,7 +1242,7 @@ export function LocalApp({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [taskForPage, endDialogOpen, endBusy, missionOpen, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
+  }, [taskForPage, endDialogOpen, endBusy, missionOpen, panel, route, hasGroup, activeMachineKey, go, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
 
   const onRailHome = useCallback(() => {
     setMissionOpen(false);
@@ -1197,13 +1267,17 @@ export function LocalApp({
   const onOpenTools = useCallback(() => goTab("tools"), [activeMachineKey]);
   const onOpenSystem = useCallback(() => goTab("machine"), [activeMachineKey]);
   const onReloadTasks = useCallback(() => {
+    if (selected.remote) {
+      remote.retryTasks();
+      return;
+    }
     void loadTasks();
     void loadOperator();
     if (selectedTaskId !== null) {
       void loadTaskDetail(selectedTaskId);
       void loadApprovals(selectedTaskId);
     }
-  }, [loadTasks, loadOperator, selectedTaskId, loadTaskDetail, loadApprovals]);
+  }, [selected.remote, remote.retryTasks, loadTasks, loadOperator, selectedTaskId, loadTaskDetail, loadApprovals]);
   const onRefresh = useCallback(() => {
     void refreshAfterChange();
     void loadGroup("retry");
@@ -1283,7 +1357,9 @@ export function LocalApp({
             </button>
           </div>
         )}
-        {view.banners.map((banner) => (
+        {view.banners.map((banner) => {
+          const zh = dBannerText(banner.id, status, groupName, readReason);
+          return (
           <div
             key={banner.id}
             className={banner.tone === "info" ? "lf-notice lf-banner" : "lf-error lf-banner"}
@@ -1301,7 +1377,7 @@ export function LocalApp({
             data-lf-migration={banner.id === "migration" ? "true" : undefined}
           >
             <span>
-              <strong>{banner.title}</strong> {banner.body}
+              <strong>{zh !== null ? zh.title : banner.title}</strong> {zh !== null ? zh.body : banner.body}
             </span>
             {banner.action !== null && (
               <button
@@ -1315,9 +1391,75 @@ export function LocalApp({
               </button>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
     );
+
+  const fleetProps: DFleetCommonProps = {
+    status,
+    view,
+    thisId,
+    thisName: facts.name,
+    fleetRead,
+    fetchFn,
+    onRetryFleet: () => void loadFleet(),
+    onOpenMachine: openMachine,
+    onOpenAddMachine: () => openPanel("add"),
+    onOpenProposals: () => openPanel("proposals"),
+    onOpenRecovery: () => openPanel("recovery"),
+    onOpenGroupPanel: () => openPanel("group"),
+    onOpenActivity: () => goFleet("activity"),
+    onOpenAccess: () => goFleet("access"),
+    onChanged: refreshAfterChange
+  };
+
+  // The D Access surface (Fleet → Access and the local MCP access sheet share one component).
+  const accessNode = (
+    <DAccess
+      joined={routeJoined}
+      groupName={groupName}
+      thisId={thisId}
+      thisName={facts.name}
+      status={status}
+      localEndpoint={localEndpoint}
+      groupEndpoint={groupEndpoint}
+      tokenFile={snapshot?.tokenFile ?? null}
+      tokenCommand={snapshot?.tokenCommand ?? null}
+      pendingApprovals={pendingApprovals}
+      historyApprovals={accessHistory}
+      fetchFn={fetchFn}
+      onChanged={refreshAfterChange}
+      onOpenGroupPanel={() => openPanel("group")}
+      onOpenRecovery={() => openPanel("recovery")}
+      onOpenActivity={() => goFleet("activity")}
+    />
+  );
+  const accessSheet = panel === "mcp" ? (
+    <div
+      className="d-sheet-backdrop"
+      data-lf-access-sheet="true"
+      role="presentation"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) setPanel(null);
+      }}
+    >
+      <div className="d-sheet d-access-sheet" data-lf-panel-view="mcp" role="dialog" aria-modal="true" aria-label="接入与策略">
+        <div className="d-sheet-head">
+          <div className="d-sheet-title">
+            <span>接入与策略</span>
+            <span className="tag">MCP</span>
+          </div>
+          <button type="button" className="d-sheet-close" data-lf-access-close="true" aria-label="关闭接入与策略" onClick={() => setPanel(null)}>
+            ×
+          </button>
+        </div>
+        <div className="d-sheet-body" data-lf-access-sheet-body="true" data-lf-panel-view="mcp">
+          {accessNode}
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   // ── Onboarding (first run, not joined): one card, three choices, D ground ──────────────────
   if (onboarding) {
@@ -1325,14 +1467,15 @@ export function LocalApp({
       <div className="app d-app d-onboarding-app" data-lf-shell="true" data-group-state="local" data-onboarding="true">
         {skipLink}
         <main className="lf-onboarding-main d-onboarding-main" id="main" tabIndex={-1} data-lf-main="true" ref={mainRef}>
-          <LocalOnboarding
+          <DOnboarding
             onUseAlone={useAlone}
             onCreate={() => setPanel("create")}
             onJoin={() => setPanel("join")}
           />
         </main>
-        {panel !== null && (
-          <LocalGroupPanel
+        {accessSheet}
+        {panel !== null && panel !== "mcp" && (
+          <DGroupPanel
             view={panel}
             status={status}
             groupView={view}
@@ -1402,18 +1545,18 @@ export function LocalApp({
     task: taskForPage,
     view: taskView,
     pendingApprovals,
-    history,
-    recentTasks,
+    history: pageHistory,
+    recentTasks: pageRecentTasks,
     onSelectTask: selectTask,
     nowMs,
     liveStatus,
     operatorPaused: ai.operatorPaused,
     feedLive,
-    tasksState: tasksRead.state,
+    tasksState: selected.remote ? (remote.tasksState === "idle" ? "connecting" : remote.tasksState) : tasksRead.state,
     remote: selected.remote,
-    observation: observe.state,
+    observation: pageObservation,
     observeLiveSinceMs,
-    onObserveRetry: observe.retry,
+    onObserveRetry: pageObserveRetry,
     decidingApprovalId,
     decisionError,
     onDecide: (approval, decision) => void onDecide(approval, decision),
@@ -1448,11 +1591,11 @@ export function LocalApp({
     missionOpen,
     onOpenMission: () => setMissionOpen(true),
     onCloseMission: () => setMissionOpen(false),
-    interactiveTerminal,
-    interactiveBrowser,
-    embeddedFiles,
-    embeddedRuns,
-    embeddedScreen,
+    interactiveTerminal: selected.remote ? null : interactiveTerminal,
+    interactiveBrowser: selected.remote ? null : interactiveBrowser,
+    embeddedFiles: selected.remote ? null : embeddedFiles,
+    embeddedRuns: selected.remote ? null : embeddedRuns,
+    embeddedScreen: selected.remote ? null : embeddedScreen,
     opsOpen,
     onToggleOps: () => setOpsOpen((open) => !open),
     onRailHome
@@ -1517,12 +1660,19 @@ export function LocalApp({
       )}
 
       {route.kind === "fleet" && hasGroup && (
-        <div className="d-sheet-backdrop" data-lf-fleet-sheet="true" role="presentation">
-          <div className="d-sheet d-fleet-sheet" role="dialog" aria-modal="true" aria-label={`Fleet · ${FLEET_PAGE_LABELS[route.page]}`}>
+        <div
+          className="d-sheet-backdrop"
+          data-lf-fleet-sheet="true"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch");
+          }}
+        >
+          <div className="d-sheet d-fleet-sheet" role="dialog" aria-modal="true" aria-label={`Fleet · ${fleetPageZh[route.page]}`}>
             <div className="d-sheet-head">
               <div className="d-sheet-title">
-                <span>Fleet · {FLEET_PAGE_LABELS[route.page]}</span>
-                <span className="tag">只读</span>
+                <span>Fleet · {fleetPageZh[route.page]}</span>
+                <span className="tag">{route.page === "access" ? "本机可改" : "只读"}</span>
               </div>
               <div className="d-fleet-nav">
                 {(["overview", "machines", "activity", "access"] as const).map((page) => (
@@ -1534,7 +1684,7 @@ export function LocalApp({
                     aria-current={route.page === page ? "page" : undefined}
                     onClick={() => goFleet(page)}
                   >
-                    {FLEET_PAGE_LABELS[page]}
+                    {fleetPageZh[page]}
                   </button>
                 ))}
               </div>
@@ -1548,87 +1698,17 @@ export function LocalApp({
                 ×
               </button>
             </div>
-            <div className="d-sheet-body legacy-embed" data-lf-fleet="true" data-lf-fleet-page={route.page}>
+            <div className="d-sheet-body" data-lf-fleet="true" data-lf-fleet-page={route.page}>
               {status === null ? (
-                <div className="lf-muted" style={{ padding: 16 }}>正在读取群组状态…</div>
+                <p className="d-muted" role="status">正在读取群组状态…</p>
+              ) : route.page === "access" ? (
+                accessNode
+              ) : route.page === "overview" ? (
+                <DFleetOverview {...fleetProps} />
+              ) : route.page === "machines" ? (
+                <DFleetMachines {...fleetProps} />
               ) : (
-                <FleetPage
-                  page={route.page}
-                  groupName={groupName ?? "group"}
-                  syncBadge={<span className="lf-muted" data-lf-fleet-sync={view.sync.state}>{view.syncLine}</span>}
-                >
-                  <>
-                    {route.page === "overview" && (
-                      <LocalOverview
-                        status={status}
-                        view={view}
-                        thisId={thisId}
-                        thisName={facts.name}
-                        fleet={fleetRead}
-                        fetchFn={fetchFn}
-                        onRetryFleet={() => void loadFleet()}
-                        onOpenMachine={openMachine}
-                        onOpenAddMachine={() => openPanel("add")}
-                        onOpenProposals={() => openPanel("proposals")}
-                        onOpenRecovery={() => openPanel("recovery")}
-                        onOpenActivity={() => goFleet("activity")}
-                        onOpenAccess={() => goFleet("access")}
-                      />
-                    )}
-                    {route.page === "machines" && (
-                      <LocalMachines
-                        status={status}
-                        view={view}
-                        thisId={thisId}
-                        thisName={facts.name}
-                        fleet={fleetRead}
-                        fetchFn={fetchFn}
-                        onRetryFleet={() => void loadFleet()}
-                        onOpenMachine={openMachine}
-                        onOpenAddMachine={() => openPanel("add")}
-                        onOpenProposals={() => openPanel("proposals")}
-                        onOpenRecovery={() => openPanel("recovery")}
-                        onOpenGroupPanel={() => openPanel("group")}
-                        onChanged={() => {
-                          void refreshAfterChange();
-                        }}
-                      />
-                    )}
-                    {route.page === "activity" && (
-                      <LocalActivity
-                        status={status}
-                        view={view}
-                        thisId={thisId}
-                        thisName={facts.name}
-                        fleet={fleetRead}
-                        fetchFn={fetchFn}
-                        onRefresh={() => {
-                          void refreshAfterChange();
-                        }}
-                        onOpenMachine={openMachine}
-                      />
-                    )}
-                    {route.page === "access" && (
-                      <LocalAccess
-                        status={status}
-                        view={view}
-                        thisId={thisId}
-                        thisName={facts.name}
-                        localEndpoint={localEndpoint}
-                        tokenFile={snapshot?.tokenFile ?? null}
-                        tokenCommand={snapshot?.tokenCommand ?? null}
-                        groupEndpoint={groupEndpoint}
-                        fetchFn={fetchFn}
-                        onChanged={() => {
-                          void refreshAfterChange();
-                        }}
-                        onOpenGroupPanel={() => openPanel("group")}
-                        onOpenRecovery={() => openPanel("recovery")}
-                        onOpenActivity={() => goFleet("activity")}
-                      />
-                    )}
-                  </>
-                </FleetPage>
+                <DFleetActivity {...fleetProps} />
               )}
             </div>
           </div>
@@ -1639,8 +1719,9 @@ export function LocalApp({
         <p className="sr-only" role="status">正在检查群组…</p>
       )}
 
-      {panel !== null && (
-        <LocalGroupPanel
+      {accessSheet}
+      {panel !== null && panel !== "mcp" && (
+        <DGroupPanel
           view={panel}
           status={status}
           groupView={view}
