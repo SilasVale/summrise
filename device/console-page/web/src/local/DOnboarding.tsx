@@ -28,7 +28,7 @@ export function DOnboarding({ onUseAlone, onCreate, onJoin }: DOnboardingProps) 
           Terminal、Files、Runs 与 AI 客户端接入都照常可用。
         </p>
         <div className="d-onboard-choices">
-          <button type="button" className="d-onboard-choice primary" data-lf-onboard-use-alone="true" onClick={onUseAlone}>
+          <button type="button" className="d-onboard-choice d-onboard-main" data-lf-onboard-use-alone="true" onClick={onUseAlone}>
             <span className="d-onboard-choice-title">仅使用本机</span>
             <span className="d-onboard-choice-note">不加入群组，只在这台机器上使用 Local；之后可随时创建或加入群组。</span>
           </button>

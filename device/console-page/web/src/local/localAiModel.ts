@@ -55,6 +55,7 @@ export type AiErrorCode =
   | "task_ended"
   | "task_handed_over"
   | "task_not_handed_over"
+  | "task_not_paused"
   | "handover_busy"
   | "no_handover_sessions"
   | "calls_in_flight"
@@ -1040,6 +1041,7 @@ export type AiRawEvent = {
   ts?: unknown;
   payload?: unknown;
   subject?: unknown;
+  call?: unknown;
   trace?: { call?: unknown };
 };
 
@@ -1094,7 +1096,15 @@ function eventField(payload: Record<string, unknown>, raw: AiRawEvent, key: stri
 }
 
 function eventTrace(payload: Record<string, unknown>, raw: AiRawEvent): string {
-  return aiClampText(eventField(payload, raw, "trace") ?? eventField(payload, raw, "call") ?? (isRecord(raw.trace) ? raw.trace.call : undefined), 128);
+  // The real device journals put the call trace in the envelope (`trace: {call}`), while some
+  // relays also copy it into the payload; both shapes name the same call. `eventField` cannot
+  // pick the envelope object because it is not a string, so unwrap it explicitly.
+  const candidates: unknown[] = [payload.trace, payload.call, raw.trace, raw.call, subjectField(raw, "call"), subjectField(raw, "trace")];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate !== "") return aiClampText(candidate, 128);
+    if (isRecord(candidate) && typeof candidate.call === "string" && candidate.call !== "") return aiClampText(candidate.call, 128);
+  }
+  return "";
 }
 
 function eventAtMs(raw: AiRawEvent, nowMs: number): number {

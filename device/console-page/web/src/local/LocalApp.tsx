@@ -617,20 +617,26 @@ export function LocalApp({
   }, [selectedTaskId, loadTaskDetail, loadApprovals]);
 
   // The first successful task read picks the selected task: the stored id when it is still
-  // current, else the newest running/handed-over task, else none. Later events do not steal it.
+  // current, else the newest running/handed-over task, else none. A page opened before any AI
+  // client was connected has no selection yet; a task that begins afterwards is picked up the
+  // same way (an already selected task is never stolen by later events).
   useEffect(() => {
-    if (tasksRead.state !== "ok" || taskFallbackApplied.current) return;
-    taskFallbackApplied.current = true;
-    const stored = readSelectedTaskId();
-    if (stored !== null && ai.tasks[stored] !== undefined) {
-      setSelectedTaskId(stored);
-      writeSelectedTaskId(stored);
-      return;
+    if (tasksRead.state !== "ok") return;
+    if (selectedTaskId !== null && ai.tasks[selectedTaskId] !== undefined) return;
+    if (!taskFallbackApplied.current) {
+      taskFallbackApplied.current = true;
+      const stored = readSelectedTaskId();
+      if (stored !== null && ai.tasks[stored] !== undefined) {
+        setSelectedTaskId(stored);
+        writeSelectedTaskId(stored);
+        return;
+      }
     }
     const fallback = aiTasksNewestFirst(ai).find((task) => task.state === "running" || task.state === "handed_over") ?? null;
-    setSelectedTaskId(fallback?.id ?? null);
-    writeSelectedTaskId(fallback?.id ?? null);
-  }, [tasksRead, ai]);
+    if (fallback === null || fallback.id === selectedTaskId) return;
+    setSelectedTaskId(fallback.id);
+    writeSelectedTaskId(fallback.id);
+  }, [tasksRead, ai, selectedTaskId]);
 
   // Remote machines are read-only observation: task summaries are pushed over the group stream
   // (bounded `/api/group/tasks` only on reconnect/error), observation frames come from
@@ -1084,6 +1090,19 @@ export function LocalApp({
       setEndBusy(true);
       setEndError(null);
       const trimmed = reason.trim();
+      // A real runtime refuses to end a task that is still running and neither paused nor
+      // handed over (`task_not_paused`: "pause the task before ending it, or take it over
+      // first"). Ending is an explicit operator decision, so pause this task first.
+      if (taskForPage.state === "running" && !pausedForTask) {
+        const paused = await pauseTaskApi("task", taskForPage.id, true, fetchFn);
+        if (!mountedRef.current) return;
+        if (paused.kind !== "ok") {
+          setEndBusy(false);
+          setEndError(aiErrorSentence(paused.code));
+          return;
+        }
+        applyTaskPatch(taskForPage.id, { paused: true, updatedAtMs: Date.now() });
+      }
       const result = await endTaskApi(taskForPage.id, outcome, trimmed === "" ? undefined : trimmed, fetchFn);
       if (!mountedRef.current) return;
       setEndBusy(false);
@@ -1099,6 +1118,13 @@ export function LocalApp({
         return;
       }
       setEndError(aiErrorSentence(result.code));
+      if (result.code === "calls_in_flight") {
+        const names = (result.calls ?? []).map((call) => call.tool || call.trace).filter((name) => name !== "");
+        if (names.length > 0) setEndError(`${aiErrorSentence(result.code)}：${names.join("、")}；先取消或等它结束`);
+        void loadTaskDetail(taskForPage.id);
+        void loadOperator();
+        return;
+      }
       if (
         result.code === "timeout" ||
         result.code === "network" ||
@@ -1110,7 +1136,7 @@ export function LocalApp({
         void loadTasks();
       }
     },
-    [endBusy, taskForPage, fetchFn, applyTaskPatch, loadTaskDetail, loadTasks]
+    [endBusy, taskForPage, pausedForTask, applyTaskPatch, fetchFn, loadTaskDetail, loadOperator, loadTasks]
   );
 
   const onCancelCall = useCallback(

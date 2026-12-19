@@ -588,7 +588,7 @@ describe("reconnect delay, clocks and copy", () => {
     expect(AI_COPY.empty).toBe("当前没有 AI 任务");
     expect(AI_COPY.allowOnce).toBe("允许一次");
     expect(AI_COPY.deny).toBe("拒绝");
-    for (const code of ["timeout", "network", "approval_unknown", "approval_not_pending", "approval_expired", "approval_cancelled", "rate_limited", "invalid_policy", "policy_conflict", "audit_unavailable", "task_unknown", "task_ended", "task_handed_over", "task_not_handed_over", "handover_busy", "no_handover_sessions", "calls_in_flight", "session_not_held_by_operator", "call_unknown", "invalid_request", "not_available", "http_error"] as const) {
+    for (const code of ["timeout", "network", "approval_unknown", "approval_not_pending", "approval_expired", "approval_cancelled", "rate_limited", "invalid_policy", "policy_conflict", "audit_unavailable", "task_unknown", "task_ended", "task_handed_over", "task_not_handed_over", "task_not_paused", "handover_busy", "no_handover_sessions", "calls_in_flight", "session_not_held_by_operator", "call_unknown", "invalid_request", "not_available", "http_error"] as const) {
       expect(aiErrorSentence(code).length).toBeGreaterThan(0);
     }
     expect(aiErrorSentence("rate_limited")).toBe("操作过于频繁 · 稍后重试");

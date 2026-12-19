@@ -619,6 +619,7 @@ body { overflow: hidden; }
 .d-endpoint{border:1px solid #eef0f3; border-radius:11px; padding:10px 12px; display:flex; flex-direction:column; gap:5px; background:#fcfcfd; min-width:0}
 .d-endpoint-title{display:flex; align-items:center; gap:6px; font-size:12.5px}
 .d-endpoint code{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; background:#fff; border:1px solid #e7e8ee; border-radius:6px; padding:4px 7px; word-break:break-all; color:#2c303a}
+.d-endpoint code.d-endpoint-placeholder{font-family:inherit; letter-spacing:normal}
 .d-endpoint p{margin:0; color:#737784; font-size:11px; line-height:1.45}
 .d-access-sub{margin-top:12px; padding-top:10px; border-top:1px solid #f0f1f5}
 .d-access-sub h4{margin:0 0 6px; font-size:12px; font-weight:700; color:#343742}
@@ -731,10 +732,10 @@ body { overflow: hidden; }
 .d-onboard-choices{display:flex; flex-direction:column; gap:9px}
 .d-onboard-choice{appearance:none; text-align:left; font:inherit; display:flex; flex-direction:column; gap:3px; padding:13px 15px; border-radius:12px; border:1px solid #e7e8ee; background:#fff; color:#121318; cursor:pointer; transition:border-color .14s ease, box-shadow .14s ease, background .14s ease}
 .d-onboard-choice:hover{border-color:#b9bcc6; box-shadow:0 4px 14px rgba(18,19,24,.07)}
-.d-onboard-choice.primary{border-color:#121318; box-shadow:0 4px 16px rgba(18,19,24,.1)}
-.d-onboard-choice.primary:hover{background:#fafafb}
+.d-onboard-choice.d-onboard-main{border-color:#121318; box-shadow:0 4px 16px rgba(18,19,24,.1); background:#fff; color:#121318}
+.d-onboard-choice.d-onboard-main:hover{background:#fafafb; border-color:#121318; box-shadow:0 6px 18px rgba(18,19,24,.12)}
 .d-onboard-choice-title{font-size:13.5px; font-weight:700; letter-spacing:-.1px}
-.d-onboard-choice.primary .d-onboard-choice-title{color:#121318}
+.d-onboard-choice.d-onboard-main .d-onboard-choice-title{color:#121318}
 .d-onboard-choice-note{font-size:11.5px; color:#737784; line-height:1.5}
 .d-onboard-foot{margin:10px 0 0; padding-top:12px; border-top:1px solid #f0f1f5; color:#8d92a0; font-size:11px; line-height:1.6}
 

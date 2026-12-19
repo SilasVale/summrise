@@ -280,6 +280,7 @@ export const AI_COPY = {
     task_ended: "任务已结束",
     task_handed_over: "任务已由操作者接手",
     task_not_handed_over: "任务尚未被接手",
+    task_not_paused: "任务仍在运行 · 先暂停或接管再结束",
     handover_busy: "另一个接手请求进行中 · 重试",
     no_handover_sessions: "没有可接手的会话",
     calls_in_flight: "还有调用在进行中",

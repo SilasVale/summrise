@@ -640,7 +640,7 @@ export function DAccess(props: DAccessProps) {
               <b>群组 /mcp/all</b>
               <span className="tag">Group</span>
             </div>
-            <code>{props.joined ? props.groupEndpoint : "加入群组后可用"}</code>
+            <code className={props.joined ? undefined : "d-endpoint-placeholder"}>{props.joined ? props.groupEndpoint : "加入群组后可用"}</code>
             <p>
               {props.joined
                 ? "舰队令牌按显式机器范围直达目标机器；目标机器本机页面负责确认与接管。"
