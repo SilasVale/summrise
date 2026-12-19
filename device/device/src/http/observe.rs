@@ -920,4 +920,67 @@ mod tests {
             .expect("observe.end");
         assert_eq!(end["reason"], "task_ended");
     }
+
+    #[tokio::test]
+    async fn local_observe_attaches_a_new_session_watcher_without_the_maintenance_tick() {
+        let fixture = fixture("observe-local-new-session", Some(&token_hex()));
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("the state saves");
+        let bus = Arc::new(
+            summrise_bus::Bus::open(fixture.config.data.join("journal")).expect("journal opens"),
+        );
+        let app = fixture.app_with_bus(Some(bus.clone()));
+        let task_id = begin_task(&app, "Observe late session").await;
+
+        // Open the lease before any session exists: ready lists none.
+        let mut stream = open_sse(&app, &format!("/api/local/observe?task={task_id}"))
+            .await
+            .expect("the observation SSE opens");
+        let ready = stream
+            .wait_for("observe.ready", Duration::from_secs(5))
+            .await
+            .expect("ready arrives");
+        assert_eq!(
+            ready["sessions"].as_array().map(Vec::len),
+            Some(0),
+            "no session yet: {ready}"
+        );
+
+        // Create a terminal under the already-observed task and write immediately. The watcher
+        // must attach on the task.session event (not wait up to 20 s for maintenance) and must
+        // still surface output written around the watcher's start.
+        let session_id = create_terminal(&app, &task_id).await;
+        let terminal = terminal_registry();
+        let session = terminal::SessionId::parse(&session_id).expect("session id parses");
+        terminal
+            .write(&session, b"echo mid-lease-marker\n")
+            .await
+            .expect("write lands");
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let frame = loop {
+            assert!(
+                Instant::now() < deadline,
+                "no frame for the session opened mid-lease arrived within 8 s (maintenance is 20 s)"
+            );
+            if let Some(frame) = stream
+                .wait_for("observe.frame", Duration::from_millis(900))
+                .await
+            {
+                if frame["session_id"] == json!(session_id)
+                    && frame["frame"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("mid-lease-marker")
+                {
+                    break frame;
+                }
+            }
+        };
+        assert_eq!(frame["task_id"], json!(task_id));
+        assert_eq!(frame["kind"], "terminal");
+        assert_eq!(frame["frame"]["format"], "text");
+    }
 }

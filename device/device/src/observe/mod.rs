@@ -416,7 +416,6 @@ pub(crate) fn sse_response(queue: Arc<EventQueue>) -> Response {
                     return std::task::Poll::Ready(Some(Ok(Bytes::from_static(
                         b": keep-alive\n\n",
                     ))));
-                    continue;
                 }
                 return std::task::Poll::Pending;
             }
@@ -767,6 +766,23 @@ pub(crate) async fn open_lease(
     Ok(queue)
 }
 
+/// The signature of one frame: the body signature plus the metadata the page renders beside it.
+/// A call starting or finishing (or an approval state change) changes state/tool/call/client even
+/// when the body is unchanged, and the page still needs that transition.
+fn frame_signature(
+    body_sig: &str,
+    state: &str,
+    tool: &str,
+    call: Option<&str>,
+    client: Option<&str>,
+) -> String {
+    format!(
+        "{body_sig}\u{1f}{state}\u{1f}{tool}\u{1f}{}\u{1f}{}",
+        call.unwrap_or(""),
+        client.unwrap_or("")
+    )
+}
+
 /// The source-driven producer for one observation lease.
 struct Producer {
     deps: ObserveDeps,
@@ -785,7 +801,7 @@ struct Producer {
 
 impl Producer {
     async fn run(mut self) {
-        let mut end_reason: &'static str;
+        let end_reason: &'static str;
         let task_id = self.spec.task_id.clone();
         let mut shutdown = self.deps.hub.subscribe_shutdown();
         let (sig_tx, mut sig_rx) = tokio::sync::mpsc::unbounded_channel::<Signal>();
@@ -1671,10 +1687,12 @@ impl Producer {
             // The signature covers the frame's metadata as well as its body: a call starting or
             // finishing (or an approval state change) changes tool/call/client/state even when the
             // screen or run tail is unchanged, and the page must see that transition.
-            let full_sig = format!(
-                "{sig}\u{1f}{frame_state}\u{1f}{tool}\u{1f}{}\u{1f}{}",
-                call_trace.as_deref().unwrap_or(""),
-                client.as_deref().unwrap_or("")
+            let full_sig = frame_signature(
+                &sig,
+                frame_state,
+                &tool,
+                call_trace.as_deref(),
+                client.as_deref(),
             );
             if state.last_sig.get(id).map(String::as_str) == Some(full_sig.as_str()) {
                 return None;
@@ -2025,6 +2043,41 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&header);
         assert_eq!(png_dims(&encoded), Some((1280, 720)));
         assert_eq!(png_dims("not-a-png"), None);
+    }
+
+    #[test]
+    fn frame_signature_changes_on_metadata_only_transitions() {
+        let base = frame_signature(
+            "t:same-screen:false",
+            "running",
+            "terminal.read",
+            Some("call-1"),
+            Some("ai"),
+        );
+        assert_eq!(
+            base,
+            frame_signature(
+                "t:same-screen:false",
+                "running",
+                "terminal.read",
+                Some("call-1"),
+                Some("ai"),
+            ),
+            "unchanged body and metadata keep one signature"
+        );
+        // Same body, different metadata: each field alone must produce a new signature so the
+        // transition is emitted rather than suppressed as a duplicate frame.
+        for changed in [
+            frame_signature("t:same-screen:false", "idle", "terminal.read", Some("call-1"), Some("ai")),
+            frame_signature("t:same-screen:false", "waiting_approval", "terminal.read", Some("call-1"), Some("ai")),
+            frame_signature("t:same-screen:false", "running", "terminal.write", Some("call-1"), Some("ai")),
+            frame_signature("t:same-screen:false", "running", "terminal.read", Some("call-2"), Some("ai")),
+            frame_signature("t:same-screen:false", "running", "terminal.read", None, Some("ai")),
+            frame_signature("t:same-screen:false", "running", "terminal.read", Some("call-1"), Some("other")),
+            frame_signature("t:same-screen:false", "running", "terminal.read", Some("call-1"), None),
+        ] {
+            assert_ne!(base, changed, "a metadata-only change is a new frame signature");
+        }
     }
 }
 

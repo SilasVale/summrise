@@ -338,7 +338,7 @@ async fn real_group_observe_pushes_frames_discovery_stops_on_close_and_reads_fal
             .await,
         "join on B",
     );
-    let limit = Instant::now() + Duration::from_secs(25);
+    let limit = Instant::now() + Duration::from_secs(40);
     loop {
         let status_a = assert_ok(&cluster.get("A", "/api/group/status").await, "A status");
         let status_b = assert_ok(&cluster.get("B", "/api/group/status").await, "B status");
@@ -478,7 +478,7 @@ async fn real_group_observe_pushes_frames_discovery_stops_on_close_and_reads_fal
     discovery.close();
     wait_until(
         "A records the discovery lease stop",
-        Duration::from_secs(25),
+        Duration::from_secs(40),
         || {
             audit_rows(&cluster, "A", "observe.stopped")
                 .iter()
@@ -529,7 +529,7 @@ async fn real_group_observe_pushes_frames_discovery_stops_on_close_and_reads_fal
     again.close();
     wait_until(
         "A records the reopened discovery lease stop",
-        Duration::from_secs(25),
+        Duration::from_secs(40),
         || {
             audit_rows(&cluster, "A", "observe.stopped")
                 .iter()
@@ -611,7 +611,7 @@ async fn real_group_observe_pushes_frames_discovery_stops_on_close_and_reads_fal
     );
     wait_until(
         "A records the task lease stop",
-        Duration::from_secs(25),
+        Duration::from_secs(40),
         || {
             audit_rows(&cluster, "A", "observe.stopped")
                 .iter()

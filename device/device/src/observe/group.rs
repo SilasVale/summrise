@@ -15,7 +15,6 @@
 //! summaries (`observe.tasks`, `observe.task`).
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use summrise_core::TaskId;
@@ -615,6 +614,8 @@ mod tests {
 
     use crate::group::direct_mcp::audit::GroupAuditStore;
     use crate::group::direct_mcp::frame::PageGrant;
+    use std::time::Duration;
+
     use crate::group::direct_mcp::{DirectBackend, DirectError, DirectFuture, DirectStateView};
     use crate::group::fence;
     use crate::http::tests::{fixture, send, token_hex};

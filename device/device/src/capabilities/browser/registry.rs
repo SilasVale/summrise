@@ -119,6 +119,55 @@ type CastSlot = (
     Arc<tokio::sync::Notify>,
 );
 
+/// The demand on one cast reader: attached observation leases plus in-flight `cast` waits. The
+/// reader runs while either is non-zero; the last observer release stops it when no ask is
+/// outstanding. Kept as a small value type so the ordering rules are unit-tested without Chrome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CastRefs {
+    observers: usize,
+    asks: usize,
+}
+
+impl CastRefs {
+    pub(crate) fn new(observer: bool, ask: bool) -> Self {
+        Self {
+            observers: if observer { 1 } else { 0 },
+            asks: if ask { 1 } else { 0 },
+        }
+    }
+
+    pub(crate) fn observe(&mut self) {
+        self.observers += 1;
+    }
+
+    pub(crate) fn ask(&mut self) {
+        self.asks += 1;
+    }
+
+    pub(crate) fn drop_ask(&mut self) {
+        self.asks = self.asks.saturating_sub(1);
+    }
+
+    /// Apply one observer release; `true` when the reader should stop (no observer, no ask).
+    pub(crate) fn release_observer(&mut self) -> bool {
+        self.observers = self.observers.saturating_sub(1);
+        self.idle()
+    }
+
+    /// No observer and no in-flight ask: the reader may stop.
+    pub(crate) fn idle(&self) -> bool {
+        self.observers == 0 && self.asks == 0
+    }
+
+    pub(crate) fn observers(&self) -> usize {
+        self.observers
+    }
+
+    pub(crate) fn asks(&self) -> usize {
+        self.asks
+    }
+}
+
 /// One running screencast: the newest frame, the stop signal, and the task that reads Chrome.
 struct Cast {
     latest: Arc<std::sync::Mutex<Option<CastFrame>>>,
@@ -128,13 +177,8 @@ struct Cast {
     /// When the console last asked for a frame, in Unix milliseconds. The task stops the stream
     /// after [`CAST_IDLE_MS`] without an ask.
     asked_at_ms: Arc<std::sync::atomic::AtomicU64>,
-    /// Observation leases currently attached: the reader runs while any observer or in-flight
-    /// `cast` ask needs it, and the last observer release stops it.
-    observers: usize,
-    /// `cast`/`cast_for_session` calls waiting for a frame right now. An observer release must
-    /// never stop the reader out from under one, and an ask returning does not stop it either
-    /// (the idle timer owns that, so a caller can ask again on the same reader).
-    asks: usize,
+    /// Who still needs this reader: attached observation leases plus in-flight `cast` waits.
+    refs: CastRefs,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -152,7 +196,7 @@ impl Drop for CastAsk<'_> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(cast) = casts.get_mut(&self.target) {
-            cast.asks = cast.asks.saturating_sub(1);
+            cast.refs.drop_ask();
         }
     }
 }
@@ -809,8 +853,7 @@ impl BrowserRegistry {
             let Some(cast) = casts.get_mut(target) else {
                 return;
             };
-            cast.observers = cast.observers.saturating_sub(1);
-            if cast.observers == 0 && cast.asks == 0 {
+            if cast.refs.release_observer() {
                 casts.remove(target)
             } else {
                 None
@@ -903,10 +946,10 @@ impl BrowserRegistry {
                     casts.remove(target);
                 } else {
                     if ask {
-                        cast.asks += 1;
+                        cast.refs.ask();
                     }
                     if observer {
-                        cast.observers += 1;
+                        cast.refs.observe();
                     }
                     return Ok((
                         cast.latest.clone(),
@@ -944,10 +987,10 @@ impl BrowserRegistry {
         if casts.get(target).is_some_and(|cast| !cast.task.is_finished()) {
             let cast = casts.get_mut(target).expect("the entry was just observed");
             if ask {
-                cast.asks += 1;
+                cast.refs.ask();
             }
             if observer {
-                cast.observers += 1;
+                cast.refs.observe();
             }
             return Ok((
                 cast.latest.clone(),
@@ -975,8 +1018,7 @@ impl BrowserRegistry {
                 stop,
                 notify: notify.clone(),
                 asked_at_ms: asked_at_ms.clone(),
-                observers: if observer { 1 } else { 0 },
-                asks: if ask { 1 } else { 0 },
+                refs: CastRefs::new(observer, ask),
                 task,
             },
         );
