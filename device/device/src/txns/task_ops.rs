@@ -387,13 +387,21 @@ impl TxnRegistry {
             return Err(TaskError::Ended { state: task.state });
         }
         if task.effective_holder() != holder {
+            // F3a: the operator's own doors (local page / legacy console) may attach sessions to
+            // a paused task — pause is the operator's state, the AI holder cannot act on it, and
+            // the page is exempt. The former AI owner of a handed-over task is still refused.
+            let operator_on_paused = task.paused
+                && task.state == TaskState::Running
+                && matches!(holder.kind, HolderKind::Panel | HolderKind::Console);
             // A handed-over task accepts new sessions only from its effective holder (the
             // operator continuing the work); the former AI owner is told the task was handed
             // over, and anyone else is not the owner.
             if task.handed_to.is_some() && task.by == *holder {
                 return Err(TaskError::HandedOver);
             }
-            return Err(TaskError::NotOwned);
+            if !operator_on_paused {
+                return Err(TaskError::NotOwned);
+            }
         }
         // A session belongs to at most one task: never re-attribute a session another task owns.
         if let Some(existing) = inner.task_sessions.get(session) {
@@ -524,6 +532,132 @@ impl TxnRegistry {
         task.detached_at_ms = None;
         task.last_activity_ms = task.last_activity_ms.max(at_ms);
         Some(task.clone())
+    }
+
+    /// Set or clear a running task's operator pause flag (D5: a flag on `running`). Only the
+    /// operator's page routes call this; the pause gate reads `task.paused`. Pausing/clearing does
+    /// not renew the idle clock. Answers the updated record.
+    pub(crate) fn set_task_paused(
+        &self,
+        id: &TaskId,
+        paused: bool,
+        at_ms: i64,
+    ) -> Result<Task, TaskError> {
+        let mut inner = self.lock();
+        let task = inner.tasks.get_mut(id).ok_or(TaskError::Unknown)?;
+        if task.state.is_ended() {
+            return Err(TaskError::Ended { state: task.state });
+        }
+        if task.state == TaskState::HandedOver {
+            return Err(TaskError::HandedOver);
+        }
+        task.paused = paused;
+        task.paused_at_ms = paused.then_some(at_ms);
+        Ok(task.clone())
+    }
+
+    /// Hand a running task's sessions to the operator's effective holder: both pause flags clear
+    /// and the state becomes `handed_over` with `handed_to` set (the AI cannot resume or reclaim
+    /// it; the effective holder is now `to`). The working transaction stays working — only
+    /// session/ownership transfer happens here, never a task end. Answers the updated record.
+    pub(crate) fn handover_task(
+        &self,
+        id: &TaskId,
+        to: &Holder,
+        at_ms: i64,
+    ) -> Result<Task, TaskError> {
+        let mut inner = self.lock();
+        let task = inner.tasks.get_mut(id).ok_or(TaskError::Unknown)?;
+        if task.state.is_ended() {
+            return Err(TaskError::Ended { state: task.state });
+        }
+        if task.state == TaskState::HandedOver {
+            return Err(TaskError::HandedOver);
+        }
+        task.state = TaskState::HandedOver;
+        task.handed_to = Some(to.clone());
+        task.handed_over_at_ms = Some(at_ms);
+        task.paused = false;
+        task.paused_at_ms = None;
+        task.last_activity_ms = task.last_activity_ms.max(at_ms);
+        // A handed-over task is not an AI door's current task anymore; a later resume binds
+        // explicitly via `_meta.task` / `task.begin.key` / a task-bound call.
+        let id = task.id.clone();
+        inner.holder_tasks.retain(|_, current| current != &id);
+        Ok(inner.tasks.get(&id).expect("the handover kept the record").clone())
+    }
+
+    /// Return a handed-over task to its AI holder (`by`) and resume it: state `running`,
+    /// `handed_to` cleared, pause flags cleared, activity renewed so the resumed task is not
+    /// immediately idle-expired. Answers the updated record.
+    pub(crate) fn handback_task(&self, id: &TaskId, at_ms: i64) -> Result<Task, TaskError> {
+        let mut inner = self.lock();
+        let task = inner.tasks.get_mut(id).ok_or(TaskError::Unknown)?;
+        if task.state.is_ended() {
+            return Err(TaskError::Ended { state: task.state });
+        }
+        if task.state != TaskState::HandedOver {
+            return Err(TaskError::Ended { state: task.state });
+        }
+        task.state = TaskState::Running;
+        task.handed_to = None;
+        task.handed_over_at_ms = None;
+        task.paused = false;
+        task.paused_at_ms = None;
+        task.last_activity_ms = task.last_activity_ms.max(at_ms);
+        Ok(task.clone())
+    }
+
+    /// End a task from the operator's page as `completed` or `aborted`, with an optional reason.
+    /// The task's working transaction ends in the same critical section and the task joins the
+    /// retention window; terminal sessions and runs stay live for operator cleanup, while the
+    /// operator's HTTP route closes browser targets. A running task must already be paused (or
+    /// handed over), so the end is a deliberate two-step operator action.
+    pub(crate) fn end_task_by_operator(
+        &self,
+        id: &TaskId,
+        state: TaskState,
+        reason: Option<&str>,
+        at_ms: i64,
+    ) -> Result<Task, TaskError> {
+        let txn_state = match state {
+            TaskState::Completed => TxnState::Committed,
+            TaskState::Aborted => TxnState::Aborted,
+            _ => return Err(TaskError::Ended { state }),
+        };
+        let mut inner = self.lock();
+        let task = inner.tasks.get(id).cloned().ok_or(TaskError::Unknown)?;
+        if task.state.is_ended() {
+            return Err(TaskError::Ended { state: task.state });
+        }
+        if task.state == TaskState::Running && !task.paused {
+            return Err(TaskError::Paused {
+                state: task.state,
+                retryable: true,
+            });
+        }
+        inner
+            .end_record(
+                &task.txn,
+                &Holder::panel(),
+                txn_state,
+                reason,
+                None,
+                at_ms,
+                true,
+            )
+            .map_err(|error| match error {
+                TxnError::Unknown => TaskError::Unknown,
+                TxnError::Ended => TaskError::Ended {
+                    state: inner.tasks.get(id).map_or(task.state, |task| task.state),
+                },
+                _ => TaskError::NotOwned,
+            })?;
+        Ok(inner
+            .tasks
+            .get(id)
+            .expect("the operator end kept the record")
+            .clone())
     }
 
     /// Discard an auto task created for a call that never ran (authorization/argument/audit

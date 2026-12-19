@@ -21,8 +21,39 @@ async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent
     let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
     host.add(&source).await.expect("the plugin starts");
     let server = server.with_plugins(Arc::new(host));
-    let txn = fixture_session_txn(&server).await;
     let scopes = vec!["hello.greet".to_owned()];
+    // The legacy token door now goes through the same approval policy as every other door:
+    // admission (its own session + transaction), then authorization's Ask, then the approval
+    // policy. With no local `/events` page connected, the ask answers `approval_unavailable`
+    // (never the retired `-32002 approval_required`) and nothing runs.
+    let holder = summrise_core::Holder {
+        kind: summrise_core::HolderKind::Token,
+        token_id: Some("tok-plugin-ask".to_owned()),
+    };
+    let session = server
+        .terminal_registry()
+        .create(
+            holder.clone(),
+            None,
+            terminal::CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the token opens its own session");
+    let txn = server
+        .txns()
+        .begin(
+            holder,
+            "plugin consent",
+            Some(summrise_core::SessionRef::new(session.as_str())),
+            None,
+            crate::http::now_ms(),
+        )
+        .expect("the token opens its own transaction")
+        .id()
+        .as_str()
+        .to_owned();
 
     let reply = server
         .handle(
@@ -46,15 +77,19 @@ async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent
         .await;
 
     assert_eq!(
-        reply["error"]["code"],
-        json!(-32002),
+        reply["result"]["isError"],
+        json!(true),
         "a plugin's read-only claim cannot skip consent: {reply}"
     );
-    assert!(
-        reply["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("allow_destructive")),
-        "the refusal names how to consent: {reply}"
+    assert_eq!(
+        reply["result"]["structuredContent"]["code"],
+        json!("approval_unavailable"),
+        "no page is connected to decide the ask: {reply}"
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"],
+        json!("page_absent"),
+        "{reply}"
     );
     let lines = audit_lines_of(&config);
     assert!(
@@ -62,6 +97,14 @@ async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent
             line["event"] == "begin" && line["tool"] == "hello.greet" && line["decision"] == "ask"
         }),
         "the plugin call is recorded as needing approval: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line["event"] == "end"
+                && line["tool"] == "hello.greet"
+                && line["error_kind"] == "approval_unavailable"
+        }),
+        "the refusal is audited as approval_unavailable: {lines:?}"
     );
 }
 #[tokio::test]

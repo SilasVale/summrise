@@ -657,6 +657,36 @@ async fn a_denied_call_is_call_denied_naming_the_reason_and_no_capability_runs()
 #[tokio::test]
 async fn a_granted_destructive_call_asks_before_it_runs() {
     let (server, config, _dir) = console_server("console-ask");
+    // The grant must carry its own session/transaction to reach the approval gate (admission
+    // precedes approval: a call that cannot be admitted is refused before anyone is asked).
+    let grant_holder = summrise_core::Holder {
+        kind: summrise_core::HolderKind::Mesh,
+        token_id: None,
+    };
+    let session = server
+        .terminal_registry()
+        .create(
+            grant_holder.clone(),
+            None,
+            terminal::CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the grant opens its own session");
+    let txn = server
+        .txns()
+        .begin(
+            grant_holder,
+            "ask first",
+            Some(summrise_core::SessionRef::new(session.as_str())),
+            None,
+            crate::http::now_ms(),
+        )
+        .expect("the grant opens its own transaction")
+        .id()
+        .as_str()
+        .to_owned();
     let grant = summrise_core::grant::Grant {
         device_id: "ab".repeat(32),
         tools: vec!["files.write".to_owned()],
@@ -674,7 +704,7 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
                 "method": "tools/call",
                 "params": {
                     "name": "files.write",
-                    "arguments": { "path": "asked.txt", "content": "not yet" }
+                    "arguments": { "path": "asked.txt", "content": "not yet", "txn": txn }
                 }
             }),
             Caller::Granted {
@@ -687,15 +717,19 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
         .await;
 
     assert_eq!(
-        reply["error"]["code"],
-        json!(-32002),
-        "an unanswered approval is its own JSON-RPC code: {reply}"
+        reply["result"]["isError"],
+        json!(true),
+        "a destructive call without standing consent needs the local page: {reply}"
     );
-    assert!(
-        reply["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("allow_destructive")),
-        "the refusal names how to consent: {reply}"
+    assert_eq!(
+        reply["result"]["structuredContent"]["code"],
+        json!("approval_unavailable"),
+        "no page is connected to decide the ask: {reply}"
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"],
+        json!("page_absent"),
+        "{reply}"
     );
     assert!(
         !config.files_root.join("asked.txt").exists(),
@@ -707,7 +741,11 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
         .map(|line| serde_json::from_str::<Value>(line).expect("a JSON line"))
         .collect::<Vec<_>>();
     assert_eq!(lines[0]["decision"], "ask");
-    assert_eq!(lines[1]["error_kind"], "approval_required");
+    assert_eq!(lines[1]["error_kind"], "approval_unavailable");
+    assert_eq!(
+        lines[1]["result"], "refused",
+        "the approval refusal is audited as refused: {lines:?}"
+    );
 }
 #[tokio::test]
 async fn a_grant_that_consents_runs_the_destructive_call() {

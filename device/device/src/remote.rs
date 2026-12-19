@@ -69,6 +69,10 @@ impl CancelReason {
     }
 }
 
+/// How long a caller waits for a cancelled call to end (tool stop + audit end row) before
+/// dropping it: bounded so a mesh channel close never hangs the receive loop's producer.
+pub(crate) const CANCEL_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(2_500);
+
 /// The deadline and best-effort cancellation state one target-side MCP call carries (O10).
 ///
 /// The gateway sends the absolute deadline in the forwarded frame; the target derives the tool
@@ -90,6 +94,11 @@ impl CallControl {
             deadline_ms,
             cancel,
         }
+    }
+
+    /// The absolute deadline (Unix milliseconds) this call must answer by.
+    pub(crate) fn deadline_ms(&self) -> u64 {
+        self.deadline_ms
     }
 
     /// Whether the deadline has already passed at `now_ms`.

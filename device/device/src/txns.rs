@@ -40,7 +40,7 @@ pub(crate) use self::receipt::{state_name, Receipt};
 
 mod task;
 pub(crate) use self::task::{
-    Task, TaskError, TaskExpiry, TASK_CAPACITY_REASON, TASK_REAP_INTERVAL_MS,
+    Task, TaskError, TaskExpiry, TaskSession, TASK_CAPACITY_REASON, TASK_REAP_INTERVAL_MS,
 };
 mod task_ops;
 pub(crate) use self::task_ops::check_task_owner;

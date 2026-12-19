@@ -1,0 +1,892 @@
+//! Operator control through the real gates and routes: approval policy/pending/decisions,
+//! presence (active `/events` connections), pause/resume, cancel, takeover/handback/end and the
+//! local-page security boundary. These are the final-contract tests (D11), not the legacy
+//! `-32002` approval flow.
+
+use super::super::*;
+use super::fixture::*;
+use super::helpers::*;
+
+use crate::capabilities::terminal::SessionId;
+use crate::operator::approval::{ApprovalState, Decision};
+use crate::operator::policy::PolicyUpdate;
+use crate::remote::{CallControl, CancelReason};
+use summrise_core::{TaskId, TaskState};
+
+fn now_ms() -> i64 {
+    crate::http::now_ms()
+}
+
+async fn raw_tool(
+    server: &DeviceServer,
+    id: u64,
+    name: &str,
+    arguments: Value,
+    meta: Option<Value>,
+    caller: Caller<'_>,
+) -> Value {
+    let mut params = json!({ "name": name, "arguments": arguments });
+    if let Some(meta) = meta {
+        params["_meta"] = json!({ "summrise": meta });
+    }
+    server
+        .handle(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": params
+            }),
+            caller,
+        )
+        .await
+}
+
+fn code_of(reply: &Value) -> &str {
+    reply["result"]["structuredContent"]["code"]
+        .as_str()
+        .unwrap_or("")
+}
+
+async fn wait_pending(server: &DeviceServer, at_least: usize) {
+    for _ in 0..400 {
+        if server.operator().approvals.pending_count() >= at_least {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!(
+        "no pending approval appeared (count {})",
+        server.operator().approvals.pending_count()
+    );
+}
+
+async fn wait_audit_event(config: &crate::config::Config, event: &str, count: usize) -> Vec<Value> {
+    for _ in 0..400 {
+        let lines = audit_lines_of(config);
+        let found: Vec<Value> = lines
+            .iter()
+            .filter(|line| line["event"] == event)
+            .cloned()
+            .collect();
+        if found.len() >= count {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let lines = audit_lines_of(config);
+    panic!("expected {count} `{event}` audit rows; have {lines:?}");
+}
+
+fn relax_policy(server: &DeviceServer) {
+    let planned = server
+        .operator()
+        .policy
+        .plan_update(&PolicyUpdate {
+            client_key: None,
+            ask_tools: Some(Vec::new()),
+            browser_actions: None,
+            expected_revision: Some(1),
+        })
+        .expect("the default policy can be narrowed in a test");
+    server.operator().policy.commit(planned, now_ms()).expect("commit");
+}
+
+// ── Server-level approval gate ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_arguments() {
+    let (server, config, _dir) = approval_server("op-approval-flow");
+    let audit = server.audit.clone();
+    let guard = server.operator().enter_page_viewer(audit.clone(), None);
+    assert!(server.operator().presence.is_present());
+
+    // 1. Default policy: `runs.exec` asks. A page-connected allow_once runs the exact call once.
+    let server2 = server.clone();
+    let call = tokio::spawn(async move {
+        raw_tool(
+            &server2,
+            1,
+            "runs.exec",
+            json!({ "command": "echo", "args": ["approved-hi"] }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    let pending = server.operator().approvals.list(None)["pending"][0].clone();
+    let approval_id = pending["approval_id"].as_str().expect("approval id").to_owned();
+    assert_eq!(pending["tool"], "runs.exec");
+    assert_eq!(pending["state"], "pending");
+    assert!(pending.get("txn").is_none(), "pending carries no txn: {pending}");
+    assert_eq!(
+        server.operator().calls.list()[0].approval_id.as_deref(),
+        Some(approval_id.as_str()),
+        "the in-flight entry names its pending approval"
+    );
+    let claimed = server
+        .operator()
+        .approvals
+        .claim_decision(&approval_id, Decision::AllowOnce, now_ms())
+        .expect("decision accepted");
+    let finished = server
+        .operator()
+        .approvals
+        .finish_decision(&claimed, now_ms())
+        .expect("decision committed");
+    assert_eq!(finished.state, ApprovalState::AllowedOnce);
+    let reply = call.await.expect("call task joined");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(
+        text_of(&reply).contains("approved-hi"),
+        "the approved runs.exec ran: {reply}"
+    );
+    let requested = wait_audit_event(&config, "approval.requested", 1).await;
+    assert_eq!(requested[0]["approval_id"], approval_id);
+    assert!(requested[0].get("txn").is_none());
+    assert!(requested[0].get("arguments").is_none(), "requested rows carry summaries only: {}", requested[0]);
+
+    // 2. Deny: a structured `approval_denied` and no side effect; arguments never reach the page
+    //    or the audit rows (only the scrubbed summary).
+    let server2 = server.clone();
+    let sentinel = "SENTINEL_APPROVAL_SECRET";
+    let call = tokio::spawn(async move {
+        raw_tool(
+            &server2,
+            2,
+            "files.write",
+            json!({ "path": "denied.txt", "content": sentinel }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    let pending = server.operator().approvals.list(None)["pending"][0].clone();
+    assert_eq!(pending["tool"], "files.write");
+    assert!(
+        !pending.to_string().contains(sentinel),
+        "pending objects carry no argument payloads: {pending}"
+    );
+    let approval_id = pending["approval_id"].as_str().expect("approval id").to_owned();
+    let claimed = server
+        .operator()
+        .approvals
+        .claim_decision(&approval_id, Decision::Deny, now_ms())
+        .expect("decision accepted");
+    server.operator().approvals.finish_decision(&claimed, now_ms()).expect("denied");
+    let reply = call.await.expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_denied", "{reply}");
+    assert!(!config.files_root.join("denied.txt").exists(), "deny ran nothing");
+    let requested = wait_audit_event(&config, "approval.requested", 2).await;
+    assert_eq!(requested[1]["tool"], "files.write");
+    assert!(requested[1].get("txn").is_none());
+    let audit_text = fs::read_to_string(config.data.join("events.jsonl")).expect("audit readable");
+    assert!(!audit_text.contains(sentinel), "audit rows never carry argument payloads");
+
+    // 3. Deadline: the approval TTL is min(60 s, deadline - 250 ms); no decision → expired, no run.
+    let server2 = server.clone();
+    let deadline = (now_ms() + 1_400) as u64;
+    let call = tokio::spawn(async move {
+        raw_tool_controlled(
+            &server2,
+            3,
+            "files.write",
+            json!({ "path": "expired.txt", "content": "x" }),
+            CallControl::new(deadline),
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the approval expired at its TTL")
+        .expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_expired", "{reply}");
+    assert!(!config.files_root.join("expired.txt").exists());
+    assert_eq!(server.operator().approvals.pending_count(), 0);
+    let decided = wait_audit_event(&config, "approval.decided", 1).await;
+    assert_eq!(decided[0]["decision"], "expired");
+    assert_eq!(decided[0]["state"], "expired");
+    assert!(decided[0].get("txn").is_none(), "operator rows carry no txn: {}", decided[0]);
+
+    // 4. Caller disconnect: cancel the in-flight trace → `approval_cancelled`,
+    //    reason `caller_disconnected`, nothing runs.
+    let server2 = server.clone();
+    let call = tokio::spawn(async move {
+        raw_tool(
+            &server2,
+            4,
+            "files.write",
+            json!({ "path": "disconnect.txt", "content": "x" }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    let pending = server.operator().approvals.list(None)["pending"][0].clone();
+    let trace = pending["call"].as_str().expect("call trace").to_owned();
+    let cancelled = server
+        .operator()
+        .calls
+        .cancel_trace(&trace, CancelReason::CallerDisconnected)
+        .expect("the in-flight call is cancellable");
+    assert_eq!(cancelled.trace, trace);
+    let reply = call.await.expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
+    assert_eq!(reply["result"]["structuredContent"]["cause"], "caller_disconnected");
+    assert!(!config.files_root.join("disconnect.txt").exists());
+    let decided = wait_audit_event(&config, "approval.decided", 2).await;
+    assert_eq!(decided[1]["state"], "cancelled");
+    assert_eq!(decided[1]["reason"], "caller_disconnected");
+
+    // 5. Last page viewer closes: pending cancels `page_closed`; a new ask with no page is
+    //    `approval_unavailable` immediately (no pending, no side effect).
+    let server2 = server.clone();
+    let call = tokio::spawn(async move {
+        raw_tool(
+            &server2,
+            5,
+            "files.write",
+            json!({ "path": "pageclosed.txt", "content": "x" }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    drop(guard);
+    let reply = call.await.expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
+    assert_eq!(reply["result"]["structuredContent"]["cause"], "page_closed");
+    assert!(!config.files_root.join("pageclosed.txt").exists());
+    let decided = wait_audit_event(&config, "approval.decided", 3).await;
+    assert_eq!(decided[2]["reason"], "page_closed");
+    assert!(!server.operator().presence.is_present());
+
+    let reply = raw_tool(
+        &server,
+        6,
+        "files.write",
+        json!({ "path": "nopage.txt", "content": "x" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(code_of(&reply), "approval_unavailable", "{reply}");
+    assert_eq!(reply["result"]["structuredContent"]["cause"], "page_absent");
+    assert_eq!(server.operator().approvals.pending_count(), 0, "no pending created");
+    assert!(!config.files_root.join("nopage.txt").exists());
+
+    // 7. Read-only calls never ask, even with no page connected.
+    let reply = raw_tool(&server, 7, "files.list", json!({ "path": "." }), None, Caller::Owner).await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+}
+
+/// `tools/call` with an explicit cancellation control (deadline).
+async fn raw_tool_controlled(
+    server: &DeviceServer,
+    id: u64,
+    name: &str,
+    arguments: Value,
+    control: CallControl,
+) -> Value {
+    server
+        .handle_controlled(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            }),
+            Caller::Owner,
+            Some(control),
+        )
+        .await
+}
+
+// ── Pause / takeover / handback / end matrix + F3 fixes ─────────────────────────────────────
+
+#[tokio::test]
+async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() {
+    let (server, config, _dir) = approval_server("op-takeover-matrix");
+    relax_policy(&server);
+    let begun = raw_tool(
+        &server,
+        1,
+        "task.begin",
+        json!({ "title": "Takeover matrix" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_key = TaskId::parse(&task_id).expect("a well-formed task id");
+    let created = raw_tool(
+        &server,
+        2,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    let session = json_of(&created)["id"].as_str().expect("session id").to_owned();
+    let session_key = SessionId::parse(&session).expect("a well-formed session id");
+    assert!(
+        server.txns.task(&task_key).expect("task").sessions.contains_key(&session),
+        "terminal.create attached the session to the task"
+    );
+    let ai_write = raw_tool(
+        &server,
+        3,
+        "terminal.write",
+        json!({ "id": session, "data": "echo ai-before\n" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(ai_write["result"]["isError"], false, "{ai_write}");
+
+    // A legacy session transaction the AI began on the task-owned session (F3b).
+    let legacy_txn = server
+        .txns
+        .begin(
+            Holder::install(),
+            "legacy session txn on a task session",
+            Some(SessionRef::new(session.as_str())),
+            None,
+            now_ms(),
+        )
+        .expect("the legacy session txn opens")
+        .id()
+        .clone();
+    assert!(server.txns.working_on(&SessionRef::new(session.as_str())).is_some());
+
+    // Takeover: pauses, cancels/drains, transfers the session holder to `panel` and hands the
+    // task over; the active legacy txn must not block the operator (F3b).
+    let takeover = server.operator_takeover(&task_id, None).await.expect("takeover");
+    assert_eq!(takeover["state"], "handed_over");
+    assert_eq!(server.txns.task(&task_key).expect("task").state, TaskState::HandedOver);
+    assert_eq!(server.terminal.holder_of(&session_key), Some(Holder::panel()));
+    let panel_write = raw_tool(
+        &server,
+        4,
+        "terminal.write",
+        json!({ "id": session, "data": "echo panel-after-takeover\n" }),
+        None,
+        Caller::Panel,
+    )
+    .await;
+    assert_eq!(
+        panel_write["result"]["isError"], false,
+        "the handed-over effective holder operates the session despite the AI's legacy txn: {panel_write}"
+    );
+    // `legacy_txn` is still working (the task's own working txn is separate); close it so the
+    // handback path is not accidentally riding a legacy id.
+    let legacy = server.txns.get(&legacy_txn).expect("legacy txn");
+    assert_eq!(legacy.task(), None, "a txn.begin {session} on a task session stays a legacy txn");
+
+    // The former AI owner cannot reclaim the handed-over task or its session.
+    let reclaimed = raw_tool(
+        &server,
+        5,
+        "terminal.write",
+        json!({ "id": session, "data": "echo ai-clawback\n" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(code_of(&reclaimed), "task_handed_over", "{reclaimed}");
+    let reclaimed_end = raw_tool(
+        &server,
+        6,
+        "task.end",
+        json!({ "task_id": task_id, "outcome": "completed" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(code_of(&reclaimed_end), "task_handed_over", "{reclaimed_end}");
+
+    // Handback: the session goes back to the AI holder and the task resumes.
+    let handback = server
+        .operator_handback(&task_id, Some(&[session.clone()]))
+        .await
+        .expect("handback");
+    assert_eq!(handback["state"], "running");
+    assert_eq!(server.terminal.holder_of(&session_key), Some(Holder::install()));
+    let resumed = raw_tool(
+        &server,
+        7,
+        "terminal.write",
+        json!({ "id": session, "data": "echo ai-resumed\n" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(resumed["result"]["isError"], false, "AI resumes after handback: {resumed}");
+
+    // Pause the task: the AI is refused `task_paused` before any session/PTY side effect; the
+    // operator's page may keep operating and creating sessions under the paused task (F3a).
+    let pause = server.operator_pause("task", Some(&task_id), true, Some("operator pause")).await.expect("pause");
+    assert_eq!(pause["paused"], true);
+    let ai_paused_write = raw_tool(
+        &server,
+        8,
+        "terminal.write",
+        json!({ "id": session, "data": "echo ai-paused\n" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(code_of(&ai_paused_write), "task_paused", "{ai_paused_write}");
+    let before_sessions = server.txns.task(&task_key).expect("task").sessions.len();
+    let ai_paused_create = raw_tool(
+        &server,
+        9,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        Some(json!({ "task": task_id })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(code_of(&ai_paused_create), "task_paused", "{ai_paused_create}");
+    assert_eq!(
+        server.txns.task(&task_key).expect("task").sessions.len(),
+        before_sessions,
+        "a refused create opens no session"
+    );
+    let panel_paused_write = raw_tool(
+        &server,
+        10,
+        "terminal.write",
+        json!({ "id": session, "data": "echo panel-while-paused\n" }),
+        None,
+        Caller::Panel,
+    )
+    .await;
+    assert_eq!(panel_paused_write["result"]["isError"], false, "{panel_paused_write}");
+    let panel_create = raw_tool(
+        &server,
+        11,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        Some(json!({ "task": task_id })),
+        Caller::Panel,
+    )
+    .await;
+    assert_eq!(panel_create["result"]["isError"], false, "operator attach on paused task: {panel_create}");
+    assert_eq!(
+        server.txns.task(&task_key).expect("task").sessions.len(),
+        before_sessions + 1
+    );
+
+    // End: effective-holder operator ends the paused task; terminals stay live with the operator.
+    let end = server
+        .operator_end(&task_id, "aborted", Some("done by the operator"))
+        .await
+        .expect("end");
+    assert_eq!(end["state"], "aborted");
+    let ended = server.txns.task(&task_key).expect("retained task");
+    assert!(ended.state.is_ended());
+    assert_eq!(ended.ended_by.as_ref().map(Holder::identity), Some("panel".to_owned()));
+    assert_eq!(ended.reason.as_deref(), Some("done by the operator"));
+    assert_eq!(server.terminal.holder_of(&session_key), Some(Holder::panel()));
+    let ai_after_end = raw_tool(
+        &server,
+        12,
+        "terminal.write",
+        json!({ "id": session, "data": "echo ai-ended\n" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(ai_after_end["result"]["isError"], true, "{ai_after_end}");
+    assert!(
+        matches!(
+            code_of(&ai_after_end),
+            "task_ended" | "session_not_owned" | "task_not_owned"
+        ),
+        "AI is refused after the operator ended the task: {ai_after_end}"
+    );
+
+    // Audit trail: every operator transition is an audited row; operator rows carry no `txn`.
+    let lines = audit_lines_of(&config);
+    for event in [
+        "handover.started",
+        "handover",
+        "task.handed_over",
+        "task.handback",
+        "operator.paused",
+        "task.ended_by_operator",
+    ] {
+        assert!(
+            lines.iter().any(|line| line["event"] == event),
+            "missing `{event}` audit row"
+        );
+    }
+    let ended_row = lines
+        .iter()
+        .find(|line| line["event"] == "task.ended_by_operator")
+        .expect("the end audit row");
+    assert_eq!(ended_row["outcome"], "aborted");
+    assert_eq!(ended_row["reason"], "done by the operator");
+    assert_eq!(ended_row["task_id"], task_id);
+    for line in &lines {
+        if line["by"] == "operator" {
+            assert!(line.get("txn").is_none(), "operator row carries no txn: {line}");
+            assert!(line.get("arguments").is_none(), "operator row carries no arguments: {line}");
+        }
+    }
+}
+
+// ── Local HTTP routes, security boundary, SSE presence and approval decision ────────────────
+
+fn device_base(device: &Device) -> String {
+    device.mcp_url.trim_end_matches("/mcp").to_owned()
+}
+
+/// The fixture boots the router with `config.port = 0` (an ephemeral listener), and the local
+/// origin gate compares `Origin` against the configured port; the exact-origin form is
+/// therefore `http://127.0.0.1:0` here. The foreign-origin and missing-metadata refusals use the
+/// same gate. (Production config carries the real port.)
+fn device_origin(_device: &Device) -> String {
+    "http://127.0.0.1:0".to_owned()
+}
+
+async fn http_get(url: &str) -> (u16, Value) {
+    let response = reqwest::Client::new().get(url).send().await.expect("GET answers");
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    let value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn http_post(url: &str, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
+    let mut request = reqwest::Client::new()
+        .post(url)
+        .header("content-type", "application/json")
+        .body(body.to_owned());
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.expect("POST answers");
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    let value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    (status, value)
+}
+
+fn post_body(value: Value) -> String {
+    value.to_string()
+}
+
+#[tokio::test]
+async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decision() {
+    let device = start("op-http-routes").await;
+    let base = device_base(&device);
+    let origin = device_origin(&device);
+
+    // 1. The policy read answers the fixture's relaxed policy; no presence yet.
+    let (status, policy) = http_get(&format!("{base}/api/local/approvals/policy")).await;
+    assert_eq!(status, 200, "{policy}");
+    assert_eq!(policy["revision"], 1);
+    assert_eq!(policy["page_present"], false);
+    assert_eq!(policy["limits"]["max_pending"], 32);
+
+    // 2. State-changing routes require the exact local Origin: missing/cross-site/foreign fail.
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[],
+        &post_body(json!({ "scope": "all", "paused": true })),
+    )
+    .await;
+    assert_eq!(status, 403, "no Origin/Sec-Fetch-Site refused: {refused}");
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", "http://evil.example")],
+        &post_body(json!({ "scope": "all", "paused": true })),
+    )
+    .await;
+    assert_eq!(status, 403, "foreign Origin refused: {refused}");
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("sec-fetch-site", "cross-site")],
+        &post_body(json!({ "scope": "all", "paused": true })),
+    )
+    .await;
+    assert_eq!(status, 403, "cross-site fetch metadata refused: {refused}");
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        "not json",
+    )
+    .await;
+    assert_eq!(status, 400, "malformed body refused: {refused}");
+    let oversize = format!(
+        "{{\"scope\":\"all\",\"paused\":true,\"reason\":\"{}\"}}",
+        "x".repeat(9_000)
+    );
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        &oversize,
+    )
+    .await;
+    assert_eq!(status, 413, "oversize body refused: {refused}");
+
+    // 3. Policy update: CAS revision, closed validation, audit row; no policy change on refusal.
+    let (status, updated) = http_post(
+        &format!("{base}/api/local/approvals/policy"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({
+            "ask_tools": ["terminal.write","runs.exec","files.write","files.mkdir","host.restart"],
+            "expected_revision": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "policy update accepted: {updated}");
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["default"]["ask_tools"][0], "files.mkdir");
+    let (status, conflict) = http_post(
+        &format!("{base}/api/local/approvals/policy"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "ask_tools": [], "expected_revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 409, "stale revision conflicts: {conflict}");
+    assert_eq!(conflict["error"]["code"], "policy_conflict");
+    assert_eq!(conflict["revision"], 2);
+    let (status, invalid) = http_post(
+        &format!("{base}/api/local/approvals/policy"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "ask_tools": ["files.list"], "expected_revision": 2 })),
+    )
+    .await;
+    assert_eq!(status, 400, "read-only tools never ask: {invalid}");
+    assert_eq!(invalid["error"]["code"], "invalid_policy");
+    let (status, invalid) = http_post(
+        &format!("{base}/api/local/approvals/policy"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "ask_tools": ["no.such.tool"], "expected_revision": 2 })),
+    )
+    .await;
+    assert_eq!(status, 400, "unknown tools refused: {invalid}");
+    let (status, unchanged) = http_get(&format!("{base}/api/local/approvals/policy")).await;
+    assert_eq!(status, 200);
+    assert_eq!(unchanged["revision"], 2, "refused updates never change the file");
+    let policy_rows = wait_audit_event(&device.config, "approval.policy.updated", 1).await;
+    assert_eq!(policy_rows[0]["revision"], 2);
+
+    // 4. Operator snapshot + pause all: AI calls are refused `operator_paused`, page calls are
+    //    exempt; only the operator resumes.
+    let (status, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["operator_paused"], false);
+    assert_eq!(snapshot["page_present"], false);
+    let (status, paused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "scope": "all", "paused": true, "reason": "test pause" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{paused}");
+    assert_eq!(paused["operator_paused"], true);
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let paused_call = client.call_raw("files.list", json!({ "path": "." })).await;
+    assert_eq!(code_of(&paused_call), "operator_paused", "{paused_call}");
+    let panel_state = panel_call(&base, &origin, "state.get", json!({})).await;
+    assert_eq!(panel_state["result"]["isError"], false, "page calls are exempt from pause: {panel_state}");
+    let (status, resumed) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "scope": "all", "paused": false })),
+    )
+    .await;
+    assert_eq!(status, 200, "{resumed}");
+    assert_eq!(resumed["operator_paused"], false);
+    let resumed_call = client.call_raw("files.list", json!({ "path": "." })).await;
+    assert_eq!(resumed_call["result"]["isError"], false, "{resumed_call}");
+    assert_eq!(wait_audit_event(&device.config, "operator.paused", 1).await.len(), 1);
+    assert_eq!(wait_audit_event(&device.config, "operator.resumed", 1).await.len(), 1);
+
+    // 5. `/events` is the presence channel: one live SSE connection makes the page present;
+    //    dropping it clears presence. No `/api/local/presence` route exists.
+    let sse = reqwest::Client::new()
+        .get(format!("{base}/events"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("the events stream opens");
+    let mut present = false;
+    for _ in 0..200 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["page_present"] == true {
+            present = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(present, "an active /events SSE connection is page presence");
+    let (status, absent) = http_get(&format!("{base}/api/local/presence")).await;
+    assert_eq!(status, 404, "the legacy presence heartbeat route is gone: {absent}");
+
+    // 6. Approval decision round trip on the live page: `files.write` asks; the page sees the
+    //    pending; `allow_once` runs the exact call once; the file appears; no argument payload
+    //    reaches the page or the audit rows.
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let sentinel = "HTTP_SENTINEL_CONTENT";
+    let call = tokio::spawn(async move {
+        client
+            .call_raw(
+                "files.write",
+                json!({ "path": "http-allow.txt", "content": sentinel }),
+            )
+            .await
+    });
+    let mut approval_id = None;
+    for _ in 0..400 {
+        let (status, list) = http_get(&format!("{base}/api/local/approvals")).await;
+        assert_eq!(status, 200, "{list}");
+        if let Some(pending) = list["pending"].as_array().and_then(|pending| pending.first()) {
+            approval_id = pending["approval_id"].as_str().map(str::to_owned);
+            assert_eq!(pending["tool"], "files.write");
+            assert!(!pending.to_string().contains(sentinel));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let approval_id = approval_id.expect("a pending approval reached the page");
+    // Strict decision body: only `{decision}`; no argument replay, no unknown fields.
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/approvals/{approval_id}/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "allow_once", "arguments": {} })),
+    )
+    .await;
+    assert_eq!(status, 400, "a decision carries no arguments: {refused}");
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/approvals/{approval_id}/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "always" })),
+    )
+    .await;
+    assert_eq!(status, 400, "only allow_once|deny exist: {refused}");
+    let (status, decided) = http_post(
+        &format!("{base}/api/local/approvals/{approval_id}/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "allow_once" })),
+    )
+    .await;
+    assert_eq!(status, 200, "decision accepted: {decided}");
+    assert_eq!(decided["state"], "allowed_once");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the approved call finished")
+        .expect("call task joined");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert_eq!(
+        fs::read_to_string(device.config.files_root.join("http-allow.txt")).expect("the file exists"),
+        sentinel
+    );
+    // Replaying the same decision is a late decision on a terminal approval: 409, no second run.
+    let (status, late) = http_post(
+        &format!("{base}/api/local/approvals/{approval_id}/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "allow_once" })),
+    )
+    .await;
+    assert_eq!(status, 409, "a consumed approval cannot be replayed: {late}");
+    assert!(matches!(
+        late["error"]["code"].as_str(),
+        Some("approval_not_pending" | "approval_expired" | "approval_cancelled")
+    ), "{late}");
+    let (status, unknown) = http_post(
+        &format!("{base}/api/local/approvals/apr_00000000000000000000000000000000/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "deny" })),
+    )
+    .await;
+    assert_eq!(status, 404, "{unknown}");
+    assert_eq!(unknown["error"]["code"], "approval_unknown");
+    // The page's own copy of the decision: approval_id is page-only, and the audit/event rows
+    // never carry the content or a txn.
+    let audit_text = fs::read_to_string(device.config.data.join("events.jsonl")).expect("audit");
+    assert!(!audit_text.contains(sentinel), "audit rows carry no argument payloads");
+    let decided_rows = wait_audit_event(&device.config, "approval.decided", 1).await;
+    assert_eq!(decided_rows[0]["decision"], "allow_once");
+    assert!(decided_rows[0].get("txn").is_none());
+
+    // 7. Closing the last `/events` connection cancels a pending approval as `page_closed`.
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let call = tokio::spawn(async move {
+        client
+            .call_raw(
+                "files.write",
+                json!({ "path": "closed-page.txt", "content": "x" }),
+            )
+            .await
+    });
+    let mut pending_ready = false;
+    for _ in 0..400 {
+        let (_, list) = http_get(&format!("{base}/api/local/approvals")).await;
+        if list["pending"]
+            .as_array()
+            .is_some_and(|pending| !pending.is_empty())
+        {
+            pending_ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(pending_ready, "a pending approval reached the page before close");
+    drop(sse);
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the page-close cancellation ends the wait")
+        .expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
+    assert_eq!(reply["result"]["structuredContent"]["cause"], "page_closed");
+    assert!(!device.config.files_root.join("closed-page.txt").exists());
+    let mut cleared = false;
+    for _ in 0..200 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["page_present"] == false {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(cleared, "closing /events clears page presence");
+}
+
+/// A local-page raw JSON-RPC call through `POST /api/local/mcp` (Caller::Panel).
+async fn panel_call(base: &str, origin: &str, name: &str, arguments: Value) -> Value {
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/local/mcp"))
+        .header("content-type", "application/json")
+        .header("origin", origin)
+        .body(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .expect("the page door answers");
+    assert_eq!(response.status(), 200, "the local page door answers JSON-RPC");
+    let body = response.text().await.expect("the page door body is readable");
+    serde_json::from_str(&body).unwrap_or_else(|error| panic!("JSON-RPC body: {error}: {body}"))
+}

@@ -8,6 +8,7 @@ mod helpers;
 mod holder;
 mod journal;
 mod misc;
+mod operator;
 mod plugins;
 mod registry;
 mod runs_tests;

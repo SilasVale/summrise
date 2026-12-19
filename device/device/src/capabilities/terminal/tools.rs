@@ -343,6 +343,11 @@ fn require_owner(
 ) -> Result<(), PtyError> {
     match terminal.holder_of(id) {
         Some(owner) if may_operate_session(&owner, holder) => Ok(()),
+        // F3a: the operator's own doors may operate a session attributed to a task even when the
+        // task's AI holder opened it: page calls are exempt from the AI pause and the operator may
+        // close/operate the task's sessions while paused (the scope gate already checked task
+        // pause/handover ownership before this capability ran).
+        Some(_) if holder.is_owner_door() && terminal.task_of(id).is_some() => Ok(()),
         // Task ownership takes precedence over the legacy session-holder rule: a session
         // attributed to the task this call is bound to is operable by the task's effective
         // holder (e.g. the operator after handover), which the scope gate already verified.

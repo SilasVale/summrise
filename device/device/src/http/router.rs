@@ -5,6 +5,7 @@
 //! and [`router`] is the test-only entry with no mesh slot to fill.
 
 use super::*;
+use super::operator;
 
 /// Build the API's router. Test-only: production always has a mesh slot to fill.
 #[cfg(test)]
@@ -31,6 +32,9 @@ pub(crate) fn router_with_limits(
     store: Store,
     limits: terminal::Limits,
 ) -> (Router, Arc<browser::BrowserRegistry>) {
+    // The fixture opens this boot's journal so `/events` (the page's presence channel) and the
+    // event-driven assertions in the MCP tests are live rather than `503 closed_unavailable`.
+    let bus = Arc::new(summrise_bus::Bus::open(config.data.join("journal")).expect("the fixture journal opens"));
     let (app, browser, _txns, _runs, _server) = router_with(
         config,
         store,
@@ -39,7 +43,7 @@ pub(crate) fn router_with_limits(
         None,
         restart::none(),
         Arc::new(PluginHost::load(&config.data)),
-        None,
+        Some(bus),
         "test",
     );
     (app, browser)
@@ -164,6 +168,8 @@ pub(super) fn router_with_browser(
         boot,
         audit,
         calls: server.recent_calls(),
+        operator: server.operator().clone(),
+        server: Arc::clone(&server),
         supervised: config.supervised,
         restart,
         terminal,
@@ -202,6 +208,37 @@ pub(super) fn router_with_browser(
         // call cards (same task store the Task API writes; loopback + local browser gate).
         .route("/api/local/tasks", get(local_tasks))
         .route("/api/local/tasks/:id", get(local_task_detail))
+        // Approvals: the device-local policy, the pending/recent lists and the page's single-use
+        // decision (`allow_once`/`deny`). The AI can never reach these routes.
+        .route("/api/local/approvals", get(operator::list_approvals))
+        .route(
+            "/api/local/approvals/policy",
+            get(operator::get_approval_policy).post(operator::post_approval_policy),
+        )
+        .route(
+            "/api/local/approvals/:id/decision",
+            post(operator::decide_approval),
+        )
+        // Operator control: one bounded snapshot and the pause/cancel/takeover/handback/end
+        // actions. All are loopback + same-origin local-page routes; no group route mirrors them.
+        .route("/api/local/operator", get(operator::operator_snapshot))
+        .route("/api/local/operator/pause", post(operator::operator_pause))
+        .route(
+            "/api/local/operator/calls/:trace/cancel",
+            post(operator::operator_cancel_call),
+        )
+        .route(
+            "/api/local/operator/tasks/:id/takeover",
+            post(operator::operator_takeover),
+        )
+        .route(
+            "/api/local/operator/tasks/:id/handback",
+            post(operator::operator_handback),
+        )
+        .route(
+            "/api/local/operator/tasks/:id/end",
+            post(operator::operator_end),
+        )
         // This boot's journal window (local scope: this device's rows only).
         .route("/journal/read", get(journal_read_api))
         // The live activity journal, self scope (S3b): SSE in the page's preserved wire.

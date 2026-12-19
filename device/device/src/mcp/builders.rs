@@ -80,6 +80,7 @@ impl DeviceServer {
             revocations: crate::revocations::shared(&config.data),
             session: new_session(),
             calls: Arc::new(RecentCalls::new()),
+            operator: crate::operator::OperatorState::load(&config.data),
         }
     }
 

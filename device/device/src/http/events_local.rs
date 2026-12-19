@@ -9,17 +9,38 @@
 
 use super::*;
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::body::Body;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderValue, Request, StatusCode};
 use axum::response::Response;
+use futures_util::Stream;
 
 use crate::entry::events::fleet::EventViewer;
 use crate::entry::events::hub::local_fleet;
 use crate::entry::events::{self, EventsRefusal, FleetCursor};
 use crate::entry::stream::ViewerCaps;
+
+/// The `/events` SSE body with this connection's page-presence lease attached. The guard is held
+/// for the lifetime of the response body: when the client disconnects (or the stream ends) the
+/// stream is dropped, the lease drops, and the last viewer closing cancels pending approvals as
+/// `page_closed`. Presence is derived from these live connections; there is no heartbeat route.
+struct PresenceStream {
+    inner: axum::body::BodyDataStream,
+    _guard: Option<crate::operator::presence::PageViewerGuard>,
+}
+
+impl Stream for PresenceStream {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
 
 /// `GET /events` on the local entry: the device's own journal, self scope, no credential.
 pub(super) async fn events_local_stream(
@@ -44,7 +65,23 @@ pub(super) async fn events_local_stream(
     );
     let fleet = local_fleet(bus, self_device);
     match events::serve_viewer(fleet, EventViewer::local(), cursor, &caps) {
-        Ok(response) => response,
+        Ok(mut response) => {
+            // One active local `/events` connection is one page viewer. The lease lives exactly
+            // as long as the response body, so a page closes → the last lease drops → pending
+            // approvals cancel (`page_closed`) and new approval-requiring calls answer
+            // `approval_unavailable` until a page reconnects.
+            let guard = app
+                .server
+                .operator()
+                .enter_page_viewer(app.audit.clone(), app.bus.clone());
+            let body = std::mem::take(response.body_mut());
+            let stream = PresenceStream {
+                inner: body.into_data_stream(),
+                _guard: Some(guard),
+            };
+            *response.body_mut() = Body::from_stream(stream);
+            response
+        }
         Err(EventsRefusal::Capacity) => local_capacity_refusal(),
     }
 }

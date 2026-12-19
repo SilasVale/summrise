@@ -155,6 +155,21 @@ impl PtyRegistry {
             .map(|session| session.holder.clone())
     }
 
+    /// Transfer a live session to another holder (operator takeover → `Holder::panel()`, handback
+    /// → the AI holder). Answers `false` when the id is not live; the caller rolls back its own
+    /// transfers on failure. This is the session-holder half of an atomic handover: the task
+    /// store's `handover_task`/`handback_task` is the other half.
+    pub fn set_holder(&self, id: &SessionId, holder: &Holder) -> bool {
+        let mut sessions = lock(&self.sessions);
+        match sessions.get_mut(id) {
+            Some(session) => {
+                session.holder = holder.clone();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The task id a live session was created under, when it was created under one.
     #[allow(dead_code)]
     pub fn task_of(&self, id: &SessionId) -> Option<String> {

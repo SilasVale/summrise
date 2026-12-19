@@ -24,7 +24,7 @@
 
 use serde_json::{json, Map, Value};
 use summrise_core::registry as core_registry;
-use summrise_core::task::{TaskOrigin, MAX_TASK_SESSIONS};
+use summrise_core::task::{TaskOrigin, TaskState, MAX_TASK_SESSIONS};
 use summrise_core::{
     may_operate_session, ClientAttribution, Holder, HolderKind, SessionRef, TaskId, TxnId,
     TxnPolicy, WORKING_TXN_ARG,
@@ -397,11 +397,19 @@ impl DeviceServer {
                             false,
                         ));
                     }
-                    return Err(ScopeRefusal::session_not_owned(
-                        name,
-                        session.as_ref().map(SessionRef::as_str).unwrap_or(""),
-                        Some(task_id.clone()),
-                    ));
+                    // F3a: the operator's own doors may operate a paused task's sessions — pause
+                    // is the operator's state and page calls are exempt from it. Handed-over tasks
+                    // are already covered by `effective_holder == panel`; the former AI owner of
+                    // a handed-over task was refused above.
+                    let operator_on_paused =
+                        task.paused && task.state == TaskState::Running && holder.is_owner_door();
+                    if !operator_on_paused {
+                        return Err(ScopeRefusal::session_not_owned(
+                            name,
+                            session.as_ref().map(SessionRef::as_str).unwrap_or(""),
+                            Some(task_id.clone()),
+                        ));
+                    }
                 }
                 task_owned_by_caller = true;
             }
@@ -483,17 +491,27 @@ impl DeviceServer {
                     if !matches!(input.meta.plan_step, PlanStepMeta::Absent) {
                         return Err(ScopeRefusal::no_plan_step(name));
                     }
-                    return self.resolve_txn(name, input.arguments, holder).map_err(
-                        |(kind, message)| ScopeRefusal {
-                            kind,
-                            message,
-                            data: None,
-                            task_id: None,
-                            plan_step: None,
-                            counted: None,
-                            carried: None,
-                        },
-                    );
+                    // F3b: only the legacy transaction's own holder rides it. A session txn the
+                    // former AI owner began must not block the task's effective holder (the
+                    // operator after handover): that holder continues on the task context below
+                    // instead of being routed through legacy txn ownership.
+                    let rides_legacy = legacy_session_txn
+                        .as_ref()
+                        .and_then(|txn_id| self.txns.get(txn_id))
+                        .is_some_and(|txn| txn.by() == holder);
+                    if rides_legacy {
+                        return self.resolve_txn(name, input.arguments, holder).map_err(
+                            |(kind, message)| ScopeRefusal {
+                                kind,
+                                message,
+                                data: None,
+                                task_id: None,
+                                plan_step: None,
+                                counted: None,
+                                carried: None,
+                            },
+                        );
+                    }
                 }
                 if let Some(txn_id) = &explicit_legacy {
                     match self.txns.get(txn_id) {

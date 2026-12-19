@@ -4,6 +4,25 @@ pub(crate) const TOKEN: [u8; 32] = [0x6b; 32];
 pub(crate) fn token_hex() -> String {
     TOKEN.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+/// Write the fixture's device-local approval policy with no `ask_tools`, so tests about unrelated
+/// capabilities can call `files.write`/`runs.exec`/`terminal.write` without a local page deciding
+/// each one. Approval tests use [`approval_server`] (no policy file: the real defaults) or write
+/// their own policy explicitly.
+pub(crate) fn relax_approval_policy(data: &std::path::Path) {
+    let _ = fs::write(
+        data.join("approval-policy.json"),
+        serde_json::json!({
+            "v": 1,
+            "revision": 1,
+            "updated_at_ms": 1,
+            "default": { "ask_tools": [], "browser_actions": "allow" },
+            "clients": {}
+        })
+        .to_string(),
+    );
+}
+
 pub(crate) struct Device {
     pub(crate) mcp_url: String,
     pub(crate) config: Config,
@@ -39,6 +58,7 @@ pub(crate) async fn start_with_limits_and_shared(
     if let Some(shared) = &files_shared_root {
         fs::create_dir_all(shared).expect("the shared fixture directory is creatable");
     }
+    relax_approval_policy(&data);
     let token_file = dir.join("token");
     fs::write(&token_file, token_hex()).expect("the token fixture is written");
 
@@ -94,6 +114,43 @@ pub(crate) fn console_server(label: &str) -> (DeviceServer, Config, TempDir) {
     for path in [&install, &data, &files_root] {
         fs::create_dir_all(path).expect("the fixture directory is creatable");
     }
+    relax_approval_policy(&data);
+    let config = Config {
+        install,
+        data,
+        port: 0,
+        token_file: dir.join("token"),
+        files_root,
+        files_shared_root: None,
+        release_version: None,
+        release_sha: None,
+        release_channel: None,
+        supervised: false,
+        hub_origin: None,
+        mesh_broker: None,
+        mesh_relay: None,
+        mesh_stun: None,
+        mesh_broker_pin: None,
+        mesh_broker_pin_next: None,
+        mesh_broker_allow_insecure: false,
+        role: crate::config::RoleConfig::default(),
+    };
+    let server = DeviceServer::new(&config, terminal::Limits::default());
+    (server, config, dir)
+}
+
+/// Like [`console_server`] but with the real device-local approval defaults (no policy file): a
+/// call to a default `ask_tools` tool creates a pending approval, or answers
+/// `approval_unavailable` immediately when no local page is connected. Approval/operator tests
+/// boot through this so they exercise the shipped default policy.
+pub(crate) fn approval_server(label: &str) -> (DeviceServer, Config, TempDir) {
+    let dir = TempDir::new(label);
+    let install = dir.join("install");
+    let data = dir.join("data");
+    let files_root = dir.join("workspace");
+    for path in [&install, &data, &files_root] {
+        fs::create_dir_all(path).expect("the fixture directory is creatable");
+    }
     let config = Config {
         install,
         data,
@@ -128,6 +185,7 @@ pub(crate) fn restart_server(
     for path in [&install, &data, &files_root] {
         fs::create_dir_all(path).expect("the fixture directory is creatable");
     }
+    relax_approval_policy(&data);
     let config = Config {
         install,
         data,

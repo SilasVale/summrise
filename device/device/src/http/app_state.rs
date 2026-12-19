@@ -50,6 +50,12 @@ pub(crate) struct AppState {
     /// The bounded recent-call action-card ring, shared with the MCP service: the task read
     /// endpoint serves these cards from the same calls the journal/audit saw.
     pub(super) calls: Arc<crate::mcp::RecentCalls>,
+    /// Local operator control (approval policy/pending, pause, take-over, in-flight calls,
+    /// presence), shared with the one `DeviceServer` the MCP service serves.
+    pub(super) operator: Arc<crate::operator::OperatorState>,
+    /// The one `DeviceServer` this boot serves: the operator routes read handover/pause/cancel
+    /// snapshots from it and run takeover/handback/end against the same registries as MCP calls.
+    pub(super) server: Arc<crate::mcp::DeviceServer>,
     /// The live terminal sessions, shared with the MCP service: the panel lists the same sessions an
     /// MCP client created, because they are the same machine's terminals.
     pub(super) terminal: Arc<terminal::PtyRegistry>,

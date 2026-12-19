@@ -46,6 +46,7 @@ mod group_hostless;
 mod journal_read;
 mod local_entry;
 mod local_mcp;
+mod operator;
 #[cfg(test)]
 mod loopback;
 mod panel_audit;
@@ -745,6 +746,12 @@ mod tests {
 
             /// An `AppState` sharing this fixture's registry, so `txn_facts` can be read directly.
             fn app_state(&self) -> AppState {
+                let operator =
+                    crate::operator::OperatorState::load(&self.fixture.config.data);
+                let server = Arc::new(crate::mcp::DeviceServer::new(
+                    &self.fixture.config,
+                    terminal::Limits::default(),
+                ));
                 AppState {
                     token: None,
                     store: self.fixture.store.clone(),
@@ -758,6 +765,8 @@ mod tests {
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&self.fixture.config.data)),
                     calls: Arc::new(crate::mcp::RecentCalls::new()),
+                    operator,
+                    server,
                     supervised: false,
                     restart: restart::none(),
                     terminal: self.terminal.clone(),
@@ -2213,6 +2222,11 @@ mod tests {
             fn new(label: &str) -> Self {
                 let fixture = fixture(label, None);
                 fixture.store.save(&fixture.store.initial()).unwrap();
+                let operator = crate::operator::OperatorState::load(&fixture.config.data);
+                let server = Arc::new(crate::mcp::DeviceServer::new(
+                    &fixture.config,
+                    terminal::Limits::default(),
+                ));
                 let app = Arc::new(AppState {
                     token: None,
                     store: fixture.store.clone(),
@@ -2226,6 +2240,8 @@ mod tests {
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&fixture.config.data)),
                     calls: Arc::new(crate::mcp::RecentCalls::new()),
+                    operator,
+                    server,
                     supervised: false,
                     restart: restart::none(),
                     terminal: Arc::new(terminal::PtyRegistry::new(

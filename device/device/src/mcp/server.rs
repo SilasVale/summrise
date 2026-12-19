@@ -38,6 +38,9 @@ pub(crate) struct DeviceServer {
     pub(super) session: super::session::SessionHandle,
     /// The bounded recent-call ring the task read endpoint serves.
     pub(super) calls: Arc<super::action_card::RecentCalls>,
+    /// Local operator control: approval policy/pending, pause flags, in-flight cancellation,
+    /// handover records and page presence. Boot-scoped; shared with the local page routes.
+    pub(super) operator: Arc<crate::operator::OperatorState>,
 }
 
 impl Clone for DeviceServer {
@@ -66,6 +69,7 @@ impl Clone for DeviceServer {
             revocations: Arc::clone(&self.revocations),
             session: super::session::new_session(),
             calls: Arc::clone(&self.calls),
+            operator: Arc::clone(&self.operator),
         }
     }
 }

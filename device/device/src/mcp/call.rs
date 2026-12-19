@@ -160,6 +160,11 @@ impl DeviceServer {
             Some(trace) if !trace.is_empty() => trace.to_owned(),
             _ => format!("call-{id}"),
         };
+        // One cancellation control for the whole call: a caller-provided control (mesh channel
+        // close, direct target deadline), or one bounded only by the request's own lifetime. Raw
+        // doors pass `None`. Every gate and the capability observe the same first reason.
+        let control = control.unwrap_or_else(|| CallControl::new(u64::MAX));
+        let call_deadline_ms = Some(control.deadline_ms());
         let subject = caller.subject();
         let scope_subject = subject.clone();
         // O9: the audit identity, derived once from the authenticated caller. `token_id` keeps its
@@ -343,6 +348,27 @@ impl DeviceServer {
                 .map(|task| TaskCallGuard::new(&self.txns, &task.txn))
         };
         self.record_card_start(&call_audit, args_summary, window.clone(), now_ms);
+        // D9/D10: every dispatched call is registered in the in-flight table with its control, so
+        // operator cancel, a take-over drain and a connection close can cancel it (and wait for
+        // its audit end). The guard removes the entry and signals drain waiters on drop.
+        let mut in_flight_sessions: Vec<String> = Vec::new();
+        if let Some(session) = resolution.session.as_ref() {
+            in_flight_sessions.push(session.as_str().to_owned());
+        }
+        if let Some(session) = named_session.as_ref() {
+            if !in_flight_sessions.contains(session) {
+                in_flight_sessions.push(session.clone());
+            }
+        }
+        let _call_guard = self.operator.calls.register(
+            &trace,
+            name,
+            resolution.task.as_ref().map(|task| task.id.as_str()),
+            in_flight_sessions,
+            holder.kind.as_str(),
+            &control,
+            now_ms,
+        );
 
         // F1 + §4.2: a bare AI call's auto task is created only after the tool exists, the caller
         // is authorized for it, its arguments pass the declared schema, and the audit log is
@@ -352,9 +378,13 @@ impl DeviceServer {
         // still precedes every side effect and the `call.started`/`call.finished` pair stays
         // adjacent for the page and the journal.
         let mut auto_created: Option<TaskId> = None;
+        let mut auto_call_started = false;
+        let mut authorize_ask = false;
+        let mut approval_handled = false;
         let subject = if auto_task {
             let decision = self.evaluate_authorization(caller, name, now_ms);
-            if !matches!(decision, AuthDecision::Allow) {
+            authorize_ask = matches!(decision, AuthDecision::Ask(_));
+            if !matches!(decision, AuthDecision::Allow | AuthDecision::Ask(_)) {
                 let _started = self.publish_call_event(
                     "call.started",
                     &trace,
@@ -365,38 +395,98 @@ impl DeviceServer {
                     .deny_authorization(&call_audit, caller, &resolution, decision, subject)
                     .await;
             }
-            if !self.audit.can_append().await {
+            // 2. Pause gate: a bare AI call has no task yet, so only the device-wide pause can
+            //    refuse it here (task pause/handover is decided in scope resolution).
+            let subject = if self.operator.control.is_operator_paused() {
                 let _started = self.publish_call_event(
                     "call.started",
                     &trace,
                     subject.clone(),
                     Self::started_payload(&call_audit, None),
                 );
-                return self
-                    .refuse_unwritable_audit(&call_audit, None, subject, None)
-                    .await;
-            }
+                auto_call_started = true;
+                match self.pause_gate(&call_audit, &resolution, subject).await {
+                    Ok(subject) => subject,
+                    Err(answer) => return *answer,
+                }
+            } else {
+                subject
+            };
+            // 3. Schema validation before any approval or task.
             if let Err(message) = validate_tool_arguments(name, &arguments) {
-                let _started = self.publish_call_event(
-                    "call.started",
-                    &trace,
-                    subject.clone(),
-                    Self::started_payload(&call_audit, None),
-                );
-                let denial = self
-                    .deny(&call_audit, "deny", "arguments", None, None, subject)
-                    .await;
-                return *denial.into_answer(CallFailure::Arguments(message));
-            }
-            let created = match self.begin_auto_task(&scope_input, now_ms).await {
-                Ok(task) => task,
-                Err(refusal) => {
+                if !auto_call_started {
                     let _started = self.publish_call_event(
                         "call.started",
                         &trace,
                         subject.clone(),
                         Self::started_payload(&call_audit, None),
                     );
+                    auto_call_started = true;
+                }
+                let denial = self
+                    .deny(&call_audit, "deny", "arguments", None, None, subject)
+                    .await;
+                return *denial.into_answer(CallFailure::Arguments(message));
+            }
+            // 4. Audit preflight: no approval prompt or task when the log cannot record one.
+            if !self.audit.can_append().await {
+                if !auto_call_started {
+                    let _started = self.publish_call_event(
+                        "call.started",
+                        &trace,
+                        subject.clone(),
+                        Self::started_payload(&call_audit, None),
+                    );
+                    auto_call_started = true;
+                }
+                return self
+                    .refuse_unwritable_audit(&call_audit, None, subject, None)
+                    .await;
+            }
+            // 5. Approval policy: an Ask from authorization or the device-local `ask_tools` waits
+            //    for one local-page decision (or refuses) before the auto task exists.
+            let needs_approval = self.approval_needed(&call_audit, caller, authorize_ask);
+            let subject = if needs_approval {
+                if !auto_call_started {
+                    let _started = self.publish_call_event(
+                        "call.started",
+                        &trace,
+                        subject.clone(),
+                        Self::started_payload(&call_audit, None),
+                    );
+                    auto_call_started = true;
+                }
+                match self
+                    .policy_gate(
+                        &call_audit,
+                        caller,
+                        &resolution,
+                        &arguments,
+                        subject,
+                        &control,
+                        call_deadline_ms,
+                        authorize_ask,
+                    )
+                    .await
+                {
+                    Ok(subject) => subject,
+                    Err(answer) => return *answer,
+                }
+            } else {
+                subject
+            };
+            approval_handled = true;
+            let created = match self.begin_auto_task(&scope_input, now_ms).await {
+                Ok(task) => task,
+                Err(refusal) => {
+                    if !auto_call_started {
+                        let _started = self.publish_call_event(
+                            "call.started",
+                            &trace,
+                            subject.clone(),
+                            Self::started_payload(&call_audit, None),
+                        );
+                    }
                     let denial = self
                         .deny(
                             &call_audit,
@@ -416,6 +506,7 @@ impl DeviceServer {
             };
             let task = self.adopt_auto_task(&scope_input, created);
             auto_created = Some(task.id.clone());
+            self.operator.calls.set_task(&trace, task.id.as_str());
             task_guard = Some(TaskCallGuard::new(&self.txns, &task.txn));
             resolution.task = Some(task.clone());
             resolution.auto_task = false;
@@ -436,11 +527,21 @@ impl DeviceServer {
                 subject.clone(),
                 Self::started_payload(&call_audit, resolution.carried.as_ref()),
             );
+            // Pause gate (page/operator calls exempt): device-wide `operator_paused`; a task-level
+            // pause/handover refusal was already decided in scope resolution.
+            let subject = match self.pause_gate(&call_audit, &resolution, subject).await {
+                Ok(subject) => subject,
+                Err(answer) => return *answer,
+            };
+            // Authorization: Deny refuses; Ask proceeds to the approval policy gate below.
             match self
                 .authorize_gate(&call_audit, caller, &resolution, now_ms, subject)
                 .await
             {
-                Ok(subject) => subject,
+                Ok((subject, ask)) => {
+                    authorize_ask = ask;
+                    subject
+                }
                 Err(answer) => return *answer,
             }
         };
@@ -462,6 +563,30 @@ impl DeviceServer {
         {
             arguments.remove(WORKING_TXN_ARG);
         }
+        // Approval policy gate (§6): after admission and the internal txn argument is stripped,
+        // the exact effective arguments are fixed. A call whose authorization did not refuse it
+        // either passes or waits for one local-page decision. Page/operator calls are exempt; an
+        // auto-task call already ran this gate above (before its task existed).
+        let subject = if approval_handled {
+            subject
+        } else {
+            match self
+                .policy_gate(
+                    &call_audit,
+                    caller,
+                    &resolution,
+                    &arguments,
+                    subject,
+                    &control,
+                    call_deadline_ms,
+                    authorize_ask,
+                )
+                .await
+            {
+                Ok(subject) => subject,
+                Err(answer) => return *answer,
+            }
+        };
         // The purpose `txn.begin`'s live event carries is the caller's claim; the capability's
         // answer holds the id and the snapshot, not the purpose. Capture it before dispatch.
         let purpose = (name == "txn.begin")
@@ -509,12 +634,17 @@ impl DeviceServer {
                     payload,
                 );
             }
-            let _started = self.publish_call_event(
-                "call.started",
-                &trace,
-                subject.clone(),
-                Self::started_payload(&call_audit, resolution.carried.as_ref()),
-            );
+            // An approval-waiting bare call published `call.started` before its approval rows;
+            // every other bare call publishes it here, right after `task.started` and the audit
+            // begin line (F1: the started half stays the newest row before dispatch).
+            if !auto_call_started {
+                let _started = self.publish_call_event(
+                    "call.started",
+                    &trace,
+                    subject.clone(),
+                    Self::started_payload(&call_audit, resolution.carried.as_ref()),
+                );
+            }
         }
 
         let session = admitted
@@ -528,21 +658,66 @@ impl DeviceServer {
             .as_ref()
             .and_then(|id| self.txns.get(id))
             .and_then(|txn| txn.work_session().map(|id| id.as_str().to_owned()));
-        let task_id = resolution.task.as_ref().map(|task| &task.id);
-        let result = self
-            .invoke(
+        let browser_close_target: Option<String> = if name == "browser.close" {
+            arguments
+                .get("target")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        // Drop-guard before dispatch (D9): a caller that disconnected, cancelled or hit its
+        // deadline after the gates gets a structured cancelled refusal and the capability is
+        // never invoked. A pre-dispatch cancellation rolls back a just-created auto task.
+        let result = if let Some(reason) = control.reason() {
+            if let Some(auto_id) = auto_created.take() {
+                self.txns.discard_auto_task(&auto_id);
+                clear_current(
+                    call_audit.session_handle.as_ref(),
+                    &holder,
+                    &auto_id,
+                    &self.txns,
+                );
+                call_audit.task_id = None;
+                call_audit.plan_step = None;
+                call_audit.step_title = None;
+            }
+            let kind = if matches!(reason, crate::remote::CancelReason::Deadline) {
+                "timeout"
+            } else {
+                "cancelled"
+            };
+            Err(ToolError::Declined {
+                kind,
+                message: format!(
+                    "{name}: the call was cancelled before dispatch; nothing ran ({})",
+                    reason.cause()
+                ),
+                data: Some(json!({
+                    "code": reason.code(),
+                    "cause": reason.cause(),
+                    "cancelled": true,
+                    "may_have_run": false,
+                    "state": "cancelled",
+                    "tool": name,
+                    "call": trace,
+                })),
+            })
+        } else {
+            self.invoke(
                 name,
                 arguments,
                 &holder,
                 session.clone(),
                 work_session,
-                task_id,
+                resolution.task.as_ref().map(|task| &task.id),
                 client.as_ref(),
                 &trace,
                 subject.as_ref(),
-                control.as_ref(),
+                Some(&control),
             )
-            .await;
+            .await
+        };
         if let Some(task_id) = auto_created.as_ref() {
             // Schema validation caught every declared argument shape; a capability can still
             // reject a semantic argument and answer `ToolError::Arguments`. Drop the auto task on
@@ -559,6 +734,36 @@ impl DeviceServer {
                 call_audit.task_id = None;
                 call_audit.plan_step = None;
                 call_audit.step_title = None;
+            }
+        }
+        // A browser page the AI closes stops being an open session of its task; the task keeps
+        // the closed record and the journal gets the matching `task.session` closed row.
+        if result.is_ok() {
+            if let (Some(target), Some(task)) =
+                (browser_close_target.as_deref(), resolution.task.as_ref())
+            {
+                let session_id = format!("browser:{target}");
+                if let Some((closed_task, opened)) = self
+                    .txns
+                    .close_task_session(&SessionRef::new(session_id.as_str()))
+                {
+                    let _ = super::publish_task_event(
+                        self.bus.as_deref(),
+                        "task.session",
+                        subject.as_ref(),
+                        Some(&trace),
+                        json!({
+                            "task_id": closed_task.as_str(),
+                            "state": "closed",
+                            "session_id": session_id,
+                            "kind": "browser",
+                            "tool": "browser.close",
+                            "started_at_ms": opened.started_at_ms,
+                            "call": trace,
+                        }),
+                    );
+                }
+                let _ = task;
             }
         }
         let _ = task_guard;
@@ -673,20 +878,10 @@ impl DeviceServer {
                     .await;
                 denial.into_answer(CallFailure::Denied(detail))
             }
-            AuthDecision::Ask(prompt) => {
-                let denial = self
-                    .deny(
-                        audit,
-                        "ask",
-                        "approval_required",
-                        resolution.counted.as_ref(),
-                        resolution.carried.as_ref(),
-                        subject,
-                    )
-                    .await;
-                let prompt = Self::approval_prompt(caller, prompt);
-                denial.into_answer(CallFailure::Approval(prompt))
-            }
+            // `Ask` never reaches this denial builder: it is forwarded to the approval policy
+            // gate (`policy_gate`), which creates a pending approval or answers
+            // `approval_unavailable` / `approval_denied` / ... — never the legacy `-32002`.
+            AuthDecision::Ask(_) => unreachable!("Ask is decided by the approval gate"),
         }
     }
 
@@ -700,14 +895,17 @@ impl DeviceServer {
         resolution: &TxnResolution,
         now_ms: i64,
         subject: Option<Value>,
-    ) -> Result<Option<Value>, Box<GateAnswer>> {
+    ) -> Result<(Option<Value>, bool), Box<GateAnswer>> {
         let decision = self.evaluate_authorization(caller, audit.name, now_ms);
-        if matches!(decision, AuthDecision::Allow) {
-            Ok(subject)
-        } else {
-            Err(self
+        match decision {
+            AuthDecision::Allow => Ok((subject, false)),
+            // Authorization asks a human; whether that ask waits for the local page (or is
+            // answered by standing consent) is the approval policy gate's decision, made after
+            // admission with the exact effective arguments.
+            AuthDecision::Ask(_) => Ok((subject, true)),
+            AuthDecision::Unknown | AuthDecision::Denied(_) => Err(self
                 .deny_authorization(audit, caller, resolution, decision, subject)
-                .await)
+                .await),
         }
     }
 
@@ -1033,7 +1231,7 @@ impl DeviceServer {
     }
 
     /// Write the refusal pair for a call that never reached its capability.
-    async fn deny(
+    pub(super) async fn deny(
         &self,
         audit: &CallAudit<'_>,
         decision: &str,

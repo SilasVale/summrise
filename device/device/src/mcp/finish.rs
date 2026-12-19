@@ -139,6 +139,7 @@ impl DeviceServer {
                 // Task binding side effects: `task.begin` makes the new task the connection's /
                 // holder's current task; `task.end` clears it; a task-bound terminal session is
                 // attached (created) or closed on the task and announced as `task.session`.
+                let mut attached_browser: Option<String> = None;
                 match name {
                     "task.begin" => {
                         // A key replay returns the current record: bind only a running task this
@@ -168,6 +169,53 @@ impl DeviceServer {
                                 task_id,
                                 &self.txns,
                             );
+                        }
+                        // Browser pages close on task end (contract §3/D9); terminals and runs
+                        // stay live for operator cleanup. Each closed browser session is announced.
+                        let task_id = audit
+                            .task_id
+                            .as_ref()
+                            .or_else(|| resolution.task.as_ref().map(|task| &task.id))
+                            .cloned();
+                        if let Some(task_id) = task_id {
+                            let targets: Vec<String> = self
+                                .txns
+                                .task(&task_id)
+                                .map(|task| {
+                                    task.sessions
+                                        .values()
+                                        .filter(|session| {
+                                            session.kind == "browser" && session.state == "open"
+                                        })
+                                        .map(|session| session.id.clone())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            for session_id in targets {
+                                if let Some(target) = session_id.strip_prefix("browser:") {
+                                    let _ = self.browser.close(target).await;
+                                }
+                                if let Some((closed_task, opened)) = self
+                                    .txns
+                                    .close_task_session(&SessionRef::new(session_id.as_str()))
+                                {
+                                    let _ = super::publish_task_event(
+                                        self.bus.as_deref(),
+                                        "task.session",
+                                        subject.as_ref(),
+                                        Some(trace),
+                                        json!({
+                                            "task_id": closed_task.as_str(),
+                                            "state": "closed",
+                                            "session_id": session_id,
+                                            "kind": "browser",
+                                            "tool": "task.end",
+                                            "started_at_ms": opened.started_at_ms,
+                                            "call": trace,
+                                        }),
+                                    );
+                                }
+                            }
                         }
                     }
                     "terminal.create" => {
@@ -214,6 +262,52 @@ impl DeviceServer {
                             }
                         }
                     }
+                    "browser.open" => {
+                        if let Some(task) = resolution.task.as_ref() {
+                            let target = serde_json::from_str::<Value>(&text)
+                                .ok()
+                                .and_then(|answer| {
+                                    answer.get("target").and_then(|target| {
+                                        target
+                                            .as_str()
+                                            .or_else(|| target.get("id").and_then(Value::as_str))
+                                            .map(str::to_owned)
+                                    })
+                                });
+                            if let Some(target) = target {
+                                let session_id = format!("browser:{target}");
+                                if self
+                                    .txns
+                                    .attach_session(
+                                        &task.id,
+                                        &SessionRef::new(session_id.as_str()),
+                                        "browser",
+                                        "browser.open",
+                                        audit.holder,
+                                        now_ms,
+                                    )
+                                    .is_ok()
+                                {
+                                    let _ = super::publish_task_event(
+                                        self.bus.as_deref(),
+                                        "task.session",
+                                        subject.as_ref(),
+                                        Some(trace),
+                                        json!({
+                                            "task_id": task.id.as_str(),
+                                            "state": "open",
+                                            "session_id": session_id,
+                                            "kind": "browser",
+                                            "tool": "browser.open",
+                                            "started_at_ms": now_ms,
+                                            "call": trace,
+                                        }),
+                                    );
+                                    attached_browser = Some(target);
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 let payload =
@@ -226,11 +320,19 @@ impl DeviceServer {
                     duration_ms,
                     CardFinish {
                         task_id: answer_task.or_else(|| audit.task_id.clone()),
-                        session_id: attached_create.clone().or(created_session.clone()),
+                        session_id: attached_create
+                            .clone()
+                            .or(attached_browser.clone())
+                            .or(created_session.clone()),
                         window: attached_create
                             .as_ref()
                             .or(created_session.as_ref())
-                            .map(|id| format!("terminal:{id}")),
+                            .map(|id| format!("terminal:{id}"))
+                            .or_else(|| {
+                                attached_browser
+                                    .as_ref()
+                                    .map(|target| format!("browser:{target}"))
+                            }),
                         ..Default::default()
                     },
                 );
@@ -239,6 +341,88 @@ impl DeviceServer {
                     Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
                     seq,
                 )
+            }
+            // D9: a call stopped by the caller's deadline or disconnect is not a permission
+            // refusal. Its audit end row carries `cancelled`/`timeout`, the refusal limiter is
+            // untouched, and the journal gets `call.finished` with `state: "cancelled"` (never
+            // `call.denied`; nothing is invoked after the drop guard).
+            Err(ToolError::Declined {
+                kind,
+                message,
+                data,
+            }) if matches!(kind, "cancelled" | "timeout") => {
+                let mut end_identity = audit.audit_identity();
+                if end_identity.session.is_none() {
+                    end_identity.session = session;
+                }
+                self.audit_end_enriched(
+                    id,
+                    false,
+                    Some(kind),
+                    arrival,
+                    peer,
+                    token_id,
+                    None,
+                    None,
+                    resolution.carried.as_ref(),
+                    &end_identity,
+                    duration_ms,
+                    result_word(Some(kind)),
+                )
+                .await;
+                let cause = data
+                    .as_ref()
+                    .and_then(|data| data.get("cause"))
+                    .and_then(Value::as_str);
+                let may_have_run = data
+                    .as_ref()
+                    .and_then(|data| data.get("may_have_run"))
+                    .and_then(Value::as_bool);
+                let mut payload = json!({
+                    "tool": audit.name,
+                    "door": audit.arrival.as_str(),
+                    "ok": false,
+                    "state": "cancelled",
+                    "error_kind": kind,
+                    "title": audit.title,
+                    "row_kind": row_kind_name(RowKind::of_row(
+                        audit.name,
+                        audit.action,
+                        "call.finished"
+                    )),
+                });
+                Self::add_attribution(&mut payload, audit, resolution.carried.as_ref());
+                if let Some(cause) = cause {
+                    payload["cause"] = json!(cause);
+                }
+                if let Some(may_have_run) = may_have_run {
+                    payload["may_have_run"] = json!(may_have_run);
+                }
+                self.finish_card(
+                    audit,
+                    "cancelled",
+                    false,
+                    Some(kind),
+                    duration_ms,
+                    CardFinish {
+                        task_id: audit.task_id.clone(),
+                        session_id: audit.identity.session.map(str::to_owned),
+                        ..Default::default()
+                    },
+                );
+                let seq = self.publish_call_event("call.finished", trace, subject, payload);
+                let data = data.unwrap_or_else(|| {
+                    json!({
+                        "code": kind,
+                        "cause": if kind == "timeout" { "deadline" } else { "cancelled" },
+                        "cancelled": true,
+                        "may_have_run": false,
+                        "state": "cancelled",
+                        "tool": audit.name,
+                        "call": trace,
+                    })
+                });
+                (Err(CallFailure::RefusedNamed(message, data)), seq)
             }
             Err(ToolError::Declined {
                 kind,
@@ -581,6 +765,7 @@ fn result_word(error_kind: Option<&str>) -> &'static str {
     match error_kind {
         None => "ok",
         Some("arguments" | "internal" | "executed_failure" | "timeout") => "error",
+        Some("cancelled") => "refused",
         Some(_) => "refused",
     }
 }
