@@ -19,6 +19,18 @@
 //!
 //! Shaping runs after the capability returned and before the answer is assembled: capabilities,
 //! audit rows and action cards see the same arguments and facts as before.
+//!
+//! **AI DOORS ONLY.** Shaping is applied when the caller is an AI client ([`Caller::Owner`] on
+//! `/mcp`, or a fleet-token holder on `/mcp/all`); the local page's `/api/local/mcp` and every
+//! legacy page/grant/principal door receive the raw capability answer exactly as before, so the
+//! operator page's Screen/Browser capture and Files open/save keep their legacy single-text-block
+//! shape and full-file reads.
+//!
+//! **TRANSPORT-AWARE CAPS.** `/mcp/all` answers ride one 1 MiB mesh frame, so the group door has
+//! its own safe ceilings (see [`GROUP_TEXT_MAX_BYTES`], [`GROUP_BASE64_MAX_BYTES`] and
+//! [`GROUP_TERMINAL_MAX_BYTES`]): default pages fit, explicit pages are clamped, `full` image
+//! captures are refused with a clear tool error, and every `next` hint points at a request that
+//! can actually cross the frame.
 
 use std::io::Cursor;
 
@@ -31,6 +43,29 @@ use summrise_core::capabilities::{
 };
 
 use super::{ToolError, BASE64};
+
+/// Which AI transport carries the shaped answer; the group door has stricter ceilings because
+/// its answer must fit one 1 MiB mesh frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    /// The local `/mcp` door (install token): no mesh frame bounds the answer.
+    Local,
+    /// The group `/mcp/all` door (fleet token): the target's answer rides one 1 MiB mesh frame.
+    Group,
+}
+
+/// Explicit text-page ceiling on the group door: 128 KiB raw is at most 768 KiB when every byte
+/// is JSON-escaped (6x worst case, `\u0000`), leaving the envelope inside the 1 MiB frame.
+pub(crate) const GROUP_TEXT_MAX_BYTES: usize = 128 * 1024;
+/// Explicit base64-page ceiling on the group door: base64 has no JSON escapes, so 640 KiB
+/// encoded stays ~640 KiB on the wire (the raw page is 480 KiB).
+pub(crate) const GROUP_BASE64_MAX_BYTES: usize = 640 * 1024;
+/// `terminal.read` page ceiling on the group door: the answer carries both a text `data` view
+/// (at most 6x escaped) and a base64 copy, so 96 KiB raw is at most ~704 KiB on the wire.
+pub(crate) const GROUP_TERMINAL_MAX_BYTES: usize = 96 * 1024;
+
+const GROUP_NOTE: &str =
+    "this page is sized for /mcp/all, whose answers ride one 1 MiB group mesh frame; larger pages and full-size captures are available on the target's local /mcp door";
 
 /// The shaped answer a capability call hands to the finish path.
 pub(crate) struct CapabilityAnswer {
@@ -68,7 +103,6 @@ pub(crate) enum Shaping {
     },
     RunsExec {
         max_output_bytes: Option<u64>,
-        base: Map<String, Value>,
     },
     TerminalRead {
         requested_cursor: u64,
@@ -112,6 +146,13 @@ pub(crate) fn take_shaping(
             validate_max(name, "max_bytes", max_bytes)?;
             let encoding_base64 =
                 arguments.get("encoding").and_then(Value::as_str) == Some("base64");
+            // One base64 quantum is four characters: a page smaller than four bytes could never
+            // carry a raw byte and would violate the "page fits max_bytes" promise.
+            if encoding_base64 && matches!(max_bytes, Some(cap) if cap < 4) {
+                return Err(ToolError::Arguments(format!(
+                    "{name}: `max_bytes` must be at least 4 when `encoding` is base64"
+                )));
+            }
             Ok(Shaping::FilesRead {
                 cursor,
                 max_bytes,
@@ -120,13 +161,9 @@ pub(crate) fn take_shaping(
             })
         }
         "runs.exec" => {
-            let base = arguments.clone();
             let max_output_bytes = take_u64(arguments, "max_output_bytes", name)?;
             validate_max(name, "max_output_bytes", max_output_bytes)?;
-            Ok(Shaping::RunsExec {
-                max_output_bytes,
-                base,
-            })
+            Ok(Shaping::RunsExec { max_output_bytes })
         }
         "terminal.read" => {
             let base = arguments.clone();
@@ -153,12 +190,15 @@ pub(crate) fn shape(
     name: &str,
     shaping: Shaping,
     result: Result<String, ToolError>,
+    transport: Transport,
 ) -> Result<CapabilityAnswer, ToolError> {
     match result {
-        Err(error) => Err(shape_error(name, shaping, error)),
+        Err(error) => Err(shape_error(name, shaping, error, transport)),
         Ok(text) => match shaping {
             Shaping::None => Ok(CapabilityAnswer::plain(text)),
-            Shaping::Image { full, format, base } => shape_image(name, full, format, &base, &text),
+            Shaping::Image { full, format, base } => {
+                shape_image(name, full, format, &base, &text, transport)
+            }
             Shaping::FilesRead {
                 cursor,
                 max_bytes,
@@ -171,11 +211,11 @@ pub(crate) fn shape(
                 encoding_base64,
                 &base,
                 text,
+                transport,
             )),
-            Shaping::RunsExec {
-                max_output_bytes,
-                base,
-            } => Ok(shape_runs_exec(name, max_output_bytes, &base, text)),
+            Shaping::RunsExec { max_output_bytes } => {
+                Ok(shape_runs_exec(name, max_output_bytes, text, transport))
+            }
             Shaping::TerminalRead {
                 requested_cursor,
                 explicit_limit,
@@ -186,9 +226,10 @@ pub(crate) fn shape(
                 explicit_limit,
                 &base,
                 text,
+                transport,
             )),
             Shaping::BrowserEval { max_bytes, base } => {
-                Ok(shape_browser_eval(name, max_bytes, &base, text))
+                Ok(shape_browser_eval(name, max_bytes, &base, text, transport))
             }
         },
     }
@@ -269,7 +310,16 @@ fn shape_image(
     format: ImageFormat,
     base: &Map<String, Value>,
     text: &str,
+    transport: Transport,
 ) -> Result<CapabilityAnswer, ToolError> {
+    // A `full` capture can be up to 8 MiB, which cannot cross the 1 MiB group mesh frame. The
+    // group door refuses it up front (before the capture runs) with a clear tool error; this is
+    // the same refusal for any caller that reaches shaping directly.
+    if full && transport == Transport::Group {
+        return Err(ToolError::Refused(format!(
+            "{name}: full:true is not available through /mcp/all because the answer would exceed the 1 MiB group mesh frame; use the default capture or /mcp on the target machine for a full-size image"
+        )));
+    }
     let raw: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         Err(_) => return Ok(CapabilityAnswer::plain(text.to_owned())),
@@ -283,7 +333,9 @@ fn shape_image(
         .map_err(|_| ToolError::Internal(format!("{name}: the capture was not valid base64")))?;
     let fitted = fit_image(name, &png, full)?;
     let image_data = BASE64.encode(&fitted.bytes);
-    let next = if !full && fitted.scaled {
+    // `full` is not reachable over `/mcp/all`, so the group door never advertises a `full` next
+    // step; the default image fits the frame on its own and tells the caller why it was scaled.
+    let next = if !full && fitted.scaled && transport == Transport::Local {
         next_hint(name, base, "full", json!(true))
     } else {
         Value::Null
@@ -304,6 +356,11 @@ fn shape_image(
             "height": fitted.original_height,
             "bytes": fitted.original_bytes,
         });
+        if transport == Transport::Group {
+            metadata["note"] = json!(format!(
+                "{name}: {GROUP_NOTE}; the capture was scaled to fit the default 512 KiB / 1280 px cap"
+            ));
+        }
     }
     let metadata_text = metadata.to_string();
     match format {
@@ -322,6 +379,9 @@ fn shape_image(
             });
             if fitted.scaled {
                 body["original"] = metadata["original"].clone();
+            }
+            if let Some(note) = metadata.get("note") {
+                body["note"] = note.clone();
             }
             Ok(CapabilityAnswer::plain(body.to_string()))
         }
@@ -458,18 +518,28 @@ fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("the PNG header is unreadable ({error})"))?;
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
-    let info = reader
-        .next_frame(&mut buffer)
-        .map_err(|error| format!("the PNG frame is unreadable ({error})"))?;
-    let width = info.width;
-    let height = info.height;
+    // Guard the IHDR dimensions BEFORE `output_buffer_size()`/allocation: a few header bytes can
+    // declare a 20000x20000 image (1.6 GB), and trusting them first would allocate that much.
+    let (width, height) = {
+        let header = reader.info();
+        (header.width, header.height)
+    };
     if width == 0 || height == 0 {
         return Err("the PNG has no pixels".to_owned());
     }
     if (width as usize).saturating_mul(height as usize) > 40_000_000 {
         return Err("the PNG dimensions exceed the safe decode limit".to_owned());
     }
+    let output_bytes = reader.output_buffer_size();
+    if output_bytes > 40_000_000usize.saturating_mul(4) {
+        return Err("the PNG decode buffer exceeds the safe decode limit".to_owned());
+    }
+    let mut buffer = vec![0u8; output_bytes];
+    let info = reader
+        .next_frame(&mut buffer)
+        .map_err(|error| format!("the PNG frame is unreadable ({error})"))?;
+    let width = info.width;
+    let height = info.height;
     let raw = &buffer[..info.buffer_size()];
     let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
     match (info.color_type, info.bit_depth) {
@@ -604,33 +674,59 @@ fn shape_files_read(
     encoding_base64: bool,
     base: &Map<String, Value>,
     text: String,
+    transport: Transport,
 ) -> CapabilityAnswer {
-    let cap = max_bytes
+    let requested = max_bytes
         .map(|value| value as usize)
         .unwrap_or(OUTPUT_CAP_BYTES);
-    let requested_cursor = cursor as usize;
-    let next_metadata =
-        |cursor: u64, next_cursor: Option<u64>, bytes: usize, returned_bytes: usize| -> Value {
-            let next = next_cursor.map(|next| {
-                let mut arguments = base.clone();
-                arguments.insert("cursor".to_owned(), json!(next));
-                arguments.insert("max_bytes".to_owned(), json!(cap));
-                json!({ "tool": name, "arguments": Value::Object(arguments) })
-            });
-            let mut metadata = json!({
-                "truncated": next_cursor.is_some(),
-                "bytes": bytes,
-                "returned_bytes": returned_bytes,
-                "cursor": cursor,
-                "next_cursor": next_cursor,
-                "max_bytes": cap,
-                "next": next,
-            });
-            if encoding_base64 {
-                metadata["encoding"] = json!("base64");
-            }
-            metadata
+    // On `/mcp/all` an explicit larger page is clamped to the transport-safe ceiling; the
+    // metadata names the applied cap and a note explains why, so `next` always points at a
+    // request that can cross the 1 MiB group frame.
+    let (cap, clamped) = if transport == Transport::Group {
+        let ceiling = if encoding_base64 {
+            GROUP_BASE64_MAX_BYTES
+        } else {
+            GROUP_TEXT_MAX_BYTES
         };
+        (requested.min(ceiling), requested > ceiling)
+    } else {
+        (
+            requested.min(OUTPUT_MAX_BYTES),
+            requested > OUTPUT_MAX_BYTES,
+        )
+    };
+    let requested_cursor = cursor as usize;
+    let next_metadata = |cursor: u64,
+                         next_cursor: Option<u64>,
+                         bytes: usize,
+                         returned_bytes: usize,
+                         clamped: bool|
+     -> Value {
+        let next = next_cursor.map(|next| {
+            let mut arguments = base.clone();
+            arguments.insert("cursor".to_owned(), json!(next));
+            arguments.insert("max_bytes".to_owned(), json!(cap));
+            json!({ "tool": name, "arguments": Value::Object(arguments) })
+        });
+        let mut metadata = json!({
+            "truncated": next_cursor.is_some(),
+            "bytes": bytes,
+            "returned_bytes": returned_bytes,
+            "cursor": cursor,
+            "next_cursor": next_cursor,
+            "max_bytes": cap,
+            "next": next,
+        });
+        if encoding_base64 {
+            metadata["encoding"] = json!("base64");
+        }
+        if clamped {
+            metadata["note"] = json!(format!(
+                "{name}: the requested page was clamped to {cap} bytes; {GROUP_NOTE}"
+            ));
+        }
+        metadata
+    };
 
     if encoding_base64 {
         let raw = match BASE64.decode(text.as_bytes()) {
@@ -640,14 +736,20 @@ fn shape_files_read(
         let total = raw.len();
         let start = requested_cursor.min(total);
         // Each page's base64 must stay within `cap` bytes: a raw slice of 3N bytes encodes to 4N.
-        let max_raw = ((cap / 4) * 3).max(3);
+        let max_raw = (cap / 4) * 3;
         let end = (start + max_raw).min(total);
         let page = BASE64.encode(&raw[start..end]);
         let next_cursor = (end < total).then_some(end as u64);
         if requested_cursor == 0 && next_cursor.is_none() && start == 0 {
             return CapabilityAnswer::plain(page);
         }
-        let metadata = next_metadata(requested_cursor as u64, next_cursor, total, end - start);
+        let metadata = next_metadata(
+            requested_cursor as u64,
+            next_cursor,
+            total,
+            end - start,
+            clamped,
+        );
         let metadata_text = metadata.to_string();
         CapabilityAnswer {
             text: page.clone(),
@@ -680,7 +782,13 @@ fn shape_files_read(
         if requested_cursor == 0 && next_cursor.is_none() && start == 0 {
             return CapabilityAnswer::plain(text);
         }
-        let metadata = next_metadata(requested_cursor as u64, next_cursor, total, end - start);
+        let metadata = next_metadata(
+            requested_cursor as u64,
+            next_cursor,
+            total,
+            end - start,
+            clamped,
+        );
         let metadata_text = metadata.to_string();
         CapabilityAnswer {
             text: page.to_owned(),
@@ -697,14 +805,14 @@ fn shape_files_read(
 fn shape_runs_exec(
     name: &str,
     max_output_bytes: Option<u64>,
-    base: &Map<String, Value>,
     text: String,
+    transport: Transport,
 ) -> CapabilityAnswer {
     let mut answer: Value = match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(_) => return CapabilityAnswer::plain(text),
     };
-    if !cap_exec_output(name, &mut answer, max_output_bytes, base) {
+    if !cap_exec_output(name, &mut answer, max_output_bytes, transport) {
         return CapabilityAnswer::plain(text);
     }
     CapabilityAnswer::plain(answer.to_string())
@@ -713,11 +821,16 @@ fn shape_runs_exec(
 /// Cap `stdout`/`stderr` inside an `ExecResult`-shaped object. Returns whether anything was cut.
 /// Non-output fields (`id`, `exit_code`, `timed_out`, `duration_ms`, `history_recorded`,
 /// `cancelled`, ...) are never touched.
+///
+/// **NO RE-RUN HINT.** Output is not retained in history, so a `next` that raises
+/// `max_output_bytes` would re-execute the command (and with an `idempotency_key` only replay
+/// an empty receipt). The answer instead carries `next: null` and a `note` pointing at a file
+/// redirection plus `files.read`. The `idempotency_key` is never echoed in any hint.
 fn cap_exec_output(
     name: &str,
     value: &mut Value,
     max_output_bytes: Option<u64>,
-    base: &Map<String, Value>,
+    transport: Transport,
 ) -> bool {
     let Some(object) = value.as_object_mut() else {
         return false;
@@ -732,9 +845,20 @@ fn cap_exec_output(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let cap = max_output_bytes
+    let requested = max_output_bytes
         .map(|value| value as usize)
         .unwrap_or(OUTPUT_CAP_BYTES);
+    let (cap, clamped) = if transport == Transport::Group {
+        (
+            requested.min(GROUP_TEXT_MAX_BYTES),
+            requested > GROUP_TEXT_MAX_BYTES,
+        )
+    } else {
+        (
+            requested.min(OUTPUT_MAX_BYTES),
+            requested > OUTPUT_MAX_BYTES,
+        )
+    };
     let total = stdout.len() + stderr.len();
     if total <= cap {
         return false;
@@ -742,15 +866,14 @@ fn cap_exec_output(
     let stdout_kept = cut_str(&stdout, cap);
     let stderr_kept = cut_str(&stderr, cap - stdout_kept.len());
     let returned = stdout_kept.len() + stderr_kept.len();
-    let next = if cap < OUTPUT_MAX_BYTES {
-        Some(next_hint(
-            name,
-            base,
-            "max_output_bytes",
-            json!(OUTPUT_MAX_BYTES),
-        ))
+    let note = if clamped {
+        format!(
+            "{name}: output is capped at {cap} bytes through /mcp/all by the 1 MiB group mesh frame; the rest is not retained — redirect the command to a file and read it with files.read (the run id is `id`); no re-run hint is offered"
+        )
     } else {
-        None
+        format!(
+            "{name}: output over {cap} bytes is not retained — redirect the command to a file and read it with files.read (the run id is `id`); no next is offered because following a re-run hint would execute the command again"
+        )
     };
     object.insert("stdout".to_owned(), json!(stdout_kept));
     object.insert("stderr".to_owned(), json!(stderr_kept));
@@ -759,22 +882,20 @@ fn cap_exec_output(
     object.insert("stderr_bytes".to_owned(), json!(stderr.len()));
     object.insert("returned_bytes".to_owned(), json!(returned));
     object.insert("cap_bytes".to_owned(), json!(cap));
-    object.insert("next".to_owned(), json!(next));
+    object.insert("next".to_owned(), Value::Null);
+    object.insert("note".to_owned(), json!(note));
     true
 }
 
 /// The executed-failure answer carries the same `ExecResult` facts in `structuredContent`; its
 /// `isError` stays true and its message is unchanged, while its output fields are capped.
-fn shape_error(name: &str, shaping: Shaping, error: ToolError) -> ToolError {
+fn shape_error(name: &str, shaping: Shaping, error: ToolError, transport: Transport) -> ToolError {
     match (error, shaping) {
         (
             ToolError::ExecutedFailure { message, mut data },
-            Shaping::RunsExec {
-                max_output_bytes,
-                base,
-            },
+            Shaping::RunsExec { max_output_bytes },
         ) => {
-            cap_exec_output(name, &mut data, max_output_bytes, &base);
+            cap_exec_output(name, &mut data, max_output_bytes, transport);
             ToolError::ExecutedFailure { message, data }
         }
         (error, _) => error,
@@ -789,6 +910,7 @@ fn shape_terminal_read(
     explicit_limit: Option<u64>,
     base: &Map<String, Value>,
     text: String,
+    transport: Transport,
 ) -> CapabilityAnswer {
     let answer: Value = match serde_json::from_str(&text) {
         Ok(value) => value,
@@ -810,22 +932,33 @@ fn shape_terminal_read(
                 .to_vec()
         });
     // An explicit `limit` within the safe ceiling is the caller's own page size and is left to
-    // the capability. The default cap applies when no limit was named; a limit above the ceiling
-    // is clamped and reported with the same hints.
+    // the capability. The default cap applies when no limit was named; a limit above the
+    // transport-safe ceiling is clamped and reported with the same hints. On `/mcp/all` the
+    // ceiling is lower (the answer carries both text and base64 copies inside one mesh frame).
+    let ceiling = if transport == Transport::Group {
+        GROUP_TERMINAL_MAX_BYTES
+    } else {
+        OUTPUT_MAX_BYTES
+    };
     let (cap, explicit_over) = match explicit_limit {
-        Some(limit) if limit > OUTPUT_MAX_BYTES as u64 => (OUTPUT_MAX_BYTES, true),
+        Some(limit) if limit as usize > ceiling => (ceiling, true),
         Some(_) => return CapabilityAnswer::plain(text),
         None => (OUTPUT_CAP_BYTES, false),
     };
     if raw.len() <= cap {
         return CapabilityAnswer::plain(text);
     }
-    let kept = &raw[..cap];
+    // The page cut lands on a UTF-8 boundary when the retained prefix is valid text: a 3-byte
+    // character is never split, so `data` contains no replacement error and `data_base64` decodes
+    // to exactly `data`'s bytes; the next page starts at the boundary. Binary output that is
+    // already invalid keeps a raw cut (`data` stays lossy, `data_base64` remains exact).
+    let kept_len = utf8_safe_cut_len(&raw, cap);
+    let kept = &raw[..kept_len];
     let new_cursor = requested_cursor.saturating_add(kept.len() as u64);
     let mut arguments = base.clone();
     arguments.insert("cursor".to_owned(), json!(new_cursor));
     if explicit_over {
-        arguments.insert("limit".to_owned(), json!(OUTPUT_MAX_BYTES));
+        arguments.insert("limit".to_owned(), json!(cap));
     }
     let next = json!({ "tool": name, "arguments": Value::Object(arguments) });
     let mut shaped = object.clone();
@@ -841,7 +974,38 @@ fn shape_terminal_read(
     shaped.insert("cap_bytes".to_owned(), json!(cap));
     shaped.insert("next_cursor".to_owned(), json!(new_cursor));
     shaped.insert("next".to_owned(), next);
+    if explicit_over {
+        shaped.insert(
+            "note".to_owned(),
+            json!(format!(
+                "{name}: the requested limit was clamped to {cap} bytes; {GROUP_NOTE}"
+            )),
+        );
+    }
     CapabilityAnswer::plain(Value::Object(shaped).to_string())
+}
+
+/// Cut a raw terminal page to at most `cap` bytes, backing up over an incomplete trailing UTF-8
+/// sequence so a multi-byte character is never split between two pages.
+fn utf8_safe_cut_len(raw: &[u8], cap: usize) -> usize {
+    let cap = cap.min(raw.len());
+    match std::str::from_utf8(&raw[..cap]) {
+        Ok(_) => cap,
+        // The prefix is valid text followed by an incomplete sequence: back to its start.
+        Err(error) if error.error_len().is_none() => {
+            let valid = error.valid_up_to();
+            // If the very first character is longer than the whole page, keep the raw cut so the
+            // caller still makes progress instead of looping on an empty page.
+            if valid == 0 && cap > 0 {
+                cap
+            } else {
+                valid
+            }
+        }
+        // Genuinely invalid bytes inside the prefix (binary output): raw cut; `data` is lossy and
+        // `data_base64` stays exact.
+        Err(_) => cap,
+    }
 }
 
 // -- browser.eval ------------------------------------------------------------------------------
@@ -851,6 +1015,7 @@ fn shape_browser_eval(
     max_bytes: Option<u64>,
     base: &Map<String, Value>,
     text: String,
+    transport: Transport,
 ) -> CapabilityAnswer {
     let mut answer: Value = match serde_json::from_str(&text) {
         Ok(value) => value,
@@ -859,13 +1024,32 @@ fn shape_browser_eval(
     let Some(object) = answer.as_object_mut() else {
         return CapabilityAnswer::plain(text);
     };
-    let cap = max_bytes
+    let requested = max_bytes
         .map(|value| value as usize)
         .unwrap_or(OUTPUT_CAP_BYTES);
-    let next = if cap < OUTPUT_MAX_BYTES {
-        Some(next_hint(name, base, "max_bytes", json!(OUTPUT_MAX_BYTES)))
+    let ceiling = if transport == Transport::Group {
+        GROUP_TEXT_MAX_BYTES
+    } else {
+        OUTPUT_MAX_BYTES
+    };
+    let cap = requested.min(ceiling);
+    let clamped = requested > ceiling;
+    let next = if cap < ceiling {
+        Some(next_hint(name, base, "max_bytes", json!(ceiling)))
     } else {
         None
+    };
+    let note = |truncated: bool| -> Option<String> {
+        if !truncated || transport != Transport::Group {
+            return None;
+        }
+        Some(if clamped {
+            format!("{name}: the requested page was clamped to {cap} bytes; {GROUP_NOTE}")
+        } else {
+            format!(
+                "{name}: the value is capped at {cap} bytes through /mcp/all by the 1 MiB group mesh frame; {GROUP_NOTE}"
+            )
+        })
     };
     match object.get("value").cloned() {
         Some(Value::String(value)) => {
@@ -878,6 +1062,9 @@ fn shape_browser_eval(
             object.insert("bytes".to_owned(), json!(value.len()));
             object.insert("cap_bytes".to_owned(), json!(cap));
             object.insert("next".to_owned(), json!(next));
+            if let Some(note) = note(true) {
+                object.insert("note".to_owned(), json!(note));
+            }
         }
         Some(other) => {
             let serialized = other.to_string();
@@ -893,6 +1080,9 @@ fn shape_browser_eval(
             object.insert("bytes".to_owned(), json!(serialized.len()));
             object.insert("cap_bytes".to_owned(), json!(cap));
             object.insert("next".to_owned(), json!(next));
+            if let Some(note) = note(true) {
+                object.insert("note".to_owned(), json!(note));
+            }
         }
         None => return CapabilityAnswer::plain(text),
     }
@@ -911,6 +1101,15 @@ mod tests {
     }
 
     fn shape_with(tool: &str, mut arguments: Map<String, Value>, raw: Value) -> CapabilityAnswer {
+        shape_with_transport(tool, arguments, raw, Transport::Local)
+    }
+
+    fn shape_with_transport(
+        tool: &str,
+        mut arguments: Map<String, Value>,
+        raw: Value,
+        transport: Transport,
+    ) -> CapabilityAnswer {
         let shaping = shaping_of(tool, &mut arguments);
         // `Value::String` is the raw text answer of a text tool (files.read); every other raw
         // value is the JSON text the capability returned.
@@ -918,7 +1117,7 @@ mod tests {
             Value::String(text) => text,
             other => other.to_string(),
         };
-        match shape(tool, shaping, Ok(text)) {
+        match shape(tool, shaping, Ok(text), transport) {
             Ok(answer) => answer,
             Err(_) => panic!("{tool} shapes the answer"),
         }
@@ -1013,6 +1212,10 @@ mod tests {
             ("files.read", json!({ "path": "a", "max_bytes": 1_048_577 })),
             ("files.read", json!({ "path": "a", "cursor": "zero" })),
             (
+                "files.read",
+                json!({ "path": "a", "encoding": "base64", "max_bytes": 3 }),
+            ),
+            (
                 "runs.exec",
                 json!({ "command": "x", "max_output_bytes": 0 }),
             ),
@@ -1046,6 +1249,393 @@ mod tests {
             assert!(
                 matches!(error, ToolError::Arguments(ref message) if message.starts_with(tool)),
                 "{tool} answers a typed argument error naming the tool"
+            );
+        }
+    }
+
+    fn noise_rgba(width: u32, height: u32) -> Vec<u8> {
+        let mut state: u32 = 0x1234_5678;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for _ in 0..(width as usize * height as usize) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            pixels.extend_from_slice(&[
+                (state >> 24) as u8,
+                (state >> 16) as u8,
+                (state >> 8) as u8,
+                255,
+            ]);
+        }
+        pixels
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::with_capacity(12 + data.len());
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(data);
+        let mut crc_input = kind.to_vec();
+        crc_input.extend_from_slice(data);
+        chunk.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+        chunk
+    }
+
+    /// A PNG that stops after IHDR + an empty IDAT: enough for `read_info`, no pixels at all.
+    fn header_only_png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&png_chunk(b"IDAT", &[]));
+        png.extend_from_slice(&png_chunk(b"IEND", &[]));
+        png
+    }
+
+    fn wire_len(_tool: &str, answer: CapabilityAnswer) -> usize {
+        let result = match answer.content {
+            Some(content) => rmcp::model::CallToolResult::success(content),
+            None => rmcp::model::CallToolResult::success(vec![ContentBlock::text(answer.text)]),
+        };
+        let wire = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": serde_json::to_value(result).expect("result serializes"),
+        });
+        let bytes = serde_json::to_vec(&wire).expect("wire serializes");
+        bytes.len()
+    }
+
+    #[test]
+    fn group_door_refuses_full_images_and_keeps_default_answers_inside_the_frame() {
+        // `full:true` cannot cross the 1 MiB group mesh frame: refused before capture.
+        let mut arguments = object(json!({ "target": "tab", "full": true }));
+        let shaping = shaping_of("browser.screenshot", &mut arguments);
+        match shape(
+            "browser.screenshot",
+            shaping,
+            Ok("{}".to_owned()),
+            Transport::Group,
+        ) {
+            Err(ToolError::Refused(message)) => {
+                assert!(
+                    message.contains("/mcp/all") && message.contains("1 MiB"),
+                    "the refusal names the group limit: {message}"
+                );
+            }
+            _ => panic!("a full capture is refused on /mcp/all"),
+        }
+
+        // A default capture over 512 KiB is scaled; on /mcp/all it offers no `full` next step,
+        // carries a note, and the whole JSON-RPC answer stays inside one 1 MiB frame.
+        let png = encode_png(&noise_rgba(700, 500), 700, 500).expect("noise PNG");
+        let raw = json!({
+            "format": "png",
+            "data": BASE64.encode(&png),
+            "bytes": png.len(),
+        });
+        let answer = shape_with_transport(
+            "browser.screenshot",
+            object(json!({ "target": "tab" })),
+            raw,
+            Transport::Group,
+        );
+        let content = answer.content.clone().expect("image content");
+        let metadata: Value = serde_json::from_str(&block_text(&content[1])).expect("metadata");
+        assert_eq!(
+            metadata["scaled"], true,
+            "the noisy capture was scaled: {metadata}"
+        );
+        assert_eq!(
+            metadata["next"],
+            Value::Null,
+            "no full hint on /mcp/all: {metadata}"
+        );
+        assert!(
+            metadata["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("/mcp/all") && note.contains("1 MiB")),
+            "the group answer explains the cap: {metadata}"
+        );
+        assert!(
+            wire_len("browser.screenshot", answer) < 1_048_576,
+            "a default group image fits the 1 MiB frame"
+        );
+
+        // JSON fallback carries the same no-full/no-next facts.
+        let raw = json!({
+            "format": "png",
+            "data": BASE64.encode(&png),
+            "bytes": png.len(),
+        });
+        let answer = shape_with_transport(
+            "browser.screenshot",
+            object(json!({ "target": "tab", "format": "json" })),
+            raw,
+            Transport::Group,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("fallback JSON");
+        assert_eq!(body["scaled"], true, "{body}");
+        assert_eq!(body["next"], Value::Null, "{body}");
+        assert!(body["note"].as_str().is_some(), "{body}");
+        assert!(wire_len("browser.screenshot", answer) < 1_048_576);
+    }
+
+    #[test]
+    fn group_door_clamps_explicit_pages_to_reachable_values_and_notes_them() {
+        let frame = 1_048_576usize;
+
+        // runs.exec: explicit 1 MiB -> group cap 128 KiB, no next, note, run id kept.
+        let raw = json!({
+            "id": "run-g",
+            "exit_code": 0,
+            "stdout": "a".repeat(1_048_576),
+            "stderr": "",
+            "truncated": false,
+            "timed_out": false,
+            "duration_ms": 7,
+            "history_recorded": true,
+        });
+        let answer = shape_with_transport(
+            "runs.exec",
+            object(json!({ "command": "x", "shell": true, "max_output_bytes": 1_048_576 })),
+            raw,
+            Transport::Group,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("run JSON");
+        assert_eq!(
+            body["stdout"].as_str().expect("stdout").len(),
+            GROUP_TEXT_MAX_BYTES
+        );
+        assert_eq!(body["cap_bytes"], GROUP_TEXT_MAX_BYTES);
+        assert_eq!(body["next"], Value::Null, "{body}");
+        assert!(
+            body["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("/mcp/all") && note.contains("not retained")),
+            "{body}"
+        );
+        assert_eq!(body["id"], "run-g", "the run id is kept: {body}");
+        assert!(wire_len("runs.exec", answer) < frame);
+
+        // Text files.read: 1 MiB request -> 128 KiB page; next stays inside the frame.
+        let answer = shape_with_transport(
+            "files.read",
+            object(json!({ "path": "big.txt", "max_bytes": 1_048_576 })),
+            json!("a".repeat(1_048_576)),
+            Transport::Group,
+        );
+        let content = answer.content.clone().expect("paged content");
+        assert_eq!(
+            block_text(&content[0]).len(),
+            GROUP_TEXT_MAX_BYTES,
+            "the text page is clamped to 128 KiB"
+        );
+        let metadata: Value = serde_json::from_str(&block_text(&content[1])).expect("metadata");
+        assert_eq!(metadata["max_bytes"], GROUP_TEXT_MAX_BYTES, "{metadata}");
+        assert_eq!(
+            metadata["next"]["arguments"]["max_bytes"], GROUP_TEXT_MAX_BYTES,
+            "the next hint asks for a reachable page: {metadata}"
+        );
+        assert!(
+            metadata["note"]
+                .as_str()
+                .is_some_and(|n| n.contains("/mcp/all")),
+            "{metadata}"
+        );
+        assert!(wire_len("files.read", answer) < frame);
+
+        // Base64 files.read: 1 MiB encoded request -> 640 KiB encoded page (480 KiB raw).
+        let raw_bytes = vec![0xABu8; 1_048_576];
+        let answer = shape_with_transport(
+            "files.read",
+            object(json!({ "path": "big.bin", "encoding": "base64", "max_bytes": 1_048_576 })),
+            json!(BASE64.encode(&raw_bytes)),
+            Transport::Group,
+        );
+        let content = answer.content.clone().expect("paged content");
+        let page = block_text(&content[0]);
+        assert!(page.len() <= GROUP_BASE64_MAX_BYTES, "{}", page.len());
+        assert_eq!(page.len(), GROUP_BASE64_MAX_BYTES, "640 KiB encoded page");
+        let metadata: Value = serde_json::from_str(&block_text(&content[1])).expect("metadata");
+        assert_eq!(metadata["max_bytes"], GROUP_BASE64_MAX_BYTES, "{metadata}");
+        assert_eq!(
+            metadata["next"]["arguments"]["max_bytes"], GROUP_BASE64_MAX_BYTES,
+            "{metadata}"
+        );
+        assert!(wire_len("files.read", answer) < frame);
+
+        // terminal.read: explicit 1 MiB limit -> 96 KiB page on the group door, next asks 96 KiB.
+        let text = "t".repeat(1_048_576);
+        let raw = json!({
+            "data": text,
+            "data_base64": BASE64.encode(text.as_bytes()),
+            "cursor": 1_048_576,
+            "alive": true,
+            "exit_code": null,
+            "signal": null,
+        });
+        let answer = shape_with_transport(
+            "terminal.read",
+            object(json!({ "id": "s-g", "cursor": 0, "limit": 1_048_576 })),
+            raw,
+            Transport::Group,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("terminal JSON");
+        assert_eq!(body["returned_bytes"], GROUP_TERMINAL_MAX_BYTES, "{body}");
+        assert_eq!(body["cap_bytes"], GROUP_TERMINAL_MAX_BYTES, "{body}");
+        assert_eq!(
+            body["next"]["arguments"]["limit"], GROUP_TERMINAL_MAX_BYTES,
+            "{body}"
+        );
+        assert_eq!(
+            body["next"]["arguments"]["cursor"], GROUP_TERMINAL_MAX_BYTES,
+            "{body}"
+        );
+        assert!(
+            body["note"]
+                .as_str()
+                .is_some_and(|n| n.contains("/mcp/all")),
+            "{body}"
+        );
+        assert!(wire_len("terminal.read", answer) < frame);
+
+        // browser.eval: explicit 1 MiB -> 128 KiB; the default page's next asks for 128 KiB.
+        let raw = json!({ "type": "string", "value": "v".repeat(1_048_576) });
+        let answer = shape_with_transport(
+            "browser.eval",
+            object(json!({ "target": "tab", "expression": "x", "max_bytes": 1_048_576 })),
+            raw.clone(),
+            Transport::Group,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("eval JSON");
+        assert_eq!(
+            body["value"].as_str().expect("value").len(),
+            GROUP_TEXT_MAX_BYTES
+        );
+        assert_eq!(body["next"], Value::Null, "{body}");
+        assert!(
+            body["note"]
+                .as_str()
+                .is_some_and(|n| n.contains("/mcp/all")),
+            "{body}"
+        );
+        assert!(wire_len("browser.eval", answer) < frame);
+
+        let answer = shape_with_transport(
+            "browser.eval",
+            object(json!({ "target": "tab", "expression": "x" })),
+            raw,
+            Transport::Group,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("eval JSON");
+        assert_eq!(
+            body["value"].as_str().expect("value").len(),
+            OUTPUT_CAP_BYTES
+        );
+        assert_eq!(
+            body["next"]["arguments"]["max_bytes"], GROUP_TEXT_MAX_BYTES,
+            "the default group eval page points at a reachable 128 KiB page: {body}"
+        );
+        assert!(
+            body.get("note").is_some(),
+            "the group note explains the cap: {body}"
+        );
+        assert!(wire_len("browser.eval", answer) < frame);
+    }
+
+    #[test]
+    fn terminal_default_page_cuts_on_a_utf8_boundary() {
+        // 30,000 euro signs = 90,000 bytes; the 64 KiB cut lands inside a 3-byte character.
+        let raw_text = "€".repeat(30_000);
+        let raw = json!({
+            "data": raw_text,
+            "data_base64": BASE64.encode(raw_text.as_bytes()),
+            "cursor": 0,
+            "alive": true,
+            "exit_code": null,
+            "signal": null,
+        });
+        let answer = shape_with(
+            "terminal.read",
+            object(json!({ "id": "s1", "cursor": 0 })),
+            raw,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("terminal JSON");
+        let data = body["data"].as_str().expect("data");
+        let decoded = BASE64
+            .decode(body["data_base64"].as_str().expect("data_base64"))
+            .expect("data_base64 decodes");
+        assert_eq!(
+            decoded,
+            data.as_bytes(),
+            "data and data_base64 carry the same bytes"
+        );
+        assert!(
+            !data.contains('\u{FFFD}'),
+            "no replacement character: {data:?}"
+        );
+        assert_eq!(
+            data.len(),
+            65_535,
+            "backed up to the character boundary at or below 64 KiB"
+        );
+        assert_eq!(body["returned_bytes"], 65_535, "{body}");
+        assert_eq!(body["cursor"], 65_535, "{body}");
+        assert_eq!(body["next_cursor"], 65_535, "{body}");
+        assert_eq!(body["next"]["arguments"]["cursor"], 65_535, "{body}");
+
+        // The next page starts on the boundary: the remaining 8,155 euro signs decode cleanly.
+        let rest = "€".repeat(8_155);
+        let raw = json!({
+            "data": rest,
+            "data_base64": BASE64.encode(rest.as_bytes()),
+            "cursor": 65_535,
+            "alive": true,
+            "exit_code": null,
+            "signal": null,
+        });
+        let answer = shape_with(
+            "terminal.read",
+            object(json!({ "id": "s1", "cursor": 65_535 })),
+            raw,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("terminal JSON");
+        assert_eq!(
+            body["data"].as_str().expect("data"),
+            "€".repeat(8_155),
+            "the continuation page is whole characters and untouched"
+        );
+    }
+
+    #[test]
+    fn oversized_png_header_is_refused_before_any_pixel_buffer_is_allocated() {
+        for (width, height) in [(20_000, 20_000), (100_000, 100_000)] {
+            let png = header_only_png(width, height);
+            let error = decode_png_rgba(&png).expect_err("an oversized IHDR is refused");
+            assert!(
+                error.contains("safe decode limit"),
+                "{width}x{height}: {error}"
+            );
+            let error = match fit_image("screen.capture", &png, false) {
+                Err(error) => error,
+                Ok(_) => panic!("{width}x{height}: fit_image refuses the oversized header"),
+            };
+            assert!(
+                matches!(error, ToolError::Refused(ref message) if message.contains("safe decode limit")),
+                "{width}x{height}: the refusal names the safe decode limit"
             );
         }
     }
@@ -1162,9 +1752,12 @@ mod tests {
         assert_eq!(body["returned_bytes"], OUTPUT_CAP_BYTES);
         assert_eq!(body["cap_bytes"], OUTPUT_CAP_BYTES);
         assert_eq!(body["truncated"], true);
-        assert_eq!(
-            body["next"]["arguments"]["max_output_bytes"],
-            OUTPUT_MAX_BYTES
+        assert_eq!(body["next"], Value::Null, "a cut run offers no re-run hint");
+        assert!(
+            body["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("files.read") && note.contains("no next")),
+            "the note redirects to a file: {body}"
         );
         assert_eq!(body["id"], "run-1", "non-output fields are never cut");
         assert_eq!(body["exit_code"], 0);
@@ -1297,7 +1890,7 @@ mod tests {
                 "history_recorded": true,
             }),
         };
-        match shape("runs.exec", shaping, Err(error)) {
+        match shape("runs.exec", shaping, Err(error), Transport::Local) {
             Err(ToolError::ExecutedFailure { message, data }) => {
                 assert_eq!(message, "runs.exec: the command exited with code 1");
                 assert_eq!(data["id"], "run-f");
@@ -1308,7 +1901,17 @@ mod tests {
                 );
                 assert_eq!(data["stdout_bytes"], 100_000);
                 assert_eq!(data["truncated"], true);
-                assert_eq!(data["next"]["tool"], "runs.exec");
+                assert_eq!(
+                    data["next"],
+                    Value::Null,
+                    "no re-run hint is offered for a cut run: {data}"
+                );
+                assert!(
+                    data["note"]
+                        .as_str()
+                        .is_some_and(|note| note.contains("files.read")),
+                    "the note redirects to a file: {data}"
+                );
             }
             _ => panic!("a failed run must stay an executed failure"),
         }
@@ -1324,6 +1927,7 @@ mod tests {
             Err(ToolError::Refused(
                 "browser.eval: refused-sentinel".to_owned(),
             )),
+            Transport::Local,
         ) {
             Err(ToolError::Refused(message)) => {
                 assert_eq!(message, "browser.eval: refused-sentinel");

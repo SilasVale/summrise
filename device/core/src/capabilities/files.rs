@@ -11,9 +11,12 @@ The files capability works inside the device's files roots. Every path is relati
 (the default) or `shared` (only when the operator configured it); an absolute path, a `..` \
 component, or a symlink that resolves outside the root is refused. `files.write` does not create \
 missing parents: make one with `files.mkdir`. A read returns at most 1 MiB; ask for \
-`encoding: \"base64\"` when the file is not text. A read page defaults to 64 KiB; pass `cursor` \
-(a raw byte offset) and `max_bytes` (at most 1 MiB) to page through a larger file. A directory \
-with more than 1000 entries is refused rather than truncated.";
+`encoding: \"base64\"` when the file is not text. A file larger than 1 MiB is refused rather than \
+paged. A read page defaults to 64 KiB; pass `cursor` (a raw byte offset) and `max_bytes` (at most \
+1 MiB) to page through a file up to 1 MiB. Through `/mcp/all` the answer rides one 1 MiB mesh \
+frame, so a page is capped lower (128 KiB of text or 640 KiB of base64, noted in the metadata) \
+and the `next` hint always asks for a reachable page. A directory with more than 1000 entries is \
+refused rather than truncated.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -25,7 +28,7 @@ pub const CAPABILITY: Capability = Capability {
             destructive: false,
             description: concat!(
                 "Read a file inside one of this machine's files roots: workspace by default, or shared when the operator configured it (the optional root argument). ",
-                "The answer is one page of at most 64 KiB by default; pass `cursor` (raw byte offset) and `max_bytes` (at most 1 MiB) to retrieve more, and a truncated page carries a small JSON metadata block with `truncated`, `cursor`, `next_cursor` and `next`."
+                "The answer is one page of at most 64 KiB by default; pass `cursor` (raw byte offset) and `max_bytes` (at most 1 MiB) to retrieve more of a file up to 1 MiB, and a truncated page carries a small JSON metadata block with `truncated`, `cursor`, `next_cursor` and `next`. A file larger than 1 MiB is refused, not paged. Through `/mcp/all` pages are capped lower (128 KiB text / 640 KiB base64) and a note says so; `next` stays reachable."
             ),
             schema: Some(read_schema),
         },

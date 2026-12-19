@@ -1,51 +1,11 @@
 use super::*;
 
 impl Client {
-    /// One tool call as a client that follows the transaction contract.
-    ///
-    /// A `Required` tool gets a working transaction of the scope its arguments name: a
-    /// session-bound one for a call that names a session, a device-scope one for a call that
-    /// names none. The transaction is begun through the tool surface the first time it is
-    /// needed, so the audit holds its `txn.begin` row, and its id is passed explicitly.
-    pub(crate) async fn call(&mut self, name: &str, mut arguments: Value) -> Value {
-        let policy = summrise_core::registry::txn_policy(name);
-        if policy == Some(summrise_core::TxnPolicy::Required) {
-            let session = summrise_core::registry::session_arg(name)
-                .and_then(|argument| arguments.get(argument))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let txn = match session {
-                Some(session) => match self.session_txns.get(&session).cloned() {
-                    Some(txn) => txn,
-                    None => {
-                        let opened = self
-                            .call_raw(
-                                "txn.begin",
-                                json!({ "session": session, "purpose": "test harness work" }),
-                            )
-                            .await;
-                        let txn = txn_id_of(&opened);
-                        self.session_txns.insert(session, txn.clone());
-                        txn
-                    }
-                },
-                None => match self.device_txn.clone() {
-                    Some(txn) => txn,
-                    None => {
-                        let opened = self
-                            .call_raw(
-                                "txn.begin",
-                                json!({ "purpose": "test harness machine work" }),
-                            )
-                            .await;
-                        let txn = txn_id_of(&opened);
-                        self.device_txn = Some(txn.clone());
-                        txn
-                    }
-                },
-            };
-            arguments["txn"] = json!(txn);
-        }
+    /// One tool call as an AI client: a bare call with no legacy transaction. The Task API is the
+    /// AI language now — the device binds the call to the connection's current task or creates
+    /// an ad-hoc auto task, and `txn.begin` is refused on AI doors (H2), so the harness never
+    /// mints transactions through the tool surface.
+    pub(crate) async fn call(&mut self, name: &str, arguments: Value) -> Value {
         self.call_raw(name, arguments).await
     }
 

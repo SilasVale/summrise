@@ -6,7 +6,7 @@ use crate::capabilities::{OUTPUT_CAP_BYTES, OUTPUT_MAX_BYTES};
 use crate::registry::{Capability, ToolDef};
 
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The browser capability drives one headless Chrome for this machine; the first browser tool call starts it. browser.open opens a tab at a URL and waits for the document to be parsed (at most 8 tabs); browser.navigate moves a tab; browser.eval runs a JavaScript expression in it and returns the value (a result over 1 MiB is refused; the value is capped at 64 KiB by default, with max_bytes up to 1 MiB and truncated/next hints); browser.click clicks the first element matching a CSS selector (left, right or middle; it waits up to 3 s for the element to become visible and interactable, then scrolls it into view and dispatches a real mouse press and release); browser.type focuses and selects the first element matching a CSS selector and inserts text (at most 8192 bytes; submit sends Enter), replacing the selected content; browser.click and browser.type take an optional target — omit it only when exactly one page target is open for the task or holder; browser.screenshot returns an image content block plus a small JSON metadata block (base64 PNG inside the protocol; default at most 512 KiB and 1280 px on the longest side; full: true allows up to 8 MiB and 4096 px; format: \"json\" returns the base64 JSON for non-vision clients; a capture over 8 MiB is refused); browser.cast returns the newest frame of a live screencast as base64 JPEG, which stops itself after 60 s unpolled; browser.list names the targets; browser.close closes one tab without stopping the browser, and browser.shutdown stops the browser itself, after which a later call starts it again.";
+pub const GUIDE: &str = "The browser capability drives one headless Chrome for this machine; the first browser tool call starts it. browser.open opens a tab at a URL and waits for the document to be parsed (at most 8 tabs); browser.navigate moves a tab; browser.eval runs a JavaScript expression in it and returns the value (a result over 1 MiB is refused; the value is capped at 64 KiB by default, with max_bytes up to 1 MiB — through `/mcp/all` at most 128 KiB, with a reachable truncated/next hint — and a non-string value over the cap becomes a preview string); browser.click clicks the first element matching a CSS selector (left, right or middle; it waits up to 3 s for the element to become visible and interactable, then scrolls it into view and dispatches a real mouse press and release); browser.type focuses and selects the first element matching a CSS selector and inserts text (at most 8192 bytes; submit sends Enter), replacing the selected content; browser.click and browser.type take an optional target — omit it only when exactly one page target is open for the task or holder; browser.screenshot returns an image content block plus a small JSON metadata block (base64 PNG inside the protocol; default at most 512 KiB and 1280 px on the longest side; full: true allows up to 8 MiB and 4096 px on the local `/mcp` door only — through `/mcp/all` full is refused because the answer would exceed the 1 MiB group mesh frame, and a scaled default carries `next: null` with a note; format: \"json\" returns the base64 JSON for non-vision clients; a capture over 8 MiB is refused); browser.cast returns the newest frame of a live screencast as base64 JPEG, which stops itself after 60 s unpolled; browser.list names the targets; browser.close closes one tab without stopping the browser, and browser.shutdown stops the browser itself, after which a later call starts it again.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -34,7 +34,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "browser.eval",
             destructive: true,
-            description: "Evaluate a JavaScript expression in one tab and return its value; a result over 1 MiB is refused. The answer carries at most 64 KiB of the value by default; pass `max_bytes` (at most 1 MiB) for more, and a cut answer is marked `truncated` with `bytes` and a `next` hint.",
+            description: "Evaluate a JavaScript expression in one tab and return its value; a result over 1 MiB is refused. The answer carries at most 64 KiB of the value by default; pass `max_bytes` (at most 1 MiB; through `/mcp/all` at most 128 KiB) for more, and a cut answer is marked `truncated` with `bytes` and a reachable `next` hint (or `next: null` with a note at the transport ceiling).",
             schema: Some(eval_schema),
         },
         ToolDef {
@@ -52,7 +52,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "browser.screenshot",
             destructive: false,
-            description: "Capture one tab as an MCP image content block (base64 PNG inside the protocol) plus a small JSON metadata block with mime, bytes and dimensions; the default AI-facing image is capped at 512 KiB and 1280 px on the longest side, `full: true` allows up to 8 MiB and 4096 px, and `format: \"json\"` returns the base64 PNG as a JSON text block for non-vision clients; a capture over 8 MiB is refused.",
+            description: "Capture one tab as an MCP image content block (base64 PNG inside the protocol) plus a small JSON metadata block with mime, bytes and dimensions; the default AI-facing image is capped at 512 KiB and 1280 px on the longest side (inside the 1 MiB group mesh frame), `full: true` allows up to 8 MiB and 4096 px on the local `/mcp` door only — through `/mcp/all` it is refused because the answer would exceed the group frame, and a scaled default carries `next: null` and a note instead of a full hint — and `format: \"json\"` returns the base64 PNG as a JSON text block for non-vision clients; a capture over 8 MiB is refused.",
             schema: Some(screenshot_schema),
         },
         ToolDef {
@@ -132,7 +132,7 @@ fn eval_schema() -> Value {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": OUTPUT_MAX_BYTES,
-                    "description": format!("The most bytes of the result value the answer carries (default {OUTPUT_CAP_BYTES}). Values above {OUTPUT_MAX_BYTES} are refused; the evaluation itself is still refused over 1 MiB.")
+                    "description": format!("The most bytes of the result value the answer carries (default {OUTPUT_CAP_BYTES}). Values above {OUTPUT_MAX_BYTES} are refused; through `/mcp/all` the effective page is capped at 128 KiB by the 1 MiB group mesh frame (a note says so); the evaluation itself is still refused over 1 MiB.")
                 }
             },
             "required": ["target", "expression"],
@@ -206,12 +206,12 @@ fn screenshot_schema() -> Value {
                 },
                 "full": {
                     "type": "boolean",
-                    "description": "Opt into the larger capture: up to 8 MiB and 4096 px on the longest side instead of the default 512 KiB / 1280 px. Defaults to false."
+                    "description": "Opt into the larger capture: up to 8 MiB and 4096 px on the longest side instead of the default 512 KiB / 1280 px, on the local `/mcp` door only. Through `/mcp/all` full is refused because the answer would exceed the 1 MiB group mesh frame. Defaults to false."
                 },
                 "format": {
                     "type": "string",
                     "enum": ["image", "json"],
-                    "description": "The answer shape. image (the default) returns an MCP image content block plus a JSON metadata block (no base64 in model text); json returns the base64 PNG inside a single JSON text block for non-vision clients."
+                    "description": "The answer shape. image (the default) returns an MCP image content block plus a JSON metadata block (no base64 in model text); json returns the base64 PNG inside a single JSON text block for non-vision clients. Through `/mcp/all` a capture over the default cap is scaled with `next: null` and a note."
                 }
             },
             "required": ["target"],

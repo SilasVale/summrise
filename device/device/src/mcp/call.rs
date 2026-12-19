@@ -14,6 +14,7 @@ use summrise_core::{
 
 use super::action_card::{action_title, window_of, CallCard, CardFinish};
 use super::call_meta::PlanStepMeta;
+use super::media;
 #[cfg(test)]
 use super::record_authorize_call;
 use super::refusal::{RefusalCheck, RefusalKey, RefusalRecord};
@@ -127,6 +128,38 @@ impl DeviceServer {
         context: CallContext,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
         let name = self.resolve_tool_name(name);
+        // **AI DOORS ONLY (C1) AND INTERNAL TOOLS NEVER (H2).** The AI doors are `/mcp`
+        // (`Caller::Owner`) and the token-holding `/mcp/all` target (`Caller::Console`/`Direct`
+        // with a fleet token). The local page (`Caller::Panel`) and every legacy/grant/principal
+        // door keep the raw capability answers; the page's Screen/Browser/Files parsers are
+        // unchanged. The internal legacy transaction machinery and `browser.cast` are refused to
+        // AI callers here — before any transaction/task/audit side effect — even though no AI
+        // profile advertises them (profiles filter `tools/list`, this enforces the never-callable
+        // part of the contract).
+        let ai_key = self.ai_client_key(caller);
+        let ai_door = ai_key.is_some();
+        // The stateful `/mcp` door (`Caller::Owner`) is checked at its protocol entry
+        // (`registry::call_tool`); raw `handle` calls with the install caller are the retained
+        // legacy/test bridge. Every other AI door (`/mcp/all` fleet tokens) is refused here.
+        if ai_door
+            && !matches!(caller, Caller::Owner)
+            && crate::operator::access::AI_INTERNAL_TOOLS.contains(&name)
+        {
+            return (
+                Err(CallFailure::Arguments(format!(
+                    "{name}: this internal tool is not available to AI clients; use the advertised tools and the Task API, or the operator page for internal machinery"
+                ))),
+                None,
+            );
+        }
+        // `/mcp/all` answers ride one 1 MiB mesh frame; the local `/mcp` door is not bounded by
+        // it. Shaping uses the transport to keep explicit pages and `next` hints reachable.
+        let transport =
+            if ai_door && matches!(caller, Caller::Console { .. } | Caller::Direct { .. }) {
+                media::Transport::Group
+            } else {
+                media::Transport::Local
+            };
         // A null `txn` is not a legacy transaction context: `resolve_scope` treats it as absent
         // and the schema view below ignores it. Drop it once here, before validation or
         // dispatch, so every ExemptRead capability's strict parser sees the same arguments as if
@@ -748,6 +781,8 @@ impl DeviceServer {
             self.invoke(
                 name,
                 arguments,
+                ai_door,
+                transport,
                 &holder,
                 session.clone(),
                 work_session,
@@ -1010,7 +1045,7 @@ impl DeviceServer {
     /// normalized name plus a hash (`runs_exec_<12 hex>`); the underscore form is advertised
     /// beside it, and this is where it becomes the registry's own name. An exact name always
     /// wins, and an unknown name is left alone so the ordinary unknown-tool refusal answers it.
-    fn resolve_tool_name<'a>(&self, name: &'a str) -> &'a str {
+    pub(crate) fn resolve_tool_name<'a>(&self, name: &'a str) -> &'a str {
         if self.plugins.destructive(name).is_some() {
             name
         } else {

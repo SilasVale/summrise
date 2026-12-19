@@ -1122,6 +1122,85 @@ fn validate_target_response(request: &Value, response: &Value) -> Result<(), Dir
     Ok(())
 }
 
+/// Serialized size of a target's JSON-RPC answer; `None` only when it cannot be encoded.
+fn response_frame_over_budget(response: &Value) -> Option<usize> {
+    let bytes = serde_json::to_vec(response)
+        .map(|encoded| encoded.len())
+        .unwrap_or(usize::MAX);
+    (bytes > summrise_mesh::frame::MAX_FRAME_BYTES).then_some(bytes)
+}
+
+/// The run id a target answer names, when it carries one (a `runs.exec` result or failure).
+fn response_run_id(response: &Value) -> Option<String> {
+    let result = response.get("result")?;
+    if let Some(structured) = result.get("structuredContent") {
+        for key in ["run_id", "id"] {
+            if let Some(id) = structured.get(key).and_then(Value::as_str) {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    let text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|blocks| blocks.first())
+        .and_then(|block| block.get("text"))
+        .and_then(Value::as_str)?;
+    let parsed: Value = serde_json::from_str(text).ok()?;
+    ["run_id", "id"]
+        .iter()
+        .find_map(|key| parsed.get(*key).and_then(Value::as_str).map(str::to_owned))
+}
+
+/// The MCP-readable tool error for a target answer that exceeded the 1 MiB mesh frame: the tool
+/// ran, the answer was not delivered, and the caller is told what to do (with the run id when
+/// the answer named one).
+fn oversized_answer(
+    request: &Value,
+    tool: Option<&str>,
+    target: &str,
+    trace: &str,
+    bytes: usize,
+    response: &Value,
+) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let call = match tool {
+        Some(tool) => format!("{tool} on {target}"),
+        None => "the MCP call".to_owned(),
+    };
+    let run_id = response_run_id(response);
+    let mut data = json!({
+        "code": "answer_too_large",
+        "trace": trace,
+        "cause": "frame_limit",
+        "target": target,
+        "tool": tool,
+        "may_have_run": true,
+        "frame_bytes": bytes,
+        "frame_limit": summrise_mesh::frame::MAX_FRAME_BYTES,
+        "next_action": "The tool ran and its answer was over the 1 MiB group mesh frame, so the answer was not delivered. Check the target's Activity; for runs.exec redirect output to a file and read it with files.read; do not re-run blindly.",
+    });
+    if let Some(run_id) = &run_id {
+        data["run_id"] = json!(run_id);
+    }
+    let text = format!(
+        "{call} ran, but its answer ({bytes} bytes) exceeded the 1 MiB group mesh frame limit, so it was not delivered; the tool may have had side effects{}. Check the target's Activity before retrying; for runs.exec redirect the command's output to a file and read it with files.read.",
+        run_id
+            .as_ref()
+            .map(|id| format!(" (run {id})"))
+            .unwrap_or_default()
+    );
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text }],
+            "isError": true,
+            "structuredContent": data,
+        },
+    })
+}
+
 /// Keep only tools the token's `tools` allowlist covers (exact names and patterns via the core's
 /// `permits`; the control-plane exemption lives there too). The target applies the same filter,
 /// and the gateway re-applies it before presenting the catalogue (review R6). `txn.*` and
@@ -1603,6 +1682,38 @@ pub(crate) async fn call_fleet_observed(
     };
     match result {
         Ok(response) => {
+            // A target answer that executed but is larger than one 1 MiB mesh frame cannot be
+            // relayed. Answer a clear MCP tool error naming the limit (and the run id when the
+            // answer names one) instead of the misleading "nothing can be concluded" bad_gateway;
+            // the target's own row and call audit still record that the tool ran.
+            if method == "tools/call" {
+                if let Some(bytes) = response_frame_over_budget(&response) {
+                    let (_outcome, session, txn) =
+                        response_facts(&response, &method, tool.as_deref());
+                    audit!(
+                        &target,
+                        &token_id,
+                        &holder_id,
+                        &method,
+                        tool.as_deref(),
+                        "error",
+                        Some("answer_too_large"),
+                        200,
+                        true,
+                        started,
+                        session.as_deref(),
+                        txn.as_deref()
+                    );
+                    return Ok(oversized_answer(
+                        request,
+                        tool.as_deref(),
+                        &target,
+                        &trace,
+                        bytes,
+                        &response,
+                    ));
+                }
+            }
             if let Err(error) = validate_target_response(request, &response) {
                 let status = error.http_status();
                 audit!(

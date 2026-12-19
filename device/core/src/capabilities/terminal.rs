@@ -42,7 +42,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "terminal.read",
             destructive: false,
-            description: "Read a session's output since a cursor and return the new cursor; only the newest 1 MiB is retained, so an older cursor is refused. Optional wait_ms (0-30000) parks until output arrives or the deadline passes; a terminal client should use it instead of polling. Optional limit pages the retained tail: at most that many bytes, oldest first, and the returned cursor advances by what the page carried. Without a limit the answer carries at most 64 KiB by default and a cut page is marked truncated with next_cursor and next hints; an explicit limit can ask for up to 1 MiB.",
+            description: "Read a session's output since a cursor and return the new cursor; only the newest 1 MiB is retained, so an older cursor is refused. Optional wait_ms (0-30000) parks until output arrives or the deadline passes; a terminal client should use it instead of polling. Optional limit pages the retained tail: at most that many bytes, oldest first, and the returned cursor advances by what the page carried. Without a limit the answer carries at most 64 KiB by default and a cut page is marked truncated with next_cursor and next hints; a default text cut lands on a UTF-8 character boundary, and the next page starts there. An explicit limit can ask for up to 1 MiB; through `/mcp/all` the page is capped at 96 KiB by the 1 MiB group mesh frame (a note says so).",
             schema: Some(read_schema),
         },
         ToolDef {
@@ -223,7 +223,7 @@ fn read_schema() -> Value {
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": format!("Return at most this many bytes from the cursor, oldest first; the returned cursor advances by what the page carried, so the next call continues. Absent returns a page of at most {OUTPUT_CAP_BYTES} bytes with truncated/next hints; values above {OUTPUT_MAX_BYTES} are clamped to that ceiling.")
+                    "description": format!("Return at most this many bytes from the cursor, oldest first; the returned cursor advances by what the page carried, so the next call continues. Absent returns a page of at most {OUTPUT_CAP_BYTES} bytes with truncated/next hints (the cut backs up to a UTF-8 boundary for text output); values above {OUTPUT_MAX_BYTES} are clamped to that ceiling, and through `/mcp/all` to 96 KiB by the 1 MiB group mesh frame.")
                 }
             },
             "required": ["id"],

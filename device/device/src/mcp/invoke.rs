@@ -6,14 +6,17 @@
 use serde_json::{Map, Value};
 use summrise_core::{ClientAttribution, Holder, TaskId};
 
-use super::media::{self, CapabilityAnswer, Shaping};
+use super::media::{self, CapabilityAnswer, Shaping, Transport};
 use super::{DeviceServer, ToolError};
 
 impl DeviceServer {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn invoke(
         &self,
         name: &str,
         mut arguments: Map<String, Value>,
+        ai: bool,
+        transport: Transport,
         holder: &Holder,
         session: Option<String>,
         work_session: Option<String>,
@@ -29,13 +32,24 @@ impl DeviceServer {
         //
         // Media/caps arguments (`full`, `format`, `max_bytes`, `max_output_bytes`, `files.read`'s
         // `cursor`) are taken out before the capability parses its own arguments, so no capability
-        // implementation changes shape; the same values shape the answer after it returns.
+        // implementation changes shape; the same values shape the answer after it returns. Only
+        // AI doors are shaped: the local page (`Caller::Panel`) and legacy/grant/principal doors
+        // receive the capability's raw arguments and raw answer exactly as before (C1).
         let owned = crate::capabilities::owns(name);
-        let shaping = if owned {
+        let shaping = if ai && owned {
             media::take_shaping(name, &mut arguments)?
         } else {
             Shaping::None
         };
+        // A full capture is up to 8 MiB and cannot ride one 1 MiB group mesh frame. Refuse it
+        // before the capture runs (no side effect) instead of returning a `next` that must fail.
+        if ai && owned && transport == Transport::Group {
+            if matches!(&shaping, Shaping::Image { full: true, .. }) {
+                return Err(ToolError::Refused(format!(
+                    "{name}: full:true is not available through /mcp/all because the answer would exceed the 1 MiB group mesh frame; the default 512 KiB / 1280 px capture is available, or use /mcp on the target machine for a full-size image"
+                )));
+            }
+        }
         let result = if owned {
             let bus = self.bus();
             let ctx = crate::capabilities::Ctx {
@@ -70,7 +84,13 @@ impl DeviceServer {
         } else {
             self.dispatch_plugin(name, arguments).await
         };
-        media::shape(name, shaping, result)
+        // Non-AI doors and plugin tools keep the raw capability text answer; shaping is an AI
+        // door contract only, so the page's Screen/Browser/Files JSON parsers never see image
+        // blocks or paged text metadata.
+        if !ai || !owned {
+            return result.map(CapabilityAnswer::plain);
+        }
+        media::shape(name, shaping, result, transport)
     }
 
     async fn dispatch_plugin(

@@ -921,13 +921,17 @@ pub(super) async fn group_leave(State(app): State<AppState>) -> Response {
 
 // ── Admin writes ─────────────────────────────────────────────────────────────────────────────
 
-/// Every static registry tool name: the tool scope of a fleet token minted from the page, where
-/// the operator chooses only a name and whether destructive tools are allowed.
+/// Every static registry tool name an AI client may call: the tool scope of a fleet token minted
+/// from the page, where the operator chooses only a name and whether destructive tools are
+/// allowed. The four [`crate::operator::access::AI_INTERNAL_TOOLS`] (`txn.begin/commit/abort`
+/// and `browser.cast`) are the page/legacy machinery and are never part of a new fleet token's
+/// default scope (and are refused at call time on every AI door).
 fn all_registry_tools() -> Vec<String> {
     summrise_core::registry::CAPABILITIES
         .iter()
         .flat_map(|capability| capability.tools.iter())
         .map(|tool| tool.name.to_owned())
+        .filter(|name| !crate::operator::access::AI_INTERNAL_TOOLS.contains(&name.as_str()))
         .collect()
 }
 
@@ -2038,6 +2042,21 @@ mod tests {
             "the fleet token's tool scope is the static registry: {create}"
         );
         assert!(tools.iter().all(|tool| tool.is_string()), "{create}");
+        for internal in crate::operator::access::AI_INTERNAL_TOOLS {
+            assert!(
+                !tools.iter().any(|tool| tool == internal),
+                "the internal tool {internal} is not in a new fleet token's default scope: {create}"
+            );
+        }
+        let registry_count = summrise_core::registry::CAPABILITIES
+            .iter()
+            .flat_map(|capability| capability.tools.iter())
+            .count();
+        assert_eq!(
+            tools.len(),
+            registry_count - crate::operator::access::AI_INTERNAL_TOOLS.len(),
+            "the default fleet scope is every registry tool except the four internal tools: {create}"
+        );
 
         // A blank name is refused before any host call.
         let before = seen.lock().unwrap().len();
