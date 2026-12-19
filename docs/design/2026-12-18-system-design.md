@@ -16,7 +16,7 @@ integrated on `mcp-ux` (off `main` `6af122a3`) and fast-forwarded into `main` at
 **Honest state.** The `v2.2.0` canary (`b4bf79e1`) is published and deployed to vm2/9VH/84T; its
 remote MCP through the `vm2` hub has been unreliable since about 20:00 CST 2026-12-18, and that
 host-relayed path is what the hostless candidate replaces. No hostless candidate and no final
-MCP-UX build is deployed or tagged. **Final UI/MCP** is final code commit `32fc629f` (local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD completed (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, tagged, released or verified; `v2.2.0` untouched); its contract home is
+MCP-UX build is deployed or tagged. **Final UI/MCP** is final code commit `211a5973` (local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD completed (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, tagged, released or verified; `v2.2.0` untouched); its contract home is
 [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) (D11 rewrite), its acceptance checklist is
 [2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) (draft; all rows
 `NOT RUN — verification pending`), and its decisions are `.../final-ui-mcp/design/DECISIONS.md`
@@ -45,7 +45,7 @@ exists. PRODUCT.md and CONNECT-MCP.md were reconciled to the final design by the
 
 ## 1. Functional Requirements (FR)
 
-What the system must do. `[F]` = final-direction, final code commit `32fc629f` (local fast-forward merge to `main` completed (`main` == `final-ui-mcp` HEAD (this commit); `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed/released/verified); `[C]` = candidate only.
+What the system must do. `[F]` = final-direction, final code commit `211a5973` (local fast-forward merge to `main` completed (`main` == `final-ui-mcp` HEAD (this commit); `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed/released/verified); `[C]` = candidate only.
 
 ### 1.1 Local machine and page — FR-L
 
@@ -357,7 +357,7 @@ backup, and hostless never reads them.
 ## 5. API Design
 
 Code and docs are authoritative; `[F]` marks final-direction surfaces whose task core is committed
-on `final-ui-mcp` (`e71df8a3`) and whose remaining parts are in progress (not merged/released/verified). The contract is versioned by capability and error code, not by a v1/v2 split.
+on `final-ui-mcp` (`e71df8a3`), final code commit `211a5973` (candidate HEAD before docs closeout `affa17ea` (test-only clippy cleanup on top of `d00589e1`); local fast-forward merged into `main`; not pushed/tagged/released/verified as a release). The contract is versioned by capability and error code, not by a v1/v2 split.
 
 ### 5.1 MCP tool surface
 

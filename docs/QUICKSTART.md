@@ -114,7 +114,7 @@ One left rail, one topbar, one page. The rail carries **Machine** with six tabs 
 with **Overview**, **Machines**, **Activity** and **Access**. The topbar carries the Task, status,
 pending count, live state (`AI 正在操作` / `AI 已暂停` / `AI 已断开` / `只读观察`) and pause.
 
-**Final direction (in progress on `final-ui-mcp`; not verified):** the page is the Option D
+**Final direction (landed at final code `211a5973`; candidate `affa17ea`; local merge complete; not verified as a release):** the page is the Option D
 **Chinese AI-operations workbench** matching the D mockups — white ground, ink as the functional
 accent, orange brand arc and confirmation only; coherent Chinese chrome with `Browser`, `Terminal`,
 `Files`, `Runs`, `Local`, `Group` and tool names preserved. In the machine workspace the middle is

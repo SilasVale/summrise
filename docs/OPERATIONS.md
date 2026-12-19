@@ -70,7 +70,7 @@ account is the operator boundary. `GET /session` on the local device returns the
 baseline page (`src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`) and
 `POST /api/local/mcp` are on `main`; `dist/index.html` currently serves that baseline, and the
 **final Option D Chinese AI-operations workbench** (topbar Task/status/pause, AI-ops sidebar,
-stage windows, Approvals/Access, events-only live state) is in progress on `final-ui-mcp` and
+stage windows, Approvals/Access, events-only live state) is final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release) and
 will be rebuilt into `dist` once the page lanes merge. Baseline evidence and gates remain valid
 for the baseline only: the full jsdom suite, `--only real` not rerun in slice 2, the baseline
 eight fixture legs (`local, join, unreachable, host-down, fleet-error, joined, member,
@@ -642,7 +642,7 @@ the WAL is part of it.
 role. The **hostless candidate** (no host service, port or address; direct peer MCP; Slices 1–5 +
 M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` (not pushed, not released or deployed) and
 supersedes the host-shaped transport; the **final UI/MCP direction** (Task API, approvals,
-observation, pause/takeover/handover, AI-ops page) is in progress on `final-ui-mcp`. The current
+observation, pause/takeover/handover, AI-ops page) is final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release). The current
 door map is in [`mcp-endpoint.md`](mcp-endpoint.md); `v2.2.0` and its host role remain untouched.
 
 **Retired by the 2026-12-17 local-first design:** the hub-entry operator page at `/` and `/app`,

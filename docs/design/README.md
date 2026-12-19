@@ -2,7 +2,7 @@
 
 This directory contains the current local-first design pair, its status/handoff, the approved
 hostless design (implemented as a candidate, merged to `main`, not released), the final UI/MCP
-contract and its closeout acceptance checklist (final code commit `32fc629f`; local fast-forward merge complete — `main` == `final-ui-mcp` HEAD (this commit); `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed/tagged, no release artifact/pointer/mirror/canary/deploy). The earlier dated
+contract and its closeout acceptance checklist (final code commit `211a5973`; local fast-forward merge complete — `main` == `final-ui-mcp` HEAD (this commit); `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed/tagged, no release artifact/pointer/mirror/canary/deploy). The earlier dated
 design records (capability hub, architecture-of-record, console reviews, v1 notes, landing
 explorations, forward/rules notes, program ledger) were removed from the working tree in the
 2026-12-17 docs cleanup; they remain in git history only and are not current instructions.
@@ -32,7 +32,7 @@ explorations, forward/rules notes, program ledger) were removed from the working
   fixed-host parts of the approved architecture for the post-2.2.0 candidate; the shipped 2.2.0
   runtime/canary stay unchanged.
 
-## Final UI/MCP contract (2026-12-18; final code commit `32fc629f` — local fast-forward merge complete, `main` == `final-ui-mcp` HEAD (this commit); `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed/tagged, no release artifact/pointer/mirror/canary/deploy); not pushed/released/verified)
+## Final UI/MCP contract (2026-12-18; final code commit `211a5973` — local fast-forward merge complete, `main` == `final-ui-mcp` HEAD (this commit); `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed/tagged, no release artifact/pointer/mirror/canary/deploy); not pushed/released/verified)
 
 - [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) — **final MCP/API contract; delivery in progress
   on branch `final-ui-mcp`; not released and not a release record.** **rewritten 2026-12-19
