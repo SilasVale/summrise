@@ -8,15 +8,19 @@ contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 (not pushed, not released); the 2.2.0 canary keeps its earlier host-based group and its remote MCP
 through the `vm2` hub has been unreliable since the 2026-12-18 incident. Current state:
 [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
+Landed on the branch so far: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
+(`31573057`, `4d7f3639`), profiles (`aa38e2de`, `0f3b2dec`), media/caps and AI-door shaping,
+transport ceilings and the internal-tool gate (`b85c6210`, `8f63eed1`, `76e0aaf8`); the remaining
+surfaces are landing. Nothing here is merged, released or verified.
 
 ## Doors at a glance
 
 | Surface | Where | Credential | Reaches | Role / status |
 |---|---|---|---|---|
-| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session; Task API; core profile default, full profile via Access; final direction in progress |
-| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; final Task API in progress; hostless transport merged to `main`, not released |
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; never an AI endpoint; never auto-tasked |
-| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; hostless transport merged, not released |
+| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session; Task API; AI-door media shaping/caps; core profile default, full profile via Access; final direction in progress |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; AI-door media shaping with 1 MiB frame ceilings; final Task API in progress; hostless transport merged to `main`, not released |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; never an AI endpoint; never auto-tasked; raw capability answers and legacy `txn` |
+| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; raw capability answers; hostless transport merged, not released |
 | `GET /events` | local device, same-origin page | none (loopback + same-origin gate) | page's single live SSE channel | **page only**; task/call/approval/operator/handover/observation events; presence derived from active `/events` connections |
 | `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; observation committed (`b92ee814`), other channels in progress |
 | `GET /api/group/observe?device=&task=&session=`, `GET /api/group/tasks?device=` | local page group surface | page caller + member/epoch check | remote read-only observation via `observe.follow`; one-shot task list fallback | **page only**; committed (`4f9ce13d`); no remote decisions |
@@ -41,16 +45,31 @@ released, `/mcp/all` are the client path. An AI token can never open the page or
   The **full profile** (per AI credential on the Access page) adds 22 management tools
   (`forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
   `browser.shutdown`). Four internal tools — `txn.begin`/`txn.commit`/`txn.abort` and
-  `browser.cast` — are never advertised to AI. Profiles and the token's `tools` allowlist filter
-  `tools/list` only (list-only: authorization is unchanged); the 38/22/4 split is pinned by
+  `browser.cast` — are never advertised to AI and **AI doors refuse them at call time with
+  JSON-RPC `-32602`** before any task or transaction and before any target audit row (`/mcp`
+  writes no audit row; `/mcp/all` records the refused attempt only in the gateway's caller-side
+  audit); a fleet token minted from the
+  page gets the default scope of every registry tool except these four (60 tools). Profiles and
+  the token's `tools` allowlist filter `tools/list` only (list-only: authorization is unchanged
+  for non-internal tools); the 38/22/4 split is pinned by
   `AI_CORE_TOOLS`/`AI_FULL_TOOLS`/`AI_INTERNAL_TOOLS` in `device/device/src/operator/access.rs`
   (64-tool registry).
+- **AI doors get shaped answers; page and legacy doors stay raw.** Image blocks, output
+  paging/caps and shaping arguments apply only to the install-token `/mcp` and fleet-token
+  `/mcp/all` callers; `/api/local/mcp`, `/api/group/mcp`, legacy/grant/principal doors and plugin
+  tools receive raw capability arguments/answers and keep the page's `txn` flow.
 - **Images and output caps:** `browser.screenshot`/`screen.capture` return image blocks (default
-  512 KiB PNG / 1280 px longest side; `full` 8 MiB / 4096 px on local `/mcp`; `format:"json"`
-  fallback). `files.read`, `runs.exec`, `terminal.read` and `browser.eval` default to 64 KiB and
+  512 KiB PNG / 1280 px longest side; `full` 8 MiB / 4096 px on local `/mcp` only, refused before
+  capture over `/mcp/all`; `format:"json"` fallback; oversized PNG headers refused before pixel
+  allocation). `files.read`, `runs.exec`, `terminal.read` and `browser.eval` default to 64 KiB and
   accept an explicit page up to 1 MiB per call on local `/mcp` (`cursor`/`max_bytes`,
-  `max_output_bytes`, `limit`), marked `truncated` with cursor/`next` metadata; `files.read` caps
-  one file at 1 MiB. Detail: [CONNECT-MCP.md](CONNECT-MCP.md).
+  `max_output_bytes`, `limit`), marked `truncated` with cursor/`next` metadata. Over `/mcp/all`
+  pages clamp to 128 KiB raw text / 640 KiB base64 / 96 KiB terminal with a note and reachable
+  `next` hints; an answer over the 1 MiB mesh frame becomes a structured `answer_too_large` tool
+  error. `runs.exec` over-cap output is not retained (`next: null`, redirect-to-file note, no
+  re-run hint; past runs not paged); `files.read` refuses a file >1 MiB instead of paging it;
+  `terminal.read`'s default page cuts on a UTF-8 boundary. Detail:
+  [CONNECT-MCP.md](CONNECT-MCP.md).
 - `initialize.clientInfo.name/version` is captured per stateful session (or per token+caller on
   `/mcp/all`, last initialize wins) and carried as attribution on audit/events/Access; never
   identity or policy.
@@ -108,8 +127,10 @@ are in progress on `final-ui-mcp`.
   (terminal output notifier, existing-browser screencast frames, live-run watch, process
   journal; ≤2 fps coalesced, unchanged frames omitted) and
   `GET /api/group/observe?device=<64-hex>[&task=<task_id>[&session=<session_id>]]` bridged from
-  the `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted; each pushed event
-  rides `{"observe_stream":{"v":1,"seq":n,"event":"observe.*","data":{...}}}`; pre-open
+  the `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted, then re-checked on
+  the merged canonical view; a carried proof naming the caller's removal is refused
+  `not_a_member`; each pushed event rides
+  `{"observe_stream":{"v":1,"seq":n,"event":"observe.*","data":{...}}}`; pre-open
   refusal is one `Kind::Res` error). Target pushes frames
   (`observe.ready`/`frame`/`approval`/`session_end`/`lagged`/`end`), plus with no task filter the
   read-only task summaries `observe.tasks` (initial) / `observe.task` (on change; ≤32 tasks; never

@@ -62,7 +62,8 @@ Accept: application/json, text/event-stream
   name or `本机 AI`.
 - **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
   default; a credential switched to the **full** profile on the Access page also sees management
-  tools. The token's `tools` allowlist filters the list too. `txn.*` is never advertised (§4).
+  tools. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
+  refused at call time on AI doors (§4).
 - **What the install token authorizes.** Standing permission for this machine's tools, including
   destructive ones, and for the core/full profile the credential is assigned. It does **not** waive
   approval: a Call that hits the confirmation policy still creates a pending approval decided on
@@ -146,12 +147,25 @@ The device registry declares built-in tools in **15 capability groups** (`task`,
   page's `browser.cast`. The 64-tool registry is exactly 38 core + 22 full-only + 4 internal
   (`AI_CORE_TOOLS` / `AI_FULL_TOOLS` / `AI_INTERNAL_TOOLS` in
   `device/device/src/operator/access.rs`; the page's `GET /api/local/clients` `profiles` table is
-  the same split). The page bridge and legacy/principal doors keep internal paths; `txn` never
-  appears on the page, no aliases map `txn.*` to Tasks, and there is no old-client compatibility.
+  the same split). **AI doors refuse the four at call time with JSON-RPC `-32602`** — the message
+  names the tool and points at the advertised tools / Task API / operator page — before any task
+  or transaction is created and before any target-side audit row (`/mcp` writes no audit row for
+  the refusal; on `/mcp/all` the gateway records the refused attempt in its own caller-side
+  audit); they are not callable on AI doors even if authorization alone
+  would allow the token. A fleet token minted from the page gets the default scope of every static
+  registry tool except the four (60 tools); the four are in no AI profile either. The page bridge,
+  the local page and legacy/grant/principal doors keep internal paths; `txn` never appears on the
+  page, no aliases map `txn.*` to Tasks, and there is no old-client compatibility.
 - **Profiles filter `tools/list` only**, never authorization; the token's `tools` allowlist also
   filters the list. A non-internal tool not listed for a profile still follows existing
   authorization if called (list-only semantics, by design). Internal tools are not advertised at
   all.
+- **AI doors get shaped answers; the page and legacy doors stay raw.** Image blocks, output
+  paging/caps, `next` hints and the shaping arguments (`full`, `format`, `cursor`, `max_bytes`,
+  `max_output_bytes`) apply only to AI callers — the install token on `/mcp` and fleet-token
+  holders on `/mcp/all`. The local page (`/api/local/mcp`), legacy/grant/principal doors, legacy
+  VM/group page doors and plugin tools receive the raw capability arguments and raw answer exactly
+  as before, so the page's Screen/Browser/Files parsers and the page's `txn` flow are unchanged.
 - **Names:** canonical dotted names are advertised; flattened spellings may at most be accepted
   silently for robustness and are never advertised twice. `/mcp/all` does not advertise duplicate
   flat aliases. Verify the real client's name handling before relying on aliases.
@@ -162,34 +176,71 @@ machine advertises):
 | Group | Tools (names) | AI profile | Notes |
 |---|---|---|---|
 | `task` | `task.begin`, `task.update`, `task.end`, `task.status`, `task.list` | core | Task API; exempt from the legacy working-transaction gate |
-| `browser` | `browser.list`, `browser.open`, `browser.navigate`, `browser.eval`, `browser.click`, `browser.type`, `browser.screenshot`, `browser.close`, `browser.cast`, `browser.shutdown` | core (browser actions/screenshot/close/list/open/navigate/eval/click/type); `browser.shutdown` full; `browser.cast` internal, never AI | one headless Chrome; first call starts it; screenshot returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px); `click {selector, button?}` and `type {selector, text, submit?}` take optional `target` |
-| `terminal` | `terminal.create`, `terminal.write`, `terminal.read`, `terminal.resize`, `terminal.close`, `terminal.list`, `terminal.goal`, `terminal.screen` | core (terminal core subset; exact membership pinned by the registry profile table) | terminal Session = PTY/SSH/serial; `terminal.write`/`runs.exec`/`files.write`/`files.mkdir`/`host.restart` ask by default |
-| `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; output default 64 KiB, explicit `max_output_bytes` up to 1 MiB; history keeps previews only |
-| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | read default 64 KiB, paging with `cursor` / `max_bytes` up to 1 MiB; one file capped at 1 MiB; writes/mkdir ask by default |
+| `browser` | `browser.list`, `browser.open`, `browser.navigate`, `browser.eval`, `browser.click`, `browser.type`, `browser.screenshot`, `browser.close`, `browser.cast`, `browser.shutdown` | core (browser actions/screenshot/close/list/open/navigate/eval/click/type); `browser.shutdown` full; `browser.cast` internal, never AI | one headless Chrome; first call starts it; screenshot returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px local `/mcp` only, refused over `/mcp/all`); `click {selector, button?}` and `type {selector, text, submit?}` take optional `target` |
+| `terminal` | `terminal.create`, `terminal.write`, `terminal.read`, `terminal.resize`, `terminal.close`, `terminal.list`, `terminal.goal`, `terminal.screen` | core (terminal core subset; exact membership pinned by the registry profile table) | terminal Session = PTY/SSH/serial; `terminal.write`/`runs.exec`/`files.write`/`files.mkdir`/`host.restart` ask by default; `terminal.read` default page 64 KiB on a UTF-8 boundary, explicit `limit` up to 1 MiB local / 96 KiB over `/mcp/all` |
+| `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; output default 64 KiB, explicit `max_output_bytes` up to 1 MiB local / 128 KiB over `/mcp/all`; over-cap output is not retained (`next: null`, redirect to file, no re-run hint); history keeps previews only, past output not paged |
+| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | read default 64 KiB, paging with `cursor` / `max_bytes` up to 1 MiB local (128 KiB text / 640 KiB base64 over `/mcp/all`); a file >1 MiB is refused, not paged; writes/mkdir ask by default |
 | `memory` | `memory.append`, `memory.update`, `memory.delete`, `memory.search`, `memory.list`, `memory.export` | core (memory core subset; exact membership pinned) | device-local memory store |
 | `monitor` | `monitor.add`, `monitor.remove`, `monitor.list`, `monitor.probe`, `monitor.status` | full | up to 16 watched targets |
 | `system` | `system.process_list`, `system.process_kill`, `system.net_test` | full | process inspection/kill, TCP test |
 | `host` | `host.facts`, `host.restart` | `host.facts` core; `host.restart` full | host facts; restart through the launcher |
-| `screen` | `screen.capture` | core | device screen capture via the helper; returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px), refused honestly when the helper/screen is unavailable |
+| `screen` | `screen.capture` | core | device screen capture via the helper; returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px local `/mcp` only, refused over `/mcp/all`), refused honestly when the helper/screen is unavailable |
 | `forward` | `forward.add`, `forward.remove`, `forward.list` | full | local relay rules through SSH |
 | `state` | `state.get` | core | device state document and health |
 | `journal` | `journal.get`, `journal.read`, `journal.day` | full | reads this machine's record |
 | `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | full | plugin host management |
-| `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised to AI** | internal legacy machinery only; page bridge/old tests; no aliases into Tasks; not shown on the page |
+| `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised; refused on AI doors (`-32602`)** | internal legacy machinery only; page bridge/page/old tests; no aliases into Tasks; not shown on the page |
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
 (base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
-(`mime`, `bytes`, dimensions). The default AI-facing cap is **512 KiB PNG / 1280 px longest side**;
-`full: true` opts into **8 MiB / 4096 px** (local `/mcp`); `format: "json"` is a fallback for
-non-vision clients; a capture that cannot fit is refused honestly. `browser.cast` is not advertised
-to AI. Default outputs for `files.read`, `runs.exec`, `terminal.read` and `browser.eval` are capped
-at **64 KiB** with `truncated` / cursor / `next` hints; an explicit request can retrieve up to
-**1 MiB** per call on local `/mcp` (`files.read {cursor, max_bytes}`; `runs.exec
-{max_output_bytes}`; `terminal.read` existing `cursor` / `limit`; `browser.eval {max_bytes}`).
-`files.read` / `files.write` cap one file at 1 MiB, so paging pages inside a ≤1 MiB file; runs
-history keeps redacted previews only (past output is not paged — redirect to a file and read it).
-`browser.click` / `browser.type` with an omitted `target` resolve only when exactly one page target
-exists for the caller's task/holder; otherwise `target_required` / `target_unknown`.
+(`mime`, `bytes`, `width`, `height`, `full`, `scaled`, `truncated`, `next`, plus `original` when
+scaled). The default AI-facing cap is **512 KiB PNG / 1280 px longest side**; `full: true` opts
+into **8 MiB / 4096 px** on **local `/mcp` only**; `format: "json"` returns a single JSON text
+block for non-vision clients; a capture that cannot fit is refused honestly. Over `/mcp/all`,
+`full: true` is refused **before the capture runs** (tool error naming the 1 MiB group mesh
+frame; use the default capture or the target's local `/mcp`); a scaled default capture carries a
+note and no `full` next step. PNGs are decoded only when over the cap; the IHDR dimensions are
+guarded before any pixel allocation (>40,000,000 px or a decode buffer over 160,000,000 bytes is
+refused as over the safe decode limit). `browser.cast` is not advertised to AI.
+
+**Output caps.** `files.read`, `runs.exec`, `terminal.read` and `browser.eval` carry **64 KiB** by
+default (`OUTPUT_CAP_BYTES`) and accept an explicit page up to **1 MiB** (`OUTPUT_MAX_BYTES`) on
+local `/mcp`: `files.read {cursor, max_bytes}` (plus existing `encoding`; base64 `max_bytes` ≥ 4),
+`runs.exec {max_output_bytes}`, `terminal.read` existing `cursor` / `limit` (default 64 KiB when
+no `limit`), `browser.eval {max_bytes}`. `files.read` `max_bytes`, `runs.exec` `max_output_bytes`
+and `browser.eval` `max_bytes` above 1 MiB (or below 1; a base64 `files.read` `max_bytes` below 4)
+are invalid arguments (`-32602`); a `terminal.read` `limit` above the ceiling is clamped to it
+(1 MiB local, 96 KiB over `/mcp/all`) with a `note`, and a limit below 1 is invalid. Truncated
+answers are `truncated` with the applicable cursor /
+`next` hint and byte counts (`bytes` / `returned_bytes` / `cap_bytes` / `available_bytes`);
+`terminal.read` carries both `data` and `data_base64`. Text cuts back up to a UTF-8 character
+boundary (the default `terminal.read` page included; a `files.read` cursor inside a character
+advances to the next boundary); invalid binary terminal bytes are raw-cut (`data` lossy,
+`data_base64` exact); base64 `files.read` pages decode independently (`floor(cap/4)*3` raw bytes
+per page, `next_cursor` a raw byte offset). Whole-file `files.read` pages at cursor 0 stay one
+plain text block; a truncated page is the page text block plus a small JSON metadata block.
+
+- **`/mcp/all` ceilings** (answers ride one 1 MiB group mesh frame): explicit pages above the
+  ceiling are clamped, a `note` names the applied cap, and every `next` hint asks for a reachable
+  page — **128 KiB** raw text (`files.read` text, `runs.exec` stdout+stderr, `browser.eval`),
+  **640 KiB** encoded base64 (`files.read`; 480 KiB raw), **96 KiB** raw `terminal.read` (text +
+  base64 copies). Default pages fit; `next` never points at `full`. A target answer that still
+  serializes over 1 MiB is not relayed: the gateway answers a structured tool error
+  (`isError: true`, `structuredContent.code: "answer_too_large"`, `cause: "frame_limit"`,
+  `target`, `tool`, `may_have_run: true`, `frame_bytes`, `frame_limit`, `next_action`, and
+  `run_id` when known); the tool may have run — check Activity and, for runs, redirect to a file
+  rather than re-running blindly.
+- **`runs.exec` never offers a re-run hint.** Output past the cap is not retained: a cut answer has
+  `next: null` and a note redirecting the command to a file and `files.read`; the
+  `idempotency_key` is never echoed; history keeps redacted previews only (2,048 chars), so past
+  run output is not paged. Executed failures keep `isError: true` with capped
+  `structuredContent`.
+- **`files.read` refuses a file larger than 1 MiB** (`MAX_FILE_BYTES`) rather than paging it;
+  `cursor` pages only within a ≤1 MiB file. **`terminal.read`'s default page** backs up to a UTF-8
+  boundary so a multi-byte character is not split.
+
+`browser.click` / `browser.type` with an omitted `target` resolve only when exactly one page
+target exists for the caller's task/holder; otherwise `target_required` / `target_unknown`.
 
 ## Events, connections and interruption
 
@@ -265,10 +316,13 @@ floor 500 ms).
 These are operator channels of the executing machine's local page. Group member pages can observe
 remote Tasks read-only and cannot act on them.
 
-- **Observation (read-only subscription; committed: `b92ee814` local, `4f9ce13d` group; not
-  verified).** Local page `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE;
+- **Observation (read-only subscription; committed: `b92ee814` local, `4f9ce13d` group,
+  `05c86bac` review follow-up; not verified).** Local page
+  `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE;
   group `GET /api/group/observe?device=<64-hex>[&task=<task_id>[&session=<session_id>]]` bridged
-  from the target's `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted; each
+  from the target's `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted,
+  then re-checked on the merged canonical view; a carried proof naming the caller's removal is
+  refused `not_a_member`; each
   pushed event rides `{"observe_stream":{"v":1,"seq":n,"event":"observe.*","data":{...}}}`
   on the request frame id; pre-open refusal is one `Kind::Res` error). With no task filter the
   stream also pushes the target's read-only task summaries (`observe.tasks` initial,
@@ -365,7 +419,16 @@ merges the revocation/removal.
   candidates; a device outside the token's list is refused before a frame is sent; an ambiguous
   name is refused, never guessed. The target never forwards to a second device.
 - `tools/list` accepts `params.capability` / `params.capabilities`; canonical dotted names are
-  advertised; no duplicate flat aliases. `txn.*` is not advertised.
+  advertised; no duplicate flat aliases. `txn.*` and `browser.cast` are not advertised and are
+  refused (`-32602`) at call time on this door. A default fleet token minted from the page excludes
+  the four internal tools from its scope.
+- **Answers over `/mcp/all` are capped for the 1 MiB mesh frame.** Explicit pages clamp to 128 KiB
+  raw text (`files.read` text, `runs.exec`, `browser.eval`) / 640 KiB encoded base64
+  (`files.read`) / 96 KiB raw (`terminal.read`) with a `note`, and every `next` hint asks for a
+  reachable page. `full: true` images are refused before the capture runs; a default image fits.
+  Any target answer that still serializes over 1 MiB is not relayed: the gateway returns a
+  structured `answer_too_large` tool error (`may_have_run: true`, `run_id` when known) — check
+  Activity instead of re-running blindly.
 - Tasks on `/mcp/all` bind per holder (token + caller) as described in the Task API; pending
   approvals are decided only on the target's local page; observation of a remote Task is read-only
   (`observe.follow` → `/api/group/observe`); pause/takeover/handback/end are not available
@@ -459,7 +522,8 @@ Not yet verified on a released build: `/mcp/all` for the final Task API is in pr
   browser actions allowed by default. MCP body cap 8 MiB; mesh frame 1 MiB; plugin call timeout
   120 s (`PLUGIN_TIMEOUT`); `runs.exec` up to ten minutes; pending approvals 32 / 4 per holder / 4
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
-  terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; `txn.*` hidden from AI.
+  terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
+  `txn.*`/`browser.cast` hidden and refused at call time on AI doors.
 - **Implementation in progress.** The final Task API, profiles, approvals, observation and page
   are not yet verified; see the acceptance checklist. Do not treat an unverified preview as a
   released client contract.

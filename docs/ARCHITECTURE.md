@@ -6,8 +6,11 @@ retained only for rollback/history, and the final UI/MCP direction **in progress
 `final-ui-mcp`** (not merged to `main`, not pushed, not released or verified; `v2.2.0` untouched).
 **Landed on the branch so far:** local source-driven observation (`b92ee814`), group
 `observe.follow` stream + caller bridge + remote task discovery (`4f9ce13d`), run attribution as
-task Sessions (`31573057`), browser shutdown attribution (`4d7f3639`); the remaining surfaces are
-landing.
+task Sessions (`31573057`), browser shutdown attribution (`4d7f3639`), AI profiles/Access
+(`aa38e2de`, `0f3b2dec`), media image blocks/output caps (`b85c6210`, `8f63eed1`), AI-door media
+shaping + `/mcp/all` ceilings + internal-tool gate (`76e0aaf8`), and page/operator fixes
+(`2aedc76f`, `cb0a3659`), and follow-ups/tests (`05c86bac`, `244c5aea`, `cbf454bf`); the
+remaining surfaces are landing.
 
 - Product statement and design rules: [`PRODUCT.md`](PRODUCT.md)
 - Final UI/MCP design and contract home (rewritten 2026-12-19 under operator D11): [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md)
@@ -98,8 +101,9 @@ hub origin to prefer. That page is the whole operator UI:
 **Where it stands (2026-12-19).** The baseline local-first page (slice 1 plus slice 2 and the
 hostless candidate page work) is landed on `main`; the **final AI-operations page is in progress on
 branch `final-ui-mcp`** (not merged, not verified). The observation plumbing behind its read-only
-windows is committed on the branch (`b92ee814` local, `4f9ce13d` group); the page consumers and
-the rest of the final page are landing. `dist/index.html` is rebuilt once by the Lead after the
+windows is committed on the branch (`b92ee814` local, `4f9ce13d` group), and the AI-door
+media/caps and internal-tool gate is committed (`76e0aaf8`); the page consumers and the rest of
+the final page are landing. `dist/index.html` is rebuilt once by the Lead after the
 page lanes merge. The local-origin real-browser gate (`scripts/gate-local.mjs`, wired as
 `npm run gate:local` into CI's `console-web` job) covers the baseline fixture legs; the final
 AI-operations legs, 1600×896 reference capture and 20+ refreshed screenshots are in progress and
@@ -121,10 +125,18 @@ lock. It:
   `browser.shutdown`); the four internal tools (`txn.begin/commit/abort`, `browser.cast`) are never
   advertised to AI. The 38/22/4 split is pinned in `device/device/src/operator/access.rs`
   (`AI_CORE_TOOLS`/`AI_FULL_TOOLS`/`AI_INTERNAL_TOOLS`, committed `aa38e2de`/`0f3b2dec`).
-  `device/device/src/mcp/media.rs` shapes AI answers: image content blocks (default 512 KiB /
-  1280 px, `full` 8 MiB / 4096 px, `format:"json"`) and 64 KiB default output pages with explicit
-  pages up to 1 MiB (`b85c6210`; `png` 0.17 in `device/device/Cargo.toml`). It hosts plugin MCP
-  children behind the same MCP surface;
+  AI doors refuse the four internal tools at call time (`-32602`, before any task/transaction and
+  before any target audit row; the gateway records only its own caller-side refused attempt for
+  `/mcp/all`), and `/mcp/all`'s default fleet scope excludes them (`76e0aaf8`).
+  `device/device/src/mcp/media.rs` shapes **AI-door answers only** (install `/mcp`, fleet-token
+  `/mcp/all`): image content blocks (default 512 KiB / 1280 px, `full` 8 MiB / 4096 px local only,
+  `format:"json"`, PNG header guard before allocation), 64 KiB default output pages with explicit
+  pages up to 1 MiB locally, runs over-cap `next: null` + redirect-to-file note (no re-run hint),
+  and `/mcp/all` transport ceilings (128 KiB raw text, 640 KiB base64, 96 KiB terminal; `full`
+  refused before capture; reachable `next` hints). The local page and legacy doors keep raw
+  capability answers and the page's `txn` flow; the gateway maps an oversized target answer to a
+  structured `answer_too_large` tool error (`b85c6210`, `76e0aaf8`; `png` 0.17 in
+  `device/device/Cargo.toml`). It hosts plugin MCP children behind the same MCP surface;
 - serves the embedded local page and the local HTTP surface on the loopback listener: `/` (the
   page), `/session` (local scope plus this machine's `name` and `version`, no cookie), `/health`
   and `/api/health`, `/api/state`, the local panel and journal reads, `/events` (self-only SSE; the
@@ -140,7 +152,8 @@ lock. It:
   screencast frames, live-run watch; ≤2 fps coalescing, no polling), bounded leases (8
   connections / 4 per task / 16 observed sessions, queue 32 + `observe.lagged`), the local SSE
   stream, and the group `observe.follow` target/caller bridge + `observe.tasks` fallback + remote
-  task discovery (`http/observe.rs`, `observe/group.rs`). Run attribution (`31573057`) turns
+  task discovery (`http/observe.rs`, `observe/group.rs`); group admission re-checks membership on
+  the merged canonical view (`05c86bac`). Run attribution (`31573057`) turns
   `runs.exec` into `run:<id>` task Sessions; `task.end` keeps runs and closes the task's browser
   pages (`browser_pages: {closed, kept, failed}`), with browser shutdown attribution (`4d7f3639`).
   No new database; no polling or presence heartbeat. On the 2.2.0 host role's private listener
@@ -303,9 +316,9 @@ contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
 | Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
-| `POST /mcp` | local device | install token (`<data>/token`); stateful MCP session | this machine, for an AI client | **AI endpoint**; baseline current; final Task API/core profile/events in progress on `final-ui-mcp` |
-| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller, token, epoch, scope, explicit list | the machines the token's explicit list names | **AI endpoint**; hostless transport merged to `main` (`5ef77ce9`, not released); final Task API/lean profile/stateless-between-calls in progress |
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**, not an AI endpoint; never auto-tasked |
+| `POST /mcp` | local device | install token (`<data>/token`); stateful MCP session | this machine, for an AI client | **AI endpoint**; Task API/core profile/events/observation/media shaping committed on `final-ui-mcp`; final page direction in progress |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller, token, epoch, scope, explicit list | the machines the token's explicit list names | **AI endpoint**; hostless transport merged to `main` (`5ef77ce9`, not released); Task API/lean profile/stateless-between-calls/media shaping committed on `final-ui-mcp` |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**, not an AI endpoint; never auto-tasked; raw capability answers and legacy `txn` |
 | `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**, not an AI endpoint; hostless transport merged, not released |
 | `/api/local/*`, `/api/group/*` page channels | local device page surface | loopback + same-origin page gate; member/epoch for group | approvals, observation, operator controls, page reads | **page only**, never MCP tools; final direction in progress |
 | per-device route / listener on the 2.2.0 host role | 2.2.0 rollback only | 2.2.0 credentials | — | retired for hostless; never consulted as hostless authority |

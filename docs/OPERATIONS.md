@@ -10,9 +10,11 @@ plus M1–M8/O8/O9/O10) and the slice-2 group work are merged into `main` (hostl
 local merge, not pushed, not released or deployed; the landing deployment is the earlier
 `0d46451d…`). The **final UI/MCP direction** — Task API, lean AI profiles, approvals on the target
 local page, read-only observation (committed on the branch: source-driven local SSE `b92ee814`;
-group `observe.follow` stream + caller bridge + remote task discovery `4f9ce13d`), pause/takeover/
-handover, events/connections first-class (no polling/heartbeat), the Option D Chinese AI-operations
-page and Access — is **in progress on branch `final-ui-mcp`; not merged to `main`, not pushed, not
+group `observe.follow` stream + caller bridge + remote task discovery `4f9ce13d`, review follow-up
+`05c86bac`), AI-door media
+shaping/caps and the internal-tool gate (`b85c6210`, `76e0aaf8`, with page/legacy doors kept raw),
+pause/takeover/handover, events/connections first-class (no polling/heartbeat), the Option D
+Chinese AI-operations page and Access — is **in progress on branch `final-ui-mcp`; not merged to `main`, not pushed, not
 released or verified** (`v2.2.0` untouched;
 contract home `docs/design/2026-12-18-mcp-api.md`, draft acceptance
 `docs/design/2026-12-19-final-ui-mcp-acceptance.md` with all rows `NOT RUN`). The published 2.2.0
