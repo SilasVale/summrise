@@ -202,6 +202,7 @@ pub enum DataMigrationOutcome {
 /// Dropping the value keeps the migrated tree. Call [`DataMigration::rollback`] when a later
 /// step (service registration, startup or health) fails before the new layout is proven; the
 /// legacy source is untouched throughout, so rollback only removes the new target.
+#[derive(Debug)]
 pub struct DataMigration {
     outcome: DataMigrationOutcome,
     target_existed_empty: bool,
@@ -820,7 +821,7 @@ mod tests {
         fs::write(path, bytes).expect("write file");
     }
 
-    fn legacy_tree(root: &Path) -> Vec<(&'static str, &'static [u8])> {
+    fn legacy_tree(_root: &Path) -> Vec<(&'static str, &'static [u8])> {
         vec![
             ("state.json", b"{\"version\":\"0.3.274\"}"),
             ("token", b"a-token\n"),
@@ -975,9 +976,8 @@ mod tests {
         );
         let host = TestHost::with_space(16 * 1024 * 1024);
 
-        let error = migrate_data_dir(&source, &target, &host)
-            .err()
-            .expect("a conflicting target is refused");
+        let error =
+            migrate_data_dir(&source, &target, &host).expect_err("a conflicting target is refused");
         assert!(error.contains("never overwritten or merged"), "{error}");
         assert_eq!(
             fs::read(target.join("state.json")).expect("target state"),
@@ -1016,9 +1016,8 @@ mod tests {
         make_legacy(&source);
         let host = TestHost::with_space(1024);
 
-        let error = migrate_data_dir(&source, &target, &host)
-            .err()
-            .expect("a full volume is refused");
+        let error =
+            migrate_data_dir(&source, &target, &host).expect_err("a full volume is refused");
         assert!(error.contains("not enough free space"), "{error}");
         assert!(!target.exists(), "no target was created");
         assert!(
@@ -1088,9 +1087,8 @@ mod tests {
         let source = dir.path().join("install");
         make_legacy(&source);
         let target = source.join("data");
-        let error = migrate_data_dir(&source, &target, &host)
-            .err()
-            .expect("overlapping paths are refused");
+        let error =
+            migrate_data_dir(&source, &target, &host).expect_err("overlapping paths are refused");
         assert!(error.contains("overlap"), "{error}");
         assert!(!target.exists());
     }
@@ -1110,8 +1108,7 @@ mod tests {
 
         write(&staging.join("workspace/notes.txt"), b"tampered");
         let error = verify_copied_tree(&source, &staging, &entries, &stats)
-            .err()
-            .expect("tampered copy is refused");
+            .expect_err("tampered copy is refused");
         assert!(
             error.contains("hashes to") || error.contains("bytes"),
             "{error}"
@@ -1119,8 +1116,7 @@ mod tests {
 
         fs::remove_file(staging.join("workspace/notes.txt")).expect("remove");
         let error = verify_copied_tree(&source, &staging, &entries, &stats)
-            .err()
-            .expect("missing file is refused");
+            .expect_err("missing file is refused");
         assert!(error.contains("missing the file"), "{error}");
 
         write(
@@ -1129,8 +1125,7 @@ mod tests {
         );
         write(&staging.join("unexpected.txt"), b"extra");
         let error = verify_copied_tree(&source, &staging, &entries, &stats)
-            .err()
-            .expect("extra file is refused");
+            .expect_err("extra file is refused");
         assert!(error.contains("does not match the source tree"), "{error}");
     }
 
@@ -1145,9 +1140,7 @@ mod tests {
         make_legacy(&source);
         symlink("/etc/passwd", source.join("escape")).expect("create a symlink");
         let host = TestHost::with_space(16 * 1024 * 1024);
-        let error = migrate_data_dir(&source, &target, &host)
-            .err()
-            .expect("a symlink is refused");
+        let error = migrate_data_dir(&source, &target, &host).expect_err("a symlink is refused");
         assert!(error.contains("symbolic link"), "{error}");
         assert!(!target.exists());
         assert!(host.protected.borrow().is_empty());
@@ -1167,9 +1160,7 @@ mod tests {
         assert!(!ensure_layout_marker(&data).expect("second call"));
 
         fs::write(layout_marker_path(&data), b"not json").expect("corrupt marker");
-        let error = ensure_layout_marker(&data)
-            .err()
-            .expect("a corrupt marker is refused");
+        let error = ensure_layout_marker(&data).expect_err("a corrupt marker is refused");
         assert!(error.contains("not valid JSON"), "{error}");
     }
 }

@@ -19,6 +19,8 @@
 //! This module is plain `std` and compiled on every platform so the path-order decision has Linux
 //! tests; the Win32 helper modules only feed it the real base directories.
 
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 /// The data directory name under `<install>`.
