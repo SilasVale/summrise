@@ -1858,7 +1858,6 @@ impl DeviceServer {
         // audit or a refused end must leave every session exactly where the AI left it.
         let mut terminal_ids: Vec<String> = Vec::new();
         let mut swap_terminals: Vec<SessionId> = Vec::new();
-        let mut browser_targets: Vec<String> = Vec::new();
         for session in current.sessions.values() {
             if session.state != "open" {
                 continue;
@@ -1872,11 +1871,7 @@ impl DeviceServer {
                         terminal_ids.push(session.id.clone());
                     }
                 }
-                "browser" => {
-                    if let Some(target) = session.id.strip_prefix("browser:") {
-                        browser_targets.push(target.to_owned());
-                    }
-                }
+                "browser" => {}
                 _ => {}
             }
         }
@@ -1949,13 +1944,28 @@ impl DeviceServer {
         };
         self.operator.control.clear_task_paused(raw_task_id);
         // The task is ended and the audit row committed: move the terminal sessions it kept
-        // live into the operator's hands, then close its browser pages.
+        // live into the operator's hands, then close its browser pages. A page that closes (or
+        // was already gone) is marked closed and announced; a close failure leaves its session
+        // open and is reported honestly in the answer rather than claimed closed.
         for sid in &swap_terminals {
             self.terminal.set_holder(sid, &Holder::panel());
         }
-        for target in &browser_targets {
-            let _ = self.browser.close(target).await;
-        }
+        let browser_pages = self
+            .close_task_browser_sessions(
+                &task_id,
+                &Holder::panel(),
+                false,
+                None,
+                None,
+                "task.ended_by_operator",
+            )
+            .await;
+        let task_json = self
+            .txns
+            .task(&task_id)
+            .map(|task| task.status_json())
+            .unwrap_or_else(|| updated.status_json());
+        let browser_pages_json = browser_pages.to_json();
         let _ = events::publish_event(self.bus.as_deref(), &ended_row);
         Ok(json!({
             "v": 1,
@@ -1965,9 +1975,10 @@ impl DeviceServer {
             "outcome": outcome,
             "reason": reason,
             "ended_at_ms": updated.ended_at_ms,
-            "browser_pages_closed": browser_targets,
+            "browser_pages_closed": browser_pages.closed,
+            "browser_pages": browser_pages_json,
             "terminal_sessions": terminal_ids,
-            "task": updated.status_json(),
+            "task": task_json,
         }))
     }
 

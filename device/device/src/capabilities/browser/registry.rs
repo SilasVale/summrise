@@ -7,6 +7,9 @@ use summrise_core::may_operate_session;
 
 use super::*;
 
+#[cfg(test)]
+static FAIL_TASK_CLOSE_TARGET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Who opened one page target and may act on it: the holder (O9), the task when it was opened
 /// under one, and the work session when one was named. `session: None` is Machine work.
 ///
@@ -345,13 +348,25 @@ impl BrowserRegistry {
         scope: &TargetScope<'_>,
     ) -> Result<Vec<TargetInfo>, BrowserError> {
         let targets = self.list().await?;
-        let Some(holder) = scope.holder else {
-            return Ok(targets);
-        };
         Ok(targets
             .into_iter()
-            .filter(|target| Self::page_operable_by(&self.owner_or_machine(&target.id), holder))
+            .filter(|target| self.scope_allows_target(scope, &target.id))
             .collect())
+    }
+
+    /// Whether `scope` may see `target`: the same holder and task attribution explicit-target
+    /// resolution applies (`page_operable_by` + `task_scope_matches`), so the list does not
+    /// advertise another holder's or another task's page. A task-bound Owner-side door still sees
+    /// Machine/legacy work it may reach by explicit target, while `browser.shutdown` separately
+    /// refuses a task-bound caller destroying such work (M1). The legacy session-only scope
+    /// (`holder: None`) keeps listing everything.
+    pub(crate) fn scope_allows_target(&self, scope: &TargetScope<'_>, target: &str) -> bool {
+        let Some(holder) = scope.holder else {
+            return true;
+        };
+        let owner = self.owner_or_machine(target);
+        Self::page_operable_by(&owner, holder)
+            && Self::task_scope_matches(&owner, scope.task, holder)
     }
 
     /// Whether `target` is visible to this Session scope. Unknown ownership is Machine work.
@@ -988,6 +1003,51 @@ impl BrowserRegistry {
         self.close_inner(target, false).await
     }
 
+    /// Close one page for a task ending: only an already-live browser is asked, never a new
+    /// launch. `Ok(true)` means the page was live and Chrome confirmed the close; `Ok(false)`
+    /// means no browser was live or the target was already gone. An `Err` is a live browser that
+    /// did not confirm the close: the page may still be open, so its ownership row is kept.
+    pub(crate) async fn close_for_task_end(&self, target: &str) -> Result<bool, BrowserError> {
+        #[cfg(test)]
+        {
+            let mut failed = FAIL_TASK_CLOSE_TARGET
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if failed.as_deref() == Some(target) {
+                *failed = None;
+                return Err(BrowserError::Protocol {
+                    method: "Target.closeTarget",
+                    message: "injected task-end close failure".to_owned(),
+                });
+            }
+        }
+        let closed = match self.browser_existing().await {
+            Ok(mut slot) => {
+                let browser = slot.as_mut().expect("the registry just found it live");
+                match browser.close(target).await {
+                    Ok(()) => Ok(true),
+                    Err(BrowserError::UnknownTarget) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(BrowserError::Stopped) => Ok(false),
+            Err(error) => Err(error),
+        };
+        if closed.is_ok() {
+            self.forget_target(target).await;
+        }
+        closed
+    }
+
+    /// Drop ownership and any screencast for a page that is gone.
+    async fn forget_target(&self, target: &str) {
+        self.target_owners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(target);
+        self.cast_stop(target).await;
+    }
+
     async fn close_inner(&self, target: &str, existing_only: bool) -> Result<(), BrowserError> {
         let mut slot = if existing_only {
             self.browser_existing().await?
@@ -1115,6 +1175,15 @@ impl BrowserRegistry {
             .lock()
             .expect("the target ownership table")
             .remove(target);
+    }
+
+    /// Test seam: make the next `close_for_task_end` for `target` fail like a live browser that
+    /// refuses the CDP close, so the honest failure report can be exercised without Chrome.
+    #[cfg(test)]
+    pub(crate) fn test_fail_next_task_close(&self, target: &str) {
+        *FAIL_TASK_CLOSE_TARGET
+            .lock()
+            .expect("the task-close failure seam") = Some(target.to_owned());
     }
 
     /// Shutdown, and how many page targets were closed before the kill.

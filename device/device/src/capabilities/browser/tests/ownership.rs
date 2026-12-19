@@ -3,6 +3,71 @@
 use super::fixtures::*;
 use super::*;
 
+/// Task-bound visibility and the task-end close sweep need no Chrome: seeded ownership rows
+/// prove `browser.list`'s filter matches explicit-target/shutdown attribution (M1), and that a
+/// task-end close never launches a browser (no live browser means the page is already gone, so
+/// its row is forgotten and the sweep reports it closed rather than starting Chrome).
+#[tokio::test]
+async fn task_scope_visibility_and_task_end_close_need_no_live_browser() {
+    let registry = BrowserRegistry::with_chrome(
+        std::path::Path::new("/tmp"),
+        std::path::PathBuf::from("/nonexistent-summrise-chrome"),
+    );
+    let task_a = TaskId::parse("task-0123456789abcdef-abcdef-1").expect("task id");
+    let task_b = TaskId::parse("task-0123456789abcdef-abcdef-2").expect("task id");
+    registry.test_seed_owner("page-a", Holder::install(), Some(task_a.clone()), None);
+    registry.test_seed_owner("page-b", Holder::install(), Some(task_b.clone()), None);
+    registry.test_seed_owner("page-panel", Holder::panel(), Some(task_a.clone()), None);
+    registry.test_seed_owner("page-machine", Holder::install(), None, None);
+    let owner = Holder::install();
+    let scope_a = TargetScope {
+        holder: Some(&owner),
+        task: Some(&task_a),
+        session: None,
+    };
+    assert!(registry.scope_allows_target(&scope_a, "page-a"));
+    assert!(!registry.scope_allows_target(&scope_a, "page-b"));
+    assert!(!registry.scope_allows_target(&scope_a, "page-panel"));
+    assert!(
+        registry.scope_allows_target(&scope_a, "page-machine"),
+        "a task-bound Owner-side door still sees Machine/legacy work it may reach explicitly \
+         (browser.shutdown separately refuses destroying it: M1)"
+    );
+    let scope_without_task = TargetScope {
+        holder: Some(&owner),
+        task: None,
+        session: None,
+    };
+    assert!(!registry.scope_allows_target(&scope_without_task, "page-a"));
+    assert!(registry.scope_allows_target(&scope_without_task, "page-machine"));
+    let panel = Holder::panel();
+    let panel_scope = TargetScope {
+        holder: Some(&panel),
+        task: None,
+        session: None,
+    };
+    assert!(registry.scope_allows_target(&panel_scope, "page-a"));
+    assert!(registry.scope_allows_target(&panel_scope, "page-b"));
+    assert!(registry.scope_allows_target(&panel_scope, "page-panel"));
+    assert!(registry.scope_allows_target(&panel_scope, "page-machine"));
+
+    // No browser is live: the sweep reports the page gone and forgets its row, never launching
+    // Chrome (with an intentionally nonexistent executable a launch would fail).
+    assert_eq!(
+        registry
+            .close_for_task_end("page-a")
+            .await
+            .expect("an absent browser is already closed"),
+        false
+    );
+    assert!(
+        registry.owner_of("page-a").is_none(),
+        "a gone page's ownership row is forgotten"
+    );
+    assert!(registry.owner_of("page-b").is_some());
+    assert!(registry.owner_of("page-machine").is_some());
+}
+
 #[tokio::test]
 async fn owned_targets_are_isolated_by_session_and_machine_work() {
     let _gate = launch_gate().await;

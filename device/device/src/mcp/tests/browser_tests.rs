@@ -425,7 +425,7 @@ async fn browser_click_and_type_round_trip_through_mcp() {
         "browser actions carry their task attribution: {click_rows:?}"
     );
 
-    // `task.end` keeps the task closed cleanly; the browser pages remain until closed/shutdown.
+    // `task.end` closes the task's browser pages; the page target is gone from the live list.
     let ended = client
         .call_raw(
             "task.end",
@@ -433,6 +433,17 @@ async fn browser_click_and_type_round_trip_through_mcp() {
         )
         .await;
     assert_eq!(ended["result"]["isError"], false, "{ended}");
+    let after_list = client.call("browser.list", json!({})).await;
+    assert_eq!(after_list["result"]["isError"], false, "{after_list}");
+    let after_list: Value = serde_json::from_str(text_of(&after_list)).expect("list answers JSON");
+    assert!(
+        !after_list
+            .as_array()
+            .expect("a list")
+            .iter()
+            .any(|entry| entry["id"] == target.as_str()),
+        "task.end closed its browser page: {after_list}"
+    );
     let _ = client.call_raw("browser.shutdown", json!({})).await;
 }
 

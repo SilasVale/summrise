@@ -239,4 +239,92 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{malformed}");
         assert_eq!(malformed["error"]["code"], -32602, "{malformed}");
     }
+
+    /// Contract §3 / observe: one Run is one task Session. The page's task detail shows a run
+    /// session with its id, kind and target, and `task.end` keeps the run (it does not kill or
+    /// drop it from the retained task).
+    #[tokio::test]
+    async fn the_task_detail_lists_a_run_session_and_task_end_keeps_it() {
+        let fixture = fixture("local-tasks-run-session", Some(&token_hex()));
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("the state saves");
+        let app = fixture.app();
+
+        let begun = tool_call(
+            app.clone(),
+            1,
+            "task.begin",
+            json!({ "title": "Page run task" }),
+        )
+        .await;
+        assert_eq!(begun["result"]["isError"], false, "{begun}");
+        let begun: Value = serde_json::from_str(
+            begun["result"]["content"][0]["text"]
+                .as_str()
+                .expect("begin answers text"),
+        )
+        .expect("begin answers JSON");
+        let task_id = begun["task_id"].as_str().expect("task id").to_owned();
+
+        let run = tool_call_meta(
+            app.clone(),
+            2,
+            "runs.exec",
+            json!({ "command": "echo", "args": ["page-run"] }),
+            Some(json!({ "task": task_id })),
+        )
+        .await;
+        assert_eq!(run["result"]["isError"], false, "{run}");
+        let run: Value = serde_json::from_str(
+            run["result"]["content"][0]["text"]
+                .as_str()
+                .expect("run answers text"),
+        )
+        .expect("run answers JSON");
+        let run_id = run["id"].as_str().expect("run id").to_owned();
+        let session_id = format!("run:{run_id}");
+
+        let (status, detail) = send(
+            app.clone(),
+            get(&format!("/api/local/tasks/{task_id}"), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        let sessions = detail["task"]["sessions"]
+            .as_array()
+            .expect("sessions is an array");
+        let row = sessions
+            .iter()
+            .find(|row| row["id"] == json!(session_id))
+            .unwrap_or_else(|| panic!("the run session is in the task detail: {detail}"));
+        assert_eq!(row["kind"], "run", "{row}");
+        assert_eq!(row["tool"], "runs.exec", "{row}");
+        assert_eq!(row["target"], json!(run_id), "{row}");
+        assert_eq!(row["state"], "open", "{row}");
+
+        let ended = tool_call(
+            app.clone(),
+            3,
+            "task.end",
+            json!({ "task_id": task_id, "outcome": "completed" }),
+        )
+        .await;
+        assert_eq!(ended["result"]["isError"], false, "{ended}");
+        let (status, detail) = send(
+            app.clone(),
+            get(&format!("/api/local/tasks/{task_id}"), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        let kept = detail["task"]["sessions"]
+            .as_array()
+            .expect("sessions is an array")
+            .iter()
+            .find(|row| row["id"] == json!(session_id))
+            .expect("the ended task keeps its run session");
+        assert_eq!(kept["kind"], "run", "{kept}");
+        assert_eq!(kept["state"], "open", "{kept}");
+    }
 }

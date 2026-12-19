@@ -196,8 +196,8 @@ async fn c_binding_flow_attributes_sessions_plan_steps_and_refuses_after_end() {
     .await;
     assert_code(&bad_task, "task_unknown");
 
-    // 6. D6/D11: legacy `txn.abort`/`txn.commit` never ends a task; the closed error names the
-    //    task and only `task.end` ends it.
+    // 6. D6/D11 + H2: `txn.*` are internal legacy machinery, refused at the AI door before
+    //    dispatch; they never reach the task, and only `task.end` ends it. No txn name leaks.
     let task_txn = lines
         .iter()
         .find(|line| line["tool"] == "task.begin" && line["event"] == "end")
@@ -206,16 +206,23 @@ async fn c_binding_flow_attributes_sessions_plan_steps_and_refuses_after_end() {
         .to_owned();
     for legacy in ["txn.abort", "txn.commit"] {
         let refused = call_meta(&mut client, legacy, json!({ "txn": task_txn }), None).await;
-        assert_code(&refused, "task_end_required");
-        assert_eq!(
-            refused["result"]["structuredContent"]["task_id"],
-            json!(task_id),
-            "{refused}"
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        let message = refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            message.starts_with(&format!(
+                "{legacy}: this internal tool is not available to AI clients"
+            )),
+            "the AI door refuses the internal tool before dispatch: {refused}"
         );
         assert!(
-            !text_of(&refused).contains(&task_txn),
-            "the refusal names task.end, never a txn alias: {}",
-            text_of(&refused)
+            message.contains("Task API"),
+            "the refusal points at the Task API: {refused}"
+        );
+        assert!(
+            !refused.to_string().contains(&task_txn),
+            "the refusal never echoes the txn id: {refused}"
         );
     }
     let status = answer_json(
@@ -2186,6 +2193,285 @@ async fn task_runs_attach_as_sessions_and_task_end_keeps_them_running() {
                 && row["kind"] == "run"
                 && row["state"] == "open"),
         "the ended task keeps its run session open: {after}"
+    );
+    for event in events
+        .iter()
+        .filter(|event| event.kind.starts_with("task.") || event.kind.starts_with("call."))
+    {
+        assert!(
+            !event.payload.to_string().contains("\"txn\""),
+            "page-facing event {} carries no txn: {}",
+            event.kind,
+            event.payload
+        );
+    }
+}
+
+/// Task end closes the task's browser page sessions and announces each close; an AI end keeps
+/// operator/panel-held pages open and never closes them, and a close failure is reported honestly
+/// in the receipt (its session stays open and its ownership row stays) instead of claiming it
+/// closed. Seeded ownership rows let this run without Chrome.
+#[tokio::test]
+async fn task_end_closes_ai_browser_sessions_keeps_operator_page_and_reports_failure() {
+    use summrise_core::{Holder, SessionRef, TaskId};
+
+    let (server, _config, bus, _dir) = journaled_server("mcp-task-end-browser-sessions");
+    let begun = raw_call(
+        &server,
+        "task.begin",
+        json!({ "title": "Browser work" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = answer_json(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let task_key = TaskId::parse(&task_id).expect("task id");
+    let now = crate::http::now_ms();
+    for (target, holder) in [
+        ("task-page-close", Holder::install()),
+        ("task-page-panel", Holder::panel()),
+        ("task-page-fail", Holder::install()),
+    ] {
+        server
+            .txns
+            .attach_session(
+                &task_key,
+                &SessionRef::new(format!("browser:{target}").as_str()),
+                "browser",
+                "browser.open",
+                &Holder::install(),
+                now,
+            )
+            .expect("the browser session attaches");
+        server
+            .browser
+            .test_seed_owner(target, holder, Some(task_key.clone()), None);
+    }
+    server.browser.test_fail_next_task_close("task-page-fail");
+
+    let ended = raw_call(
+        &server,
+        "task.end",
+        json!({ "task_id": task_id, "outcome": "completed" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(ended["result"]["isError"], false, "{ended}");
+    let receipt = answer_json(&ended);
+    assert_eq!(
+        receipt["sessions"], 3,
+        "closed, kept and failed pages all remain in the task record: {receipt}"
+    );
+    let pages = &receipt["browser_pages"];
+    assert_eq!(
+        pages["closed"],
+        json!(["task-page-close"]),
+        "only the AI-held page closed: {pages}"
+    );
+    assert_eq!(pages["kept"][0]["target"], "task-page-panel", "{pages}");
+    assert_eq!(pages["kept"][0]["reason"], "operator_held", "{pages}");
+    assert_eq!(pages["failed"][0]["target"], "task-page-fail", "{pages}");
+    assert!(
+        pages["failed"][0]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("injected task-end close failure")),
+        "the close failure is surfaced with its cause: {pages}"
+    );
+
+    let status = raw_call(
+        &server,
+        "task.status",
+        json!({ "task_id": task_id }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    let status = answer_json(&status);
+    let rows = status["sessions"].as_array().expect("sessions");
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == json!(format!("browser:{id}")))
+            .unwrap_or_else(|| panic!("browser session {id} is in the record: {status}"))
+    };
+    assert_eq!(row("task-page-close")["state"], "closed", "{status}");
+    assert_eq!(
+        row("task-page-close")["target"],
+        "task-page-close",
+        "{status}"
+    );
+    assert_eq!(row("task-page-panel")["state"], "open", "{status}");
+    assert_eq!(row("task-page-fail")["state"], "open", "{status}");
+    assert!(
+        server.browser.owner_of("task-page-close").is_none(),
+        "the closed page's ownership row is forgotten"
+    );
+    assert!(
+        server.browser.owner_of("task-page-panel").is_some(),
+        "the operator-held page and its row stay"
+    );
+    assert!(
+        server.browser.owner_of("task-page-fail").is_some(),
+        "a page that failed to close keeps its row"
+    );
+
+    let events = journal_of(&bus);
+    let closed: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "task.session" && event.payload["state"] == "closed")
+        .collect();
+    assert_eq!(
+        closed.len(),
+        1,
+        "only the page that closed is announced: {events:?}"
+    );
+    assert_eq!(
+        closed[0].payload["session_id"],
+        json!("browser:task-page-close")
+    );
+    assert_eq!(closed[0].payload["task_id"], json!(task_id));
+    assert_eq!(closed[0].payload["kind"], "browser");
+    assert_eq!(closed[0].payload["tool"], "task.end");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "task.session")
+            .count(),
+        1,
+        "panel-held and failed pages publish no closed event: {events:?}"
+    );
+    for event in events
+        .iter()
+        .filter(|event| event.kind.starts_with("task.") || event.kind.starts_with("call."))
+    {
+        assert!(
+            !event.payload.to_string().contains("\"txn\""),
+            "page-facing event {} carries no txn: {}",
+            event.kind,
+            event.payload
+        );
+    }
+}
+
+/// Operator end closes every open browser page session of the task (including one the operator
+/// held), marks each closed page closed, announces it with the operator tool name, refreshes the
+/// `task` in the answer, and reports a close failure honestly without closing its session.
+#[tokio::test]
+async fn operator_end_closes_task_browser_sessions_and_refreshes_task() {
+    use summrise_core::{Holder, SessionRef, TaskId};
+
+    let (server, _config, bus, _dir) = journaled_server("mcp-operator-end-browser-sessions");
+    let begun = raw_call(
+        &server,
+        "task.begin",
+        json!({ "title": "Operator ends browser work" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = answer_json(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let task_key = TaskId::parse(&task_id).expect("task id");
+    let now = crate::http::now_ms();
+    for (target, holder) in [
+        ("operator-page-close", Holder::install()),
+        ("operator-page-fail", Holder::panel()),
+    ] {
+        server
+            .txns
+            .attach_session(
+                &task_key,
+                &SessionRef::new(format!("browser:{target}").as_str()),
+                "browser",
+                "browser.open",
+                &Holder::install(),
+                now,
+            )
+            .expect("the browser session attaches");
+        server
+            .browser
+            .test_seed_owner(target, holder, Some(task_key.clone()), None);
+    }
+    server
+        .browser
+        .test_fail_next_task_close("operator-page-fail");
+    server
+        .operator_pause(
+            "task",
+            Some(&task_id),
+            true,
+            Some("pause before operator end"),
+        )
+        .await
+        .expect("the operator pauses the running task");
+
+    let ended = server
+        .operator_end(&task_id, "aborted", Some("operator ends the task"))
+        .await
+        .expect("the operator ends the task");
+    assert_eq!(ended["state"], "aborted", "{ended}");
+    assert_eq!(
+        ended["browser_pages_closed"],
+        json!(["operator-page-close"]),
+        "{ended}"
+    );
+    assert_eq!(
+        ended["browser_pages"]["closed"],
+        json!(["operator-page-close"]),
+        "{ended}"
+    );
+    assert_eq!(ended["browser_pages"]["kept"], json!([]), "{ended}");
+    assert_eq!(
+        ended["browser_pages"]["failed"][0]["target"],
+        "operator-page-fail",
+        "{ended}"
+    );
+    let rows = ended["task"]["sessions"].as_array().expect("sessions");
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == json!(format!("browser:{id}")))
+            .unwrap_or_else(|| panic!("browser session {id} is in the refreshed task: {ended}"))
+    };
+    assert_eq!(row("operator-page-close")["state"], "closed", "{ended}");
+    assert_eq!(row("operator-page-close")["target"], "operator-page-close");
+    assert_eq!(row("operator-page-fail")["state"], "open", "{ended}");
+    assert!(
+        server.browser.owner_of("operator-page-close").is_none(),
+        "the closed page's ownership row is forgotten"
+    );
+    assert!(
+        server.browser.owner_of("operator-page-fail").is_some(),
+        "the page that failed to close keeps its ownership row"
+    );
+    let events = journal_of(&bus);
+    let closed: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "task.session" && event.payload["state"] == "closed")
+        .collect();
+    assert_eq!(closed.len(), 1, "only the page that closed is announced: {events:?}");
+    assert_eq!(
+        closed[0].payload["session_id"],
+        json!("browser:operator-page-close")
+    );
+    assert_eq!(
+        closed[0].payload["tool"],
+        "task.ended_by_operator",
+        "the close names the operator end: {}",
+        closed[0].payload
+    );
+    assert_eq!(closed[0].payload["task_id"], json!(task_id));
+    assert_eq!(closed[0].payload["kind"], "browser");
+    assert!(
+        closed[0].payload.get("call").is_none(),
+        "an operator end has no AI call trace: {}",
+        closed[0].payload
     );
     for event in events
         .iter()

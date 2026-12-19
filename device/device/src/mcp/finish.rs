@@ -5,7 +5,7 @@
 
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Value};
-use summrise_core::{RowKind, SessionRef, TaskId, TxnId};
+use summrise_core::{Holder, HolderKind, RowKind, SessionRef, TaskId, TxnId};
 
 use super::action_card::CardFinish;
 use super::audit_summary::EndLineFacts;
@@ -17,6 +17,30 @@ use super::{
     close_browser_session_on_end, end_line_facts, rate_limited_data, rate_limited_message,
     row_kind_name, Arrival, AuditIdentity, CallFailure, DeviceServer, ToolError, TxnResolution,
 };
+
+/// What a task-ending browser-page sweep did: pages it closed (or found already gone), pages it
+/// deliberately left open (`kept`), and close failures (`failed`). Only pages that really closed
+/// become `closed` task sessions; kept/failed sessions stay `open` and are reported honestly.
+#[derive(Default)]
+pub(super) struct BrowserCloseReport {
+    pub(super) closed: Vec<String>,
+    pub(super) kept: Vec<Value>,
+    pub(super) failed: Vec<Value>,
+}
+
+impl BrowserCloseReport {
+    pub(super) fn is_empty(&self) -> bool {
+        self.closed.is_empty() && self.kept.is_empty() && self.failed.is_empty()
+    }
+
+    pub(super) fn to_json(&self) -> Value {
+        json!({
+            "closed": self.closed,
+            "kept": self.kept,
+            "failed": self.failed,
+        })
+    }
+}
 
 /// The run id a `runs.exec` call created, replayed or stopped: it is in the success answer, the
 /// executed-failure data, or the cancelled/timeout refusal data. No other tool attributes a run.
@@ -36,6 +60,16 @@ fn run_id_of_result(tool: &str, result: &Result<String, ToolError>) -> Option<St
         Err(_) => return None,
     };
     Some(id)
+}
+
+/// A bounded, single-line browser error for the task-end answer; never a page body or path.
+fn bounded_browser_error(error: &crate::capabilities::browser::BrowserError) -> String {
+    error
+        .to_string()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect()
 }
 
 impl DeviceServer {
@@ -151,7 +185,7 @@ impl DeviceServer {
             }
         }
         match result {
-            Ok(text) => {
+            Ok(mut text) => {
                 let mut end_identity = audit.audit_identity();
                 let created_session: Option<String> = if name == "terminal.create" {
                     serde_json::from_str::<Value>(&text)
@@ -242,49 +276,36 @@ impl DeviceServer {
                             );
                         }
                         // Browser pages close on task end (contract §3/D9); terminals and runs
-                        // stay live for operator cleanup. Each closed browser session is announced.
-                        let task_id = audit
-                            .task_id
+                        // stay live for operator cleanup. Pages the operator holds after a partial
+                        // handback stay open on an AI end, and close failures stay open and are
+                        // reported in the receipt; each page that really closed is announced.
+                        // `task.end` names its task in arguments (`task_id`), not by being
+                        // bound to it: the answer's `task_id` is the authoritative id, with the
+                        // call binding as fallback for a malformed/absent receipt.
+                        let mut receipt = serde_json::from_str::<Value>(&text).ok();
+                        let task_id = receipt
                             .as_ref()
-                            .or_else(|| resolution.task.as_ref().map(|task| &task.id))
-                            .cloned();
+                            .and_then(|answer| answer.get("task_id").and_then(Value::as_str))
+                            .and_then(TaskId::parse)
+                            .or_else(|| audit.task_id.clone())
+                            .or_else(|| resolution.task.as_ref().map(|task| task.id.clone()));
                         if let Some(task_id) = task_id {
-                            let targets: Vec<String> = self
-                                .txns
-                                .task(&task_id)
-                                .map(|task| {
-                                    task.sessions
-                                        .values()
-                                        .filter(|session| {
-                                            session.kind == "browser" && session.state == "open"
-                                        })
-                                        .map(|session| session.id.clone())
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            for session_id in targets {
-                                if let Some(target) = session_id.strip_prefix("browser:") {
-                                    let _ = self.browser.close(target).await;
-                                }
-                                if let Some((closed_task, opened)) = self
-                                    .txns
-                                    .close_task_session(&SessionRef::new(session_id.as_str()))
-                                {
-                                    let _ = super::publish_task_event(
-                                        self.bus.as_deref(),
-                                        "task.session",
-                                        subject.as_ref(),
-                                        Some(trace),
-                                        json!({
-                                            "task_id": closed_task.as_str(),
-                                            "state": "closed",
-                                            "session_id": session_id,
-                                            "kind": "browser",
-                                            "tool": "task.end",
-                                            "started_at_ms": opened.started_at_ms,
-                                            "call": trace,
-                                        }),
-                                    );
+                            let report = self
+                                .close_task_browser_sessions(
+                                    &task_id,
+                                    audit.holder,
+                                    true,
+                                    subject.as_ref(),
+                                    Some(trace),
+                                    "task.end",
+                                )
+                                .await;
+                            if !report.is_empty() {
+                                if let Some(receipt) = receipt.as_mut() {
+                                    if receipt.is_object() {
+                                        receipt["browser_pages"] = report.to_json();
+                                        text = receipt.to_string();
+                                    }
                                 }
                             }
                         }
@@ -644,6 +665,96 @@ impl DeviceServer {
                 (Err(failure), seq)
             }
         }
+    }
+
+    /// Close the open browser-page sessions a task holds when the task ends (AI `task.end` or
+    /// the operator's end). Only an already-live browser is asked; no launch. On an AI end
+    /// (`keep_operator_held`), pages the operator/console holds — or that another holder owns —
+    /// are kept open, and their task sessions stay open. A page that closes (or is already gone)
+    /// is marked closed and announced as `task.session`; a close error leaves the session open and
+    /// is reported in the returned [`BrowserCloseReport`] for the end answer.
+    pub(super) async fn close_task_browser_sessions(
+        &self,
+        task_id: &TaskId,
+        actor: &Holder,
+        keep_operator_held: bool,
+        subject: Option<&Value>,
+        trace: Option<&str>,
+        tool: &str,
+    ) -> BrowserCloseReport {
+        let mut report = BrowserCloseReport::default();
+        let Some(task) = self.txns.task(task_id) else {
+            return report;
+        };
+        let sessions: Vec<(String, String)> = task
+            .sessions
+            .values()
+            .filter(|session| session.kind == "browser" && session.state == "open")
+            .filter_map(|session| {
+                session
+                    .id
+                    .strip_prefix("browser:")
+                    .map(|target| (session.id.clone(), target.to_owned()))
+            })
+            .collect();
+        for (session_id, target) in sessions {
+            if keep_operator_held {
+                let owner = self.browser.owner_of(&target);
+                let keep_reason = match &owner {
+                    Some(owner)
+                        if matches!(owner.holder.kind, HolderKind::Panel | HolderKind::Console) =>
+                    {
+                        Some("operator_held")
+                    }
+                    Some(owner) if owner.holder != *actor => Some("foreign_holder"),
+                    _ => None,
+                };
+                if let Some(reason) = keep_reason {
+                    report.kept.push(json!({
+                        "session_id": session_id,
+                        "target": target,
+                        "reason": reason,
+                    }));
+                    continue;
+                }
+            }
+            match self.browser.close_for_task_end(&target).await {
+                Ok(_) => {
+                    if let Some((closed_task, opened)) = self
+                        .txns
+                        .close_task_session(&SessionRef::new(session_id.as_str()))
+                    {
+                        let mut payload = json!({
+                            "task_id": closed_task.as_str(),
+                            "state": "closed",
+                            "session_id": session_id,
+                            "kind": "browser",
+                            "tool": tool,
+                            "started_at_ms": opened.started_at_ms,
+                        });
+                        if let Some(trace) = trace {
+                            payload["call"] = json!(trace);
+                        }
+                        let _ = super::publish_task_event(
+                            self.bus.as_deref(),
+                            "task.session",
+                            subject,
+                            trace,
+                            payload,
+                        );
+                    }
+                    report.closed.push(target);
+                }
+                Err(error) => {
+                    report.failed.push(json!({
+                        "session_id": session_id,
+                        "target": target,
+                        "error": bounded_browser_error(&error),
+                    }));
+                }
+            }
+        }
+        report
     }
 
     /// Record a capability refusal against the caller+tool budget, or turn it into a

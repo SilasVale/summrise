@@ -621,9 +621,9 @@ impl DeviceServer {
             ));
         }
         // A task may attribute at most MAX_TASK_SESSIONS sessions: refuse a call that creates a
-        // terminal or run before the live object exists, rather than creating a session that
-        // cannot be bound to its task.
-        if matches!(name, "terminal.create" | "runs.exec")
+        // terminal, browser page or run before the live object exists, rather than creating a
+        // session that cannot be bound to its task.
+        if matches!(name, "terminal.create" | "browser.open" | "runs.exec")
             && task.sessions.len() >= MAX_TASK_SESSIONS
         {
             return Err(ScopeRefusal::from_task(
