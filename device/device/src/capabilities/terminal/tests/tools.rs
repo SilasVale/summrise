@@ -75,6 +75,45 @@ async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() 
         .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
         .await
         .expect("the session opens");
+    // Shell startup output (the prompt or a banner) can arrive before the cancel below, and its
+    // timing differs between a laptop and a loaded CI runner. Drain it to a quiet cursor first so
+    // the measured long-poll has nothing to return and must be woken by the cancel.
+    let mut cursor = 0u64;
+    let mut seen_output = false;
+    let mut quiet_windows = 0u32;
+    for _ in 0..40 {
+        let body = call(
+            &fixture.registry,
+            &holder(),
+            None,
+            "terminal.read",
+            json!({ "id": id.as_str(), "wait_ms": 250, "cursor": cursor })
+                .as_object()
+                .expect("object")
+                .clone(),
+        )
+        .await
+        .expect("the startup read works");
+        let answer: Value = serde_json::from_str(&body).expect("read answer");
+        cursor = answer["cursor"].as_u64().unwrap_or(cursor);
+        let had_output = answer
+            .get("data")
+            .and_then(Value::as_str)
+            .is_some_and(|data| !data.is_empty());
+        if had_output {
+            seen_output = true;
+            quiet_windows = 0;
+        } else {
+            quiet_windows += 1;
+            if (seen_output && quiet_windows >= 2) || (!seen_output && quiet_windows >= 16) {
+                break;
+            }
+        }
+    }
+    assert!(
+        seen_output || quiet_windows >= 16,
+        "the startup drain ended on a quiet window or with no output at all"
+    );
     let registry = Arc::clone(&fixture.registry);
     let held = holder();
     let control = crate::remote::CallControl::new(u64::MAX);
@@ -82,7 +121,7 @@ async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() 
     let mut arguments = serde_json::Map::new();
     arguments.insert("id".into(), json!(id.as_str()));
     arguments.insert("wait_ms".into(), json!(15_000));
-    arguments.insert("cursor".into(), json!(0));
+    arguments.insert("cursor".into(), json!(cursor));
     let read = tokio::spawn(async move {
         crate::capabilities::terminal::call_traced(
             &registry,
@@ -134,13 +173,14 @@ async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() 
         }
         Ok(body) => panic!("expected cancellation, got a body: {body}"),
     }
-    // The session and its cursor are unchanged: a plain `wait_ms: 0` read still works.
+    // The session and its cursor are unchanged: a plain `wait_ms: 0` read at the drained cursor
+    // returns no new bytes and does not move it.
     let body = call(
         &fixture.registry,
         &holder(),
         None,
         "terminal.read",
-        json!({ "id": id.as_str(), "wait_ms": 0 })
+        json!({ "id": id.as_str(), "wait_ms": 0, "cursor": cursor })
             .as_object()
             .expect("object")
             .clone(),
@@ -148,7 +188,15 @@ async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() 
     .await
     .expect("the session still reads after a cancelled wait");
     let answer: Value = serde_json::from_str(&body).expect("read answer");
-    assert_eq!(answer["cursor"], 0, "{answer}");
+    assert_eq!(answer["cursor"], cursor, "{answer}");
+    assert!(
+        answer
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty(),
+        "{answer}"
+    );
 }
 
 #[tokio::test]
