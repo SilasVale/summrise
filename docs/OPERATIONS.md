@@ -14,7 +14,7 @@ group `observe.follow` stream + caller bridge + remote task discovery `4f9ce13d`
 `05c86bac`), AI-door media
 shaping/caps and the internal-tool gate (`b85c6210`, `76e0aaf8`, with page/legacy doors kept raw),
 pause/takeover/handover, events/connections first-class (no polling/heartbeat), the Option D
-Chinese AI-operations page and Access — is implemented on branch `final-ui-mcp`; **local fast-forward merge of `main` is PENDING FINAL LEAD HASH; not pushed, not tagged, not released or verified** (`v2.2.0` untouched;
+Chinese AI-operations page and Access — is implemented on branch `final-ui-mcp`; **local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is complete (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, not tagged, not released or verified** (`v2.2.0` untouched;
 contract home `docs/design/2026-12-18-mcp-api.md`, draft acceptance
 `docs/design/2026-12-19-final-ui-mcp-acceptance.md` in closeout: local rows PASS/PARTIAL with evidence, `[R]` rows NOT RUN separate gates, overall PARTIAL / NOT RELEASABLE). The published 2.2.0
 canary (`b4bf79e1`) keeps its earlier host-based group; its remote MCP through the `vm2` hub has

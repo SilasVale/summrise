@@ -8,7 +8,7 @@ the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.m
 
 **Where it stands (2026-12-19).** The **final UI/MCP direction** — Task API, lean AI profiles,
 approvals on the target local page, read-only observation, pause/takeover/handover, the Option D
-Chinese AI-operations page — is implemented on branch `final-ui-mcp`; **local fast-forward merge of `main` is PENDING FINAL LEAD HASH; not pushed, tagged, released or verified; `v2.2.0` untouched.** Steps below describe that approved final
+Chinese AI-operations page — is implemented on branch `final-ui-mcp`; **local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is complete (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, tagged, released or verified; `v2.2.0` untouched.** Steps below describe that approved final
 direction; where a final feature is still being built, the text says so. Acceptance rows in
 [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md) are
 all `NOT RUN — verification pending`. The **hostless group candidate** (Slices 1–5 plus M1–M8 /
