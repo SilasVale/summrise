@@ -57,6 +57,18 @@ pub enum TargetError {
     Browser(BrowserError),
 }
 
+/// Why a window-global `browser.shutdown` is refused for a caller scope: the same ownership and
+/// task attribution the direct page tools enforce, applied to every live target and ownership row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShutdownRefusal {
+    /// A target or ownership row belongs to another holder (or a client credential the caller
+    /// cannot reach).
+    NotOwned,
+    /// A target or ownership row belongs to another task (or to a task while the caller has none,
+    /// or the caller is task-bound while a page has no task).
+    TaskMismatch,
+}
+
 /// The device's one browser: Chrome is started by the first tool call that needs it and is killed
 /// when the registry is dropped or `browser.shutdown` runs.
 ///
@@ -951,31 +963,83 @@ impl BrowserRegistry {
         self.broker.close_session(session).await;
     }
 
-    /// B2: whether `holder` may shut the whole browser down, i.e. every live page target is one
-    /// it may operate. Operator-held pages block an AI `browser.shutdown` (`session_not_owned`),
-    /// and a failed listing fails closed. When the browser was never launched there is nothing
-    /// to destroy and this answers `true`.
-    pub async fn all_targets_operable_by(&self, holder: &Holder) -> bool {
+    /// B2/M1: why one ownership row blocks `browser.shutdown` for `scope`, if it does.
+    ///
+    /// Shutdown is window-global and destroys every page, so every live target and every
+    /// ownership row must pass the same checks as a direct page action: holder operability, then
+    /// strict task attribution. A task-owned page is reachable only by that exact task; the
+    /// operator's own doors may continue a task's pages; a task-bound caller may not destroy a
+    /// page outside its task (another task's page, or a task-less/machine page); and a task-less
+    /// legacy AI is refused as soon as any task-owned page or row exists. This closes the B1/B2
+    /// bypass where handover left an unselected page AI-owned (or the operator closed its page)
+    /// and window-global shutdown still destroyed it.
+    fn shutdown_refusal_for(owner: &TargetOwner, scope: &TargetScope<'_>) -> Option<ShutdownRefusal> {
+        let Some(holder) = scope.holder else {
+            return None;
+        };
+        if !Self::page_operable_by(owner, holder) {
+            return Some(ShutdownRefusal::NotOwned);
+        }
+        if Self::operator_door(holder) {
+            return if Self::task_scope_matches(owner, scope.task, holder) {
+                None
+            } else {
+                Some(ShutdownRefusal::TaskMismatch)
+            };
+        }
+        if owner.task.as_ref() == scope.task {
+            None
+        } else {
+            Some(ShutdownRefusal::TaskMismatch)
+        }
+    }
+
+    /// The first reason `browser.shutdown` is refused for `scope`, or `None` when every live page
+    /// and ownership row is the caller's to destroy. A failed target listing fails closed.
+    /// `scope.holder == None` is the legacy in-process entry point (no authenticated holder) and
+    /// keeps its permissive behaviour; every MCP call carries a holder.
+    pub async fn shutdown_refusal(&self, scope: &TargetScope<'_>) -> Option<ShutdownRefusal> {
         let targets = match self.list_existing().await {
             Ok(targets) => targets,
             // No live browser: there is no page to close; ownership rows, if any, are still
-            // checked below so a stale operator-held row keeps the AI's shutdown refused.
+            // checked below so stale rows keep the AI's shutdown refused.
             Err(BrowserError::Stopped) => Vec::new(),
-            Err(_) => return false,
+            Err(_) => return Some(ShutdownRefusal::NotOwned),
         };
-        let owners: Vec<TargetOwner> = self
+        let rows: Vec<TargetOwner> = self
             .target_owners
             .lock()
             .expect("the target ownership table")
             .values()
             .cloned()
             .collect();
-        targets
+        // Holder refusal wins over task attribution (deterministic code regardless of row
+        // order): a page the caller may not operate at all is `session_not_owned`; when every
+        // page is holder-operable but some belong to another task, it is `task_session_mismatch`.
+        let mut candidates: Vec<TargetOwner> = targets
             .iter()
-            .all(|target| Self::page_operable_by(&self.owner_or_machine(&target.id), holder))
-            && owners
-                .iter()
-                .all(|owner| Self::page_operable_by(owner, holder))
+            .map(|target| self.owner_or_machine(&target.id))
+            .collect();
+        candidates.extend(rows);
+        let mut mismatch = false;
+        for owner in &candidates {
+            match Self::shutdown_refusal_for(owner, scope) {
+                Some(ShutdownRefusal::NotOwned) => return Some(ShutdownRefusal::NotOwned),
+                Some(ShutdownRefusal::TaskMismatch) => mismatch = true,
+                None => {}
+            }
+        }
+        mismatch.then_some(ShutdownRefusal::TaskMismatch)
+    }
+
+    /// Test seam: drop one ownership row as if the operator's page had been closed, without a
+    /// live Chrome.
+    #[cfg(test)]
+    pub(crate) fn test_remove_owner(&self, target: &str) {
+        self.target_owners
+            .lock()
+            .expect("the target ownership table")
+            .remove(target);
     }
 
     /// Shutdown, and how many page targets were closed before the kill.

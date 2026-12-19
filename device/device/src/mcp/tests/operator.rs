@@ -1150,8 +1150,13 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
     assert!(
         server
             .browser
-            .all_targets_operable_by(&Holder::panel())
-            .await,
+            .shutdown_refusal(&crate::capabilities::browser::TargetScope {
+                holder: Some(&Holder::panel()),
+                task: None,
+                session: None,
+            })
+            .await
+            .is_none(),
         "the operator may still shut the browser down"
     );
 }
@@ -1206,5 +1211,181 @@ async fn task_list_and_begin_key_reattach_detached_task() {
     assert!(
         !server.txns.task(&task_key).expect("task").ai_detached,
         "task.begin key replay clears ai_detached"
+    );
+}
+
+
+// ── M1: window-global browser.shutdown applies task attribution ──────────────────────────────
+
+fn operator_scope(holder: &summrise_core::Holder) -> crate::capabilities::browser::TargetScope<'_> {
+    crate::capabilities::browser::TargetScope {
+        holder: Some(holder),
+        task: None,
+        session: None,
+    }
+}
+
+async fn begin_task_for(server: &DeviceServer, id: u64, title: &str) -> (String, TaskId) {
+    let begun = raw_tool(
+        server,
+        id,
+        "task.begin",
+        json!({ "title": title }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let key = TaskId::parse(&task_id).expect("task id");
+    (task_id, key)
+}
+
+#[tokio::test]
+async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page() {
+    use summrise_core::{Holder, SessionRef};
+
+    let (server, _config, _dir) = approval_server("op-shutdown-task-attribution");
+    relax_policy(&server);
+    let now = now_ms();
+
+    // (a) Terminal-only takeover: the task's browser page stays AI-owned while the task is
+    // handed over; AI shutdown must not destroy that page even though no panel-owned page remains.
+    let (task_h, task_h_key) = begin_task_for(&server, 1, "Terminal-only takeover").await;
+    let term = raw_tool(
+        &server,
+        2,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        Some(json!({ "task": task_h })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(term["result"]["isError"], false, "{term}");
+    let terminal = json_of(&term)["id"].as_str().expect("session id").to_owned();
+    server
+        .txns
+        .attach_session(
+            &task_h_key,
+            &SessionRef::new(terminal.as_str()),
+            "terminal",
+            "terminal.create",
+            &Holder::install(),
+            now,
+        )
+        .expect("terminal attaches");
+    server
+        .browser
+        .test_seed_owner("target-h", Holder::install(), Some(task_h_key.clone()), None);
+    let takeover = server
+        .operator_takeover(&task_h, Some(&[format!("terminal:{terminal}")]))
+        .await
+        .expect("terminal-only takeover");
+    assert_eq!(takeover["state"], "handed_over");
+    assert_eq!(
+        server.browser.owner_of("target-h").expect("page row").holder,
+        Holder::install(),
+        "the unselected page stays AI-owned while the task is handed over"
+    );
+    let shutdown = raw_tool(
+        &server,
+        3,
+        "browser.shutdown",
+        json!({}),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(shutdown["result"]["isError"], true, "M1 terminal-only AI shutdown refused: {shutdown}");
+    assert_eq!(code_of(&shutdown), "task_session_mismatch", "{shutdown}");
+    assert!(
+        server.browser.owner_of("target-h").is_some(),
+        "the handed-over task's page survived the AI's shutdown"
+    );
+    assert!(
+        server
+            .browser
+            .shutdown_refusal(&operator_scope(&Holder::panel()))
+            .await
+            .is_none(),
+        "the operator may still shut the browser down"
+    );
+
+    // (b) Partial takeover where the operator then closes its own page: only the handed-over
+    // task's remaining AI-owned page is left, and AI shutdown is still refused.
+    let (task_p, task_p_key) = begin_task_for(&server, 4, "Partial takeover then operator close").await;
+    for target in ["target-p-a", "target-p-b"] {
+        server
+            .txns
+            .attach_session(
+                &task_p_key,
+                &SessionRef::new(format!("browser:{target}").as_str()),
+                "browser",
+                "browser.open",
+                &Holder::install(),
+                now,
+            )
+            .expect("browser session attaches");
+        server
+            .browser
+            .test_seed_owner(target, Holder::install(), Some(task_p_key.clone()), None);
+    }
+    server
+        .operator_takeover(&task_p, Some(&["browser:target-p-a".to_owned()]))
+        .await
+        .expect("partial takeover");
+    assert_eq!(
+        server.browser.owner_of("target-p-a").expect("owner").holder,
+        Holder::panel()
+    );
+    server.browser.test_remove_owner("target-p-a"); // operator closed its own page
+    let shutdown = raw_tool(
+        &server,
+        5,
+        "browser.shutdown",
+        json!({}),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(shutdown["result"]["isError"], true, "M1 shutdown refused after panel page closed: {shutdown}");
+    assert_eq!(code_of(&shutdown), "task_session_mismatch", "{shutdown}");
+    assert!(
+        server.browser.owner_of("target-p-b").is_some(),
+        "the task's remaining page survived"
+    );
+
+    // (c) T1-bound shutdown cannot destroy T2's page; the operator still may.
+    let (task_1, task_1_key) = begin_task_for(&server, 6, "Task one").await;
+    let (task_2, task_2_key) = begin_task_for(&server, 7, "Task two").await;
+    server
+        .browser
+        .test_seed_owner("target-t1", Holder::install(), Some(task_1_key), None);
+    server
+        .browser
+        .test_seed_owner("target-t2", Holder::install(), Some(task_2_key.clone()), None);
+    let shutdown = raw_tool(
+        &server,
+        8,
+        "browser.shutdown",
+        json!({}),
+        Some(json!({ "task": task_1 })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(shutdown["result"]["isError"], true, "T1-bound shutdown cannot destroy T2's page: {shutdown}");
+    assert_eq!(code_of(&shutdown), "task_session_mismatch", "{shutdown}");
+    assert_eq!(
+        server.browser.owner_of("target-t2").expect("T2 row").task.as_ref(),
+        Some(&task_2_key),
+        "T2's page survived T1's shutdown attempt"
+    );
+    assert!(
+        server
+            .browser
+            .shutdown_refusal(&operator_scope(&Holder::panel()))
+            .await
+            .is_none(),
+        "the operator may still shut the browser down with both task pages present"
     );
 }

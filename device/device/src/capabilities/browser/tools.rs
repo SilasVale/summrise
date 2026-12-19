@@ -251,19 +251,31 @@ async fn call_scoped(
             Ok(json!({ "closed": true }).to_string())
         }
         "browser.shutdown" => {
-            // B2: shutdown destroys every page in the browser. It is allowed only when every
-            // live page is one the caller may operate; an operator-held page blocks the AI's
-            // shutdown (and any lookup failure fails closed), so takeover pages survive.
-            if let Some(holder) = scope.holder {
-                if !browser.all_targets_operable_by(holder).await {
+            // B2/M1: shutdown destroys every page in the browser. Every live target and every
+            // ownership row must pass the same holder AND task attribution as a direct page
+            // action for this caller's scope: an operator-held page, another task's page, or a
+            // handed-over task's remaining AI-owned page blocks the AI's shutdown (fail closed).
+            match browser.shutdown_refusal(scope).await {
+                Some(super::registry::ShutdownRefusal::NotOwned) => {
                     return Err(declined(
                         "session_not_owned",
                         format!(
                             "{tool}: session_not_owned: the browser holds pages this caller may \
                              not operate; close only your own targets instead of shutting down"
                         ),
-                    ));
+                    ))
                 }
+                Some(super::registry::ShutdownRefusal::TaskMismatch) => {
+                    return Err(declined(
+                        "task_session_mismatch",
+                        format!(
+                            "{tool}: task_session_mismatch: the browser holds pages of another \
+                             task or of a handed-over task; close only your own targets instead \
+                             of shutting down"
+                        ),
+                    ))
+                }
+                None => {}
             }
             let stopped = browser.shutdown().await;
             Ok(json!({ "stopped": stopped }).to_string())
