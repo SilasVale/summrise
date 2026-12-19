@@ -1441,13 +1441,17 @@ async fn fleet_token_target_checks_and_door_separation() {
         .expect_err("out-of-scope target refused");
     assert_eq!(err.code, "device_not_permitted");
 
-    // Destructive token refusal.
+    // D8/D11: a destructive fleet call without the token's `allow_destructive` is not a hard
+    // deny at admission — the target is told `allow_destructive = false`, target authorization
+    // answers Ask, and the target's local page decides. Group policy `allow_member_destructive =
+    // false` stays a hard Deny and never reaches the target executor.
     net.mutate_view(&peer, |view| {
         view.snapshot.tokens[0].device_ids = vec![peer.clone()];
         view.snapshot.tokens[0].tools = vec!["terminal.create".to_owned()];
         view.snapshot.tokens[0].allow_destructive = false;
+        view.snapshot.policy.allow_member_destructive = true;
     });
-    let err = b
+    let admitted = b
         .target
         .mcp_call(
             &owner,
@@ -1458,8 +1462,39 @@ async fn fleet_token_target_checks_and_door_separation() {
             ),
         )
         .await
-        .expect_err("destructive without token consent refused");
+        .expect("missing destructive consent reaches the target's Ask, not a hard deny");
+    assert_eq!(admitted["result"]["isError"], false, "{admitted}");
+    let calls = b.executor.calls();
+    let last = calls.last().expect("the target executed the admitted call");
+    assert_eq!(last.tool.as_deref(), Some("terminal.create"));
+    assert!(
+        !last.allow_destructive,
+        "the target is told there is no standing destructive consent, so it asks"
+    );
+
+    // The group policy keeps its hard Deny.
+    net.mutate_view(&peer, |view| {
+        view.snapshot.tokens[0].allow_destructive = true;
+        view.snapshot.policy.allow_member_destructive = false;
+    });
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(
+                fleet(&token),
+                "fleet",
+                tool_call(28, "terminal.create", json!({})),
+            ),
+        )
+        .await
+        .expect_err("group policy denies member destructive tools");
     assert_eq!(err.code, "destructive_not_permitted");
+    assert_eq!(
+        b.executor.calls().len(),
+        calls.len(),
+        "a policy-denied destructive call never reaches the executor"
+    );
 }
 
 #[tokio::test]

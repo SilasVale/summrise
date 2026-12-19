@@ -471,12 +471,17 @@ fn admit_fleet_token(
         }
         // Registry tools declare destructive explicitly; plugin tools are resolved by the
         // device's execution gate with the same `allow_destructive` value passed below.
+        //
+        // D8/D11: only the group policy (`allow_member_destructive = false`) is a hard Deny here.
+        // A token that simply lacks `allow_destructive` reaches the target with
+        // `allow_destructive = false`: target authorization answers Ask and the target's local
+        // page decides (allow once / deny); its Ask is never bypassed by this admission.
         if summrise_core::registry::is_destructive(requested) == Some(true)
-            && !(record.allow_destructive && view.snapshot.policy.allow_member_destructive)
+            && !view.snapshot.policy.allow_member_destructive
         {
             return Err(DirectError::new(
                 "destructive_not_permitted",
-                "this fleet token does not permit destructive tools on this target",
+                "this group's policy does not permit destructive tools on this target",
             ));
         }
     } else if method == "tools/list" {
