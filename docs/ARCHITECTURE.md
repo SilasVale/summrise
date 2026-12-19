@@ -2,8 +2,7 @@
 
 The current engineering map: what runs, what owns what, and where it lives. It describes the
 local-first page, the approved hostless group architecture (2026-12-18), the 2.2.0 host role
-retained only for rollback/history, and the final UI/MCP direction **in progress on branch
-`final-ui-mcp`** (not merged to `main`, not pushed, not released or verified; `v2.2.0` untouched).
+retained only for rollback/history, and the final UI/MCP candidate **implemented on branch `final-ui-mcp`** (local fast-forward merge of `main` PENDING FINAL LEAD HASH; not pushed, not tagged, not released or verified; `v2.2.0` untouched).
 **Landed on the branch so far:** local source-driven observation (`b92ee814`), group
 `observe.follow` stream + caller bridge + remote task discovery (`4f9ce13d`), run attribution as
 task Sessions (`31573057`), browser shutdown attribution (`4d7f3639`), AI profiles/Access

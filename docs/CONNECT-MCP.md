@@ -1,7 +1,6 @@
 # Connecting an AI client
 
-**Status: final client contract; implementation in progress on branch `final-ui-mcp`; not merged to
-`main`, not pushed, not released or verified; `v2.2.0` untouched.** The design home is
+**Status: final client contract; candidate implemented on branch `final-ui-mcp`; local fast-forward merge of `main` PENDING FINAL LEAD HASH; not pushed, not tagged, not released or verified; `v2.2.0` untouched.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; acceptance rows are in

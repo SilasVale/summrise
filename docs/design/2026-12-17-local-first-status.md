@@ -1,29 +1,108 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-19 (hostless candidate merged to `main` at `5ef77ce9`; not pushed
-or released; final UI/MCP in progress on `final-ui-mcp`, not merged/released/verified).**
+**Status as of 2026-12-19 (hostless candidate merged to `main` at `5ef77ce9`; not pushed or
+released; final UI/MCP candidate on `final-ui-mcp` — local merge PENDING FINAL LEAD HASH; not
+pushed, tagged, released or verified).**
 
-**Final UI/MCP direction (2026-12-19, in progress — not merged/released/verified).** The final
-design and contract home is [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) (rewritten under operator
-decision D11): one Task language (`txn` never visible to AI or page), Task API with connection/
-holder-current binding + auto ad-hoc task, lean AI profiles (core 38 tools; full adds 22 management; 4 internal never
-advertised and refused at call time on AI doors; `txn.*` never advertised; image blocks/caps and
-AI-door-only shaping with `/mcp/all` 1 MiB frame ceilings; page/legacy raw; no `browser.cast` to
-AI), approvals on the target
-local page, read-only observation, pause/takeover/handover, events/connections first-class with
-**no polling and no heartbeat** (`ai_detached`/`AI 已断开`, `observe.follow`, page presence from
-`/events` SSE, 30-min idle expiry only last-resort cleanup + capacity eviction), and the Option D
-Chinese AI-operations page. It is **in progress on branch `final-ui-mcp`** (not merged to `main`,
-not pushed, not released or verified; `v2.2.0` untouched). Landed on the branch so far: local
-source-driven observation (`b92ee814`), group `observe.follow` stream + caller bridge + remote task
-discovery (`4f9ce13d`), run attribution as task Sessions (`31573057`), browser shutdown attribution
-(`4d7f3639`), AI profiles/Access (`aa38e2de`, `0f3b2dec`), media image blocks and output caps
-(`b85c6210`, `8f63eed1`), AI-door media shaping + `/mcp/all` ceilings + internal-tool gate
-(`76e0aaf8`), page/operator fixes (`2aedc76f`, `cb0a3659`), and follow-ups/tests (`05c86bac`,
-`244c5aea`, `cbf454bf`); the remaining surfaces are landing. Final merge/acceptance/release truth remains held
-for the closeout pass — nothing here is merged, released or verified. Its acceptance checklist
-[2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) is a draft whose
-rows are all `NOT RUN — verification pending`; docs-lane gate evidence is under
+## Final UI/MCP candidate — handoff (2026-12-19 closeout)
+
+**Where it is.** Branch `final-ui-mcp` on top of `main` `13eac27c` (the hostless candidate
+`5ef77ce9` plus its closeout docs; `main` is an ancestor of the branch). **Merge state: local
+fast-forward of `main` from `final-ui-mcp` — PENDING FINAL LEAD HASH; the branch is not pushed,
+not tagged, not released or deployed. `v2.2.0` (`b4bf79e1`) and `origin/main` (`6af122a3`) are
+untouched.** The docs closeout commit is the commit that carries this paragraph; the Lead holds
+the final candidate/merge hash.
+
+**What landed on the branch** (final design and contract home
+[2026-12-18-mcp-api.md](2026-12-18-mcp-api.md), D11):
+
+- **Task API + binding:** Task/Plan/Step/Call, connection/holder-current binding, auto ad-hoc
+  task (server-derived title), `task.begin.key` idempotency, `task.update`/`task.end`/`task.status`/
+  `task.list`, additive `ai_detached`/`detached_at_ms` + `task.detached`/`task.attached`, resume
+  after disconnect; `task.end` authority and operator refusal rows (`e71df8a3` task core,
+  `9c17a9a3`, `32aa339d`, `cb0a3659`).
+- **Browser/actions + task Sessions:** `browser.click` / `browser.type` first-class actions
+  (64-tool registry, `5065aa7a`/`7fe9b11d`); browser page task attribution and takeover,
+  `browser.shutdown` task attribution (`f01ab154`, `f8e97f6b`, `4d7f3639`); `runs.exec` attributed
+  as `run:<id>` task Sessions, `task.end` keeps runs and closes the task's browser pages
+  (`31573057`); `clientInfo` display attribution.
+- **Lean AI surface:** profiles on Access (`aa38e2de`, `0f3b2dec`) — **38 core / 22 full-only /
+  4 internal** of the 64-tool registry; profiles filter `tools/list` only; internal `txn.*` +
+  `browser.cast` are never advertised and refused at call time on AI doors with `-32602`
+  (`76e0aaf8`); `/mcp/all` default fleet scope is 60 tools.
+- **Media/caps (AI doors only):** image blocks (512 KiB / 1280 px default; `full` 8 MiB / 4096 px
+  local only), output pages 64 KiB default / 1 MiB explicit, `/mcp/all` ceilings 128 KiB text /
+  640 KiB base64 / 96 KiB terminal, `full` refused before capture over `/mcp/all`, runs over-cap
+  `next: null` + redirect note (no re-run hint; past output not paged), files >1 MiB refused,
+  PNG IHDR guard, gateway `answer_too_large` mapping; page/legacy/plugin doors keep raw answers
+  (`b85c6210`, `8f63eed1`, `76e0aaf8`).
+- **Approvals + operator control:** approval policy/pending/allow-once/deny on the target local
+  page, page presence from `/events` SSE (no presence heartbeat), TTL/cancel, group read-only;
+  pause/resume, takeover/handback/end, cancel-in-flight, disconnect handling and the page-plane
+  long-poll cancel wake (`6c59b54e`, `80707b0e`, `f8e97f6b`, `a18700ae`, `994a6d73`, `58dc0853`,
+  `822268d1`, `244c5aea`).
+- **Observation:** local source-driven SSE (`b92ee814`), group `observe.follow` stream + caller
+  SSE bridge + remote task discovery (`4f9ce13d`), post-merge membership recheck, browser cast
+  observer refcount, metadata signature and immediate watchers (`05c86bac`).
+- **Option D page + Access:** Chinese AI-operations workbench, Access clients/profile/policy/
+  tokens, real-device gate and fixes (`729882e9`, `bed3ea3d`, page-access/`page-p2` work,
+  `2aedc76f`); real-device local+access **PASS** (`gates/page-real/`; C1 real-device recheck
+  running).
+- **Docs:** contract home, PRODUCT, CONNECT-MCP, ARCHITECTURE, mcp-endpoint, QUICKSTART,
+  OPERATIONS, AGENTS, status, RELEASE, system-design and the acceptance checklist reconciled
+  (passes 1a/1b/1c + this closeout; doc-gate evidence `gates/docs-final/`).
+
+**Tests and evidence** (root `/mnt/build/lanes24/lf-evidence/final-ui-mcp/`):
+
+- **`final_e2e` 5/5** — `cbf454bf`, `gates/e2e/final-e2e.log`: core 38-tool `/mcp` profile with
+  internal refusal (`-32602`, zero auto task/audit), page-door raw legacy shapes, approvals
+  allow-once/deny + `/events` push, pause/takeover/handback/end authority, local observe stream.
+- **Page:** real-device local+access PASS (`2aedc76f`, `gates/page-real/real-gate-report.json`,
+  `real-device.log`, 1600×896 captures); fixture/p2/access/shell evidence in `gates/page-p2/`,
+  `gates/page-access/`, `gates/page-shell/`.
+- **Plane media:** `gates/plane/media-review-fixes-6-all.log` **25 passed**,
+  `media-review-fixes-5.log` **14 passed**, `8f63eed1` real-Chrome tests, `media-caps.md`;
+  H2 test migration + clean full-suite/integration rerun is the mcp-plane final gate (X-1
+  placeholder; F2 remote >1 MiB outcome pending).
+- **Observe:** `gates/observe/run-fix-2.log` **10 passed**, `group-e2e.log` **1 passed**
+  (real two-device), `GROUP.md`; `reviews/observe-m2-review.md`.
+- **Operator:** `gates/operator/` — disconnect `r5r6` **5 passed**, cancel logs **1 / 10 / 50 / 2
+  passed**, browser/operator ownership tests; `reviews/operator-m4-review.md`; `4d7f3639` and
+  `cb0a3659` close the m4 M1/M2 residuals.
+- **Reviews** (`reviews/`): task-core m1 BLOCK → m2/m3/m4 SIGN-OFF WITH FIXES; operator m1–m4
+  SIGN-OFF WITH FIXES; observe m1 BLOCK → m2 SIGN-OFF WITH FIXES; plane m1–m2 SIGN-OFF WITH FIXES.
+  Remaining sign-off conditions are tracked in the acceptance checklist (X-1) and review files.
+
+**Acceptance and honest limits.** [2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md)
+now carries a verdict + evidence for every row: local executable rows are `PASS` or `PARTIAL`;
+`[R]` rows (Windows, real 3-member pilot, real DSH client, real joined-group browser leg,
+resource evidence, operator visual/a11y + release decision) remain `NOT RUN — separate gate`, so
+the overall verdict is **PARTIAL / NOT RELEASABLE**. Known limits recorded there: `/mcp/all` is
+stateless between calls; holder-scoped attach is token+caller per holder (no live remote
+cross-caller test); remote >1 MiB `answer_too_large` F2 outcome pending; no live three-node
+`/mcp/all` H1/H2 test yet; profiles are list-only for non-internal tools; observe's removed-member
+admission test uses a fake canonical merge; self-target `/mcp/all` disconnect-cancel is a
+documented limit.
+
+**Final UI/MCP direction (2026-12-19, D11).** One Task language (`txn` never visible to AI or
+page; no legacy aliases); lean AI profiles (38 core / 22 full-only / 4 internal; internal refused
+on AI doors); approvals on the target local page; read-only observation (local SSE + group
+`observe.follow`); pause/takeover/handback/end (target page only, group read-only);
+events/connections first-class with **no polling and no heartbeat** (`ai_detached`/`AI 已断开`,
+`observe.follow`, page presence from `/events` SSE, 30-min idle expiry as last-resort cleanup);
+Option D Chinese AI-operations page. Implementation is on `final-ui-mcp` as a **local candidate**;
+the local fast-forward merge into `main` is PENDING FINAL LEAD HASH, and nothing is pushed,
+tagged, released or verified.
+
+**Still open / next.** (1) Lead final hash + local fast-forward merge of `main` from
+`final-ui-mcp`; fill the PENDING FINAL LEAD HASH markers here, in [RELEASE.md](../RELEASE.md) and
+in the acceptance header. (2) mcp-plane final gate: H2 test migration + clean full
+suite/integration rerun, F2 remote >1 MiB outcome; fill acceptance row X-1. (3) C1 real-device
+page recheck (`gates/page-real/real-build-c1.log`). (4) Separate gates before any release:
+Windows lifecycle, real 3-member test-group pilot + `Local` cutover, real DSH/work client, real
+joined-group browser leg, pure-cold/resource evidence, operator visual/a11y sign-off and the
+release/version decision. Release is operator-only: **no push, tag, release, deploy or canary
+change is part of this work**. Doc-gate evidence for the docs reconciliation is under
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/docs-final/`.
  This is the living status
 document for the 2.2.0 local-first work. Slice 1 (local page, local MCP door, desktop shell, brand,
@@ -537,12 +616,16 @@ unreliable and is not being changed further.
   handler on the page path, and an already-0755 old data directory not being narrowed). Follow-ups:
   `group/host.rs` still exceeds the new-file limit, legacy hub-entry cleanup and `check-no-console`
   exemptions, local-page palette token contract (final Option D palette/token extension in progress),
-  in-repo screenshot tool. The final UI/MCP design (contract home `design/2026-12-18-mcp-api.md`,
-  rewritten under D11) is **in progress on branch `final-ui-mcp`** — not merged to `main`, not
-  pushed, not released or verified; its acceptance checklist is the draft
-  `design/2026-12-19-final-ui-mcp-acceptance.md` (all rows `NOT RUN`); `v2.2.0` is untouched.
+  in-repo screenshot tool. The final UI/MCP candidate (contract home `design/2026-12-18-mcp-api.md`,
+  rewritten under D11) is implemented on branch `final-ui-mcp`; the **local fast-forward merge of
+  `main` from `final-ui-mcp` is PENDING FINAL LEAD HASH** — not pushed, not tagged, not released,
+  not deployed; `v2.2.0` (`b4bf79e1`) and `origin/main` (`6af122a3`) are untouched. Its acceptance
+  checklist `design/2026-12-19-final-ui-mcp-acceptance.md` is in closeout: local executable rows
+  PASS/PARTIAL with named evidence, `[R]` rows and operator sign-off remain NOT RUN separate gates,
+  overall PARTIAL / NOT RELEASABLE; final-gate placeholders are marked for the Lead's fill (see the
+  handoff at the top of this document).
   **Do not describe the hostless candidate or the final candidate as released or deployed.**
-  The legacy hub-entry cleanup still applies; final page/AI-ops gates are in progress, not run.
+  The legacy hub-entry cleanup still applies.
 
 ### 2.3 Commit, push and deploy state
 

@@ -1,7 +1,6 @@
 # MCP doors and page channels
 
-**Status: final direction; implementation in progress on branch `final-ui-mcp`; not merged to
-`main`, not pushed, not released or verified; `v2.2.0` untouched.** The design home is
+**Status: final direction; candidate implemented on branch `final-ui-mcp`; local fast-forward merge of `main` PENDING FINAL LEAD HASH; not pushed, not tagged, not released or verified; `v2.2.0` untouched.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 [`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group candidate merged to `main` at `5ef77ce9`

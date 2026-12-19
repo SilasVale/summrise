@@ -8,16 +8,15 @@ was moved out of `README.md` so the README can stay a product front page.
 `POST /api/local/mcp`), the local-first desktop shell, the hostless group candidate (Slices 1–5
 plus M1–M8/O8/O9/O10) and the slice-2 group work are merged into `main` (hostless at `5ef77ce9`;
 local merge, not pushed, not released or deployed; the landing deployment is the earlier
-`0d46451d…`). The **final UI/MCP direction** — Task API, lean AI profiles, approvals on the target
+`0d46451d…`). The **final UI/MCP candidate** — Task API, lean AI profiles, approvals on the target
 local page, read-only observation (committed on the branch: source-driven local SSE `b92ee814`;
 group `observe.follow` stream + caller bridge + remote task discovery `4f9ce13d`, review follow-up
 `05c86bac`), AI-door media
 shaping/caps and the internal-tool gate (`b85c6210`, `76e0aaf8`, with page/legacy doors kept raw),
 pause/takeover/handover, events/connections first-class (no polling/heartbeat), the Option D
-Chinese AI-operations page and Access — is **in progress on branch `final-ui-mcp`; not merged to `main`, not pushed, not
-released or verified** (`v2.2.0` untouched;
+Chinese AI-operations page and Access — is implemented on branch `final-ui-mcp`; **local fast-forward merge of `main` is PENDING FINAL LEAD HASH; not pushed, not tagged, not released or verified** (`v2.2.0` untouched;
 contract home `docs/design/2026-12-18-mcp-api.md`, draft acceptance
-`docs/design/2026-12-19-final-ui-mcp-acceptance.md` with all rows `NOT RUN`). The published 2.2.0
+`docs/design/2026-12-19-final-ui-mcp-acceptance.md` in closeout: local rows PASS/PARTIAL with evidence, `[R]` rows NOT RUN separate gates, overall PARTIAL / NOT RELEASABLE). The published 2.2.0
 canary (`b4bf79e1`) keeps its earlier host-based group; its remote MCP through the `vm2` hub has
 been unreliable since the 2026-12-18 incident and is not a path to rely on. The 2.1.0 draft is held
 and obsolete; `console.saisi.online` and `mcp.saisi.online` remain only as transitional legacy
