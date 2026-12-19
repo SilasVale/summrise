@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-    Tool, ToolAnnotations, ToolsCapability,
+    InitializeRequestParams, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations, ToolsCapability,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
-use summrise_core::{registry, ToolDef, TxnPolicy, WORKING_TXN_ARG};
+use summrise_core::task::LOCAL_AI_CLIENT_NAME;
+use summrise_core::{registry, ClientAttribution, ToolDef, TxnPolicy, WORKING_TXN_ARG};
 
 use super::{named_field, CallFailure, Caller, DeviceServer};
 
@@ -47,6 +48,22 @@ impl ServerHandler for DeviceServer {
         info
     }
 
+    /// Capture the connection's `clientInfo` at `initialize` (attribution only; never an
+    /// identity or an access fact) and answer the ordinary negotiation.
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ServerConfig, McpError> {
+        let client = ClientAttribution::sanitized(
+            request.client_info.name.as_str(),
+            Some(request.client_info.version.as_str()),
+        );
+        self.set_session_client(client);
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
+    }
+
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -58,12 +75,36 @@ impl ServerHandler for DeviceServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref().to_owned();
         let arguments = request.arguments.unwrap_or_default();
+        // `_meta.summrise`: explicit task/plan_step binding (plus server-stamped client on raw
+        // doors). A malformed shape is a protocol-level `-32602`; the task lookup and the plan
+        // step range are decided by the call gate as tool-level refusals.
+        let meta = match super::call_meta::parse_call_meta((context.meta.0).0.get("summrise")) {
+            Ok(meta) => meta,
+            Err(message) => return Err(McpError::invalid_params(message, None)),
+        };
+        // Client attribution priority on `/mcp`: captured `initialize.clientInfo`, a
+        // server-stamped `_meta.summrise.client` (already sanitized), this request's own
+        // clientInfo, then the local-AI fallback. Attribution only.
+        let client = self
+            .session_client()
+            .or_else(|| meta.client.clone())
+            .or_else(|| {
+                context.client_info().and_then(|info| {
+                    ClientAttribution::sanitized(info.name.as_str(), Some(info.version.as_str()))
+                })
+            })
+            .unwrap_or_else(|| ClientAttribution::fallback(LOCAL_AI_CLIENT_NAME));
+        let call_context = super::CallContext {
+            meta,
+            client: Some(client),
+            session: Some(self.session_handle()),
+        };
         match self
-            .execute_call(&name, arguments, Caller::Owner, None)
+            .execute_call_with_context(&name, arguments, Caller::Owner, None, call_context)
             .await
         {
             (Ok(result), _) => Ok(result.into()),

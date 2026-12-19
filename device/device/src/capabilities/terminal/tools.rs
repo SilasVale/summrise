@@ -229,14 +229,20 @@ pub async fn call(
                 .list()
                 .iter()
                 .map(|session| {
-                    json!({
+                    let mut row = json!({
                         "id": session.id.as_str(),
                         "kind": session.kind.as_str(),
                         "started_at_ms": session.started_at_ms,
                         "holder": holder_json(&session.holder),
                         "owner_label": owner_label(&session.holder),
                         "goal": session.goal.as_ref().map(goal_json),
-                    })
+                    });
+                    // A session created under a Task names it (D14); an unattributed session
+                    // keeps the exact six-field row it always had.
+                    if let Some(task_id) = &session.task_id {
+                        row["task_id"] = json!(task_id);
+                    }
+                    row
                 })
                 .collect();
             Ok(Value::Array(sessions).to_string())

@@ -14,6 +14,7 @@ async fn terminal_close_reports_no_aborted_transaction_as_null() {
     let body = call(
         &fixture.registry,
         &holder(),
+        None,
         "terminal.close",
         json!({ "id": id.as_str() })
             .as_object()
@@ -48,6 +49,7 @@ async fn terminal_close_reports_the_aborted_transaction_id() {
     let body = call(
         &fixture.registry,
         &holder(),
+        None,
         "terminal.close",
         json!({ "id": id.as_str() })
             .as_object()

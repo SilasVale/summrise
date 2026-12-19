@@ -40,14 +40,10 @@ pub(crate) use self::receipt::{state_name, Receipt};
 
 mod task;
 pub(crate) use self::task::{
-    Task, TaskBegin, TaskError, TaskExpiry, TASK_CAPACITY_REASON, TASK_IDLE_REASON,
-    TASK_REAP_INTERVAL_MS,
-};
-pub(crate) use summrise_core::task::{
-    TASK_CAPACITY_EVICT_IDLE_MS, TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS,
+    Task, TaskError, TaskExpiry, TASK_CAPACITY_REASON, TASK_REAP_INTERVAL_MS,
 };
 mod task_ops;
-pub(crate) use self::task_ops::{check_task_owner, plan_from_value};
+pub(crate) use self::task_ops::check_task_owner;
 
 mod registry;
 pub(crate) use self::registry::{

@@ -8,8 +8,13 @@
 
 use rmcp::model::{CallToolResult, ContentBlock, ErrorCode};
 use serde_json::{json, Value};
+use summrise_core::task::{FLEET_TOKEN_CLIENT_NAME, LOCAL_AI_CLIENT_NAME};
+use summrise_core::{ClientAttribution, HolderKind};
 
-use super::{jsonrpc_error, jsonrpc_result, Answer, Call, CallFailure, Caller, DeviceServer};
+use super::{
+    jsonrpc_error, jsonrpc_result, parse_call_meta, Answer, Call, CallContext, CallFailure, Caller,
+    DeviceServer,
+};
 use crate::remote::CallControl;
 
 impl DeviceServer {
@@ -30,8 +35,14 @@ impl DeviceServer {
         call: Call<'_>,
         control: Option<CallControl>,
     ) -> Answer {
+        let client = raw_client(call.caller, None);
+        let context = CallContext {
+            meta: Default::default(),
+            client,
+            session: None,
+        };
         let (outcome, journal_seq) = self
-            .execute_call(call.tool, call.arguments, call.caller, control)
+            .execute_call_with_context(call.tool, call.arguments, call.caller, control, context)
             .await;
         Answer {
             outcome,
@@ -120,19 +131,44 @@ impl DeviceServer {
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
-
-                let Answer {
-                    outcome,
-                    journal_seq,
-                } = self
-                    .dispatch_controlled(
-                        Call {
-                            tool: name,
-                            arguments,
-                            caller,
-                        },
-                        control,
-                    )
+                // `params._meta` on every raw JSON-RPC door: a non-object `_meta` is `-32602`;
+                // `_meta.summrise` parses through the one shared parser (unknown keys, wrong
+                // types → `-32602` naming the field, never echoing a value).
+                let summrise_meta = match params.and_then(|params| params.get("_meta")) {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(meta)) => meta.get("summrise"),
+                    Some(_) => {
+                        return (
+                            jsonrpc_error(
+                                id,
+                                ErrorCode::INVALID_PARAMS.0,
+                                "invalid params: params._meta must be an object",
+                            ),
+                            None,
+                        );
+                    }
+                };
+                let meta = match parse_call_meta(summrise_meta) {
+                    Ok(meta) => meta,
+                    Err(message) => {
+                        return (
+                            jsonrpc_error(
+                                id,
+                                ErrorCode::INVALID_PARAMS.0,
+                                &format!("invalid params: {message}"),
+                            ),
+                            None,
+                        );
+                    }
+                };
+                let client = raw_client(caller, meta.client.as_ref());
+                let context = CallContext {
+                    meta,
+                    client,
+                    session: None,
+                };
+                let (outcome, journal_seq) = self
+                    .execute_call_with_context(name, arguments, caller, control, context)
                     .await;
                 let response = match outcome {
                     Ok(result) => match serde_json::to_value(&result) {
@@ -183,4 +219,27 @@ impl DeviceServer {
             ),
         }
     }
+}
+
+/// The client attribution a raw (stateless) JSON-RPC door carries, when its caller is an AI
+/// door: the server-stamped `_meta.summrise.client` when present, else the door fallback
+/// (`fleet token` for a fleet-token holder, `本机 AI` otherwise). Page/operator doors (the local
+/// panel page, group pages, the legacy console) carry no AI client attribution at all.
+fn raw_client(
+    caller: Caller<'_>,
+    stamped: Option<&ClientAttribution>,
+) -> Option<ClientAttribution> {
+    let holder = caller.holder();
+    if super::task_lifecycle::is_operator(&holder) {
+        return None;
+    }
+    if let Some(client) = stamped {
+        return Some(client.clone());
+    }
+    let fallback = if holder.kind == HolderKind::Token && holder.caller_device_id().is_some() {
+        FLEET_TOKEN_CLIENT_NAME
+    } else {
+        LOCAL_AI_CLIENT_NAME
+    };
+    Some(ClientAttribution::fallback(fallback))
 }

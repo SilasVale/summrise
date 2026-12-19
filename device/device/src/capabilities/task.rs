@@ -121,8 +121,8 @@ pub async fn call(
                 publish_expired(ctx, evicted, crate::txns::TASK_CAPACITY_REASON, now).await;
             }
             if begin.created {
-                let mut payload = begin.task.event_facts(Some(ctx.trace));
-                payload["txn"] = json!(begin.task.txn.as_str());
+                // D11: `txn` is internal; task events consumed by the page carry `task_id` only.
+                let payload = begin.task.event_facts(Some(ctx.trace));
                 let _ = crate::mcp::publish_task_event(
                     ctx.bus,
                     "task.started",
@@ -172,9 +172,10 @@ pub async fn call(
             let state = match arguments.outcome.as_str() {
                 "completed" => TaskState::Completed,
                 "aborted" => TaskState::Aborted,
-                other => {
+                // Never echo the value: `outcome` is an unbounded client string.
+                _ => {
                     return Err(ToolError::Arguments(format!(
-                        "{tool}: outcome must be \"completed\" or \"aborted\", not {other:?}"
+                        "{tool}: outcome must be \"completed\" or \"aborted\""
                     )))
                 }
             };
@@ -237,10 +238,12 @@ pub async fn call(
 /// `task.expired` audit pair and the `task.expired` journal event share one trace.
 async fn publish_expired(ctx: &Ctx<'_>, task: &crate::txns::Task, reason: &str, at_ms: i64) {
     let trace = crate::mcp::record_task_expiry(ctx.audit, task, reason, at_ms).await;
+    // The evicted task's expiry event carries no caller subject: it is attributed by task_id and
+    // the task's own holder/client facts, never by the new begin caller's door.
     let _ = crate::mcp::publish_task_event(
         ctx.bus,
         "task.expired",
-        ctx.subject,
+        None,
         Some(&trace),
         task.ended_event(Some(reason), Some(&trace)),
     );

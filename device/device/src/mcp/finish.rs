@@ -5,12 +5,13 @@
 
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Value};
-use summrise_core::{RowKind, TxnId};
+use summrise_core::{RowKind, SessionRef, TaskId, TxnId};
 
+use super::action_card::CardFinish;
 use super::audit_summary::EndLineFacts;
-use super::call::refusal_facts;
-use super::call::CallAudit;
+use super::call::{refusal_facts, CallAudit};
 use super::refusal::{RefusalKey, RefusalRecord};
+use super::task_lifecycle::{bind_current, clear_current};
 use super::{
     close_browser_session_on_end, end_line_facts, rate_limited_data, rate_limited_message,
     row_kind_name, Arrival, AuditIdentity, CallFailure, DeviceServer, ToolError, TxnResolution,
@@ -26,7 +27,7 @@ impl DeviceServer {
         session: Option<&str>,
         resolution: &TxnResolution,
         admitted: &Option<TxnId>,
-        action: Option<&str>,
+        _action: Option<&str>,
         purpose: Option<&str>,
         subject: Option<Value>,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
@@ -44,7 +45,7 @@ impl DeviceServer {
         let duration_ms = now_ms.saturating_sub(started_ms).max(0) as u64;
         match result {
             Ok(text) => {
-                let mut end_identity = audit.identity;
+                let mut end_identity = audit.audit_identity();
                 let created_session: Option<String> = if name == "terminal.create" {
                     serde_json::from_str::<Value>(&text)
                         .ok()
@@ -57,6 +58,34 @@ impl DeviceServer {
                 if end_identity.session.is_none() {
                     end_identity.session = session.or(created_session.as_deref());
                 }
+                // `task.begin` mints a task id in dispatch: its end row and its card carry the
+                // answered id, and the task's own transaction joins them.
+                let answer_task: Option<TaskId> = if name == "task.begin" {
+                    serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|answer| {
+                            answer
+                                .get("task_id")
+                                .and_then(Value::as_str)
+                                .and_then(TaskId::parse)
+                        })
+                } else {
+                    None
+                };
+                if let Some(task_id) = &answer_task {
+                    end_identity.task_id = Some(task_id.as_str());
+                }
+                // A `task.*` call's end row joins the task's transaction (like `txn.begin`'s end
+                // row joins its minted transaction).
+                let end_carried =
+                    if let Some(task_id) = answer_task.as_ref().or(audit.task_id.as_ref()) {
+                        self.txns
+                            .task(task_id)
+                            .map(|task| task.txn.clone())
+                            .or_else(|| resolution.carried.clone())
+                    } else {
+                        resolution.carried.clone()
+                    };
                 let (facts, ended_txn) = self
                     .finish_call(
                         id,
@@ -66,19 +95,113 @@ impl DeviceServer {
                         arrival,
                         peer,
                         token_id,
-                        resolution.carried.as_ref(),
+                        end_carried.as_ref(),
                         &end_identity,
                         duration_ms,
                     )
                     .await;
-                let payload = Self::finished_payload(
-                    name,
-                    action,
-                    arrival,
-                    &facts,
-                    ended_txn.as_ref(),
-                    purpose,
-                    &text,
+                // Task binding side effects: `task.begin` makes the new task the connection's /
+                // holder's current task; `task.end` clears it; a task-bound terminal session is
+                // attached (created) or closed on the task and announced as `task.session`.
+                match name {
+                    "task.begin" => {
+                        // A key replay returns the current record: bind only a running task this
+                        // holder effectively holds; an ended or handed-over replay never becomes
+                        // the connection's current task.
+                        if let Some(task_id) = &answer_task {
+                            let bindable = self.txns.task(task_id).is_some_and(|task| {
+                                task.state == summrise_core::TaskState::Running
+                                    && task.effective_holder() == audit.holder
+                                    && !task.paused
+                            });
+                            if bindable {
+                                bind_current(
+                                    audit.session_handle.as_ref(),
+                                    audit.holder,
+                                    task_id,
+                                    &self.txns,
+                                );
+                            }
+                        }
+                    }
+                    "task.end" => {
+                        if let Some(task_id) = &audit.task_id {
+                            clear_current(
+                                audit.session_handle.as_ref(),
+                                audit.holder,
+                                task_id,
+                                &self.txns,
+                            );
+                        }
+                    }
+                    "terminal.create" => {
+                        if let (Some(task), Some(created)) =
+                            (resolution.task.as_ref(), created_session.as_ref())
+                        {
+                            let _ = self.txns.attach_session(
+                                &task.id,
+                                &SessionRef::new(created),
+                                "terminal",
+                                "terminal.create",
+                                audit.holder,
+                                now_ms,
+                            );
+                            let _ = super::publish_task_event(
+                                self.bus.as_deref(),
+                                "task.session",
+                                subject.as_ref(),
+                                Some(trace),
+                                json!({
+                                    "task_id": task.id.as_str(),
+                                    "state": "open",
+                                    "session_id": created,
+                                    "kind": "terminal",
+                                    "tool": "terminal.create",
+                                    "started_at_ms": now_ms,
+                                    "call": trace,
+                                }),
+                            );
+                        }
+                    }
+                    "terminal.close" => {
+                        if let Some(session_id) = audit.identity.session {
+                            if let Some((task_id, opened)) =
+                                self.txns.close_task_session(&SessionRef::new(session_id))
+                            {
+                                let _ = super::publish_task_event(
+                                    self.bus.as_deref(),
+                                    "task.session",
+                                    subject.as_ref(),
+                                    Some(trace),
+                                    json!({
+                                        "task_id": task_id.as_str(),
+                                        "state": "closed",
+                                        "session_id": session_id,
+                                        "kind": "terminal",
+                                        "tool": "terminal.create",
+                                        "started_at_ms": opened.started_at_ms,
+                                        "call": trace,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let payload =
+                    Self::finished_payload(audit, &facts, ended_txn.as_ref(), purpose, &text);
+                self.finish_card(
+                    audit,
+                    if facts.ok { "completed" } else { "failed" },
+                    facts.ok,
+                    facts.error_kind,
+                    duration_ms,
+                    CardFinish {
+                        task_id: answer_task,
+                        session_id: created_session.clone(),
+                        window: created_session.as_ref().map(|id| format!("terminal:{id}")),
+                        ..Default::default()
+                    },
                 );
                 let seq = self.publish_call_event("call.finished", trace, subject, payload);
                 (
@@ -91,7 +214,7 @@ impl DeviceServer {
                 message,
                 data,
             }) => {
-                let mut end_identity = audit.identity;
+                let mut end_identity = audit.audit_identity();
                 if end_identity.session.is_none() {
                     end_identity.session = session;
                 }
@@ -114,13 +237,29 @@ impl DeviceServer {
                 )
                 .await;
                 if let Some((message, data)) = limited {
+                    self.finish_card(
+                        audit,
+                        "denied",
+                        false,
+                        Some("rate_limited"),
+                        duration_ms,
+                        CardFinish::default(),
+                    );
                     return (Err(CallFailure::RefusedNamed(message, data)), None);
                 }
+                self.finish_card(
+                    audit,
+                    "denied",
+                    false,
+                    Some(kind),
+                    duration_ms,
+                    CardFinish::default(),
+                );
                 let seq = self.publish_call_event(
                     "call.denied",
                     trace,
                     subject,
-                    Self::denied_payload(name, action, arrival, kind, resolution.carried.as_ref()),
+                    Self::denied_payload(audit, kind, resolution.carried.as_ref()),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),
@@ -151,7 +290,7 @@ impl DeviceServer {
                     }
                     ToolError::Declined { .. } => unreachable!("handled above"),
                 };
-                let mut end_identity = audit.identity;
+                let mut end_identity = audit.audit_identity();
                 if end_identity.session.is_none() {
                     end_identity.session = session;
                 }
@@ -177,13 +316,36 @@ impl DeviceServer {
                 )
                 .await;
                 if let Some((message, data)) = limited {
+                    self.finish_card(
+                        audit,
+                        "denied",
+                        false,
+                        Some("rate_limited"),
+                        duration_ms,
+                        CardFinish::default(),
+                    );
                     return (Err(CallFailure::RefusedNamed(message, data)), None);
                 }
+                self.finish_card(
+                    audit,
+                    if matches!(
+                        kind,
+                        "arguments" | "internal" | "executed_failure" | "timeout"
+                    ) {
+                        "failed"
+                    } else {
+                        "denied"
+                    },
+                    false,
+                    Some(kind),
+                    duration_ms,
+                    CardFinish::default(),
+                );
                 let seq = self.publish_call_event(
                     "call.denied",
                     trace,
                     subject,
-                    Self::denied_payload(name, action, arrival, kind, resolution.carried.as_ref()),
+                    Self::denied_payload(audit, kind, resolution.carried.as_ref()),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),
@@ -324,23 +486,28 @@ impl DeviceServer {
         }
     }
 
-    /// The `call.finished` journal row: the same closed-set facts the end line carries.
+    /// The `call.finished` journal row: the same closed-set facts the end line carries, plus the
+    /// binding/attribution the `call.started` row carried (`state: "completed"`).
     fn finished_payload(
-        name: &str,
-        action: Option<&str>,
-        arrival: Arrival,
+        audit: &CallAudit<'_>,
         facts: &EndLineFacts,
         ended_txn: Option<&TxnId>,
         purpose: Option<&str>,
         text: &str,
     ) -> Value {
         let mut payload = json!({
-            "tool": name,
-            "door": arrival.as_str(),
+            "tool": audit.name,
+            "door": audit.arrival.as_str(),
             "ok": facts.ok,
-            "txn": ended_txn.map(TxnId::as_str),
-            "row_kind": row_kind_name(RowKind::of_row(name, action, "call.finished")),
+            "state": if facts.ok { "completed" } else { "failed" },
+            "title": audit.title,
+            "row_kind": row_kind_name(RowKind::of_row(
+                audit.name,
+                audit.action,
+                "call.finished"
+            )),
         });
+        Self::add_attribution(&mut payload, audit, ended_txn);
         // The same verdict the audit end line just wrote, from the same `end_line_facts`.
         // A closed-set name only: never an answer, argument, path or secret.
         if let Some(kind) = facts.error_kind {
@@ -359,7 +526,7 @@ impl DeviceServer {
         if let Some(purpose) = purpose {
             payload["purpose"] = json!(purpose);
         }
-        if matches!(name, "txn.commit" | "txn.abort") {
+        if matches!(audit.name, "txn.commit" | "txn.abort") {
             if let Ok(receipt) = serde_json::from_str::<Value>(text) {
                 payload["receipt"] = receipt;
             }

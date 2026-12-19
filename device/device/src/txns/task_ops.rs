@@ -13,14 +13,24 @@ use summrise_core::task::{
     parse_plan_input, validate_key, validate_title, ClientAttribution, Plan, TaskId, TaskOrigin,
     TaskState, TaskTextError, MAX_RETAINED_TASKS, MAX_TASK_SESSIONS,
 };
-use summrise_core::{Holder, SessionRef, Txn, TxnError, TxnId, TxnState};
+use summrise_core::{Holder, HolderKind, SessionRef, Txn, TxnError, TxnId, TxnState};
 
 use super::registry::Inner;
 use super::task::{
-    idle_timeout_or_default, list_limit, task_bounds, Task, TaskBegin, TaskError, TaskExpiry,
-    TaskSession, TASK_CAPACITY_REASON,
+    idle_expiry_reason, idle_timeout_or_default, list_limit, task_bounds, Task, TaskBegin,
+    TaskError, TaskExpiry, TaskSession, TASK_CAPACITY_REASON,
 };
 use super::TxnRegistry;
+
+/// The original `task.begin` request a key recorded: the task it opened and the title/plan it
+/// was begun with. `task.begin` retries compare against this snapshot, never the task's mutable
+/// current fields, so a retry after `task.update` returns the same task instead of a conflict.
+#[derive(Clone, Debug)]
+pub(crate) struct TaskKey {
+    pub(crate) task_id: TaskId,
+    pub(crate) title: String,
+    pub(crate) plan: Option<Plan>,
+}
 
 impl TxnRegistry {
     /// Begin a task and its one working transaction, or replay the one an idempotency key names.
@@ -51,17 +61,20 @@ impl TxnRegistry {
         let mut inner = self.lock();
         if let Some(key) = &key {
             let lookup = (by.clone(), key.clone());
-            if let Some(existing_id) = inner.task_keys.get(&lookup).cloned() {
-                if let Some(existing) = inner.tasks.get(&existing_id) {
-                    if existing.title == title && existing.plan == plan {
+            if let Some(entry) = inner.task_keys.get(&lookup).cloned() {
+                if let Some(existing) = inner.tasks.get(&entry.task_id) {
+                    // Compare against the ORIGINAL begin request, not the mutable current record:
+                    // a retry after task.update with the same key/title/plan is still the same
+                    // begin, never a conflict. A different request is a conflict.
+                    if entry.title == title && entry.plan == plan {
                         if existing.is_running() {
-                            if let Some(task) = inner.tasks.get_mut(&existing_id) {
+                            if let Some(task) = inner.tasks.get_mut(&entry.task_id) {
                                 task.last_activity_ms = task.last_activity_ms.max(at_ms);
                             }
                         }
                         let task = inner
                             .tasks
-                            .get(&existing_id)
+                            .get(&entry.task_id)
                             .expect("the record was just read under the same lock")
                             .clone();
                         return Ok(TaskBegin {
@@ -108,6 +121,7 @@ impl TxnRegistry {
                     Some(TASK_CAPACITY_REASON),
                     None,
                     at_ms,
+                    true,
                 )
                 .is_err()
             {
@@ -160,13 +174,19 @@ impl TxnRegistry {
             refusals: 0,
             approvals: 0,
             sessions: Default::default(),
-            key: key.clone(),
         };
         inner.txns.insert(txn_id.clone(), txn);
         inner.last_used.insert(txn_id, at_ms);
         inner.tasks.insert(task_id.clone(), task.clone());
         if let Some(key) = key {
-            inner.task_keys.insert((by.clone(), key), task_id);
+            inner.task_keys.insert(
+                (by.clone(), key),
+                TaskKey {
+                    task_id: task_id.clone(),
+                    title: task.title.clone(),
+                    plan: task.plan.clone(),
+                },
+            );
         }
         Ok(TaskBegin {
             task,
@@ -236,7 +256,7 @@ impl TxnRegistry {
         let task = inner.tasks.get(id).cloned().ok_or(TaskError::Unknown)?;
         check_task_owner(&task, by)?;
         inner
-            .end_record(&task.txn, by, txn_state, reason, None, at_ms)
+            .end_record(&task.txn, by, txn_state, reason, None, at_ms, true)
             .map_err(|error| match error {
                 TxnError::Unknown => TaskError::Unknown,
                 TxnError::Ended => TaskError::Ended { state: task.state },
@@ -261,7 +281,7 @@ impl TxnRegistry {
     ) -> Result<Task, TaskError> {
         let mut inner = self.lock();
         let task = inner.tasks.get(id).cloned().ok_or(TaskError::Unknown)?;
-        check_task_owner(&task, by)?;
+        check_task_reader(&task, by)?;
         if task.is_running() {
             if let Some(task) = inner.tasks.get_mut(id) {
                 task.last_activity_ms = task.last_activity_ms.max(at_ms);
@@ -272,6 +292,25 @@ impl TxnRegistry {
             .get(id)
             .expect("the record was just read under the same lock")
             .clone())
+    }
+
+    /// Renew a task's activity clock and record the plan step the call named, answering the
+    /// updated record. Called by the call gate once ownership and the step were validated.
+    pub(crate) fn touch_task_step(
+        &self,
+        id: &TaskId,
+        step: Option<usize>,
+        at_ms: i64,
+    ) -> Option<Task> {
+        let mut inner = self.lock();
+        let task = inner.tasks.get_mut(id)?;
+        if task.is_running() {
+            task.last_activity_ms = task.last_activity_ms.max(at_ms);
+            if let Some(step) = step {
+                task.current_step = Some(step);
+            }
+        }
+        Some(task.clone())
     }
 
     /// The tasks the caller holds, newest first, at most `limit`.
@@ -337,6 +376,18 @@ impl TxnRegistry {
         };
         if task.state.is_ended() {
             return Err(TaskError::Ended { state: task.state });
+        }
+        if task.state != TaskState::Running {
+            return Err(TaskError::HandedOver);
+        }
+        if task.effective_holder() != holder {
+            return Err(TaskError::NotOwned);
+        }
+        // A session belongs to at most one task: never re-attribute a session another task owns.
+        if let Some(existing) = inner.task_sessions.get(session) {
+            if existing != task_id {
+                return Err(TaskError::NotOwned);
+            }
         }
         if task.sessions.contains_key(session.as_str()) {
             inner.task_sessions.insert(session.clone(), task_id.clone());
@@ -463,12 +514,13 @@ impl TxnRegistry {
     /// End running tasks whose idle bound has elapsed (paused and `handed_over` are skipped), and
     /// return them for the reaper's audit rows and `task.expired` events.
     ///
-    /// The task's working transaction is aborted with `reason`, its state becomes `expired`, its
-    /// session bindings stay readable for `task_ended` refusals, and it joins the retention
-    /// window.
-    pub(crate) fn expire_idle_tasks(&self, now_ms: i64, reason: &'static str) -> Vec<TaskExpiry> {
+    /// The task's working transaction is aborted with the task's own idle-bound reason (the
+    /// reason sentence names that task's `idle_timeout_ms`, never a fixed duration), its state
+    /// becomes `expired`, its session bindings stay readable for `task_ended` refusals, and it
+    /// joins the retention window.
+    pub(crate) fn expire_idle_tasks(&self, now_ms: i64) -> Vec<TaskExpiry> {
         let mut inner = self.lock();
-        let idle: Vec<TaskId> = inner
+        let idle: Vec<(TaskId, String)> = inner
             .tasks
             .values()
             .filter(|task| {
@@ -477,10 +529,10 @@ impl TxnRegistry {
                     && task.in_flight == 0
                     && task.idle_expires_at_ms() <= now_ms
             })
-            .map(|task| task.id.clone())
+            .map(|task| (task.id.clone(), idle_expiry_reason(task.idle_timeout_ms)))
             .collect();
         let mut expired = Vec::new();
-        for id in idle {
+        for (id, reason) in idle {
             let Some(task) = inner.tasks.get(&id).cloned() else {
                 continue;
             };
@@ -489,9 +541,10 @@ impl TxnRegistry {
                     &task.txn,
                     &Holder::panel(),
                     TxnState::Aborted,
-                    Some(reason),
+                    Some(&reason),
                     None,
                     now_ms,
+                    true,
                 )
                 .is_err()
             {
@@ -502,12 +555,11 @@ impl TxnRegistry {
                 task.ended_by = None;
                 task.paused = false;
                 task.paused_at_ms = None;
-                task.reason = Some(reason.to_owned());
+                task.reason = Some(reason.clone());
             }
             if let Some(task) = inner.tasks.get(&id) {
                 expired.push(TaskExpiry {
                     task: task.clone(),
-                    txn: task.txn.clone(),
                     reason,
                 });
             }
@@ -516,23 +568,62 @@ impl TxnRegistry {
     }
 }
 
-/// The ownership rule shared by every task operation and the call gate: the caller must be the
-/// task's effective holder. Ended tasks answer `task_ended` first; a handed-over task answers
-/// `task_paused` to a former owner and `task_not_owned` to anyone else.
+/// The write ownership rule shared by every mutating task operation and the call gate.
+///
+/// * an ended task answers `task_ended`;
+/// * the effective holder may act, except an AI holder on a paused task, which answers
+///   `task_paused` (`retryable: true`, `retry_after_ms`);
+/// * a former owner of a handed-over task answers `task_handed_over`;
+/// * an operator door (`panel`/`console`) standing at the machine may still end/update a paused
+///   task (pause is the operator's own state);
+/// * anyone else answers `task_not_owned`.
 pub(crate) fn check_task_owner(task: &Task, by: &Holder) -> Result<(), TaskError> {
     if task.state.is_ended() {
         return Err(TaskError::Ended { state: task.state });
     }
-    if task.effective_holder() != by {
-        if task.state == TaskState::HandedOver {
+    let operator = is_operator_door(by);
+    if task.effective_holder() == by {
+        if task.paused && !operator {
             return Err(TaskError::Paused {
-                state: TaskState::HandedOver,
-                retryable: false,
+                state: task.state,
+                retryable: true,
             });
         }
-        return Err(TaskError::NotOwned);
+        return Ok(());
     }
-    Ok(())
+    if task.handed_to.is_some() && task.by == *by {
+        return Err(TaskError::HandedOver);
+    }
+    if task.paused && operator {
+        return Ok(());
+    }
+    Err(TaskError::NotOwned)
+}
+
+/// The read ownership rule (`task.status`): the effective holder reads a running or retained
+/// ended task; a former owner reads a handed-over/ended task as history; foreign holders get
+/// `task_not_owned` on a running task and `task_ended` on a retained ended one. Paused reads are
+/// allowed for the AI holder (it must be able to see `paused: true`) and for the operator.
+pub(crate) fn check_task_reader(task: &Task, by: &Holder) -> Result<(), TaskError> {
+    if task.state.is_ended() {
+        if task.effective_holder() == by || task.by == *by {
+            return Ok(());
+        }
+        return Err(TaskError::Ended { state: task.state });
+    }
+    if task.effective_holder() == by || is_operator_door(by) {
+        return Ok(());
+    }
+    if task.handed_to.is_some() && task.by == *by {
+        return Err(TaskError::HandedOver);
+    }
+    Err(TaskError::NotOwned)
+}
+
+/// A door standing at the machine's own operator surface (`panel` local page, `console` legacy
+/// operator page). Not a bypass for tasks in general: it only matters for pause (operator's state).
+fn is_operator_door(by: &Holder) -> bool {
+    matches!(by.kind, HolderKind::Panel | HolderKind::Console)
 }
 
 impl Inner {
@@ -595,7 +686,7 @@ impl Inner {
                 break;
             };
             self.tasks.remove(&oldest);
-            self.task_keys.retain(|_, task| task != &oldest);
+            self.task_keys.retain(|_, key| key.task_id != oldest);
             self.task_sessions.retain(|_, task| task != &oldest);
         }
     }
@@ -612,4 +703,780 @@ impl From<TaskTextError> for TaskError {
 /// Normalize a raw plan value for the task operations (the capability parses with `parse_plan_input`).
 pub(crate) fn plan_from_value(value: &serde_json::Value) -> Result<Option<Plan>, TaskTextError> {
     parse_plan_input(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::txns::TxnRegistry;
+    use summrise_core::task::{
+        MAX_TASK_SESSIONS, TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS, TASK_IDLE_TIMEOUT_MS,
+    };
+    use summrise_core::TxnError;
+
+    fn reg() -> TxnRegistry {
+        TxnRegistry::new("test-boot")
+    }
+
+    fn holder(caller: &str) -> Holder {
+        Holder::direct_token("tok-1", caller)
+    }
+
+    fn begin(
+        reg: &TxnRegistry,
+        by: &Holder,
+        title: &str,
+        plan: Option<Plan>,
+        key: Option<&str>,
+        origin: TaskOrigin,
+        timeout: Option<i64>,
+        at: i64,
+    ) -> Result<TaskBegin, TaskError> {
+        reg.begin_task(by, title, plan, key, origin, None, timeout, at)
+    }
+
+    fn set_paused(reg: &TxnRegistry, id: &TaskId, paused: bool) {
+        reg.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .get_mut(id)
+            .expect("the task exists")
+            .paused = paused;
+    }
+
+    fn hand_over(reg: &TxnRegistry, id: &TaskId, to: &Holder) {
+        let mut inner = reg.inner.lock().unwrap();
+        let task = inner.tasks.get_mut(id).expect("the task exists");
+        task.state = TaskState::HandedOver;
+        task.handed_to = Some(to.clone());
+        task.handed_over_at_ms = Some(task.last_activity_ms);
+    }
+
+    /// B4: the idempotency key compares the ORIGINAL begin request, so a retry after
+    /// `task.update` returns the same task (its current record), not `task_key_conflict`; a
+    /// replay of an ended task returns the retained record without creating a new task.
+    #[test]
+    fn key_replay_uses_the_original_begin_request_and_never_duplicates_after_update_or_end() {
+        let reg = reg();
+        let h = Holder::install();
+        let first = begin(
+            &reg,
+            &h,
+            "Fix checkout",
+            None,
+            Some("key-1"),
+            TaskOrigin::Api,
+            None,
+            1_000,
+        )
+        .unwrap();
+        assert!(first.created);
+        let plan = parse_plan_input(&serde_json::json!(["Read code", "Patch"])).unwrap();
+        let updated = reg
+            .update_task(
+                &first.task.id,
+                &h,
+                Some("Fix checkout and pay"),
+                Some(plan.clone()),
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(updated.title, "Fix checkout and pay");
+
+        // The original begin request is replayed: same task, current (updated) record, no event.
+        let replay = begin(
+            &reg,
+            &h,
+            "Fix checkout",
+            None,
+            Some("key-1"),
+            TaskOrigin::Api,
+            None,
+            3_000,
+        )
+        .unwrap();
+        assert!(!replay.created, "a replay creates nothing");
+        assert_eq!(replay.task.id, first.task.id);
+        assert_eq!(replay.task.title, "Fix checkout and pay");
+
+        // A different request under the same key is still a conflict.
+        let conflict = begin(
+            &reg,
+            &h,
+            "Something else",
+            None,
+            Some("key-1"),
+            TaskOrigin::Api,
+            None,
+            3_100,
+        )
+        .unwrap_err();
+        assert_eq!(conflict, TaskError::KeyConflict);
+        let plan_conflict = begin(
+            &reg,
+            &h,
+            "Fix checkout",
+            plan.clone(),
+            Some("key-1"),
+            TaskOrigin::Api,
+            None,
+            3_200,
+        )
+        .unwrap_err();
+        assert_eq!(plan_conflict, TaskError::KeyConflict);
+
+        // The same key from another holder is that holder's own task.
+        let other = holder("caller-b");
+        let separate = begin(
+            &reg,
+            &other,
+            "Fix checkout",
+            None,
+            Some("key-1"),
+            TaskOrigin::Api,
+            None,
+            4_000,
+        )
+        .unwrap();
+        assert!(separate.created);
+        assert_ne!(separate.task.id, first.task.id);
+
+        // Ended task replay returns the retained record; no new task is minted.
+        reg.end_task(
+            &first.task.id,
+            &h,
+            TaskState::Completed,
+            Some("done"),
+            5_000,
+        )
+        .unwrap();
+        let replay_ended = begin(
+            &reg,
+            &h,
+            "Fix checkout",
+            None,
+            Some("key-1"),
+            TaskOrigin::Api,
+            None,
+            6_000,
+        )
+        .unwrap();
+        assert!(!replay_ended.created);
+        assert_eq!(replay_ended.task.id, first.task.id);
+        assert_eq!(replay_ended.task.state, TaskState::Completed);
+        assert_eq!(reg.tasks().len(), 2, "no duplicate task was minted");
+    }
+
+    /// B3: the effective holder reads a retained ended/expired task; a foreign holder gets
+    /// `task_ended`; `task.list` includes the ended record; an evicted task is `task_unknown`.
+    #[test]
+    fn status_reads_retained_ended_tasks_and_refuses_foreign_readers() {
+        let reg = reg();
+        let h = Holder::install();
+        let other = holder("caller-other");
+        let task = begin(
+            &reg,
+            &h,
+            "Read me",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        // Running: foreign read is not_owned, owner reads.
+        assert_eq!(
+            reg.status_task(&task.id, &other, 1_500).unwrap_err(),
+            TaskError::NotOwned
+        );
+        assert!(reg.status_task(&task.id, &h, 1_500).is_ok());
+
+        let ended = reg
+            .end_task(&task.id, &h, TaskState::Aborted, Some("stopped"), 2_000)
+            .unwrap();
+        assert_eq!(ended.state, TaskState::Aborted);
+        let read = reg.status_task(&task.id, &h, 2_500).unwrap();
+        assert_eq!(read.state, TaskState::Aborted);
+        assert_eq!(read.reason.as_deref(), Some("stopped"));
+        assert!(read.ended_at_ms.is_some());
+        assert_eq!(
+            reg.status_task(&task.id, &other, 2_500).unwrap_err(),
+            TaskError::Ended {
+                state: TaskState::Aborted
+            }
+        );
+        assert_eq!(
+            reg.update_task(&task.id, &h, Some("no"), None, 2_600)
+                .unwrap_err(),
+            TaskError::Ended {
+                state: TaskState::Aborted
+            }
+        );
+        assert_eq!(reg.list_tasks(&h, None).len(), 1);
+        assert!(reg.list_tasks(&other, None).is_empty());
+
+        // Expired by idle bound: same read rules.
+        let expiring = begin(
+            &reg,
+            &h,
+            "Expire me",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        let expired = reg.expire_idle_tasks(1_000 + TASK_IDLE_TIMEOUT_MS + 1);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].task.id, expiring.id);
+        let read = reg.status_task(&expiring.id, &h, 2_000_000).unwrap();
+        assert_eq!(read.state, TaskState::Expired);
+
+        // A malformed/unknown id is task_unknown.
+        assert_eq!(
+            reg.status_task(&TaskId::new("task-unknown"), &h, 1_000)
+                .unwrap_err(),
+            TaskError::Unknown
+        );
+    }
+
+    /// H1: pause and handover are enforced by the store: AI holder gets `task_paused` /
+    /// `task_handed_over`; the effective holder (even a non-owner after handover) can end;
+    /// foreign holders get `task_not_owned`; the operator can act on a paused task.
+    #[test]
+    fn pause_and_handover_are_enforced_and_the_effective_holder_can_end_without_may_end() {
+        let reg = reg();
+        let ai = Holder::install();
+        let op = Holder::panel();
+        let other = holder("someone-else");
+        let task = begin(
+            &reg,
+            &ai,
+            "Pausable",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+
+        set_paused(&reg, &task.id, true);
+        assert_eq!(
+            reg.update_task(&task.id, &ai, Some("renamed"), None, 1_100)
+                .unwrap_err(),
+            TaskError::Paused {
+                state: TaskState::Running,
+                retryable: true
+            }
+        );
+        assert_eq!(
+            reg.end_task(&task.id, &ai, TaskState::Completed, None, 1_100)
+                .unwrap_err(),
+            TaskError::Paused {
+                state: TaskState::Running,
+                retryable: true
+            }
+        );
+        // The AI may still read its paused task; the operator may act on it.
+        assert!(reg.status_task(&task.id, &ai, 1_150).is_ok());
+        assert!(reg.status_task(&task.id, &op, 1_150).is_ok());
+        assert!(reg
+            .update_task(&task.id, &op, Some("operator note"), None, 1_200)
+            .is_ok());
+        assert_eq!(
+            reg.update_task(&task.id, &other, Some("x"), None, 1_200)
+                .unwrap_err(),
+            TaskError::NotOwned
+        );
+
+        // Handover to a non-owner holder (a token): the former owner is refused with
+        // task_handed_over, the new effective holder may read/update/end even though legacy
+        // `may_end` would refuse it, and a third holder is task_not_owned.
+        let recipient = holder("recipient");
+        set_paused(&reg, &task.id, false);
+        hand_over(&reg, &task.id, &recipient);
+        assert_eq!(
+            reg.update_task(&task.id, &ai, Some("x"), None, 1_300)
+                .unwrap_err(),
+            TaskError::HandedOver
+        );
+        assert_eq!(
+            reg.end_task(&task.id, &ai, TaskState::Aborted, None, 1_300)
+                .unwrap_err(),
+            TaskError::HandedOver
+        );
+        assert_eq!(
+            reg.status_task(&task.id, &ai, 1_300).unwrap_err(),
+            TaskError::HandedOver
+        );
+        assert_eq!(
+            reg.status_task(&task.id, &other, 1_300).unwrap_err(),
+            TaskError::NotOwned
+        );
+        assert_eq!(
+            reg.update_task(&task.id, &other, Some("x"), None, 1_300)
+                .unwrap_err(),
+            TaskError::NotOwned
+        );
+        assert_eq!(
+            reg.update_task(&task.id, &recipient, Some("mine now"), None, 1_400)
+                .unwrap()
+                .title,
+            "mine now"
+        );
+        let ended = reg
+            .end_task(
+                &task.id,
+                &recipient,
+                TaskState::Completed,
+                Some("handled"),
+                1_500,
+            )
+            .unwrap();
+        assert_eq!(ended.state, TaskState::Completed);
+        assert_eq!(ended.ended_by, Some(recipient.clone()));
+        // After ending, the former creator may read the retained record too.
+        assert!(reg.status_task(&task.id, &ai, 1_600).is_ok());
+    }
+
+    /// B2: legacy `TxnRegistry::end` (`txn.commit`/`txn.abort`) never ends a task transaction:
+    /// it refuses, leaves the txn working and the task running, and only `task.end` ends it.
+    #[test]
+    fn legacy_end_never_ends_a_task_transaction() {
+        let reg = reg();
+        let h = Holder::install();
+        let task = begin(
+            &reg,
+            &h,
+            "Legacy cannot end",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        for by in [h.clone(), Holder::panel(), holder("foreign")] {
+            let refused = reg.end(
+                &task.txn,
+                &by,
+                TxnState::Aborted,
+                Some("legacy abort"),
+                None,
+                2_000,
+            );
+            assert_eq!(refused.unwrap_err(), TxnError::NotAuthor, "by {by:?}");
+            assert_eq!(
+                reg.task(&task.id).unwrap().state,
+                TaskState::Running,
+                "the task is untouched"
+            );
+            assert_eq!(
+                reg.get(&task.txn).unwrap().state(),
+                TxnState::Working,
+                "the txn is untouched"
+            );
+        }
+        let ended = reg
+            .end_task(&task.id, &h, TaskState::Completed, Some("task.end"), 3_000)
+            .unwrap();
+        assert_eq!(ended.state, TaskState::Completed);
+        assert_eq!(reg.get(&task.txn).unwrap().state(), TxnState::Committed);
+    }
+
+    /// H3: idle expiry names each task's actual bound, and skips paused, handed-over and
+    /// in-flight tasks; defaults and bounds are the documented ones.
+    #[test]
+    fn idle_expiry_uses_the_tasks_own_bound_and_skips_protected_tasks() {
+        let reg = reg();
+        let h = Holder::install();
+        let short = begin(
+            &reg,
+            &h,
+            "five minute task",
+            None,
+            None,
+            TaskOrigin::Auto,
+            Some(TASK_IDLE_MIN_MS),
+            1_000,
+        )
+        .unwrap()
+        .task;
+        let default = begin(
+            &reg,
+            &h,
+            "default task",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        let capped = begin(
+            &reg,
+            &h,
+            "max task",
+            None,
+            None,
+            TaskOrigin::Auto,
+            Some(TASK_IDLE_MAX_MS),
+            1_000,
+        )
+        .unwrap()
+        .task;
+        // Bounds are clamped in the store (the capability also rejects out-of-range as -32602).
+        let clamped = begin(
+            &reg,
+            &h,
+            "clamped",
+            None,
+            None,
+            TaskOrigin::Auto,
+            Some(1),
+            1_000,
+        )
+        .unwrap()
+        .task;
+        assert_eq!(short.idle_timeout_ms, TASK_IDLE_MIN_MS);
+        assert_eq!(default.idle_timeout_ms, TASK_IDLE_TIMEOUT_MS);
+        assert_eq!(capped.idle_timeout_ms, TASK_IDLE_MAX_MS);
+        assert_eq!(clamped.idle_timeout_ms, TASK_IDLE_MIN_MS);
+
+        let paused = begin(
+            &reg,
+            &h,
+            "paused",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        set_paused(&reg, &paused.id, true);
+        let handed = begin(
+            &reg,
+            &h,
+            "handed",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        hand_over(&reg, &handed.id, &Holder::panel());
+        let in_flight = begin(
+            &reg,
+            &h,
+            "in flight",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        reg.task_call_started(&in_flight.txn);
+
+        // At 5m+1s only the 5-minute task (and the clamped 5-minute one) is due; the paused,
+        // handed-over and in-flight tasks are skipped even past the default bound.
+        let first = reg.expire_idle_tasks(1_000 + TASK_IDLE_MIN_MS + 1);
+        let first_ids: Vec<&str> = first.iter().map(|e| e.task.id.as_str()).collect();
+        assert_eq!(first.len(), 2, "{first_ids:?}");
+        assert!(first_ids.contains(&short.id.as_str()));
+        assert!(first_ids.contains(&clamped.id.as_str()));
+        for expiry in &first {
+            assert_eq!(
+                expiry.reason, "the task was idle for 5 minutes",
+                "the reason names the task's own bound"
+            );
+            assert_eq!(expiry.task.reason.as_deref(), Some(expiry.reason.as_str()));
+        }
+
+        // Past 30m the default task expires; past 2h the max task expires; protected ones never.
+        let second = reg.expire_idle_tasks(1_000 + TASK_IDLE_TIMEOUT_MS + 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].task.id, default.id);
+        assert_eq!(second[0].reason, "the task was idle for 30 minutes");
+        let third = reg.expire_idle_tasks(1_000 + TASK_IDLE_MAX_MS + 1);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].task.id, capped.id);
+        assert_eq!(third[0].reason, "the task was idle for 120 minutes");
+        for protected in [&paused.id, &handed.id, &in_flight.id] {
+            assert!(
+                reg.task(protected).is_some(),
+                "protected task {protected:?} is retained"
+            );
+        }
+        assert_eq!(reg.task(&paused.id).unwrap().state, TaskState::Running);
+        assert_eq!(reg.task(&handed.id).unwrap().state, TaskState::HandedOver);
+        assert_eq!(reg.task(&in_flight.id).unwrap().state, TaskState::Running);
+    }
+
+    /// Capacity: the per-holder cap evicts only that holder's resting task; the global cap can
+    /// evict another holder's resting auto task; only idle ≥5m, non-paused, non-in-flight tasks
+    /// are candidates and a full board of fresh tasks answers `too_many_tasks`.
+    #[test]
+    fn capacity_evicts_preferring_resting_auto_tasks_and_refuses_when_none_is_evictable() {
+        let reg = reg();
+        let a = holder("holder-a");
+        let b = holder("holder-b");
+        // 8 tasks for A: the 9th under A evicts A's oldest idle task only.
+        for i in 0..8 {
+            begin(
+                &reg,
+                &a,
+                &format!("a-{i}"),
+                None,
+                None,
+                TaskOrigin::Auto,
+                Some(10 * 60_000),
+                1_000 + i,
+            )
+            .unwrap();
+        }
+        assert_eq!(reg.tasks().len(), 8);
+        let ninth = begin(
+            &reg,
+            &a,
+            "a-8",
+            None,
+            None,
+            TaskOrigin::Auto,
+            Some(10 * 60_000),
+            1_000 + 60 * 60_000,
+        )
+        .unwrap();
+        assert_eq!(
+            ninth.evicted.len(),
+            1,
+            "the per-holder cap evicted one own task"
+        );
+        assert_eq!(ninth.evicted[0].title, "a-0");
+        assert_eq!(ninth.task.state, TaskState::Running);
+        let evicted = reg
+            .task(&TaskId::parse(&evicted_id(&ninth.evicted[0])).unwrap())
+            .expect("evicted task retained");
+        assert_eq!(evicted.state, TaskState::Expired);
+        assert_eq!(evicted.reason.as_deref(), Some(TASK_CAPACITY_REASON));
+        assert_eq!(evicted.ended_by, None);
+
+        // Fill the global board to 20: A holds 8, B gets 8, C gets 4.
+        let c = holder("holder-c");
+        for i in 0..8 {
+            begin(
+                &reg,
+                &b,
+                &format!("b-{i}"),
+                None,
+                None,
+                TaskOrigin::Auto,
+                Some(10 * 60_000),
+                2_000 + i,
+            )
+            .unwrap();
+        }
+        for i in 0..4 {
+            begin(
+                &reg,
+                &c,
+                &format!("c-{i}"),
+                None,
+                None,
+                TaskOrigin::Auto,
+                Some(10 * 60_000),
+                3_000 + i,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            reg.tasks().iter().filter(|t| !t.state.is_ended()).count(),
+            20
+        );
+        // A fresh task by B at a time where everyone is idle ≥5m: global cap evicts the oldest
+        // resting auto task (any holder) and the new task is never the candidate.
+        // C is under its own cap, so only the global cap applies: the oldest resting auto task
+        // across holders (A's a-1) is evicted.
+        let fresh = begin(
+            &reg,
+            &c,
+            "c-new",
+            None,
+            None,
+            TaskOrigin::Auto,
+            Some(10 * 60_000),
+            1_000 + 60 * 60_000,
+        )
+        .unwrap();
+        assert_eq!(fresh.evicted.len(), 1);
+        assert_eq!(
+            fresh.evicted[0].title, "a-1",
+            "oldest resting task was evicted"
+        );
+        assert_eq!(
+            reg.tasks()
+                .iter()
+                .filter(|t| t.state == TaskState::Running)
+                .count(),
+            20
+        );
+
+        // A board of 20 fresh tasks (none idle 5m) refuses the 21st with too_many_tasks.
+        let reg = TxnRegistry::new("capacity-fresh");
+        let holders: Vec<Holder> = (0..3).map(|i| holder(&format!("fresh-{i}"))).collect();
+        let mut count = 0;
+        let now = 100_000;
+        for h in &holders {
+            while count < 20 && reg.list_tasks(h, None).len() < 8 {
+                begin(&reg, h, "fresh", None, None, TaskOrigin::Auto, None, now).unwrap();
+                count += 1;
+            }
+        }
+        assert_eq!(count, 20);
+        let refused = begin(
+            &reg,
+            &holders[0],
+            "one too many",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            now + 1,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            TaskError::TooMany {
+                max_open: summrise_core::MAX_OPEN_TXNS,
+                per_holder: summrise_core::task::MAX_OPEN_TASKS_PER_HOLDER
+            }
+        );
+    }
+
+    fn evicted_id(task: &Task) -> String {
+        task.id.as_str().to_owned()
+    }
+
+    /// Session attribution: the per-task cap answers `too_many_sessions`, a session already bound
+    /// to another task is never re-attributed, and a handed-over task accepts no new session.
+    #[test]
+    fn attaching_sessions_enforces_the_cap_ownership_and_no_cross_task_rebinding() {
+        let reg = reg();
+        let h = Holder::install();
+        let task = begin(
+            &reg,
+            &h,
+            "Sessions",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        let other = begin(&reg, &h, "Other", None, None, TaskOrigin::Api, None, 1_000)
+            .unwrap()
+            .task;
+        for i in 0..MAX_TASK_SESSIONS {
+            reg.attach_session(
+                &task.id,
+                &SessionRef::new(format!("pty-{i}")),
+                "terminal",
+                "terminal.create",
+                &h,
+                1_000 + i as i64,
+            )
+            .unwrap_or_else(|error| panic!("session {i} attaches: {error:?}"));
+        }
+        assert_eq!(
+            reg.attach_session(
+                &task.id,
+                &SessionRef::new("pty-over"),
+                "terminal",
+                "terminal.create",
+                &h,
+                2_000,
+            )
+            .unwrap_err(),
+            TaskError::TooManySessions {
+                max: MAX_TASK_SESSIONS
+            }
+        );
+        // Idempotent same-task attach is fine.
+        reg.attach_session(
+            &task.id,
+            &SessionRef::new("pty-0"),
+            "terminal",
+            "terminal.create",
+            &h,
+            2_001,
+        )
+        .unwrap();
+        // A session already bound to `task` cannot be re-attributed to `other`.
+        assert_eq!(
+            reg.attach_session(
+                &other.id,
+                &SessionRef::new("pty-0"),
+                "terminal",
+                "terminal.create",
+                &h,
+                2_002,
+            )
+            .unwrap_err(),
+            TaskError::NotOwned
+        );
+        assert_eq!(reg.task(&other.id).unwrap().sessions.len(), 0);
+        // A foreign holder cannot attach to my task.
+        assert_eq!(
+            reg.attach_session(
+                &task.id,
+                &SessionRef::new("pty-foreign"),
+                "terminal",
+                "terminal.create",
+                &holder("foreign"),
+                2_003,
+            )
+            .unwrap_err(),
+            TaskError::NotOwned
+        );
+        // Closing marks the record closed and keeps it in the task's session map.
+        let (closed_task, entry) = reg
+            .close_task_session(&SessionRef::new("pty-0"))
+            .expect("the bound session closes");
+        assert_eq!(closed_task, task.id);
+        assert_eq!(entry.state, "closed");
+        assert_eq!(
+            reg.task(&task.id).unwrap().sessions["pty-0"].state,
+            "closed"
+        );
+        // Handed over: no new session attaches, even by the original holder.
+        hand_over(&reg, &task.id, &Holder::panel());
+        assert_eq!(
+            reg.attach_session(
+                &task.id,
+                &SessionRef::new("pty-after-handover"),
+                "terminal",
+                "terminal.create",
+                &h,
+                3_000,
+            )
+            .unwrap_err(),
+            TaskError::HandedOver
+        );
+    }
 }

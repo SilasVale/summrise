@@ -13,9 +13,7 @@ use summrise_core::{may_operate_session, Holder, SessionRef, TxnId, TxnPolicy, W
 
 use crate::capabilities::browser;
 use crate::capabilities::terminal::SessionId;
-use crate::txns::{
-    Receipt, TaskExpiry, TxnRegistry, TASK_IDLE_REASON, TASK_REAP_INTERVAL_MS, TXN_IDLE_TIMEOUT_MS,
-};
+use crate::txns::{Receipt, TaskExpiry, TxnRegistry, TASK_REAP_INTERVAL_MS, TXN_IDLE_TIMEOUT_MS};
 
 use super::{
     publish_task_event, record_task_expiry, session_required, Arrival, Audit, DeviceServer,
@@ -81,8 +79,9 @@ pub(super) fn spawn_txn_reaper(
     };
     let weak = Arc::downgrade(&txns);
     handle.spawn(async move {
-        // Tasks expire on their per-task idle bound (default 30 minutes), so the tick is one
-        // minute; the legacy transaction leg keeps its 24-hour cutoff, judged on the same tick.
+        // One 5-minute sweep covers both legs: legacy transactions keep their 24-hour cutoff and
+        // tasks expire on their per-task idle bound (default 30 minutes), so expiry happens
+        // within the bound plus at most one tick.
         let mut ticker =
             tokio::time::interval(std::time::Duration::from_millis(TASK_REAP_INTERVAL_MS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -135,15 +134,15 @@ pub(super) async fn reap_idle(
     // Task idle expiry (D9): the last-resort cleanup. The task and its working transaction end
     // together inside the registry; the audit pair and `task.expired` event are written here,
     // after the lock is released.
-    let expired: Vec<TaskExpiry> = txns.expire_idle_tasks(now_ms, TASK_IDLE_REASON);
+    let expired: Vec<TaskExpiry> = txns.expire_idle_tasks(now_ms);
     for expiry in expired {
-        let trace = record_task_expiry(audit, &expiry.task, expiry.reason, now_ms).await;
+        let trace = record_task_expiry(audit, &expiry.task, &expiry.reason, now_ms).await;
         let _ = publish_task_event(
             bus,
             "task.expired",
             None,
             Some(&trace),
-            expiry.task.ended_event(Some(expiry.reason), Some(&trace)),
+            expiry.task.ended_event(Some(&expiry.reason), Some(&trace)),
         );
     }
 }
@@ -243,6 +242,9 @@ impl DeviceServer {
                 counted: None,
                 carried,
                 explicit: false,
+                task: None,
+                plan_step: None,
+                step_title: None,
             });
         }
         let explicit = match arguments.get(WORKING_TXN_ARG) {
@@ -275,6 +277,9 @@ impl DeviceServer {
             counted: candidate.clone(),
             carried: candidate,
             explicit: explicit_arg,
+            task: None,
+            plan_step: None,
+            step_title: None,
         })
     }
 

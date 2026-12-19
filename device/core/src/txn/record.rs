@@ -203,6 +203,42 @@ impl Txn {
         self.end(by, TxnState::Aborted, reason, at_ms)
     }
 
+    /// End a task's working transaction as committed, after the Task layer checked the task's
+    /// effective-holder rule. The legacy author rule (`may_end`) is deliberately not consulted
+    /// here: a handed-over task may be ended by its new effective holder even when that holder is
+    /// not the transaction's original author, and legacy `txn.commit`/`txn.abort` never ends a
+    /// task (the call layer refuses them). State and reason bounds are still enforced.
+    pub fn commit_task(&mut self, at_ms: i64) -> Result<(), TxnError> {
+        self.end_task(TxnState::Committed, None, at_ms)
+    }
+
+    /// End a task's working transaction as aborted with a reason, after the Task layer checked
+    /// the task's effective-holder rule (see [`Txn::commit_task`]).
+    pub fn abort_task(&mut self, reason: Option<&str>, at_ms: i64) -> Result<(), TxnError> {
+        self.end_task(TxnState::Aborted, reason, at_ms)
+    }
+
+    /// The task-owned ending: state and reason validated, author rule left to the Task layer.
+    fn end_task(
+        &mut self,
+        state: TxnState,
+        reason: Option<&str>,
+        at_ms: i64,
+    ) -> Result<(), TxnError> {
+        debug_assert!(state.is_ended(), "a commit or abort is an ending");
+        if self.state.is_ended() {
+            return Err(TxnError::Ended);
+        }
+        let reason = match reason {
+            Some(text) => Some(bounded_text(text, TXN_REASON_MAX_CHARS)?.to_owned()),
+            None => None,
+        };
+        self.state = state;
+        self.reason = reason;
+        self.ended_at_ms = Some(at_ms);
+        Ok(())
+    }
+
     /// The one ending path: the author rule, then the state, then the reason — each checked before
     /// anything is written, so a refused end leaves the record exactly as it was.
     fn end(

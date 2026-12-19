@@ -155,6 +155,7 @@ impl PtyRegistry {
     }
 
     /// The task id a live session was created under, when it was created under one.
+    #[allow(dead_code)]
     pub fn task_of(&self, id: &SessionId) -> Option<String> {
         lock(&self.sessions)
             .get(id)
@@ -237,6 +238,7 @@ impl PtyRegistry {
                 cursor: session.cursor(),
                 alive: session.alive(),
                 pid: session.pid(),
+                task_id: session.task_id.clone(),
             })
             .collect();
         infos.sort_by_key(|info| info.id.number());

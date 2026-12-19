@@ -69,6 +69,24 @@ pub fn device_prefix(device_id: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// A boot token [`TaskId::parse`] accepts: 1..=16 lowercase alphanumerics; anything else is
+/// folded to 16 lowercase hex (FNV-1a) so a test or caller boot can never mint an unparseable id.
+fn normalized_boot(boot: &str) -> String {
+    if (1..=16).contains(&boot.len())
+        && boot
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    {
+        return boot.to_owned();
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in boot.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// A task id: `task-<device16>-<boot>-<seq>`, where `device16` is the minting device's 16-hex
 /// prefix, `boot` the boot nonce and `seq` a boot-scoped counter. Public id data, never a secret.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -82,7 +100,12 @@ impl TaskId {
     }
 
     /// Mint the next task id for this device and boot.
+    ///
+    /// `boot` must be 1..=16 lowercase alphanumerics for [`TaskId::parse`] to accept the id; any
+    /// other value (a test registry's descriptive boot, or an unexpected caller) is folded by
+    /// FNV-1a to a 16-hex boot token so every minted id always round-trips through `parse`.
     pub fn mint(device_id: &str, boot: &str, seq: u64) -> TaskId {
+        let boot = normalized_boot(boot);
         TaskId(format!("task-{}-{boot}-{seq}", device_prefix(device_id)))
     }
 
@@ -256,8 +279,28 @@ impl std::fmt::Display for TaskTextError {
     }
 }
 
-/// Validate one bounded single-line text field: trimmed, 1..=`cap` characters, no control
-/// characters. Returns the trimmed value.
+/// Whether a character is a display hazard in untrusted task text: a control character, a
+/// bidi override/isolate, a zero-width joiner/marker, the BOM, or a line/paragraph separator.
+///
+/// Titles, plan steps, reasons, keys and client names are rendered on the page and in AI-facing
+/// text. Control characters break lines; bidi overrides and invisible format characters can
+/// visually spoof a title or hide text; U+2028/U+2029 are line breaks to some readers. Task text
+/// refuses them; client attribution strips them.
+pub fn is_display_hazard(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Validate one bounded single-line text field: trimmed, 1..=`cap` characters, no control or
+/// display-hazard characters. Returns the trimmed value.
 pub fn bounded_task_text(text: &str, cap: usize) -> Result<String, TaskTextError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -266,7 +309,7 @@ pub fn bounded_task_text(text: &str, cap: usize) -> Result<String, TaskTextError
     if trimmed.chars().count() > cap {
         return Err(TaskTextError::TooLong(cap));
     }
-    if trimmed.chars().any(char::is_control) {
+    if trimmed.chars().any(is_display_hazard) {
         return Err(TaskTextError::Control);
     }
     Ok(trimmed.to_owned())
@@ -345,7 +388,7 @@ impl ClientAttribution {
     /// result is trimmed and capped, and an empty name becomes `None` (the caller falls back).
     pub fn sanitized(name: &str, version: Option<&str>) -> Option<ClientAttribution> {
         let clean = |text: &str, cap: usize| -> String {
-            let stripped: String = text.chars().filter(|c| !c.is_control()).collect();
+            let stripped: String = text.chars().filter(|c| !is_display_hazard(*c)).collect();
             let trimmed = stripped.trim();
             trimmed
                 .chars()

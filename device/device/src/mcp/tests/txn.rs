@@ -306,43 +306,41 @@ async fn a_strict_no_argument_plugin_advertises_and_accepts_a_client_session_tra
         && line["txn"] == begun["txn"]));
 }
 #[tokio::test]
-async fn a_machine_call_without_a_transaction_is_refused_and_told_the_fix() {
+async fn a_machine_call_without_a_transaction_runs_under_an_auto_task() {
+    // D4 C / D6: a bare AI call with no task context and no legacy transaction no longer answers
+    // the old `txn_required`; it gets an ad-hoc auto task (origin auto), titled from the call.
     let device = start("mcp-gate-required").await;
     let mut client = Client::authorized(&device);
     client.initialize().await;
 
-    let refused = client
+    let ran = client
         .call_raw("files.write", json!({ "path": "x", "content": "y" }))
         .await;
-
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
-    let sentence = text_of(&refused);
+    assert_eq!(ran["result"]["isError"], false, "{ran}");
     assert!(
-        sentence.contains("this machine call needs a working transaction"),
-        "the refusal says what is missing: {sentence:?}"
-    );
-    assert!(
-        sentence.contains("txn.begin {session, purpose}")
-            && sentence.contains("txn.begin {purpose}"),
-        "the refusal names the fix for both scopes: {sentence:?}"
-    );
-    assert!(
-        !device.config.files_root.join("x").exists(),
-        "a refused call did not run"
+        device.config.files_root.join("x").exists(),
+        "the bare AI call ran under its auto task"
     );
 
     let lines = audit_lines(&device);
     let begin = audit_half(&lines, "files.write", "begin");
-    assert_eq!(begin["decision"], "deny", "{begin}");
+    assert_eq!(begin["decision"], "allow", "{begin}");
+    let task_id = begin["task_id"]
+        .as_str()
+        .expect("the auto task is on the audit row");
+    assert!(task_id.starts_with("task-"), "{begin}");
     assert!(
-        begin["txn"].is_null(),
-        "a call with no transaction carries none: {begin}"
+        begin["txn"]
+            .as_str()
+            .is_some_and(|txn| txn.starts_with("txn-")),
+        "the call rides its auto task's transaction: {begin}"
     );
     let end = lines
         .iter()
         .find(|line| line["event"] == "end" && line["id"] == begin["id"])
-        .expect("the refusal has an end line");
-    assert_eq!(end["error_kind"], "txn_required", "{end}");
+        .expect("the call has an end line");
+    assert_eq!(end["ok"], true, "{end}");
+    assert_eq!(end["task_id"], json!(task_id), "{end}");
 }
 #[tokio::test]
 async fn a_bootstrap_call_is_audited_with_no_transaction() {
@@ -358,19 +356,29 @@ async fn a_bootstrap_call_is_audited_with_no_transaction() {
     let lines = audit_lines(&device);
     let begin = audit_half(&lines, "terminal.create", "begin");
     assert_eq!(begin["decision"], "allow", "{begin}");
+    // A bare AI `terminal.create` now runs under an auto task, so it mints and carries that
+    // task's transaction (bootstrap still says why the policy admitted the call).
     assert!(
-        begin["txn"].is_null(),
-        "creating the shell is what makes a transaction possible: {begin}"
+        begin["txn"]
+            .as_str()
+            .is_some_and(|txn| txn.starts_with("txn-")),
+        "the auto task's transaction is on the row: {begin}"
     );
     assert_eq!(
         begin["bootstrap"], true,
-        "the row says why it had no transaction: {begin}"
+        "the row says the call is the bootstrap kind: {begin}"
+    );
+    assert!(
+        begin["task_id"]
+            .as_str()
+            .is_some_and(|task| task.starts_with("task-")),
+        "the auto task is attributed: {begin}"
     );
     let end = lines
         .iter()
         .find(|line| line["event"] == "end" && line["id"] == begin["id"])
         .expect("the call has an end line");
-    assert!(end["txn"].is_null(), "the end line names no txn: {end}");
+    assert_eq!(end["ok"], true, "{end}");
 }
 #[tokio::test]
 async fn an_exempt_read_is_audited_with_no_transaction() {
@@ -383,11 +391,25 @@ async fn an_exempt_read_is_audited_with_no_transaction() {
 
     let lines = audit_lines(&device);
     let begin = audit_half(&lines, "terminal.list", "begin");
-    assert!(begin["txn"].is_null(), "{begin}");
+    // The exempt read is a bare AI call: it gets an ad-hoc auto task and is admitted through
+    // that task's transaction, so it counts on the task (D7) while staying exempt from needing
+    // a legacy working transaction (`bootstrap` is still absent).
+    assert!(
+        begin["txn"]
+            .as_str()
+            .is_some_and(|txn| txn.starts_with("txn-")),
+        "the auto task's transaction is on the row: {begin}"
+    );
     assert_eq!(begin["decision"], "allow", "{begin}");
     assert!(
         begin.get("bootstrap").is_none(),
         "a read is exempt, not the call that makes a transaction possible: {begin}"
+    );
+    assert!(
+        begin["task_id"]
+            .as_str()
+            .is_some_and(|task| task.starts_with("task-")),
+        "the auto task is attributed: {begin}"
     );
 }
 #[tokio::test]
@@ -638,23 +660,25 @@ async fn a_client_cannot_ride_a_device_scope_transaction() {
     );
 }
 #[tokio::test]
-async fn a_session_less_call_without_any_transaction_is_refused_and_told_the_fix() {
+async fn a_session_less_call_without_any_transaction_runs_under_an_auto_task() {
+    // D4 C / D6 replaced the old `txn_required` answer for a bare AI call: it now runs under an
+    // ad-hoc auto task with its own transaction (see `mcp::tests::task` for the full binding).
     let device = start("mcp-gate-device-required").await;
     let mut client = Client::authorized(&device);
     client.initialize().await;
 
-    let refused = client
+    let ran = client
         .call_raw("memory.append", json!({ "text": "no transaction" }))
         .await;
-
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
-    let sentence = text_of(&refused);
-    for form in ["txn.begin {session, purpose}", "txn.begin {purpose}"] {
-        assert!(
-            sentence.contains(form),
-            "the fix names {form:?}: {sentence}"
-        );
-    }
+    assert_eq!(ran["result"]["isError"], false, "{ran}");
+    let lines = audit_lines(&device);
+    let begin = audit_half(&lines, "memory.append", "begin");
+    assert!(
+        begin["task_id"]
+            .as_str()
+            .is_some_and(|task| task.starts_with("task-")),
+        "the ad-hoc auto task is attributed: {begin}"
+    );
 }
 /// **BEGINNING ON AN UNKNOWN SESSION SAYS A RESTART RESETS SESSIONS.**
 ///

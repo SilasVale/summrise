@@ -98,7 +98,7 @@ pub(crate) fn summarize_args(
 
 /// A Browser URL safe to keep in the audit: scheme, host, optional port and path only.
 /// Invalid or hostless URLs are not echoed at all; their payload may itself be private.
-fn scrub_browser_url(raw: &str) -> Option<String> {
+pub(super) fn scrub_browser_url(raw: &str) -> Option<String> {
     let mut url = reqwest::Url::parse(raw).ok()?;
     url.host_str()?;
     url.set_query(None);
@@ -142,7 +142,7 @@ fn scrub_write_path(raw: &str) -> Option<String> {
 /// Remove the shapes a credential takes inside a command line. Key-name scrubbing does not reach
 /// here — the command is ONE string — so the shapes are matched where they sit: a token with a
 /// known prefix, an `Authorization: Bearer` pair, and `name=value` for credential-ish names.
-fn scrub_command(command: &str) -> String {
+pub(super) fn scrub_command(command: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut hide_next = false;
     for word in command.split_whitespace() {
@@ -285,7 +285,7 @@ fn summarize_outcome(tool: &str, text: &str) -> Option<String> {
     Some(cap_chars(first, OUTCOME_SUMMARY_MAX))
 }
 
-fn cap_chars(text: &str, max: usize) -> String {
+pub(super) fn cap_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

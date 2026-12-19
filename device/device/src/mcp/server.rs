@@ -3,7 +3,10 @@
 use super::*;
 
 /// The device's MCP handler: one session per client, one registry for every session.
-#[derive(Clone)]
+///
+/// `Clone` is manual: a clone is one rmcp connection and starts with a fresh `session` handle
+/// (its own `clientInfo` and current task), while every registry and the recent-call ring are
+/// shared. Raw doors clone nothing per call; they read the registry's holder-current binding.
 pub(crate) struct DeviceServer {
     pub(super) files_root: PathBuf,
     pub(super) files_shared_root: Option<PathBuf>,
@@ -31,6 +34,49 @@ pub(crate) struct DeviceServer {
     pub(super) baselines: Arc<Baselines>,
     /// The pinned peer-revocation snapshot, shared by the console, mesh and admission doors.
     pub(super) revocations: Arc<crate::revocations::RevocationPin>,
+    /// This rmcp connection's own `clientInfo` and current task (fresh on every `Clone`).
+    pub(super) session: super::session::SessionHandle,
+    /// The bounded recent-call ring the task read endpoint serves.
+    pub(super) calls: Arc<super::action_card::RecentCalls>,
+}
+
+impl Clone for DeviceServer {
+    fn clone(&self) -> Self {
+        DeviceServer {
+            files_root: self.files_root.clone(),
+            files_shared_root: self.files_shared_root.clone(),
+            store: self.store.clone(),
+            release: self.release.clone(),
+            memory: Arc::clone(&self.memory),
+            terminal: Arc::clone(&self.terminal),
+            browser: Arc::clone(&self.browser),
+            monitor: Arc::clone(&self.monitor),
+            forwards: Arc::clone(&self.forwards),
+            runs: Arc::clone(&self.runs),
+            audit: Arc::clone(&self.audit),
+            txns: Arc::clone(&self.txns),
+            refusals: Arc::clone(&self.refusals),
+            nonces: self.nonces.clone(),
+            principal_replay: self.principal_replay.clone(),
+            supervised: self.supervised,
+            restart: self.restart.clone(),
+            plugins: Arc::clone(&self.plugins),
+            bus: self.bus.clone(),
+            baselines: Arc::clone(&self.baselines),
+            revocations: Arc::clone(&self.revocations),
+            session: super::session::new_session(),
+            calls: Arc::clone(&self.calls),
+        }
+    }
+}
+
+/// The per-call binding context a door parsed: `_meta.summrise`, the captured client attribution
+/// and (on rmcp `/mcp`) the connection's own session handle. Raw doors pass `session: None`.
+#[derive(Default)]
+pub(crate) struct CallContext {
+    pub(super) meta: super::call_meta::CallMeta,
+    pub(super) client: Option<summrise_core::ClientAttribution>,
+    pub(super) session: Option<super::session::SessionHandle>,
 }
 
 /// One tool call, after a door has parsed whatever carried it.
@@ -61,6 +107,12 @@ pub(crate) struct TxnResolution {
     /// inheriting it from the session or the caller's device-scope slot. O9's owner close/diagnostic
     /// exemption applies only when nothing was named explicitly.
     pub(super) explicit: bool,
+    /// The task this call is bound to, when it rides one (its working transaction is `carried`).
+    pub(super) task: Option<crate::txns::Task>,
+    /// The in-plan step index the call named (`_meta.summrise.plan_step`), when valid.
+    pub(super) plan_step: Option<usize>,
+    /// The declared title of that step, when one was resolved.
+    pub(super) step_title: Option<String>,
 }
 
 /// What the dispatch path answered, and the journal row the answer belongs to.

@@ -36,12 +36,14 @@ use summrise_core::grant::Grant as ConsoleGrant;
 use summrise_core::WORKING_TXN_ARG;
 use summrise_core::{Holder, HolderKind, RowKind, SessionRef, Transport, TxnId, TxnPolicy};
 
+mod action_card;
 mod audit;
 mod audit_summary;
 mod body_limit;
 mod builders;
 mod call;
 mod call_failure;
+mod call_meta;
 mod dispatch;
 mod door;
 mod finish;
@@ -50,8 +52,11 @@ mod refusal;
 mod registry;
 mod server;
 mod service;
+mod session;
+mod task_lifecycle;
 mod txn_lifecycle;
 
+pub(crate) use action_card::RecentCalls;
 pub(crate) use audit::{publish_task_event, record_task_expiry, Audit, AuditIdentity};
 use audit_summary::audit_tool;
 #[cfg(test)]
@@ -60,6 +65,7 @@ pub(crate) use audit_summary::{end_line_facts, summarize_args};
 pub(crate) use body_limit::{limit_request_body, MAX_BODY_BYTES};
 pub(crate) use call_failure::CallFailure;
 use call_failure::{jsonrpc_error, jsonrpc_result, named_field};
+pub(crate) use call_meta::parse_call_meta;
 pub(crate) use door::{Arrival, Caller};
 pub(crate) use refusal::{rate_limited_data, rate_limited_message, RefusalFacts};
 use registry::alias_target;
@@ -67,7 +73,7 @@ use registry::alias_target;
 use registry::{input_schema, registry_tools, with_working_txn_arg};
 pub(crate) use registry::{parse, ToolError};
 pub(crate) use server::TxnResolution;
-pub(crate) use server::{Answer, Call, DeviceServer};
+pub(crate) use server::{Answer, Call, CallContext, DeviceServer};
 #[cfg(test)]
 pub(crate) use service::service_with_terminal;
 pub(crate) use service::service_with_terminal_and_baselines;

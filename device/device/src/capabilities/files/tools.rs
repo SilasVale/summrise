@@ -232,6 +232,7 @@ mod write_baseline_tests {
         runs: Arc<crate::capabilities::runs::Runs>,
         forwards: Arc<crate::capabilities::forward::ForwardRegistry>,
         plugins: Arc<crate::plugins::host::PluginHost>,
+        audit: crate::mcp::Audit,
         restart: crate::restart::Hook,
         baselines: Baselines,
     }
@@ -258,6 +259,7 @@ mod write_baseline_tests {
             let runs = Arc::new(crate::capabilities::runs::Runs::new(&data, &root));
             let forwards = Arc::new(crate::capabilities::forward::ForwardRegistry::new(&data));
             let plugins = Arc::new(crate::plugins::host::PluginHost::load(&data));
+            let audit = crate::mcp::Audit::new(&data);
             Self {
                 _dir: dir,
                 root,
@@ -272,6 +274,7 @@ mod write_baseline_tests {
                 runs,
                 forwards,
                 plugins,
+                audit,
                 restart: crate::restart::none(),
                 baselines: Baselines::new(),
             }
@@ -290,6 +293,11 @@ mod write_baseline_tests {
                 browser: &self.browser,
                 session: session.map(str::to_owned),
                 work_session: work_session.map(str::to_owned),
+                task: None,
+                client: None,
+                trace: "test-trace",
+                subject: None,
+                audit: &self.audit,
                 monitor: &self.monitor,
                 runs: &self.runs,
                 forwards: &self.forwards,

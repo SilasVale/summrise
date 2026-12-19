@@ -298,6 +298,8 @@ pub struct SessionInfo {
     pub alive: bool,
     /// The child's process id for a PTY; `None` for an SSH or serial session, which has no child.
     pub pid: Option<u32>,
+    /// The task the session was created under, when one attributed it (D14).
+    pub task_id: Option<String>,
 }
 
 /// The exit facts of a reaped child, kept together because they describe one event.

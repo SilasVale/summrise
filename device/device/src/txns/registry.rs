@@ -49,7 +49,7 @@ pub(super) struct Inner {
     /// Ended task ids, oldest first: the retention window's order.
     pub(super) ended_tasks: VecDeque<TaskId>,
     /// `task.begin` idempotency keys, scoped to the holder that supplied them.
-    pub(super) task_keys: HashMap<(Holder, String), TaskId>,
+    pub(super) task_keys: HashMap<(Holder, String), super::task_ops::TaskKey>,
     /// Session → task attribution (terminal sessions today; browser targets/runs are later hooks).
     pub(super) task_sessions: HashMap<SessionRef, TaskId>,
     /// The current task of a stateless AI door's holder (the connection-default task of `/mcp/all`).

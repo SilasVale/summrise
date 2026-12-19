@@ -405,6 +405,11 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
             "txn.begin",
             "txn.commit",
             "txn.abort",
+            "task.begin",
+            "task.update",
+            "task.end",
+            "task.status",
+            "task.list",
         ],
         "the wire surface is the registry's surface"
     );

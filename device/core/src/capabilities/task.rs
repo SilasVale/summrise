@@ -19,7 +19,7 @@ use crate::task::{
 };
 
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task. A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?} closes it as completed or aborted and answers the receipt; task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. A bare AI call with no task and no legacy transaction context gets an ad-hoc auto task, titled from the tool and its scrubbed arguments. Only the task's holder may read or change it; ended tasks stay readable while retained, then answer task_unknown.";
+pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?} closes it as completed or aborted and answers the receipt; task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. A bare AI call with no task context and no legacy transaction context gets an ad-hoc auto task, titled from the tool and its scrubbed arguments. Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -29,7 +29,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "task.begin",
             destructive: false,
-            description: "Begin a task: the unit of work this connection's calls belong to. title is one line, 1..=200 characters; plan is an optional ordered list of 1..=12 steps, each {title} (1..=80 characters); key is an optional idempotency key scoped to this holder — repeating begin with the same key and the same title/plan returns the same task. Answers {task_id, state, started_at_ms, plan} and makes the task the connection's current task, so later calls may omit _meta.summrise.task. task.begin takes no _meta.summrise.task.",
+            description: "Begin a task: the unit of work this connection's calls belong to. title is one line, 1..=200 characters; plan is an optional ordered list of 1..=12 steps, each {title} (1..=80 characters, bare strings accepted); key is an optional idempotency key scoped to this holder — repeating begin with the same key and the same title/plan returns the same task (its current record, without re-binding a finished task). Answers {task_id, state, started_at_ms, plan} and makes a running task the connection's current task, so later calls may omit _meta.summrise.task. task.begin takes no _meta.summrise.task.",
             schema: Some(begin_schema),
         },
         ToolDef {
@@ -41,7 +41,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "task.end",
             destructive: false,
-            description: "End a task you hold: outcome completed or aborted, with an optional reason (1..=200 characters). Closes the task's browser pages, keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?}.",
+            description: "End a task you hold: outcome completed or aborted, with an optional reason (1..=200 characters). Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?}.",
             schema: Some(end_schema),
         },
         ToolDef {
@@ -64,16 +64,25 @@ fn plan_schema(description: &str) -> Value {
         "type": "array",
         "maxItems": TASK_PLAN_MAX_STEPS,
         "items": {
-            "type": "object",
-            "properties": {
-                "title": {
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": TASK_STEP_TITLE_MAX_CHARS
+                        }
+                    },
+                    "required": ["title"],
+                    "additionalProperties": false
+                },
+                {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": TASK_STEP_TITLE_MAX_CHARS
                 }
-            },
-            "required": ["title"],
-            "additionalProperties": false
+            ]
         },
         "description": description
     })
@@ -242,17 +251,18 @@ mod tests {
             begin["properties"]["idle_timeout_ms"]["maximum"],
             json!(TASK_IDLE_MAX_MS)
         );
+        let plan_items = &begin["properties"]["plan"]["items"]["oneOf"];
         assert_eq!(
-            begin["properties"]["plan"]["items"]["properties"]["title"]["maxLength"],
+            plan_items[0]["properties"]["title"]["maxLength"],
             json!(TASK_STEP_TITLE_MAX_CHARS)
         );
+        assert_eq!(plan_items[0]["additionalProperties"], json!(false));
+        // The documented bare-string step form is in the schema too, not only in the parser.
+        assert_eq!(plan_items[1]["type"], json!("string"));
+        assert_eq!(plan_items[1]["maxLength"], json!(TASK_STEP_TITLE_MAX_CHARS));
         assert_eq!(
             begin["properties"]["plan"]["maxItems"],
             json!(TASK_PLAN_MAX_STEPS)
-        );
-        assert_eq!(
-            begin["properties"]["plan"]["items"]["additionalProperties"],
-            json!(false)
         );
         assert!(
             begin["properties"].get("device").is_none(),
@@ -304,5 +314,53 @@ mod tests {
         ] {
             assert!(GUIDE.contains(fact), "the guide names {fact:?}: {GUIDE}");
         }
+    }
+
+    #[test]
+    fn minted_ids_always_parse_even_for_descriptive_boots() {
+        for boot in [
+            "a1b2c3",
+            "terminal-test",
+            "close-panel",
+            "",
+            "AAAAAAAAAAAAAAAAAAAAAAAA",
+        ] {
+            let id = crate::task::TaskId::mint("device-test", boot, 7);
+            let parsed = crate::task::TaskId::parse(id.as_str())
+                .unwrap_or_else(|| panic!("minted id for boot {boot:?} must parse: {id:?}"));
+            assert_eq!(parsed, id);
+        }
+        // A valid boot is kept verbatim.
+        assert_eq!(
+            crate::task::TaskId::mint("0123456789abcdef", "abc123", 1).as_str(),
+            "task-0123456789abcdef-abc123-1"
+        );
+    }
+
+    #[test]
+    fn display_hazards_are_refused_in_text_and_stripped_from_client_names() {
+        for hazard in [
+            "\u{202E}", "\u{2028}", "\u{200B}", "\u{FEFF}", "\u{2066}", "\n", "\u{0007}",
+        ] {
+            let title = format!("safe{hazard}hidden");
+            assert_eq!(
+                crate::task::validate_title(&title),
+                Err(crate::task::TaskTextError::Control),
+                "hazard {hazard:?} must be refused"
+            );
+            assert!(crate::task::ClientAttribution::sanitized(
+                &format!("client{hazard}name"),
+                None
+            )
+            .expect("still has a name")
+            .name
+            .chars()
+            .all(|c| !crate::task::is_display_hazard(c)));
+        }
+        // Quotes and ordinary CJK/emoji stay accepted and round-trip as JSON.
+        assert_eq!(
+            crate::task::validate_title("修复 \"结算\" 页面 🚀").unwrap(),
+            "修复 \"结算\" 页面 🚀"
+        );
     }
 }

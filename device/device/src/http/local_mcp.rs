@@ -47,7 +47,8 @@ pub(super) async fn local_mcp_call(server: Arc<DeviceServer>, body: Bytes) -> Re
     if !object.contains_key("id") {
         return StatusCode::ACCEPTED.into_response();
     }
-    let answer = server.handle(&request, Caller::Owner).await;
+    // The local page's door is the panel holder: never an AI client, never auto-task.
+    let answer = server.handle(&request, Caller::Panel).await;
     (StatusCode::OK, Json(answer)).into_response()
 }
 
@@ -386,7 +387,10 @@ mod tests {
         )
         .expect("txn.commit answers a JSON receipt");
         assert_eq!(receipt["state"], "committed", "{receipt}");
-        assert_eq!(receipt["by"]["kind"], "install", "{receipt}");
+        assert_eq!(
+            receipt["by"]["kind"], "panel",
+            "the local page's own door is the panel holder, not the install AI door: {receipt}"
+        );
     }
 
     #[tokio::test]

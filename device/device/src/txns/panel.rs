@@ -95,7 +95,7 @@ impl TxnRegistry {
         };
         Some(
             inner
-                .end_record(id, &Holder::panel(), state, reason, goal, at_ms)
+                .end_record(id, &Holder::panel(), state, reason, goal, at_ms, false)
                 .expect(
                     "a working auto unit ends by its own author with a bounded internal reason",
                 ),

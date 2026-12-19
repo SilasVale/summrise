@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
-use serde_json::{json, Value};
-use summrise_core::{RowKind, TxnId};
+use serde_json::Value;
+use summrise_core::TxnId;
 use tokio::io::AsyncWriteExt;
 
-use super::{audit_tool, row_kind_name, Arrival, DeviceServer};
+use super::{audit_tool, Arrival, DeviceServer};
 
 /// The largest the audit file may become before it is rotated to `events.1.jsonl`.
 const AUDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -64,20 +64,63 @@ pub(crate) async fn record_task_expiry(
         .client
         .as_ref()
         .and_then(|client| client.version.as_deref());
+    // Attribution comes from the task's own effective holder, never from whichever caller
+    // happened to trigger the sweep/capacity pressure: a fleet-token or page task's expiry row
+    // keeps that holder's scope, caller and credential facts.
+    let holder = task.effective_holder();
+    let group = holder.kind == summrise_core::HolderKind::Page
+        || (holder.kind == summrise_core::HolderKind::Token && holder.caller_device_id().is_some());
+    let scope = if group { "group" } else { "local" };
+    let arrival = if group {
+        Arrival::Mesh
+    } else {
+        Arrival::Loopback
+    };
+    let caller_device_id = holder.caller_device_id().map(str::to_owned);
+    let (credential_kind, credential_id) = match holder.kind {
+        summrise_core::HolderKind::Page => ("page_grant", holder.identity()),
+        summrise_core::HolderKind::Token if caller_device_id.is_some() => (
+            "fleet_token",
+            holder
+                .token_record_id()
+                .map(str::to_owned)
+                .unwrap_or_else(|| holder.identity()),
+        ),
+        summrise_core::HolderKind::Token => (
+            "token",
+            holder.token_id.clone().unwrap_or_else(|| holder.identity()),
+        ),
+        summrise_core::HolderKind::Install => ("install_token", "install".to_owned()),
+        summrise_core::HolderKind::Panel => ("local_page", "panel".to_owned()),
+        summrise_core::HolderKind::Console => (
+            "console_operator",
+            holder
+                .token_id
+                .clone()
+                .unwrap_or_else(|| "operator".to_owned()),
+        ),
+        summrise_core::HolderKind::Grant => ("console_grant", holder.identity()),
+        summrise_core::HolderKind::Mesh => ("mesh_grant", holder.identity()),
+    };
+    let legacy_token_id = if holder.kind == summrise_core::HolderKind::Token {
+        holder.token_record_id().map(str::to_owned)
+    } else {
+        None
+    };
     let identity = AuditIdentity {
         tool: Some("task.expired"),
         call: Some(&trace),
         holder_kind: Some(holder_kind),
         holder_id: Some(&holder_id),
-        credential_kind: None,
-        credential_id: None,
+        credential_kind: Some(credential_kind),
+        credential_id: Some(&credential_id),
         session: None,
-        scope: Some("local"),
+        scope: Some(scope),
         task_id: Some(task_id),
         plan_step: None,
         client_name,
         client_version,
-        caller_device_id: None,
+        caller_device_id: caller_device_id.as_deref(),
     };
     audit
         .begin_enriched(
@@ -85,9 +128,9 @@ pub(crate) async fn record_task_expiry(
             at_ms,
             "task.expired",
             "allow",
-            Arrival::Panel,
+            arrival,
             None,
-            None,
+            legacy_token_id.as_deref(),
             Some(&args),
             Some(task.txn.as_str()),
             Some(&trace),
@@ -101,9 +144,9 @@ pub(crate) async fn record_task_expiry(
             at_ms,
             true,
             None,
-            Arrival::Panel,
+            arrival,
             None,
-            None,
+            legacy_token_id.as_deref(),
             Some(task.state.as_str()),
             None,
             Some(task.txn.as_str()),
@@ -1021,6 +1064,7 @@ impl DeviceServer {
         subject: Option<Value>,
         identity: &AuditIdentity<'a>,
         started_ms: i64,
+        event: Value,
     ) -> Option<u64> {
         let now_ms = crate::http::now_ms();
         let duration_ms = now_ms.saturating_sub(started_ms).max(0) as u64;
@@ -1062,18 +1106,6 @@ impl DeviceServer {
             "refused",
         )
         .await;
-        self.publish_call_event(
-            "call.denied",
-            trace,
-            subject,
-            json!({
-                "tool": tool,
-                "door": arrival.as_str(),
-                "ok": false,
-                "reason": kind,
-                "txn": audit_txn.map(TxnId::as_str),
-                "row_kind": row_kind_name(RowKind::of_row(tool, None, "call.denied")),
-            }),
-        )
+        self.publish_call_event("call.denied", trace, subject, event)
     }
 }

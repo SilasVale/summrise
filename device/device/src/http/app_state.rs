@@ -47,6 +47,9 @@ pub(crate) struct AppState {
     /// tests record the call).
     #[allow(dead_code)]
     pub(super) restart: restart::Hook,
+    /// The bounded recent-call action-card ring, shared with the MCP service: the task read
+    /// endpoint serves these cards from the same calls the journal/audit saw.
+    pub(super) calls: Arc<crate::mcp::RecentCalls>,
     /// The live terminal sessions, shared with the MCP service: the panel lists the same sessions an
     /// MCP client created, because they are the same machine's terminals.
     pub(super) terminal: Arc<terminal::PtyRegistry>,

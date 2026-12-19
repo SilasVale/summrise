@@ -8,24 +8,28 @@ use rmcp::model::CallToolResult;
 use serde_json::{json, Map, Value};
 use summrise_core::grant::CLOCK_SKEW_MS;
 use summrise_core::{
-    authorize, registry, ApprovalState, Ctx, Decision, Holder, RowKind, SessionRef, Subject,
-    ToolCall, TxnId, TxnPolicy, WORKING_TXN_ARG,
+    authorize, registry, ApprovalState, ClientAttribution, Ctx, Decision, Holder, RowKind,
+    SessionRef, Subject, TaskId, ToolCall, TxnId, TxnPolicy, WORKING_TXN_ARG,
 };
 
+use super::action_card::{action_title, window_of, CallCard, CardFinish};
 #[cfg(test)]
 use super::record_authorize_call;
 use super::refusal::{RefusalCheck, RefusalKey, RefusalRecord};
+use super::session::SessionHandle;
+use super::task_lifecycle::{ScopeInput, TaskCallGuard};
 use super::{
     alias_target, rate_limited_data, rate_limited_message, row_kind_name, summarize_args, Arrival,
-    AuditIdentity, CallFailure, Caller, DeviceServer, RefusalFacts, TxnResolution,
+    AuditIdentity, CallContext, CallFailure, Caller, DeviceServer, RefusalFacts, TxnResolution,
 };
 use crate::remote::CallControl;
 
-/// The per-call fields every audit row repeats.
-#[derive(Clone, Copy)]
+/// The per-call fields every audit row repeats and the action card reads.
+#[derive(Clone)]
 pub(super) struct CallAudit<'a> {
     pub(super) id: u64,
     pub(super) name: &'a str,
+    pub(super) action: Option<&'a str>,
     pub(super) arrival: Arrival,
     pub(super) peer: Option<&'a str>,
     pub(super) token_id: Option<&'a str>,
@@ -38,24 +42,49 @@ pub(super) struct CallAudit<'a> {
     pub(super) identity: AuditIdentity<'a>,
     /// The call's start on the device clock, for `duration_ms` on the end row.
     pub(super) started_ms: i64,
+    /// The server-derived action-card title (never AI prose or payload text).
+    pub(super) title: &'a str,
+    /// The client attribution the call carries, if any (rmcp `clientInfo`, meta client, or a
+    /// stateless raw call's own stamp).
+    pub(super) client: Option<&'a ClientAttribution>,
+    /// The task the call is bound to (D4 C), once scope resolution named one.
+    pub(super) task_id: Option<TaskId>,
+    /// The resolved in-plan step index and its declared title, when one was named.
+    pub(super) plan_step: Option<usize>,
+    pub(super) step_title: Option<String>,
+    /// The rmcp connection's own session handle on `/mcp`; `None` on raw doors.
+    pub(super) session_handle: Option<SessionHandle>,
+}
+
+impl CallAudit<'_> {
+    /// The audit identity the begin/end/deny rows carry: the O9 facts plus the additive task and
+    /// client attribution decided so far.
+    pub(super) fn audit_identity(&self) -> AuditIdentity<'_> {
+        let mut identity = self.identity;
+        identity.task_id = self.task_id.as_ref().map(TaskId::as_str);
+        identity.plan_step = self.plan_step;
+        identity.client_name = self.client.map(|client| client.name.as_str());
+        identity.client_version = self.client.and_then(|client| client.version.as_deref());
+        identity
+    }
 }
 
 /// A gate's refusal answer: the tool answer and the audit sequence it was written at.
 ///
 /// Boxed because [`CallToolResult`] is large: a gate returns this as its error variant, and an
 /// unboxed pair puts that size on every success path's frame too (`clippy::result_large_err`).
-type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
+pub(super) type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
 
 /// What one pre-dispatch denial produced: an audited pair, or a `rate_limited` answer with no
 /// per-call audit pair (O9 refusal storm control).
-enum Denial {
+pub(super) enum Denial {
     Audited(Option<u64>),
     RateLimited(String, Value),
 }
 
 impl Denial {
     /// The refusal answer for a gate whose ordinary failure is `ordinary`.
-    fn into_answer(self, ordinary: CallFailure) -> Box<GateAnswer> {
+    pub(super) fn into_answer(self, ordinary: CallFailure) -> Box<GateAnswer> {
         match self {
             Denial::Audited(seq) => Box::new((Err(ordinary), seq)),
             Denial::RateLimited(message, data) => {
@@ -78,9 +107,24 @@ impl DeviceServer {
     pub(super) async fn execute_call(
         &self,
         name: &str,
+        arguments: Map<String, Value>,
+        caller: Caller<'_>,
+        control: Option<CallControl>,
+    ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
+        self.execute_call_with_context(name, arguments, caller, control, CallContext::default())
+            .await
+    }
+
+    /// The one call path, with the door-parsed binding context (`_meta.summrise`, captured client
+    /// attribution, rmcp session handle). Raw doors pass [`CallContext::default`].
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn execute_call_with_context(
+        &self,
+        name: &str,
         mut arguments: Map<String, Value>,
         caller: Caller<'_>,
         control: Option<CallControl>,
+        context: CallContext,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
         let name = self.resolve_tool_name(name);
         let now_ms = crate::http::now_ms();
@@ -90,12 +134,13 @@ impl DeviceServer {
         // it writes carry this door, and no later step can substitute another.
         let holder = caller.holder();
         let peer = caller.peer();
-        let args_summary = summarize_args(name, &arguments);
-        let args_summary = args_summary.as_deref();
+        let args_summary_owned = summarize_args(name, &arguments);
+        let args_summary = args_summary_owned.as_deref();
         let action = arguments
             .get("action")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let title = action_title(name, &arguments);
         // The trace the journal's pair carries: the console's own when its frame named one, so the
         // device journal and the console's audit line join on it — otherwise this device's, unique
         // per call and per process. It is minted before the first event, so a lost second half
@@ -132,10 +177,23 @@ impl DeviceServer {
             client_name: None,
             client_version: None,
         };
+        let client = context.client.clone();
+        // `task.*` tools name their task in arguments (`task_id`), not by inheritance: their audit
+        // rows carry it from the request (the `task.begin` end row and every `task.end` row use
+        // the answer's/registry's transaction below).
+        let initial_task = if name.starts_with("task.") {
+            arguments
+                .get("task_id")
+                .and_then(Value::as_str)
+                .and_then(TaskId::parse)
+        } else {
+            None
+        };
         // The per-call fields every audit row below repeats, gathered once.
-        let call_audit = CallAudit {
+        let mut call_audit = CallAudit {
             id,
             name,
+            action: action.as_deref(),
             arrival,
             peer,
             token_id: token_id.as_deref(),
@@ -144,6 +202,12 @@ impl DeviceServer {
             holder: &holder,
             identity,
             started_ms: now_ms,
+            title: &title,
+            client: client.as_ref(),
+            task_id: initial_task,
+            plan_step: None,
+            step_title: None,
+            session_handle: context.session.clone(),
         };
         // O9 refusal storm control: a caller that already spent its refusal budget for this tool
         // is answered `rate_limited` immediately, without dispatching or writing a per-call audit
@@ -159,7 +223,7 @@ impl DeviceServer {
                 aggregates,
             } => {
                 self.audit_refusal_aggregates(name, aggregates).await;
-                let facts = refusal_facts(&identity);
+                let facts = refusal_facts(&call_audit.audit_identity());
                 return (
                     Err(CallFailure::RefusedNamed(
                         rate_limited_message(name, retry_after_ms),
@@ -169,18 +233,82 @@ impl DeviceServer {
                 );
             }
         }
-        // **RESOLUTION COMES BEFORE `authorize`.** The explicit argument, the named session's
-        // working transaction and the caller's device-scope transaction are looked up first, so a
-        // call the grant denies, a call the gate refuses and a call that never reaches a capability
-        // all carry the same transaction on their audit row and count as a refusal of it. A lookup
-        // refuses nothing yet; the policy gate below decides.
-        let (resolution, subject) = match self
-            .resolve_gate(&call_audit, &arguments, &holder, action.as_deref(), subject)
-            .await
-        {
-            Ok(gated) => gated,
-            Err(answer) => return *answer,
+        // `task.begin` begins a task; it cannot also name the task it rides (`_meta.summrise.task`).
+        if name == "task.begin" && context.meta.task.is_some() {
+            return (
+                Err(CallFailure::Arguments(
+                    "task.begin: _meta.summrise.task is not allowed; task.begin begins a new task, \
+                     and later calls bind that task with the task_id it answers or the \
+                     connection's current task"
+                        .to_owned(),
+                )),
+                None,
+            );
+        }
+        let window = window_of(name, &arguments, named_session.as_deref());
+        let current = match &context.session {
+            Some(handle) => handle
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .current_task
+                .clone(),
+            None => self.txns.holder_current(&holder),
         };
+        let scope_input = ScopeInput {
+            name,
+            arguments: &arguments,
+            holder: &holder,
+            meta: &context.meta,
+            current,
+            client: client.as_ref(),
+            trace: &trace,
+            subject: subject.as_ref(),
+            session_handle: context.session.as_ref(),
+        };
+        // **RESOLUTION COMES BEFORE `authorize`.** The explicit task, the inherited task (named
+        // session / current), the legacy transaction and the auto-task decision are all resolved
+        // first, so every refusal below carries the same task/transaction on its audit row and
+        // action card.
+        let resolution = match self.resolve_scope(&scope_input).await {
+            Ok(resolution) => resolution,
+            Err(refusal) => {
+                call_audit.task_id = refusal.task_id;
+                call_audit.plan_step = refusal.plan_step;
+                call_audit.step_title = None;
+                self.record_card_start(&call_audit, args_summary, window.clone(), now_ms);
+                let _started = self.publish_call_event(
+                    "call.started",
+                    &trace,
+                    subject.clone(),
+                    Self::started_payload(&call_audit, refusal.carried.as_ref()),
+                );
+                let denial = self
+                    .deny(
+                        &call_audit,
+                        "deny",
+                        refusal.kind,
+                        refusal.counted.as_ref(),
+                        refusal.carried.as_ref(),
+                        subject,
+                    )
+                    .await;
+                let failure = match refusal.data {
+                    Some(data) => CallFailure::RefusedNamed(refusal.message, data),
+                    None => CallFailure::Refused(refusal.message),
+                };
+                return *denial.into_answer(failure);
+            }
+        };
+        call_audit.task_id = resolution.task.as_ref().map(|task| task.id.clone());
+        call_audit.plan_step = resolution.plan_step;
+        call_audit.step_title = resolution.step_title.clone();
+        // A task-bound call holds its task's in-flight mark for the whole dispatch: capacity
+        // eviction skips a task with a call running, and `Drop` clears the mark on every exit.
+        let _task_guard = resolution
+            .task
+            .as_ref()
+            .map(|task| TaskCallGuard::new(&self.txns, &task.txn));
+        self.record_card_start(&call_audit, args_summary, window.clone(), now_ms);
         // §4.2: every call is a pair, and the started half is written before anything can have a
         // side effect. A crash between the halves leaves a started event with no outcome, which is
         // the honest record of a call whose answer was never written.
@@ -188,12 +316,7 @@ impl DeviceServer {
             "call.started",
             &trace,
             subject.clone(),
-            json!({
-                "tool": name,
-                "door": arrival.as_str(),
-                "txn": resolution.carried.as_ref().map(TxnId::as_str),
-                "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.started")),
-            }),
+            Self::started_payload(&call_audit, resolution.carried.as_ref()),
         );
 
         let subject = match self
@@ -204,9 +327,8 @@ impl DeviceServer {
             Err(answer) => return *answer,
         };
 
-        // The policy gate: a Required tool needs a working transaction of the right scope. The
-        // refusal carries the resolved candidate and counts against it, exactly like an
-        // authorization denial, so a call refused for its transaction is still in the receipt.
+        // The policy gate: a Required tool needs a working task/transaction of the right scope; a
+        // task-bound exempt read is admitted through its own task transaction so it counts.
         let (admitted, subject) = match self
             .admit_gate(&call_audit, &resolution, &holder, subject)
             .await
@@ -238,14 +360,7 @@ impl DeviceServer {
         // what the audit keeps; it says the call was allowed, not that it failed. An unwritable log
         // refuses the call before dispatch: no side effect runs without its authorization line.
         let subject = match self
-            .audit_gate(
-                &call_audit,
-                now_ms,
-                &resolution,
-                &admitted,
-                action.as_deref(),
-                subject,
-            )
+            .audit_gate(&call_audit, now_ms, &resolution, &admitted, subject)
             .await
         {
             Ok(subject) => subject,
@@ -263,6 +378,7 @@ impl DeviceServer {
             .as_ref()
             .and_then(|id| self.txns.get(id))
             .and_then(|txn| txn.work_session().map(|id| id.as_str().to_owned()));
+        let task_id = resolution.task.as_ref().map(|task| &task.id);
         let result = self
             .invoke(
                 name,
@@ -270,8 +386,8 @@ impl DeviceServer {
                 &holder,
                 session.clone(),
                 work_session,
-                None,
-                None,
+                task_id,
+                client.as_ref(),
                 &trace,
                 subject.as_ref(),
                 control.as_ref(),
@@ -290,42 +406,6 @@ impl DeviceServer {
         .await
     }
 
-    /// Resolve the call's transaction, or refuse the call when the lookup itself fails: the
-    /// started half and the denial pair are written here, and the refusal is the answer.
-    async fn resolve_gate(
-        &self,
-        audit: &CallAudit<'_>,
-        arguments: &Map<String, Value>,
-        holder: &Holder,
-        action: Option<&str>,
-        subject: Option<Value>,
-    ) -> Result<(TxnResolution, Option<Value>), Box<GateAnswer>> {
-        let CallAudit {
-            name,
-            arrival,
-            trace,
-            ..
-        } = *audit;
-        match self.resolve_txn(name, arguments, holder) {
-            Ok(resolution) => Ok((resolution, subject)),
-            Err((kind, message)) => {
-                let _started = self.publish_call_event(
-                    "call.started",
-                    trace,
-                    subject.clone(),
-                    json!({
-                        "tool": name,
-                        "door": arrival.as_str(),
-                        "txn": Value::Null,
-                        "row_kind": row_kind_name(RowKind::of_row(name, action, "call.started")),
-                    }),
-                );
-                let denial = self.deny(audit, "deny", kind, None, None, subject).await;
-                Err(denial.into_answer(CallFailure::Refused(message)))
-            }
-        }
-    }
-
     /// Admit the resolved transaction candidate, or refuse the call when it is not a working
     /// transaction of the right scope: the denial pair is written here, and the refusal is the answer.
     async fn admit_gate(
@@ -335,23 +415,30 @@ impl DeviceServer {
         holder: &Holder,
         subject: Option<Value>,
     ) -> Result<(Option<TxnId>, Option<Value>), Box<GateAnswer>> {
-        let CallAudit { name, .. } = *audit;
-        match self.admit_txn(name, resolution, holder) {
-            Ok(admitted) => Ok((admitted, subject)),
-            Err((kind, message)) => {
-                let denial = self
-                    .deny(
-                        audit,
-                        "deny",
-                        kind,
-                        resolution.counted.as_ref(),
-                        resolution.carried.as_ref(),
-                        subject,
-                    )
-                    .await;
-                Err(denial.into_answer(CallFailure::Refused(message)))
+        let name = audit.name;
+        // A task-bound call is admitted through its task's own transaction (D7: its calls count
+        // against the task), including an ExemptRead call that names a task.
+        let admitted = if resolution.task.is_some() {
+            resolution.carried.clone()
+        } else {
+            match self.admit_txn(name, resolution, holder) {
+                Ok(admitted) => admitted,
+                Err((kind, message)) => {
+                    let denial = self
+                        .deny(
+                            audit,
+                            "deny",
+                            kind,
+                            resolution.counted.as_ref(),
+                            resolution.carried.as_ref(),
+                            subject,
+                        )
+                        .await;
+                    return Err(denial.into_answer(CallFailure::Refused(message)));
+                }
             }
-        }
+        };
+        Ok((admitted, subject))
     }
 
     /// Decide whether the call may run: resolve the tool's destructive flag, denying a name the
@@ -365,7 +452,8 @@ impl DeviceServer {
         now_ms: i64,
         subject: Option<Value>,
     ) -> Result<Option<Value>, Box<GateAnswer>> {
-        let CallAudit { name, arrival, .. } = *audit;
+        let name = audit.name;
+        let arrival = audit.arrival;
         // A built-in's flag is the registry's; a plugin tool's is the flag its running plugin
         // advertises. `None` from both is a name the device does not offer, and a name it does not
         // offer is denied before any capability runs.
@@ -438,20 +526,8 @@ impl DeviceServer {
         now_ms: i64,
         resolution: &TxnResolution,
         admitted: &Option<TxnId>,
-        action: Option<&str>,
         subject: Option<Value>,
     ) -> Result<Option<Value>, Box<GateAnswer>> {
-        let CallAudit {
-            id,
-            name,
-            arrival,
-            peer,
-            token_id,
-            args_summary,
-            trace,
-            identity,
-            ..
-        } = *audit;
         // The trace join key is on both halves; when the call names no session but rides a
         // session-bound transaction, the end row and begin row both carry the transaction's
         // session so an operator can join the call to the session it worked on.
@@ -460,7 +536,7 @@ impl DeviceServer {
             .as_ref()
             .and_then(|txn| self.txns.get(txn))
             .and_then(|txn| txn.session().map(|session| session.as_str().to_owned()));
-        let mut begin_identity = identity;
+        let mut begin_identity = audit.audit_identity();
         if begin_identity.session.is_none() {
             begin_identity.session = carried_session
                 .as_deref()
@@ -468,16 +544,16 @@ impl DeviceServer {
         }
         if !self
             .audit_begin_enriched(
-                id,
+                audit.id,
                 now_ms,
-                name,
+                audit.name,
                 "allow",
-                arrival,
-                peer,
-                token_id,
-                args_summary,
+                audit.arrival,
+                audit.peer,
+                audit.token_id,
+                audit.args_summary,
                 resolution.carried.as_ref(),
-                Some(trace),
+                Some(audit.trace),
                 resolution.policy == TxnPolicy::Bootstrap,
                 &begin_identity,
             )
@@ -485,12 +561,9 @@ impl DeviceServer {
         {
             return Err(Box::new(
                 self.refuse_unwritable_audit(
-                    name,
-                    action,
-                    arrival,
-                    trace,
-                    subject,
+                    audit,
                     resolution.carried.as_ref(),
+                    subject,
                     admitted.as_ref(),
                 )
                 .await,
@@ -521,7 +594,7 @@ impl DeviceServer {
     /// mistaken for the decision's narrow view of it.
     fn caller_grant(caller: Caller<'_>) -> Option<summrise_core::Grant> {
         match caller {
-            Caller::Owner => None,
+            Caller::Owner | Caller::Panel => None,
             Caller::Granted { grant, .. } => Some(summrise_core::Grant::from(grant)),
             // The token record is the permission; the device's view of it is the same `Grant` shape
             // `authorize` already reads, without a signature to verify because the console's
@@ -565,7 +638,7 @@ impl DeviceServer {
         now_ms: i64,
     ) -> Ctx<'a> {
         match caller {
-            Caller::Owner => Ctx {
+            Caller::Owner | Caller::Panel => Ctx {
                 subject: Subject::Owner,
                 grant: None,
                 transport: arrival.transport(),
@@ -652,26 +725,110 @@ impl DeviceServer {
                 "{prompt}; this assertion did not consent to destructive tools, so mint \
                  one with allow_destructive=true"
             ),
-            Caller::Owner => prompt,
+            Caller::Owner | Caller::Panel => prompt,
         }
     }
 
+    /// Add the call's task, plan-step, client and session attribution to a journal payload.
+    pub(super) fn add_attribution(payload: &mut Value, audit: &CallAudit<'_>, txn: Option<&TxnId>) {
+        payload["txn"] = json!(txn.map(TxnId::as_str));
+        if let Some(task_id) = &audit.task_id {
+            payload["task_id"] = json!(task_id.as_str());
+        }
+        if let Some(step) = audit.plan_step {
+            payload["plan_step"] = json!(step);
+        }
+        if let Some(title) = &audit.step_title {
+            payload["step_title"] = json!(title);
+        }
+        if let Some(client) = audit.client {
+            payload["client_name"] = json!(client.name);
+            if let Some(version) = &client.version {
+                payload["client_version"] = json!(version);
+            }
+        }
+        if let Some(session) = audit.identity.session {
+            payload["session_id"] = json!(session);
+        }
+    }
+
+    /// The `call.started` row: the tool, door, derived title and the binding already resolved
+    /// (task, plan step, client, session, txn), with `state: "running"`.
+    pub(super) fn started_payload(audit: &CallAudit<'_>, txn: Option<&TxnId>) -> Value {
+        let mut payload = json!({
+            "tool": audit.name,
+            "door": audit.arrival.as_str(),
+            "state": "running",
+            "title": audit.title,
+            "row_kind": row_kind_name(RowKind::of_row(audit.name, audit.action, "call.started")),
+        });
+        Self::add_attribution(&mut payload, audit, txn);
+        payload
+    }
+
     /// The journal row a denied call publishes: closed-set facts, never an argument value.
-    pub(super) fn denied_payload(
-        name: &str,
-        action: Option<&str>,
-        arrival: Arrival,
-        kind: &str,
-        txn: Option<&TxnId>,
-    ) -> Value {
-        json!({
-            "tool": name,
-            "door": arrival.as_str(),
+    pub(super) fn denied_payload(audit: &CallAudit<'_>, kind: &str, txn: Option<&TxnId>) -> Value {
+        let mut payload = json!({
+            "tool": audit.name,
+            "door": audit.arrival.as_str(),
             "ok": false,
+            "state": "denied",
             "reason": kind,
-            "txn": txn.map(TxnId::as_str),
-            "row_kind": row_kind_name(RowKind::of_row(name, action, "call.denied")),
-        })
+            "title": audit.title,
+            "row_kind": row_kind_name(RowKind::of_row(audit.name, audit.action, "call.denied")),
+        });
+        Self::add_attribution(&mut payload, audit, txn);
+        payload
+    }
+
+    /// Record the started action card for one call (the ring the page reads).
+    fn record_card_start(
+        &self,
+        audit: &CallAudit<'_>,
+        args_summary: Option<&str>,
+        window: Option<String>,
+        now_ms: i64,
+    ) {
+        self.calls.begin(CallCard {
+            trace: audit.trace.to_owned(),
+            tool: audit.name.to_owned(),
+            title: audit.title.to_owned(),
+            args_summary: args_summary.map(str::to_owned),
+            task_id: audit.task_id.clone(),
+            plan_step: audit.plan_step,
+            step_title: audit.step_title.clone(),
+            session_id: audit.identity.session.map(str::to_owned),
+            window,
+            state: "running",
+            started_at_ms: now_ms,
+            ms: None,
+            ok: None,
+            error_kind: None,
+            client_name: audit.client.map(|client| client.name.clone()),
+            client_version: audit.client.and_then(|client| client.version.clone()),
+        });
+    }
+
+    /// Complete one call's action card with what the ending knew.
+    pub(super) fn finish_card(
+        &self,
+        audit: &CallAudit<'_>,
+        state: &'static str,
+        ok: bool,
+        error_kind: Option<&str>,
+        ms: u64,
+        extra: CardFinish,
+    ) {
+        let mut finish = extra;
+        finish.state = Some(state);
+        finish.ok = Some(ok);
+        if finish.ms.is_none() {
+            finish.ms = Some(ms);
+        }
+        if finish.error_kind.is_none() {
+            finish.error_kind = error_kind.map(str::to_owned);
+        }
+        self.calls.finish(audit.trace, finish);
     }
 
     /// Write the refusal pair for a call that never reached its capability.
@@ -688,8 +845,10 @@ impl DeviceServer {
         // real refusal is answered and audited; over budget it becomes one `rate_limited` answer
         // with no per-call pair (the suppressed storm is folded into aggregate rows).
         let key = RefusalKey::for_holder(audit.holder, audit.name);
-        let facts = refusal_facts(&audit.identity);
+        let identity = audit.audit_identity();
+        let facts = refusal_facts(&identity);
         let now_ms = crate::http::now_ms();
+        let ms = now_ms.saturating_sub(audit.started_ms).max(0) as u64;
         match self.refusals.record_refusal(
             &key,
             kind,
@@ -713,10 +872,19 @@ impl DeviceServer {
                         carried,
                         audit.trace,
                         subject,
-                        &audit.identity,
+                        &identity,
                         audit.started_ms,
+                        Self::denied_payload(audit, kind, carried),
                     )
                     .await;
+                self.finish_card(
+                    audit,
+                    "denied",
+                    false,
+                    Some(kind),
+                    ms,
+                    CardFinish::default(),
+                );
                 Denial::Audited(seq)
             }
             RefusalRecord::RateLimited {
@@ -724,6 +892,14 @@ impl DeviceServer {
                 aggregates,
             } => {
                 self.audit_refusal_aggregates(audit.name, aggregates).await;
+                self.finish_card(
+                    audit,
+                    "denied",
+                    false,
+                    Some("rate_limited"),
+                    ms,
+                    CardFinish::default(),
+                );
                 Denial::RateLimited(
                     rate_limited_message(audit.name, retry_after_ms),
                     rate_limited_data(audit.name, retry_after_ms, &facts),
@@ -736,26 +912,32 @@ impl DeviceServer {
     ///
     /// I1: no side effect runs without its audit line, so the call is refused and the transaction
     /// it would have counted against records the refusal. The journal still gets the denied half.
-    #[allow(clippy::too_many_arguments)]
     async fn refuse_unwritable_audit(
         &self,
-        name: &str,
-        action: Option<&str>,
-        arrival: Arrival,
-        trace: &str,
-        subject: Option<Value>,
+        audit: &CallAudit<'_>,
         carried: Option<&TxnId>,
+        subject: Option<Value>,
         admitted: Option<&TxnId>,
-    ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
+    ) -> GateAnswer {
         if let Some(txn) = admitted {
             self.txns.touch(txn, crate::http::now_ms());
             self.txns.record_refusal(txn);
         }
+        let now_ms = crate::http::now_ms();
+        let ms = now_ms.saturating_sub(audit.started_ms).max(0) as u64;
+        self.finish_card(
+            audit,
+            "failed",
+            false,
+            Some("audit_unwritable"),
+            ms,
+            CardFinish::default(),
+        );
         let seq = self.publish_call_event(
             "call.denied",
-            trace,
+            audit.trace,
             subject,
-            Self::denied_payload(name, action, arrival, "audit_unwritable", carried),
+            Self::denied_payload(audit, "audit_unwritable", carried),
         );
         (
             Err(CallFailure::Internal(

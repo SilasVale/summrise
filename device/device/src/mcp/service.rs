@@ -102,11 +102,19 @@ pub(crate) fn service_with_terminal_and_baselines(
     mesh_dial: crate::mesh::DialSlot,
 ) -> ServiceWithRegistries {
     // The device wire id's first 16 hex characters prefix every task id this boot mints. A
-    // device that has not minted an identity yet folds the empty value into a stable prefix.
-    let device_wire = crate::identity::peer_id(&config.data)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // device that has not minted an identity yet (or whose identity file is unreadable) folds
+    // the empty value into a stable prefix; the unreadable case is logged, never silently
+    // treated as a real identity. Task ids stay opaque parseable ids either way.
+    let device_wire = match crate::identity::peer_id(&config.data) {
+        Ok(id) => id.unwrap_or_default(),
+        Err(error) => {
+            eprintln!(
+                "summrise-device: device identity is unreadable ({error}); task ids use the \
+                 boot-stable fallback prefix"
+            );
+            String::new()
+        }
+    };
     let server = Arc::new(
         DeviceServer::new_with_plugins(config, limits, plugins)
             .with_txn_boot(boot, &device_wire)

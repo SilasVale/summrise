@@ -13,7 +13,8 @@
 //!    its own loopback audit pair.
 //! 2. `the_local_page_mcp_door_runs_device_scope_work_as_the_owner` — `txn.begin` → `files.write`
 //!    → `txn.commit` through the same door writes the local workspace file and commits as
-//!    `by.kind = install` on a machine-scope (not hidden-session) transaction.
+//!    `by.kind = panel` on a machine-scope (not hidden-session) transaction: the local page's
+//!    raw MCP door is the panel holder (D4/D11), not the install AI door.
 //! 3. `the_local_page_mcp_door_refuses_cross_origin_foreign_host_and_non_post` — a foreign
 //!    `Origin`, cross-site fetch metadata, a bare POST with no same-origin proof and a foreign
 //!    `Host` are refused (`403 origin_not_allowed` / `421 host_not_allowed`), GET is `405`,
@@ -581,8 +582,8 @@ async fn the_local_page_mcp_door_runs_device_scope_work_as_the_owner() {
         .expect("txn.commit answers a JSON receipt");
     assert_eq!(receipt["state"], "committed", "{receipt}");
     assert_eq!(
-        receipt["by"]["kind"], "install",
-        "the local page door is the owner/install authority: {receipt}"
+        receipt["by"]["kind"], "panel",
+        "the local page door is the local operator (panel holder), not the install AI door: {receipt}"
     );
     assert_eq!(receipt["purpose"], "local page work", "{receipt}");
     assert_eq!(receipt["observed"]["calls"], 1, "{receipt}");

@@ -13,6 +13,10 @@ use crate::restart;
 use crate::store::Store;
 use crate::txns::TxnRegistry;
 
+use summrise_core::{ClientAttribution, TaskId};
+
+use super::action_card::RecentCalls;
+use super::session::{new_session, SessionHandle};
 use super::{Audit, DeviceServer};
 
 impl DeviceServer {
@@ -74,6 +78,8 @@ impl DeviceServer {
             bus: None,
             baselines: Arc::new(Baselines::new()),
             revocations: crate::revocations::shared(&config.data),
+            session: new_session(),
+            calls: Arc::new(RecentCalls::new()),
         }
     }
 
@@ -90,6 +96,43 @@ impl DeviceServer {
     pub(crate) fn with_txn_boot(mut self, boot: &str, device_wire_id: &str) -> DeviceServer {
         self.txns = Arc::new(TxnRegistry::with_device(boot, device_wire_id));
         self
+    }
+
+    /// This connection's own session handle (fresh per rmcp clone).
+    pub(crate) fn session_handle(&self) -> SessionHandle {
+        Arc::clone(&self.session)
+    }
+
+    /// Record the attribution captured from `initialize.clientInfo` on this connection.
+    pub(crate) fn set_session_client(&self, client: Option<ClientAttribution>) {
+        let mut state = self
+            .session
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.client = client;
+    }
+
+    /// The attribution this connection captured at `initialize`, when any.
+    pub(crate) fn session_client(&self) -> Option<ClientAttribution> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .client
+            .clone()
+    }
+
+    /// This connection's current task, when a `task.begin` or auto task set one.
+    pub(crate) fn session_current_task(&self) -> Option<TaskId> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .current_task
+            .clone()
+    }
+
+    /// The recent-call ring, shared with the page read endpoint.
+    pub(crate) fn recent_calls(&self) -> Arc<RecentCalls> {
+        Arc::clone(&self.calls)
     }
 
     /// Replace the plugin host with a scripted one. Tests only: boot passes the shared host through

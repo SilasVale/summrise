@@ -40,6 +40,7 @@ impl TxnRegistry {
                         Some(reason),
                         None,
                         now_ms,
+                        false,
                     )
                     .expect("a selected working record is aborted by the panel owner")
             })
@@ -71,6 +72,7 @@ impl TxnRegistry {
                 Some(reason),
                 None,
                 now_ms,
+                false,
             )
             .ok()
     }
@@ -95,7 +97,7 @@ impl TxnRegistry {
         at_ms: i64,
     ) -> Result<Receipt, TxnError> {
         self.lock()
-            .end_record(id, by, state, reason, goal_now, at_ms)
+            .end_record(id, by, state, reason, goal_now, at_ms, false)
     }
 }
 
@@ -108,11 +110,19 @@ impl Inner {
         reason: Option<&str>,
         goal_now: Option<Goal>,
         at_ms: i64,
+        from_task: bool,
     ) -> Result<Receipt, TxnError> {
         debug_assert!(state.is_ended(), "an ending is committed or aborted");
         let Some(existing) = self.txns.get(id) else {
             return Err(TxnError::Unknown);
         };
+        // D6/D11: a transaction that backs a Task is ended only through the Task layer
+        // (`task.end`, idle expiry, capacity eviction). A legacy `txn.commit`/`txn.abort` (or any
+        // other non-task end path) is refused before anything mutates: the task, its txn and its
+        // holder-current binding stay exactly as they were.
+        if existing.task().is_some() && !from_task {
+            return Err(TxnError::NotAuthor);
+        }
         // The receipt's "goal at end" is only present when the goal changed. `Some(None)` is a
         // clear: the field is present and null, which is the claim that it is gone.
         let changed = goal_now.as_ref() != existing.goal_at_start();
@@ -122,10 +132,15 @@ impl Inner {
                 .txns
                 .get_mut(id)
                 .expect("the record was just read under the same lock");
-            match state {
-                TxnState::Committed => txn.commit(by, at_ms)?,
-                TxnState::Aborted => txn.abort(by, reason, at_ms)?,
-                TxnState::Working => unreachable!("an ending is committed or aborted"),
+            match (state, txn.task().is_some()) {
+                // Task endings were authorized by the Task layer (`check_task_owner`): the
+                // effective holder may end a handed-over task even when it is not the legacy
+                // author, and `task.end` is the only caller-provided ending for a task.
+                (TxnState::Committed, true) => txn.commit_task(at_ms)?,
+                (TxnState::Aborted, true) => txn.abort_task(reason, at_ms)?,
+                (TxnState::Committed, false) => txn.commit(by, at_ms)?,
+                (TxnState::Aborted, false) => txn.abort(by, reason, at_ms)?,
+                (TxnState::Working, _) => unreachable!("an ending is committed or aborted"),
             }
         }
         let ended = self
@@ -144,16 +159,19 @@ impl Inner {
                 self.txns.remove(&oldest);
             }
         }
-        // One task = one working transaction: ending the transaction ending its task keeps the
-        // two records in step whichever path ended it (task.end, expiry, or an operator cleanup).
-        if let Some(task_id) = ended.task() {
-            let task_state = match state {
-                TxnState::Committed => TaskState::Completed,
-                TxnState::Aborted => TaskState::Aborted,
-                TxnState::Working => unreachable!("an ending is committed or aborted"),
-            };
-            let task_id = task_id.clone();
-            self.mark_task_ended(&task_id, task_state, Some(by), ended.reason(), at_ms);
+        // One task = one working transaction: the Task-authorized ending paths (`task.end`,
+        // idle expiry, capacity eviction) keep the task record in step. Legacy paths never
+        // reach here for a task transaction (refused above), so no task state changes silently.
+        if from_task {
+            if let Some(task_id) = ended.task() {
+                let task_state = match state {
+                    TxnState::Committed => TaskState::Completed,
+                    TxnState::Aborted => TaskState::Aborted,
+                    TxnState::Working => unreachable!("an ending is committed or aborted"),
+                };
+                let task_id = task_id.clone();
+                self.mark_task_ended(&task_id, task_state, Some(by), ended.reason(), at_ms);
+            }
         }
         Ok(Receipt::of(&ended, goal_at_end))
     }

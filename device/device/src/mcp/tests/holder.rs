@@ -717,6 +717,8 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
             "the owner's diagnostic {tool} needs no transaction: {reply}"
         );
     }
+    // A bare AI call with no legacy txn now runs under an ad-hoc auto task (D4 C); the old
+    // `txn_required` refusal is replaced by auto-task attribution, so the write succeeds.
     let write = call_as(
         &server,
         Caller::Owner,
@@ -724,9 +726,9 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
         json!({ "id": install_session, "data": "echo x\n" }),
     )
     .await;
-    assert!(
-        refused_sentence(&write).starts_with("terminal.write: txn_required: "),
-        "a side-effecting write still needs a transaction: {write}"
+    assert_eq!(
+        write["result"]["isError"], false,
+        "an owner write with no txn runs under an auto task: {write}"
     );
     let closed = call_as(
         &server,

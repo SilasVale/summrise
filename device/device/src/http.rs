@@ -65,6 +65,7 @@ mod reads;
 mod serve;
 mod session_api;
 mod status_wire;
+mod tasks;
 mod token_file;
 mod txn_facts;
 
@@ -88,6 +89,7 @@ use status_wire::{
 };
 #[cfg(test)]
 pub(crate) const PANEL_TOKEN_HEADER: &str = "x-summrise-panel";
+use tasks::{local_task_detail, local_tasks};
 #[cfg(test)]
 use token_file::parse_token_file;
 use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token};
@@ -755,6 +757,7 @@ mod tests {
                     hub_origin: None,
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&self.fixture.config.data)),
+                    calls: Arc::new(crate::mcp::RecentCalls::new()),
                     supervised: false,
                     restart: restart::none(),
                     terminal: self.terminal.clone(),
@@ -2222,6 +2225,7 @@ mod tests {
                     hub_origin: None,
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&fixture.config.data)),
+                    calls: Arc::new(crate::mcp::RecentCalls::new()),
                     supervised: false,
                     restart: restart::none(),
                     terminal: Arc::new(terminal::PtyRegistry::new(

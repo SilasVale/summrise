@@ -566,6 +566,7 @@ async fn service_with_terminal_attaches_the_live_transaction_registry_to_close_c
     let body = call(
         &terminal,
         &holder(),
+        None,
         "terminal.close",
         json!({ "id": id.as_str() })
             .as_object()

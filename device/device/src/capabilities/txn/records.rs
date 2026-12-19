@@ -20,6 +20,7 @@ pub(super) fn end(
 ) -> Result<String, ToolError> {
     let id = TxnId::new(&arguments.txn);
     let txn = working(txns, tool, &id)?;
+    refuse_task_txn(tool, &txn)?;
     let receipt = txns
         .end(
             &id,
@@ -42,6 +43,7 @@ pub(super) fn abort(
     let tool = "txn.abort";
     let id = TxnId::new(&arguments.txn);
     let txn = working(txns, tool, &id)?;
+    refuse_task_txn(tool, &txn)?;
     let receipt = txns
         .end(
             &id,
@@ -53,6 +55,27 @@ pub(super) fn abort(
         )
         .map_err(|error| txn_error(tool, error))?;
     Ok(receipt.to_json().to_string())
+}
+
+/// D6/D11: legacy `txn.commit`/`txn.abort` never ends a Task. The task's transaction is left
+/// working, its task state and holder-current unchanged; only `task.end` (or idle expiry) ends a
+/// task. The refusal is a closed tool-level error with the task id, never a txn alias.
+fn refuse_task_txn(tool: &str, txn: &Txn) -> Result<(), ToolError> {
+    let Some(task_id) = txn.task() else {
+        return Ok(());
+    };
+    Err(crate::mcp::ToolError::Declined {
+        kind: "task_end_required",
+        message: format!(
+            "{tool}: task_end_required: that transaction backs task {}; legacy txn.commit/txn.abort \
+             never ends a task — call task.end {{task_id, outcome}} instead",
+            task_id.as_str()
+        ),
+        data: Some(serde_json::json!({
+            "code": "task_end_required",
+            "task_id": task_id.as_str(),
+        })),
+    })
 }
 
 /// The record `txn.commit`/`txn.abort` names, or the typed refusal that says why there is none.

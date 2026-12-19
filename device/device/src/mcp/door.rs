@@ -77,6 +77,10 @@ fn parse_direct_holder(token_id: &str) -> Option<Holder> {
 #[derive(Clone, Copy)]
 pub(crate) enum Caller<'a> {
     Owner,
+    /// The local page's own raw JSON-RPC door (`POST /api/local/mcp`): the person at this
+    /// machine, bound to [`Holder::panel`] and the `panel` audit identity. Page calls never
+    /// auto-create an AI task and carry no AI client attribution.
+    Panel,
     Granted {
         grant: &'a ConsoleGrant,
         arrival: Arrival,
@@ -134,6 +138,7 @@ impl<'a> Caller<'a> {
     pub(super) fn holder(self) -> Holder {
         match self {
             Caller::Owner => Holder::install(),
+            Caller::Panel => Holder::panel(),
             Caller::Granted { arrival, .. } => Holder {
                 kind: match arrival {
                     Arrival::Mesh => HolderKind::Mesh,
@@ -180,6 +185,15 @@ impl<'a> Caller<'a> {
         let scope = if group { "group" } else { "local" };
         let caller = holder.caller_device_id().map(str::to_owned);
         match self {
+            Caller::Panel => CredentialFacts {
+                holder_kind: "panel",
+                holder_id: holder.identity(),
+                caller_device_id: None,
+                credential_kind: "local_page",
+                credential_id: "panel".to_owned(),
+                token_id: None,
+                scope,
+            },
             Caller::Owner => CredentialFacts {
                 holder_kind: "install",
                 holder_id: holder.identity(),
@@ -282,7 +296,7 @@ impl<'a> Caller<'a> {
     /// How this caller's call arrived.
     pub(super) fn arrival(self) -> Arrival {
         match self {
-            Caller::Owner => Arrival::Loopback,
+            Caller::Owner | Caller::Panel => Arrival::Loopback,
             Caller::Granted { arrival, .. } => arrival,
             Caller::Console { arrival, .. } => arrival,
             Caller::Principal { arrival, .. } => arrival,
@@ -293,7 +307,7 @@ impl<'a> Caller<'a> {
     /// The calling channel's pinned public key in hex, when the wire authenticates one.
     pub(super) fn peer(self) -> Option<&'a str> {
         match self {
-            Caller::Owner => None,
+            Caller::Owner | Caller::Panel => None,
             Caller::Granted { peer, .. } => peer,
             Caller::Console { .. } => None,
             Caller::Principal { .. } => None,
@@ -304,7 +318,7 @@ impl<'a> Caller<'a> {
     /// The `trace.call` the sending console minted for this exchange, when it sent one.
     pub(super) fn trace(self) -> Option<&'a str> {
         match self {
-            Caller::Owner => None,
+            Caller::Owner | Caller::Panel => None,
             Caller::Granted { trace, .. } => trace,
             Caller::Console { trace, .. } => trace,
             Caller::Principal { trace, .. } => trace,
@@ -319,6 +333,7 @@ impl<'a> Caller<'a> {
     pub(super) fn subject(self) -> Option<Value> {
         match self {
             Caller::Owner => Some(serde_json::json!({ "door": "loopback" })),
+            Caller::Panel => Some(serde_json::json!({ "door": "panel" })),
             Caller::Granted { arrival, .. } => {
                 Some(serde_json::json!({ "door": arrival.as_str() }))
             }

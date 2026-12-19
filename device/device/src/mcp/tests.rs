@@ -13,4 +13,5 @@ mod registry;
 mod runs_tests;
 mod sessions;
 mod state;
+mod task;
 mod txn;

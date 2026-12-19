@@ -163,6 +163,7 @@ pub(super) fn router_with_browser(
         // cursor from another boot cannot address rows in this boot's numbering.
         boot,
         audit,
+        calls: server.recent_calls(),
         supervised: config.supervised,
         restart,
         terminal,
@@ -197,6 +198,10 @@ pub(super) fn router_with_browser(
         crate::entry::stream::MAX_VIEWERS_TOTAL,
     ));
     let browser_routes = Router::new()
+        // The local page's task reads: bounded task summaries and one task's status + recent
+        // call cards (same task store the Task API writes; loopback + local browser gate).
+        .route("/api/local/tasks", get(local_tasks))
+        .route("/api/local/tasks/:id", get(local_task_detail))
         // This boot's journal window (local scope: this device's rows only).
         .route("/journal/read", get(journal_read_api))
         // The live activity journal, self scope (S3b): SSE in the page's preserved wire.

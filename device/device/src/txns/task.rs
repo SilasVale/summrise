@@ -20,10 +20,23 @@ use summrise_core::{Holder, TaskId, TxnId, MAX_OPEN_TXNS};
 
 /// The reason `task.expired` carries when capacity pressure evicted a resting task.
 pub(crate) const TASK_CAPACITY_REASON: &str = "capacity";
-/// The reason `task.expired` carries when the idle bound elapsed.
-pub(crate) const TASK_IDLE_REASON: &str = "the task was idle for 30 minutes";
-/// How often the device checks tasks for idle expiry (a 30-minute bound; last-resort cleanup).
-pub(crate) const TASK_REAP_INTERVAL_MS: u64 = 60 * 1000;
+/// How often the background reaper sweeps idle transactions and tasks: five minutes, matching
+/// the legacy transaction sweep and the design's "reaper tick stays 5 min". Idle expiry happens
+/// on the task's own bound plus at most one tick; paused and handed-over tasks never expire.
+pub(crate) const TASK_REAP_INTERVAL_MS: u64 = 5 * 60 * 1000;
+
+/// The reason sentence one task's idle expiry carries: names the actual bound that elapsed
+/// (`idle_timeout_ms`), so a 5-minute task never reports 30 minutes. Whole minutes read as
+/// "N minutes"; a non-whole-minute bound (only reachable in tests) reads as milliseconds.
+pub(crate) fn idle_expiry_reason(idle_timeout_ms: i64) -> String {
+    if idle_timeout_ms > 0 && idle_timeout_ms % 60_000 == 0 {
+        let minutes = idle_timeout_ms / 60_000;
+        let unit = if minutes == 1 { "minute" } else { "minutes" };
+        format!("the task was idle for {minutes} {unit}")
+    } else {
+        format!("the task was idle for {idle_timeout_ms} milliseconds")
+    }
+}
 
 /// One session or live object a task owns: a terminal session today, browser targets and runs
 /// when their registries carry attribution.
@@ -114,8 +127,6 @@ pub(crate) struct Task {
     pub(crate) approvals: u64,
     /// Sessions and live objects the task owns, by id.
     pub(crate) sessions: BTreeMap<String, TaskSession>,
-    /// The `task.begin` idempotency key, when one was given.
-    pub(crate) key: Option<String>,
 }
 
 impl Task {
@@ -358,11 +369,15 @@ pub(crate) enum TaskError {
     },
     /// The caller is not the task's effective holder.
     NotOwned,
-    /// The task was handed over (or paused) and the caller may not act on it.
+    /// The task was handed over to the local operator and the caller is its former owner.
+    HandedOver,
+    /// The task is paused by the local operator; the AI holder may not change or end it until
+    /// the operator resumes it (an operator/page call is not blocked by pause).
     Paused {
-        /// The state that blocks the call (`handed_over` today; `running` while paused).
+        /// The state that blocks the call (`running` while paused).
         state: TaskState,
-        /// Whether retrying later may work (a pause; handover never retries for the former owner).
+        /// Whether retrying later may work (a pause retries; handover never retries for the
+        /// former owner).
         retryable: bool,
     },
     /// A `task.begin` key was reused with different title or plan.
@@ -389,6 +404,7 @@ impl TaskError {
             TaskError::Unknown => "task_unknown",
             TaskError::Ended { .. } => "task_ended",
             TaskError::NotOwned => "task_not_owned",
+            TaskError::HandedOver => "task_handed_over",
             TaskError::Paused { .. } => "task_paused",
             TaskError::KeyConflict => "task_key_conflict",
             TaskError::TooMany { .. } => "too_many_tasks",
@@ -403,6 +419,10 @@ impl TaskError {
             TaskError::Unknown => json!({ "code": "task_unknown" }),
             TaskError::Ended { state } => json!({ "code": "task_ended", "state": state.as_str() }),
             TaskError::NotOwned => json!({ "code": "task_not_owned" }),
+            TaskError::HandedOver => json!({
+                "code": "task_handed_over",
+                "state": "handed_over",
+            }),
             TaskError::Paused { state, retryable } => {
                 let mut data = json!({
                     "code": "task_paused",
@@ -449,11 +469,12 @@ impl TaskError {
                 "that task belongs to another holder; only the holder that began it may read or \
                  change it"
             }
-            TaskError::Paused { state, .. } if *state == TaskState::HandedOver => {
+            TaskError::HandedOver => {
                 "that task was handed over to the local operator; only the operator may act on it"
             }
             TaskError::Paused { .. } => {
-                "that task is paused by the local operator; only the operator may resume it"
+                "that task is paused by the local operator; wait for the operator to resume it, \
+                 or end it from the local page"
             }
             TaskError::KeyConflict => {
                 "that idempotency key was already used for a task with a different title or plan; \
@@ -489,10 +510,8 @@ pub(crate) struct TaskBegin {
 pub(crate) struct TaskExpiry {
     /// The ended task record (state `expired`).
     pub(crate) task: Task,
-    /// The transaction the task carried, now aborted.
-    pub(crate) txn: TxnId,
-    /// Why it expired (`idle` reason or `capacity`).
-    pub(crate) reason: &'static str,
+    /// Why it expired: the task's own idle-bound sentence, or `capacity`.
+    pub(crate) reason: String,
 }
 
 /// Bounds shared by the task operations: the per-holder cap and the device-wide cap.

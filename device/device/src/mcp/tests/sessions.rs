@@ -204,8 +204,14 @@ async fn a_pty_session_round_trips_through_mcp() {
     );
     assert_eq!(
         session.as_object().expect("a list row is an object").len(),
-        6,
-        "the list row is exactly {{id, kind, started_at_ms, holder, owner_label, goal}}: {session}"
+        7,
+        "the list row is the six base fields plus task_id for a task-owned session: {session}"
+    );
+    assert!(
+        session["task_id"]
+            .as_str()
+            .is_some_and(|task| task.starts_with("task-")),
+        "a session opened by a bare AI call is attributed to its auto task: {session}"
     );
     assert_eq!(
         session["holder"],
