@@ -101,9 +101,15 @@ pub(crate) fn service_with_terminal_and_baselines(
     principal_replay: crate::principal::ReplayLog,
     mesh_dial: crate::mesh::DialSlot,
 ) -> ServiceWithRegistries {
+    // The device wire id's first 16 hex characters prefix every task id this boot mints. A
+    // device that has not minted an identity yet folds the empty value into a stable prefix.
+    let device_wire = crate::identity::peer_id(&config.data)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let server = Arc::new(
         DeviceServer::new_with_plugins(config, limits, plugins)
-            .with_txn_boot(boot)
+            .with_txn_boot(boot, &device_wire)
             .with_restart(restart)
             .with_audit(audit)
             .with_bus(bus.clone())
@@ -126,6 +132,7 @@ pub(crate) fn service_with_terminal_and_baselines(
         Arc::clone(&txns),
         Arc::clone(&server.audit),
         Arc::clone(&browser),
+        bus.clone(),
     );
     if let Some(bus) = &bus {
         terminal.attach_bus(Arc::clone(bus));

@@ -22,6 +22,7 @@ pub mod screen;
 pub mod ssh;
 pub mod state;
 pub mod system;
+pub mod task;
 pub mod terminal;
 pub mod txn;
 
@@ -50,6 +51,16 @@ pub struct Ctx<'a> {
     pub browser: &'a browser::BrowserRegistry,
     /// The carried transaction's work Session, when the call has one.
     pub session: Option<String>,
+    /// The task this call is bound to, when it has one (object attribution for capabilities).
+    pub task: Option<&'a summrise_core::TaskId>,
+    /// The AI client attribution for this call, when captured or server-stamped.
+    pub client: Option<&'a summrise_core::ClientAttribution>,
+    /// The per-call trace (`trace.call`) the journal pair and task events carry.
+    pub trace: &'a str,
+    /// The journal `subject` for task events published from a capability.
+    pub subject: Option<&'a serde_json::Value>,
+    /// The process audit log, for the task capability's expiry rows under capacity pressure.
+    pub audit: &'a crate::mcp::Audit,
     /// The carried transaction's **work** session, when the call has one. This is deliberately a
     /// different value from `session` (the terminal session): it is the attribution key a baseline
     /// is stored under, so a write on one work session can never lend its before-bytes to another.
@@ -89,6 +100,7 @@ pub fn owns(tool: &str) -> bool {
         || browser::owns(tool)
         || monitor::owns(tool)
         || runs::owns(tool)
+        || task::owns(tool)
         || system::owns(tool)
         || forward::owns(tool)
         || host::owns(tool)
@@ -108,6 +120,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
         .chain(browser::names())
         .chain(monitor::names())
         .chain(runs::names())
+        .chain(task::names())
         .chain(system::names())
         .chain(forward::names())
         .chain(host::names())
@@ -130,10 +143,13 @@ pub async fn call(
         return memory::call(ctx.memory, tool, arguments);
     }
     if terminal::owns(tool) {
-        return terminal::call(ctx.terminal, &ctx.holder, tool, arguments).await;
+        return terminal::call(ctx.terminal, &ctx.holder, ctx.task, tool, arguments).await;
     }
     if txn::owns(tool) {
         return txn::call(tool, arguments, ctx);
+    }
+    if task::owns(tool) {
+        return task::call(tool, arguments, ctx).await;
     }
     if browser::owns(tool) {
         return browser::call(ctx.browser, ctx.session.as_deref(), tool, arguments).await;

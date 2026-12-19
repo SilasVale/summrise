@@ -309,7 +309,7 @@ async fn reaper_audit_failure_does_not_prevent_idle_cleanup() {
         .expect("the transaction begins");
 
     let browser = browser::BrowserRegistry::new(&dir.join("data"), &dir.join("install"));
-    super::super::reap_idle(&txns, &audit, &browser, 86_400_001).await;
+    super::super::reap_idle(&txns, &audit, &browser, None, 86_400_001).await;
 
     let ended = txns.get(txn.id()).expect("the record is retained");
     assert_eq!(ended.state(), TxnState::Aborted);

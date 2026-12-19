@@ -13,8 +13,9 @@ use serde_json::{json, Value};
 
 use crate::registry::{Capability, ToolDef};
 use crate::task::{
-    TASK_KEY_MAX_CHARS, TASK_LIST_MAX_LIMIT, TASK_PLAN_MAX_STEPS, TASK_REASON_MAX_CHARS,
-    TASK_STEP_TITLE_MAX_CHARS, TASK_TITLE_MAX_CHARS,
+    TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS, TASK_IDLE_TIMEOUT_MS, TASK_KEY_MAX_CHARS,
+    TASK_LIST_MAX_LIMIT, TASK_PLAN_MAX_STEPS, TASK_REASON_MAX_CHARS, TASK_STEP_TITLE_MAX_CHARS,
+    TASK_TITLE_MAX_CHARS,
 };
 
 /// The manual entry, rendered into the guide beside the tool list.
@@ -94,6 +95,12 @@ fn begin_schema() -> Value {
                 "minLength": 1,
                 "maxLength": TASK_KEY_MAX_CHARS,
                 "description": "Optional idempotency key scoped to this holder: the same key with the same title and plan returns the same task; a different title or plan answers task_key_conflict."
+            },
+            "idle_timeout_ms": {
+                "type": "integer",
+                "minimum": TASK_IDLE_MIN_MS,
+                "maximum": TASK_IDLE_MAX_MS,
+                "description": format!("Optional idle cleanup bound for this task in milliseconds, {TASK_IDLE_MIN_MS}..={TASK_IDLE_MAX_MS} (5 minutes to 2 hours; default {TASK_IDLE_TIMEOUT_MS} = 30 minutes). Only last-resort cleanup: paused and handed-over tasks never idle-expire.")
             }
         },
         "required": ["title"],
@@ -226,6 +233,14 @@ mod tests {
         assert_eq!(
             begin["properties"]["key"]["maxLength"],
             json!(TASK_KEY_MAX_CHARS)
+        );
+        assert_eq!(
+            begin["properties"]["idle_timeout_ms"]["minimum"],
+            json!(TASK_IDLE_MIN_MS)
+        );
+        assert_eq!(
+            begin["properties"]["idle_timeout_ms"]["maximum"],
+            json!(TASK_IDLE_MAX_MS)
         );
         assert_eq!(
             begin["properties"]["plan"]["items"]["properties"]["title"]["maxLength"],

@@ -18,6 +18,103 @@ use super::{audit_tool, row_kind_name, Arrival, DeviceServer};
 /// The largest the audit file may become before it is rotated to `events.1.jsonl`.
 const AUDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Publish one task lifecycle event (`task.started`, `task.updated`, `task.ended`,
+/// `task.expired`, `task.detached`, `task.attached`, `task.session`) to the process journal.
+///
+/// The caller owns the payload's closed fields; the trace names the call that caused the fact so
+/// an operator can join the audit pair and the event, and `subject` is the same door attribution
+/// the call events carry.
+pub(crate) fn publish_task_event(
+    bus: Option<&summrise_bus::Bus>,
+    kind: &str,
+    subject: Option<&Value>,
+    trace: Option<&str>,
+    payload: Value,
+) -> Option<u64> {
+    let bus = bus?;
+    let envelope = bus
+        .publish_traced(
+            summrise_bus::Plane::Control,
+            kind,
+            subject.cloned(),
+            trace,
+            payload,
+        )
+        .ok()?;
+    Some(envelope.seq)
+}
+
+/// Write the audit pair and `task.expired` event for a task the idle reaper or capacity pressure
+/// ended: the synthetic `task.expired` row is the durable trace of why the task ended, with the
+/// same task id, holder, client and transaction the live rows carry.
+pub(crate) async fn record_task_expiry(
+    audit: &Audit,
+    task: &crate::txns::Task,
+    reason: &str,
+    at_ms: i64,
+) -> String {
+    let id = audit.next_id();
+    let args = format!("reason={reason}");
+    let trace = format!("task-expired-{}", task.id.as_str());
+    let task_id = task.id.as_str();
+    let holder_id = task.effective_holder().identity();
+    let holder_kind = task.effective_holder().kind.as_str();
+    let client_name = task.client.as_ref().map(|client| client.name.as_str());
+    let client_version = task
+        .client
+        .as_ref()
+        .and_then(|client| client.version.as_deref());
+    let identity = AuditIdentity {
+        tool: Some("task.expired"),
+        call: Some(&trace),
+        holder_kind: Some(holder_kind),
+        holder_id: Some(&holder_id),
+        credential_kind: None,
+        credential_id: None,
+        session: None,
+        scope: Some("local"),
+        task_id: Some(task_id),
+        plan_step: None,
+        client_name,
+        client_version,
+        caller_device_id: None,
+    };
+    audit
+        .begin_enriched(
+            id,
+            at_ms,
+            "task.expired",
+            "allow",
+            Arrival::Panel,
+            None,
+            None,
+            Some(&args),
+            Some(task.txn.as_str()),
+            Some(&trace),
+            false,
+            &identity,
+        )
+        .await;
+    audit
+        .end_enriched(
+            id,
+            at_ms,
+            true,
+            None,
+            Arrival::Panel,
+            None,
+            None,
+            Some(task.state.as_str()),
+            None,
+            Some(task.txn.as_str()),
+            &identity,
+            Some(task.duration_ms()),
+            Some("ok"),
+        )
+        .await;
+    trace
+}
+
 /// Additive O9 facts on one audit row: the stable holder, caller, credential, session, scope and
 /// trace join key. Every field is an id or a closed kind (never a secret, never a payload).
 ///
@@ -40,6 +137,13 @@ pub(crate) struct AuditIdentity<'a> {
     pub(crate) session: Option<&'a str>,
     /// `"local"` (page/local MCP) or `"group"` (group MCP served/forwarded).
     pub(crate) scope: Option<&'static str>,
+    /// The task the call is bound to, when it has one.
+    pub(crate) task_id: Option<&'a str>,
+    /// The plan step index the call named (`_meta.summrise.plan_step`), when valid.
+    pub(crate) plan_step: Option<usize>,
+    /// The AI client's self-reported name/version (bounded attribution, never identity).
+    pub(crate) client_name: Option<&'a str>,
+    pub(crate) client_version: Option<&'a str>,
 }
 
 /// One `begin` line: the authorization decision was made and the capability is about to run.
@@ -92,6 +196,15 @@ struct AuditBegin<'a> {
     session: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<&'a str>,
+    /// Additive task binding: the task id, the plan step index and the AI client attribution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_step: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_version: Option<&'a str>,
 }
 
 /// One `end` line: the call returned. `error_kind` is a closed set of names, never a message and
@@ -142,6 +255,14 @@ struct AuditEnd<'a> {
     session: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_step: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_version: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<u64>,
     /// Closed outcome word: `"ok"`, `"refused"` or `"error"`. `ok`/`error_kind` keep their exact
@@ -324,6 +445,10 @@ impl Audit {
             credential_id: identity.credential_id,
             session: identity.session,
             scope: identity.scope,
+            task_id: identity.task_id,
+            plan_step: identity.plan_step,
+            client_name: identity.client_name,
+            client_version: identity.client_version,
         })
         .await
     }
@@ -359,6 +484,10 @@ impl Audit {
             credential_id: None,
             session: None,
             scope: None,
+            task_id: None,
+            plan_step: None,
+            client_name: None,
+            client_version: None,
         })
         .await
     }
@@ -445,6 +574,10 @@ impl Audit {
                 credential_id: identity.credential_id,
                 session: identity.session,
                 scope: identity.scope,
+                task_id: identity.task_id,
+                plan_step: identity.plan_step,
+                client_name: identity.client_name,
+                client_version: identity.client_version,
                 duration_ms,
                 result,
             })

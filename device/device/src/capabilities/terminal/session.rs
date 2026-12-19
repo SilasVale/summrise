@@ -12,6 +12,9 @@ pub(super) struct Session {
     pub(super) kind: Kind,
     /// The door that opened the session.
     pub(super) holder: Holder,
+    /// The task that owns this session, when it was created under one. Attribution only: the
+    /// working transaction and ownership checks live in the task store.
+    pub(super) task_id: Option<String>,
     /// What the session is for, when its creator declared it.
     pub(super) goal: Option<Goal>,
     /// The program the session runs: the shell of a PTY, or `user@host:port` for SSH.

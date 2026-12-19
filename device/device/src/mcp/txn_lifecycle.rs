@@ -13,9 +13,14 @@ use summrise_core::{may_operate_session, Holder, SessionRef, TxnId, TxnPolicy, W
 
 use crate::capabilities::browser;
 use crate::capabilities::terminal::SessionId;
-use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
+use crate::txns::{
+    Receipt, TaskExpiry, TxnRegistry, TASK_IDLE_REASON, TASK_REAP_INTERVAL_MS, TXN_IDLE_TIMEOUT_MS,
+};
 
-use super::{session_required, Arrival, Audit, DeviceServer, TxnResolution, TXN_IDLE_REASON};
+use super::{
+    publish_task_event, record_task_expiry, session_required, Arrival, Audit, DeviceServer,
+    TxnResolution, TXN_IDLE_REASON,
+};
 
 /// Whether a tool's named session is ownership-checked before transaction resolution (O9).
 ///
@@ -66,6 +71,7 @@ pub(super) fn spawn_txn_reaper(
     txns: Arc<TxnRegistry>,
     audit: Arc<Audit>,
     browser: Arc<browser::BrowserRegistry>,
+    bus: Option<Arc<summrise_bus::Bus>>,
 ) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         eprintln!(
@@ -75,15 +81,24 @@ pub(super) fn spawn_txn_reaper(
     };
     let weak = Arc::downgrade(&txns);
     handle.spawn(async move {
+        // Tasks expire on their per-task idle bound (default 30 minutes), so the tick is one
+        // minute; the legacy transaction leg keeps its 24-hour cutoff, judged on the same tick.
         let mut ticker =
-            tokio::time::interval(std::time::Duration::from_millis(TXN_REAP_INTERVAL_MS));
+            tokio::time::interval(std::time::Duration::from_millis(TASK_REAP_INTERVAL_MS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
             let Some(txns) = weak.upgrade() else {
                 break;
             };
-            reap_idle(&txns, &audit, browser.as_ref(), crate::http::now_ms()).await;
+            reap_idle(
+                &txns,
+                &audit,
+                browser.as_ref(),
+                bus.as_deref(),
+                crate::http::now_ms(),
+            )
+            .await;
         }
     });
 }
@@ -107,6 +122,7 @@ pub(super) async fn reap_idle(
     txns: &TxnRegistry,
     audit: &Audit,
     browser: &browser::BrowserRegistry,
+    bus: Option<&summrise_bus::Bus>,
     now_ms: i64,
 ) {
     let cutoff_ms = now_ms.saturating_sub(TXN_IDLE_TIMEOUT_MS);
@@ -115,6 +131,20 @@ pub(super) async fn reap_idle(
         close_browser_session_on_end(browser, receipt.session.as_ref().map(SessionRef::as_str))
             .await;
         record_owner_abort(audit, &receipt, TXN_IDLE_REASON, now_ms).await;
+    }
+    // Task idle expiry (D9): the last-resort cleanup. The task and its working transaction end
+    // together inside the registry; the audit pair and `task.expired` event are written here,
+    // after the lock is released.
+    let expired: Vec<TaskExpiry> = txns.expire_idle_tasks(now_ms, TASK_IDLE_REASON);
+    for expiry in expired {
+        let trace = record_task_expiry(audit, &expiry.task, expiry.reason, now_ms).await;
+        let _ = publish_task_event(
+            bus,
+            "task.expired",
+            None,
+            Some(&trace),
+            expiry.task.ended_event(Some(expiry.reason), Some(&trace)),
+        );
     }
 }
 

@@ -52,7 +52,7 @@ mod server;
 mod service;
 mod txn_lifecycle;
 
-pub(crate) use audit::{Audit, AuditIdentity};
+pub(crate) use audit::{publish_task_event, record_task_expiry, Audit, AuditIdentity};
 use audit_summary::audit_tool;
 #[cfg(test)]
 use audit_summary::forward_list_keys;
@@ -106,6 +106,10 @@ fn row_kind_name(kind: RowKind) -> &'static str {
         RowKind::TxnStarted => "txn.started",
         RowKind::TxnCommitted => "txn.committed",
         RowKind::TxnAborted => "txn.aborted",
+        RowKind::TaskStarted => "task.started",
+        RowKind::TaskUpdated => "task.updated",
+        RowKind::TaskEnded => "task.ended",
+        RowKind::TaskExpired => "task.expired",
         RowKind::Call => "call",
         RowKind::CallDenied => "call.denied",
         RowKind::Unknown => "unknown",

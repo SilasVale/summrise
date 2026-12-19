@@ -8,7 +8,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
-use summrise_core::{Holder, SessionRef, Txn, TxnError, TxnId};
+use summrise_core::{Holder, SessionRef, TaskId, Txn, TxnError, TxnId};
+
+use super::task::Task;
 
 /// A working transaction is idle after 24 hours without an admitted call, failure, or refusal.
 pub(crate) const TXN_IDLE_TIMEOUT_MS: i64 = 24 * 60 * 60 * 1000;
@@ -42,6 +44,16 @@ pub(super) struct Inner {
     pub(super) panel: HashMap<TxnId, PanelParticipants>,
     /// Last admitted activity for every working record; begin initializes it and ending removes it.
     pub(super) last_used: HashMap<TxnId, i64>,
+    /// Live and retained tasks, keyed by their public id; one task is one working transaction.
+    pub(super) tasks: HashMap<TaskId, Task>,
+    /// Ended task ids, oldest first: the retention window's order.
+    pub(super) ended_tasks: VecDeque<TaskId>,
+    /// `task.begin` idempotency keys, scoped to the holder that supplied them.
+    pub(super) task_keys: HashMap<(Holder, String), TaskId>,
+    /// Session → task attribution (terminal sessions today; browser targets/runs are later hooks).
+    pub(super) task_sessions: HashMap<SessionRef, TaskId>,
+    /// The current task of a stateless AI door's holder (the connection-default task of `/mcp/all`).
+    pub(super) holder_tasks: HashMap<Holder, TaskId>,
 }
 
 #[derive(Default)]
@@ -80,6 +92,10 @@ pub(crate) enum BeginError<E> {
 /// from a clock here), so an id from a previous boot can never equal one this process mints.
 pub(crate) struct TxnRegistry {
     pub(super) boot: String,
+    /// The minting device's wire id: the first 16 hex characters prefix every task id.
+    pub(super) device_prefix: String,
     pub(super) inner: Mutex<Inner>,
     pub(super) next_id: AtomicU64,
+    /// Task ids count from their own sequence so a task id never implies a transaction id.
+    pub(super) next_task: AtomicU64,
 }

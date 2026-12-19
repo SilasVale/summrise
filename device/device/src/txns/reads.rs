@@ -6,7 +6,8 @@
 use summrise_core::txn::WorkSessionId;
 use summrise_core::{Holder, HolderKind, SessionRef, Txn, TxnId};
 
-use super::registry::TxnRegistry;
+use super::registry::{Inner, TxnRegistry};
+use super::task::Task;
 
 impl TxnRegistry {
     /// The working session-bound transaction of `session`, if it has one.
@@ -57,8 +58,14 @@ impl TxnRegistry {
         if !inner.txns.get(id).is_some_and(Txn::is_working) {
             return;
         }
+        let task_id = inner.txns.get(id).and_then(|txn| txn.task().cloned());
         let last_used = inner.last_used.entry(id.clone()).or_insert(at_ms);
         *last_used = (*last_used).max(at_ms);
+        if let Some(task_id) = task_id {
+            if let Some(task) = inner.tasks.get_mut(&task_id) {
+                task.last_activity_ms = task.last_activity_ms.max(at_ms);
+            }
+        }
     }
 
     /// Every working record, independent of whether its begin row remains in the audit tail.
@@ -73,24 +80,39 @@ impl TxnRegistry {
 
     /// Count one admitted call under `id`. A record that ended cannot gain observations.
     pub(crate) fn record_call(&self, id: &TxnId) {
-        self.observe(id, |txn| txn.record_call());
+        self.observe(id, |txn| txn.record_call(), |task| task.calls += 1);
     }
 
     /// Count one admitted call whose dispatch returned an error.
     pub(crate) fn record_failure(&self, id: &TxnId) {
-        self.observe(id, |txn| txn.record_failure());
+        self.observe(id, |txn| txn.record_failure(), |task| task.failures += 1);
     }
 
     /// Count one call denied before dispatch with `id` resolved.
     pub(crate) fn record_refusal(&self, id: &TxnId) {
-        self.observe(id, |txn| txn.record_refusal());
+        self.observe(id, |txn| txn.record_refusal(), |task| task.refusals += 1);
     }
 
-    fn observe(&self, id: &TxnId, count: impl FnOnce(&mut Txn)) {
+    /// Apply the same observation to the transaction and, when it belongs to one, its task:
+    /// one call, one counter in both records.
+    fn observe(
+        &self,
+        id: &TxnId,
+        count_txn: impl FnOnce(&mut Txn),
+        count_task: impl FnOnce(&mut Task),
+    ) {
         let mut inner = self.lock();
-        if let Some(txn) = inner.txns.get_mut(id) {
-            if txn.is_working() {
-                count(txn);
+        let Inner { txns, tasks, .. } = &mut *inner;
+        let task_id = match txns.get_mut(id) {
+            Some(txn) if txn.is_working() => {
+                count_txn(txn);
+                txn.task().cloned()
+            }
+            _ => return,
+        };
+        if let Some(task_id) = task_id {
+            if let Some(task) = tasks.get_mut(&task_id) {
+                count_task(task);
             }
         }
     }

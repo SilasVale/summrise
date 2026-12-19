@@ -16,10 +16,18 @@ use super::registry::{BeginError, Inner, TxnRegistry};
 
 impl TxnRegistry {
     pub(crate) fn new(boot: impl Into<String>) -> TxnRegistry {
+        TxnRegistry::with_device(boot, "")
+    }
+
+    /// A registry whose task ids carry the device's wire id (the first 16 hex characters).
+    pub(crate) fn with_device(boot: impl Into<String>, device_wire_id: &str) -> TxnRegistry {
+        let boot = boot.into();
         TxnRegistry {
-            boot: boot.into(),
+            device_prefix: summrise_core::task::device_prefix(device_wire_id),
+            boot,
             inner: Mutex::new(Inner::default()),
             next_id: AtomicU64::new(1),
+            next_task: AtomicU64::new(1),
         }
     }
 

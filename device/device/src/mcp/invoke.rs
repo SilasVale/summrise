@@ -4,7 +4,7 @@
 //! `execute_call` calls it; `dispatch_plugin` stays private because `invoke` is its only caller.
 
 use serde_json::{Map, Value};
-use summrise_core::Holder;
+use summrise_core::{ClientAttribution, Holder, TaskId};
 
 use super::{DeviceServer, ToolError};
 
@@ -16,6 +16,10 @@ impl DeviceServer {
         holder: &Holder,
         session: Option<String>,
         work_session: Option<String>,
+        task: Option<&TaskId>,
+        client: Option<&ClientAttribution>,
+        trace: &str,
+        subject: Option<&Value>,
         control: Option<&crate::remote::CallControl>,
     ) -> Result<String, ToolError> {
         // **A CAPABILITY THAT DECLARES ITSELF IS ROUTED BY ITS MODULE (round 15).** The
@@ -33,6 +37,11 @@ impl DeviceServer {
                 browser: self.browser.as_ref(),
                 session,
                 work_session,
+                task,
+                client,
+                trace,
+                subject,
+                audit: self.audit.as_ref(),
                 baselines: self.baselines.as_ref(),
                 monitor: &self.monitor,
                 runs: &self.runs,

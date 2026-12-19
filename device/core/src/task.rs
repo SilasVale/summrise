@@ -34,6 +34,12 @@ pub const MAX_RETAINED_TASKS: usize = 64;
 pub const MAX_OPEN_TASKS_PER_HOLDER: usize = 8;
 /// Idle expiry for `running` tasks (paused included; `handed_over` never expires). Operator Q4.
 pub const TASK_IDLE_TIMEOUT_MS: i64 = 30 * 60 * 1000;
+/// The smallest idle bound `task.begin {idle_timeout_ms}` may request: five minutes.
+pub const TASK_IDLE_MIN_MS: i64 = 5 * 60 * 1000;
+/// The largest idle bound `task.begin {idle_timeout_ms}` may request: two hours.
+pub const TASK_IDLE_MAX_MS: i64 = 2 * 60 * 60 * 1000;
+/// Capacity pressure may evict a resting running task only after this much quiet (D9).
+pub const TASK_CAPACITY_EVICT_IDLE_MS: i64 = 5 * 60 * 1000;
 /// Session attributions one task may carry (bounded so a runaway client cannot grow the record).
 pub const MAX_TASK_SESSIONS: usize = 32;
 /// `task.list` returns at most this many summaries when no `limit` is given.

@@ -127,6 +127,10 @@ impl DeviceServer {
             credential_id: Some(&credential_id),
             session: named_session.as_deref(),
             scope: Some(credential.scope),
+            task_id: None,
+            plan_step: None,
+            client_name: None,
+            client_version: None,
         };
         // The per-call fields every audit row below repeats, gathered once.
         let call_audit = CallAudit {
@@ -266,6 +270,10 @@ impl DeviceServer {
                 &holder,
                 session.clone(),
                 work_session,
+                None,
+                None,
+                &trace,
+                subject.as_ref(),
                 control.as_ref(),
             )
             .await;

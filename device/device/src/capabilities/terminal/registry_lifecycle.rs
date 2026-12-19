@@ -32,6 +32,21 @@ impl PtyRegistry {
         rows: u16,
         cols: u16,
     ) -> Result<SessionId, PtyError> {
+        self.create_in_task(holder, None, goal, target, rows, cols)
+            .await
+    }
+
+    /// [`Self::create`] under a task: the session records the task id and `session.opened` carries
+    /// it, so the task's sessions list and the event stream join on the same attribution.
+    pub async fn create_in_task(
+        &self,
+        holder: Holder,
+        task: Option<&summrise_core::TaskId>,
+        goal: Option<&str>,
+        target: CreateTarget<'_>,
+        rows: u16,
+        cols: u16,
+    ) -> Result<SessionId, PtyError> {
         validate_size(rows, cols)?;
         let goal = match goal {
             Some(text) => Some(
@@ -46,7 +61,7 @@ impl PtyRegistry {
         }
 
         let kind = target.kind();
-        let session = match target {
+        let mut session = match target {
             CreateTarget::Pty { shell } => {
                 self.spawn_pty(&resolve_shell(shell), rows, cols, &holder, goal.as_ref())?
             }
@@ -59,6 +74,7 @@ impl PtyRegistry {
                     .await?
             }
         };
+        session.task_id = task.map(|task| task.as_str().to_owned());
         let id = session.id.clone();
 
         let _state = self.state_lock.lock().await;
@@ -81,10 +97,11 @@ impl PtyRegistry {
         self.append_row(&row)?;
         sessions.insert(id.clone(), session);
         drop(sessions);
-        self.publish(
-            "session.opened",
-            serde_json::json!({ "id": id.as_str(), "kind": kind.as_str() }),
-        );
+        let mut opened = serde_json::json!({ "id": id.as_str(), "kind": kind.as_str() });
+        if let Some(task) = task {
+            opened["task_id"] = serde_json::json!(task.as_str());
+        }
+        self.publish("session.opened", opened);
 
         Ok(id)
     }
@@ -137,6 +154,13 @@ impl PtyRegistry {
             .map(|session| session.holder.clone())
     }
 
+    /// The task id a live session was created under, when it was created under one.
+    pub fn task_of(&self, id: &SessionId) -> Option<String> {
+        lock(&self.sessions)
+            .get(id)
+            .and_then(|session| session.task_id.clone())
+    }
+
     /// Close a session, kill its child and remove its row from the state document.
     ///
     /// This compatibility wrapper keeps the original `Result<()>` shape. Callers that need to know
@@ -154,6 +178,7 @@ impl PtyRegistry {
     pub async fn close_with_txn(&self, id: &SessionId) -> Result<Option<TxnId>, PtyError> {
         let state_guard = self.state_lock.lock().await;
         let session = lock(&self.sessions).remove(id).ok_or_else(|| unknown(id))?;
+        let task_id = session.task_id.clone();
         let result = self.remove_rows(&[id.as_str().to_owned()]);
         // Drop the session outside the state lock: the child's exit and the reader's wake-up do not
         // need to hold the audit lock. Both locks are gone before cleanup takes the txn lock.
@@ -171,7 +196,11 @@ impl PtyRegistry {
             browser.close_broker_session(id.as_str()).await;
         }
         if result.is_ok() {
-            self.publish("session.closed", serde_json::json!({ "id": id.as_str() }));
+            let mut closed = serde_json::json!({ "id": id.as_str() });
+            if let Some(task_id) = task_id {
+                closed["task_id"] = serde_json::json!(task_id);
+            }
+            self.publish("session.closed", closed);
         }
         result?;
         Ok(aborted)

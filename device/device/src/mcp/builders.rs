@@ -64,7 +64,7 @@ impl DeviceServer {
             forwards: Arc::new(forward::ForwardRegistry::new(&config.data)),
             runs: Arc::new(runs::Runs::new(&config.data, &config.files_root)),
             audit,
-            txns: Arc::new(TxnRegistry::new("test")),
+            txns: Arc::new(TxnRegistry::with_device("test", "")),
             refusals: Arc::new(super::refusal::RefusalLimiter::default()),
             nonces: crate::remote::NonceLog::new(),
             principal_replay: crate::principal::ReplayLog::new(),
@@ -87,8 +87,8 @@ impl DeviceServer {
     /// [`DeviceServer::new_with_plugins`] builds a `test`-scoped registry so a bare test server has
     /// a deterministic id; the process passes the real nonce here before anything is served, so an
     /// id minted after a restart can never equal one a previous boot left in the audit tail.
-    pub(crate) fn with_txn_boot(mut self, boot: &str) -> DeviceServer {
-        self.txns = Arc::new(TxnRegistry::new(boot));
+    pub(crate) fn with_txn_boot(mut self, boot: &str, device_wire_id: &str) -> DeviceServer {
+        self.txns = Arc::new(TxnRegistry::with_device(boot, device_wire_id));
         self
     }
 

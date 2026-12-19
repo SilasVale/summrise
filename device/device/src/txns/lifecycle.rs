@@ -3,6 +3,7 @@
 //!
 //! Split from `txns.rs` by cluster.
 
+use summrise_core::task::TaskState;
 use summrise_core::{Goal, Holder, SessionRef, Txn, TxnError, TxnId, TxnState, MAX_RETAINED_TXNS};
 
 use super::registry::{Inner, TxnRegistry};
@@ -18,7 +19,9 @@ impl TxnRegistry {
         let idle: Vec<TxnId> = inner
             .txns
             .iter()
-            .filter(|(_, txn)| txn.is_working())
+            // Task transactions are owned by the task expiry path: `expire_idle_tasks` ends the
+            // task and its transaction together, so this legacy leg never orphans a task.
+            .filter(|(_, txn)| txn.is_working() && !txn.is_task_scope())
             .filter_map(|(id, _)| {
                 inner
                     .last_used
@@ -140,6 +143,17 @@ impl Inner {
             if let Some(oldest) = self.ended.pop_front() {
                 self.txns.remove(&oldest);
             }
+        }
+        // One task = one working transaction: ending the transaction ending its task keeps the
+        // two records in step whichever path ended it (task.end, expiry, or an operator cleanup).
+        if let Some(task_id) = ended.task() {
+            let task_state = match state {
+                TxnState::Committed => TaskState::Completed,
+                TxnState::Aborted => TaskState::Aborted,
+                TxnState::Working => unreachable!("an ending is committed or aborted"),
+            };
+            let task_id = task_id.clone();
+            self.mark_task_ended(&task_id, task_state, Some(by), ended.reason(), at_ms);
         }
         Ok(Receipt::of(&ended, goal_at_end))
     }

@@ -102,7 +102,7 @@ async fn reaper_audits_idle_abort_with_panel_owner() {
         .expect("the transaction begins");
 
     let browser = browser::BrowserRegistry::new(&dir.join("data"), &dir.join("install"));
-    super::super::reap_idle(&txns, &audit, &browser, 86_400_001).await;
+    super::super::reap_idle(&txns, &audit, &browser, None, 86_400_001).await;
 
     assert_eq!(
         txns.get(txn.id()).map(|record| record.state()),

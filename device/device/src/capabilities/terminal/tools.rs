@@ -39,6 +39,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub async fn call(
     terminal: &PtyRegistry,
     holder: &Holder,
+    task: Option<&summrise_core::TaskId>,
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<String, ToolError> {
@@ -139,8 +140,9 @@ pub async fn call(
             };
             let label = target.label();
             let id = terminal
-                .create(
+                .create_in_task(
                     holder.clone(),
+                    task,
                     arguments.goal.as_deref(),
                     target,
                     arguments.rows.unwrap_or(DEFAULT_ROWS),
