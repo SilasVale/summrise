@@ -1579,11 +1579,9 @@ impl DeviceServer {
                 "at_ms": now_ms,
             }),
         );
-        if !events::write_audit_only(self.audit.as_ref(), &handover, now_ms).await {
-            return Err(audit_unavailable_error());
-        }
         // Atomic return: terminal holders go back to the AI holder synchronously, then the task
-        // store resumes the task under its lock.
+        // store resumes the task under its lock. The `handover` audit row is written only after
+        // every transfer succeeded, so a late failure cannot leave a false handback row.
         let mut swapped: Vec<(SessionId, Holder)> = Vec::new();
         for (sid, owner) in &terminals {
             if self.terminal.set_holder(sid, &ai_holder) {
@@ -1634,6 +1632,21 @@ impl DeviceServer {
                 .with_extra(extra));
             }
         };
+        if !events::write_audit_only(self.audit.as_ref(), &handover, now_ms).await {
+            // The audit log is not writable: undo the transfer and put the task back in the
+            // operator's hands, so the failed request changed nothing durable.
+            for target in moved_browsers.iter().rev() {
+                self.browser
+                    .transfer_owner(target, &Holder::panel(), Some(&task_id));
+            }
+            for (changed, previous) in swapped.iter().rev() {
+                self.terminal.set_holder(changed, previous);
+            }
+            let _ = self
+                .txns
+                .handover_task(&task_id, &Holder::panel(), now_ms);
+            return Err(audit_unavailable_error());
+        }
         self.operator.control.clear_task_paused(raw_task_id);
         let _ = events::publish_event(self.bus.as_deref(), &handover);
         let handback = EmittedRow::new(
@@ -1751,8 +1764,11 @@ impl DeviceServer {
         let current = self.txns.task(&task_id).ok_or_else(|| {
             OperatorError::new(404, "task_unknown", "the task disappeared while ending")
         })?;
-        // Terminal sessions stay live with the operator; browser pages close on task end.
+        // Terminal sessions stay live with the operator; browser pages close on task end. The
+        // holder swap is deferred until after the audit row and the task end commit: a failed
+        // audit or a refused end must leave every session exactly where the AI left it.
         let mut terminal_ids: Vec<String> = Vec::new();
+        let mut swap_terminals: Vec<SessionId> = Vec::new();
         let mut browser_targets: Vec<String> = Vec::new();
         for session in current.sessions.values() {
             if session.state != "open" {
@@ -1762,7 +1778,7 @@ impl DeviceServer {
                 "terminal" => {
                     if let Some(sid) = SessionId::parse(&session.id) {
                         if self.terminal.holder_of(&sid) != Some(Holder::panel()) {
-                            self.terminal.set_holder(&sid, &Holder::panel());
+                            swap_terminals.push(sid);
                         }
                         terminal_ids.push(session.id.clone());
                     }
@@ -1803,16 +1819,27 @@ impl DeviceServer {
         {
             Ok(updated) => updated,
             Err(error) => {
+                // The audit row is written, but no session or pause state has moved: the task
+                // and its sessions stay consistent for a retry. Put back the pause we added.
+                if !was_paused {
+                    self.rollback_handover_pause(&task_id, now_ms, "operator_end_refused")
+                        .await;
+                }
                 let (status, code, extra) = task_error_status(&error);
                 return Err(OperatorError::new(
                     status,
                     code,
-                    "the task could not be ended; nothing further changed",
+                    "the task could not be ended; sessions and pause state are unchanged",
                 )
                 .with_extra(extra));
             }
         };
         self.operator.control.clear_task_paused(raw_task_id);
+        // The task is ended and the audit row committed: move the terminal sessions it kept
+        // live into the operator's hands, then close its browser pages.
+        for sid in &swap_terminals {
+            self.terminal.set_holder(sid, &Holder::panel());
+        }
         for target in &browser_targets {
             let _ = self.browser.close(target).await;
         }
