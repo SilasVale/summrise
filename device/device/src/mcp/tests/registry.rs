@@ -48,6 +48,21 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
     };
     assert_eq!(schema("files.read")["required"], json!(["path"]));
     assert_eq!(
+        schema("files.read")["properties"]["cursor"]["minimum"],
+        0,
+        "files.read pages from a raw byte offset"
+    );
+    assert_eq!(
+        schema("files.read")["properties"]["max_bytes"]["maximum"],
+        1_048_576,
+        "files.read allows an explicit page up to the 1 MiB safe ceiling"
+    );
+    assert_eq!(
+        schema("files.read")["properties"]["max_bytes"]["minimum"],
+        1,
+        "a page of zero bytes would never advance a client"
+    );
+    assert_eq!(
         schema("files.write")["required"],
         json!(["path", "content"]),
         "a write needs both the destination and its bytes"
@@ -263,6 +278,15 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
         "an evaluation names both the tab and the expression"
     );
     assert_eq!(
+        schema("browser.eval")["properties"]["max_bytes"]["maximum"],
+        1_048_576,
+        "browser.eval allows an explicit value retrieval up to the same 1 MiB ceiling as the evaluation"
+    );
+    assert_eq!(
+        schema("browser.eval")["properties"]["max_bytes"]["minimum"],
+        1
+    );
+    assert_eq!(
         schema("browser.click")["required"],
         json!(["selector"]),
         "a click names the selector it clicks; target and button are optional"
@@ -300,6 +324,16 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
     );
     assert_eq!(schema("browser.type")["additionalProperties"], false);
     assert_eq!(schema("browser.screenshot")["required"], json!(["target"]));
+    assert_eq!(
+        schema("browser.screenshot")["properties"]["full"]["type"],
+        "boolean",
+        "full is the explicit opt-in to a larger image"
+    );
+    assert_eq!(
+        schema("browser.screenshot")["properties"]["format"]["enum"],
+        json!(["image", "json"]),
+        "the image block is the default; json is the non-vision fallback"
+    );
     assert_eq!(schema("browser.close")["required"], json!(["target"]));
     assert_eq!(
         schema("browser.list")["properties"],
@@ -355,11 +389,30 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
         "shell is the explicit opt-in to shell parsing"
     );
     assert_eq!(
+        schema("runs.exec")["properties"]["max_output_bytes"]["maximum"],
+        1_048_576,
+        "runs.exec allows an explicit retrieval up to the 1 MiB safe ceiling"
+    );
+    assert_eq!(
+        schema("runs.exec")["properties"]["max_output_bytes"]["minimum"],
+        1
+    );
+    assert_eq!(
         schema("runs.list")["properties"]["limit"]["maximum"],
         runs::MAX_LIST_LIMIT,
         "the schema states the history list's cap"
     );
     assert_eq!(schema("runs.get")["required"], json!(["id"]));
+    assert_eq!(
+        schema("screen.capture")["properties"]["full"]["type"],
+        "boolean",
+        "screen.capture takes the same full opt-in as browser.screenshot"
+    );
+    assert_eq!(
+        schema("screen.capture")["properties"]["format"]["enum"],
+        json!(["image", "json"]),
+        "screen.capture takes the same non-vision fallback"
+    );
     assert_eq!(
         schema("state.get")["properties"],
         json!({}),
@@ -463,12 +516,7 @@ fn tool_names_of(reply: &Value) -> Vec<String> {
         .as_array()
         .unwrap_or_else(|| panic!("tools/list answers tools: {reply}"))
         .iter()
-        .map(|tool| {
-            tool["name"]
-                .as_str()
-                .expect("a tool name")
-                .to_owned()
-        })
+        .map(|tool| tool["name"].as_str().expect("a tool name").to_owned())
         .collect()
 }
 
@@ -526,11 +574,17 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
     assert_eq!(status, 200, "{clients}");
     assert_eq!(clients["v"], 1);
     assert_eq!(
-        clients["profiles"]["core"]["tools"].as_array().unwrap().len(),
+        clients["profiles"]["core"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
         38
     );
     assert_eq!(
-        clients["profiles"]["full"]["tools"].as_array().unwrap().len(),
+        clients["profiles"]["full"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
         22
     );
     let install = clients["clients"]
@@ -539,7 +593,10 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
         .iter()
         .find(|row| row["client_key"] == "install")
         .expect("the install credential row");
-    assert_eq!(install["connected"], true, "the live /mcp session is connected");
+    assert_eq!(
+        install["connected"], true,
+        "the live /mcp session is connected"
+    );
     assert_eq!(install["client"]["name"], "device-test");
     assert_eq!(install["client"]["version"], "0.1.0");
     assert_eq!(install["label"], "device-test 0.1.0");
@@ -548,7 +605,10 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
 
     // Default core on the wire.
     let message = message_json(client.request("tools/list", json!({})).await).await;
-    assert_eq!(tool_names_of(&message), expected_profile_tools(AiProfile::Core));
+    assert_eq!(
+        tool_names_of(&message),
+        expected_profile_tools(AiProfile::Core)
+    );
 
     // Opt in to full through the local Access route: the same live session's next tools/list is
     // the full profile (core + management), still without txn.* or browser.cast.
@@ -559,7 +619,10 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
     )
     .await;
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer, json!({ "client_key": "install", "tools_profile": "full" }));
+    assert_eq!(
+        answer,
+        json!({ "client_key": "install", "tools_profile": "full" })
+    );
     let message = message_json(client.request("tools/list", json!({})).await).await;
     let full = tool_names_of(&message);
     assert_eq!(full, expected_profile_tools(AiProfile::Full));
@@ -575,15 +638,16 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
         "host.restart",
         "browser.shutdown",
     ] {
-        assert!(full.iter().any(|name| name == expected), "full advertises {expected}: {full:?}");
+        assert!(
+            full.iter().any(|name| name == expected),
+            "full advertises {expected}: {full:?}"
+        );
     }
-    for hidden in [
-        "txn.begin",
-        "txn.commit",
-        "txn.abort",
-        "browser.cast",
-    ] {
-        assert!(!full.iter().any(|name| name == hidden), "{hidden} is never advertised");
+    for hidden in ["txn.begin", "txn.commit", "txn.abort", "browser.cast"] {
+        assert!(
+            !full.iter().any(|name| name == hidden),
+            "{hidden} is never advertised"
+        );
     }
     // The change is reflected in the Access read and persisted for the install credential.
     let (_, clients) = access_get(&base, "/api/local/clients").await;
@@ -605,7 +669,10 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
     .await;
     assert_eq!(status, 200, "{answer}");
     let message = message_json(client.request("tools/list", json!({})).await).await;
-    assert_eq!(tool_names_of(&message), expected_profile_tools(AiProfile::Core));
+    assert_eq!(
+        tool_names_of(&message),
+        expected_profile_tools(AiProfile::Core)
+    );
 }
 
 #[tokio::test]
@@ -625,7 +692,10 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
 
     // A fleet token on a `/mcp/all` target gets the token record's profile (default core).
     let reply = server.handle(&request, fleet).await;
-    assert_eq!(tool_names_of(&reply), expected_profile_tools(AiProfile::Core));
+    assert_eq!(
+        tool_names_of(&reply),
+        expected_profile_tools(AiProfile::Core)
+    );
 
     // Opt the token record in to full: core + management, never txn.* or browser.cast.
     let planned = server
@@ -668,7 +738,11 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
     // console token (a holder without a fleet caller identity) are not profile-filtered, so the
     // internal txn.* machinery and browser.cast stay available where legacy callers need them.
     let page = tool_names_of(&server.handle(&request, Caller::Panel).await);
-    assert_eq!(page.len(), 64, "the page bridge catalogue is the whole registry");
+    assert_eq!(
+        page.len(),
+        64,
+        "the page bridge catalogue is the whole registry"
+    );
     assert!(page.iter().any(|name| name == "txn.begin"));
     assert!(page.iter().any(|name| name == "browser.cast"));
     let legacy = Caller::Console {
@@ -679,7 +753,11 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
         trace: None,
     };
     let legacy_names = tool_names_of(&server.handle(&request, legacy).await);
-    assert_eq!(legacy_names.len(), 64, "legacy tokens keep the legacy catalogue");
+    assert_eq!(
+        legacy_names.len(),
+        64,
+        "legacy tokens keep the legacy catalogue"
+    );
     assert!(legacy_names.iter().any(|name| name == "txn.begin"));
 }
 
@@ -917,7 +995,7 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
     let pairs: [(&str, Required); 57] = [
         (
             "files.read",
-            Required::new(&["path"], &["root", "encoding"]),
+            Required::new(&["path"], &["root", "encoding", "cursor", "max_bytes"]),
         ),
         (
             "files.write",
@@ -973,7 +1051,7 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
         ("browser.navigate", Required::new(&["target", "url"], &[])),
         (
             "browser.eval",
-            Required::new(&["target", "expression"], &[]),
+            Required::new(&["target", "expression"], &["max_bytes"]),
         ),
         (
             "browser.click",
@@ -983,7 +1061,10 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
             "browser.type",
             Required::new(&["selector", "text"], &["target", "submit"]),
         ),
-        ("browser.screenshot", Required::new(&["target"], &[])),
+        (
+            "browser.screenshot",
+            Required::new(&["target"], &["full", "format"]),
+        ),
         ("browser.cast", Required::new(&["target"], &[])),
         ("browser.close", Required::new(&["target"], &[])),
         ("browser.shutdown", Required::new(&[], &[])),
@@ -1022,6 +1103,7 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
                     "env",
                     "idempotency_key",
                     "wait",
+                    "max_output_bytes",
                 ],
             ),
         ),
@@ -1035,7 +1117,7 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
         ),
         ("host.facts", Required::new(&[], &[])),
         ("host.restart", Required::new(&[], &[])),
-        ("screen.capture", Required::new(&[], &[])),
+        ("screen.capture", Required::new(&[], &["full", "format"])),
         ("state.get", Required::new(&[], &[])),
         ("journal.get", Required::new(&["traces"], &[])),
         ("journal.read", Required::new(&["limit"], &["before_seq"])),

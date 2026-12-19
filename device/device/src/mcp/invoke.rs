@@ -6,13 +6,14 @@
 use serde_json::{Map, Value};
 use summrise_core::{ClientAttribution, Holder, TaskId};
 
+use super::media::{self, CapabilityAnswer, Shaping};
 use super::{DeviceServer, ToolError};
 
 impl DeviceServer {
     pub(super) async fn invoke(
         &self,
         name: &str,
-        arguments: Map<String, Value>,
+        mut arguments: Map<String, Value>,
         holder: &Holder,
         session: Option<String>,
         work_session: Option<String>,
@@ -21,11 +22,21 @@ impl DeviceServer {
         trace: &str,
         subject: Option<&Value>,
         control: Option<&crate::remote::CallControl>,
-    ) -> Result<String, ToolError> {
+    ) -> Result<CapabilityAnswer, ToolError> {
         // **A CAPABILITY THAT DECLARES ITSELF IS ROUTED BY ITS MODULE (round 15).** The
         // declaration in `summrise_core::capabilities` is the one list; a capability that migrated
         // is dispatched here, before the legacy table, so its tools leave that table as they move.
-        if crate::capabilities::owns(name) {
+        //
+        // Media/caps arguments (`full`, `format`, `max_bytes`, `max_output_bytes`, `files.read`'s
+        // `cursor`) are taken out before the capability parses its own arguments, so no capability
+        // implementation changes shape; the same values shape the answer after it returns.
+        let owned = crate::capabilities::owns(name);
+        let shaping = if owned {
+            media::take_shaping(name, &mut arguments)?
+        } else {
+            Shaping::None
+        };
+        let result = if owned {
             let bus = self.bus();
             let ctx = crate::capabilities::Ctx {
                 holder: holder.clone(),
@@ -55,9 +66,11 @@ impl DeviceServer {
                 release_version: &self.release.version,
                 control,
             };
-            return crate::capabilities::call(name, arguments, &ctx).await;
-        }
-        self.dispatch_plugin(name, arguments).await
+            crate::capabilities::call(name, arguments, &ctx).await
+        } else {
+            self.dispatch_plugin(name, arguments).await
+        };
+        media::shape(name, shaping, result)
     }
 
     async fn dispatch_plugin(

@@ -47,6 +47,7 @@ mod dispatch;
 mod door;
 mod finish;
 mod invoke;
+mod media;
 mod operator;
 mod refusal;
 mod registry;

@@ -14,15 +14,25 @@ pub const CAPABILITY: Capability = Capability {
     tools: &[ToolDef {
         name: "screen.capture",
         destructive: false,
-        description: "Capture the logged-in user's screen as a PNG through the per-user helper. A session that is locked, disconnected, or has no helper running is refused with a sentence; a desktop nobody is looking at is not a picture.",
-        schema: Some(empty_schema),
+        description: "Capture the logged-in user's screen as a PNG image content block through the per-user helper, plus a small JSON metadata block with mime, bytes and dimensions; the default AI-facing image is capped at 512 KiB and 1280 px on the longest side, `full: true` allows up to 8 MiB and 4096 px, and `format: \"json\"` returns the base64 PNG as a JSON text block for non-vision clients. A session that is locked, disconnected, or has no helper running is refused with a sentence; a desktop nobody is looking at is not a picture.",
+        schema: Some(capture_schema),
     }],
 };
 
-fn empty_schema() -> Value {
+fn capture_schema() -> Value {
     json!({
         "type": "object",
-        "properties": {},
+        "properties": {
+            "full": {
+                "type": "boolean",
+                "description": "Opt into the larger capture: up to 8 MiB and 4096 px on the longest side instead of the default 512 KiB / 1280 px. Defaults to false."
+            },
+            "format": {
+                "type": "string",
+                "enum": ["image", "json"],
+                "description": "The answer shape. image (the default) returns an MCP image content block plus a JSON metadata block (no base64 in model text); json returns the base64 PNG inside a single JSON text block for non-vision clients."
+            }
+        },
         "additionalProperties": false
     })
 }

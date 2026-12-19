@@ -10,6 +10,7 @@ use summrise_core::{RowKind, SessionRef, TaskId, TxnId};
 use super::action_card::CardFinish;
 use super::audit_summary::EndLineFacts;
 use super::call::{refusal_facts, CallAudit};
+use super::media::CapabilityAnswer;
 use super::refusal::{RefusalKey, RefusalRecord};
 use super::task_lifecycle::{bind_current, clear_current};
 use super::{
@@ -23,7 +24,7 @@ impl DeviceServer {
     pub(super) async fn finish_invocation(
         &self,
         audit: &CallAudit<'_>,
-        mut result: Result<String, ToolError>,
+        result: Result<CapabilityAnswer, ToolError>,
         session: Option<&str>,
         resolution: &TxnResolution,
         admitted: &Option<TxnId>,
@@ -43,6 +44,14 @@ impl DeviceServer {
         } = *audit;
         let now_ms = crate::http::now_ms();
         let duration_ms = now_ms.saturating_sub(started_ms).max(0) as u64;
+        // Media/caps shaping has already produced the content blocks (if any) and the text the
+        // audit/cards read; the rest of the finish path sees the same `Result<String, ToolError>`
+        // it always has.
+        let (mut result, answer_content): (Result<String, ToolError>, Option<Vec<ContentBlock>>) =
+            match result {
+                Ok(answer) => (Ok(answer.text), answer.content),
+                Err(error) => (Err(error), None),
+            };
         // F4/F3: a task-attributed terminal session is attached to its task before the call is
         // reported as a success. If the attach cannot happen (e.g. two concurrent creates raced
         // the per-task cap), the session is closed again and the call answers the task error;
@@ -337,8 +346,12 @@ impl DeviceServer {
                     },
                 );
                 let seq = self.publish_call_event("call.finished", trace, subject, payload);
+                let content = match answer_content {
+                    Some(blocks) => blocks,
+                    None => vec![ContentBlock::text(text)],
+                };
                 (
-                    Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
+                    Ok(CallToolResult::success(content)),
                     seq,
                 )
             }

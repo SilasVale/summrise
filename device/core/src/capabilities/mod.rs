@@ -24,6 +24,21 @@ pub mod task;
 pub mod terminal;
 pub mod txn;
 
+/// Default page for AI tool outputs that are capped (`files.read`, `runs.exec`, `terminal.read`,
+/// `browser.eval`), in bytes of output.
+pub const OUTPUT_CAP_BYTES: usize = 64 * 1024;
+/// The largest page an explicit output request may ask for, in bytes of output.
+pub const OUTPUT_MAX_BYTES: usize = 1024 * 1024;
+/// Default AI-facing image cap, in bytes of encoded PNG. The contract ceiling is ≤1 MiB; the
+/// default is 512 KiB so the base64 image block (~683 KiB) still fits a 1 MiB group MCP frame.
+pub const IMAGE_CAP_BYTES: usize = 512 * 1024;
+/// Full-opt-in AI-facing image cap, in bytes of encoded PNG (the browser capture ceiling).
+pub const IMAGE_FULL_BYTES: usize = 8 * 1024 * 1024;
+/// Default longest side of an AI-facing image, in pixels.
+pub const IMAGE_CAP_SIDE: u32 = 1280;
+/// Full-opt-in longest side of an AI-facing image, in pixels.
+pub const IMAGE_FULL_SIDE: u32 = 4096;
+
 /// The capabilities whose declarations live here, in registry order.
 pub const DECLARED: &[&crate::registry::Capability] = &[
     &files::CAPABILITY,

@@ -7,6 +7,7 @@ mod forward;
 mod helpers;
 mod holder;
 mod journal;
+mod media;
 mod misc;
 mod operator;
 mod plugins;

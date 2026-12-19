@@ -654,20 +654,93 @@ async fn browser_tools_round_trip_through_mcp() {
         "the opened tab is listed: {targets}"
     );
 
+    // The default screenshot answer is an MCP image content block plus a small JSON metadata
+    // block: base64 lives inside the image block, never as base64 JSON in the model text.
     let captured = client
         .call("browser.screenshot", json!({ "target": target }))
         .await;
-    let captured: Value = serde_json::from_str(text_of(&captured)).expect("shot is JSON");
-    assert_eq!(captured["format"], "png");
+    assert_eq!(captured["result"]["isError"], false, "{captured}");
+    let content = captured["result"]["content"]
+        .as_array()
+        .expect("the screenshot content is an array");
+    assert_eq!(
+        content.len(),
+        2,
+        "one image block plus one metadata block: {captured}"
+    );
+    assert_eq!(content[0]["type"], "image", "{captured}");
+    assert_eq!(content[0]["mimeType"], "image/png", "{captured}");
+    let data = content[0]["data"].as_str().expect("base64 image data");
     assert!(
-        captured["data"]
-            .as_str()
-            .is_some_and(|data| data.starts_with("iVBORw0KGgo")),
-        "the screenshot is base64 PNG"
+        data.starts_with("iVBORw0KGgo"),
+        "the image block carries base64 PNG"
+    );
+    let metadata_text = content[1]["text"]
+        .as_str()
+        .expect("the metadata block is text");
+    assert!(
+        metadata_text.len() < 1024 && !metadata_text.contains("iVBORw0KGgo"),
+        "the metadata block is small JSON with no base64: {metadata_text}"
+    );
+    let metadata: Value = serde_json::from_str(metadata_text).expect("metadata is JSON");
+    assert_eq!(metadata["mime"], "image/png", "{metadata}");
+    let png = BASE64.decode(data).expect("the image block is base64 PNG");
+    assert_eq!(
+        metadata["bytes"].as_u64(),
+        Some(png.len() as u64),
+        "bytes is the decoded PNG's length: {metadata}"
     );
     assert!(
-        captured["bytes"].as_u64().is_some_and(|bytes| bytes > 100),
-        "a real screenshot is more than 100 bytes: {captured}"
+        metadata["bytes"].as_u64().is_some_and(|bytes| bytes > 100),
+        "a real screenshot is more than 100 bytes: {metadata}"
+    );
+    let width = u32::from_be_bytes(png[16..20].try_into().expect("PNG width"));
+    let height = u32::from_be_bytes(png[20..24].try_into().expect("PNG height"));
+    assert_eq!(metadata["width"], width, "metadata names the PNG width");
+    assert_eq!(metadata["height"], height, "metadata names the PNG height");
+    assert!(
+        width <= 1280 && height <= 1280,
+        "the default AI-facing image is dimension-bounded: {width}x{height}"
+    );
+    assert!(
+        metadata["bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes <= 512 * 1024),
+        "the default AI-facing image is byte-bounded: {metadata}"
+    );
+    assert_eq!(metadata["full"], false, "{metadata}");
+    assert_eq!(
+        metadata["truncated"], false,
+        "a small screenshot is not cut: {metadata}"
+    );
+
+    // `format: "json"` is the non-vision fallback: one text block carrying the base64 JSON.
+    let fallback = client
+        .call(
+            "browser.screenshot",
+            json!({ "target": target, "format": "json" }),
+        )
+        .await;
+    assert_eq!(fallback["result"]["isError"], false, "{fallback}");
+    let fallback_content = fallback["result"]["content"]
+        .as_array()
+        .expect("the fallback content is an array");
+    assert_eq!(
+        fallback_content.len(),
+        1,
+        "format json is a single text block: {fallback}"
+    );
+    assert_eq!(fallback_content[0]["type"], "text", "{fallback}");
+    let body: Value =
+        serde_json::from_str(fallback_content[0]["text"].as_str().expect("JSON text"))
+            .expect("the fallback is JSON");
+    assert_eq!(body["format"], "png", "{body}");
+    assert_eq!(body["mime"], "image/png", "{body}");
+    assert!(
+        body["data"]
+            .as_str()
+            .is_some_and(|data| data.starts_with("iVBORw0KGgo")),
+        "the JSON fallback carries the base64 PNG: {body}"
     );
 
     let closed = client

@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use crate::capabilities::OUTPUT_MAX_BYTES;
 use crate::registry::{Capability, ToolDef};
 /// How long a run may take when the caller names no timeout, and the ceiling it may ask for.
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
@@ -24,7 +25,7 @@ pub const LIMITATION_SENTENCES: &[&str] = &[
 
 /// The manual entry, rendered into the guide beside the tool list.
 pub const GUIDE: &str = concat!(
-    "The runs capability runs one command and keeps its history. runs.exec takes an argv array (or a shell line with shell true), an optional cwd inside the files root, a timeout (default 60 s, at most 10 min) and up to 32 environment variables; stdout and stderr keep 1 MiB each, and a run that does not start or does not exit zero is a refusal naming why. runs.list returns the recent rows newest first (default 20, at most 100; output bodies are not stored, and the history keeps 10 000 rows per file), and runs.get returns one row by id. runs.exec also takes an optional idempotency_key (at most 128 bytes) that the executor confirms: a retry with the same key and an identical request returns the original run id without starting a second process, while reusing a key for a different request is refused. Set wait to false to accept a run and get its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. runs.status is read-only: it pages a live run's captured output by id with an optional byte cursor, and never starts, stops or mutates a run; a run whose terminal state cannot be confirmed is reported as unknown, never as success, and no exit code is invented.",
+    "The runs capability runs one command and keeps its history. runs.exec takes an argv array (or a shell line with shell true), an optional cwd inside the files root, a timeout (default 60 s, at most 10 min) and up to 32 environment variables; stdout and stderr keep 1 MiB each, and a run that does not start or does not exit zero is a refusal naming why. The runs.exec answer carries at most 64 KiB of stdout and stderr together by default; pass max_output_bytes (at most 1 MiB) to retrieve more, and a cut answer is marked truncated with a next hint. runs.list returns the recent rows newest first (default 20, at most 100; output bodies are not stored, and the history keeps 10 000 rows per file), and runs.get returns one row by id. runs.exec also takes an optional idempotency_key (at most 128 bytes) that the executor confirms: a retry with the same key and an identical request returns the original run id without starting a second process, while reusing a key for a different request is refused. Set wait to false to accept a run and get its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. runs.status is read-only: it pages a live run's captured output by id with an optional byte cursor, and never starts, stops or mutates a run; a run whose terminal state cannot be confirmed is reported as unknown, never as success, and no exit code is invented.",
     "\n\nClient limits: ",
     "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row. ",
     "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead. ",
@@ -44,7 +45,7 @@ pub const CAPABILITY: Capability = Capability {
             name: "runs.exec",
             destructive: true,
             description: concat!(
-                "Run a command once and return its captured output; command and args are an argv array with no shell unless shell is true. cwd must be inside the files root (where the process starts, not a jail), stdout and stderr keep 1 MiB each, timeout_ms defaults to 60 seconds and is at most 10 minutes, and env is at most 32 variables of 4 KiB each.",
+                "Run a command once and return its captured output; command and args are an argv array with no shell unless shell is true. cwd must be inside the files root (where the process starts, not a jail), stdout and stderr keep 1 MiB each, timeout_ms defaults to 60 seconds and is at most 10 minutes, and env is at most 32 variables of 4 KiB each. The answer carries at most 64 KiB of stdout and stderr together by default; pass max_output_bytes (at most 1 MiB) for more, and a cut answer is truncated with a next hint naming the larger request.",
                 "\n\nClient limits: ",
                 "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row. ",
                 "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead. ",
@@ -116,6 +117,12 @@ fn exec_schema() -> Value {
                 "wait": {
                     "type": "boolean",
                     "description": "When false, accept the run and return its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. Defaults to true."
+                },
+                "max_output_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": OUTPUT_MAX_BYTES,
+                    "description": format!("The most stdout and stderr bytes the answer carries together (default 65536). Values above {OUTPUT_MAX_BYTES} are refused; a larger request must be made when the run is executed.")
                 }
             },
             "required": ["command"],
@@ -233,6 +240,7 @@ mod tests {
                 "cwd",
                 "env",
                 "idempotency_key",
+                "max_output_bytes",
                 "shell",
                 "timeout_ms",
                 "wait",

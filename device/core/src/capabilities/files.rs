@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use crate::capabilities::{OUTPUT_CAP_BYTES, OUTPUT_MAX_BYTES};
 use crate::registry::{Capability, ToolDef};
 
 /// The manual entry, rendered into the guide beside the tool list.
@@ -10,8 +11,9 @@ The files capability works inside the device's files roots. Every path is relati
 (the default) or `shared` (only when the operator configured it); an absolute path, a `..` \
 component, or a symlink that resolves outside the root is refused. `files.write` does not create \
 missing parents: make one with `files.mkdir`. A read returns at most 1 MiB; ask for \
-`encoding: \"base64\"` when the file is not text. A directory with more than 1000 entries is \
-refused rather than truncated.";
+`encoding: \"base64\"` when the file is not text. A read page defaults to 64 KiB; pass `cursor` \
+(a raw byte offset) and `max_bytes` (at most 1 MiB) to page through a larger file. A directory \
+with more than 1000 entries is refused rather than truncated.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -21,7 +23,10 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "files.read",
             destructive: false,
-            description: "Read a file inside one of this machine's files roots: workspace by default, or shared when the operator configured it (the optional root argument).",
+            description: concat!(
+                "Read a file inside one of this machine's files roots: workspace by default, or shared when the operator configured it (the optional root argument). ",
+                "The answer is one page of at most 64 KiB by default; pass `cursor` (raw byte offset) and `max_bytes` (at most 1 MiB) to retrieve more, and a truncated page carries a small JSON metadata block with `truncated`, `cursor`, `next_cursor` and `next`."
+            ),
             schema: Some(read_schema),
         },
         ToolDef {
@@ -62,6 +67,17 @@ fn read_schema() -> Value {
                 "type": "string",
                 "enum": ["utf8", "base64"],
                 "description": "How to return the bytes. utf8 (the default) is the file's text and fails on a file that is not text; base64 returns the bytes encoded, for a file that is not text."
+            },
+            "cursor": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Raw byte offset to start this page at; defaults to 0. A truncated page's metadata block names the next offset in `next_cursor`."
+            },
+            "max_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": OUTPUT_MAX_BYTES,
+                "description": format!("The most output bytes this page returns (default {OUTPUT_CAP_BYTES}); for base64, the encoded string stays within this many bytes. Values above {OUTPUT_MAX_BYTES} are refused.")
             }
         },
         "required": ["path"],

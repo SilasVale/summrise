@@ -66,6 +66,11 @@ rmcp = { version = "=3.12.1", default-features = false, features = [
 # UTF-8, and the audited path is JSON-RPC frames, so the bytes travel encoded rather than as a second
 # protocol. The text mode stays the default; an operator who asks for base64 is asking for bytes.
 base64 = "0.22"
+# The AI-facing image cap: `browser.screenshot` and `screen.capture` answer with an MCP image
+# content block, and the default cap is enforced by decoding, bounding and re-encoding the PNG
+# when the capture is larger than the default dimensions or byte ceiling. The helper already
+# brings this exact `png` line; the device needs it to resize without adding a second image codec.
+png = "0.17"
 # The panel is rendered from the same Rust that owns its facts instead of being a second HTML file
 # to keep in step. `maud` escapes every interpolated value by construction.
 maud = "0.26"
