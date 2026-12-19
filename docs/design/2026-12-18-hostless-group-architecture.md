@@ -1,5 +1,6 @@
 # Hostless (decentralized) group architecture — approved design (2026-12-18)
 
+> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
 
 > **Status banner (2026-12-19).** This approved architecture remains the group base: the candidate
 > (Slices 1–5 plus M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` (local merge; not pushed,

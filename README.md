@@ -76,17 +76,18 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-19).** The **final UI/MCP direction** - Task API, lean AI profiles,
-approvals on the target local page, read-only observation, pause/takeover/handover, events and
-connections first-class (no polling or heartbeat), the Option D Chinese AI-operations page and
-Access - is **in progress on branch `final-ui-mcp`; not merged to `main`, not pushed, not released
-or verified; `v2.2.0` untouched**. Its contract home is
-[`docs/design/2026-12-18-mcp-api.md`](docs/design/2026-12-18-mcp-api.md); its draft acceptance
-checklist [`docs/design/2026-12-19-final-ui-mcp-acceptance.md`](docs/design/2026-12-19-final-ui-mcp-acceptance.md)
-has all rows `NOT RUN — verification pending`. The **hostless group candidate** was merged into
-`main` at `5ef77ce9` on 2026-12-19 (local merge; not pushed, not released or deployed). The
-published `v2.2.0` canary keeps its host-based group; its remote MCP through the `vm2` hub has been
-unreliable since the 2026-12-18 incident. See [Release](docs/RELEASE.md) and
+**Where it stands (2026-12-19, after the operator-directed 2.2.1 canary).** The **final UI/MCP
+direction** - Task API, lean AI profiles, approvals on the target local page, read-only
+observation, pause/takeover/handover, events and connections first-class (no polling or
+heartbeat), the Option D Chinese AI-operations page and Access - is shipped in the `v2.2.1`
+canary: release commit `339c84de` with tag `v2.2.1`, release `489217009`. The hostless group base
+merged at `5ef77ce9` is included, but the hostless migration/cutover (R-2/S5) was **not**
+executed and vm2 stays in legacy host mode until the operator's hostless flag day. `v2.2.0`
+remains in history with its mirror/assets for rollback. The final UI/MCP contract home is
+[`docs/design/2026-12-18-mcp-api.md`](docs/design/2026-12-18-mcp-api.md). Acceptance in
+[`docs/design/2026-12-19-final-ui-mcp-acceptance.md`](docs/design/2026-12-19-final-ui-mcp-acceptance.md)
+remains **PARTIAL / NOT RELEASABLE**; local rows are `PASS`/`PARTIAL`, `R-1`..`R-6` are NOT RUN,
+and the canary did not re-verify any row. See [Release](docs/RELEASE.md) and
 [Quick start](docs/QUICKSTART.md).
 
 ## Docs
@@ -94,10 +95,10 @@ unreliable since the 2026-12-18 incident. See [Release](docs/RELEASE.md) and
 - **[Quick start](docs/QUICKSTART.md)** - install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** - what it is, the Task/Call model, the AI-operations page and the design rules.
 - **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** - Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
-- **[Final acceptance checklist (draft, NOT RUN)](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** - 36 rows, all `NOT RUN — verification pending`.
+- **[Final acceptance checklist (closeout; PARTIAL / NOT RELEASABLE)](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** - 36 rows: local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; the 2.2.1 canary did not re-verify any row.
 - **[Architecture](docs/ARCHITECTURE.md)** - the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** - build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** - published 2.2.0 canary, merged-but-unreleased hostless candidate, final UI/MCP in progress.
+- **[Release](docs/RELEASE.md)** - 2.2.1 canary record (plus 2.2.0 history), hostless cutover not executed, acceptance boundary.
 - **[All documentation](docs/README.md)** - every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 

@@ -1,6 +1,6 @@
 # Release status
 
-> **Current as of 2026-12-19, after the hostless candidate closeout and its local fast-forward merge into `main`, and after the final UI/MCP candidate's local fast-forward merge into `main` (final code commit `211a5973`; candidate HEAD before docs commit `d4eef5d6` (clippy-clean lint-only on top of `d00589e1`/`affa17ea`; functional code commit `211a5973`); docs closeout = this commit; commit chain after `1984cbb2`: `32fc629f` fmt, `b9c5f29e` test rotation, `211a5973` short terminal-page UTF-8 fix, `d00589e1` monolith baseline, `affa17ea` test-only clippy cleanup, `d4eef5d6` workspace clippy-clean (lint-only), `affa17ea` test-only clippy cleanup, `d4eef5d6` workspace clippy-clean (lint-only) (`final_e2e`/`observe_group` helpers), `d4eef5d6` workspace clippy-clean (lint-only); `main` == `final-ui-mcp` HEAD (this commit); not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched).** This page replaces the 1,500-line 2.1.0/M6
+> **Current as of 2026-12-19, after the operator-directed `v2.2.1` canary release and its deployment to vm2 and the Windows canary devices:** the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`) was published `2026-12-19T16:09:35Z` as a prerelease (22 assets, unsigned R1/D2; installer run `50503721956`); the mirror and canary pointer were advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes; the 2.2.0 mirror/assets remain for rollback); source-SHA CI run `50501261985` and the installer lane are the release gates; the vm2 hub/broker/relay run 2.2.1 in legacy host mode (`https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; hub state 2.2.0→2.2.1) and 9VH/84T were updated to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200); the hostless migration/cutover (R-2/S5) was **not** executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`…`R-6` NOT RUN; the canary publication did not re-verify any acceptance row); functional final code is `211a5973`, candidate HEAD `d4eef5d6` (clippy-clean lint-only; local full gate 2717 passed / 0 failed / 1 ignored, not rerun after `d4eef5d6`); `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history. This page replaces the 1,500-line 2.1.0/M6
 > release manual that lived here; the old manual (and `RELEASE-FINALIZE.md`, the release notes and
 > the M6 deploy runbooks) is in git history only and must not be run as the 2.2.0 procedure.
 
@@ -9,10 +9,9 @@
 | Stream | State |
 |---|---|
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
-| **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. `main` is ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs. |
-| **2.2.1 / hostless candidate** (merged to `main`) | **Merged to `main` 2026-12-19 at `5ef77ce9` (local fast-forward; not pushed) — not released, not deployed, no tag/version chosen.** Implements the approved hostless (decentralized) group design in Slices 1–5 plus the MCP usability/reliability incident work (M1–M8) and O8/O9/O10. Independent slice verdicts are recorded (Slice 1 SIGN OFF, Slice 2 APPROVE, Slice 3 APPROVE, Slice 5 APPROVE at `5ef77ce9`), Lead closeout gates are logged in `/mnt/build/lanes24/lf-evidence/hostless-design/integration/`, and the merge/gate table is in `release-checklist.md` (Closeout). Closeout fixes after the first reviews: `e76792ba` (QUIC idle 900 s → 30 s while keeping the 10 s keep-alive; fixes an M5 drill regression from `357d070f`), `5ef77ce9` (`mcp_hub` M1 HTTP-200 expectations), `adcd7c9e` (console-logic stamp after rustfmt). Still required before release: the real test-group pilot, a real-browser hostless joined-group run, Windows lifecycle/upgrade, M1–M8/S5 acceptance and operator sign-off (`docs/design/2026-12-18-hostless-acceptance-checklist.md`). The running 2.2.0 canary and `v2.2.0` tag/mirror/pointer stay untouched; **live 2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not being changed further** (incident: `2.2.1-mcp-ux/vm2-route-lookup-incident.md`). |
-| **Final UI/MCP candidate** (branch `final-ui-mcp`, on top of `main` `13eac27c`; final code commit `211a5973`; candidate HEAD before docs commit `d4eef5d6` (clippy-clean lint-only on top of `d00589e1`/`affa17ea`; functional code commit `211a5973`); docs closeout = this commit) | **Local fast-forward merge complete: `main` == `final-ui-mcp` HEAD (this commit).** `origin/main` `6af122a3` and `v2.2.0` (`b4bf79e1`) untouched; **not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy; not verified as a release.** Contract home: [`docs/design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (D11; adopted `affa75ac`; task core `e71df8a3`); decisions: `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md` (D1–D11). One-shot final scope implemented — Task API + connection/holder-current binding + auto ad-hoc task, `browser.click`/`browser.type` (64 tools), lean AI profiles (38 core / 22 full-only / 4 internal; internal `txn.*`/`browser.cast` never advertised and refused at call time on AI doors), image blocks/caps and `/mcp/all` 1 MiB frame ceilings, events/connections first-class (no polling; `ai_detached`; `observe.follow`; page presence from `/events`), layered interruption (immediate cancel, explicit lifecycle, resume, 30-min idle expiry as last-resort cleanup + capacity eviction), approvals on the target local page, read-only observation, pause/takeover/handover, AI clients/profile/policy/tokens Access UI, and the Option D Chinese AI-operations page. Evidence: `final_e2e` 5/5 (`cbf454bf`), real-device page local/access/c1 PASS (`b2207c32`, `gates/page-real/real-gate-report.json`), media `76e0aaf8`/`f9ff50f6`, observe `05c86bac`/`453ac384`, operator `4d7f3639`/`cb0a3659`/`244c5aea`, fix-round reviews up to task-core/operator m5, observe m3 SIGN-OFF, plane m2/m3 F1/F2 fixed (final verdict pending), docs gates `gates/docs-final/`; clean-tree gate at candidate HEAD `d4eef5d6`: `gates/final-gate/device-full-clippy.log` — `FINAL_GATE_EXIT=0`, END 17:39:26, **2717 passed / 0 failed / 1 ignored** (previous gate at functional code `211a5973`: `gates/final-gate/device-full-final.log` — `FINAL_GATE_EXIT=0`, END 17:08:29, **2717 passed / 0 failed / 1 ignored**; ignored = `forward_wire` real-sshd case with its own CI step; `device-full-32fc629f-prefix.log` was the earlier pre-rotation 5/1 + 3/1 run); clippy clean (`d4eef5d6`: 62→0, `clippy-after-fix.log`; post-fix `check-fast-final.log`); reviews task-core/operator **m6 SIGN-OFF**, plane **m3 SIGN-OFF**, observe **m3 SIGN-OFF** (signed at functional code `211a5973`; `d4eef5d6` is lint-only/non-behavioral and revalidated by the clean-tree gate). **Monolith ratchet re-baseline (honest note):** `d00589e1` applies the same one-time candidate-tip baseline precedent as the hostless baseline to `monolith-ratchet.txt`: caller.rs 2010→2380 (measured 2372), hostless/node.rs 6560→6600 (6598), terminal.rs 200→210 (201), main.rs 188→190 (190); new mcp/call.rs 1720 (1711), mcp/operator.rs 2280 (2274), observe/mod.rs 1970 (1963). `check-monolith-ratchet.py` is green; splitting those below 1500 is a tracked follow-up, not a release gate. Acceptance [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md): rows carry verdicts + evidence (local `PASS`/`PARTIAL`; `[R]` rows `NOT RUN — separate gate`; overall **PARTIAL / NOT RELEASABLE**). **Not released.** Separate gates remain: Windows lifecycle, real 3-member test-group pilot + `Local` cutover, real DSH/work client, real joined-group browser leg, pure-cold/resource evidence, operator visual/a11y sign-off and release/version decision; hostless M1–M8/S5/pilot gates remain separate. |
-| **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.0 (D3). |
+| **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. At the close of the 2.2.0 canary, `main` was ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs; the canary pointer was later advanced to 2.2.1 (D3, 2026-12-19) and the 2.2.0 mirror/assets remain for rollback. |
+| **2.2.1 canary** (tag `v2.2.1` = `339c84de`; release commit; docs closeout follows on `main`) | **Published 2026-12-19 under explicit operator instruction (full release including pointer and devices; prerelease, unsigned R1/D2).** Source release commit `339c84de72b96672b225f8681e265ea492c5650a` (pushed to `main`); annotated tag `v2.2.1` moved to that SHA; GitHub release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`), installer run `50503721956`; **22 assets** staged/verified byte-for-byte; mirror `/installers/releases/v2.2.1/canary/` populated and canary pointer advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes); the 2.2.0 mirror/assets remain for rollback. **Scope:** 152 commits since `v2.2.0` — the hostless-group base merged at `5ef77ce9` (Slices 1–5 + M1–M8/O8/O9/O10; migration/cutover **not executed**) and the final UI/MCP direction (Task API, 38 core / 22 full-only / 4 internal tools, approvals, observation, pause/takeover/handback/end, Option D Chinese AI-operations page), plus CI/test fixes `472d781d`, `f6e2566e`, `1ebaf47a`, `d5324061`, `042cbb7e`, `339c84de` on top of functional final code `211a5973` and docs closeout `4256da66`. **Verification:** source-SHA CI run `50501261985` and the installer lane are the release gates; the local full gate at candidate HEAD `d4eef5d6` was 2717 passed / 0 failed / 1 ignored and was not rerun after it. **Deployment:** vm2 hub/broker/relay upgraded to 2.2.1 in legacy host mode (`https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; legacy group host endpoint serving, member presence `online:false` after 2.2.1 (see residuals); hub state 2.2.0→2.2.1); Windows canary devices 9VH and 84T updated from 2.2.0 to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200). **Acceptance remains PARTIAL / NOT RELEASABLE** (`R-1`…`R-6` NOT RUN; hostless M1–M8/S5 and 2.2.0-era canary acceptance remain release/flag-day gates). See the 2.2.1 canary record below. |
+| **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.1 (D3) and the 2.2.0 mirror/assets remain for rollback. |
 
 ### 2.2.0 canary record (2026-12-18)
 
@@ -69,7 +68,83 @@
   Next architecture direction chosen by the operator: fully hostless/decentralized group, starting
   with design + independent review (not a host migration).
 
-### 2.2.1 / hostless candidate (branch `mcp-ux`, 2026-12-18/19 — merged to `main`, not released)
+### 2.2.1 canary record (2026-12-19)
+
+- **Release and pointer:** published release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`) at
+  `2026-12-19T16:09:35Z` as a prerelease under the operator's explicit instruction for the full
+  release including pointer and devices; source release commit `339c84de72b96672b225f8681e265ea492c5650a` (pushed to `main`) with
+  annotated tag `v2.2.1` moved to that SHA; installer workflow run `50503721956`; **22
+  assets** staged and verified byte-for-byte (`/mnt/build/lanes24/lf-evidence/2.2.1-release/`);
+  R1 unsigned exception (D2) accepted (Ed25519 artifact sidecars and a signed release document, no
+  Authenticode signature; Windows may show "Unknown publisher"). The mirror
+  `/installers/releases/v2.2.1/canary/` was populated and the canary update pointer advanced from
+  2.2.0 (`0f4b9231f17500f42c0958156d6909fc9f7a59f6d02c72bf2c9b6f444fd7dd22`, 602 bytes) to 2.2.1
+  (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes); the 2.2.0 mirror and assets remain
+  for rollback.
+- **Scope and CI history:** 152 commits since `v2.2.0` — the hostless-group base merged to `main`
+  at `5ef77ce9` (Slices 1–5 + M1–M8/O8/O9/O10), the final UI/MCP direction (Task API; 64-tool
+  registry with 38 core / 22 full-only / 4 internal tools; approvals; observation;
+  pause/takeover/handback/end; Option D Chinese AI-operations page), and CI/test fixes `472d781d`,
+  `f6e2566e`, `1ebaf47a`, `042cbb7e`, `339c84de` after functional final code `211a5973` and docs
+  closeout `4256da66`. CI history on 2026-12-19: run `50490039609` (`4256da66`) failed on 6
+  POSIX-shell operator tests and 3 observe parallel races on Windows plus 3 Linux
+  browser/terminal/observe flakes; `472d781d` made device suites single-threaded and gated the 6
+  POSIX operator tests `#[cfg(unix)]`; run `50492825969` (`472d781d`) failed on the Linux
+  terminal-cancel shell-startup race and the Windows lifecycle MCP expectations; `f6e2566e`
+  drained shell startup output before the cancellable wait and `1ebaf47a` drove the Windows
+  lifecycle MCP round trips through the Task API (core 38 names, `task.begin` + bare calls, seeded
+  empty approval policy; Windows launch test compile check exit 0); run `50495874628` (`1ebaf47a`)
+  failed on (a) the Windows lifecycle `mcp_files` audit line count (9 lines because disconnect
+  appends `task.detached`; fixed by filtering `begin`/`end` pairs in `042cbb7e`) and (b) the Linux
+  ignored `forward_wire` `task.end` receipt asserting a nonexistent `outcome` (fixed by
+  `d5324061`); `042cbb7e` finished the Windows lifecycle Task API round trips — the browser lane
+  stays on the default core profile, asserts `browser.screenshot` from the media-capped
+  `image/png` base64 block, and stops Chrome through the local page's raw door
+  `POST /api/local/mcp` with `txn.begin` → `browser.shutdown` → `txn.commit` (task-bound AI
+  shutdown is refused `task_session_mismatch` while machine startup pages exist). Run
+  `50498552366` (`042cbb7e`): the Windows lifecycle job passed every step; Linux unit tests passed
+  2382 / failed 1 on a real-Chrome race — clicking a just-closed target could connect to its stale
+  endpoint and receive CDP `WebSocket { message: "HTTP error: 500 Internal Server Error" }` instead
+  of `UnknownTarget`; `339c84de` re-lists briefly on a WebSocket connect error and answers
+  `UnknownTarget` once the target is gone (local actions suite 12 passed; the flaky test passed 6/6
+  in isolation; device clippy clean). Source-SHA CI run `50501261985` on `339c84de` passed all five jobs (completed
+  success 2026-12-19T15:15:16Z) and is the release verification gate; the local full gate at candidate HEAD `d4eef5d6` was 2717 passed / 0 failed /
+  1 ignored (`/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/final-gate/device-full-clippy.log`)
+  and was not rerun after `d4eef5d6`.
+- **vm2 deployment (legacy host mode):** installed `/opt/summrise-hub/summrise-device-2.2.1`
+  (sha256 `f4e827bda71bf01be95eb4968eb6032f6b2d0778d99817fa878df2291178bb24`),
+  `summrise-broker-2.2.1` and `summrise-relay-2.2.1`, with drop-in `50-group-host-2.2.1.conf`;
+  `https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; the legacy host group endpoint is serving (the hub is online; after both members updated to 2.2.1 `/api/group/status` reports `online 1 / total 3` with 9VH and 84T `online:false` and stale `last_seen_ms`, see residuals), and the hub state records
+  2.2.0→2.2.1. The hostless migration/cutover (R-2/S5) was **not** executed: vm2 stays in legacy
+  host mode and the hostless group path is not a released or verified capability.
+- **Windows canary devices:** 9VH (`DESKTOP-9VH92BJ`) and 84T (`DESKTOP-84T3LIN`) were on 2.2.0
+  and were updated to 2.2.1 after the pointer advance:
+  9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200.
+- **Known non-blocking residuals:** (a) after the 2.2.1 start the hub journal recorded one
+  `browser_pack.delivery` outcome `missing` with reason `Read-only file system (os error 30)`,
+  because the unit runs with `ProtectSystem=strict` and only `/var/lib/summrise-hub` is writable;
+  hub health and mesh are unaffected (the browser capability is on leaf devices). (b) 84T's first
+  update check at 16:12:16Z staged `versions\2.2.1` but its candidate probe hit the locked
+  `C:\ProgramData\Summrise\chrome-profile\...\Network\Cookies` of an active
+  `chrome-headless-shell`, so `current.txt` stayed 2.2.0; after stopping the Summrise headless
+  browser, moving `chrome-profile` to `C:\ProgramData\Summrise-hold\chrome-profile` and
+  restarting the device, the start check applied 2.2.1 at 16:24:55Z. Restoring the old profile via
+  the 2.2.1 mesh door requires a local-page approval and was not performed; the old profile is
+  preserved in the hold directory and 84T uses a fresh profile. The candidate probe copying the
+  whole data directory (browser profile and multi-GB workspace) is a follow-up. (c) after both
+  members updated to 2.2.1, `/api/group/status` reports `online 1 / total 3`: the hub is online
+  while 9VH and 84T are `online:false` with stale `last_seen_ms` (version fields still `2.0.50`);
+  in the 2.2.1 no-heartbeat model, with hostless presence/cutover not executed (`R-2`/S5), the
+  legacy host presence view is not refreshed by 2.2.1 members. Mesh state calls to both devices
+  and `/health` (`devices: 5`) work; group remote actions remain `R-2`..`R-6` NOT RUN. These are
+  canary residuals, not release blockers under the operator's partial-acceptance boundary.
+- **Acceptance boundary:** [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md)
+  remains **PARTIAL / NOT RELEASABLE** — the `[R]` rows `R-1`…`R-6` remain `NOT RUN`, and the
+  operator-directed canary publication did not re-run, re-verify or convert any acceptance row.
+  Hostless M1–M8/S5 and the 2.2.0-era canary acceptance remain release/flag-day gates; no claim is
+  made that `v2.2.1` is a stable or fully verified release.
+
+### 2.2.1 / hostless candidate (branch `mcp-ux`, 2026-12-18/19 — merged to `main`; shipped in the 2.2.1 canary; hostless cutover not executed)
 
 - **MCP usability incident (top priority).** The 2026-12-18 84T/work MCP failures have **two**
   causes that both have to be fixed: (1) transport/network — the 2.2.0 hub's per-call 3 s broker
@@ -101,18 +176,20 @@
   900 s → 30 s while keeping the 10 s keep-alive, so a restarted node is detected and the M5
   pin-write drill passes) and `5ef77ce9` (`mcp_hub` expectations aligned to the documented M1
   HTTP-200 shapes). See the Closeout section of `release-checklist.md`.
-- **Not yet done (release-blocking):** real-group pilot and `Local` cutover, real-browser
+- **Not yet done (flag-day release gates):** real-group pilot and `Local` cutover, real-browser
   joined-group run, Windows lifecycle/upgrade, pure-cold/low-load and 16-member/43 s-class runs,
-  M1–M8/S5 acceptance, operator decisions (version/tag, migration window, admin set, anchor
-  custody, rollback option, token re-mint, deployment/root actions), and the actual
-  install/cutover/canary acceptance. **Do not describe the hostless candidate as released or
-  deployed even though it is merged to `main`.**
-- **Live canary untouched.** `v2.2.0` = `b4bf79e1`, its release/mirror/pointer and the running
-  vm2/9VH/84T services are not modified by candidate work. The only live change after the 20:16
-  vm2 reboot was re-pointing the oracle forwarder target file at the hub's new UDP port `58151`
-  (`/home/ubuntu/hub_mesh_target.txt`); the canary workarounds (84T local broker, oracle
-  STUN/proxy, hub target file, work reverse tunnel) remain until a hostless flag day removes them
-  (`docs/operations/hostless-migration-runbook.md` §1/§4.7).
+  M1–M8/S5 acceptance, operator decisions (migration window, admin set, anchor custody, rollback
+  option, token re-mint, deployment/root actions), and the actual hostless install/cutover
+  acceptance. The code shipped in the 2.2.1 canary (`v2.2.1`), but the hostless migration/cutover
+  (R-2/S5) was **not** executed: vm2 stays in legacy host mode and the hostless group path is not
+  a released or verified capability.
+- **At candidate merge time the live canary was untouched.** `v2.2.0` = `b4bf79e1`, its
+  release/mirror and the running vm2/9VH/84T services were not modified by candidate work; the
+  only live change after the 20:16 vm2 reboot was re-pointing the oracle forwarder target file at
+  the hub's new UDP port `58151` (`/home/ubuntu/hub_mesh_target.txt`). The 2.2.1 canary record
+  above supersedes this state: the pointer and vm2/9VH/84T services moved to 2.2.1, while the
+  2.2.0 mirror/assets remain for rollback and the canary workarounds stay in place until a hostless
+  flag day removes them (`docs/operations/hostless-migration-runbook.md` §1/§4.7).
 
 The 2.2.0 canary boundaries are recorded in
 [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) and
@@ -123,7 +200,7 @@ the local `/mcp/all` gateway landed, legacy hub-entry runtime/page and its 19 st
 exemptions still present until retired, 2.1.0 held, and `console.saisi.online` kept only
 transitionally until the canary proves.
 
-The release asset shape is unchanged from 2.1.0: **8 roles / 22-asset** set.
+The release asset shape is unchanged from 2.1.0 through 2.2.1: **8 roles / 22-asset** set.
 
 ## Release tooling state (do not assume complete)
 
@@ -131,7 +208,7 @@ The release asset shape is unchanged from 2.1.0: **8 roles / 22-asset** set.
 `scripts/finalize-release.py`, `scripts/build-finalize-config.py`, `scripts/test-finalize-release.py`,
 `scripts/test-build-finalize-config.py`, the Rust `device/release/src/finalize_validate/**` module,
 the `summrise-stage finalize-check` subcommand, its CLI test and fixtures, and the finalize-config
-offline proof in `scripts/rehearse-release.sh`. The 2.2.0 release flow uses the staged 22-asset
+offline proof in `scripts/rehearse-release.sh`. The 2.2.0 and 2.2.1 release flows use the staged 22-asset
 bundle with `scripts/deploy/candidate-check.py`, `scripts/verify-release.py`,
 `scripts/deploy/mirror-pointer.py`, the GitHub API (release draft/publish) and the controlled
 mirror/pointer steps — not the retired finalizer. `scripts/stage-release-bundle.py` and
@@ -146,18 +223,22 @@ built `summrise-release`), `cargo test --manifest-path device/Cargo.toml -p summ
 all pass; `cargo fmt --check` is clean. `scripts/rehearse-release.sh` still needs `makensis` and a
 Linux build host, so it was not run in this pass. The 2.2.0 candidate was separately built, verified,
 published and deployed (release `487308970`, tag `v2.2.0`); the release and pointer evidence is in
-`/mnt/build/lanes24/lf-evidence/2.2.0-release/`. Canary acceptance itself is not complete; treat old
-commands as historical.
+`/mnt/build/lanes24/lf-evidence/2.2.0-release/`. The 2.2.1 canary was built and verified (installer
+run `50503721956`), published as release `489217009` on `2026-12-19T16:09:35Z` (tag
+`v2.2.1` = `339c84de`; 22 assets; unsigned R1/D2), and its mirror/pointer advanced
+(D3); evidence is in `/mnt/build/lanes24/lf-evidence/2.2.1-release/`. Acceptance itself is not
+complete; treat old commands as historical.
 
-**Signing exception (operator decision D2, 2026-12-18):** the Actions repository has
-`SUMMRISE_LAUNCHER_SEED` and `SUMMRISE_RELEASE_SEED` (Ed25519 sidecars) but no
-`WINDOWS_SIGNING_PFX` / `WINDOWS_SIGNING_PFX_PASSWORD`; `installer.yml` therefore builds an
-unsigned installer and payload. The operator explicitly declined a paid Authenticode certificate,
-did not pursue SignPath, and accepted an **unsigned GitHub release exception** under R1. This
-exception must be recorded in the release record; Windows may show "Unknown publisher" in
-SmartScreen. The operator also approved (D3) advancing the update pointer/mirror to 2.2.0 so
-existing 2.0.50/2.1.0 devices auto-update to the unsigned 2.2.0; the risk is accepted and must be
-recorded in the release and acceptance records.
+**Signing exception (operator decision D2, 2026-12-18; accepted again for the 2026-12-19 canary):**
+the Actions repository has `SUMMRISE_LAUNCHER_SEED` and `SUMMRISE_RELEASE_SEED` (Ed25519
+sidecars) but no `WINDOWS_SIGNING_PFX` / `WINDOWS_SIGNING_PFX_PASSWORD`; `installer.yml` therefore
+builds an unsigned installer and payload. The operator explicitly declined a paid Authenticode
+certificate, did not pursue SignPath, and accepted an **unsigned GitHub release exception** under
+R1 for 2.2.0 and again for the 2.2.1 canary. This exception must be recorded in the release
+record; Windows may show "Unknown publisher" in SmartScreen. The operator also approved (D3)
+advancing the update pointer/mirror to 2.2.0 on 2026-12-18 and to 2.2.1 on 2026-12-19 so existing
+canary devices auto-update to the unsigned builds; the risk is accepted and must be recorded in
+the release and acceptance records.
 
 ## What the 2.2.0 canary must prove first
 

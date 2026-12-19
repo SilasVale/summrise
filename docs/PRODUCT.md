@@ -9,19 +9,19 @@
 > decision D11); it amends the page/visual shape of those records while their local-first, no-login
 > and hostless group rules remain.
 >
-> **Where it stands (2026-12-19).** The **final UI/MCP direction** — the Task API, lean AI tool
-> profiles, approvals, read-only observation, pause/takeover/handover, the Option D Chinese
-> AI-operations page and Access — is **in progress on branch `final-ui-mcp`**. It is **not merged to
-> `main`, not pushed, not released, not deployed and not verified**; the acceptance checklist
-> `docs/design/2026-12-19-final-ui-mcp-acceptance.md` is a draft whose rows are all `NOT RUN —
-> verification pending`. The hostless (decentralized) group candidate (Slices 1–5 plus the M1–M8 /
-> O8/O9/O10 work) was merged into `main` at `5ef77ce9` on 2026-12-19 (local merge; **not pushed,
-> not released or deployed**). The published `v2.2.0` canary (`b4bf79e1`, mirror and update pointer)
-> and its host-based group are untouched; its remote MCP through the `vm2` hub has been unreliable
-> since the 2026-12-18 incident and is not a path to rely on. The live status is
-> `docs/design/2026-12-17-local-first-status.md`, the final design is
-> `docs/design/2026-12-18-mcp-api.md`, and `docs/RELEASE.md` carries the release record. Nothing
-> here claims a release is deployed or that a final-candidate gate has passed.
+> **Where it stands (2026-12-19, after the operator-directed 2.2.1 canary).** The **final UI/MCP
+> direction** — the Task API, lean AI tool profiles, approvals, read-only observation,
+> pause/takeover/handover, the Option D Chinese AI-operations page and Access — shipped in the
+> `v2.2.1` canary: release commit `339c84de` with tag `v2.2.1`, release `489217009`. The hostless
+> group base merged at `5ef77ce9` is included, but the hostless migration/cutover (R-2/S5) was
+> **not** executed, so vm2 stays in legacy host mode until the operator's hostless flag day. The
+> acceptance checklist `docs/design/2026-12-19-final-ui-mcp-acceptance.md` remains **PARTIAL / NOT
+> RELEASABLE**: local rows are `PASS`/`PARTIAL`, `R-1`..`R-6` are NOT RUN, and the canary did not
+> re-verify any row. `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history with its
+> mirror/assets for rollback. The live status is `docs/design/2026-12-17-local-first-status.md`,
+> the contract home is `docs/design/2026-12-18-mcp-api.md`, and `docs/RELEASE.md` carries the
+> release record. Nothing here claims that the hostless cutover ran or that a final-acceptance
+> row was re-verified.
 
 ## One sentence
 
@@ -356,12 +356,12 @@ one is a constraint on a change, not a mood.
 11. **Measured, not argued.** Contrast and type are a Rust test for the shared token contract; the
     local page's palette is measured by the independent a11y audit and the planned palette test
     (the earlier audit reported 0 contrast failures across its 18 states; the final D palette audit
-    and the token-contract extension are in progress). Landing is `scripts/layout-gate.mjs`. The
+    and the token-contract extension are recorded in the closeout evidence and acceptance checklist). Landing is `scripts/layout-gate.mjs`. The
     local page's real-browser proof is `device/console-page/web/scripts/gate-local.mjs`, run by
     `npm run gate:local` in CI's `console-web` job; the final AI-operations legs, the 1600×896
-    reference comparison and 20+ refreshed screenshots are in progress. The real-process
+    reference comparison and 20+ refreshed screenshots are recorded in the closeout evidence. The real-process
     `device/device/tests/group_e2e.rs` covers the group path, and the hostless acceptance record
-    (slice 5) is the group gate before the candidate is accepted. The old five-surface screenshot
+    (slice 5) remains a separate group gate (not executed; hostless cutover not executed). The old five-surface screenshot
     and legacy gate scripts are retired with the hub page and are not current proof; the fixture
     capture and earlier audit are baseline evidence only. A change that moves a page nobody meant
     to touch is a finding.
@@ -466,20 +466,21 @@ public listener.
 - `docs/design/2026-12-18-mcp-api.md` — the final MCP/UI design and contract home: Task language,
   Task API, events and connections, lean tool profiles, approvals, observation,
   pause/takeover/handover, the page direction and the delivery boundary.
-- `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the draft final acceptance checklist
-  (all rows `NOT RUN — verification pending`).
+- `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the closeout final acceptance checklist
+  (local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; overall PARTIAL / NOT RELEASABLE; the 2.2.1
+  canary did not re-verify any row).
 - `docs/design/2026-12-18-system-design.md` — the system consolidation and traceability.
 - `docs/design/2026-12-18-hostless-group-architecture.md` — the approved hostless architecture
   (operator decisions 2026-12-18): fenced group state, direct peer MCP, anchors and migration.
 - `docs/design/2026-12-17-local-first-group-architecture.md` — the local-first principles; its
   fixed-host parts are superseded by the 2026-12-18 design and its page/visual shape is amended by
   the final design.
-- `docs/design/2026-12-17-local-first-status.md` — the living handoff: what is landed, what is in
-  progress, open defects and the confirmed 2.2.0 canary boundaries.
+- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.1 canary record,
+  what is landed, open defects and the confirmed 2.2.0/2.2.1 canary boundaries.
 - `docs/CONNECT-MCP.md`, `docs/ARCHITECTURE.md`, `docs/mcp-endpoint.md`, `docs/QUICKSTART.md` —
   client contract, engineering map, door map and first-run guide.
-- `docs/RELEASE.md` — release truth: published 2.2.0 canary, hostless candidate merged but not
-  released, final UI/MCP in progress on `final-ui-mcp` (not merged/released).
+- `docs/RELEASE.md` — release truth: the operator-directed 2.2.1 canary (including the hostless
+  group base and final UI/MCP; hostless cutover not executed), plus 2.2.0 history for rollback.
 - `device/console-page/web/src/local/localRoutes.test.ts`, `device/console-page/web/src/local/LocalApp.test.tsx`
   and `device/console-page/web/src/local/local.css` — the page's route table, shell labels and
   visual system (source of truth; this file states the shape, not pixel values).

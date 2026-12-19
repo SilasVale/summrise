@@ -1,27 +1,29 @@
 # MCP doors and page channels
 
-**Status: final direction; candidate implemented on branch `final-ui-mcp`; local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD completed (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, not tagged, not released or verified; `v2.2.0` untouched.** The design home is
+**Status: final direction shipped in the operator-directed `v2.2.1` canary; functional code
+`211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
+`489217009`).** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
-[`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group candidate merged to `main` at `5ef77ce9`
-(not pushed, not released); the 2.2.0 canary keeps its earlier host-based group and its remote MCP
-through the `vm2` hub has been unreliable since the 2026-12-18 incident. Current state:
-[status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
-Landed on the branch so far: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
+[`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group base merged at `5ef77ce9` is included,
+but the hostless migration/cutover (R-2/S5) was **not** executed; vm2 stays in legacy host mode
+and `v2.2.0` (`b4bf79e1`) remains in history with its mirror/assets for rollback. Acceptance
+remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary did not re-verify any row).
+Current state: [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
+Shipped in the 2.2.1 canary: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
 (`31573057`, `4d7f3639`), profiles (`aa38e2de`, `0f3b2dec`), media/caps and AI-door shaping,
-transport ceilings and the internal-tool gate (`b85c6210`, `8f63eed1`, `76e0aaf8`); the remaining
-surfaces are landing. Nothing here is merged, released or verified.
+transport ceilings and the internal-tool gate (`b85c6210`, `8f63eed1`, `76e0aaf8`).
 
 ## Doors at a glance
 
 | Surface | Where | Credential | Reaches | Role / status |
 |---|---|---|---|---|
-| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session; Task API; AI-door media shaping/caps; core profile default, full profile via Access; final direction in progress |
-| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; AI-door media shaping with 1 MiB frame ceilings; final Task API in progress; hostless transport merged to `main`, not released |
+| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session; Task API; AI-door media shaping/caps; core profile default, full profile via Access; shipped in the 2.2.1 canary |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; AI-door media shaping with 1 MiB frame ceilings; final Task API and hostless transport in the 2.2.1 canary (cutover not executed) |
 | `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; never an AI endpoint; never auto-tasked; raw capability answers and legacy `txn` |
-| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; raw capability answers; hostless transport merged, not released |
+| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; raw capability answers; hostless transport in the 2.2.1 canary (cutover not executed) |
 | `GET /events` | local device, same-origin page | none (loopback + same-origin gate) | page's single live SSE channel | **page only**; task/call/approval/operator/handover/observation events; presence derived from active `/events` connections |
-| `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; observation committed (`b92ee814`), other channels in progress |
+| `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; observation and page channels shipped in the 2.2.1 canary |
 | `GET /api/group/observe?device=&task=&session=`, `GET /api/group/tasks?device=` | local page group surface | page caller + member/epoch check | remote read-only observation via `observe.follow`; one-shot task list fallback | **page only**; committed (`4f9ce13d`); no remote decisions |
 | `POST /mcp`, `POST /mcp/all`, `POST /mcp/:device` on a host listener | 2.2.0 host role (rollback/history only) | 2.2.0 credentials | 2.2.0 group | **retained only for 2.2.0 rollback/history**; hostless has no host listener or per-device route |
 | `mcp.saisi.online`, `console.saisi.online`, hub-entry `/mcp*` | old public edge | old grants/tokens | — | **retired**; transitional legacy hostnames only until the canary proves |
@@ -105,9 +107,7 @@ and hash from its own merged group state, epoch, explicit machine list, tool sco
 consent and expiry, then audits. No aggregate/router/relay authority sits in between. Stateless
 between calls: in-flight calls are cancelled on channel close, but there is no persistent
 connection to mark a between-call disconnect; `last_activity_ms`, idle TTL and explicit operator
-end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport
-merged to `main` (`5ef77ce9`) is not released; the final Task API and lean profiles on this door
-are final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release).
+end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport (merged at `5ef77ce9`) and the final Task API and lean profiles (`211a5973`, candidate HEAD `d4eef5d6`) are in the 2.2.1 canary (release commit `339c84de`); the hostless cutover was not executed and acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
 
 ## Page-only channels (never AI endpoints or tools)
 
@@ -121,7 +121,7 @@ are final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-onl
   /api/local/operator/calls/:trace/cancel`; `POST /api/local/operator/tasks/:task_id/takeover`;
   `POST /api/local/operator/tasks/:task_id/handback`; `POST
   /api/local/operator/tasks/:task_id/end`. Local page only; no remote/group route.
-- **Observation (committed: `b92ee814` local, `4f9ce13d` group; not verified):**
+- **Observation (shipped in the 2.2.1 canary: `b92ee814` local, `4f9ce13d` group):**
   `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE pushed by source events
   (terminal output notifier, existing-browser screencast frames, live-run watch, process
   journal; ≤2 fps coalesced, unchanged frames omitted) and
@@ -169,12 +169,12 @@ curl -sS -X POST http://127.0.0.1:<port>/mcp \
 
 The local page must load on `http://127.0.0.1:<port>/` with no retired public origin request, no
 sign-in and no public console; the page bridge and the AI-operations states are exercised by
-`npm run gate:local` in `device/console-page/web` (the final AI-operations legs and refreshed
-screenshots are in progress; the earlier baseline legs and the real-device leg are supporting
-evidence only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
+`npm run gate:local` in `device/console-page/web` (the final AI-operations legs and refreshed screenshots are recorded in the closeout
+acceptance checklist; the earlier baseline legs and the real-device leg are supporting evidence
+only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
 the page are in [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
-and are all `NOT RUN — verification pending`. Hostless M1–M8/S5, the real test-group pilot and the
-`Local` cutover are separate release gates.
+and are a closeout record (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall **PARTIAL / NOT RELEASABLE**; the 2.2.1 canary did not re-verify any row). Hostless M1–M8/S5, the real test-group pilot and the
+`Local` cutover are separate release gates; the hostless cutover (R-2/S5) was not executed.
 
 ## Legacy and retired
 

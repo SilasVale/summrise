@@ -1,5 +1,7 @@
 # Local-first page and self-hosted group: 2.2.0 acceptance checklist
 
+> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+
 > **2026-12-18 hostless candidate:** this is the 2.2.0 host-based canary checklist. The approved
 > hostless replacement has its own draft checklist,
 > [`2026-12-18-hostless-acceptance-checklist.md`](2026-12-18-hostless-acceptance-checklist.md), and

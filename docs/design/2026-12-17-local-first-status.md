@@ -1,11 +1,53 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-19 (hostless candidate merged to `main` at `5ef77ce9`; not pushed or
-released; final UI/MCP final code commit `211a5973` (candidate HEAD before this docs commit `d4eef5d6` — clippy-clean lint-only commit on top of `d00589e1`/`affa17ea`; functional code commit `211a5973`), docs closeout = this commit; the local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is complete — **`main` == `final-ui-mcp` HEAD (this commit)**; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; **not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy**; not verified as a release).**
+**Status as of 2026-12-19, after the operator-directed `v2.2.1` canary release: the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009`
+(`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`; 22 assets, unsigned R1/D2; installer run
+`50503721956`) and the mirror/pointer advance to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`,
+`602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes) are recorded below;
+source-SHA CI run `50501261985` (all five jobs passed, 2026-12-19T15:15:16Z) is the release gate. vm2 runs 2.2.1 in legacy host mode
+(`https://console.saisi.online/health`: `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`,
+`devices: 5`; legacy group host endpoint serving, member presence `online:false` after 2.2.1; see residuals) and 9VH/84T were updated to 2.2.1
+(9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200); the hostless migration/cutover (R-2/S5) was **not** executed.
+Functional final UI/MCP code is `211a5973` (candidate HEAD `d4eef5d6`, clippy-clean lint-only; local
+full gate 2717 passed / 0 failed / 1 ignored, not rerun after `d4eef5d6`). Acceptance remains
+**PARTIAL / NOT RELEASABLE**; `R-1`..`R-6` remain **NOT RUN** and the canary publication did not re-verify
+any acceptance row. `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history; its mirror/assets
+remain for rollback.**
 
-## Final UI/MCP candidate — handoff (2026-12-19 closeout)
+## Final UI/MCP candidate — handoff (2026-12-19 closeout; shipped in the v2.2.1 canary)
 
-**Where it is.** Branch `final-ui-mcp` at candidate HEAD `d4eef5d6` (workspace clippy-clean, lint-only/non-behavioral; includes `d00589e1` monolith baseline and `affa17ea` test-only clippy nits; functional code `211a5973`) (final code commit `211a5973`), docs closeout = this commit; the local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is complete — **`main` == `final-ui-mcp` HEAD (this commit)**; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; **not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy**, on top of `main` `13eac27c` (the hostless candidate `5ef77ce9` plus its closeout docs).
+**Where it is.** Final UI/MCP code `211a5973` (candidate HEAD `d4eef5d6` — workspace clippy-clean,
+lint-only/non-behavioral; includes `d00589e1` monolith baseline and `affa17ea` test-only clippy
+nits) is in pushed release commit `339c84de72b96672b225f8681e265ea492c5650a`, with annotated tag `v2.2.1` moved to that SHA and
+the 2.2.1 canary shipped (record below). `main` was merged from `13eac27c` via the local
+fast-forward candidate merge (base + docs closeout `4256da66`), then fixed for CI by `472d781d`,
+`f6e2566e`, `1ebaf47a`, `d5324061`, `042cbb7e` and `339c84de`. The hostless migration/cutover (R-2/S5) was not
+executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary
+publication did not re-verify any row).
+
+**2.2.1 canary record (2026-12-19).** Published under explicit operator instruction (full release
+including pointer and devices): release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`) at
+`2026-12-19T16:09:35Z`, prerelease, 22 assets, unsigned R1/D2, installer run `50503721956`;
+tag `v2.2.1` at `339c84de`; mirror `/installers/releases/v2.2.1/canary/` and canary pointer
+`e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049` (`602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602
+bytes; 2.2.0 mirror/assets remain for rollback); vm2 hub/broker/relay 2.2.1
+(`/opt/summrise-hub/summrise-device-2.2.1`, `summrise-broker-2.2.1`, `summrise-relay-2.2.1`;
+drop-in `50-group-host-2.2.1.conf`; `https://console.saisi.online/health` ok, `version 2.2.1`,
+`role hub`, `scope hub`, `devices 5`; legacy group host endpoint serving, member presence `online:false` after 2.2.1 (see residual); hub state 2.2.0→2.2.1); 9VH/84T
+updated from 2.2.0 to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200). The hostless cutover (R-2/S5) was
+not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). Known
+non-blocking canary residuals: (a) one hub `browser_pack.delivery` outcome `missing` / `Read-only
+file system (os error 30)` after the 2.2.1 start under `ProtectSystem=strict` (only
+`/var/lib/summrise-hub` writable); hub health and mesh are unaffected (browser capability is on
+leaf devices); (b) 84T's first update probe at 16:12:16Z failed on the locked active
+`chrome-profile` (`Network\Cookies`); the profile was moved to
+`C:\ProgramData\Summrise-hold\chrome-profile`, not restored, and the start check after a
+restart applied 2.2.1 at 16:24:55Z (84T uses a fresh profile); (c) after both members updated,
+`/api/group/status` reports `online 1 / total 3` (hub online; 9VH/84T `online:false`, stale
+`last_seen_ms`, version fields `2.0.50`) because the 2.2.1 no-heartbeat model meets the legacy
+host presence view while hostless presence/cutover is not executed; mesh state calls and
+`/health` (`devices: 5`) work. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.1-release/` and `docs/RELEASE.md`
+§2.2.1 canary record.
 
 **What landed on the branch** (final design and contract home
 [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md), D11):
@@ -68,9 +110,9 @@ on AI doors); approvals on the target local page; read-only observation (local S
 `observe.follow`); pause/takeover/handback/end (target page only, group read-only);
 events/connections first-class with **no polling and no heartbeat** (`ai_detached`/`AI 已断开`,
 `observe.follow`, page presence from `/events` SSE, 30-min idle expiry as last-resort cleanup);
-Option D Chinese AI-operations page. Implementation is functional final code commit `211a5973` (candidate HEAD `d4eef5d6`, clippy-clean lint-only; docs closeout = this commit); the local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is complete — **`main` == `final-ui-mcp` HEAD (this commit)**; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; **not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy**; not verified as a release.
+Option D Chinese AI-operations page. Implementation is functional final code commit `211a5973` (candidate HEAD `d4eef5d6`, clippy-clean lint-only; docs closeout `4256da66`, then CI fixes `472d781d`/`f6e2566e`/`1ebaf47a`/`d5324061`/`042cbb7e`/`339c84de`); it is in pushed release commit `339c84de72b96672b225f8681e265ea492c5650a` and shipped in the operator-directed 2.2.1 canary (tag `v2.2.1`, release `489217009`, pointer `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`; see the 2.2.1 canary record above). Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the canary is not a verification pass.
 
-**Still open / next.** (1) The final clean-tree gate at candidate HEAD `d4eef5d6` is `gates/final-gate/device-full-clippy.log`; the functional-code gate at `211a5973` is `gates/final-gate/device-full-final.log` (`FINAL_GATE_EXIT=0`, 2717 passed / 0 failed / 1 ignored); clippy is clean (62→0; `clippy-after-fix.log`), reviews are m6 / plane-m3 / observe-m3 SIGN-OFF (signed at `211a5973`; `d4eef5d6` lint-only revalidated), acceptance 27 PASS / 3 PARTIAL / 6 NOT RUN. (2) Separate release gates remain: Windows lifecycle, real 3-member test-group pilot + `Local` cutover, real DSH/work client, real joined-group browser leg, pure-cold/resource evidence, operator visual/a11y sign-off and the release/version decision (`[R]` rows R-1..R-6 NOT RUN). (3) Tracked follow-ups, not release gates: monolith splits below 1500 (`d00589e1` baseline; observe/mod.rs 2026 → cap 2030 after clippy rewrite; `check-monolith-ratchet.py` green), F4 added-pause failure test, no live three-node `/mcp/all` test (target-branch unit-only coverage), self-target cancel limit, L2–L6, `mcp_hub`/joined-group browser not rerun, observe M3/M4/M5/L1/L3/L5/M7, page remote/joined observe + Screen success limits. Release is operator-only: **no push, tag, release, deploy or canary change is part of this work**; `main` fast-forwards to this final `final-ui-mcp` HEAD right after this docs commit, and `origin/main` `6af122a3` / `v2.2.0` `b4bf79e1` are untouched. Doc-gate evidence is under `/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/docs-final/`.
+**Still open / next.** (1) The final clean-tree gate at candidate HEAD `d4eef5d6` is `gates/final-gate/device-full-clippy.log`; the functional-code gate at `211a5973` is `gates/final-gate/device-full-final.log` (`FINAL_GATE_EXIT=0`, 2717 passed / 0 failed / 1 ignored); clippy is clean (62→0; `clippy-after-fix.log`), reviews are m6 / plane-m3 / observe-m3 SIGN-OFF (signed at `211a5973`; `d4eef5d6` lint-only revalidated), acceptance 27 PASS / 3 PARTIAL / 6 NOT RUN. (2) Separate release/flag-day gates remain: Windows lifecycle, real 3-member test-group pilot + `Local` cutover, real DSH/work client, real joined-group browser leg, pure-cold/resource evidence, operator visual/a11y sign-off and full acceptance sign-off (`[R]` rows R-1..R-6 NOT RUN; the operator-directed 2.2.1 canary release did not run them). (3) Tracked follow-ups, not release gates: monolith splits below 1500 (`d00589e1` baseline; observe/mod.rs 2026 → cap 2030 after clippy rewrite; `check-monolith-ratchet.py` green), F4 added-pause failure test, no live three-node `/mcp/all` test (target-branch unit-only coverage), self-target cancel limit, L2–L6, `mcp_hub`/joined-group browser not rerun, observe M3/M4/M5/L1/L3/L5/M7, page remote/joined observe + Screen success limits. The operator-directed 2.2.1 canary was published after this handoff (release `489217009`, tag `v2.2.1` at `339c84de`, pointer `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, vm2 in legacy host mode and 9VH/84T on 2.2.1; see the 2.2.1 canary record above); the hostless cutover (R-2/S5) was not executed and acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). Doc-gate evidence is under `/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/docs-final/`; 2.2.1 release evidence is under `/mnt/build/lanes24/lf-evidence/2.2.1-release/`.
  This is the living status
 document for the 2.2.0 local-first work. Slice 1 (local page, local MCP door, desktop shell, brand,
 landing, static gates) is finished, gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice
@@ -82,14 +124,15 @@ exception); vm2 is the group host and 9VH/84T joined and were proven remotely. T
 current topology, defects and evidence are in **§2.2.2**; acceptance is partial and not signed off
 (§3).
 
-**Hostless candidate (2026-12-18/19, merged to `main` 2026-12-19):** the operator approved the
-hostless (decentralized) group architecture and implementation was carried on branch `mcp-ux` as
-Slices 1–5 plus the MCP usability/reliability incident work, independently reviewed and
-fast-forwarded into `main` on 2026-12-19 at **`5ef77ce9`** (**local merge: not pushed, not
-released, not deployed, no tag chosen**; §2.2.3). The running 2.2.0 canary and `v2.2.0` tag/
-mirror/pointer are untouched. Live
-2.2.0 canary remote MCP through the vm2 hub is unreliable since ~20:00 CST 2026-12-18 and is not
-changed further; the candidate is the fix path.
+**Hostless group base (2026-12-18/19, merged to `main` 2026-12-19 at `5ef77ce9`; shipped in the
+2.2.1 canary, hostless cutover not executed):** the operator approved the hostless
+(decentralized) group architecture and implementation was carried on branch `mcp-ux` as Slices
+1–5 plus the MCP usability/reliability incident work, independently reviewed and fast-forwarded
+into `main` on 2026-12-19 at **`5ef77ce9`** (§2.2.3). The 2.2.1 canary advanced the canary pointer
+and the vm2/9VH/84T services to 2.2.1 in legacy host mode; the hostless migration/cutover (R-2/S5)
+was **not** executed and remains a release/flag-day gate. Live 2.2.0 canary remote MCP through the
+vm2 hub was unreliable since ~20:00 CST 2026-12-18 and the 2.2.1 code is the fix path; the 2.2.0
+mirror/assets remain for rollback.
 
 **Read first:** [PRODUCT.md](../PRODUCT.md) (the product statement), the approved architecture
 [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md), the
@@ -504,6 +547,8 @@ local token copies deleted. Evidence: `2.2.0-acceptance/canary-closeout.md`.
 
 ### 2.2.3 Hostless candidate (2026-12-18/19, merged to `main` — not released)
 
+> **As of the 2026-12-19 2.2.1 canary record at the top of this document:** release commit `339c84de` with tag `v2.2.1`; vm2/9VH/84T moved to 2.2.1 in legacy host mode; hostless cutover (R-2/S5) not executed; acceptance remains PARTIAL / NOT RELEASABLE, R-1..R-6 NOT RUN. The section below is the candidate-time record.
+
 **Status:** Slices 1–5 and the MCP incident/O8/O9/O10 fixes were implemented on branch `mcp-ux`
 (off `main` `6af122a3`), independently reviewed, and **fast-forwarded into `main` on 2026-12-19**
 (final code HEAD **`5ef77ce9`**, 78 commits after `6af122a3`; 196 files changed, +80,177/−5,468 at
@@ -597,6 +642,8 @@ unreliable and is not being changed further.
 
 ### 2.3 Commit, push and deploy state
 
+> **As of the 2026-12-19 2.2.1 canary record at the top of this document:** release commit `339c84de` with tag `v2.2.1`; vm2/9VH/84T moved to 2.2.1 in legacy host mode; hostless cutover (R-2/S5) not executed; acceptance remains PARTIAL / NOT RELEASABLE, R-1..R-6 NOT RUN. The section below is the candidate-time record.
+
 - **Hostless candidate merged to `main` (2026-12-19):** `mcp-ux` (branched from `main` `6af122a3`;
   final code HEAD `5ef77ce9`, with P1-3 `78a712ca`, page copy `8d573106`, docs `898343c1`,
   console-logic stamp `adcd7c9e`, QUIC idle fix `e76792ba`, `mcp_hub` tests `5ef77ce9`) was
@@ -639,6 +686,8 @@ unreliable and is not being changed further.
   anti-framing/no-store headers missing) remain open (§2.2.2); `2.1.0` stays deleted/obsolete.
 
 ## 3. Next steps (in order)
+
+> **As of the 2026-12-19 2.2.1 canary record at the top of this document:** release commit `339c84de` with tag `v2.2.1`; vm2/9VH/84T moved to 2.2.1 in legacy host mode; hostless cutover (R-2/S5) not executed; acceptance remains PARTIAL / NOT RELEASABLE, R-1..R-6 NOT RUN. The list below is the candidate-time record.
 
 - **Hostless candidate (merged to `main` 2026-12-19; not released or deployed):** the operator
   chose a **fully hostless (decentralized) group** — no single fixed group host — and approved

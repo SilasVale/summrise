@@ -1,19 +1,44 @@
 # Final UI/MCP acceptance checklist (candidate on `final-ui-mcp`)
 
-**Status: CLOSEOUT — verification in progress; NOT RELEASABLE.** The candidate is implemented on
-branch `final-ui-mcp` on top of `main` (base `13eac27c`; `main` is an ancestor of the branch).
-Rows were filled on 2026-12-19 from the recorded evidence; **PASS appears only where an executable
-check ran on a candidate build and its expected result was observed**, and every PASS names its
-evidence. Several rows are `PARTIAL` (local evidence or a tracked known limit), and the `[R]` rows
-remain `NOT RUN — separate gate`. The branch is **not pushed, not tagged, not released and not
-deployed**; the `v2.2.0` tag (`b4bf79e1`), mirror/pointer/canary and `origin/main` (`6af122a3`) are
-untouched. This is a verification record, not a release record.
+**Status: CLOSEOUT — verification record; overall PARTIAL / NOT RELEASABLE.** The final UI/MCP
+code is on `main` (`211a5973`; candidate HEAD `d4eef5d6` — workspace clippy-clean, lint-only;
+shipped in the 2.2.1 canary). Rows were filled on 2026-12-19 from the recorded evidence; **PASS
+appears only where an executable check ran on a candidate build and its expected result was
+observed**, and every PASS names its evidence. Several rows are `PARTIAL` (local evidence or a
+tracked known limit), and the `[R]` rows remain `NOT RUN — separate gate`. **Dated note
+(2026-12-19, after fill):** under explicit operator instruction the `v2.2.1` canary was published
+(`489217009` / `https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`; tag `v2.2.1` = `339c84de`; unsigned
+R1/D2; pointer advanced D3; CI run `50501261985`) and deployed to vm2 in legacy host mode and to
+9VH/84T (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200); the hostless migration/cutover (R-2/S5) was not executed. That
+operator-directed release did **not** re-run, re-verify or convert any row: the overall verdict
+remains **PARTIAL / NOT RELEASABLE** and `R-1`..`R-6` remain **NOT RUN**. The pre-release merge
+statements in the fill below record the state when the rows were filled; this is a verification
+record, not a release record.
 
 **Final fill (2026-12-19, final candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`)).**
-1. **Merge/release truth:** functional final code commit `211a5973`; candidate HEAD before this docs commit `d4eef5d6` — clippy-clean lint-only commit on top of `d00589e1`/`affa17ea`; docs closeout = this commit. The local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is **complete — `main` == `final-ui-mcp` HEAD (this commit)**. `origin/main` (`6af122a3`) and `v2.2.0` (`b4bf79e1`) are untouched; **not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy**; not verified as a release. Commits after `1984cbb2`: `32fc629f` fmt, `b9c5f29e` test-only task rotation for `runs_exit`/`runs_restart`, `211a5973` F4 short terminal-page UTF-8 consistency, `d00589e1` monolith ratchet baseline, `affa17ea` test-only clippy cleanup (`final_e2e`/`observe_group` helpers), `d4eef5d6` workspace clippy-clean (lint-only, non-behavioral).
+1. **Merge/release truth:** functional final code commit `211a5973`; candidate HEAD at the docs closeout `d4eef5d6` — clippy-clean lint-only commit on top of `d00589e1`/`affa17ea`; docs closeout `4256da66`, then CI fixes `472d781d`, `f6e2566e`, `1ebaf47a`, `d5324061`, `042cbb7e`, `339c84de` in pushed release commit `339c84de72b96672b225f8681e265ea492c5650a` (annotated tag `v2.2.1` moved to that SHA). The operator-directed 2.2.1 canary was published (`489217009`, `https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`), pointer advanced (D3), vm2 in legacy host mode and 9VH/84T updated to 2.2.1; the hostless migration/cutover (R-2/S5) was not executed. **The canary publication did not re-verify any row in this checklist; it is not a verification pass.** Commits after `1984cbb2`: `32fc629f` fmt, `b9c5f29e` test-only task rotation for `runs_exit`/`runs_restart`, `211a5973` F4 short terminal-page UTF-8 consistency, `d00589e1` monolith ratchet baseline, `affa17ea` test-only clippy cleanup (`final_e2e`/`observe_group` helpers), `d4eef5d6` workspace clippy-clean (lint-only, non-behavioral).
 2. **Final clean-tree gate at `d4eef5d6`:** `gates/final-gate/device-full-clippy.log` — `FINAL_GATE_EXIT=0`, END 17:39:26, **2717 passed / 0 failed / 1 ignored** (same counts/exit as the previous clean-tree gate at functional code `211a5973`, `gates/final-gate/device-full-final.log`, END 17:08:29). Breakdown at `211a5973` (revalidated at `d4eef5d6`): core 198/0; console-page bins 21+4+16; device bin 2383/0 (incl. `terminal_read_default_page_keeps_multibyte_characters_whole`, `browser_tools_round_trip_through_mcp`, `browser_click_and_type...`); receipt bin 10/0; integration `final_e2e` 5/5, `mcp_client` 2/2, `forward_wire` 2/2 + 1 ignored (the ignored test is the real-sshd case with its own CI step), `runs_exit` 6/6, `runs_restart` 4/4, `mcp_hub` 15/15, `mcp_disconnect` 5/5, `observe_group` 1/1, `group_e2e` 1/1, `hostless_e2e` 1/1, `m5_drill` 4/4, `swap_ingest` 3/3. The first gate at `32fc629f` (`device-full-32fc629f-prefix.log`) had only the pre-rotation `runs_exit` 5/1 + `runs_restart` 3/1. **Clippy clean (`d4eef5d6`, lint-only/non-behavioral):** after `affa17ea`, CI's exact `cargo clippy ... --all-targets -- -D warnings` reported 62 errors in `summrise-device` (51 on branch-added/changed lines; `main` `13eac27c` baseline exit 0 in `gates/final-gate/clippy-main.log`). `d4eef5d6` fixes them (`cargo clippy --fix` 19 files + targeted manual fixes; dead-code `#[allow]` on legacy/test seams; crate-level `#![allow(clippy::too_many_arguments, clippy::result_large_err)]` in `main.rs`, offset by a removed blank line so main stays 190); **`cargo clippy` exits 0** (`gates/final-gate/clippy-after-fix.log`, Finished 1m01s; before `clippy-before-fix.log`, `clippy-round3.log`). `scripts/check.sh --fast`: `check-fast.log` had every step green except clippy; post-fix rerun is `gates/final-gate/check-fast-final.log` (check-fast state: pre-fix `check-fast.log` was green on every step except clippy; the clippy step now exits 0 (`clippy-after-fix.log`), and the post-fix `scripts/check.sh --fast` rerun is being written by the Lead as `gates/final-gate/check-fast-final.log` (not present at this docs commit — not asserted from that file here)). Reviews were signed at functional code `211a5973`; `d4eef5d6` is clippy/lint-only and the final clean-tree gate at `d4eef5d6` revalidates. Other gates: fmt 0 (device + console-logic); console-logic 213 passed; node architecture/activity-contract/doc-gate-map/no-console/brand-assets/hostless-copy(+include-page)/monolith all 0; xtask run-limits/c6-contract/payload-contract 0; page typecheck/vitest/build-web in `gates/final-gate/page-checks.log` (`b2207c32` real gate local 14.6 s / access 8.0 s / c1 18.2 s; vitest 4682 passed / 2 expected). **Monolith ratchet re-baseline (honest note):** `d00589e1` applied the one-time candidate-tip baseline precedent to `monolith-ratchet.txt` (caller.rs 2010→2380 at measured 2372, hostless/node.rs 6560→6600 at 6598, terminal.rs 200→210 at 201, main.rs 188→190 at 190; new mcp/call.rs 1720 at 1711, mcp/operator.rs 2280 at 2274, observe/mod.rs 1970 at 1963); the clippy rewrite in `d4eef5d6` measured `observe/mod.rs` at **2026** production lines → cap **2030** (initial candidate-tip 1963; was 1970), other numbers unchanged; `check-monolith-ratchet.py` is green. Splitting below 1500 is a tracked follow-up, not a release gate.
 3. **Reviews:** task-core/operator **m5 → m6** (`taskcore-m6-final.md`) **SIGN-OFF** — F1/F2/F4/F5 closed, F3 Low accepted-deferred, F4 added-pause test gap recorded; plane **m2 → m3** (`plane-m3-review.md`) **SIGN-OFF** — F4 product-side fixed, runs_exit/restart + full suite green, remaining gaps: no live three-node `/mcp/all`, target-branch unit-only coverage, self-target cancel limit, L2–L6; observe **m1 → m2 → m3** (`observe-m3-review.md`) **SIGN-OFF**. Reviews were signed at functional code `211a5973`; `d4eef5d6` is clippy/lint-only (non-behavioral) and the clean-tree gate at `d4eef5d6` revalidates. No separate independent docs-reviewer verdict file is recorded (honest note); docs closeout is this lane's record.
 4. **Separate gates preserved:** `[R]` rows R-1..R-6 (Windows, real 3-member pilot, real DSH client, real joined-group browser leg, resource evidence, operator sign-off) remain NOT RUN.
+
+**2.2.1 canary release note (2026-12-19, after fill).** The `v2.2.1` canary was published and
+deployed under explicit operator instruction after this checklist was filled: release
+`489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`; 22 assets, unsigned R1/D2; installer
+run `50503721956`), tag `v2.2.1` at `339c84de` (source release commit
+`339c84de72b96672b225f8681e265ea492c5650a` (pushed to `main`)), source-SHA CI run `50501261985`, mirror/pointer
+advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0
+pointer `0f4b9231…`, 602 bytes), vm2 hub/broker/relay 2.2.1 in legacy host mode, and 9VH/84T
+updated to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200). The hostless migration/cutover (R-2/S5) was not
+executed. **This release did not re-run, re-verify or convert any acceptance row:** local rows
+remain `PASS`/`PARTIAL` as filled below, `R-1`..`R-6` remain `NOT RUN`, and the overall verdict
+remains **PARTIAL / NOT RELEASABLE**. Known non-blocking canary residuals: (a) one hub
+`browser_pack.delivery` outcome `missing` / `Read-only file system (os error 30)` under
+`ProtectSystem=strict` (health/mesh unaffected; browser capability is on leaf devices); (b) 84T's
+first update probe failed on the locked active `chrome-profile` (`Network\Cookies`), the profile
+was moved to `C:\ProgramData\Summrise-hold\chrome-profile` and not restored, and a restart's
+start check applied 2.2.1; (c) `/api/group/status` reports 9VH/84T `online:false` with stale
+`last_seen_ms` after the 2.2.1 update (no-heartbeat model; legacy host presence view; hostless
+presence/cutover not executed), while mesh state calls and `/health` (`devices: 5`) work.
 
 ## Authority and relation to other records
 
@@ -125,25 +150,30 @@ untouched. This is a verification record, not a release record.
 
 ## Release boundary
 
-- **Local merge complete; not pushed, not tagged, not released, not deployed.** Functional final code
-  commit is `211a5973`; candidate HEAD before this docs commit is `d4eef5d6` (workspace clippy-clean,
-  lint-only, on top of `d00589e1`/`affa17ea`); docs closeout = this commit. The local fast-forward
-  merge of `main` from `13eac27c` to this final candidate HEAD is **complete — `main` ==
-  `final-ui-mcp` HEAD (this commit)**. No push, tag, release artifact, pointer, mirror or canary
-  state moves; no deploy.
-- **`v2.2.0` untouched:** tag `v2.2.0` = `b4bf79e1`, mirror/pointer and the running canary remain as
-  recorded in [../RELEASE.md](../RELEASE.md); `origin/main` = `6af122a3` is untouched. See
+- **2.2.1 canary published under explicit operator instruction; acceptance checklist remains a
+  partial verification record.** Functional final code is `211a5973`; candidate HEAD at closeout is
+  `d4eef5d6` (workspace clippy-clean, lint-only, on top of `d00589e1`/`affa17ea`); docs closeout
+  `4256da66`; CI/test fixes `472d781d`, `f6e2566e`, `1ebaf47a`, `d5324061`, `042cbb7e`, `339c84de` are on
+  pushed release commit `339c84de72b96672b225f8681e265ea492c5650a`, with annotated tag `v2.2.1`. GitHub
+  release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`) is published (22 assets,
+  unsigned R1/D2); source-SHA CI run `50501261985` and the installer lane are the release gates;
+  the mirror and canary pointer are advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`,
+  `602` bytes); vm2 runs 2.2.1 in legacy host mode (`https://console.saisi.online/health`:
+  `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; legacy group host endpoint serving, member presence `online:false` after 2.2.1)
+  and 9VH/84T were updated (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200). **This release did not re-verify any row and
+  does not change the checklist verdict.**
+- **`v2.2.0` history retained:** tag `v2.2.0` = `b4bf79e1` (release `487308970`); its mirror/assets
+  remain for rollback while the canary pointer now targets 2.2.1. See
+  [../RELEASE.md](../RELEASE.md) and
   [2026-12-17-local-first-status.md](2026-12-17-local-first-status.md). The `v2.2.0` canary's
   host-based group and its unreliability through the `vm2` hub are unchanged history.
-- **`v2.2.0` and hostless candidate release gates remain:** hostless M1–M8/S5.1–S5.9, the test-group
-  pilot, `Local` cutover, Windows lifecycle and operator sign-off are separate. This checklist
-  passing does not by itself release anything; a release is operator-only and follows the hostless
-  gates as well.
+- **Hostless and real-machine release/flag-day gates remain:** hostless M1–M8/S5.1–S5.9, the
+  test-group pilot, `Local` cutover, Windows lifecycle and operator sign-off are separate. This
+  checklist and the operator-directed canary release do not by themselves satisfy those gates.
 - **Overall verdict:** **PARTIAL / NOT RELEASABLE.** Local executable evidence is green for the
   real-process `final_e2e` (5/5), real-device page local+access, media/observe/operator tests and
   doc gates; rows with local only evidence are `PARTIAL`, the `[R]` rows and operator sign-off are
-  `NOT RUN`, and the final-gate/H2-migration placeholder (X-1), remote >1 MiB F2 confirmation and
-  C1 real-device recheck remain to be filled. No row is waived; no release claim is made.
+  `NOT RUN`. No row is waived; no full-acceptance claim is made.
 
 ## Residuals and honest limits
 
@@ -170,6 +200,11 @@ untouched. This is a verification record, not a release record.
 
 ## Changelog
 
+- 2026-12-19 (2.2.1 canary, after fill) — operator-directed `v2.2.1` canary published and deployed
+  (release `489217009`, tag `v2.2.1` at `339c84de`, 22 assets, unsigned R1/D2, pointer advanced
+  D3; vm2 legacy host mode + 9VH/84T on 2.2.1; hostless cutover R-2/S5 not executed; source-SHA CI
+  run `50501261985`). The publication did not re-run, re-verify or convert any acceptance row:
+  `R-1`..`R-6` remain `NOT RUN`, overall **PARTIAL / NOT RELEASABLE**.
 - 2026-12-19 — initial draft created from `integration.md §4`; all rows `NOT RUN — verification
   pending`. Docs lane reconciled the living docs against the contract and recorded doc-gate
   evidence under `.../gates/docs-final/`; no acceptance row was executed or marked PASS. D8–D10 (full scope incl. approvals; layered interruption; event/connection-driven, no polling) added as rows D9-1/D10-1 and reflected in M7-2, M8-1, M10-2/3, M11-1/2, M12-1/2; contract annotation A11 records them.

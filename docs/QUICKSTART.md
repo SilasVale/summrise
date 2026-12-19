@@ -6,19 +6,20 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-**Where it stands (2026-12-19).** The **final UI/MCP direction** — Task API, lean AI profiles,
-approvals on the target local page, read-only observation, pause/takeover/handover, the Option D
-Chinese AI-operations page — is implemented on branch `final-ui-mcp`; **local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD is complete (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, tagged, released or verified; `v2.2.0` untouched.** Steps below describe that approved final
-direction; where a final feature is still being built, the text says so. Acceptance rows in
-[`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md) are
-all `NOT RUN — verification pending`. The **hostless group candidate** (Slices 1–5 plus M1–M8 /
-O8/O9/O10) was merged into `main` at `5ef77ce9` on 2026-12-19 (local merge; **not pushed, not
-released or deployed**); its real test-group pilot, `Local` cutover, real-browser joined-group run,
-Windows lifecycle and M1–M8/S5 acceptance remain separate release gates. The published **2.2.0
-canary** (`b4bf79e1`) keeps its earlier host-based group and is untouched; its remote MCP through
-the `vm2` hub has been unreliable since the 2026-12-18 incident and is not a path to rely on. The
-living status is [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md);
-release truth is [`RELEASE.md`](RELEASE.md).
+**Where it stands (2026-12-19, after the operator-directed 2.2.1 canary).** The **final UI/MCP
+direction** — Task API, lean AI profiles, approvals on the target local page, read-only
+observation, pause/takeover/handover, the Option D Chinese AI-operations page — is at functional
+code `211a5973` (candidate HEAD `d4eef5d6`) and shipped in the `v2.2.1` canary: `main` at
+`339c84de` with tag `v2.2.1`, release `489217009`. The hostless group base merged at
+`5ef77ce9` is included, but the hostless migration/cutover (R-2/S5) was **not** executed and vm2
+stays in legacy host mode until the operator's hostless flag day. `v2.2.0` (`b4bf79e1`) remains
+in history with its mirror/assets for rollback. Steps below describe that final direction.
+Acceptance in
+[`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
+is a closeout record: local rows `PASS`/`PARTIAL`, `R-1`..`R-6` NOT RUN, overall **PARTIAL / NOT
+RELEASABLE**; the canary did not re-verify any row. The living status is
+[`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md); release
+truth is [`RELEASE.md`](RELEASE.md).
 
 ## 1. Install
 
@@ -31,8 +32,9 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 The version to install is what the release pointer reports; do not treat a version pinned in these
 docs as current — read the configured release source and [`RELEASE.md`](RELEASE.md) first. The
-2.1.0 draft/tag is held and obsolete; the 2.2.0 canary is published; the hostless and final UI/MCP
-candidates are **not released** (see [`RELEASE.md`](RELEASE.md)).
+2.1.0 draft/tag is held and obsolete; the published release is the 2.2.1 canary, which includes the hostless group base and
+the final UI/MCP code; the hostless cutover (R-2/S5) is **not executed** and acceptance remains
+PARTIAL / NOT RELEASABLE (see [`RELEASE.md`](RELEASE.md)).
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
 Published canary devices listen on `127.0.0.1:18090`; the compiled default **7737** and the old
@@ -98,8 +100,7 @@ only — not a global claim.
 **2.2.0 canary record (historical).** The 2.2.0 canary keeps the earlier host-based group: the
 `vm2` machine runs the 2.2.0 group role, existing `9VH`/`84T` join with their existing identity, a
 fresh device cannot enrol, Create a group is deferred, and the 2.2.0 group role's private
-MCP listener is deferred. Those boundaries belong to 2.2.0 and are superseded for the hostless candidate by the
-approved 2026-12-18 design and the operator-run migration / rollback runbook; do not treat them as
+MCP listener is deferred. Those boundaries belong to 2.2.0 and are superseded by the approved 2026-12-18 design and the operator-run migration / rollback runbook; do not treat them as
 current behavior. The legacy hub-entry browser flow (operator sign-in and console-origin
 enrolment) is retired; `--enroll` remains only the `/devices` bootstrap, not a group join.
 
@@ -114,7 +115,7 @@ One left rail, one topbar, one page. The rail carries **Machine** with six tabs 
 with **Overview**, **Machines**, **Activity** and **Access**. The topbar carries the Task, status,
 pending count, live state (`AI 正在操作` / `AI 已暂停` / `AI 已断开` / `只读观察`) and pause.
 
-**Final direction (landed at final code `211a5973`; candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local merge complete; not verified as a release):** the page is the Option D
+**Final direction (shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`; hostless cutover not executed; acceptance PARTIAL / NOT RELEASABLE):** the page is the Option D
 **Chinese AI-operations workbench** matching the D mockups — white ground, ink as the functional
 accent, orange brand arc and confirmation only; coherent Chinese chrome with `Browser`, `Terminal`,
 `Files`, `Runs`, `Local`, `Group` and tool names preserved. In the machine workspace the middle is
@@ -134,8 +135,9 @@ Onboarding is a single card with three choices: **Use this machine only**, **Cre
 `device/console-page/web/src/local/localRoutes.test.ts` / `LocalApp.test.tsx` hold the routes and
 labels. The local-origin browser gate is `npm run gate:local` in `device/console-page/web`; the
 baseline fixture legs and `gate-local` screenshots are supporting evidence, and the final
-AI-operations legs, 1600×896 reference capture and 20+ refreshed screenshots are in progress (not
-verified). The old five-destination hub console is retired.
+AI-operations legs, 1600×896 reference capture and 20+ refreshed screenshots are recorded in
+the closeout evidence (local `PASS`/`PARTIAL`; `[R]` rows NOT RUN; overall PARTIAL / NOT
+RELEASABLE; the 2.2.1 canary did not re-verify any row). The old five-destination hub console is retired.
 
 ## 4. Connect a client
 
@@ -143,7 +145,7 @@ The page's **MCP access** card (avatar menu) and **Fleet → Access** show the e
 install-token path, a copyable client configuration and the AI clients/policy/profile/token
 controls. The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
-1. **Local endpoint (current on `main`; final Task API in progress).** This machine's MCP URL is
+1. **Local endpoint (in the 2.2.1 canary; final Task API shipped).** This machine's MCP URL is
    `http://127.0.0.1:<port>/mcp` with the install token from `<data>\token`:
 
    ```http
@@ -158,8 +160,8 @@ controls. The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
    The calling machine sends the call **directly to the target** (one hop); the target verifies
    caller membership, the token record and hash, epoch, explicit machine list, tool scope,
    destructive consent and expiry itself. A page grant is refused on `/mcp/all`. The hostless
-   transport is merged to `main` (`5ef77ce9`) but **not released**; the final Task API on this
-   door is in progress.
+   transport is in the 2.2.1 canary (merged at `5ef77ce9`) with the final Task API on this
+   door; the hostless cutover is not executed and acceptance remains PARTIAL / NOT RELEASABLE.
 3. **Task language.** New clients use only the Task API: `task.begin` → Calls → `task.end`; no
    `txn` argument, no legacy compatibility. Call binding and auto ad-hoc tasks are in
    [`CONNECT-MCP.md`](CONNECT-MCP.md#task-api--the-way-new-clients-work).

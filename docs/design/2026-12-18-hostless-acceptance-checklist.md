@@ -1,5 +1,7 @@
 # Hostless candidate acceptance checklist (2026-12-18)
 
+> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+
 Status: **draft, to be executed on the integrated post-2.2.0 candidate; not executed and not
 signed off.** This checklist supersedes the host-shaped acceptance rows for the hostless
 candidate and complements `docs/design/2026-12-18-hostless-group-architecture.md` §12. The 2.2.0

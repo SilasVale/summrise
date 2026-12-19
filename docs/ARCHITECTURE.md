@@ -1,19 +1,23 @@
 # Architecture
 
 The current engineering map: what runs, what owns what, and where it lives. It describes the
-local-first page, the approved hostless group architecture (2026-12-18), the 2.2.0 host role
-retained only for rollback/history, and the final UI/MCP candidate **implemented on branch `final-ui-mcp`** (local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD completed (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, not tagged, not released or verified; `v2.2.0` untouched).
-**Landed on the branch so far:** local source-driven observation (`b92ee814`), group
+local-first page, the approved hostless group architecture (2026-12-18), the legacy host role
+used by the 2.2.1 canary hub on vm2 in legacy host mode, and the final UI/MCP code shipped in the
+operator-directed `v2.2.1` canary (release commit `339c84de`; tag `v2.2.1`; functional code `211a5973`,
+candidate HEAD `d4eef5d6`; hostless cutover R-2/S5 not executed; acceptance PARTIAL / NOT
+RELEASABLE, `R-1`..`R-6` NOT RUN).
+**Shipped in the 2.2.1 canary:** local source-driven observation (`b92ee814`), group
 `observe.follow` stream + caller bridge + remote task discovery (`4f9ce13d`), run attribution as
 task Sessions (`31573057`), browser shutdown attribution (`4d7f3639`), AI profiles/Access
 (`aa38e2de`, `0f3b2dec`), media image blocks/output caps (`b85c6210`, `8f63eed1`), AI-door media
 shaping + `/mcp/all` ceilings + internal-tool gate (`76e0aaf8`), and page/operator fixes
-(`2aedc76f`, `cb0a3659`), and follow-ups/tests (`05c86bac`, `244c5aea`, `cbf454bf`); the
-remaining surfaces are landing.
+(`2aedc76f`, `cb0a3659`), and follow-ups/tests (`05c86bac`, `244c5aea`, `cbf454bf`). The hostless
+cutover (R-2/S5) was **not** executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6`
+NOT RUN).
 
 - Product statement and design rules: [`PRODUCT.md`](PRODUCT.md)
 - Final UI/MCP design and contract home (rewritten 2026-12-19 under operator D11): [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md)
-- Final UI/MCP acceptance checklist (draft; all rows `NOT RUN — verification pending`): [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
+- Final UI/MCP acceptance checklist (closeout; local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall PARTIAL / NOT RELEASABLE; the 2.2.1 canary did not re-verify any row): [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
 - Approved group architecture: [`design/2026-12-18-hostless-group-architecture.md`](design/2026-12-18-hostless-group-architecture.md)
 - Local page shape and product rules: [`design/2026-12-17-local-first-group-architecture.md`](design/2026-12-17-local-first-group-architecture.md) (fixed-host parts superseded)
 - What is landed, retired, broken or next: [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md)
@@ -29,14 +33,14 @@ detail is historical (git history); [Legacy and retired](#legacy-and-retired) na
 
 | Piece | Binary / tree | Owns |
 |---|---|---|
-| Device runtime | `summrise-device` (`device/device`) | the capabilities and their tools, the local HTTP surface, the local page, `/mcp`, `/mcp/all` and `/api/local/mcp`, `/events` SSE, the mesh transport, plugins, local audit; when this machine belongs to a group, the hostless group node (fenced state, sync, direct peer calls, group-scope audit); **final direction final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release):** in-memory Task store, approval queue/policy, operator control (pause/takeover/handback/end), read-only observation streams and the page-only `/api/local/*` channels (no new database) |
+| Device runtime | `summrise-device` (`device/device`) | the capabilities and their tools, the local HTTP surface, the local page, `/mcp`, `/mcp/all` and `/api/local/mcp`, `/events` SSE, the mesh transport, plugins, local audit; when this machine belongs to a group, the hostless group node (fenced state, sync, direct peer calls, group-scope audit); **final at code `211a5973` (candidate HEAD `d4eef5d6`; shipped in the 2.2.1 canary; hostless cutover not executed; acceptance PARTIAL / NOT RELEASABLE):** in-memory Task store, approval queue/policy, operator control (pause/takeover/handback/end), read-only observation streams and the page-only `/api/local/*` channels (no new database) |
 | Supervisor / updater | `summrise-launch` (`device/launch`) | starting, restarting, updating and repairing the app; the only writer of `<install>/summrise-device.exe` and the baseline generations |
 | Hostless group | fenced state core `device/device/src/group/fence/**` plus node `group/hostless/**` inside the device runtime | each member's signed group state (fence chain + operations), anti-entropy/sync, invites/join, admin co-sign/recovery, direct peer MCP; no host service, port or address |
-| 2.2.0 host role (rollback only) | the same device binary with `"role": "hub"` in `<data>/role.json`, plus the mesh broker/relay binaries | the retained 2.2.0 control store and MCP router; loopback/private listeners only; no operator page; never consulted as hostless authority |
+| 2.2.0 host role (rollback only) | the same device binary with `"role": "hub"` in `<data>/role.json`, plus the mesh broker/relay binaries | the legacy host role and its 2.2.0 control store/MCP router used by the 2.2.1 canary hub on vm2 in legacy host mode until the operator's hostless flag day; loopback/private listeners only; no operator page; not hostless authority and not the hostless target design |
 | Mesh broker / relay | `summrise-broker`, `summrise-relay` (`device/mesh`) | rendezvous and relay for the data plane; transport only, no trust root |
 | Desktop shell | `SummriseDesktop.exe` (`device/desktop-electron`) | the local-page window, native Windows titlebar, tray, helper host, browser sessions |
 | Native helper | `summrise-helper.exe` (`device/helper`) | the Electron-owned child: Chrome launch and screen capture |
-| Local page | `device/console-page/web` (React 19), embedded by `summrise-console-page` | the operator UI: **Option D Chinese AI-operations workbench** (final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release)) — rail + topbar Task/status/pause, AI-ops sidebar, stage windows; Machine six tabs and Fleet four pages when joined; Access with AI clients/profile/policy/tokens/endpoints; baseline Machine+Fleet page landed |
+| Local page | `device/console-page/web` (React 19), embedded by `summrise-console-page` | the operator UI: **Option D Chinese AI-operations workbench** (final at code `211a5973`; candidate HEAD `d4eef5d6`; shipped in the 2.2.1 canary) — rail + topbar Task/status/pause, AI-ops sidebar, stage windows; Machine six tabs and Fleet four pages when joined; Access with AI clients/profile/policy/tokens/endpoints; baseline Machine+Fleet page landed |
 | Plugins | `device/plugin-host`, `device/plugin-sdk` | one MCP child process per plugin; its tools appear behind the device's own MCP surface |
 
 The one-writer rules still hold: only the serving `device` app writes the state document; only
@@ -52,7 +56,7 @@ hub origin to prefer. That page is the whole operator UI:
 - **No auth gate.** No login route, no operator token entry, no operator session cookie, no
   retired public-console origin load. The loopback listener and the same-origin gate are the local
   proof; the local OS account is the operator boundary.
-- **Final direction (landed at final code `211a5973`; candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local merge complete; not verified as a release):** the **Option D Chinese
+- **Final direction (shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`; hostless cutover not executed; acceptance PARTIAL / NOT RELEASABLE):** the **Option D Chinese
   AI-operations workbench** matching the D mockups (1600×896): coherent Chinese chrome with
   technical nouns preserved (`Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`, tool names);
   white ground `#ffffff`, ink `#121214` as the functional accent, orange `#e8590c` for brand and
@@ -85,7 +89,7 @@ hub origin to prefer. That page is the whole operator UI:
   offline, error with one Retry, and no unbounded loading. The live channel is one `/events` SSE;
   bounded reads happen only on boot/reconnect/after unknown; there is no polling or heartbeat, and
   local page presence is derived from active `/events` SSE connections.
-- **Data flow (final direction; observation committed `b92ee814`/`4f9ce13d`, rest in progress):**
+- **Data flow (final direction shipped in the 2.2.1 canary; observation `b92ee814`/`4f9ce13d` and page-only channels):**
   page-only channels `GET /events` (single live SSE), `GET /api/local/tasks`,
   `/api/local/operator`, `/api/local/clients`, `/api/local/approvals*`, `/api/local/operator/*`
   (pause, cancel, takeover, handback, end), `GET /api/local/observe?task=&session=` (source-driven
@@ -97,17 +101,18 @@ hub origin to prefer. That page is the whole operator UI:
   target-local-page only; group pages observe remote Tasks read-only. `txn` never appears on the
   page.
 
-**Where it stands (2026-12-19).** The baseline local-first page (slice 1 plus slice 2 and the
-hostless candidate page work) is landed on `main`; the **final AI-operations page is in progress on
-branch `final-ui-mcp`** (not merged, not verified). The observation plumbing behind its read-only
-windows is committed on the branch (`b92ee814` local, `4f9ce13d` group), and the AI-door
-media/caps and internal-tool gate is committed (`76e0aaf8`); the page consumers and the rest of
-the final page are landing. `dist/index.html` is rebuilt once by the Lead after the
-page lanes merge. The local-origin real-browser gate (`scripts/gate-local.mjs`, wired as
-`npm run gate:local` into CI's `console-web` job) covers the baseline fixture legs; the final
-AI-operations legs, 1600×896 reference capture and 20+ refreshed screenshots are in progress and
-not yet verified. Real-process `group_e2e` covers the group path; the hostless acceptance record
-(slice 5) is the group gate before that candidate is accepted.
+**Where it stands (2026-12-19, after the 2.2.1 canary).** The baseline local-first page (slice 1
+plus slice 2 and the hostless base page work) and the **final AI-operations page** are on `main`
+at `339c84de` (tag `v2.2.1`) and shipped in the 2.2.1 canary; functional code `211a5973`,
+candidate HEAD `d4eef5d6`. The observation plumbing behind its read-only windows (`b92ee814`
+local, `4f9ce13d` group) and the AI-door media/caps plus internal-tool gate (`76e0aaf8`) are
+shipped in the same canary. The local-origin real-browser gate (`scripts/gate-local.mjs`, wired
+as `npm run gate:local` into CI's `console-web` job) covers the fixture legs; the final
+AI-operations legs, 1600×896 reference capture and refreshed screenshots are recorded in the
+closeout acceptance checklist (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall **PARTIAL /
+NOT RELEASABLE**; the canary did not re-verify any row). Real-process `group_e2e` covers the
+group path; the hostless acceptance record (slice 5) remains a separate group gate and the
+hostless cutover (R-2/S5) was not executed.
 
 
 
@@ -141,7 +146,7 @@ lock. It:
   and `/api/health`, `/api/state`, the local panel and journal reads, `/events` (self-only SSE; the
   page's one live channel), `POST /api/local/mcp`, `POST /mcp` (install-token gate; stateful MCP
   session), `POST /mcp/all` (fleet-token gateway to the target) and `/api/group/*` (the page's
-  local group surface). **Final direction final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release):** page-only channels `GET
+  local group surface). **Final direction shipped in the 2.2.1 canary (code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`; acceptance PARTIAL / NOT RELEASABLE, `R-1`..`R-6` NOT RUN):** page-only channels `GET
   /api/local/tasks`, `/api/local/tasks/:id`, `/api/local/operator`, `/api/local/clients`,
   `/api/local/approvals*`, `/api/local/operator/*`, `/api/local/observe`,
   `/api/group/observe` and `/api/group/tasks`, plus the Task API on `/mcp`/`/mcp/all`; in-memory
@@ -174,7 +179,7 @@ caller and at the target device, and each row is tagged `scope: local` or `scope
 Group-scope rows fan out from reachable members to Fleet Activity (bounded, partial); local-only
 history stays on the machine. The local audit is one SQLite record (`<data>/audit.db`, through
 `summrise-record`), capped at 8 MiB of row payloads with the oldest rows pruned in the same
-transaction — one record, no rotated files, `rotations: 0`. **Final direction in progress:**
+transaction — one record, no rotated files, `rotations: 0`. **Final direction shipped in the 2.2.1 canary:**
 additive `task_id`, `plan_step`, `client_name`, `client_version`, task/approval/handover/observe
 rows and audit end `cancelled`; live tasks/sessions/approvals/handover are boot-scoped memory,
 never a new operations database. Machine → Machine shows local health and operations. Retention
@@ -182,22 +187,25 @@ and export facts are in [`OPERATIONS.md`](OPERATIONS.md).
 
 ## The group (hostless)
 
-**Status (2026-12-19).** The hostless candidate (Slices 1–5 plus M1–M8/O8/O9/O10) was merged
-into `main` at `5ef77ce9` (not pushed, not released or deployed). The final UI/MCP direction sits
-on this base final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not pushed/tagged/released, not verified as a release): approvals, pause,
-takeover, handback and end are target-local-page only, group member pages observe remote Tasks
-read-only (`observe.follow` → page SSE), and no group/mesh route exists for decisions. `v2.2.0`
-and its 2.2.0 group role are untouched. The sections below describe the landed group base.
+**Status (2026-12-19, after the 2.2.1 canary).** The hostless group base (Slices 1–5 plus
+M1–M8/O8/O9/O10) merged into `main` at `5ef77ce9` shipped in the operator-directed 2.2.1 canary,
+but the hostless migration/cutover (R-2/S5) was **not executed**: vm2 stays in legacy host mode
+using the existing legacy host role and 2.2.0 control store until the operator's hostless flag
+day. The final UI/MCP direction sits on this base at functional code `211a5973` (candidate HEAD
+`d4eef5d6`; shipped in the same canary): approvals, pause, takeover, handback and end are
+target-local-page only, group member pages observe remote Tasks read-only (`observe.follow` →
+page SSE), and no group/mesh route exists for decisions. Acceptance remains **PARTIAL / NOT
+RELEASABLE**; `R-1`..`R-6` are NOT RUN. The sections below describe the landed group base.
 
 A group is a set of machines that share one signed group state — members, admins, policy, epoch and
 token metadata — each stored locally and merged peer-to-peer. There is no host service, port or
 address: every member holds the canonical fence chain plus its operations, and every group call is
 a direct caller→target mesh hop. Creating a group is local genesis; joining merges the signed
-state through a bootstrap peer; admin changes are co-signed fence proposals. The hostless candidate
-is not released yet; the 2.2.0 canary still runs the earlier host-backed group until the
-operator-run migration and cutover. That canary's remote MCP through the `vm2` hub is currently
-unreliable (2026-12-18 incident) and is not a path to rely on; the cutover removes the hub relay
-and the temporary canary transport workarounds.
+state through a bootstrap peer; admin changes are co-signed fence proposals. The hostless cutover (R-2/S5) has **not** been executed: the 2.2.1 canary hub on vm2 still runs
+in legacy host mode and uses the existing legacy host role/2.2.0 control store until the
+operator's hostless flag day. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT
+RUN). The cutover remains the separate gate that retires the hub relay and temporary canary
+transport workarounds.
 
 - **State and authority.** The state core is `device/device/src/group/fence/**` (slice 1): a
   hash-chained record ledger with hard state invariants. A **fence** carries a snapshot and its
@@ -308,19 +316,20 @@ these boundaries; do not carry them into hostless copy or behavior.
 
 ## MCP doors
 
-The final direction (final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release); not merged/released/verified) makes events and
+The final direction (code `211a5973`, candidate HEAD `d4eef5d6`, shipped in the 2.2.1 canary;
+hostless cutover not executed; acceptance PARTIAL / NOT RELEASABLE) makes events and
 connections first-class: Task API first, `txn` never visible to AI or page, one Task language, no
 old-client compatibility. The door map is [`mcp-endpoint.md`](mcp-endpoint.md); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
 | Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
-| `POST /mcp` | local device | install token (`<data>/token`); stateful MCP session | this machine, for an AI client | **AI endpoint**; Task API/core profile/events/observation/media shaping committed on `final-ui-mcp`; final page direction in progress |
-| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller, token, epoch, scope, explicit list | the machines the token's explicit list names | **AI endpoint**; hostless transport merged to `main` (`5ef77ce9`, not released); Task API/lean profile/stateless-between-calls/media shaping committed on `final-ui-mcp` |
+| `POST /mcp` | local device | install token (`<data>/token`); stateful MCP session | this machine, for an AI client | **AI endpoint**; Task API/core profile/events/observation/media shaping shipped in the 2.2.1 canary |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller, token, epoch, scope, explicit list | the machines the token's explicit list names | **AI endpoint**; hostless transport merged at `5ef77ce9` and Task API/lean profile/stateless-between-calls/media shaping shipped in the 2.2.1 canary; hostless cutover not executed |
 | `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**, not an AI endpoint; never auto-tasked; raw capability answers and legacy `txn` |
-| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**, not an AI endpoint; hostless transport merged, not released |
-| `/api/local/*`, `/api/group/*` page channels | local device page surface | loopback + same-origin page gate; member/epoch for group | approvals, observation, operator controls, page reads | **page only**, never MCP tools; final direction in progress |
-| per-device route / listener on the 2.2.0 host role | 2.2.0 rollback only | 2.2.0 credentials | — | retired for hostless; never consulted as hostless authority |
+| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**, not an AI endpoint; hostless transport shipped in the 2.2.1 canary; hostless cutover not executed |
+| `/api/local/*`, `/api/group/*` page channels | local device page surface | loopback + same-origin page gate; member/epoch for group | approvals, observation, operator controls, page reads | **page only**, never MCP tools; shipped in the 2.2.1 canary |
+| per-device route / listener on the legacy host role | legacy host mode (2.2.1 canary hub on vm2) | legacy credentials | — | used until the operator's hostless flag day; not hostless authority / not the hostless target design |
 
 No public MCP origin exists in the architecture; `mcp.saisi.online` and `console.saisi.online` are
 retired and remain only as transitional legacy hostnames until the canary proves. Group member
@@ -342,8 +351,9 @@ legacy only and never advertised to AI.
   (`<data>/identity.key`) signs its records; admin authority is the fence chain signed by the
   eligible admin quorum, and the offline recovery-anchor public key is in the snapshot (the
   private key never lives on a runtime machine). The 2.2.0 control/grant key
-  (`SUMMRISE_CONSOLE_GRANT_KEY`, the 2.2.0 host role's epoch subkey and root pin) is retained only
-  for the 2.2.0 rollback path and is not hostless authority. Brokers and relays carry no trust
+  (`SUMMRISE_CONSOLE_GRANT_KEY`, the legacy host role's epoch subkey and root pin) remains in use
+  by the 2.2.1 canary hub on vm2 in legacy host mode until the operator's hostless flag day; it
+  is not hostless authority and must not be treated as the hostless target design. Brokers and relays carry no trust
   root and enforce nothing; peer identity pins and signed records are verified independently.
 - **Budgets are mirrored, never relaxed:** 1 MiB mesh frame, bounded sessions and queues (a full
   queue is `Busy`, not unbounded growth), bounded relay pairs and terminal streams. The full
@@ -358,13 +368,14 @@ trust-root rules above remain the mesh contract. The mesh client-dial fix (`conn
 ## Release and brand
 
 - **Version:** the 2.1.0 draft (`486080015`) and tag `v2.1.0` are held and obsolete (never
-  published; do not reuse). The published **2.2.0 canary** (`b4bf79e1`) is the current host-backed
-  group (vm2 host, 9VH/84T join; remote MCP through the vm2 hub unreliable since the 2026-12-18
-  incident and not a path to rely on). The **hostless candidate** (Slices 1–5 + M1–M8/O8/O9/O10)
-  was merged into `main` at `5ef77ce9` on 2026-12-19 (not pushed, not released or deployed); the
-  real test-group pilot, `Local` migration/cutover and acceptance remain open. The **final UI/MCP
-  candidate** is final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not pushed/tagged/released, not verified as a release). See
-  [`RELEASE.md`](RELEASE.md) for release truth and tooling state.
+  published; do not reuse). The operator-directed **2.2.1 canary** (release commit `339c84de`, tag
+  `v2.2.1`, release `489217009`, 22 assets, unsigned R1/D2, pointer advanced D3) is published
+  and deployed to vm2 (legacy host mode) and 9VH/84T; it includes the hostless group base
+  (`5ef77ce9`) and final UI/MCP code (`211a5973`, candidate HEAD `d4eef5d6`), but the hostless
+  migration/cutover (R-2/S5) was **not executed**. Acceptance remains **PARTIAL / NOT
+  RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary did not re-verify any row). The 2.2.0 canary
+  (`b4bf79e1`) remains history with its mirror/assets for rollback. See [`RELEASE.md`](RELEASE.md)
+  for release truth and tooling state.
 - **Brand:** one light mark — white rounded tile `#FFFFFF`, ink border and squared S `#121214`,
   orange sun arc `#e8590c` (canonical `device/console-page/web/src/logo.svg`). Device icons,
   installer and landing header/footer use it; the landing favicon
@@ -417,11 +428,11 @@ docs/              current truth + design records + index; see docs/README.md
 - [`PRODUCT.md`](PRODUCT.md) — the product statement, model, page shape and design rules.
 - [`design/2026-12-18-hostless-group-architecture.md`](design/2026-12-18-hostless-group-architecture.md) — the approved hostless architecture: fenced state, direct peer MCP, anchors, migration and operator decisions.
 - [`design/2026-12-17-local-first-group-architecture.md`](design/2026-12-17-local-first-group-architecture.md) — local-first principles; fixed-host parts superseded by the 2026-12-18 design and page/visual shape amended by the final design.
-- [`design/2026-12-17-local-first-acceptance.md`](design/2026-12-17-local-first-acceptance.md) — the 2.2.0 acceptance checklist; host-shaped rows are superseded by the hostless acceptance record before the candidate is accepted.
-- [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) — final UI/MCP design (D11 rewrite); [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md) — draft final acceptance (NOT RUN).
-- [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md) — landed / retired / in progress / next.
+- [`design/2026-12-17-local-first-acceptance.md`](design/2026-12-17-local-first-acceptance.md) — the 2.2.0 acceptance checklist (historical); host-shaped rows are superseded by the hostless acceptance record, which remains a separate gate (hostless cutover not executed in the 2.2.1 canary).
+- [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) — final UI/MCP design (D11 rewrite); [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md) — closeout final acceptance (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall PARTIAL / NOT RELEASABLE).
+- [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md) — landed / retired / open / next, with the 2.2.1 canary record.
 - [`OPERATIONS.md`](OPERATIONS.md) — build, test, install, update, onboarding, audit, group and anchor custody, release records.
-- [`RELEASE.md`](RELEASE.md) — current release status: 2.2.0 canary state, hostless candidate/direction, 2.1.0 held/obsolete, tooling state.
+- [`RELEASE.md`](RELEASE.md) — current release status: the 2.2.1 canary record (hostless cutover not executed), 2.2.0 history, 2.1.0 held/obsolete, tooling state.
 - [`CONNECT-MCP.md`](CONNECT-MCP.md) and [`mcp-endpoint.md`](mcp-endpoint.md) — MCP client contract and door map.
 - [`PROTOCOL-REFERENCE.md`](PROTOCOL-REFERENCE.md) — versioned wire shapes; [`MAINTENANCE.md`](MAINTENANCE.md) — build-host maintenance; [`operations/`](operations/) — device browser and gate-memory runbooks.
 - [`../device/README.md`](../device/README.md) — the device runtime map, supervision, local page, group client, updates, keys and custody.

@@ -1,5 +1,7 @@
 # System design: the Summrise local-first product (2026-12-18)
 
+> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+
 **Status:** design consolidation, 2026-12-18; candidate closeout 2026-12-19. Not a release record,
 acceptance record or claim of a release. Repository `summrise-product`; the hostless candidate was
 integrated on `mcp-ux` (off `main` `6af122a3`) and fast-forwarded into `main` at **`5ef77ce9`** on

@@ -3,18 +3,18 @@
 The public face of the product: `public/` is the whole site, deployed as static assets on
 Cloudflare Workers at **https://summrise.saisi.online**.
 
-> **State at the 2026-12-18 slice-4 copy pass.** The landing copy, Chinese dictionary, design
-> preview and social card now tell the approved **hostless** story (a private group of your own
+> **State at the 2026-12-19 2.2.1 canary.** The landing copy, Chinese dictionary, design
+> preview and social card tell the approved **hostless** story (a private group of your own
 > machines; admins approve changes together; `/mcp/all` reaches the machines a fleet token names;
 > no group host). The tree is **not deployed** and the deploy is held for the Lead/operator until
-> the copy is reviewed against a release that backs it. The previous deploy (`0d46451d…`,
+> the copy is reviewed and a release backs it. The previous deploy (`0d46451d…`,
 > 2026-12-17T13:58Z) still serves the earlier light-brand, host-framed tree (index sha256
-> `c783accc…`; OG `3d3c9fb2a7`; preview `a9708f405f`; lang-zh `46a4ad7f03`). The 2.2.0 canary
-> remains the current host-backed group until the operator-run migration and cutover; the hostless
-> candidate is not released, and the 2.2.0 canary's remote MCP through the `vm2` hub is currently
-> unreliable (2026-12-18 incident). The landing copy describes the approved hostless product
-> direction; it does not claim the canary works or that hostless is live. See the deploy-timing
-> note below.
+> `c783accc…`; OG `3d3c9fb2a7`; preview `a9708f405f`; lang-zh `46a4ad7f03`). The operator-directed
+> 2.2.1 canary is published (release commit `339c84de`, tag `v2.2.1`) and includes the hostless group
+> base, but the hostless cutover (R-2/S5) was not executed (vm2 runs 2.2.1 in legacy host mode);
+> acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN), and `v2.2.0` remains in
+> history. The landing copy describes the approved hostless product direction; it does not claim
+> the canary works or that hostless is live. See the deploy-timing note below.
 
 ## Why this is not Rust
 
@@ -156,18 +156,18 @@ features gated behind `SUMMRISE_OPS_STREAM` (off by default), and it carries no 
 view or `console.saisi.online` link — `check.mjs` refuses the retired origin and
 `scripts/check-hostless-copy.mjs` keeps the retired host-shaped wording out.
 
-**Deploy timing.** The copy describes the approved hostless product, which is ahead of the
-published releases: at the 2026-12-17 audit the newest non-draft GitHub release was still
-**v2.0.50** (published 2026-12-14, pre-local-first), 2.1.0 is held and obsolete, and 2.2.0 is the
-canary target. The 2.2.0 canary is the current host-backed group and its v1 boundaries are
-narrower than this copy: `vm2` runs the host role, existing devices join, Create a group is
-deferred on a plain install, fresh-device enrolment is deferred, the host-role `/mcp/all` listener
-is deferred (the local `/mcp/all` gateway stays), and console teardown follows the canary. Those
-2.2.0 facts remain history; the hostless candidate is not released and the operator-run migration
-has not happened. The 2.2.0 canary's remote MCP through the `vm2` hub is currently unreliable
-(2026-12-18 incident); the hostless cutover removes the hub relay and the temporary canary transport
-workarounds. Deploy the page only with a release that backs the copy; the deploy is held for the
-Lead/operator. See
+**Deploy timing.** The copy describes the approved hostless product; the operator-directed 2.2.1
+canary (release commit `339c84de`, tag `v2.2.1`, release `489217009`) ships the hostless group base
+in the tree, with the hostless cutover (R-2/S5) not executed (vm2 runs 2.2.1 in legacy host mode)
+and acceptance PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). The 2.2.0 canary (`b4bf79e1`,
+release `487308970`) remains history; 2.1.0 is held and obsolete. The 2.2.0 canary was the
+host-backed group and its v1 boundaries are narrower than this copy: `vm2` ran the host role,
+existing devices joined, Create a group is deferred on a plain install, fresh-device enrolment is
+deferred, the host-role `/mcp/all` listener is deferred (the local `/mcp/all` gateway stays), and
+console teardown follows the canary. Those 2.2.0 facts remain history; the hostless cutover
+(R-2/S5) has not happened and the operator-run migration remains separate. The cutover removes
+the hub relay and the temporary canary transport workarounds. Deploy the page only with a release
+that backs the copy; the deploy is held for the Lead/operator. See
 [`docs/design/2026-12-18-hostless-group-architecture.md`](../docs/design/2026-12-18-hostless-group-architecture.md)
 and [`docs/design/2026-12-17-local-first-status.md`](../docs/design/2026-12-17-local-first-status.md).
 
@@ -269,16 +269,16 @@ wrangler deploy
 DNS record and the certificate are created by the deploy. The `workers.dev` URL also exists; on a
 network that poisons `workers.dev` it is not reachable, which is why the page has its own name.
 
-**Current state (2026-12-18).** The tree is **not deployed**. Live `summrise.saisi.online` still
+**Current state (2026-12-19).** The tree is **not deployed**. Live `summrise.saisi.online` still
 serves the 2026-12-17 deploy (`0d46451d…`): the previous light-brand, host-framed copy, index sha256
 `c783accc…`, favicon `f14f542bed` and OG card `3d3c9fb2a7` (hash-checked 2026-12-17T13:58Z; see
 `/mnt/build/lanes24/lf-evidence/landing-redeploy-light-verify.txt`). The 2026-12-18 change is a
 copy/asset pass only: the tree has the hostless copy, the regenerated hostless design preview
 (`ded1da9ffa`), the Chinese dictionary (`6f1cc4f399`) and the re-rendered OG card (`835d0117e5`).
-The deploy is **held** for the Lead/operator until the copy is reviewed and a release backs it
-(the hostless candidate is not released; the 2.2.0 canary remains the current host-backed group
-until the operator-run migration/cutover, and its remote MCP through the `vm2` hub is currently
-unreliable; `v2.2.0` tag, mirror and canary are untouched). Before
+The deploy is **held** for the Lead/operator until the copy is reviewed and a release backs it;
+the operator-directed 2.2.1 canary is published (release commit `339c84de`, tag `v2.2.1`) with the
+hostless cutover (R-2/S5) not executed and acceptance PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT
+RUN), and the landing tree remains not deployed. Before
 any future deploy, run the checks in "Check it" on the final tree; then verify the live index, the
 favicon hash (`favicon.f14f542bed.svg`) and the OG hash (`og.835d0117e5.png`) after deploy. CI's
 `landing` job and the dry-run `landing-deploy` workflow run `node landing/check.mjs`; the layout

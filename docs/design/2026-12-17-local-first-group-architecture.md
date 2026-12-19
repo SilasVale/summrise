@@ -1,5 +1,6 @@
 # Local-first page and self-hosted group: the operator-approved architecture
 
+> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
 
 > **Status banner (2026-12-19).** This record's local-first and no-login principles remain. Its
 > fixed-host parts are superseded by the 2026-12-18 hostless architecture (candidate merged to

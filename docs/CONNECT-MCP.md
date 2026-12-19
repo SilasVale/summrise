@@ -1,17 +1,17 @@
 # Connecting an AI client
 
-**Status: final client contract; candidate implemented on branch `final-ui-mcp`; local fast-forward merge of `main` from `13eac27c` to this final candidate HEAD completed (`main` == `final-ui-mcp` HEAD; `origin/main` `6af122a3` and `v2.2.0` `b4bf79e1` untouched; not pushed, not tagged, no release artifact/pointer/mirror/canary/deploy); not pushed, not tagged, not released or verified; `v2.2.0` untouched.** The design home is
+**Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
+`211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
+`489217009`).** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; acceptance rows are in
 [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
-(draft, all `NOT RUN — verification pending`). Landed on the branch so far: local source-driven
-observation (`b92ee814`), group `observe.follow` stream + caller bridge + remote task discovery
-(`4f9ce13d`), run attribution as task Sessions (`31573057`) and browser shutdown attribution
-(`4d7f3639`); the rest is landing. The hostless group candidate merged to `main` at
-`5ef77ce9` (not pushed, not released). The 2.2.0 canary keeps its earlier host-based group until an
-operator-run migration; its remote MCP through the `vm2` hub has been unreliable since the
-2026-12-18 incident and is not a path to rely on. Current state:
+(closeout record: local rows `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`, overall **PARTIAL / NOT
+RELEASABLE**; the canary did not re-verify any row). The hostless group base merged to `main` at
+`5ef77ce9` is included in the 2.2.1 canary, but the hostless migration/cutover (R-2/S5) was
+**not** executed; vm2 stays in legacy host mode and `v2.2.0` (`b4bf79e1`) remains in history with
+its mirror/assets for rollback. Current state:
 [status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
 There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
@@ -315,8 +315,8 @@ floor 500 ms).
 These are operator channels of the executing machine's local page. Group member pages can observe
 remote Tasks read-only and cannot act on them.
 
-- **Observation (read-only subscription; committed: `b92ee814` local, `4f9ce13d` group,
-  `05c86bac` review follow-up; not verified).** Local page
+- **Observation (read-only subscription; shipped in the 2.2.1 canary: `b92ee814` local,
+  `4f9ce13d` group, `05c86bac` review follow-up).** Local page
   `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE;
   group `GET /api/group/observe?device=<64-hex>[&task=<task_id>[&session=<session_id>]]` bridged
   from the target's `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted,
@@ -501,8 +501,9 @@ the deployment inject it from a secret. Tools appear under `mcp__summrise-device
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
 (`srm_…`), minted in **Fleet → Access**; every tool call names its target in `device` unless the
 token names exactly one machine. The target verifies the caller, token, epoch and scope directly.
-Not yet verified on a released build: `/mcp/all` for the final Task API is in progress on
-`final-ui-mcp`; the hostless candidate merged to `main` is not released.
+The final Task API and `/mcp/all` are in the 2.2.1 canary; the hostless cutover (R-2/S5)
+is not executed, and full acceptance is not verified (**PARTIAL / NOT RELEASABLE**; `R-1`..`R-6`
+NOT RUN).
 
 ## Security and limits
 
@@ -523,9 +524,10 @@ Not yet verified on a released build: `/mcp/all` for the final Task API is in pr
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast` hidden and refused at call time on AI doors.
-- **Implementation in progress.** The final Task API, profiles, approvals, observation and page
-  are not yet verified; see the acceptance checklist. Do not treat an unverified preview as a
-  released client contract.
+- **Implementation shipped in the 2.2.1 canary.** The final Task API, profiles, approvals,
+  observation and page are in the 2.2.1 canary; verification is recorded in the closeout
+  acceptance checklist (overall **PARTIAL / NOT RELEASABLE**; `[R]` rows NOT RUN; the canary did
+  not re-verify any row).
 
 ## A quick check
 
