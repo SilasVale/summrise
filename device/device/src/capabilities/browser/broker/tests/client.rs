@@ -173,6 +173,7 @@ fn no_new_tool_names_are_declared() {
         names,
         vec![
             "browser.cast",
+            "browser.click",
             "browser.close",
             "browser.eval",
             "browser.list",
@@ -180,6 +181,7 @@ fn no_new_tool_names_are_declared() {
             "browser.open",
             "browser.screenshot",
             "browser.shutdown",
+            "browser.type",
         ]
     );
     assert!(!owns("browse.fetch"));

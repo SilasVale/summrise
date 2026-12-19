@@ -14,6 +14,7 @@ use serde_json::Value;
 fn tool_sentence(tool: &str) -> String {
     let sentence = match tool {
         "browser.cast" => "Took a frame of a live browser page",
+        "browser.click" => "Clicked an element in the browser page",
         "browser.close" => "Closed a browser page",
         "browser.eval" => "Ran a script in the browser",
         "browser.list" => "Listed the browser's pages",
@@ -21,6 +22,7 @@ fn tool_sentence(tool: &str) -> String {
         "browser.open" => "Opened a browser page",
         "browser.screenshot" => "Took a screenshot of a browser page",
         "browser.shutdown" => "Stopped the browser",
+        "browser.type" => "Typed into the browser page",
         "files.list" => "Listed a folder",
         "files.mkdir" => "Created a folder",
         "files.read" => "Read a file",
