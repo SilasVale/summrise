@@ -1194,6 +1194,7 @@ impl DeviceServer {
         let from_holder = current.effective_holder().clone();
         let to_facts = holder_facts(&Holder::panel());
         let mut transfers: Vec<(Option<SessionId>, Value, Value)> = Vec::new();
+        let mut browser_targets: Vec<String> = Vec::new();
         for session in &selected {
             let (sid_opt, from_facts) = match session.kind {
                 "terminal" => {
@@ -1213,7 +1214,31 @@ impl DeviceServer {
                         }
                     }
                 }
-                "browser" | "run" => (None, holder_facts(&from_holder)),
+                "browser" => {
+                    // A task's browser page is handed over only when its live ownership row still
+                    // names the task and the outgoing holder: the transfer then really moves the
+                    // page to `panel`, so the AI and legacy-txn calls are refused afterwards.
+                    let Some(target) = session.id.strip_prefix("browser:") else {
+                        return Err(self
+                            .abort_handover(&task_id, &handover_id, now_ms, "session_gone")
+                            .await);
+                    };
+                    match self.browser.owner_of(target) {
+                        Some(owner)
+                            if owner.holder == from_holder
+                                && owner.task.as_ref() == Some(&task_id) =>
+                        {
+                            browser_targets.push(target.to_owned());
+                            (None, holder_facts(&owner.holder))
+                        }
+                        _ => {
+                            return Err(self
+                                .abort_handover(&task_id, &handover_id, now_ms, "session_gone")
+                                .await)
+                        }
+                    }
+                }
+                "run" => (None, holder_facts(&from_holder)),
                 _ => {
                     return Err(self
                         .abort_handover(&task_id, &handover_id, now_ms, "session_gone")
@@ -1282,9 +1307,36 @@ impl DeviceServer {
                     .await);
             }
         }
+        // Browser page ownership moves with the task: the same atomic step (synchronous, under
+        // the ownership lock) takes the pages from the AI holder so no AI or legacy-txn call can
+        // drive them while the operator holds the task.
+        let mut moved_browsers: Vec<String> = Vec::new();
+        for target in &browser_targets {
+            if self
+                .browser
+                .transfer_owner(target, &Holder::panel(), Some(&task_id))
+            {
+                moved_browsers.push(target.clone());
+            } else {
+                for target in moved_browsers.iter().rev() {
+                    self.browser
+                        .transfer_owner(target, &from_holder, Some(&task_id));
+                }
+                for (changed, previous) in swapped.iter().rev() {
+                    self.terminal.set_holder(changed, previous);
+                }
+                return Err(self
+                    .abort_handover(&task_id, &handover_id, now_ms, "session_gone")
+                    .await);
+            }
+        }
         let updated = match self.txns.handover_task(&task_id, &Holder::panel(), now_ms) {
             Ok(updated) => updated,
             Err(error) => {
+                for target in moved_browsers.iter().rev() {
+                    self.browser
+                        .transfer_owner(target, &from_holder, Some(&task_id));
+                }
                 for (changed, previous) in swapped.iter().rev() {
                     self.terminal.set_holder(changed, previous);
                 }
@@ -1469,6 +1521,7 @@ impl DeviceServer {
         let ai_holder = task.by.clone();
         // Every selected session must currently be in the operator's hands.
         let mut terminals: Vec<(SessionId, Holder)> = Vec::new();
+        let mut browsers: Vec<String> = Vec::new();
         for session in &selected {
             if session.kind == "terminal" {
                 let Some(sid) = SessionId::parse(&session.id) else {
@@ -1476,6 +1529,19 @@ impl DeviceServer {
                 };
                 match self.terminal.holder_of(&sid) {
                     Some(owner) if owner == Holder::panel() => terminals.push((sid, owner)),
+                    _ => return Err(session_not_held_error()),
+                }
+            } else if session.kind == "browser" {
+                let Some(target) = session.id.strip_prefix("browser:") else {
+                    return Err(session_not_held_error());
+                };
+                match self.browser.owner_of(target) {
+                    Some(owner)
+                        if owner.holder == Holder::panel()
+                            && owner.task.as_ref() == Some(&task_id) =>
+                    {
+                        browsers.push(target.to_owned());
+                    }
                     _ => return Err(session_not_held_error()),
                 }
             }
@@ -1529,9 +1595,33 @@ impl DeviceServer {
                 return Err(session_not_held_error());
             }
         }
+        // Browser pages the operator held go back to the AI holder with the task; pages the
+        // operator left unselected stay panel-held and remain unusable by the AI.
+        let mut moved_browsers: Vec<String> = Vec::new();
+        for target in &browsers {
+            if self
+                .browser
+                .transfer_owner(target, &ai_holder, Some(&task_id))
+            {
+                moved_browsers.push(target.clone());
+            } else {
+                for target in moved_browsers.iter().rev() {
+                    self.browser
+                        .transfer_owner(target, &Holder::panel(), Some(&task_id));
+                }
+                for (changed, previous) in swapped.iter().rev() {
+                    self.terminal.set_holder(changed, previous);
+                }
+                return Err(session_not_held_error());
+            }
+        }
         let updated = match self.txns.handback_task(&task_id, now_ms) {
             Ok(updated) => updated,
             Err(error) => {
+                for target in moved_browsers.iter().rev() {
+                    self.browser
+                        .transfer_owner(target, &Holder::panel(), Some(&task_id));
+                }
                 for (changed, previous) in swapped.iter().rev() {
                     self.terminal.set_holder(changed, previous);
                 }

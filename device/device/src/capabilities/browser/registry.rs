@@ -280,7 +280,7 @@ impl BrowserRegistry {
         };
         Ok(targets
             .into_iter()
-            .filter(|target| may_operate_session(&self.owner_or_machine(&target.id).holder, holder))
+            .filter(|target| Self::page_operable_by(&self.owner_or_machine(&target.id), holder))
             .collect())
     }
 
@@ -300,6 +300,58 @@ impl BrowserRegistry {
             .cloned()
     }
 
+    /// The current owner of a page target, when it has an ownership row (a known page).
+    pub(crate) fn owner_of(&self, target: &str) -> Option<TargetOwner> {
+        self.target_owner(target)
+    }
+
+    /// Transfer a known page target to `to` (keeping or assigning `task`): the operator's
+    /// take-over takes the task's pages from the AI holder so AI and legacy-txn calls are refused
+    /// (`session_not_owned`), and handback returns them to the AI holder. Answers `false` when
+    /// the target has no ownership row (already closed / never attributed): nothing changes.
+    pub(crate) fn transfer_owner(
+        &self,
+        target: &str,
+        to: &Holder,
+        task: Option<&TaskId>,
+    ) -> bool {
+        let mut owners = self
+            .target_owners
+            .lock()
+            .expect("the target ownership table");
+        let Some(owner) = owners.get_mut(target) else {
+            return false;
+        };
+        owner.holder = to.clone();
+        if let Some(task) = task {
+            owner.task = Some(task.clone());
+        }
+        true
+    }
+
+    /// Test seam: seed an ownership row for a page target without launching a browser, so the
+    /// operator transfer rules can be exercised without Chrome.
+    #[cfg(test)]
+    pub(crate) fn test_seed_owner(
+        &self,
+        target: &str,
+        holder: Holder,
+        task: Option<TaskId>,
+        session: Option<String>,
+    ) {
+        self.target_owners
+            .lock()
+            .expect("the target ownership table")
+            .insert(
+                target.to_owned(),
+                TargetOwner {
+                    holder,
+                    task,
+                    session,
+                },
+            );
+    }
+
     /// A target with no ownership row is legacy Machine work: the install holder's, never a
     /// guessed session. That is the same fact [`Self::target_allowed`] has always read.
     fn owner_or_machine(&self, target: &str) -> TargetOwner {
@@ -308,6 +360,16 @@ impl BrowserRegistry {
             task: None,
             session: None,
         })
+    }
+
+    /// Whether `holder` may act on a page owned by `owner`. The local AI (`install`) never drives
+    /// a page the operator holds (`panel`), even though both are owner-side doors under the local
+    /// session rule: takeover and partial handback keep operator-held pages out of AI reach.
+    fn page_operable_by(owner: &TargetOwner, holder: &Holder) -> bool {
+        if owner.holder == Holder::panel() && *holder == Holder::install() {
+            return false;
+        }
+        may_operate_session(&owner.holder, holder)
     }
 
     /// Whether persisted ownership explicitly attributes `target` to this concrete Session.
@@ -424,7 +486,7 @@ impl BrowserRegistry {
         if let Some(target) = explicit {
             let owner = self.owner_or_machine(target);
             if let Some(holder) = scope.holder {
-                if !may_operate_session(&owner.holder, holder) {
+                if !Self::page_operable_by(&owner, holder) {
                     return Err(TargetError::NotOwned);
                 }
                 if let (Some(owner_task), Some(caller_task)) = (&owner.task, scope.task) {
@@ -462,7 +524,7 @@ impl BrowserRegistry {
         let Some(holder) = scope.holder else {
             return true;
         };
-        if !may_operate_session(&owner.holder, holder) {
+        if !Self::page_operable_by(&owner, holder) {
             return false;
         }
         if owner.task.is_some() || scope.task.is_some() {

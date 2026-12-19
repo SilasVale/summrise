@@ -890,3 +890,175 @@ async fn panel_call(base: &str, origin: &str, name: &str, arguments: Value) -> V
     let body = response.text().await.expect("the page door body is readable");
     serde_json::from_str(&body).unwrap_or_else(|error| panic!("JSON-RPC body: {error}: {body}"))
 }
+
+
+// ── Browser takeover/handback and panel-held session protection ──────────────────────────────
+
+#[tokio::test]
+async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handback_leaves() {
+    use summrise_core::{Holder, SessionRef};
+
+    let (server, config, _dir) = approval_server("op-browser-handover");
+    relax_policy(&server);
+    let now = now_ms();
+
+    let begun = raw_tool(
+        &server,
+        1,
+        "task.begin",
+        json!({ "title": "Browser handover" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_key = TaskId::parse(&task_id).expect("task id");
+
+    // A terminal session and two browser pages attributed to the task (no Chrome needed: the
+    // browser ownership table is seeded directly; a handed-over page is refused before any
+    // browser launch).
+    let created = raw_tool(
+        &server,
+        2,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    let session = json_of(&created)["id"].as_str().expect("session id").to_owned();
+    for target in ["target-a", "target-b"] {
+        let key = format!("browser:{target}");
+        server
+            .txns
+            .attach_session(
+                &task_key,
+                &SessionRef::new(key.as_str()),
+                "browser",
+                "browser.open",
+                &Holder::install(),
+                now,
+            )
+            .expect("browser session attaches");
+        server
+            .browser
+            .test_seed_owner(target, Holder::install(), Some(task_key.clone()), None);
+    }
+
+    // Takeover moves both page targets and the terminal to the operator.
+    let takeover = server.operator_takeover(&task_id, None).await.expect("takeover");
+    assert_eq!(takeover["state"], "handed_over");
+    for target in ["target-a", "target-b"] {
+        let owner = server.browser.owner_of(target).expect("seeded owner");
+        assert_eq!(owner.holder, Holder::panel(), "page {target} moved to panel");
+        assert_eq!(owner.task.as_ref(), Some(&task_key));
+    }
+    assert_eq!(
+        server.terminal.holder_of(&SessionId::parse(&session).unwrap()),
+        Some(Holder::panel())
+    );
+
+    // AI cannot drive a handed-over page, either through a normal call or through a legacy txn
+    // (whose caller has no task, which used to skip the task-match check).
+    let direct = raw_tool(
+        &server,
+        3,
+        "browser.navigate",
+        json!({ "target": "target-a", "url": "https://example.invalid/" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(direct["result"]["isError"], true, "AI refused handed-over page: {direct}");
+    assert_eq!(code_of(&direct), "session_not_owned", "{direct}");
+    let legacy = server
+        .txns
+        .begin(Holder::install(), "legacy bypass attempt", None, None, now)
+        .expect("legacy txn")
+        .id()
+        .clone();
+    let bypass = raw_tool(
+        &server,
+        4,
+        "browser.navigate",
+        json!({ "target": "target-a", "url": "https://example.invalid/", "txn": legacy.as_str() }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(bypass["result"]["isError"], true, "legacy-txn bypass refused: {bypass}");
+    assert_eq!(code_of(&bypass), "session_not_owned", "{bypass}");
+
+    // Partial handback: only target-a goes back; target-b and the terminal stay with the
+    // operator while the task resumes. The AI must not reach either of those.
+    let handback = server
+        .operator_handback(&task_id, Some(&["browser:target-a".to_owned()]))
+        .await
+        .expect("partial handback");
+    assert_eq!(handback["state"], "running");
+    assert_eq!(
+        server.browser.owner_of("target-a").expect("owner").holder,
+        Holder::install()
+    );
+    assert_eq!(
+        server.browser.owner_of("target-b").expect("owner").holder,
+        Holder::panel(),
+        "an unselected page stays with the operator"
+    );
+    assert_eq!(
+        server.terminal.holder_of(&SessionId::parse(&session).unwrap()),
+        Some(Holder::panel()),
+        "an unselected terminal stays with the operator"
+    );
+    let ai_page = raw_tool(
+        &server,
+        5,
+        "browser.navigate",
+        json!({ "target": "target-b", "url": "https://example.invalid/" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(ai_page["result"]["isError"], true, "AI refused panel-held page: {ai_page}");
+    assert_eq!(code_of(&ai_page), "session_not_owned", "{ai_page}");
+    let ai_terminal = raw_tool(
+        &server,
+        6,
+        "terminal.write",
+        json!({ "id": session, "data": "echo ai-on-panel-session\n" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(
+        ai_terminal["result"]["isError"], true,
+        "AI refused a panel-held task terminal after partial handback: {ai_terminal}"
+    );
+    assert!(
+        code_of(&ai_terminal) == "session_not_owned"
+            || text_of(&ai_terminal).contains("session_not_owned"),
+        "the terminal refusal names the ownership rule: {ai_terminal}"
+    );
+    assert_eq!(
+        server.terminal.holder_of(&SessionId::parse(&session).unwrap()),
+        Some(Holder::panel()),
+        "the refused write did not move the session"
+    );
+    let lines = audit_lines_of(&config);
+    let handover = lines
+        .iter()
+        .find(|row| row["event"] == "handover" && row["mode"] == "takeover")
+        .expect("takeover audit row");
+    assert_eq!(handover["to"]["holder_kind"], "panel");
+    let browser_row = handover["sessions"]
+        .as_array()
+        .and_then(|sessions| {
+            sessions
+                .iter()
+                .find(|session| session["session_id"] == "browser:target-a")
+        })
+        .expect("the handover row lists the page it really moved");
+    assert_eq!(browser_row["to"]["holder_kind"], "panel");
+}

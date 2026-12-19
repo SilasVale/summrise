@@ -342,18 +342,37 @@ fn require_owner(
     task: Option<&summrise_core::TaskId>,
 ) -> Result<(), PtyError> {
     match terminal.holder_of(id) {
-        Some(owner) if may_operate_session(&owner, holder) => Ok(()),
+        // The local AI (`install`) never operates a session the operator holds (`panel`), even
+        // though both are owner-side doors under the local session rule: an operator takeover or
+        // a partial handback leaves sessions with `panel` and the AI must not reach them.
+        Some(owner)
+            if may_operate_session(&owner, holder)
+                && !(owner == Holder::panel() && *holder == Holder::install()) =>
+        {
+            Ok(())
+        }
         // F3a: the operator's own doors may operate a session attributed to a task even when the
         // task's AI holder opened it: page calls are exempt from the AI pause and the operator may
         // close/operate the task's sessions while paused (the scope gate already checked task
         // pause/handover ownership before this capability ran).
-        Some(_) if holder.is_owner_door() && terminal.task_of(id).is_some() => Ok(()),
+        Some(_)
+            if matches!(
+                holder.kind,
+                summrise_core::HolderKind::Panel | summrise_core::HolderKind::Console
+            ) && terminal.task_of(id).is_some() =>
+        {
+            Ok(())
+        }
         // Task ownership takes precedence over the legacy session-holder rule: a session
         // attributed to the task this call is bound to is operable by the task's effective
         // holder (e.g. the operator after handover), which the scope gate already verified.
-        Some(_)
+        Some(owner)
             if task.is_some()
-                && terminal.task_of(id).as_deref() == task.map(|task| task.as_str()) =>
+                && terminal.task_of(id).as_deref() == task.map(|task| task.as_str())
+                && (matches!(
+                    holder.kind,
+                    summrise_core::HolderKind::Panel | summrise_core::HolderKind::Console
+                ) || !owner.is_owner_door()) =>
         {
             Ok(())
         }
