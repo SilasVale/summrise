@@ -130,11 +130,46 @@ fn listed_pages(targets: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Call one tool through the local page's raw JSON-RPC door as this machine's owner, returning the
+/// parsed JSON text of a successful result. `browser.shutdown` is window-global and refused to a
+/// task-bound AI caller while machine-owned startup pages exist, so the lane stops Chrome the way
+/// the page does: through its own owner transaction on `POST /api/local/mcp`.
+fn page_tool_json(fixture: &Fixture, id: u64, name: &str, arguments: Value) -> Value {
+    let origin = format!("http://127.0.0.1:{}", fixture.port);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    })
+    .to_string();
+    let (status, body) = http_post_json(fixture.port, "/api/local/mcp", &origin, &body)
+        .unwrap_or_else(|error| panic!("the page door answers {name}: {error}"));
+    assert_eq!(status, 200, "the page door answers {name}: {body}");
+    let answer: Value = serde_json::from_str(&body)
+        .unwrap_or_else(|error| panic!("the page door answer is JSON ({error}): {body}"));
+    assert!(
+        answer.get("error").is_none(),
+        "the page door {name} has no protocol error: {answer}"
+    );
+    let result = &answer["result"];
+    assert_eq!(
+        result["isError"],
+        json!(false),
+        "the page door {name} succeeds: {answer}"
+    );
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the page door {name} returns text: {answer}"));
+    serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("the page door {name} text is JSON ({error}): {text:?}"))
+}
+
 /// Drive the browser capability through the installed app's `/mcp`: start the real Chrome, list its
 /// single page, open a `data:` document, read its title back, navigate it to `about:blank` and read
-/// `location.href`, capture a PNG, close the tab, and shut the browser down. The lane opts the
-/// install credential into the full profile for `browser.shutdown` (full-only management); the
-/// browser verbs themselves ride the Task API.
+/// `location.href`, capture a PNG, close the tab, and shut the browser down. The AI calls ride the
+/// Task API on the default core profile; the page's own owner transaction stops the browser, since
+/// a task-bound AI shutdown may not destroy machine-owned startup pages.
 ///
 /// The process check is the lane's because no MCP verb exposes the pid (see
 /// [`chrome_processes_naming`]). It runs before `shutdown` to prove it can see the browser, and
@@ -162,29 +197,10 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
             .await
             .expect("rmcp's client completes the MCP handshake with the installed app");
 
-        // `browser.shutdown` is full-only management and is never advertised on the default core
-        // profile. Opt the install credential into `full` through the local page's same-origin
-        // Access route so this lane can stop the browser it started; `txn.*` and `browser.cast`
-        // stay hidden and refused in both profiles.
-        let origin = format!("http://127.0.0.1:{}", fixture.port);
-        let (status, body) = http_post_json(
-            fixture.port,
-            "/api/local/clients/profile",
-            &origin,
-            &json!({ "client_key": "install", "profile": "full" }).to_string(),
-        )
-        .expect("POST /api/local/clients/profile answers");
-        assert_eq!(status, 200, "opt the install credential into full: {body}");
-        let switched: Value = serde_json::from_str(&body).expect("the profile switch is JSON");
-        assert_eq!(
-            switched,
-            json!({ "client_key": "install", "tools_profile": "full" }),
-            "the profile switch answers the pinned shape"
-        );
-
-        // Every machine call needs working context: the Task API is the AI client's language. The
-        // client begins its task and the following bare calls ride its current task; `txn` is
-        // internal machinery and is never named by an AI caller.
+        // The browser round trip stays on the default core AI profile. Every machine call needs
+        // working context: the Task API is the AI client's language. The client begins its task and
+        // the following bare calls ride its current task; `txn` is internal machinery and is never
+        // named by an AI caller.
         let begun = client
             .call_tool(
                 CallToolRequestParams::new("task.begin")
@@ -351,11 +367,18 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
             Some(false),
             "browser.screenshot captured the page: {captured:?}"
         );
-        let captured = tool_json(&captured);
-        assert_eq!(captured["format"].as_str(), Some("png"), "{captured}");
-        let data = captured["data"]
-            .as_str()
-            .unwrap_or_else(|| panic!("the screenshot carries base64 data: {captured}"));
+        // AI doors cap images as image content blocks: the PNG body is the block's base64 data,
+        // not a text JSON field. Decode its first bytes to prove it is a real PNG.
+        let image = captured
+            .content
+            .iter()
+            .find_map(|block| block.as_image())
+            .unwrap_or_else(|| panic!("the screenshot is an image block: {captured:?}"));
+        assert_eq!(
+            image.mime_type, "image/png",
+            "the screenshot block is a PNG: {image:?}"
+        );
+        let data = image.data.as_str();
         assert!(!data.is_empty(), "the screenshot is not empty");
         assert_eq!(
             base64_prefix(data, 4),
@@ -364,8 +387,9 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
             &data[..data.len().min(24)]
         );
         assert!(
-            captured["bytes"].as_u64().unwrap_or(0) > 100,
-            "a real screenshot is more than 100 bytes: {captured}"
+            data.len() > 100,
+            "a real screenshot is more than 100 base64 characters: {}",
+            data.len()
         );
 
         let closed = client
@@ -421,23 +445,25 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
             profile.display()
         );
 
-        let stopped = client
-            .call_tool(
-                CallToolRequestParams::new("browser.shutdown")
-                    .with_arguments(call_arguments(json!({}))),
-            )
-            .await
-            .expect("browser.shutdown is answered");
-        assert_eq!(
-            stopped.is_error,
-            Some(false),
-            "browser.shutdown stopped the browser: {stopped:?}"
+        // The page's own transaction stops the window-global browser. The AI door refuses a
+        // task-bound shutdown while machine-owned startup pages exist (`task_session_mismatch`),
+        // which is the contract; the operator page is the door that may destroy every page.
+        let page_txn = page_tool_json(
+            fixture,
+            91,
+            "txn.begin",
+            json!({ "purpose": "stop the browser the browser lane started" }),
         );
+        let page_txn = page_txn["txn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the page txn.begin answers a txn id: {page_txn}"))
+            .to_owned();
+        let stopped = page_tool_json(fixture, 92, "browser.shutdown", json!({ "txn": page_txn }));
         assert_eq!(
-            tool_json(&stopped)["stopped"],
-            true,
-            "shutdown reports it stopped a running browser"
+            stopped["stopped"], true,
+            "the page's browser.shutdown reports it stopped a running browser: {stopped}"
         );
+        page_tool_json(fixture, 93, "txn.commit", json!({ "txn": page_txn }));
 
         client
             .cancel()
@@ -470,6 +496,8 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         "browser.screenshot",
         "browser.close",
         "browser.shutdown",
+        "txn.begin",
+        "txn.commit",
     ] {
         assert_audited(added, tool);
     }

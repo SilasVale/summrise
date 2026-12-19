@@ -162,18 +162,23 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
             .expect("the MCP client closes cleanly");
     });
 
-    // Two lines per call: the `begin` line is written before the capability runs, the `end` line
-    // after it. Four calls (task.begin, mkdir, write, read) leave eight lines whose ids pair in call
-    // order.
+    // Two audit lines per call: the `begin` line is written before the capability runs, the `end`
+    // line after it. Four calls (task.begin, mkdir, write, read) leave eight audit lines whose ids
+    // pair in call order. The log also carries non-audit lifecycle events (a cancelled session's
+    // task detaches and appends `task.detached`), so pair only the audit records.
     let audit = fs::read_to_string(fixture.data.join("events.jsonl"))
         .expect("the MCP calls appended to the audit file");
     let lines: Vec<Value> = audit
         .lines()
         .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
         .collect();
-    assert_eq!(lines.len(), 8, "four calls, two lines each: {lines:?}");
+    let audit: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["event"] == "begin" || line["event"] == "end")
+        .collect();
+    assert_eq!(audit.len(), 8, "four calls, two lines each: {lines:?}");
     for (pair, tool) in
-        lines
+        audit
             .chunks(2)
             .zip(["task.begin", "files.mkdir", "files.write", "files.read"])
     {
