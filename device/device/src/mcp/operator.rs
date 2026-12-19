@@ -1966,6 +1966,24 @@ async fn detach_running_tasks(
     mut tasks: Vec<(TaskId, Option<String>)>,
     cause: &str,
 ) {
+    // R5: a lost stateful `/mcp` connection detaches every live non-operator task owned by the
+    // same holder, not only the connection's current and in-flight tasks. The local `/mcp` AI
+    // holder is `install`; operator-held (panel/console) tasks are never touched here.
+    let holder = tasks
+        .iter()
+        .find_map(|(id, _)| server.txns.task(id).map(|task| task.by))
+        .unwrap_or_else(Holder::install);
+    let operator_holder = matches!(
+        holder.kind,
+        summrise_core::HolderKind::Panel | summrise_core::HolderKind::Console
+    );
+    if !operator_holder {
+        for task in server.txns.tasks() {
+            if task.is_running() && task.by == holder && task.handed_to.is_none() {
+                tasks.push((task.id.clone(), None));
+            }
+        }
+    }
     tasks.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     tasks.dedup_by(|a, b| a.0 == b.0);
     for (task, trace) in tasks {
@@ -2018,6 +2036,19 @@ pub(crate) async fn mark_task_detached(
     .with_trace(trace)
     .with_actor(&actor, json!({ "door": "mcp" }));
     let _ = events::emit(server.audit.as_ref(), server.bus.as_deref(), row, now_ms).await;
+}
+
+/// R6: a fresh `/mcp` initialize by the same holder resumes its detached running tasks (the AI
+/// reconnected): clear `ai_detached` and announce `task.attached` for each.
+pub(crate) fn attach_holder_tasks(server: &DeviceServer, holder: &Holder, trace: Option<&str>) {
+    let now = crate::http::now_ms();
+    for task in server.txns.tasks() {
+        if task.ai_detached && task.is_running() && task.effective_holder() == holder {
+            if let Some(updated) = server.txns.mark_task_attached(&task.id, now) {
+                publish_task_attached(server, &updated, trace);
+            }
+        }
+    }
 }
 
 /// Publish `task.attached` when the same holder resumes a detached task (called by scope

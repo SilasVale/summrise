@@ -511,9 +511,18 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
     })
     .await;
 
-    // Resume from a fresh stateful session: `task.status` clears the detached flag and publishes
-    // `task.attached`; the task is still running.
+    // R6: a fresh stateful session's `initialize` is the AI reconnecting: the detached task is
+    // attached before `task.status` is even called, and `task.attached` is announced. The task
+    // is still running.
     let sid2 = mcp_initialize(&http, &device).await;
+    wait_operator(&http, &device, "initialize reattached the task", |snapshot| {
+        snapshot["tasks"].as_array().is_some_and(|tasks| {
+            tasks.iter().any(|task| {
+                task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+            })
+        })
+    })
+    .await;
     let status_reply = mcp_tool_call(
         &http,
         &device,
@@ -931,4 +940,70 @@ async fn explicit_notifications_cancelled_is_not_classified_as_a_disconnect() {
             .any(|row| row["event"] == "task.detached" && row["task_id"] == task_id.as_str()),
         "an explicit cancel is not a disconnect and never detaches the task"
     );
+}
+
+
+#[tokio::test]
+async fn a_closed_session_detaches_every_running_task_of_the_holder() {
+    let device = Device::start("multi-task-detach");
+    let http = reqwest::Client::new();
+    device.wait_healthy(&http).await;
+    let _page = open_page(&http, &device).await;
+    let sid = mcp_initialize(&http, &device).await;
+    let first = mcp_tool_call(
+        &http,
+        &device,
+        &sid,
+        2,
+        "task.begin",
+        json!({ "title": "First live task" }),
+    )
+    .await;
+    let first_id = task_id_of(&first);
+    let second = mcp_tool_call(
+        &http,
+        &device,
+        &sid,
+        3,
+        "task.begin",
+        json!({ "title": "Second live task on the same session" }),
+    )
+    .await;
+    let second_id = task_id_of(&second);
+    assert_ne!(first_id, second_id);
+
+    let deleted = http
+        .delete(device.url("/mcp"))
+        .header("authorization", format!("Bearer {}", token_hex()))
+        .header("mcp-session-id", &sid)
+        .header("mcp-protocol-version", "2025-06-18")
+        .send()
+        .await
+        .expect("DELETE answers");
+    assert!(
+        matches!(deleted.status().as_u16(), 200 | 202 | 204),
+        "DELETE closes the stateful session: {}",
+        deleted.status()
+    );
+
+    // R5: the connection's current task is the second one, but the first live task owned by the
+    // same holder detaches too (not only current + in-flight).
+    for task_id in [&first_id, &second_id] {
+        let row = wait_audit(&device, "task.detached for every live task", |row| {
+            row["event"] == "task.detached" && row["task_id"] == task_id.as_str()
+        })
+        .await;
+        assert_eq!(row["by"], "install", "AI holder attribution: {row}");
+        assert_eq!(row["cause"], "disconnect");
+    }
+    wait_operator(&http, &device, "both tasks detached", |snapshot| {
+        snapshot["tasks"].as_array().is_some_and(|tasks| {
+            [first_id.as_str(), second_id.as_str()].iter().all(|id| {
+                tasks
+                    .iter()
+                    .any(|task| task["task_id"] == *id && task["ai_detached"] == true)
+            })
+        })
+    })
+    .await;
 }

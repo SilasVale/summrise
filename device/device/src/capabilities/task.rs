@@ -104,7 +104,7 @@ pub async fn call(
                 }
                 None => None,
             };
-            let begin = ctx
+            let mut begin = ctx
                 .txns
                 .begin_task(
                     &ctx.holder,
@@ -117,6 +117,21 @@ pub async fn call(
                     now,
                 )
                 .map_err(|error| task_error(tool, error))?;
+            // R6: a `task.begin` key replay is a reconnect path too: the same holder naming its
+            // detached running task attaches it and announces `task.attached`.
+            if begin.task.ai_detached && begin.task.effective_holder() == &ctx.holder {
+                if let Some(updated) = ctx.txns.mark_task_attached(&begin.task.id, now) {
+                    let payload = updated.event_facts(Some(ctx.trace));
+                    let _ = crate::mcp::publish_task_event(
+                        ctx.bus,
+                        "task.attached",
+                        ctx.subject,
+                        Some(ctx.trace),
+                        payload,
+                    );
+                    begin.task = updated;
+                }
+            }
             for evicted in &begin.evicted {
                 publish_expired(ctx, evicted, crate::txns::TASK_CAPACITY_REASON, now).await;
             }
@@ -236,12 +251,25 @@ pub async fn call(
                 }
                 None => None,
             };
-            let tasks: Vec<Value> = ctx
-                .txns
-                .list_tasks(&ctx.holder, limit)
-                .iter()
-                .map(|task| task.summary_json())
-                .collect();
+            let mut listed = ctx.txns.list_tasks(&ctx.holder, limit);
+            // R6: listing the holder's own tasks is a resume signal like task.status: a detached
+            // running task owned by the caller is attached and announces `task.attached`.
+            for task in listed.iter_mut() {
+                if task.ai_detached && task.effective_holder() == &ctx.holder {
+                    if let Some(updated) = ctx.txns.mark_task_attached(&task.id, now) {
+                        let payload = updated.event_facts(Some(ctx.trace));
+                        let _ = crate::mcp::publish_task_event(
+                            ctx.bus,
+                            "task.attached",
+                            ctx.subject,
+                            Some(ctx.trace),
+                            payload,
+                        );
+                        *task = updated;
+                    }
+                }
+            }
+            let tasks: Vec<Value> = listed.iter().map(|task| task.summary_json()).collect();
             Ok(json!({ "tasks": tasks }).to_string())
         }
         other => Err(ToolError::Internal(format!(

@@ -1155,3 +1155,56 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
         "the operator may still shut the browser down"
     );
 }
+
+
+#[tokio::test]
+async fn task_list_and_begin_key_reattach_detached_task() {
+    let (server, _config, _dir) = approval_server("op-resume-list-begin");
+    relax_policy(&server);
+    let key = "resume-list-begin-key";
+    let begun = raw_tool(
+        &server,
+        1,
+        "task.begin",
+        json!({ "title": "Resume via list and key", "key": key }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_key = TaskId::parse(&task_id).expect("task id");
+
+    // Detached as if the AI connection went away.
+    assert!(server.txns.mark_task_detached(&task_key, now_ms()).is_some());
+    assert!(server.txns.task(&task_key).expect("task").ai_detached);
+
+    // R6: task.list by the same holder attaches the task and answers it attached.
+    let listed = raw_tool(&server, 2, "task.list", json!({}), None, Caller::Owner).await;
+    assert_eq!(listed["result"]["isError"], false, "{listed}");
+    let text = text_of(&listed);
+    let json: Value = serde_json::from_str(text).expect("task.list json");
+    assert_eq!(
+        json["tasks"][0]["ai_detached"], false,
+        "task.list clears ai_detached in its answer: {json}"
+    );
+    assert!(!server.txns.task(&task_key).expect("task").ai_detached);
+
+    // Detach again; a task.begin replay with the same key attaches it as well.
+    assert!(server.txns.mark_task_detached(&task_key, now_ms()).is_some());
+    let replay = raw_tool(
+        &server,
+        3,
+        "task.begin",
+        json!({ "title": "Resume via list and key", "key": key }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(replay["result"]["isError"], false, "{replay}");
+    assert_eq!(json_of(&replay)["task_id"], task_id, "the key replayed the task");
+    assert!(
+        !server.txns.task(&task_key).expect("task").ai_detached,
+        "task.begin key replay clears ai_detached"
+    );
+}

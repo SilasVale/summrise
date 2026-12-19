@@ -63,6 +63,9 @@ impl ServerHandler for DeviceServer {
         // Access observations: this stateful `/mcp` session's captured clientInfo and presence
         // (display attribution only; the session's weak handle is how `connected` is derived).
         self.note_install_session(self.session_client(), crate::http::now_ms());
+        // R6: initialize on `/mcp` is the AI reconnecting as the install holder: its detached
+        // running tasks are attached again (the AI can resume them explicitly).
+        super::operator::attach_holder_tasks(self, &summrise_core::Holder::install(), None);
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }
