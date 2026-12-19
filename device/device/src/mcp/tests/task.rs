@@ -2057,3 +2057,145 @@ async fn handed_over_task_sessions_are_operable_by_the_new_holder_and_close_path
         );
     }
 }
+
+/// Contract §3: one Run is one task Session. A `runs.exec` called under a task attributes the
+/// run to it (kind `run`, id `run:<id>`, target `<id>`, tool `runs.exec`) before the call is
+/// reported, announces `task.session` open, surfaces in `task.status` sessions, and a detached
+/// run that is still running when `task.end` runs is kept alive, not killed.
+#[tokio::test]
+async fn task_runs_attach_as_sessions_and_task_end_keeps_them_running() {
+    let (server, _config, bus, _dir) = journaled_server("mcp-task-runs-keep");
+    let begun = raw_call(
+        &server,
+        "task.begin",
+        json!({ "title": "Run work" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = answer_json(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let meta = Some(json!({ "task": task_id }));
+    let started = raw_call(
+        &server,
+        "runs.exec",
+        json!({
+            "command": "sh",
+            "args": ["-c", "sleep 0.6; printf run-kept"],
+            "wait": false
+        }),
+        meta,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    let run = answer_json(&started);
+    let run_id = run["id"].as_str().expect("run id").to_owned();
+    assert_eq!(run["state"], "accepted", "{run}");
+    let session_id = format!("run:{run_id}");
+
+    // The status read (the task detail source) lists the run session with its target and id.
+    let status = raw_call(
+        &server,
+        "task.status",
+        json!({ "task_id": task_id }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(status["result"]["isError"], false, "{status}");
+    let status = answer_json(&status);
+    let sessions = status["sessions"].as_array().expect("sessions");
+    let row = sessions
+        .iter()
+        .find(|row| row["id"] == json!(session_id))
+        .unwrap_or_else(|| panic!("the run session row is listed: {status}"));
+    assert_eq!(row["kind"], "run", "{row}");
+    assert_eq!(row["tool"], "runs.exec", "{row}");
+    assert_eq!(row["target"], json!(run_id), "{row}");
+    assert_eq!(row["state"], "open", "{row}");
+
+    // `task.session` open announces the run session; page-facing events carry no txn.
+    let events = journal_of(&bus);
+    let opened = events
+        .iter()
+        .find(|event| {
+            event.kind == "task.session" && event.payload["session_id"] == json!(session_id)
+        })
+        .expect("the run attachment published task.session");
+    assert_eq!(opened.payload["task_id"], json!(task_id));
+    assert_eq!(opened.payload["kind"], "run");
+    assert_eq!(opened.payload["target"], json!(run_id));
+    assert_eq!(opened.payload["state"], "open");
+    assert_eq!(opened.payload["tool"], "runs.exec");
+
+    // Task end keeps the Run (no kill): the detached process finishes normally after the task
+    // ended, and its session stays in the retained record.
+    let ended = raw_call(
+        &server,
+        "task.end",
+        json!({ "task_id": task_id, "outcome": "completed" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(ended["result"]["isError"], false, "{ended}");
+    let receipt = answer_json(&ended);
+    assert_eq!(
+        receipt["sessions"], 1,
+        "the run session stays in the task record: {receipt}"
+    );
+    assert!(
+        receipt.get("browser_pages").is_none(),
+        "a run-only task has no browser pages to report: {receipt}"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if server
+            .runs
+            .observe_run(&run_id, 4096)
+            .is_some_and(|observed| observed.tail.contains("run-kept"))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "task.end killed or stranded the detached run {run_id}: {:?}",
+            server.runs.observe_run(&run_id, 4096).map(|o| o.tail)
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let after = raw_call(
+        &server,
+        "task.status",
+        json!({ "task_id": task_id }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    let after = answer_json(&after);
+    assert!(
+        after["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .any(|row| row["id"] == json!(session_id)
+                && row["kind"] == "run"
+                && row["state"] == "open"),
+        "the ended task keeps its run session open: {after}"
+    );
+    for event in events
+        .iter()
+        .filter(|event| event.kind.starts_with("task.") || event.kind.starts_with("call."))
+    {
+        assert!(
+            !event.payload.to_string().contains("\"txn\""),
+            "page-facing event {} carries no txn: {}",
+            event.kind,
+            event.payload
+        );
+    }
+}

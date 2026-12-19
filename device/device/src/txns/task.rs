@@ -59,14 +59,25 @@ pub(crate) struct TaskSession {
 impl TaskSession {
     /// The read projection the task status and the page use.
     pub(crate) fn json(&self) -> Value {
-        json!({
+        let mut row = json!({
             "id": self.id,
             "kind": self.kind,
             "tool": self.tool,
             "state": self.state,
             "started_at_ms": self.started_at_ms,
             "holder": self.holder.identity(),
-        })
+        });
+        // The target a browser page or run session names, derived from the task-session id
+        // (`browser:<target>`, `run:<run id>`): the page's observation filter and a reader that
+        // only has `task.status` can name the page target / run id without parsing the id.
+        if let Some(target) = self
+            .id
+            .strip_prefix("browser:")
+            .or_else(|| self.id.strip_prefix("run:"))
+        {
+            row["target"] = json!(target);
+        }
+        row
     }
 }
 

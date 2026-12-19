@@ -620,9 +620,12 @@ impl DeviceServer {
                 name, &task, error, input.meta, counted,
             ));
         }
-        // A task may attribute at most MAX_TASK_SESSIONS sessions: refuse the creating call
-        // before the terminal exists rather than creating a session that cannot be bound.
-        if name == "terminal.create" && task.sessions.len() >= MAX_TASK_SESSIONS {
+        // A task may attribute at most MAX_TASK_SESSIONS sessions: refuse a call that creates a
+        // terminal or run before the live object exists, rather than creating a session that
+        // cannot be bound to its task.
+        if matches!(name, "terminal.create" | "runs.exec")
+            && task.sessions.len() >= MAX_TASK_SESSIONS
+        {
             return Err(ScopeRefusal::from_task(
                 name,
                 &task,

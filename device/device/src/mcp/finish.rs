@@ -18,6 +18,26 @@ use super::{
     row_kind_name, Arrival, AuditIdentity, CallFailure, DeviceServer, ToolError, TxnResolution,
 };
 
+/// The run id a `runs.exec` call created, replayed or stopped: it is in the success answer, the
+/// executed-failure data, or the cancelled/timeout refusal data. No other tool attributes a run.
+fn run_id_of_result(tool: &str, result: &Result<String, ToolError>) -> Option<String> {
+    if tool != "runs.exec" {
+        return None;
+    }
+    let id = match result {
+        Ok(text) => {
+            let value: Value = serde_json::from_str(text).ok()?;
+            value.get("id")?.as_str()?.to_owned()
+        }
+        Err(ToolError::ExecutedFailure { data, .. }) => data.get("id")?.as_str()?.to_owned(),
+        Err(ToolError::Declined {
+            data: Some(data), ..
+        }) => data.get("run_id")?.as_str()?.to_owned(),
+        Err(_) => return None,
+    };
+    Some(id)
+}
+
 impl DeviceServer {
     /// Write the outcome of the one capability call: its audit half, its journal row and answer.
     #[allow(clippy::too_many_arguments)]
@@ -86,6 +106,48 @@ impl DeviceServer {
                         }
                     }
                 }
+            }
+        }
+        // Runs: one Run is one task Session. A `runs.exec` under a task (explicit, inherited or
+        // auto) attributes the run it created, replayed or stopped to that task before the call
+        // is reported, whatever the run's exit status; `task.end` keeps run sessions. A replay
+        // of a run this task already holds is idempotent and emits no duplicate `task.session`.
+        let run_id = run_id_of_result(name, &result);
+        if let (Some(run_id), Some(task)) = (run_id.as_deref(), resolution.task.as_ref()) {
+            let session_id = format!("run:{run_id}");
+            let already = self
+                .txns
+                .task(&task.id)
+                .is_some_and(|current| current.sessions.contains_key(session_id.as_str()));
+            if self
+                .txns
+                .attach_session(
+                    &task.id,
+                    &SessionRef::new(session_id.as_str()),
+                    "run",
+                    "runs.exec",
+                    audit.holder,
+                    now_ms,
+                )
+                .is_ok()
+                && !already
+            {
+                let _ = super::publish_task_event(
+                    self.bus.as_deref(),
+                    "task.session",
+                    subject.as_ref(),
+                    Some(trace),
+                    json!({
+                        "task_id": task.id.as_str(),
+                        "state": "open",
+                        "session_id": session_id,
+                        "kind": "run",
+                        "target": run_id,
+                        "tool": "runs.exec",
+                        "started_at_ms": now_ms,
+                        "call": trace,
+                    }),
+                );
             }
         }
         match result {
