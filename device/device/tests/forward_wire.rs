@@ -364,7 +364,14 @@ async fn a_forward_rule_carries_a_real_http_answer_through_a_real_sshd() {
         serde_json::from_str(text_of(&ended)).expect("task.end answers a JSON receipt");
     assert_eq!(receipt["task_id"], task_id.as_str());
     assert_eq!(receipt["state"], "completed");
-    assert_eq!(receipt["outcome"], "completed");
+    assert!(
+        receipt["calls"].as_u64().is_some_and(|calls| calls >= 3),
+        "the receipt counts the task's work calls (add, list, remove at least): {receipt}"
+    );
+    assert!(
+        receipt["duration_ms"].as_u64().is_some(),
+        "the receipt records the task's duration: {receipt}"
+    );
     client.cancel().await.expect("the client closes cleanly");
 }
 
