@@ -196,7 +196,6 @@ pub(super) fn router_with_browser(
         browser: state.browser.clone(),
         operator: state.operator.clone(),
         runs: state.runs.clone(),
-        calls: state.calls.clone(),
         hub: state.observe.clone(),
     });
     crate::observe::install_deps(Arc::clone(&observe_deps));

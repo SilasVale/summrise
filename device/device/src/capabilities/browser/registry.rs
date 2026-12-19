@@ -125,7 +125,33 @@ struct Cast {
     /// When the console last asked for a frame, in Unix milliseconds. The task stops the stream
     /// after [`CAST_IDLE_MS`] without an ask.
     asked_at_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Observation leases currently attached: the reader runs while any observer or in-flight
+    /// `cast` ask needs it, and the last observer release stops it.
+    observers: usize,
+    /// `cast`/`cast_for_session` calls waiting for a frame right now. An observer release must
+    /// never stop the reader out from under one, and an ask returning does not stop it either
+    /// (the idle timer owns that, so a caller can ask again on the same reader).
+    asks: usize,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// Decrements a cast's in-flight ask count when a `cast` call ends, however it ends.
+struct CastAsk<'a> {
+    registry: &'a BrowserRegistry,
+    target: String,
+}
+
+impl Drop for CastAsk<'_> {
+    fn drop(&mut self) {
+        let mut casts = self
+            .registry
+            .casts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cast) = casts.get_mut(&self.target) {
+            cast.asks = cast.asks.saturating_sub(1);
+        }
+    }
 }
 
 /// One observer's view of a running screencast: the newest frame slot, the notify the reader
@@ -696,6 +722,10 @@ impl BrowserRegistry {
     /// after CAST_IDLE_MS.
     pub async fn cast(&self, target: &str) -> Result<CastFrame, BrowserError> {
         let slot = self.cast_slot(target).await?;
+        let _ask = CastAsk {
+            registry: self,
+            target: target.to_owned(),
+        };
         self.wait_for_cast(slot).await
     }
 
@@ -734,19 +764,47 @@ impl BrowserRegistry {
 
     /// Start (or join) the screencast for an existing page and hand the observer its frame slot
     /// and wake notify. Never launches a browser or opens a page: an absent browser or unknown
-    /// target is refused. The first observer starts the stream; the caller stops it with
-    /// [`Self::cast_stop`] when the last observer detaches.
+    /// target is refused. The first observer starts the stream; every observer holds one lease
+    /// and releases it with [`Self::cast_remove_observer`], which stops the reader only when the
+    /// last observer is gone and no `cast` ask is in flight. An explicit [`Self::cast_stop`]
+    /// (page closed, panel stop, shutdown) still stops the stream for everyone.
     pub(crate) async fn begin_observe_cast(
         &self,
         target: &str,
     ) -> Result<CastObservation, BrowserError> {
-        let (latest, asked_at_ms, reader, notify) = self.cast_slot_existing(target).await?;
+        let (latest, asked_at_ms, reader, notify) =
+            self.cast_slot_inner(target, true, false, true).await?;
         drop(reader);
         Ok(CastObservation {
             latest,
             asked_at_ms,
             notify,
         })
+    }
+
+    /// Release one observer lease (`begin_observe_cast`). The reader stops only when this was the
+    /// last observer and no `cast`/`cast_for_session` ask is in flight; another observer's stream
+    /// and an in-flight `browser.cast` are left running.
+    pub(crate) async fn cast_remove_observer(&self, target: &str) {
+        let stopped = {
+            let mut casts = self
+                .casts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(cast) = casts.get_mut(target) else {
+                return;
+            };
+            cast.observers = cast.observers.saturating_sub(1);
+            if cast.observers == 0 && cast.asks == 0 {
+                casts.remove(target)
+            } else {
+                None
+            }
+        };
+        if let Some(cast) = stopped {
+            cast.stop.notify_one();
+            let _ = cast.task.await;
+        }
     }
 
     /// One existing-page screenshot for an observer's first frame: only an already-live browser
@@ -768,6 +826,10 @@ impl BrowserRegistry {
     ) -> Result<CastFrame, BrowserError> {
         self.require_existing_target_session(target, session)?;
         let slot = self.cast_slot_existing(target).await?;
+        let _ask = CastAsk {
+            registry: self,
+            target: target.to_owned(),
+        };
         self.wait_for_cast(slot).await
     }
 
@@ -795,23 +857,50 @@ impl BrowserRegistry {
     /// because the loser's `Cast` (and its stop handle) would otherwise be dropped on the floor and
     /// the orphan stream could only be ended by its own idle timer.
     async fn cast_slot(&self, target: &str) -> Result<CastSlot, BrowserError> {
-        self.cast_slot_inner(target, false).await
+        self.cast_slot_inner(target, false, true, false).await
     }
 
     async fn cast_slot_existing(&self, target: &str) -> Result<CastSlot, BrowserError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(BrowserError::Stopped);
         }
-        self.cast_slot_inner(target, true).await
+        self.cast_slot_inner(target, true, true, false).await
     }
 
     async fn cast_slot_inner(
         &self,
         target: &str,
         existing_only: bool,
+        ask: bool,
+        observer: bool,
     ) -> Result<CastSlot, BrowserError> {
-        if let Some((latest, asked_at_ms, reader, notify)) = self.live_cast(target) {
-            return Ok((latest, asked_at_ms, reader, notify));
+        // Fast path: a live reader for this target, counted under the same lock that may remove it.
+        {
+            let mut casts = self
+                .casts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cast) = casts.get_mut(target) {
+                if cast.task.is_finished() {
+                    // The reader ended on its own: its last frame and its handle have no owner
+                    // now, and a table that only grows is how a long-running device runs out of
+                    // memory.
+                    casts.remove(target);
+                } else {
+                    if ask {
+                        cast.asks += 1;
+                    }
+                    if observer {
+                        cast.observers += 1;
+                    }
+                    return Ok((
+                        cast.latest.clone(),
+                        cast.asked_at_ms.clone(),
+                        cast.task.abort_handle(),
+                        cast.notify.clone(),
+                    ));
+                }
+            }
         }
         // No live stream: resolve the page's endpoint through the browser, then spawn its reader.
         let url = {
@@ -837,15 +926,20 @@ impl BrowserRegistry {
                 }
             });
         }
-        if let Some(cast) = casts.get(target) {
-            if !cast.task.is_finished() {
-                return Ok((
-                    cast.latest.clone(),
-                    cast.asked_at_ms.clone(),
-                    cast.task.abort_handle(),
-                    cast.notify.clone(),
-                ));
+        if casts.get(target).is_some_and(|cast| !cast.task.is_finished()) {
+            let cast = casts.get_mut(target).expect("the entry was just observed");
+            if ask {
+                cast.asks += 1;
             }
+            if observer {
+                cast.observers += 1;
+            }
+            return Ok((
+                cast.latest.clone(),
+                cast.asked_at_ms.clone(),
+                cast.task.abort_handle(),
+                cast.notify.clone(),
+            ));
         }
         let latest = Arc::new(std::sync::Mutex::new(None));
         let stop = Arc::new(tokio::sync::Notify::new());
@@ -866,31 +960,12 @@ impl BrowserRegistry {
                 stop,
                 notify: notify.clone(),
                 asked_at_ms: asked_at_ms.clone(),
+                observers: if observer { 1 } else { 0 },
+                asks: if ask { 1 } else { 0 },
                 task,
             },
         );
         Ok((latest, asked_at_ms, reader, notify))
-    }
-
-    /// The live cast for `target`, if its reader has not ended.
-    fn live_cast(&self, target: &str) -> Option<CastSlot> {
-        let mut casts = self
-            .casts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let cast = casts.get(target)?;
-        if cast.task.is_finished() {
-            // The reader ended on its own: its last frame and its handle have no owner now, and a
-            // table that only grows is how a long-running device runs out of memory.
-            casts.remove(target);
-            return None;
-        }
-        Some((
-            cast.latest.clone(),
-            cast.asked_at_ms.clone(),
-            cast.task.abort_handle(),
-            cast.notify.clone(),
-        ))
     }
 
     /// Stop every screencast, waiting for each reader to finish.

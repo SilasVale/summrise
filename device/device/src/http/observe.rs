@@ -31,7 +31,6 @@ pub(super) fn observe_deps(app: &AppState) -> ObserveDeps {
         browser: app.browser.clone(),
         operator: app.operator.clone(),
         runs: app.runs.clone(),
-        calls: app.calls.clone(),
         hub: app.observe.clone(),
     }
 }

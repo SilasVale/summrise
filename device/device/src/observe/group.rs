@@ -22,7 +22,7 @@ use summrise_core::TaskId;
 use summrise_mesh::{Channel, ChannelSendHalf, Frame, Kind};
 
 use super::{
-    open_lease, prepare_local, EventQueue, LeaseSpec, ObserveDeps, OpenError, ObservedSession,
+    open_lease, prepare_local, EventQueue, LeaseSpec, ObservedSession, OpenError,
 };
 use crate::group::direct_mcp::admission::parse_epoch_proof;
 use crate::group::direct_mcp::{installed_backend, DirectBackend};
@@ -60,17 +60,19 @@ fn refusal_for_open(error: OpenError) -> HostlessError {
     match error {
         OpenError::TaskUnknown => HostlessError::new("task_unknown", "no live task with that id"),
         OpenError::TaskEnded => HostlessError::new("task_ended", "the task already ended"),
-        OpenError::TaskHandedOver => {
-            HostlessError::new("task_handed_over", "the task is handed over to the operator")
-        }
+        OpenError::TaskHandedOver => HostlessError::new(
+            "task_handed_over",
+            "the task is handed over to the operator",
+        ),
         OpenError::UnknownSession => HostlessError::new(
             "observe_unknown_session",
             "no live observed session with that id belongs to the task",
         ),
-        OpenError::Limit => {
-            HostlessError::new("observe_limit", "the observation connection limit is reached")
-                .with_retry_after_ms(2_000)
-        }
+        OpenError::Limit => HostlessError::new(
+            "observe_limit",
+            "the observation connection limit is reached",
+        )
+        .with_retry_after_ms(2_000),
         OpenError::AuditUnavailable => HostlessError::new(
             "audit_unavailable",
             "the observation lease could not be audited",
@@ -99,7 +101,10 @@ async fn admit(peer: &str, params: &Value, allow_task: bool) -> Result<Admitted,
         )
     })?;
     let backend = active_backend().ok_or_else(|| {
-        HostlessError::new("hostless_unavailable", "this device serves no hostless group")
+        HostlessError::new(
+            "hostless_unavailable",
+            "this device serves no hostless group",
+        )
     })?;
     let target = params
         .get("target")
@@ -184,6 +189,28 @@ async fn admit(peer: &str, params: &Value, allow_task: bool) -> Result<Admitted,
             .map_err(|error| HostlessError::new("stale_epoch", error.message))?;
         view = merged;
     }
+    // Admission always runs on the post-merge canonical view. A canonical proof can carry a
+    // same-epoch fence (a member removal) or an epoch advance that removes the caller, so the
+    // pre-merge member check above is only an anti-oracle shortcut and is never the decision.
+    // This mirrors the direct-MCP path (see `group/direct_mcp/exec.rs`).
+    if target != view.this_device_id {
+        return Err(HostlessError::new(
+            "wrong_target",
+            "this device is not the requested observation target",
+        ));
+    }
+    if !view.is_member(peer) {
+        return Err(HostlessError::new(
+            "not_a_member",
+            "only a current member may observe this device",
+        ));
+    }
+    if group_id != view.group_id {
+        return Err(HostlessError::new(
+            "wrong_group",
+            "the request names another group",
+        ));
+    }
     if claimed_epoch != view.epoch {
         return Err(HostlessError::new(
             "stale_epoch",
@@ -200,8 +227,7 @@ async fn admit(peer: &str, params: &Value, allow_task: bool) -> Result<Admitted,
         let Some(task_id) = TaskId::parse(raw_task) else {
             return Err(HostlessError::new("task_unknown", "no such task"));
         };
-        let (task, sessions) = prepare_local(&deps, &task_id, session)
-            .map_err(refusal_for_open)?;
+        let (task, sessions) = prepare_local(&deps, &task_id, session).map_err(refusal_for_open)?;
         admitted.task_id = Some(task_id);
         admitted.sessions = sessions;
         admitted.task_snapshot = Some(task);
@@ -271,7 +297,11 @@ pub(crate) async fn serve_follow(
     {
         Ok(queue) => queue,
         Err(error) => {
-            let _ = send.lock().await.send_frame(&refusal(refusal_for_open(error))).await;
+            let _ = send
+                .lock()
+                .await
+                .send_frame(&refusal(refusal_for_open(error)))
+                .await;
             return;
         }
     };
@@ -371,14 +401,12 @@ pub(crate) async fn caller_open_follow(
     })?;
     let id = next_request_id();
     let payload = protocol::request_envelope("observe.follow", params, id);
-    node.open_stream_raw(target, payload, FOLLOW_OPEN_BUDGET_MS).await
+    node.open_stream_raw(target, payload, FOLLOW_OPEN_BUDGET_MS)
+        .await
 }
 
 /// Caller side: one bounded `observe.tasks` read against the target.
-pub(crate) async fn caller_read_tasks(
-    target: &str,
-    params: Value,
-) -> Result<Value, HostlessError> {
+pub(crate) async fn caller_read_tasks(target: &str, params: Value) -> Result<Value, HostlessError> {
     let node = crate::group::hostless::installed().ok_or_else(|| {
         HostlessError::new(
             "group_observe_unavailable",
@@ -387,7 +415,8 @@ pub(crate) async fn caller_read_tasks(
     })?;
     let id = next_request_id();
     let payload = protocol::request_envelope("observe.tasks", params, id);
-    node.call_peer_raw(target, payload, TASKS_READ_BUDGET_MS).await
+    node.call_peer_raw(target, payload, TASKS_READ_BUDGET_MS)
+        .await
 }
 
 fn next_request_id() -> u64 {
@@ -491,10 +520,9 @@ pub(crate) fn error_response(error: &HostlessError) -> axum::response::Response 
         error.code.as_str(),
         "observe_limit" | "timeout" | "unreachable" | "no_peer_route"
     ) {
-        response.headers_mut().insert(
-            header::RETRY_AFTER,
-            HeaderValue::from_static("2"),
-        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     }
     response
 }
@@ -506,9 +534,7 @@ pub(crate) async fn bridge_channel(
     queue: Arc<EventQueue>,
     task_id: Option<TaskId>,
 ) {
-    let end = |reason: &str| {
-        json!({ "reason": reason, "task_id": task_id.as_ref().map(|id| id.as_str()) })
-    };
+    let end = |reason: &str| json!({ "reason": reason, "task_id": task_id.as_ref().map(|id| id.as_str()) });
     let mut saw_end = false;
     let mut saw_ready = false;
     loop {
@@ -525,7 +551,11 @@ pub(crate) async fn bridge_channel(
                 if !saw_end {
                     queue.push_event(
                         "observe.end",
-                        end(if saw_ready { "stream_closed" } else { "target_unreachable" }),
+                        end(if saw_ready {
+                            "stream_closed"
+                        } else {
+                            "target_unreachable"
+                        }),
                     );
                 }
                 break;
@@ -565,7 +595,6 @@ pub(crate) async fn bridge_channel(
                     data["message"] = json!(message);
                 }
                 queue.push_event("observe.end", data);
-                saw_end = true;
                 break;
             }
             _ => {}
@@ -583,7 +612,6 @@ mod tests {
     use axum::http::{header, Request};
     use axum::Router;
     use serde_json::json;
-    use tower::ServiceExt;
 
     use crate::group::direct_mcp::audit::GroupAuditStore;
     use crate::group::direct_mcp::frame::PageGrant;
@@ -599,6 +627,7 @@ mod tests {
         view: Mutex<DirectStateView>,
         merge_ok: Mutex<bool>,
         epoch_after_merge: Mutex<Option<u64>>,
+        members_after_merge: Mutex<Option<Vec<String>>>,
         audit: Arc<GroupAuditStore>,
     }
 
@@ -613,13 +642,20 @@ mod tests {
         ) -> DirectFuture<'a, Result<DirectStateView, DirectError>> {
             Box::pin(async move {
                 if !*self.merge_ok.lock().unwrap() {
-                    return Err(DirectError::new("stale_epoch", "the test target refused the proof"));
+                    return Err(DirectError::new(
+                        "stale_epoch",
+                        "the test target refused the proof",
+                    ));
                 }
                 let mut view = self.view.lock().unwrap();
+                if let Some(members) = self.members_after_merge.lock().unwrap().clone() {
+                    view.snapshot.members = members;
+                }
                 if let Some(epoch) = *self.epoch_after_merge.lock().unwrap() {
                     view.epoch = epoch;
                     view.snapshot.epoch = epoch;
                 }
+                view.generation += 1;
                 Ok(view.clone())
             })
         }
@@ -632,7 +668,11 @@ mod tests {
             _budget: Duration,
         ) -> DirectFuture<'a, Result<Value, DirectError>> {
             Box::pin(async {
-                Err(DirectError::transport("unreachable", "the unit test has no peer", None))
+                Err(DirectError::transport(
+                    "unreachable",
+                    "the unit test has no peer",
+                    None,
+                ))
             })
         }
 
@@ -696,8 +736,12 @@ mod tests {
         )
         .await
         .1;
-        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().expect("text"))
-            .expect("json")
+        serde_json::from_str(
+            answer["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("json")
     }
 
     struct Guard;
@@ -711,23 +755,38 @@ mod tests {
     /// Install the fixture router's observation deps (thread-local capture) and a fake hostless
     /// backend for the target's admission checks; answers the app and the task id.
     async fn setup(label: &str) -> (Router, String, Guard) {
+        let (app, task_id, guard, _backend) = setup_backend(label).await;
+        (app, task_id, guard)
+    }
+
+    async fn setup_backend(label: &str) -> (Router, String, Guard, Arc<FakeBackend>) {
         let fixture = fixture(label, Some(&token_hex()));
-        fixture.store.save(&fixture.store.initial()).expect("state saves");
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("state saves");
         let app = fixture.app();
         let deps = crate::http::PANEL_TEST_OBSERVE
             .with(|slot| slot.borrow().clone())
             .expect("the router captured its observation deps");
         *crate::observe::TEST_DEPS.lock().unwrap() = Some(deps);
-        let backend = Arc::new(FakeBackend {
+        let fake = Arc::new(FakeBackend {
             view: Mutex::new(view(3, &[TARGET, MEMBER])),
             merge_ok: Mutex::new(false),
             epoch_after_merge: Mutex::new(None),
+            members_after_merge: Mutex::new(None),
             audit: Arc::new(GroupAuditStore::new(&fixture.config.data)),
         });
-        *TEST_BACKEND.lock().unwrap() = Some(backend);
-        let begun = mcp_call(&app, "task.begin", json!({ "title": "Remote observe task" })).await;
+        let installed: Arc<dyn DirectBackend> = fake.clone();
+        *TEST_BACKEND.lock().unwrap() = Some(installed);
+        let begun = mcp_call(
+            &app,
+            "task.begin",
+            json!({ "title": "Remote observe task" }),
+        )
+        .await;
         let task_id = begun["task_id"].as_str().expect("task id").to_owned();
-        (app, task_id, Guard)
+        (app, task_id, Guard, fake)
     }
 
     fn params(epoch: u64, task: Option<&str>) -> Value {
@@ -752,33 +811,72 @@ mod tests {
         let admitted = admit(MEMBER, &params(3, Some(&task_id)), true)
             .await
             .expect("member admitted for the task");
-        assert_eq!(admitted.task_id.as_ref().map(|id| id.as_str()), Some(task_id.as_str()));
+        assert_eq!(
+            admitted.task_id.as_ref().map(|id| id.as_str()),
+            Some(task_id.as_str())
+        );
         // The task has no sessions yet; ready carries an empty session list, never another task.
         assert!(admitted.sessions.is_empty());
 
         // Anti-spoof: the caller id must equal the authenticated mesh peer.
         let mut spoof = params(3, None);
         spoof["caller"] = json!(OUTSIDER);
-        assert_eq!(admit(MEMBER, &spoof, true).await.unwrap_err().code, "not_a_member");
+        assert_eq!(
+            admit(MEMBER, &spoof, true).await.unwrap_err().code,
+            "not_a_member"
+        );
         // Target self only.
         let mut wrong_target = params(3, None);
         wrong_target["target"] = json!(MEMBER);
-        assert_eq!(admit(MEMBER, &wrong_target, true).await.unwrap_err().code, "wrong_target");
+        assert_eq!(
+            admit(MEMBER, &wrong_target, true).await.unwrap_err().code,
+            "wrong_target"
+        );
         // Non-members are refused before epoch reasoning (even with a higher claimed epoch).
-        assert_eq!(admit(OUTSIDER, &params(3, None), true).await.unwrap_err().code, "not_a_member");
+        assert_eq!(
+            admit(OUTSIDER, &params(3, None), true)
+                .await
+                .unwrap_err()
+                .code,
+            "not_a_member"
+        );
         let mut outsider_epoch = params(9, None);
         outsider_epoch["caller"] = json!(OUTSIDER);
-        assert_eq!(admit(OUTSIDER, &outsider_epoch, true).await.unwrap_err().code, "not_a_member");
+        assert_eq!(
+            admit(OUTSIDER, &outsider_epoch, true)
+                .await
+                .unwrap_err()
+                .code,
+            "not_a_member"
+        );
         // Wrong group / wrong epoch directions.
         let mut wrong_group = params(3, None);
         wrong_group["group_id"] = json!("other-group");
-        assert_eq!(admit(MEMBER, &wrong_group, true).await.unwrap_err().code, "wrong_group");
-        assert_eq!(admit(MEMBER, &params(4, None), true).await.unwrap_err().code, "stale_epoch");
-        assert_eq!(admit(MEMBER, &params(2, None), true).await.unwrap_err().code, "stale_epoch");
+        assert_eq!(
+            admit(MEMBER, &wrong_group, true).await.unwrap_err().code,
+            "wrong_group"
+        );
+        assert_eq!(
+            admit(MEMBER, &params(4, None), true)
+                .await
+                .unwrap_err()
+                .code,
+            "stale_epoch"
+        );
+        assert_eq!(
+            admit(MEMBER, &params(2, None), true)
+                .await
+                .unwrap_err()
+                .code,
+            "stale_epoch"
+        );
         // A higher epoch without a canonical proof is refused; a malformed proof too.
         let mut bad_proof = params(4, None);
         bad_proof["epoch_proof"] = json!([{ "not": "a record" }]);
-        assert_eq!(admit(MEMBER, &bad_proof, true).await.unwrap_err().code, "stale_epoch");
+        assert_eq!(
+            admit(MEMBER, &bad_proof, true).await.unwrap_err().code,
+            "stale_epoch"
+        );
         // Unknown task and taskless session are closed refusals.
         let unknown = {
             let mut parts: Vec<String> = task_id.rsplitn(2, '-').map(str::to_owned).collect();
@@ -787,7 +885,10 @@ mod tests {
             parts.join("-")
         };
         assert_eq!(
-            admit(MEMBER, &params(3, Some(&unknown)), true).await.unwrap_err().code,
+            admit(MEMBER, &params(3, Some(&unknown)), true)
+                .await
+                .unwrap_err()
+                .code,
             "task_unknown"
         );
         let mut session_only = params(3, None);
@@ -796,7 +897,6 @@ mod tests {
             admit(MEMBER, &session_only, true).await.unwrap_err().code,
             "invalid_request"
         );
-
     }
 
     #[tokio::test]
@@ -804,8 +904,14 @@ mod tests {
         let (_app, task_id, _guard) = setup("observe-group-tasks").await;
 
         // Caller pre-checks: self target, unknown/non-member target, member target.
-        assert_eq!(caller_checks(TARGET).await.unwrap_err().code, "invalid_request");
-        assert_eq!(caller_checks(OUTSIDER).await.unwrap_err().code, "unknown_device");
+        assert_eq!(
+            caller_checks(TARGET).await.unwrap_err().code,
+            "invalid_request"
+        );
+        assert_eq!(
+            caller_checks(OUTSIDER).await.unwrap_err().code,
+            "unknown_device"
+        );
         assert!(caller_checks(MEMBER).await.is_ok());
 
         // The fallback read is member-admitted and returns read-only summaries.
@@ -818,15 +924,40 @@ mod tests {
             .find(|task| task["task_id"] == json!(task_id))
             .expect("the fixture task is listed");
         for field in [
-            "task_id", "title", "state", "plan", "paused", "ai_detached", "calls", "failures",
-            "refusals", "approvals", "sessions", "started_at_ms", "updated_at_ms",
+            "task_id",
+            "title",
+            "state",
+            "plan",
+            "paused",
+            "ai_detached",
+            "calls",
+            "failures",
+            "refusals",
+            "approvals",
+            "sessions",
+            "started_at_ms",
+            "updated_at_ms",
         ] {
-            assert!(summary.get(field).is_some(), "summary field {field}: {summary}");
+            assert!(
+                summary.get(field).is_some(),
+                "summary field {field}: {summary}"
+            );
         }
         assert_eq!(summary["title"], "Remote observe task");
         assert_eq!(summary["state"], "running");
-        for private in ["holder", "holder_id", "holder_kind", "client", "client_name", "handed_to", "credential"] {
-            assert!(summary.get(private).is_none(), "no foreign holder detail {private}: {summary}");
+        for private in [
+            "holder",
+            "holder_id",
+            "holder_kind",
+            "client",
+            "client_name",
+            "handed_to",
+            "credential",
+        ] {
+            assert!(
+                summary.get(private).is_none(),
+                "no foreign holder detail {private}: {summary}"
+            );
         }
         // Non-members cannot read the summaries.
         let mut outsider = params(3, None);
@@ -842,5 +973,84 @@ mod tests {
             handle_tasks_op(MEMBER, &filtered).await.unwrap_err().code,
             "invalid_request"
         );
+    }
+
+    fn proof_record(generation: u64, epoch: u64, members: &[&str]) -> Value {
+        let record = fence::FenceRecord {
+            v: 1,
+            kind: fence::FenceKind::Fence,
+            group_id: "group-observe-unit".to_owned(),
+            generation,
+            prev_fence: Some("f".repeat(64)),
+            reason: fence::FenceReason::AdminRemove,
+            as_of_ms: 1,
+            genesis_nonce: None,
+            snapshot: view(epoch, members).snapshot,
+            ops: Vec::new(),
+            signatures: Vec::new(),
+            admin_acceptances: Vec::new(),
+            member_acceptances: Vec::new(),
+            anchor_sig: None,
+            id: "f".repeat(64),
+        };
+        serde_json::to_value(record).expect("a fence record serializes")
+    }
+
+    fn proof_params(epoch: u64, proof: Value) -> Value {
+        let mut params = params(epoch, None);
+        params["epoch_proof"] = proof;
+        params
+    }
+
+    #[tokio::test]
+    async fn removed_member_is_refused_on_the_post_merge_view_for_follow_and_tasks() {
+        let (_app, _task_id, _guard, backend) = setup_backend("observe-group-removal").await;
+        // Each case starts from the same pre-merge view: epoch 3 with MEMBER present. The fake
+        // merge then applies only what the case configures, so a removed member is still on the
+        // pre-merge view when the proof arrives and only the post-merge recheck can refuse them.
+        let reset = |members_after: Option<Vec<String>>, epoch_after: Option<u64>| {
+            *backend.view.lock().unwrap() = view(3, &[TARGET, MEMBER]);
+            *backend.merge_ok.lock().unwrap() = true;
+            *backend.epoch_after_merge.lock().unwrap() = epoch_after;
+            *backend.members_after_merge.lock().unwrap() = members_after;
+        };
+
+        // A same-epoch canonical removal: the pre-merge view lists MEMBER, the post-merge view
+        // does not. Both operations must decide membership on the merged canonical view.
+        reset(Some(vec![TARGET.to_owned()]), None);
+        let same_epoch = proof_params(3, json!([proof_record(2, 3, &[TARGET, MEMBER])]));
+        assert_eq!(
+            admit(MEMBER, &same_epoch, true).await.unwrap_err().code,
+            "not_a_member"
+        );
+        reset(Some(vec![TARGET.to_owned()]), None);
+        assert_eq!(
+            handle_tasks_op(MEMBER, &same_epoch).await.unwrap_err().code,
+            "not_a_member"
+        );
+
+        // An epoch-advance proof that also removes the caller is refused the same way.
+        reset(Some(vec![TARGET.to_owned()]), Some(4));
+        let advance = proof_params(4, json!([proof_record(2, 4, &[TARGET])]));
+        assert_eq!(
+            admit(MEMBER, &advance, true).await.unwrap_err().code,
+            "not_a_member"
+        );
+        reset(Some(vec![TARGET.to_owned()]), Some(4));
+        assert_eq!(
+            handle_tasks_op(MEMBER, &advance).await.unwrap_err().code,
+            "not_a_member"
+        );
+
+        // A current member carried into the merged view is still admitted on an epoch advance
+        // for both the follow stream and the tasks fallback.
+        reset(None, Some(4));
+        let keep_member = proof_params(4, json!([proof_record(2, 4, &[TARGET, MEMBER])]));
+        assert!(admit(MEMBER, &keep_member, true).await.is_ok());
+        reset(None, Some(4));
+        let tasks = handle_tasks_op(MEMBER, &keep_member)
+            .await
+            .expect("a current member reads after a valid epoch advance");
+        assert!(tasks["tasks"].is_array());
     }
 }

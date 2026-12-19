@@ -25,10 +25,10 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use summrise_bus::Envelope;
-use summrise_core::{Holder, SessionRef, TaskId, TaskState};
+use summrise_core::{Holder, TaskId, TaskState};
 
 use crate::capabilities::{browser, runs, terminal};
-use crate::mcp::{Audit, RecentCalls};
+use crate::mcp::Audit;
 use crate::operator::events::{self, EmittedRow};
 use crate::operator::OperatorState;
 use crate::txns::{Task, TxnRegistry};
@@ -195,9 +195,6 @@ impl ObservationHub {
         self.shutdown.subscribe()
     }
 
-    pub(crate) fn active(&self) -> usize {
-        self.lock().leases.len()
-    }
 }
 
 /// A held observation lease slot; dropping it releases the slot.
@@ -352,10 +349,6 @@ impl EventQueue {
             }
         }
     }
-
-    pub(crate) fn close_handle(&self) -> tokio::sync::watch::Sender<bool> {
-        self.closed.clone()
-    }
 }
 
 /// Render one named SSE event (`event: <name>\ndata: <json>\n\n`).
@@ -392,7 +385,6 @@ pub(crate) fn sse_response(queue: Arc<EventQueue>) -> Response {
             cx: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Option<Self::Item>> {
             let this = self.get_mut();
-            use std::future::Future;
             loop {
                 if let Some(bytes) = this.queue.pop() {
                     return std::task::Poll::Ready(Some(Ok(bytes)));
@@ -402,7 +394,12 @@ pub(crate) fn sse_response(queue: Arc<EventQueue>) -> Response {
                 }
                 if this.wait.is_none() {
                     let queue = Arc::clone(&this.queue);
-                    this.wait = Some(Box::pin(async move { queue.wait().await }));
+                    // A 10 s keep-alive comment lets a dead page socket be noticed and keeps a
+                    // quiet stream from looking idle to an intermediary. It is never an event and
+                    // never produces a frame.
+                    this.wait = Some(Box::pin(async move {
+                        let _ = tokio::time::timeout(Duration::from_secs(10), queue.wait()).await;
+                    }));
                 }
                 let ready = match this.wait.as_mut() {
                     Some(future) => future.as_mut().poll(cx).is_ready(),
@@ -410,16 +407,22 @@ pub(crate) fn sse_response(queue: Arc<EventQueue>) -> Response {
                 };
                 if ready {
                     this.wait = None;
+                    if let Some(bytes) = this.queue.pop() {
+                        return std::task::Poll::Ready(Some(Ok(bytes)));
+                    }
+                    if this.queue.is_closed() {
+                        return std::task::Poll::Ready(None);
+                    }
+                    return std::task::Poll::Ready(Some(Ok(Bytes::from_static(
+                        b": keep-alive\n\n",
+                    ))));
                     continue;
                 }
                 return std::task::Poll::Pending;
             }
         }
     }
-    let body = Body::from_stream(LeaseStream {
-        queue,
-        wait: None,
-    });
+    let body = Body::from_stream(LeaseStream { queue, wait: None });
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
@@ -445,7 +448,6 @@ pub(crate) struct ObserveDeps {
     pub(crate) browser: Arc<browser::BrowserRegistry>,
     pub(crate) operator: Arc<OperatorState>,
     pub(crate) runs: Arc<runs::Runs>,
-    pub(crate) calls: Arc<RecentCalls>,
     pub(crate) hub: Arc<ObservationHub>,
 }
 
@@ -462,12 +464,6 @@ pub(crate) struct ObservedSession {
     terminal_id: Option<terminal::SessionId>,
 }
 
-impl ObservedSession {
-    fn task_session_key(&self) -> SessionRef {
-        SessionRef::new(self.id.as_str())
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 struct ActiveCall {
     trace: Option<String>,
@@ -482,7 +478,6 @@ struct SignalState {
     seq: HashMap<String, u64>,
     last_sig: HashMap<String, String>,
     sessions: BTreeMap<String, ObservedSession>,
-    runs: BTreeMap<String, ObservedSession>,
     /// Last emitted remote task summary signature per task (group discovery only).
     task_sig: HashMap<String, u64>,
     /// Browser observation handles by target.
@@ -491,8 +486,6 @@ struct SignalState {
     first_frames: HashMap<String, Value>,
     /// Watcher handles by observed session id (aborted when the session ends/lease ends).
     watchers: HashMap<String, tokio::task::JoinHandle<()>>,
-    /// Session filter (read-only observation of one session of the task).
-    filter: Option<String>,
     paused: bool,
     holder: Option<Holder>,
 }
@@ -629,10 +622,9 @@ fn session_state(state: &SignalState, session: &ObservedSession) -> String {
         return "idle".to_owned();
     };
     let waiting = call.trace.as_ref().is_some_and(|trace| {
-        state
-            .pending_approvals
-            .get(trace)
-            .is_some_and(|approval| approval.get("state").and_then(Value::as_str) == Some("pending"))
+        state.pending_approvals.get(trace).is_some_and(|approval| {
+            approval.get("state").and_then(Value::as_str) == Some("pending")
+        })
     });
     if waiting {
         "waiting_approval".to_owned()
@@ -675,15 +667,14 @@ enum Signal {
     Browser(String),
     SessionGone(String),
     Runs,
-    Shutdown,
-}
-
-fn holder_facts(holder: &Holder) -> Value {
-    json!({ "kind": holder.kind.as_str(), "id": holder.identity() })
 }
 
 /// Decide whether the observed task still admits observation; `Some(reason)` ends the lease.
-fn task_end_reason(deps: &ObserveDeps, task_id: &TaskId, initial_holder: &Holder) -> Option<&'static str> {
+fn task_end_reason(
+    deps: &ObserveDeps,
+    task_id: &TaskId,
+    initial_holder: &Holder,
+) -> Option<&'static str> {
     let Some(task) = deps.txns.task(task_id) else {
         return Some("task_removed");
     };
@@ -739,7 +730,9 @@ pub(crate) async fn open_lease(
     sessions: Vec<ObservedSession>,
     task_snapshot: Option<Task>,
 ) -> Result<Arc<EventQueue>, OpenError> {
-    let guard = deps.hub.try_acquire(spec.task_id.as_ref().map(|id| id.as_str()))?;
+    let guard = deps
+        .hub
+        .try_acquire(spec.task_id.as_ref().map(|id| id.as_str()))?;
     let queue = EventQueue::new(spec.task_id.as_ref().map(|id| id.as_str()));
     let started = EmittedRow::new(
         "observe.started",
@@ -763,7 +756,6 @@ pub(crate) async fn open_lease(
         queue: Arc::clone(&queue),
         _guard: guard,
         started_at: Instant::now(),
-        started_ms: now_ms(),
         frames_sent: 0,
         lagged_total: 0,
         state: SignalState::default(),
@@ -783,7 +775,6 @@ struct Producer {
     /// Held for the producer's whole life: the lease slot is released when the producer ends.
     _guard: LeaseGuard,
     started_at: Instant,
-    started_ms: i64,
     frames_sent: u64,
     lagged_total: u64,
     state: SignalState,
@@ -794,7 +785,7 @@ struct Producer {
 
 impl Producer {
     async fn run(mut self) {
-        let mut end_reason: &'static str = "task_ended";
+        let mut end_reason: &'static str;
         let task_id = self.spec.task_id.clone();
         let mut shutdown = self.deps.hub.subscribe_shutdown();
         let (sig_tx, mut sig_rx) = tokio::sync::mpsc::unbounded_channel::<Signal>();
@@ -831,7 +822,9 @@ impl Producer {
             self.state.holder = Some(task.effective_holder().clone());
             self.state.paused = task.paused;
             for session in &self.sessions {
-                self.state.sessions.insert(session.id.clone(), session.clone());
+                self.state
+                    .sessions
+                    .insert(session.id.clone(), session.clone());
             }
             self.spawn_watchers(&task, &sig_tx).await;
         }
@@ -909,7 +902,7 @@ impl Producer {
                 }
                 signal = sig_rx.recv() => {
                     match signal {
-                        Some(Signal::Shutdown) | None => {
+                        None => {
                             end_reason = "server_stop";
                             break;
                         }
@@ -917,6 +910,11 @@ impl Producer {
                             if let Some(reason) = self.apply_bus(&envelope, &mut dirty, &mut task_dirty) {
                                 end_reason = reason;
                                 break;
+                            }
+                            // A `task.session` open adds the session now; wire its watcher now
+                            // rather than waiting up to 20 s for the next maintenance tick.
+                            if self.spec.task_id.is_some() {
+                                self.attach_missing_watchers(&sig_tx).await;
                             }
                         }
                         Some(Signal::Terminal(id)) => {
@@ -941,7 +939,6 @@ impl Producer {
                     }
                 }
                 _ = sleep, if next_emit.is_some() => {
-                    next_emit = None;
                     if self.emit_dirty(&mut dirty, &mut task_dirty).await {
                         last_emit = Some(Instant::now());
                     }
@@ -1039,7 +1036,31 @@ impl Producer {
         let casts: Vec<(String, Arc<browser::CastObservation>)> =
             self.state.casts.drain().collect();
         for (target, _cast) in casts {
-            let _ = self.deps.browser.cast_stop(&target).await;
+            // One lease, one observer: releasing it must not stop a screencast another observer
+            // (or an in-flight browser.cast) still reads.
+            self.deps.browser.cast_remove_observer(&target).await;
+        }
+    }
+
+    /// Start watchers for every observed session that does not have one yet. Called on the
+    /// initial snapshot and right after a `task.session` open, so a new session's first frame is
+    /// the initial snapshot and later output is wired as soon as it appears.
+    async fn attach_missing_watchers(
+        &mut self,
+        sig_tx: &tokio::sync::mpsc::UnboundedSender<Signal>,
+    ) {
+        if self.spec.task_id.is_none() {
+            return;
+        }
+        let missing: Vec<ObservedSession> = self
+            .state
+            .sessions
+            .values()
+            .filter(|session| !self.state.watchers.contains_key(&session.id))
+            .cloned()
+            .collect();
+        for session in missing {
+            self.spawn_one_watcher(&session, sig_tx).await;
         }
     }
 
@@ -1048,18 +1069,7 @@ impl Producer {
             cast.keep_alive();
         }
         // Attach watchers to sessions that appeared after the lease opened.
-        if self.spec.task_id.is_some() {
-            let missing: Vec<ObservedSession> = self
-                .state
-                .sessions
-                .values()
-                .filter(|session| !self.state.watchers.contains_key(&session.id))
-                .cloned()
-                .collect();
-            for session in missing {
-                self.spawn_one_watcher(&session, sig_tx).await;
-            }
-        }
+        self.attach_missing_watchers(sig_tx).await;
         // A session whose terminal vanished between events ends here (no frame).
         let gone: Vec<String> = self
             .state
@@ -1104,7 +1114,10 @@ impl Producer {
                     session_id.to_owned(),
                     ActiveCall {
                         trace,
-                        tool: payload.get("tool").and_then(Value::as_str).map(str::to_owned),
+                        tool: payload
+                            .get("tool")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         client: payload
                             .get("client_name")
                             .and_then(Value::as_str)
@@ -1197,11 +1210,10 @@ impl Producer {
                 let registry = self.deps.terminal.clone();
                 let id = session.id.clone();
                 let tx = sig_tx.clone();
-                // Start at the current ring total: the first frame is the initial coalesced tick.
-                let mut seen = registry
-                    .observe_screen(&sid, TERMINAL_MAX_LINES, TERMINAL_MAX_BYTES)
-                    .map(|(_, total, _)| total)
-                    .unwrap_or(0);
+                // Start from the ring's beginning: a queued output signal only marks the session
+                // dirty and the frame is always the full current screen, so output that landed
+                // between the session appearing and this watcher starting is never skipped.
+                let mut seen = 0;
                 let handle = tokio::spawn(async move {
                     loop {
                         if stopped.load(Ordering::SeqCst) {
@@ -1237,7 +1249,6 @@ impl Producer {
                         let cast = Arc::new(cast);
                         cast.keep_alive();
                         self.state.casts.insert(target.clone(), Arc::clone(&cast));
-                        let id = session.id.clone();
                         let tx = sig_tx.clone();
                         let stopped = Arc::clone(&stopped);
                         let handle = tokio::spawn(async move {
@@ -1292,7 +1303,7 @@ impl Producer {
                 self.state.casts.remove(&target);
                 let browser = self.deps.browser.clone();
                 tokio::spawn(async move {
-                    let _ = browser.cast_stop(&target).await;
+                    browser.cast_remove_observer(&target).await;
                 });
             }
         }
@@ -1390,7 +1401,10 @@ impl Producer {
                             session_id.to_owned(),
                             ActiveCall {
                                 trace,
-                                tool: payload.get("tool").and_then(Value::as_str).map(str::to_owned),
+                                tool: payload
+                                    .get("tool")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
                                 client: payload
                                     .get("client_name")
                                     .and_then(Value::as_str)
@@ -1417,8 +1431,7 @@ impl Producer {
                             .pending_approvals
                             .insert(call.to_owned(), frame.clone());
                         self.queue.push_event("observe.approval", frame);
-                        if let Some(session_id) =
-                            payload.get("session_id").and_then(Value::as_str)
+                        if let Some(session_id) = payload.get("session_id").and_then(Value::as_str)
                         {
                             dirty.insert(session_id.to_owned());
                         }
@@ -1437,8 +1450,7 @@ impl Producer {
                 if task_match(&task_id) {
                     let state_word = payload.get("state").and_then(Value::as_str).unwrap_or("");
                     if state_word == "closed" {
-                        if let Some(session_id) =
-                            payload.get("session_id").and_then(Value::as_str)
+                        if let Some(session_id) = payload.get("session_id").and_then(Value::as_str)
                         {
                             if self.state.sessions.contains_key(session_id) {
                                 self.end_session(session_id, "closed");
@@ -1539,11 +1551,7 @@ impl Producer {
     }
 
     fn emit_pending_approvals(&mut self, task: &Task) {
-        let list = self
-            .deps
-            .operator
-            .approvals
-            .list(Some(task.id.as_str()));
+        let list = self.deps.operator.approvals.list(Some(task.id.as_str()));
         if let Some(pending) = list.get("pending").and_then(Value::as_array) {
             for approval in pending {
                 if let Some(filter) = &self.spec.session {
@@ -1579,41 +1587,30 @@ impl Producer {
                     let _ = self.state.task_sig.insert(id.to_owned(), value_sig(task));
                 }
             }
-            self.queue.push_event("observe.tasks", json!({ "tasks": tasks }));
+            self.queue
+                .push_event("observe.tasks", json!({ "tasks": tasks }));
         } else {
             for task in tasks {
-                let Some(id) = task.get("task_id").and_then(Value::as_str).map(str::to_owned) else {
+                let Some(id) = task
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
                     continue;
                 };
                 let sig = value_sig(&task);
                 if self.state.task_sig.get(&id).copied() != Some(sig) {
                     self.state.task_sig.insert(id, sig);
-                    self.queue.push_event("observe.task", json!({ "task": task }));
+                    self.queue
+                        .push_event("observe.task", json!({ "task": task }));
                 }
             }
         }
     }
 
-    fn push_remote_task(&mut self, task_id: &TaskId) {
-        let Some(task) = self.deps.txns.task(task_id) else {
-            return;
-        };
-        let summary = remote_task_summary(&task);
-        let id = task_id.as_str().to_owned();
-        let sig = value_sig(&summary);
-        if self.state.task_sig.get(&id).copied() != Some(sig) {
-            self.state.task_sig.insert(id, sig);
-            self.queue.push_event("observe.task", json!({ "task": summary }));
-        }
-    }
-
     /// Emit frames for every dirty session at one coalesced tick. Returns whether any frame was
     /// pushed.
-    async fn emit_dirty(
-        &mut self,
-        dirty: &mut BTreeSet<String>,
-        task_dirty: &mut bool,
-    ) -> bool {
+    async fn emit_dirty(&mut self, dirty: &mut BTreeSet<String>, task_dirty: &mut bool) -> bool {
         let ids: Vec<String> = dirty.iter().cloned().collect();
         dirty.clear();
         let mut pushed = false;
@@ -1651,22 +1648,12 @@ impl Producer {
             });
         let at_ms = now_ms();
         let build = |body: Value, sig: String, state: &mut SignalState| -> Option<Value> {
-            let previous = state.last_sig.get(id).cloned();
-            if previous.as_deref() == Some(sig.as_str()) {
-                return None;
-            }
-            let seq = {
-                let next = state.seq.entry(id.to_owned()).or_insert(0);
-                *next += 1;
-                *next
-            };
             let call = session_call(state, id);
             let call_trace = call.and_then(|call| call.trace.clone());
             let waiting = call_trace.as_ref().is_some_and(|trace| {
-                state
-                    .pending_approvals
-                    .get(trace)
-                    .is_some_and(|approval| approval.get("state").and_then(Value::as_str) == Some("pending"))
+                state.pending_approvals.get(trace).is_some_and(|approval| {
+                    approval.get("state").and_then(Value::as_str) == Some("pending")
+                })
             });
             let frame_state = if waiting {
                 "waiting_approval"
@@ -1681,7 +1668,23 @@ impl Producer {
             let client = call
                 .and_then(|call| call.client.clone())
                 .or_else(|| task_client.clone());
-            state.last_sig.insert(id.to_owned(), sig);
+            // The signature covers the frame's metadata as well as its body: a call starting or
+            // finishing (or an approval state change) changes tool/call/client/state even when the
+            // screen or run tail is unchanged, and the page must see that transition.
+            let full_sig = format!(
+                "{sig}\u{1f}{frame_state}\u{1f}{tool}\u{1f}{}\u{1f}{}",
+                call_trace.as_deref().unwrap_or(""),
+                client.as_deref().unwrap_or("")
+            );
+            if state.last_sig.get(id).map(String::as_str) == Some(full_sig.as_str()) {
+                return None;
+            }
+            let seq = {
+                let next = state.seq.entry(id.to_owned()).or_insert(0);
+                *next += 1;
+                *next
+            };
+            state.last_sig.insert(id.to_owned(), full_sig);
             Some(json!({
                 "task_id": task_id.as_str(),
                 "session_id": session.id,
@@ -1732,11 +1735,7 @@ impl Producer {
                 let Some(target) = session.target.clone() else {
                     return false;
                 };
-                let cast_frame = self
-                    .state
-                    .casts
-                    .get(&target)
-                    .and_then(|cast| cast.latest());
+                let cast_frame = self.state.casts.get(&target).and_then(|cast| cast.latest());
                 if let Some(cast) = cast_frame {
                     let decoded = cast.data.len().saturating_mul(3) / 4;
                     if !image_within_caps(decoded, cast.width, cast.height) {
@@ -1926,7 +1925,9 @@ fn value_sig(value: &Value) -> u64 {
 /// PNG width/height from the base64 image header (big-endian at bytes 16..24), when it is a PNG.
 fn png_dims(base64_data: &str) -> Option<(u64, u64)> {
     let prefix = base64_data.get(..32)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(prefix).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(prefix)
+        .ok()?;
     if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
@@ -1938,8 +1939,8 @@ fn png_dims(base64_data: &str) -> Option<(u64, u64)> {
 /// Whether one browser image frame fits the observation caps: decoded bytes ≤ [`MAX_IMAGE_BYTES`]
 /// and dimensions ≤ [`MAX_IMAGE_WIDTH`] × [`MAX_IMAGE_HEIGHT`] (0 means "not reported").
 pub(crate) fn image_within_caps(bytes: usize, width: u64, height: u64) -> bool {
-    let dims_ok = (width == 0 || width <= MAX_IMAGE_WIDTH)
-        && (height == 0 || height <= MAX_IMAGE_HEIGHT);
+    let dims_ok =
+        (width == 0 || width <= MAX_IMAGE_WIDTH) && (height == 0 || height <= MAX_IMAGE_HEIGHT);
     bytes <= MAX_IMAGE_BYTES && dims_ok
 }
 
@@ -1962,19 +1963,25 @@ mod tests {
                 .unwrap()
                 .trim_start_matches("event: ")
                 .to_owned();
-            let data = serde_json::from_str::<Value>(
-                lines.next().unwrap().trim_start_matches("data: "),
-            )
-            .unwrap();
+            let data =
+                serde_json::from_str::<Value>(lines.next().unwrap().trim_start_matches("data: "))
+                    .unwrap();
             events.push((event, data));
         }
-        assert!(events.len() <= MAX_QUEUE, "queue stayed bounded: {}", events.len());
+        assert!(
+            events.len() <= MAX_QUEUE,
+            "queue stayed bounded: {}",
+            events.len()
+        );
         let lagged: Vec<&Value> = events
             .iter()
             .filter(|(event, _)| event == "observe.lagged")
             .map(|(_, data)| data)
             .collect();
-        assert!(!lagged.is_empty(), "a dropped event is reported: {events:?}");
+        assert!(
+            !lagged.is_empty(),
+            "a dropped event is reported: {events:?}"
+        );
         let dropped: u64 = lagged
             .iter()
             .filter_map(|data| data.get("dropped").and_then(Value::as_u64))
@@ -1986,8 +1993,14 @@ mod tests {
             .filter(|(event, _)| event == "observe.frame")
             .filter_map(|(_, data)| data.get("seq").and_then(Value::as_u64))
             .collect();
-        assert!(seqs.contains(&0) == false, "the oldest event was dropped: {seqs:?}");
-        assert!(seqs.contains(&(MAX_QUEUE as u64 + 5)), "the newest event is kept: {seqs:?}");
+        assert!(
+            seqs.contains(&0) == false,
+            "the oldest event was dropped: {seqs:?}"
+        );
+        assert!(
+            seqs.contains(&(MAX_QUEUE as u64 + 5)),
+            "the newest event is kept: {seqs:?}"
+        );
     }
 
     #[test]
