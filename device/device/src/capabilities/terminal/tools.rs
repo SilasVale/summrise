@@ -44,7 +44,7 @@ pub async fn call(
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<String, ToolError> {
-    call_traced(terminal, holder, task, tool, arguments, "", None).await
+    call_traced(terminal, holder, task, tool, arguments, "", None, None).await
 }
 
 /// The call path's entry: the same capability, with the call's trace and journal subject so a
@@ -57,6 +57,7 @@ pub(crate) async fn call_traced(
     arguments: Map<String, Value>,
     trace: &str,
     subject: Option<&Value>,
+    control: Option<&crate::remote::CallControl>,
 ) -> Result<String, ToolError> {
     let trace = (!trace.is_empty()).then_some(trace);
     match tool {
@@ -108,10 +109,54 @@ pub(crate) async fn call_traced(
                 Some(limit) => Some(usize::try_from(limit).unwrap_or(usize::MAX)),
                 None => None,
             };
-            let answer = terminal
-                .read_wait_with_limit(&id, arguments.cursor.unwrap_or(0), wait, limit)
-                .await
-                .map_err(|error| session_refused(tool, error))?;
+            let answer = if wait.is_zero() {
+                terminal
+                    .read_wait_with_limit(&id, arguments.cursor.unwrap_or(0), wait, limit)
+                    .await
+                    .map_err(|error| session_refused(tool, error))?
+            } else {
+                match control {
+                    Some(control) => {
+                        // A long-poll read has no side effect to undo: cancellation wakes the
+                        // wait promptly and returns the same structured cancelled answer as the
+                        // other controlled capabilities (audit end kind `cancelled`, in-flight
+                        // entry dropped), leaving the session and its cursor unchanged.
+                        let read = terminal.read_wait_with_limit(
+                            &id,
+                            arguments.cursor.unwrap_or(0),
+                            wait,
+                            limit,
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = control.cancelled() => {
+                                let reason = control
+                                    .reason()
+                                    .unwrap_or(crate::remote::CancelReason::CallerCancelled);
+                                let code = reason.code();
+                                return Err(ToolError::Declined {
+                                    kind: if code == "timeout" { "timeout" } else { "cancelled" },
+                                    message: format!(
+                                        "{tool}: the wait was cancelled before output arrived; the session is unchanged ({})",
+                                        reason.cause()
+                                    ),
+                                    data: Some(json!({
+                                        "code": code,
+                                        "cause": reason.cause(),
+                                        "may_have_run": false,
+                                        "cancelled": true,
+                                    })),
+                                });
+                            }
+                            answer = read => answer.map_err(|error| session_refused(tool, error))?,
+                        }
+                    }
+                    None => terminal
+                        .read_wait_with_limit(&id, arguments.cursor.unwrap_or(0), wait, limit)
+                        .await
+                        .map_err(|error| session_refused(tool, error))?,
+                }
+            };
             Ok(json!({
                 "data": String::from_utf8_lossy(&answer.data),
                 "data_base64": BASE64.encode(&answer.data),

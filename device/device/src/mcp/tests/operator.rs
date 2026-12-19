@@ -1628,3 +1628,189 @@ async fn takeover_handover_failure_appends_refusal_and_rolls_back() {
         Holder::panel()
     );
 }
+
+// ── Page-plane terminal.read long-poll cancellation ─────────────────────────────────────────
+
+/// One raw JSON-RPC call through the local page door (`POST /api/local/mcp`), with optional
+/// `_meta.summrise` (used to bind the page's long-poll read to its task).
+async fn page_call_meta(
+    base: &str,
+    origin: &str,
+    name: &str,
+    arguments: Value,
+    meta: Option<Value>,
+) -> Value {
+    let mut params = json!({ "name": name, "arguments": arguments });
+    if let Some(meta) = meta {
+        params["_meta"] = json!({ "summrise": meta });
+    }
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/local/mcp"))
+        .header("content-type", "application/json")
+        .header("origin", origin)
+        .body(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": params
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .expect("the page door answers");
+    assert_eq!(response.status(), 200, "the local page door answers JSON-RPC");
+    let body = response.text().await.expect("the page door body is readable");
+    serde_json::from_str(&body).unwrap_or_else(|error| panic!("JSON-RPC body: {error}: {body}"))
+}
+
+fn text_json(reply: &Value) -> Value {
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a text result: {reply}"));
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+}
+
+#[tokio::test]
+async fn operator_cancel_wakes_page_terminal_read_long_poll_and_end_succeeds() {
+    let device = start("op-cancel-longpoll").await;
+    let base = device_base(&device);
+    let origin = device_origin(&device);
+
+    // The page begins a task and opens a terminal session in it.
+    let begun = panel_call(
+        &base,
+        &origin,
+        "task.begin",
+        json!({ "title": "Cancel a page long-poll" }),
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task = text_json(&begun);
+    let task_id = task["task_id"].as_str().expect("task id").to_owned();
+    // `/bin/cat` is a quiet PTY child: it emits nothing until written to, so the read below
+    // really waits for its full `wait_ms` instead of returning on an initial `/bin/sh` prompt.
+    let created = panel_call(
+        &base,
+        &origin,
+        "terminal.create",
+        json!({ "kind": "pty", "shell": "/bin/cat", "rows": 24, "cols": 80 }),
+    )
+    .await;
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    let terminal = text_json(&created);
+    let session = terminal["id"].as_str().expect("session id").to_owned();
+
+    // A page-plane long-poll `terminal.read {wait_ms:15000}` bound to the task. It waits on the
+    // terminal; only `CallControl` cancellation can wake it before the 15 s timeout.
+    let read = tokio::spawn({
+        let base = base.clone();
+        let origin = origin.clone();
+        let session = session.clone();
+        let task_id = task_id.clone();
+        async move {
+            let reply = page_call_meta(
+                &base,
+                &origin,
+                "terminal.read",
+                json!({ "id": session, "cursor": 0, "wait_ms": 15_000 }),
+                Some(json!({ "task": task_id })),
+            )
+            .await;
+            (reply, std::time::Instant::now())
+        }
+    });
+    let mut trace = None;
+    for _ in 0..300 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if let Some(call) = snapshot["in_flight"]
+            .as_array()
+            .and_then(|calls| calls.iter().find(|call| call["tool"] == "terminal.read"))
+        {
+            trace = call["trace"].as_str().map(str::to_owned);
+            if trace.is_some() {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let trace = trace.expect("the page read is in flight");
+
+    // The page cancels the call: the route answers 200 `{cancelled:true}` and the long-poll must
+    // wake promptly (not after its 15 s wait).
+    let started = std::time::Instant::now();
+    let (status, cancelled) = http_post(
+        &format!("{base}/api/local/operator/calls/{trace}/cancel"),
+        &[("origin", origin.as_str())],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 200, "cancel answers 200: {cancelled}");
+    assert_eq!(cancelled["cancelled"], true, "{cancelled}");
+    assert_eq!(cancelled["tool"], "terminal.read", "{cancelled}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "the cancel route answers promptly: {:?}",
+        started.elapsed()
+    );
+
+    let (reply, finished_at) = tokio::time::timeout(std::time::Duration::from_secs(5), read)
+        .await
+        .expect("the long-poll read wakes on cancel instead of waiting 15 s")
+        .expect("the read task joins");
+    let waited = finished_at.saturating_duration_since(started);
+    assert!(
+        waited < std::time::Duration::from_secs(2),
+        "the read returned promptly after cancel, not after its 15 s wait (took {waited:?})"
+    );
+    assert_eq!(reply["result"]["isError"], true, "cancelled read: {reply}");
+    let facts = &reply["result"]["structuredContent"];
+    assert_eq!(facts["code"], "cancelled", "{reply}");
+    assert_eq!(facts["cause"], "caller_cancelled", "{reply}");
+    assert_eq!(facts["may_have_run"], false, "{reply}");
+    assert_eq!(facts["cancelled"], true, "{reply}");
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("cancelled")),
+        "the refusal text names the cancellation: {reply}"
+    );
+
+    // In-flight drops immediately after the cancelled call unwinds.
+    let mut drained = false;
+    for _ in 0..100 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.is_empty())
+        {
+            drained = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(drained, "the cancelled read left the in-flight table");
+
+    // Pause and end the task: no 409 calls_in_flight, the end commits promptly.
+    let (status, paused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "scope": "task", "task_id": task_id, "paused": true })),
+    )
+    .await;
+    assert_eq!(status, 200, "pause answers: {paused}");
+    let end_started = std::time::Instant::now();
+    let (status, ended) = http_post(
+        &format!("{base}/api/local/operator/tasks/{task_id}/end"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "outcome": "completed", "reason": "long poll cancelled" })),
+    )
+    .await;
+    assert_eq!(status, 200, "operator end succeeds after the cancelled read: {ended}");
+    assert_eq!(ended["state"], "completed", "{ended}");
+    assert!(
+        end_started.elapsed() < std::time::Duration::from_secs(2),
+        "operator end does not wait on a cancelled long poll: {ended}"
+    );
+}

@@ -151,6 +151,7 @@ pub async fn call(
             arguments,
             ctx.trace,
             ctx.subject,
+            ctx.control,
         )
         .await;
     }

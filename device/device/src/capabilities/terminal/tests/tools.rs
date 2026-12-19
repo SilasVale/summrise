@@ -68,3 +68,120 @@ async fn terminal_close_reports_the_aborted_transaction_id() {
         Some(summrise_core::TxnState::Aborted)
     );
 }
+
+#[tokio::test]
+async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() {
+    let fixture = Fixture::new("terminal-read-cancel");
+    let id = fixture
+        .registry
+        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+        .await
+        .expect("the session opens");
+    let registry = Arc::clone(&fixture.registry);
+    let held = holder();
+    let control = crate::remote::CallControl::new(u64::MAX);
+    let cancel = control.clone();
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("id".into(), json!(id.as_str()));
+    arguments.insert("wait_ms".into(), json!(15_000));
+    arguments.insert("cursor".into(), json!(0));
+    let read = tokio::spawn(async move {
+        crate::capabilities::terminal::call_traced(
+            &registry,
+            &held,
+            None,
+            "terminal.read",
+            arguments,
+            "",
+            None,
+            Some(&control),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let started = std::time::Instant::now();
+    cancel.cancel(crate::remote::CancelReason::CallerCancelled);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), read)
+        .await
+        .expect("the long-poll read wakes on cancellation")
+        .expect("the read task joins");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the read returned promptly on cancel, not after the 15 s wait"
+    );
+    match result {
+        Err(crate::mcp::ToolError::Declined {
+            kind,
+            message,
+            data,
+        }) => {
+            assert_eq!(kind, "cancelled", "{message}");
+            let data = data.expect("structured cancellation facts");
+            assert_eq!(data["code"], "cancelled");
+            assert_eq!(data["cause"], "caller_cancelled");
+            assert_eq!(data["may_have_run"], false);
+            assert_eq!(data["cancelled"], true);
+        }
+        Err(crate::mcp::ToolError::Arguments(message)) => {
+            panic!("expected cancellation, got arguments refusal: {message}")
+        }
+        Err(crate::mcp::ToolError::Refused(message)) => {
+            panic!("expected cancellation, got refusal: {message}")
+        }
+        Err(crate::mcp::ToolError::ExecutedFailure { message, .. }) => {
+            panic!("expected cancellation, got executed failure: {message}")
+        }
+        Err(crate::mcp::ToolError::Internal(message)) => {
+            panic!("expected cancellation, got internal error: {message}")
+        }
+        Ok(body) => panic!("expected cancellation, got a body: {body}"),
+    }
+    // The session and its cursor are unchanged: a plain `wait_ms: 0` read still works.
+    let body = call(
+        &fixture.registry,
+        &holder(),
+        None,
+        "terminal.read",
+        json!({ "id": id.as_str(), "wait_ms": 0 })
+            .as_object()
+            .expect("object")
+            .clone(),
+    )
+    .await
+    .ok()
+    .expect("the session still reads after a cancelled wait");
+    let answer: Value = serde_json::from_str(&body).expect("read answer");
+    assert_eq!(answer["cursor"], 0, "{answer}");
+}
+
+#[tokio::test]
+async fn terminal_read_wait_without_a_control_keeps_its_wait_and_wait_zero_is_immediate() {
+    // `wait_ms: 0` returns immediately even with a live control, and a read with no control
+    // (`call` helper passes None) keeps its existing wait behaviour.
+    let fixture = Fixture::new("terminal-read-no-control");
+    let id = fixture
+        .registry
+        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+        .await
+        .expect("the session opens");
+    let control = crate::remote::CallControl::new(u64::MAX);
+    let started = std::time::Instant::now();
+    let body = crate::capabilities::terminal::call_traced(
+        &fixture.registry,
+        &holder(),
+        None,
+        "terminal.read",
+        json!({ "id": id.as_str(), "wait_ms": 0 })
+            .as_object()
+            .expect("object")
+            .clone(),
+        "",
+        None,
+        Some(&control),
+    )
+    .await
+    .ok()
+    .expect("wait 0 returns immediately");
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    assert!(serde_json::from_str::<Value>(&body).is_ok());
+}
