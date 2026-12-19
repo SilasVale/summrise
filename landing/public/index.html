@@ -67,21 +67,22 @@
         <p class="hero-platform" data-i18n="hero.meta">Windows 10/11 · x64 · signed installer · starts on loopback</p>
       </div>
       <figure class="device-figure">
-        <!-- Design preview of the hostless local-first page (docs/design/2026-12-18-hostless-group-architecture.md):
-             the rail's six machine tabs and the Fleet layer a joined group adds. Sample machine, group and values. -->
+        <!-- Design preview captured from the real MCP-driven automation run of the next candidate:
+             an English AI task ("Fix the checkout layout") with real Browser, Terminal, Files and
+             Runs windows, its plan and the Dock. Test machine label vm2; not live data. -->
         <div class="window-frame">
           <div class="window-bar">
             <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
             <span class="window-address" data-i18n="hero.windowAddress">Local page · 127.0.0.1 · design preview</span>
             <span class="capture-pill" data-i18n="hero.pill">No sign-in</span>
           </div>
-          <a class="device-shot-link" href="assets/local-page-preview.ded1da9ffa.png" target="_blank" rel="noopener" aria-label="Open the full-size preview of the local page" data-i18n-aria-label="hero.zoomAria">
-            <img id="hero-shot" class="device-shot" src="assets/local-page-preview.ded1da9ffa.png" width="2310" height="1556" fetchpriority="high" decoding="async" alt="Design preview of Summrise’s local page: one rail with the six machine tabs and the Fleet group when joined, a group chip in the topbar, a group card showing admins and sync state, and a terminal running on this machine." data-i18n-alt="hero.imageAlt">
+          <a class="device-shot-link" href="assets/local-page-preview.f039848095.png" target="_blank" rel="noopener" aria-label="Open the full-size preview of the local page" data-i18n-aria-label="hero.zoomAria">
+            <img id="hero-shot" class="device-shot" src="assets/local-page-preview.f039848095.png" width="1280" height="657" fetchpriority="high" decoding="async" alt="Design preview captured from Summrise’s MCP-driven automation run: the English AI Ops sidebar with a three-step plan for “Fix the checkout layout”, and a real operation desktop with Browser, Terminal, Files and Runs windows, the Dock and a 中/EN language switch; four windows created by actual calls with no pending approval cards." data-i18n-alt="hero.imageAlt">
           </a>
         </div>
         <figcaption class="meta">
-          <span data-i18n="hero.caption">Design preview · sample data · local page with the group rail</span>
-          <a class="zoom-link" href="assets/local-page-preview.ded1da9ffa.png" target="_blank" rel="noopener" data-i18n="hero.zoom">Open full size ↗</a>
+          <span data-i18n="hero.caption">Design preview · captured from the real MCP automation gate · four windows, no approval cards</span>
+          <a class="zoom-link" href="assets/local-page-preview.f039848095.png" target="_blank" rel="noopener" data-i18n="hero.zoom">Open full size ↗</a>
         </figcaption>
       </figure>
     </div>
@@ -106,7 +107,7 @@
         <article class="value-card">
           <span class="icon-well" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/><path d="M15 17.5 17 19l3-4"/></svg></span>
           <h3 data-i18n="cap.3t">One MCP door, every call recorded</h3>
-          <p data-i18n="cap.3b">Point an AI client at this machine or at the machines a fleet token names. Each call is recorded, and you can take the keyboard back on the same terminal or screen.</p>
+          <p data-i18n="cap.3b">Point an AI client at this machine or at the machines a fleet token names. Routine terminal, files, runs and browser calls run automatically under the token’s scope; every call is recorded and shown live on the machine’s page, where you can pause or take over the keyboard.</p>
         </article>
       </div>
     </div>
@@ -129,7 +130,7 @@
           </li>
           <li>
             <span class="step-number" aria-hidden="true">03</span>
-            <div><h3 data-i18n="how.3t">Review calls / take over</h3><p data-i18n="how.3b">Follow the record, read the evidence, or attach to the terminal or screen on the same machine.</p><p class="step-mini" data-i18n="how.3m">terminal · session · git status --short ✓ exit 0</p></div>
+            <div><h3 data-i18n="how.3t">Run work, watch it live</h3><p data-i18n="how.3b">Start a task from your MCP client. Routine calls run without per-call approval; the local page shows every window, call and plan step as it happens, and you can pause or take over when you want.</p><p class="step-mini" data-i18n="how.3m">auto-run · live display · pause / take over</p></div>
           </li>
         </ol>
         <div class="code-window">
@@ -152,11 +153,11 @@
       <div class="local-intro">
         <p class="kicker" data-i18n="local.kicker">THE LOCAL PAGE</p>
         <h2 id="local-title" data-i18n="local.title">The machine does the work. The page is yours.</h2>
-        <p data-i18n="local.body">The desktop app opens this machine’s local page on 127.0.0.1 — no sign-in, no operator token, no browser console. Six machine tabs work with no group and no network. Join a group and the same page adds Fleet — Overview, Machines, Activity and Access — while the local tabs keep working when peers are unreachable or the group is out of sync.</p>
+        <p data-i18n="local.body">The desktop app opens this machine’s local page on 127.0.0.1 — no sign-in, no operator token, no browser console, English by default with a 中/EN switch. Six machine tabs work with no group and no network; AI calls appear on a real operation desktop with draggable windows that are created only from what the task actually uses. Join a group and the same page adds Fleet — Overview, Machines, Activity and Access — while the local tabs keep working when peers are unreachable or the group is out of sync.</p>
         <ul class="local-points">
           <li data-i18n="local.p1">Local first — six machine tabs on this machine, with no account and no fleet read.</li>
           <li data-i18n="local.p2">Private group — create it on your machine; others join over your private network with an invite link from an admin.</li>
-          <li data-i18n="local.p3">No operator login — the local OS account on loopback is the operator boundary; tokens in Access are for AI clients.</li>
+          <li data-i18n="local.p3">No operator login — the local OS account on loopback is the operator boundary; tokens in Access are for AI clients. Routine calls run automatically under a token’s scope, and every call stays visible in the local record.</li>
         </ul>
         <a class="text-link" href="https://github.com/SilasVale/summrise/blob/main/docs/design/2026-12-18-hostless-group-architecture.md"><span data-i18n="local.link">Read the architecture</span> <span aria-hidden="true">↗</span></a>
       </div>
@@ -258,7 +259,7 @@
   </div>
   <p class="measure release-status" id="release-status" role="status" aria-live="polite" aria-atomic="true" data-state="pending">Checking the latest published release… The links below open the releases page until the check finishes.</p>
 </footer>
-<script src="assets/lang-zh.6f1cc4f399.js"></script>
+<script src="assets/lang-zh.a2ffa69654.js"></script>
 <script src="assets/site.610df8d232.js"></script>
 </body>
 </html>

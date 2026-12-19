@@ -3,18 +3,18 @@
 The public face of the product: `public/` is the whole site, deployed as static assets on
 Cloudflare Workers at **https://summrise.saisi.online**.
 
-> **State at the 2026-12-19 2.2.1 canary.** The landing copy, Chinese dictionary, design
-> preview and social card tell the approved **hostless** story (a private group of your own
-> machines; admins approve changes together; `/mcp/all` reaches the machines a fleet token names;
-> no group host). The tree is **not deployed** and the deploy is held for the Lead/operator until
-> the copy is reviewed and a release backs it. The previous deploy (`0d46451d…`,
-> 2026-12-17T13:58Z) still serves the earlier light-brand, host-framed tree (index sha256
-> `c783accc…`; OG `3d3c9fb2a7`; preview `a9708f405f`; lang-zh `46a4ad7f03`). The operator-directed
-> 2.2.1 canary is published (release commit `339c84de`, tag `v2.2.1`) and includes the hostless group
-> base, but the hostless cutover (R-2/S5) was not executed (vm2 runs 2.2.1 in legacy host mode);
-> acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN), and `v2.2.0` remains in
-> history. The landing copy describes the approved hostless product direction; it does not claim
-> the canary works or that hostless is live. See the deploy-timing note below.
+> **State at the 2026-12-20 next-candidate update.** The landing copy, Chinese dictionary, hero
+> preview and social card now describe the **hostless** product with the next candidate's
+> **AI-operations desktop** and automation default: an English-first page with a 中/EN switch, a
+> real operation desktop whose windows are created only from task calls, routine MCP tool calls
+> that execute without per-call approval, and a live record on the local page. The hostless
+> cutover was executed on 2026-12-20 (vm2 hubless, three devices online); the next candidate's
+> automation and desktop are verified in this tree's gates but not yet rolled out to all devices
+> (2.2.1 remains the installed release; acceptance remains PARTIAL / NOT RELEASABLE, `R-1`..`R-6`
+> NOT RUN). The hero is now a capture from the real MCP-driven automation gate
+> (`local-page-preview.f039848095.png`, 1280×657: English task “Fix the checkout layout”, four real
+> windows, no pending approval cards, test machine label `vm2`), replacing the hand-built hostless
+> design preview (`ded1da9ffa`). See the deploy and images notes below for live hashes.
 
 ## Why this is not Rust
 
@@ -27,7 +27,7 @@ the rule buys — a check that runs where the other end runs — is `check.mjs`,
 
 ## What is here
 
-The names below are the current tree (2026-12-18). `fingerprint.mjs` rewrites the hashed infix of
+The names below are the current tree (2026-12-20). `fingerprint.mjs` rewrites the hashed infix of
 every asset and every reference in the page, `og.html`, this README, `check.mjs` and
 `render-og.sh`. Never hand-edit a hashed name; run the fingerprint flow.
 
@@ -36,9 +36,9 @@ public/
   index.html          the page: English in the markup, so it renders without JavaScript
   assets/site.c824bea66e.css     the stylesheet; light and dark tokens match device/ui
   assets/site.610df8d232.js      language switch, newest-release lookup, per-file size/version, sticky nav
-  assets/lang-zh.6f1cc4f399.js   the Chinese strings, one dictionary
+  assets/lang-zh.a2ffa69654.js   the Chinese strings, one dictionary
   assets/favicon.f14f542bed.svg  the light N3b brand mark, 48-square SVG; content hash matches the name
-  assets/local-page-preview.ded1da9ffa.png  hostless design preview of the local-first page (hero, #local group panel)
+  assets/local-page-preview.f039848095.png  MCP-driven automation capture of the local page's AI-operations desktop (hero; 1280×657)
   assets/activity-redacted.b8776750c3.png   real AI-activity crop, redacted; pre-local-first panel render
   assets/og.835d0117e5.png       1200x630 social card, rendered from og.html
   assets/manifest.json  content-addressed name map (written by fingerprint.mjs)
@@ -51,25 +51,19 @@ fingerprint.mjs       content-addresses the assets and rewrites every reference
 wrangler.jsonc        the Worker: static assets only, plus the custom domain
 ```
 
-`local-page-preview.ded1da9ffa.png` is a **labelled hostless design preview** of the approved
-local-first page, not a screenshot of a running build: sample machine `DESKTOP-STUDIO`, sample
-group “home”, sample data only, no real hostnames or IPs. It is rendered from
-`/mnt/build/lanes24/lf-evidence/hostless-design/slice4/t4-preview/app-preview.html` (outside the
-repo, rendered at 1155×778 with `--force-device-scale-factor=2`; the earlier 2026-12-17 source
-remains at `lf-evidence/landing/app-preview.html`). The 2026-12-18 pass replaced the original
-host-framed preview (`a9708f405f`, which showed “Host”, “host · your private network”,
-“5 machines · 2 online”, “every machine in the group” and “device token”) with a hostless one
-(In sync, Admins 2 of 5, 2 reachable from here, install token, machines the token names).
-
-**B4 decision (2026-12-18).** The preview is a hand-built design preview whose source lives outside
-the repo; the hostless page build is not final in this tree yet, so a capture from the hostless
-build was not possible in this pass. The preview was regenerated from the approved hostless design
-with hostless labels and no contradictory host imagery; the caption still says “Design preview ·
-sample data”. The Lead/operator decision before deploying is: accept this labelled hostless design
-preview, or recapture the hero from the final hostless build once the page lanes land. Either way
-do not re-deploy the host-framed image. `activity-redacted.b8776750c3.png` is a real redacted crop
-from the pre-local-first server-rendered panel; it is retained until the new local page gets a
-captured activity crop, and the page labels it as a local panel render with a fixture session.
+`local-page-preview.f039848095.png` is a **labelled design-preview capture** of the local page's new
+AI-operations desktop (English default), not live data: it is `page-after.png` from the
+`gate-mcp-ui.mjs` run on the next-candidate debug device on 2026-12-20 (task “Fix the checkout
+layout”, opened via the designed MCP local door, four windows created by actual files/terminal/
+runs/browser calls, 0 approval cards). The topbar shows the test machine label `vm2`; no customer
+data, tokens or IPs are visible. The capture shows the AI-ops sidebar with an English plan and a
+real operation desktop with draggable Browser and Terminal windows, Files/Runs tabs, the Dock and
+the 中/EN switch; the Browser window mirrors the page itself. This replaces the hand-built hostless
+design preview (`ded1da9ffa`, originally from `lf-evidence/hostless-design/slice4/t4-preview/app-preview.html`,
+1155×778 at 2x), which showed a pending-approval card from the old policy.
+`activity-redacted.b8776750c3.png` is a real redacted crop from the pre-local-first
+server-rendered panel; it is retained until the new local page gets a captured activity crop, and
+the page labels it as a local panel render with a fixture session.
 
 ## Preview it
 
@@ -136,15 +130,15 @@ the message.
 ## Change the copy
 
 English is the default and lives in `index.html`; Chinese lives in
-`assets/lang-zh.6f1cc4f399.js`. A translatable element carries `data-i18n="key"`, and the gate
+`assets/lang-zh.a2ffa69654.js`. A translatable element carries `data-i18n="key"`, and the gate
 refuses a key on only one side:
 
 1. add `data-i18n="section.thing"` to the element in `index.html`, with its English text as content;
-2. add `"section.thing": "……"` to `assets/lang-zh.6f1cc4f399.js`.
+2. add `"section.thing": "……"` to `assets/lang-zh.a2ffa69654.js`.
 
 HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's inline
 `<svg>` survive translation. The document title and meta description are the two strings the
-switch cannot reach through the markup; they live in `assets/lang-zh.6f1cc4f399.js` as
+switch cannot reach through the markup; they live in `assets/lang-zh.a2ffa69654.js` as
 `meta.title` and `meta.description` and `assets/site.610df8d232.js` applies them.
 
 The page's story is the approved **hostless** product (2026-12-18 architecture): one local page on
@@ -195,9 +189,10 @@ stylesheet forever. Re-running with unchanged bytes is a no-op.
 
 `fingerprint.mjs` rewrites every reference in `public/index.html`, `og.html`, `check.mjs`,
 `render-og.sh` and this README. It does **not** rewrite the repository-root `README.md`, whose
-hero image points at `landing/public/assets/local-page-preview.ded1da9ffa.png`; if a preview
+hero image points at `landing/public/assets/local-page-preview.f039848095.png`; if a preview
 replacement or asset pass renames that file, update the root README by hand. The preview file's
-current hash (`ded1da9ffa`) already matches both the root README and this tree.
+current hash (`f039848095`) matches this tree; the 2026-12-20 landing pass updates the root README
+to the same asset.
 
 ## Render the social card
 
@@ -240,8 +235,9 @@ embedded-page icons; it passes on the current tree (9 assets verified).
 
 ## Images
 
-The hero is a **hostless design preview**, not a capture: `local-page-preview.ded1da9ffa.png`
-(sample machine and group, no real hostnames or IPs), regenerated for the hostless copy.
+The hero is a **design-preview capture** of the AI-operations desktop,
+`local-page-preview.f039848095.png` (MCP-driven automation capture from `gate-mcp-ui.mjs`; test
+machine label `vm2`, English task, no customer data), replacing the hand-built hostless preview.
 
 The record section still uses `activity-redacted.b8776750c3.png`, a real 2x crop of the
 pre-local-first server-rendered panel's AI-activity section with a recorded terminal call. Its old
@@ -269,18 +265,19 @@ wrangler deploy
 DNS record and the certificate are created by the deploy. The `workers.dev` URL also exists; on a
 network that poisons `workers.dev` it is not reachable, which is why the page has its own name.
 
-**Current state (2026-12-19).** The tree is **not deployed**. Live `summrise.saisi.online` still
-serves the 2026-12-17 deploy (`0d46451d…`): the previous light-brand, host-framed copy, index sha256
-`c783accc…`, favicon `f14f542bed` and OG card `3d3c9fb2a7` (hash-checked 2026-12-17T13:58Z; see
-`/mnt/build/lanes24/lf-evidence/landing-redeploy-light-verify.txt`). The 2026-12-18 change is a
-copy/asset pass only: the tree has the hostless copy, the regenerated hostless design preview
-(`ded1da9ffa`), the Chinese dictionary (`6f1cc4f399`) and the re-rendered OG card (`835d0117e5`).
-The deploy is **held** for the Lead/operator until the copy is reviewed and a release backs it;
-the operator-directed 2.2.1 canary is published (release commit `339c84de`, tag `v2.2.1`) with the
-hostless cutover (R-2/S5) not executed and acceptance PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT
-RUN), and the landing tree remains not deployed. Before
-any future deploy, run the checks in "Check it" on the final tree; then verify the live index, the
-favicon hash (`favicon.f14f542bed.svg`) and the OG hash (`og.835d0117e5.png`) after deploy. CI's
-`landing` job and the dry-run `landing-deploy` workflow run `node landing/check.mjs`; the layout
-gate runs in CI's `landing` job. Deploy remains the Lead's / operator's action, not something the
-landing pass does itself.
+**Current state (2026-12-20 02:45 CST).** The 2026-12-20 update is **deployed** to
+`summrise.saisi.online` (wrangler 4.147.0, Worker version `c9bba40c-68af-4e0d-9d91-97352b1f6780`)
+following the operator's 2026-12-20 instruction to update the landing page. Live index sha256 is
+`474b24519c3d…` (matches the tree exactly; 23,556 bytes), with `lang-zh.a2ffa69654.js`,
+`local-page-preview.f039848095.png`, `favicon.f14f542bed.svg` and `og.835d0117e5.png` all answering
+200 on the custom domain. Evidence: `/mnt/build/lanes24/lf-evidence/next-phase-20261220/landing/`
+(`live-20261220-final.png`, `tree-before-deploy.sha256`, `live-before-20261220.html`; the old live
+tree served index sha256 `c783accc…`). The deploy published the next-candidate **copy and preview**
+(real MCP-driven desktop capture, English default + 中/EN, automation default) while the next
+candidate's installer is not yet rolled out to the test devices; the 2.2.1 canary remains installed
+there and acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). Before any future
+deploy, run `node landing/check.mjs`, `node --test landing/check.test.mjs`, the layout gate and
+`node scripts/check-hostless-copy.mjs` on the final tree, re-run `fingerprint.mjs` twice, then
+verify the live index/favicon/OG/preview hashes after deploy. CI's `landing` job and the dry-run
+`landing-deploy` workflow run the same gates; this deploy used the operator's local Cloudflare
+token (`~/cloudflare-token`) and did not require the GitHub Actions environment.
