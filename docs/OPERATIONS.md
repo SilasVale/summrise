@@ -9,9 +9,11 @@ was moved out of `README.md` so the README can stay a product front page.
 plus M1–M8/O8/O9/O10) and the slice-2 group work are merged into `main` (hostless at `5ef77ce9`;
 local merge, not pushed, not released or deployed; the landing deployment is the earlier
 `0d46451d…`). The **final UI/MCP direction** — Task API, lean AI profiles, approvals on the target
-local page, read-only observation, pause/takeover/handover, events/connections first-class (no
-polling/heartbeat), the Option D Chinese AI-operations page and Access — is **in progress on branch
-`final-ui-mcp`; not merged to `main`, not pushed, not released or verified** (`v2.2.0` untouched;
+local page, read-only observation (committed on the branch: source-driven local SSE `b92ee814`;
+group `observe.follow` stream + caller bridge + remote task discovery `4f9ce13d`), pause/takeover/
+handover, events/connections first-class (no polling/heartbeat), the Option D Chinese AI-operations
+page and Access — is **in progress on branch `final-ui-mcp`; not merged to `main`, not pushed, not
+released or verified** (`v2.2.0` untouched;
 contract home `docs/design/2026-12-18-mcp-api.md`, draft acceptance
 `docs/design/2026-12-19-final-ui-mcp-acceptance.md` with all rows `NOT RUN`). The published 2.2.0
 canary (`b4bf79e1`) keeps its earlier host-based group; its remote MCP through the `vm2` hub has

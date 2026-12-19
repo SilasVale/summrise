@@ -4,6 +4,10 @@ The current engineering map: what runs, what owns what, and where it lives. It d
 local-first page, the approved hostless group architecture (2026-12-18), the 2.2.0 host role
 retained only for rollback/history, and the final UI/MCP direction **in progress on branch
 `final-ui-mcp`** (not merged to `main`, not pushed, not released or verified; `v2.2.0` untouched).
+**Landed on the branch so far:** local source-driven observation (`b92ee814`), group
+`observe.follow` stream + caller bridge + remote task discovery (`4f9ce13d`), run attribution as
+task Sessions (`31573057`), browser shutdown attribution (`4d7f3639`); the remaining surfaces are
+landing.
 
 - Product statement and design rules: [`PRODUCT.md`](PRODUCT.md)
 - Final UI/MCP design and contract home (rewritten 2026-12-19 under operator D11): [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md)
@@ -79,18 +83,24 @@ hub origin to prefer. That page is the whole operator UI:
   offline, error with one Retry, and no unbounded loading. The live channel is one `/events` SSE;
   bounded reads happen only on boot/reconnect/after unknown; there is no polling or heartbeat, and
   local page presence is derived from active `/events` SSE connections.
-- **Data flow (final direction; in progress):** page-only channels `GET /events` (single live
-  SSE), `GET /api/local/tasks`, `/api/local/operator`, `/api/local/clients`, `/api/local/approvals*`,
-  `/api/local/operator/*` (pause, cancel, takeover, handback, end), `/api/local/observe` SSE and
-  `/api/group/observe` (from the `observe.follow` mesh stream); read-only group task discovery is
-  pushed by `observe.follow` (`GET /api/group/tasks` is reconnect fallback only). Approvals, pause,
-  takeover, handback and end are target-local-page only; group pages observe remote Tasks
-  read-only. `txn` never appears on the page.
+- **Data flow (final direction; observation committed `b92ee814`/`4f9ce13d`, rest in progress):**
+  page-only channels `GET /events` (single live SSE), `GET /api/local/tasks`,
+  `/api/local/operator`, `/api/local/clients`, `/api/local/approvals*`, `/api/local/operator/*`
+  (pause, cancel, takeover, handback, end), `GET /api/local/observe?task=&session=` (source-driven
+  SSE, committed) and `GET /api/group/observe?device=&task=&session=` (caller bridge over the
+  `observe.follow` mesh stream, committed); read-only group task discovery is pushed by
+  `observe.follow` (`observe.tasks`/`observe.task`; `GET /api/group/tasks?device=` is reconnect
+  fallback only). The page consumes observation through `observeApi.ts` / `observeState.ts` /
+  `useTaskObserve.ts` / `useRemoteObserve.ts`. Approvals, pause, takeover, handback and end are
+  target-local-page only; group pages observe remote Tasks read-only. `txn` never appears on the
+  page.
 
 **Where it stands (2026-12-19).** The baseline local-first page (slice 1 plus slice 2 and the
 hostless candidate page work) is landed on `main`; the **final AI-operations page is in progress on
-branch `final-ui-mcp`** (not merged, not verified). `dist/index.html` is rebuilt once by the Lead
-after the page lanes merge. The local-origin real-browser gate (`scripts/gate-local.mjs`, wired as
+branch `final-ui-mcp`** (not merged, not verified). The observation plumbing behind its read-only
+windows is committed on the branch (`b92ee814` local, `4f9ce13d` group); the page consumers and
+the rest of the final page are landing. `dist/index.html` is rebuilt once by the Lead after the
+page lanes merge. The local-origin real-browser gate (`scripts/gate-local.mjs`, wired as
 `npm run gate:local` into CI's `console-web` job) covers the baseline fixture legs; the final
 AI-operations legs, 1600×896 reference capture and 20+ refreshed screenshots are in progress and
 not yet verified. Real-process `group_e2e` covers the group path; the hostless acceptance record
@@ -118,12 +128,20 @@ lock. It:
   session), `POST /mcp/all` (fleet-token gateway to the target) and `/api/group/*` (the page's
   local group surface). **Final direction in progress on `final-ui-mcp`:** page-only channels `GET
   /api/local/tasks`, `/api/local/tasks/:id`, `/api/local/operator`, `/api/local/clients`,
-  `/api/local/approvals*`, `/api/local/operator/*`, `/api/local/observe` and `/api/group/observe`
-  (bridged from `observe.follow`), plus the Task API on `/mcp`/`/mcp/all`; in-memory task store,
-  approval policy/queue, operator control and event-driven observation (no new database; no
-  polling or presence heartbeat). On the 2.2.0 host role's private listener (retained for rollback
-  only) it serves `/health`, `/mcp`, `/mcp/all`, the per-device route and the pre-assertion `POST
-  /devices`;
+  `/api/local/approvals*`, `/api/local/operator/*`, `/api/local/observe`,
+  `/api/group/observe` and `/api/group/tasks`, plus the Task API on `/mcp`/`/mcp/all`; in-memory
+  task store, approval policy/queue, operator control, and the committed (`b92ee814`, `4f9ce13d`)
+  **source-driven observation** — `device/device/src/observe/` owns the shared producer (process
+  journal task/call/approval/operator events, terminal output notifier, existing-browser
+  screencast frames, live-run watch; ≤2 fps coalescing, no polling), bounded leases (8
+  connections / 4 per task / 16 observed sessions, queue 32 + `observe.lagged`), the local SSE
+  stream, and the group `observe.follow` target/caller bridge + `observe.tasks` fallback + remote
+  task discovery (`http/observe.rs`, `observe/group.rs`). Run attribution (`31573057`) turns
+  `runs.exec` into `run:<id>` task Sessions; `task.end` keeps runs and closes the task's browser
+  pages (`browser_pages: {closed, kept, failed}`), with browser shutdown attribution (`4d7f3639`).
+  No new database; no polling or presence heartbeat. On the 2.2.0 host role's private listener
+  (retained for rollback only) it serves `/health`, `/mcp`, `/mcp/all`, the per-device route and
+  the pre-assertion `POST /devices`;
 - runs the mesh transport when `--mesh-broker` is configured, with `<data>/identity.key` as its
   peer id;
 - writes the local state document `state.json` and the local audit/record; when it has

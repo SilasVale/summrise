@@ -12,7 +12,11 @@ local page, read-only observation, pause/takeover/handover, events/connections f
 **no polling and no heartbeat** (`ai_detached`/`AI 已断开`, `observe.follow`, page presence from
 `/events` SSE, 30-min idle expiry only last-resort cleanup + capacity eviction), and the Option D
 Chinese AI-operations page. It is **in progress on branch `final-ui-mcp`** (not merged to `main`,
-not pushed, not released or verified; `v2.2.0` untouched). Its acceptance checklist
+not pushed, not released or verified; `v2.2.0` untouched). Landed on the branch so far: local
+source-driven observation (`b92ee814`), group `observe.follow` stream + caller bridge + remote task
+discovery (`4f9ce13d`), run attribution as task Sessions (`31573057`), browser shutdown attribution
+(`4d7f3639`); the remaining surfaces are landing. Final merge/acceptance/release truth remains held
+for the closeout pass — nothing here is merged, released or verified. Its acceptance checklist
 [2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) is a draft whose
 rows are all `NOT RUN — verification pending`; docs-lane gate evidence is under
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/docs-final/`.

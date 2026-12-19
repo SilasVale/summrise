@@ -18,8 +18,8 @@ through the `vm2` hub has been unreliable since the 2026-12-18 incident. Current
 | `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; never an AI endpoint; never auto-tasked |
 | `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; hostless transport merged, not released |
 | `GET /events` | local device, same-origin page | none (loopback + same-origin gate) | page's single live SSE channel | **page only**; task/call/approval/operator/handover/observation events; presence derived from active `/events` connections |
-| `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; final direction in progress |
-| `GET /api/group/observe`, `GET /api/group/tasks` | local page group surface | page caller + member/epoch check | remote read-only observation; one-shot task list fallback | **page only**; remote observation is the `observe.follow` mesh stream bridged to page SSE; no remote decisions |
+| `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; observation committed (`b92ee814`), other channels in progress |
+| `GET /api/group/observe?device=&task=&session=`, `GET /api/group/tasks?device=` | local page group surface | page caller + member/epoch check | remote read-only observation via `observe.follow`; one-shot task list fallback | **page only**; committed (`4f9ce13d`); no remote decisions |
 | `POST /mcp`, `POST /mcp/all`, `POST /mcp/:device` on a host listener | 2.2.0 host role (rollback/history only) | 2.2.0 credentials | 2.2.0 group | **retained only for 2.2.0 rollback/history**; hostless has no host listener or per-device route |
 | `mcp.saisi.online`, `console.saisi.online`, hub-entry `/mcp*` | old public edge | old grants/tokens | — | **retired**; transitional legacy hostnames only until the canary proves |
 
@@ -95,12 +95,26 @@ are in progress on `final-ui-mcp`.
   /api/local/operator/calls/:trace/cancel`; `POST /api/local/operator/tasks/:task_id/takeover`;
   `POST /api/local/operator/tasks/:task_id/handback`; `POST
   /api/local/operator/tasks/:task_id/end`. Local page only; no remote/group route.
-- **Observation:** `GET /api/local/observe?task=&session=` (SSE pushed by source events, ≤2 fps
-  coalesced) and `GET /api/group/observe` (bridged from the `observe.follow` long-lived mesh
-  stream; member + epoch admitted; target pushes frames, approvals, read-only task summaries and
-  session-end events; subscriber close stops the producer; bounded queue + `observe.lagged`; no
-  500 ms `observe.read` polling). Read-only; no input/write/resize/close; not a tool or Call
-  record; nothing persisted; Files/Screen never observed.
+- **Observation (committed: `b92ee814` local, `4f9ce13d` group; not verified):**
+  `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE pushed by source events
+  (terminal output notifier, existing-browser screencast frames, live-run watch, process
+  journal; ≤2 fps coalesced, unchanged frames omitted) and
+  `GET /api/group/observe?device=<64-hex>[&task=<task_id>[&session=<session_id>]]` bridged from
+  the `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted; each pushed event
+  rides `{"observe_stream":{"v":1,"seq":n,"event":"observe.*","data":{...}}}`; pre-open
+  refusal is one `Kind::Res` error). Target pushes frames
+  (`observe.ready`/`frame`/`approval`/`session_end`/`lagged`/`end`), plus with no task filter the
+  read-only task summaries `observe.tasks` (initial) / `observe.task` (on change; ≤32 tasks; never
+  holder/credential/client); `GET /api/group/tasks?device=` is a bounded reconnect-only fallback
+  read. Subscriber close stops the producer; queue 32 + `observe.lagged`. Pre-open refusals
+  before the first SSE byte: `404 task_unknown`, `409 task_ended`, `409 task_handed_over`, `404
+  observe_unknown_session`, `503 observe_limit` (`Retry-After: 2`), `503 audit_unavailable`;
+  unknown/extra params are `400 invalid_request`; `session` requires `task`. Caps: 8 connections
+  process-wide, 4 per task, 16 observed sessions; terminal 80 lines/16 KiB, browser JPEG/PNG
+  ≤512 KiB and ≤1920×1200, run tail 16 KiB. Read-only; no input/write/resize/close; not a tool
+  or Call record; nothing persisted; Files/Screen never observed; one
+  `observe.started`/`observe.stopped` audit row per lease; no 500 ms `observe.read` polling and
+  no `/api/local/presence` heartbeat.
 - **Page reads (boot/reconnect only, not polled):** `GET /api/local/tasks`, `GET
   /api/local/tasks/:task_id`, `GET /api/local/clients`; `GET /api/group/tasks?device=` is
   reconnect fallback only (remote discovery is pushed by `observe.follow`).

@@ -6,7 +6,10 @@
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; acceptance rows are in
 [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
-(draft, all `NOT RUN — verification pending`). The hostless group candidate merged to `main` at
+(draft, all `NOT RUN — verification pending`). Landed on the branch so far: local source-driven
+observation (`b92ee814`), group `observe.follow` stream + caller bridge + remote task discovery
+(`4f9ce13d`), run attribution as task Sessions (`31573057`) and browser shutdown attribution
+(`4d7f3639`); the rest is landing. The hostless group candidate merged to `main` at
 `5ef77ce9` (not pushed, not released). The 2.2.0 canary keeps its earlier host-based group until an
 operator-run migration; its remote MCP through the `vm2` hub has been unreliable since the
 2026-12-18 incident and is not a path to rely on. Current state:
@@ -74,9 +77,21 @@ old-client compatibility goal.
 |---|---|---|
 | `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | `{task_id, state:"running", started_at_ms, plan}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. |
 | `task.update` | `task_id`, `title?`, `plan?` (at least one; `plan: []` clears) | `{task_id, state, title, plan, current_step}`; holder only, while running; audited. |
-| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms}`. Ends the task and its call permission; closes browser pages, keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
-| `task.status` | `task_id` | State, title, plan, current step, sessions, counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. |
+| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
+| `task.status` | `task_id` | State, title, plan, current step, sessions (each `{id, kind, tool, state, started_at_ms, holder, target?}`; `kind` is `terminal`, `browser` or `run`, and `target` is the page target or run id), counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. |
 | `task.list` | `limit?` | The caller's own tasks, newest first; recovery after disconnect or context loss. |
+
+**Runs and browser pages are task Sessions (committed: `31573057`, `4d7f3639`).** `runs.exec` under
+a task (explicit, inherited or auto) attributes the run it created, replayed or stopped to that
+task before the Call is reported, whatever the run's exit status, as Session `run:<run id>`
+(`kind: "run"`, `target`: run id, tool `runs.exec`); replaying a run the task already holds is
+idempotent and emits no duplicate `task.session`. `task.end` keeps run Sessions (it does not kill
+the run). Browser pages are `browser:<target>` task Sessions and close on task end as above.
+`browser.shutdown` applies the same holder + strict task attribution to every live target and
+ownership row: a foreign holder → `session_not_owned`; a task-owned page/row requires that exact
+task (a task-bound caller cannot destroy machine/legacy pages or another task's pages; a
+task-less AI caller is refused while any task-owned page/row exists; operator Panel/Console doors
+still continue a task's pages).
 
 **Target routing on `/mcp/all`.** `task.begin` with explicit `device` resolves within the token's
 explicit machine list; omitted → the gateway's own device if it is in scope, else the token's
@@ -243,20 +258,43 @@ floor 500 ms).
 These are operator channels of the executing machine's local page. Group member pages can observe
 remote Tasks read-only and cannot act on them.
 
-- **Observation (read-only subscription).** Local page `GET /api/local/observe?task=&session=` SSE;
-  group `GET /api/group/observe` bridged from the `observe.follow` mesh stream (one long-lived
-  stream, member + epoch admitted; with no task filter it also pushes read-only task summaries for
-  remote discovery; one-shot reads are reconnect fallback only). Frames are pushed from source
-  events — PTY output notify, browser observation/cast screencast frames from the existing browser
-  (starts on first observer, stops on last; never launches or invokes a side-effect tool), Run
-  output/lifecycle, task/approval/handover events — then coalesced to ≤2 fps. Frames carry task,
-  session, tool, call, client and state; terminal text 80 lines/16 KiB, browser JPEG/PNG ≤512 KiB
-  and ≤1920×1200, run tail 16 KiB. Caps: 8 connections process-wide, 4 per task, 16 observed
-  sessions per connection; bounded queue, drop oldest + `observe.lagged`; subscriber close stops
-  the producer. Strictly read-only: no input/write/resize/close, no holder change, not a tool or
-  Call record, one `observe.started`/`observe.stopped` audit row per lease, no persistence/replay,
-  no per-frame audit. Ends on page close, task end, session end or holder change. Files and Screen
-  are never observed. UI label: `只读观察 · 终端会话 #1` / `浏览器会话`; no editable cursor/input.
+- **Observation (read-only subscription; committed: `b92ee814` local, `4f9ce13d` group; not
+  verified).** Local page `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE;
+  group `GET /api/group/observe?device=<64-hex>[&task=<task_id>[&session=<session_id>]]` bridged
+  from the target's `observe.follow` long-lived mesh `Kind::Stream` (member + epoch admitted; each
+  pushed event rides `{"observe_stream":{"v":1,"seq":n,"event":"observe.*","data":{...}}}`
+  on the request frame id; pre-open refusal is one `Kind::Res` error). With no task filter the
+  stream also pushes the target's read-only task summaries (`observe.tasks` initial,
+  `observe.task` on change, ≤32 tasks: task_id/title/state/plan/paused/ai_detached/counters/
+  sessions/started_at_ms/updated_at_ms; never holder/credential/client); `GET
+  /api/group/tasks?device=` is a bounded one-shot fallback for reconnect/error only. Params are
+  strict (unknown/extra → `400 invalid_request`; `session` requires `task`). Before the first SSE
+  byte, refusals are JSON: `404 task_unknown`, `409 task_ended`, `409 task_handed_over`, `404
+  observe_unknown_session`, `503 observe_limit` (`Retry-After: 2`), `503 audit_unavailable`, `403
+  loopback_only`. Frames are pushed from source events — terminal output notifier, existing
+  browser's screencast frame notifier (started on first observer, stopped on last; never launches
+  Chrome or a side-effect tool), boot-scoped live-run watch, and the process journal
+  (task/call/approval/operator events) — then coalesced to ≤2 fps with unchanged frames omitted; a
+  maintenance tick only re-checks state and keeps a screencast alive, never emitting a frame;
+  reconnect starts with a fresh `observe.ready`. `observe.ready` carries source (`local`/`group`),
+  device_id, task_id, state, paused, sessions, pending_approvals, `fps: 2`, `max_frame_bytes:
+  524288` and caps (`connections: 8`, `per_task: 4`, `sessions: 16`, `queue: 32`,
+  `terminal_lines: 80`, `terminal_bytes: 16384`, `run_bytes: 16384`, `image_bytes: 524288`,
+  `image_width: 1920`, `image_height: 1200`). Frames carry task, session, kind, tool, call, client,
+  state, seq, at_ms and the frame body; `observe.approval` carries task_id/session_id/call/tool/
+  args_summary/state/expires_at_ms; `observe.session_end` carries task_id/session_id/reason;
+  `observe.lagged` reports drops; `observe.end` names the reason (e.g. `task_ended`, `task_expired`,
+  `handed_over`, `task_removed`, `holder_changed`, `session_end`, `page_closed`,
+  `subscriber_closed`, `server_stop`). Terminal text 80 lines/16 KiB; browser JPEG/PNG ≤512 KiB and
+  ≤1920×1200; run tail 16 KiB. Caps: 8 connections process-wide, 4 per task, 16 observed sessions
+  per connection; queue 32 drops oldest + `observe.lagged`; subscriber close stops the producer;
+  one `observe.started`/`observe.stopped` audit row per lease. Strictly read-only: no
+  input/write/resize/close, no holder change, not a tool or Call record, no persistence/replay, no
+  per-frame audit; Files and Screen are never observed; there is no `/api/local/presence`
+  heartbeat. Ends on page close, subscriber close, task end/handover/expiry, session end, holder
+  change or device stop. Page consumers: `observeApi.ts` / `observeState.ts` /
+  `useTaskObserve.ts` / `useRemoteObserve.ts`. UI label: `只读观察 · 终端会话 #1` / `浏览器会话`;
+  no editable cursor/input.
 - **Pause.** `POST /api/local/operator/pause {scope:"all"|"task", task_id?, paused, reason?}`.
   New AI Calls are refused `operator_paused` / `task_paused` with a retry hint; page Calls are
   exempt; in-flight Calls finish by default (cancel one via `POST
