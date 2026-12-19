@@ -219,6 +219,7 @@ toolchain from `~/.cargo/bin`):
 | `WINDRES=/usr/bin/llvm-windres cargo xwin check --manifest-path device/Cargo.toml --target x86_64-pc-windows-msvc -p summrise-helper -p summrise-launch` | **exit 0** (compile check; one pre-existing `local_react_url` dead-code warning in the helper) |
 | `WINDRES=/usr/bin/llvm-windres cargo xwin check --manifest-path device/Cargo.toml --target x86_64-pc-windows-msvc -p summrise-device` | **exit 0** (compile check; six pre-existing warnings in `winsys`/`lib.rs`/`group/store.rs`) |
 | `cargo fmt --check` on the changed Rust files (`rustfmt --edition 2021 --check ...`) | **exit 0** after formatting |
+| `cargo clippy -p summrise-device -p summrise-launch -p summrise-helper --all-targets -- -D warnings` | **exit 0** (`next-phase-20261220/w3-tests/clippy.log`; helper layout is dead-code-allowed on non-Windows because only the Windows helper calls it) |
 | `git diff --check` | **exit 0** |
 
 Logs (not committed): `/mnt/build/xwin-data-layout-target` build directory; command outputs are in

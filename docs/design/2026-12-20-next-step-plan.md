@@ -216,7 +216,8 @@ by `icacls` before any stop; helper/desktop discovery reads it first. Linux hub 
 `/var/lib/summrise-hub` as a documented OS-specific exception (`ProtectSystem=strict`). Verified
 here: `summrise-launch` 183 lib + 21 installer static + 7 versioninfo, `summrise-helper` 7,
 `summrise-device` config 65 + helper 12, desktop `build:js` + 238 node tests, `cargo xwin check`
-for helper/launch/device, rustfmt/`git diff --check` (logs under
+for helper/launch/device, `cargo clippy --all-targets -- -D warnings` for device/launch/helper,
+rustfmt/`git diff --check` (logs under
 `/mnt/build/lanes24/lf-evidence/next-phase-20261220/w3-tests/`). **Not verified yet:**
 `makensis` build, real Windows fresh/upgrade/uninstall, SCM migration/rollback/health, `icacls`
 read-back, interactive prompts and a Windows-only migration lifecycle test — these require a
