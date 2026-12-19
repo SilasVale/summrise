@@ -100,16 +100,37 @@ fn relax_policy(server: &DeviceServer) {
         .expect("commit");
 }
 
+/// The runtime automates routine calls by default; this test exercises the approval mechanism,
+/// so it explicitly configures the two tools it asks the page about.
+fn ask_for_runs_and_file_writes(server: &DeviceServer) {
+    let planned = server
+        .operator()
+        .policy
+        .plan_update(&PolicyUpdate {
+            client_key: None,
+            ask_tools: Some(vec!["runs.exec".to_owned(), "files.write".to_owned()]),
+            browser_actions: None,
+            expected_revision: Some(1),
+        })
+        .expect("configured approval policy is valid");
+    server
+        .operator()
+        .policy
+        .commit(planned, now_ms())
+        .expect("commit");
+}
+
 // ── Server-level approval gate ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_arguments() {
     let (server, config, _dir) = approval_server("op-approval-flow");
+    ask_for_runs_and_file_writes(&server);
     let audit = server.audit.clone();
     let guard = server.operator().enter_page_viewer(audit.clone(), None);
     assert!(server.operator().presence.is_present());
 
-    // 1. Default policy: `runs.exec` asks. A page-connected allow_once runs the exact call once.
+    // 1. Configured ask policy: `runs.exec` asks. A page-connected allow_once runs the exact call once.
     let server2 = server.clone();
     let call = tokio::spawn(async move {
         raw_tool(

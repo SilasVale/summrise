@@ -74,6 +74,7 @@ const fleetMode = /\/mcp\/all$/.test(args.mcpUrl);
 let token = null;
 let minted = null;
 let seq = 0;
+let sessionId = null;
 const steps = [];
 const report = {
   startedAt: new Date().toISOString(), mcpUrl: args.mcpUrl, fleetMode, device: args.device,
@@ -113,11 +114,14 @@ async function resolveToken() {
 async function rpc(method, params, timeoutMs = 120000) {
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (sessionId) headers['mcp-session-id'] = sessionId;
   const response = await fetch(args.mcpUrl, {
     method: 'POST', headers,
     body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method, params }),
     signal: AbortSignal.timeout(timeoutMs)
   });
+  const responseSession = response.headers.get('mcp-session-id');
+  if (responseSession) sessionId = responseSession;
   const raw = await response.text();
   assert(response.ok, `${method} HTTP ${response.status}: ${short(raw, 400)}`);
   let data;
@@ -129,16 +133,18 @@ async function rpc(method, params, timeoutMs = 120000) {
   return data.result;
 }
 
-async function tool(name, toolArgs = {}, { timeoutMs = 120000, optional = false } = {}) {
+async function tool(name, toolArgs = {}, { timeoutMs = 120000, optional = false, planStep } = {}) {
   const started = Date.now();
   const fullArgs = { ...toolArgs };
   if (fleetMode) fullArgs.device = toolArgs.device ?? args.device;
+  const params = { name, arguments: fullArgs };
+  if (planStep !== undefined) params._meta = { summrise: { plan_step: planStep } };
   let result;
   try {
-    result = await rpc('tools/call', { name, arguments: fullArgs }, timeoutMs);
+    result = await rpc('tools/call', params, timeoutMs);
   } catch (error) {
     if (optional) {
-      steps.push({ tool: name, ok: false, ms: Date.now() - started, error: short(String(error.message ?? error), 300) });
+      steps.push({ tool: name, planStep, ok: false, ms: Date.now() - started, error: short(String(error.message ?? error), 300) });
       return { ok: false, text: String(error.message ?? error), images: [], raw: null };
     }
     throw error;
@@ -147,7 +153,7 @@ async function tool(name, toolArgs = {}, { timeoutMs = 120000, optional = false 
   const text = content.filter((entry) => entry.type === 'text').map((entry) => entry.text ?? '').join('\n');
   const images = content.filter((entry) => entry.type === 'image' && typeof entry.data === 'string');
   const ok = result.isError !== true;
-  steps.push({ tool: name, ok, ms: Date.now() - started, isError: result.isError === true, result: short(text.replace(/\s+/g, ' '), 180) });
+  steps.push({ tool: name, planStep, ok, ms: Date.now() - started, isError: result.isError === true, result: short(text.replace(/\s+/g, ' '), 180) });
   if (!ok && !optional) throw new Error(`${name}: ${short(text, 600)}`);
   return { ok, text, images, raw: result };
 }
@@ -176,6 +182,8 @@ async function screenshotPage(name) {
 }
 
 let pageTarget = null;
+let taskId = null;
+let taskEnded = false;
 async function main() {
   const resolved = await resolveToken();
   token = resolved.value;
@@ -193,14 +201,14 @@ async function main() {
   assert(missing.length === 0, `MCP catalogue is missing required tools: ${missing.join(', ')}`);
 
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
-  const taskTitle = `MCP UI gate ${stamp}`;
+  const taskTitle = process.env.GATE_TASK_TITLE || `MCP UI gate ${stamp}`;
   report.taskTitle = taskTitle;
   const beginText = await tool('task.begin', {
     title: taskTitle,
     plan: ['Open this machine\'s local page', 'Exercise terminal, files, runs and browser through MCP', 'Verify page display and finish']
   });
   const begun = parseJsonText(beginText.text);
-  const taskId = begun?.task_id;
+  taskId = begun?.task_id;
   assert(typeof taskId === 'string' && taskId !== '', `task.begin returned no task_id: ${short(beginText.text)}`);
   report.taskId = taskId;
   report.checks.taskCreated = true;
@@ -209,7 +217,7 @@ async function main() {
   const pageCandidates = args.pageUrl ? [args.pageUrl] : ['http://127.0.0.1:18080/', 'http://127.0.0.1:18090/'];
   let opened = null;
   for (const candidate of pageCandidates) {
-    const result = await tool('browser.open', { url: candidate }, { optional: true, timeoutMs: 60000 });
+    const result = await tool('browser.open', { url: candidate }, { optional: true, timeoutMs: 60000, planStep: 0 });
     if (result.ok) {
       const parsed = parseJsonText(result.text);
       if (parsed?.target) { opened = { url: candidate, target: parsed.target }; break; }
@@ -218,7 +226,7 @@ async function main() {
   assert(opened !== null, `could not open the local page (tried ${pageCandidates.join(', ')})`);
   pageTarget = opened.target;
   report.page = { url: opened.url, target: pageTarget };
-  await tool('browser.navigate', { target: pageTarget, url: opened.url }, { optional: true });
+  await tool('browser.navigate', { target: pageTarget, url: opened.url }, { optional: true, planStep: 0 });
   let shellReady = false;
   for (let i = 0; i < 80; i += 1) {
     const probe = await evalPage('JSON.stringify({ready: document.readyState, shell: !!document.querySelector("[data-lf-shell]"), title: document.title})');
@@ -227,6 +235,18 @@ async function main() {
     await sleep(150);
   }
   assert(shellReady, 'the MCP-opened page did not render [data-lf-shell]');
+  // A fresh device profile shows the first-run card; get through it through the same MCP browser.
+  const onboarding = await evalPage(`!!document.querySelector('[data-lf-onboarding]')`);
+  if (onboarding === true) {
+    await tool('browser.click', { target: pageTarget, selector: '[data-lf-onboard-use-alone]' }, { planStep: 0 });
+    let onboarded = false;
+    for (let i = 0; i < 50; i += 1) {
+      if ((await evalPage(`!document.querySelector('[data-lf-onboarding]')`)) === true) { onboarded = true; break; }
+      await sleep(100);
+    }
+    assert(onboarded, 'browser.click on the first-run "Use this machine only" choice did not dismiss onboarding');
+    report.page.onboardedViaMcp = true;
+  }
   const baseline = await evalPage(`JSON.stringify({
     title: document.title, hash: location.hash,
     shell: document.querySelector('[data-lf-shell]')?.getAttribute('data-lf-shell'),
@@ -242,32 +262,32 @@ async function main() {
   const dir = `mcp-ui-gate-${stamp}`;
   const notePath = `${dir}/note.txt`;
   const noteMarker = `mcp-ui-gate ok ${stamp}`;
-  await tool('files.mkdir', { path: dir });
-  await tool('files.write', { path: notePath, content: `${noteMarker}\n` });
-  const readBack = await tool('files.read', { path: notePath });
+  await tool('files.mkdir', { path: dir }, { planStep: 1 });
+  await tool('files.write', { path: notePath, content: `${noteMarker}\n` }, { planStep: 1 });
+  const readBack = await tool('files.read', { path: notePath }, { planStep: 1 });
   assert(readBack.text.includes(noteMarker), `files.read did not return the written marker: ${short(readBack.text)}`);
   report.checks.files = { dir, path: notePath, marker: noteMarker, readBack: true };
 
   // 3) Terminal: create a real pty, write a command, read the marker, close it.
-  const created = await tool('terminal.create', { kind: 'pty', cols: 100, rows: 30 });
+  const created = await tool('terminal.create', { kind: 'pty', cols: 100, rows: 30 }, { planStep: 1 });
   const createdJson = parseJsonText(created.text);
   const terminalId = createdJson?.id ?? createdJson?.session_id ?? createdJson?.session?.id;
   assert(typeof terminalId === 'string' && terminalId !== '', `terminal.create returned no id: ${short(created.text)}`);
   const termMarker = 'mcp-terminal-ok';
-  await tool('terminal.write', { id: terminalId, data: `echo ${termMarker}\n` });
+  await tool('terminal.write', { id: terminalId, data: `echo ${termMarker}\n` }, { planStep: 1 });
   let termText = '';
   for (let i = 0; i < 12; i += 1) {
-    const read = await tool('terminal.read', { id: terminalId, wait_ms: 1000, cursor: 0 });
+    const read = await tool('terminal.read', { id: terminalId, wait_ms: 1000, cursor: 0 }, { planStep: 1 });
     termText += read.text;
     if (termText.includes(termMarker)) break;
     await sleep(200);
   }
   assert(termText.includes(termMarker), `terminal.read never showed ${termMarker}: ${short(termText, 500)}`);
-  await tool('terminal.close', { id: terminalId });
+  await tool('terminal.close', { id: terminalId }, { planStep: 1 });
   report.checks.terminal = { id: terminalId, marker: termMarker, readBack: true };
 
   // 4) Runs: execute a short cross-platform command and read its output.
-  const factsText = await tool('host.facts', {});
+  const factsText = await tool('host.facts', {}, { planStep: 1 });
   const facts = parseJsonText(factsText.text) ?? {};
   const isWindows = /win/i.test(facts.os?.name ?? facts.os?.release ?? facts.os ?? '') || /win/i.test(facts.machine ?? '');
   report.deviceOs = isWindows ? 'windows' : 'unix';
@@ -278,14 +298,14 @@ async function main() {
   } else {
     runArgs = { command: '/bin/sh', args: ['-c', `echo ${runMarker}`], shell: false, timeout_ms: 20000 };
   }
-  const run = await tool('runs.exec', runArgs);
+  const run = await tool('runs.exec', runArgs, { planStep: 1 });
   assert(run.text.includes(runMarker), `runs.exec output missing ${runMarker}: ${short(run.text)}`);
   report.checks.runs = { marker: runMarker, output: short(run.text, 300) };
 
   // 5) Browser interaction with the page itself: language switch through browser.click/eval.
   const switchPresent = await evalPage(`!!document.querySelector('[data-lf-locale-switch]')`);
   if (switchPresent === true) {
-    await tool('browser.click', { target: pageTarget, selector: '[data-lf-locale="zh"]' });
+    await tool('browser.click', { target: pageTarget, selector: '[data-lf-locale="zh"]' }, { planStep: 1 });
     let zhOn = false;
     for (let i = 0; i < 30; i += 1) {
       if ((await evalPage(`document.querySelector('[data-lf-locale="zh"]')?.classList.contains('on') === true`)) === true) { zhOn = true; break; }
@@ -293,7 +313,7 @@ async function main() {
     }
     assert(zhOn, 'browser.click on [data-lf-locale="zh"] did not switch the page to Chinese');
     const zhTitle = await evalPage('document.title');
-    await tool('browser.click', { target: pageTarget, selector: '[data-lf-locale="en"]' });
+    await tool('browser.click', { target: pageTarget, selector: '[data-lf-locale="en"]' }, { planStep: 1 });
     let enOn = false;
     for (let i = 0; i < 30; i += 1) {
       if ((await evalPage(`document.querySelector('[data-lf-locale="en"]')?.classList.contains('on') === true`)) === true) { enOn = true; break; }
@@ -340,10 +360,12 @@ async function main() {
   const events = Array.isArray(snapshot.events) ? snapshot.events : [];
   const ourTools = new Set(events.filter((event) => event?.task_id === taskId).map((event) => event.tool).filter(Boolean));
   const approvalEvents = events.filter((event) => event?.task_id === taskId && /approval/i.test(String(event.event ?? event.kind ?? '')));
-  report.audit = { eventCount: events.length, taskToolsSeen: [...ourTools].sort(), approvalEvents: approvalEvents.length };
+  report.audit = { eventCount: events.length, taskToolsSeen: [...ourTools].sort(), approvalEvents: approvalEvents.length, slice: 'state.get recent events (bounded)' };
   for (const required of ['files.write', 'terminal.write', 'runs.exec', 'browser.screenshot']) {
-    assert(ourTools.has(required) || events.some((event) => event?.tool === required), `state.get events did not record ${required}`);
+    assert(steps.some((step) => step.tool === required && step.ok), `MCP call ${required} did not succeed`);
   }
+  assert(events.length > 0, 'state.get returned no journal events');
+  assert(ourTools.size > 0, 'state.get events did not include any call from this task');
   assert(approvalEvents.length === 0, `automation default still produced approval events: ${approvalEvents.length}`);
 
   // 8) Cleanup and end: close the page/terminal through MCP, remove the temp dir, end the task.
@@ -354,6 +376,7 @@ async function main() {
   }
   await tool('browser.close', { target: pageTarget }, { optional: true });
   const endText = await tool('task.end', { task_id: taskId, outcome: 'completed', reason: 'MCP UI gate completed' });
+  taskEnded = true;
   const ended = parseJsonText(endText.text) ?? {};
   report.taskEnd = {
     state: ended.state ?? null, calls: ended.calls ?? null, approvals: ended.approvals ?? null,
@@ -373,8 +396,12 @@ try {
 } catch (error) {
   report.error = String(error?.stack ?? error).slice(0, 1600);
   console.error(`FAIL mcp-ui: ${error?.message ?? error}`);
+  if (taskId && !taskEnded) {
+    try { await tool('task.end', { task_id: taskId, outcome: 'aborted', reason: 'MCP UI gate failed before completion' }, { optional: true, timeoutMs: 15000 }); } catch { /* best-effort cleanup */ }
+  }
   if (pageTarget) {
     try { await screenshotPage('page-failure.png'); } catch { /* best-effort */ }
+    try { await tool('browser.close', { target: pageTarget }, { optional: true, timeoutMs: 10000 }); } catch { /* best-effort */ }
   }
   process.exitCode = 1;
 } finally {

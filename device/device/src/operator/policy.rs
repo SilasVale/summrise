@@ -15,15 +15,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use summrise_core::registry;
 
-/// The default `ask_tools`: exactly these five. Browser actions default to `allow`; read-only
-/// tools never ask.
-pub(crate) const DEFAULT_ASK_TOOLS: [&str; 5] = [
-    "terminal.write",
-    "runs.exec",
-    "files.write",
-    "files.mkdir",
-    "host.restart",
-];
+/// The default `ask_tools`: empty. Routine AI operations (terminal, files, runs, browser and
+/// everything else the token/authorization gate allows) execute without a per-call page click.
+/// The approval machinery remains available and an operator-configured policy can still list
+/// tools here to require a local-page decision; read-only tools never ask.
+pub(crate) const DEFAULT_ASK_TOOLS: [&str; 0] = [];
 
 /// Browser action tools: the class governed by `browser_actions` (default `allow`).
 pub(crate) const BROWSER_ACTIONS: [&str; 5] = [
@@ -615,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_policy_asks_for_exactly_the_five_tools_and_allows_browser_actions() {
+    fn the_default_policy_is_auto_and_allows_browser_actions() {
         let store = PolicyStore::load(&dir("policy-default"));
         assert_eq!(store.revision(), 1);
         let view = store.view();
@@ -630,13 +626,22 @@ mod tests {
         assert_eq!(view["clients"], serde_json::json!({}));
         assert_eq!(view["limits"]["max_pending"], 32);
         assert_eq!(view["limits"]["ttl_max_ms"], 60_000);
-        for tool in DEFAULT_ASK_TOOLS {
+        assert_eq!(view["default"]["ask_tools"], serde_json::json!([]));
+        assert!(store.effective("install").ask_tools.is_empty());
+        // The former default ask list is now automatic under the default policy.
+        for tool in [
+            "terminal.write",
+            "runs.exec",
+            "files.write",
+            "files.mkdir",
+            "host.restart",
+        ] {
             assert!(
-                store
+                !store
                     .effective("install")
                     .ask_tools
                     .contains(&tool.to_owned()),
-                "{tool} is asked by default"
+                "{tool} runs automatically under the default policy"
             );
         }
         assert_eq!(store.effective("token:any"), PolicyScope::default());
@@ -653,12 +658,26 @@ mod tests {
                 "{tool}"
             );
         }
-        // The five defaults ask regardless of authorize.
-        for tool in DEFAULT_ASK_TOOLS {
+        // Automation default: terminal/files/runs/browser and the rest are allowed; only an
+        // explicit configured ask_tools entry makes a non-read-only tool ask.
+        for tool in [
+            "terminal.write",
+            "runs.exec",
+            "files.write",
+            "files.mkdir",
+            "host.restart",
+        ] {
             assert_eq!(
                 policy_action(tool, &default, false),
-                PolicyAction::Ask,
+                PolicyAction::Allow,
                 "{tool}"
+            );
+            let mut explicit = default.clone();
+            explicit.ask_tools.push(tool.to_owned());
+            assert_eq!(
+                policy_action(tool, &explicit, false),
+                PolicyAction::Ask,
+                "{tool} configured ask still asks"
             );
         }
         // Browser actions: default allow lifts an authorize Ask; `ask` asks even when authorize
