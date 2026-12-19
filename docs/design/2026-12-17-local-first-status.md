@@ -1,5 +1,24 @@
 # Local-first page and self-hosted group: current status and handoff
 
+> **2026-12-20 update (next candidate in tree; hostless cutover executed).** The hostless cutover
+> was executed on 2026-12-20 at 01:20–01:22 CST: vm2 is a hostless hub (`role: node`, version
+> 2.2.1), group `Local` has 3/3 members online and the hostless ledger/fence is live; `/mcp/all`
+> returns the 38-tool core profile per machine and `POST /api/group/mcp` reaches members from the
+> page. The old hub-entry nginx route / legacy broker/relay are no longer the product path
+> (residual ports 8443/8444 and the `console`/`mcp` cloudflared ingress entries remain to be
+> removed with the operator's network access; the cutover HTTP server on 8765 was stopped).
+> The **next candidate** in the working tree adds: routine MCP automation by default (empty
+> `ask_tools`; configured ask policy still honored), a real operation desktop with real windows
+> and Dock/Mission Control, **English default with a 中/EN switch**, the page auto-follow fix for a
+> new task, Windows data under `<install>\data` (see `docs/design/2026-12-20-data-layout.md`), and
+> the redeployed landing (2026-12-20, Worker `c9bba40c…`, index `474b2451…`). Evidence:
+> `docs/design/2026-12-20-next-step-plan.md`, `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`.
+> **No release has been published or rolled out from this tree**: the canary devices remain on
+> 2.2.1, acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN), and the DSH
+> process on vm2 still caches its pre-cutover MCP tool names until restarted (restarting DSH ends
+> its current sessions; use `curl`/MCP harness evidence meanwhile). The 2026-12-19 status below
+> is the 2.2.1 canary record and is retained as history.
+
 **Status as of 2026-12-19, after the operator-directed `v2.2.1` canary release: the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009`
 (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`; 22 assets, unsigned R1/D2; installer run
 `50503721956`) and the mirror/pointer advance to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`,

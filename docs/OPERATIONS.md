@@ -4,6 +4,55 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
+> **Current state — 2026-12-20 (hostless cutover executed; next candidate in tree, not released).**
+> The hub (`vm2`) is hostless: `/health` answers `role: node`, `/api/group/status` shows group
+> `Local` with 3/3 members/admins and fence `da217748…`, and `/api/group/fleet` is 3/3 online.
+> The own MCP path is the hub's loopback `http://127.0.0.1:7737/mcp/all` (38-tool core profile per
+> machine with a fleet token and explicit `device`), the page bridge `POST /api/group/mcp`
+> (`{device_id, request}`, 64-tool page catalogue) and each device's local `/mcp`. The old
+> `console.saisi.online` / `mcp.saisi.online` aggregator path is legacy/broken and must not be
+> used; nginx `console-saisi.conf`, the `console`/`mcp` cloudflared ingress entries, the legacy
+> broker/relay ports 8443/8444 and `/tmp/.askpass-lead` are cleanup residuals (stopping the
+> tunnel would cut off `zss-dsh`; the broker/relay may still carry legacy mesh peers). The cutover
+> HTTP server on 8765 was stopped; rollback archives stay under
+> `/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. The working-tree **next candidate**
+> defaults routine MCP calls to automatic execution (`ask_tools` empty; configured ask still
+> asks), defaults the local page to English with a 中/EN switch, ships the real operation desktop,
+> fixes new-task auto-follow, and moves Windows data under `<install>\data` (see
+> `docs/design/2026-12-20-data-layout.md`; 2.2.1 still uses `ProgramData` until the candidate is
+> released). Verification is in `docs/design/2026-12-20-next-step-plan.md` and
+> `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`; **no new release was published**, so
+> 2.2.1 remains installed on the canary devices and acceptance stays PARTIAL / NOT RELEASABLE
+> (`R-1`..`R-6` NOT RUN). On vm2, DSH PID 1222 started before the cutover and caches old underscore
+> MCP tool names; its Cordis config already points at `http://127.0.0.1:7737/mcp/all`, and a DSH
+> restart (which ends its live sessions) is required to refresh them. The landing at
+> `summrise.saisi.online` was redeployed on 2026-12-20 (Worker `c9bba40c…`, live index
+> `474b2451…`; see `landing/README.md`). Sections below dated 2026-12-19 describe the 2.2.1
+> canary and remain as history.
+
+**Next-candidate data layout (W3; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
+On Windows the durable data root is now **`<install>\data`** (default
+`C:\Program Files\Summrise\data`), protected to SYSTEM + Administrators. The installer passes
+`--data "$INSTDIR\data" --migrate-from "$APPDATA\Summrise"` to `--install-service` (and the same
+`--migrate-from` in `repair.cmd`): the launcher copies the legacy `C:\ProgramData\Summrise` tree
+to a protected staging sibling, verifies every file's size/SHA-256, writes `data-layout.json`,
+renames it into place, re-registers the service, and requires two matching `/api/health` answers;
+any failure restores the legacy registration and rolls back the new tree. The legacy root is
+removed only after the migrated service answers healthy. Upgrade probes the legacy root until
+`<install>\data` is non-empty. Silent uninstall keeps `<install>\data`; interactive uninstall asks
+separately before deleting `<install>\data` or a legacy leftover. The only path outside the data
+root is the narrow per-boot public pointer `C:\ProgramData\SummriseHelper` (`device.port`,
+`helper.token`; SYSTEM/Administrators full, `BUILTIN\Users` read+execute, pinned by `icacls` before
+any stop); the helper/desktop read the public pointer first, then `SUMMRISE_DATA`/`<install>\data`,
+then legacy ProgramData; `SUMMRISE_PORT`/`SUMMRISE_DATA` remain authoritative for tests/custom
+installs. **Before upgrading 84T to the next candidate**, move its temporary local broker
+(`C:\ProgramData\Summrise\broker` + `SummriseLocalBroker` task) out of the legacy root, or update
+the task/scripts to the new path: the migration would copy and then delete that legacy directory.
+**Windows verification still pending:** `makensis` build, real `/S` install/upgrade/uninstall, SCM
+migration/rollback, `icacls` read-back and interactive prompts were not run here (Linux tests and
+`cargo xwin check` passed; see the data-layout doc §6–§7). Commands below that still show the 2.2.1
+`C:\ProgramData\Summrise` data paths describe the installed 2.2.1 canary, not the next candidate.
+
 **Current state (2026-12-19, after the operator-directed 2.2.1 canary).** The local-first page,
 local MCP (`POST /mcp` and the page bridge `POST /api/local/mcp`), the local-first desktop
 shell, the hostless group base (Slices 1–5 plus M1–M8/O8/O9/O10; merged to `main` at `5ef77ce9`)

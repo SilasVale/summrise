@@ -6,6 +6,18 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
+> **2026-12-20 update (hostless cutover executed; next candidate in tree).** The hostless cutover
+> ran on 2026-12-20: the hub is a hostless node (`role: node`), group `Local` has 3/3 machines
+> online, and `/mcp/all` / `POST /api/group/mcp` are the working own paths (no public aggregator).
+> The next candidate in this tree makes routine MCP calls **automatic by default** (`ask_tools`
+> empty, no per-call `允许一次`; configured ask policy still asks), defaults the local page to
+> **English with a 中/EN switch**, shows a real operation desktop, and moves Windows data under
+> `<install>\data` (old `C:\ProgramData\Summrise*` paths below are 2.2.1 history; see
+> `docs/design/2026-12-20-data-layout.md`). Verified in
+> `docs/design/2026-12-20-next-step-plan.md`; **no new release was published**, so the canary
+> devices still run 2.2.1 and acceptance stays PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN).
+> The 2026-12-19 status below is retained as history.
+
 **Where it stands (2026-12-19, after the operator-directed 2.2.1 canary).** The **final UI/MCP
 direction** — Task API, lean AI profiles, approvals on the target local page, read-only
 observation, pause/takeover/handover, the Option D Chinese AI-operations page — is at functional

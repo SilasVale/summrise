@@ -25,9 +25,19 @@ Hostless cutover evidence (already recorded):
 - Rollback material exists under
   `hostless-cutover-20261220/rollback-backup/` (including the stopped-hub backup) and the
   bundle/genesis/fence records under `hostless-cutover-20261220/flag-day/`.
-- What is **not** verified yet: the actual three local pages (hub, 84T, 9VH) now that the
-  hub is up; the hostless own-MCP path from our harness; retirement of the old topology and
-  workarounds; cleanup of the cutover agents/jobs; and the plan/migration items below.
+- Verified in the closeout pass (02:07–02:55 CST, evidence under
+  `next-phase-20261220/`): the hostless hub `/health` reports `role: node`, version 2.2.1;
+  `/api/group/status` shows group `Local`, 3/3 members and admins, fence `da217748…`;
+  `/api/group/fleet` shows 3/3 online. The hub's own `/mcp/all` door returns the 38-tool core
+  profile for each machine (`topology-final/mcp-all-tools.json`), and the page-to-member hop
+  `POST /api/group/mcp` reaches 84T and returns the 64-tool page catalogue
+  (`topology-final/page-group-mcp-84t.json`). A real MCP-driven task through the local `/mcp`
+  completed terminal/files/runs/browser calls with zero approvals, real windows and page
+  screenshots (`mcp-ui-final/`). The cutover HTTP server on port 8765 was stopped (port closed).
+  Residual cleanup items: the old `nginx` `console-saisi.conf` site, the `console`/`mcp` ingress
+  entries in `~/.cloudflared/config.yml`, and the legacy local broker/relay ports 8443/8444 are
+  left in place for now (the `zss-dsh` tunnel and DSH session depend on cloudflared; the broker /
+  relay may still serve legacy mesh peers until the operator removes them); see W5 below.
   The 2.2.1 canary itself did not re-verify any acceptance row.
 
 ## 2. Operator requirements collected 2026-12-20
@@ -52,9 +62,12 @@ Hostless cutover evidence (already recorded):
    operator to refresh, screenshot or inspect pages. Drive the pages with Playwright, capture
    screenshots/logs, and fix display or operation defects found in the same pass.
 4. **Prefer testing through the MCP we designed.** Use the product's own MCP surfaces
-   (local `/mcp`, group `/mcp/all`, task/tool calls, observation and approval flows) to
-   exercise the real machines and pages; repair the hostless MCP path where it is broken
-   instead of bypassing it with ad-hoc requests. Report evidence from MCP calls plus the page.
+   (local `/mcp`, group `/mcp/all`, page `/api/group/mcp`, task/tool calls and observation)
+   to exercise the real machines and pages; repair the hostless MCP path where it is broken
+   instead of bypassing it with ad-hoc requests. Frontend tests should be driven through
+   MCP; add MCP page-screenshot support if the existing browser/screen tools cannot capture
+   the local page, so the test loop does not rely on a human taking screenshots. Report
+   evidence from MCP calls plus the page.
 5. **Consolidate data under the installation directory.** The operator dislikes scattered
    data (`C:\ProgramData\Summrise`, `C:\ProgramData\SummriseHelper`,
    `C:\ProgramData\SummriseBridge`, `C:\ProgramData\Summrise-hold`, plus the install tree).
@@ -62,12 +75,15 @@ Hostless cutover evidence (already recorded):
    way), with installer/update/uninstall/ACL/migration/rollback handled; pages and onboarding
    must show the real path. Do not hot-patch the live cutover data layout; land it on the
    next version candidate with a verified migration.
-6. **Design must not depend on manual operations.** Replace per-call `允许一次` clicks with
-   a standing local operator grant ("unattended authorization") scoped by capability/tool/
-   source/TTL, if the operator enables it locally once. The AI can never create, edit or
-   approve its own grant; destructive/ownership actions stay local; the grant is visible,
-   revocable, auditable and pausable. Cutover/upgrade/migration/health-check/rollback steps
-   must also be automated with checks and rollback instead of operator commands/refreshes.
+6. **Operations must be fully automated; manual/access-control design is deferred.** The
+   operator directed on 2026-12-20 that operations must run end-to-end without manual
+   intervention; do not build manual access/approval controls for now. Routine AI calls
+   (`terminal.*`, `files.*`, `runs.*`, `browser.*`, …) must execute automatically without a
+   per-call `允许一次` click or operator presence; the next candidate defaults to automated
+   execution and records everything in the audit/event streams for display. Human-control
+   surfaces in the page remain compatible where they exist, but they are not a required
+   step for automation. Cutover/upgrade/migration/health-check/rollback steps must also be
+   automated with checks and rollback instead of operator commands/refreshes.
 7. **Finish the hostless closeout honestly.** Update docs/RELEASE/acceptance for the
    executed cutover, record skipped rows and risks, retire obsolete topology/helpers, and do
    not claim more than verified evidence supports.
@@ -189,26 +205,59 @@ Done when: tests prove install under one directory, upgrade and silent uninstall
 migration is verified with rollback recorded, and no product data remains scattered outside
 the chosen root (except documented OS-required pointers).
 
-### W4 — Unattended authorization (remove per-action manual dependency; next-version)
+**Status (2026-12-20 03:00 CST): implemented in the worktree; Linux-side and static verification
+green; Windows execution unverified.** The decision record and exact test matrix are in
+[`2026-12-20-data-layout.md`](2026-12-20-data-layout.md): Windows durable data moves to
+`<install>\data` with SYSTEM/Administrators ACLs; the installer passes `--migrate-from` for an
+automatic copy → SHA-256 verify → marker → atomic rename migration, post-health legacy cleanup,
+rollback on failure, data-preserving silent uninstall, and an explicit interactive delete prompt.
+The only outside pointer is `C:\ProgramData\SummriseHelper` (`device.port`, `helper.token`), pinned
+by `icacls` before any stop; helper/desktop discovery reads it first. Linux hub keeps
+`/var/lib/summrise-hub` as a documented OS-specific exception (`ProtectSystem=strict`). Verified
+here: `summrise-launch` 183 lib + 21 installer static + 7 versioninfo, `summrise-helper` 7,
+`summrise-device` config 65 + helper 12, desktop `build:js` + 238 node tests, `cargo xwin check`
+for helper/launch/device, rustfmt/`git diff --check` (logs under
+`/mnt/build/lanes24/lf-evidence/next-phase-20261220/w3-tests/`). **Not verified yet:**
+`makensis` build, real Windows fresh/upgrade/uninstall, SCM migration/rollback/health, `icacls`
+read-back, interactive prompts and a Windows-only migration lifecycle test — these require a
+Windows runner/canary and are listed in the data-layout doc §7. **Rollout prerequisite:** 84T's
+temporary local broker (`C:\ProgramData\Summrise\broker` + `SummriseLocalBroker` task) sits in the
+legacy root; relocate/update it before upgrading 84T to the next candidate. No rollout was done.
 
-- Write a short design addendum before coding: local operator "无人值守授权" on the target
-  local page; scope by tool/capability (start with terminal/files/runs/browser read or
-  exec actions as selected), source/client/task, expiry/TTL and optional max calls; default
-  off. AI cannot create/edit/approve/revoke its own grant. The target local page is the
-  only place to grant/revoke; pause/kill switch applies immediately; every auto-approved
-  call is audited and shown distinctly (`按授权自动执行` vs `等待确认`).
-- Enforce in the runtime/policy layer (not only UI): approvals resolved by a valid local
-  grant, decision path, audit records, task events; never let a remote group page or AI
-  door mint/change grants; keep destructive/ownership/token policy actions local.
-- Update page Access/policy UI, approval cards/status, MCP error/policy hints, copy and
-  tests (positive/negative: expired, wrong tool, wrong source, revoked, AI self-grant
-  refused). Run through the designed MCP path in W1.
-- Automate the remaining cutover/upgrade/health checks with preflight, verification and
-  automatic rollback; pages update live through events (no manual refresh).
+### W4 — Full automation; defer manual access control (next-version candidate)
 
-Done when: with a local grant, routine operations complete without per-call approval
-through MCP+page; without it the existing local-approval behavior is unchanged; negative
-tests and audit evidence pass; docs record the security model.
+- Operator direction (2026-12-20): operations must be fully automated; do not consider
+  manual access/approval control for now. The next candidate defaults to **automatic
+  execution**: routine AI calls execute without per-call approval or an operator click,
+  including terminal/files/runs/browser operations; no manual grant is required.
+- Implement this as an explicit runtime/policy default (e.g. approval policy `ask_tools`
+  empty / auto mode for the automated phase) rather than deleting the underlying
+  mechanisms silently; every call still lands in events/audit and is displayed on the
+  page. Keep the page capable of rendering pending approvals if an existing policy or test
+  fixture emits them, but automation must not depend on them. The local operator-grant
+  design is recorded as deferred follow-up, not implemented now.
+- Automation must cover the whole loop we control: MCP task start → operations →
+  observation/page display → task end, plus cutover/upgrade/health checks, with preflight,
+  verification and automatic rollback where a change can fail. Pages update live through
+  events; no manual refresh.
+- Tests: automated MCP-driven task with terminal/files/runs/browser calls completes without
+  approvals or clicks; audit/events/display correct; negative tests that approval-required
+  policy still works if configured; docs update the automation decision and deferred
+  access-control risks.
+
+Done when: with default policy, an MCP-driven task executes terminal/files/runs/browser
+operations end-to-end without any local-page click, observation and page show it, and no
+operator action is required; manual approval/grant controls are explicitly deferred.
+
+**Status: done (02:55 CST).** `DEFAULT_ASK_TOOLS` is now empty in
+`device/device/src/operator/policy.rs`; configured `ask_tools`/`browser_actions=ask` still asks
+and read-only tools never ask. Evidence: policy tests and configured-approval-flow tests in
+`mcp-ui-final/`; `mcp-ui-final/mcp-ui-gate-report.json` records 38 tools, a completed task with
+`calls=29, approvals=0, failures=0, refusals=0, sessions=4`, real windows
+`browser,terminal,files,runs`, 0 approval cards on the page and two page screenshots captured
+through `browser.screenshot`. The page auto-follow fix (`82ba0813`) ensures a new task takes over
+from a stale ended selection; gate-local caught and the MCP gate re-verified it. The local
+operator-grant design is deferred and not implemented.
 
 ### W5 — Integration, verification, release candidate, cleanup
 
@@ -225,23 +274,30 @@ tests and audit evidence pass; docs record the security model.
 Done when: verification matrix is attached, docs match reality, commits are pushed/landed
 as agreed, and residual risks/blockers are listed.
 
+**Status at 02:55 CST:** cutover HTTP server stopped; old `/tmp` MCP token revoked; old
+nginx/cloudflared/broker/relay cleanup recorded as residual above; evidence and rollback archives
+kept. Next-candidate context is verified in the working tree with the debug binary and real
+MCP gate; no new public release has been cut, so the canary devices remain on 2.2.1 and the
+next candidate stays unshipped until the operator/release flow publishes it.
+
 ## 4. Verification matrix (to fill with evidence)
 
 | ID | Check | Method | Status |
 |---|---|---|---|
-| W1-1 | Hub hostless group status + fleet online 3/3 after restart | own API + page | pending |
-| W1-2 | 84T/9VH hostless status + sync after hub up | MCP/device API + page | pending |
-| W1-3 | Hostless MCP harness: initialize/tools/list/task/observe/approval | designed MCP path | pending |
-| W2-1 | Idle desktop has no fake session windows, clear next action | real browser + screenshot | pending |
-| W2-2 | Windows drag freely and stay clamped; focus/z-order | real browser pointer drag + assertions | pending |
-| W2-3 | Close hides, Dock restores; minimize/maximize work | real browser clicks | pending |
-| W2-4 | Real AI task opens only real session windows; terminal shows live output | MCP-driven task + browser | pending |
-| W2-5 | No `Sessions on this machine`/`New session` in AI stage | DOM assertions + screenshot | pending |
-| W2-6 | Page tests/typecheck/build-web/gate-local green | commands + logs | pending |
-| W3-1 | Data under install dir; upgrade/silent uninstall preserve data; ACL | Windows lifecycle/tests | pending |
-| W3-2 | Old ProgramData migration + rollback | migration test/run | pending |
-| W4-1 | Local standing grant allows routine MCP actions without click | MCP + page | pending |
-| W4-2 | AI cannot self-grant/edit; expired/wrong scope revoked refused; audit | negative tests | pending |
+| W1-1 | Hub hostless group status + fleet online 3/3 after restart | own API + page | PASS — `topology-final/health.json`, `api-group-status.json`, `api-group-fleet.json` |
+| W1-2 | 84T/9VH hostless status + sync after hub up | MCP/device API + page | PASS — fleet 3/3 online; page hop to 84T `topology-final/page-group-mcp-84t.json` |
+| W1-3 | Hostless MCP harness: initialize/tools/list/task/observe/approval | designed MCP path | PASS — `/mcp/all` 38 core tools per machine + `/api/group/mcp` 64-tool page catalogue; local `/mcp` full task in `mcp-ui-final/` |
+| W2-1 | Idle desktop has no fake session windows, clear next action | real browser + screenshot | PASS — `gate-final-20261220/en-idle-desktop-1600x896.png`; gate-local `local`/`en` legs |
+| W2-2 | Windows drag freely and stay clamped; focus/z-order | real browser pointer drag + assertions | PASS — gate-local `local`/`ai` legs in `gate-final-20261220` |
+| W2-3 | Close hides, Dock restores; minimize/maximize work | real browser clicks | PASS — gate-local `local`/`ai` legs; `desktop-maximized-1600x896.png` |
+| W2-4 | Real AI task opens only real session windows; terminal shows live output | MCP-driven task + browser | PASS — `mcp-ui-final/` (windows `browser,terminal,files,runs`, 29 calls, 4 sessions); `ai-1600x896.png` |
+| W2-5 | No `Sessions on this machine`/`New session` in AI stage | DOM assertions + screenshot | PASS — gate-local assertions + screenshots; page tests 4,687 passed / 2 expected fail |
+| W2-6 | Page tests/typecheck/build-web/gate-local green | commands + logs | PASS — `tsc=0`; `npx vitest run` 196 files/4,687 passed; `gate-local` 5/5 legs; `build-web.sh --check` after commit |
+| W3-1 | Data under install dir; upgrade/silent uninstall preserve data; ACL | Windows lifecycle/tests | PARTIAL — implemented + Linux/static tests + xwin check PASS; `makensis`/real Windows install/SCM/ACL NOT RUN (`w3-tests/`, data-layout doc §6–§7) |
+| W3-2 | Old ProgramData migration + rollback | migration test/run | PARTIAL — 12 transaction tests cover copy/verify/idempotency/refusal/rollback; real Windows migration/health/legacy cleanup NOT RUN |
+| W4-1 | Default policy runs routine terminal/files/runs/browser calls without approval/click | MCP-driven task + page/events | PASS — `mcp-ui-final/mcp-ui-gate-report.json`: 29 calls, 0 approvals, 0 approval cards |
+| W4-2 | Audit/events/display correct; configured ask-policy still honored; deferred controls documented | tests + docs | PASS — `operator::` 43 tests, `mcp::tests::operator::` 10 tests, full `summrise-device` 2,383 passed; audit events 10 with 0 approval events; docs updated |
+| W5-2 | MCP page screenshot (existing browser/screen tools or added tool) drives page tests | MCP call returning image | PASS — `gate-mcp-ui.mjs` uses `browser.screenshot`; `mcp-ui-final/page-{before,after}.png` (1280×657) |
 | W5-1 | Gates + docs/acceptance/RELEASE truthful; cleanup done | command logs/evidence | pending |
 
 ## 5. Invariants and constraints
@@ -251,8 +307,8 @@ as agreed, and residual risks/blockers are listed.
 - AI tokens never grant page admin; AI cannot self-approve or self-grant. Approvals and the
   new unattended grant are decided on the target machine's local page only.
 - Events/connections stay first-class; no polling/heartbeat, no manual refresh requirement.
-- Keep product/brand rules and Chinese Option D page vocabulary; repo docs/commits English;
-  talk to the operator in Chinese.
+- Keep product/brand rules and both Option D locales (English default with a 中/EN switch,
+  technical nouns preserved); repo docs/commits English; talk to the operator in Chinese.
 - Do not hot-edit the running 2.2.1 cutover state/topology without backups. Product changes
   (data layout, unattended policy, UI redesign beyond verified emergency fixes) land on the
   next verified candidate with rollback.

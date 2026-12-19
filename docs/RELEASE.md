@@ -1,5 +1,24 @@
 # Release status
 
+> **2026-12-20 closeout and next-candidate update (current).** The **hostless cutover was
+> executed** on 2026-12-20 at 01:20–01:22 CST: vm2 now runs the hostless hub (`role: node`,
+> version 2.2.1), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
+> `DESKTOP-9VH92BJ`), `/mcp/all` serves the 38-tool core profile per machine and the page hop
+> `POST /api/group/mcp` works; rollback material is under
+> `/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. The **next candidate** in this
+> tree adds the unattended automation default, the English-default real operation desktop
+> (中/EN switch), the task auto-follow fix, Windows data consolidation (implemented in the tree;
+> NSIS build and real Windows installer/SCM/ACL checks remain Windows-only pending) and the updated landing;
+> its verification is recorded in `docs/design/2026-12-20-next-step-plan.md` and
+> `/mnt/build/lanes24/lf-evidence/next-phase-20261220/` (page 4,687 passed / 2 expected fail;
+> device binary 2,383 passed; `gate-local` 5/5 legs; real MCP gate 29 calls / 0 approvals /
+> 4 windows / 2 page screenshots). **No new release has been published or rolled out**:
+> `v2.2.1` remains the published and installed release on the canary devices, and full
+> acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). `summrise.saisi.online`
+> was redeployed on 2026-12-20 (Worker `c9bba40c…`; live index `474b2451…`) with the new desktop
+> capture and automation copy. Everything below this block is the 2026-12-18/19 release record
+> unless dated 2026-12-20.
+
 > **Current as of 2026-12-19, after the operator-directed `v2.2.1` canary release and its deployment to vm2 and the Windows canary devices:** the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`) was published `2026-12-19T16:09:35Z` as a prerelease (22 assets, unsigned R1/D2; installer run `50503721956`); the mirror and canary pointer were advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes; the 2.2.0 mirror/assets remain for rollback); source-SHA CI run `50501261985` and the installer lane are the release gates; the vm2 hub/broker/relay run 2.2.1 in legacy host mode (`https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; hub state 2.2.0→2.2.1) and 9VH/84T were updated to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200); the hostless migration/cutover (R-2/S5) was **not** executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`…`R-6` NOT RUN; the canary publication did not re-verify any acceptance row); functional final code is `211a5973`, candidate HEAD `d4eef5d6` (clippy-clean lint-only; local full gate 2717 passed / 0 failed / 1 ignored, not rerun after `d4eef5d6`); `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history. This page replaces the 1,500-line 2.1.0/M6
 > release manual that lived here; the old manual (and `RELEASE-FINALIZE.md`, the release notes and
 > the M6 deploy runbooks) is in git history only and must not be run as the 2.2.0 procedure.

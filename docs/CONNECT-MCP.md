@@ -1,5 +1,17 @@
 # Connecting an AI client
 
+> **2026-12-20 update (next candidate; not yet released).** The hostless cutover was executed on
+> 2026-12-20 and the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet
+> token names an explicit machine list; `tools/list` passes `arguments.device`). The next
+> candidate in this tree **automates routine calls by default**: `ask_tools` defaults to empty, so
+> terminal/files/runs/browser calls execute without a per-call approval card; token scope /
+> `allow_destructive` remains the authorization gate, an operator-configured `ask_tools` or
+> `browser_actions=ask` still asks on the target local page, and every call stays audited and
+> visible. The local page now defaults to English with a 中/EN switch. Acceptance remains
+> **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the 2.2.1 record below is history where it
+> says the default asks five tools or that the hostless cutover was not executed. See
+> `docs/design/2026-12-18-mcp-api.md` §6 and `docs/design/2026-12-20-next-step-plan.md`.
+
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
 `489217009`).** The design home is
@@ -283,9 +295,14 @@ bypassed by approval. A Call that hits `Ask` or the approval policy creates a pe
 the **target machine** without executing; the Call waits at most `min(call deadline, 60 s)` (TTL
 floor 500 ms).
 
-- **Default policy:** `ask_tools` is exactly `["terminal.write","runs.exec","files.write",
-  "files.mkdir","host.restart"]`; browser actions (`browser.open/navigate/eval/click/type`) default
-  `allow`; read-only tools never ask (closed `READ_ONLY_TOOLS`; adding one is `invalid_policy`).
+- **Default policy (next candidate):** `ask_tools` is **empty** — routine terminal/files/runs/
+  browser calls execute automatically under the token's scope; browser actions
+  (`browser.open/navigate/eval/click/type`) default `allow`; read-only tools never ask (closed
+  `READ_ONLY_TOOLS`; adding one is `invalid_policy`). The 2.2.1 canary asked the five tools
+  `terminal.write`, `runs.exec`, `files.write`, `files.mkdir`, `host.restart` by default; an
+  operator-configured `ask_tools` entry still asks. A missing policy file uses the automatic
+  defaults; a corrupt or unreadable file fails closed to the old five tools plus
+  `browser_actions: "ask"` (never less asking).
   The operator edits the default or a specific verified credential (`install`, `token:<record>`,
   `principal:<id>`, `grant` — never `clientInfo`) on the Access page: ask tools, browser actions
   `allow`/`ask`/`inherit`, revision CAS. Changes are audited `approval.policy.updated`; the AI

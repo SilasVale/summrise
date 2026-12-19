@@ -9,6 +9,24 @@
 > decision D11); it amends the page/visual shape of those records while their local-first, no-login
 > and hostless group rules remain.
 >
+> **2026-12-20 next-candidate update (supersedes the 2.2.1 defaults below).** The operator directed
+> full automation and a real operation desktop on 2026-12-20. The next candidate therefore:
+> (1) defaults routine MCP calls (terminal, files, runs, browser and other token-authorized tools)
+> to **automatic execution** — `ask_tools` defaults to empty and no per-call `允许一次` click is
+> required; token scope / destructive consent remains the standing authorization gate, and an
+> operator-configured ask policy or `browser_actions=ask` still creates a local-page approval card;
+> (2) defaults the local page to **English with a 中/EN switch** (both locales keep the same Option
+> D visual system and technical nouns); (3) renders a **real operation desktop** where windows are
+> created only from actual task calls/sessions, with drag/clamp, focus/z-order, minimize, maximize,
+> close/restore from the Dock and Mission Control over real windows — never fabricated Browser or
+> Terminal windows and never the local session manager inside the AI stage; (4) fixes the page so
+> a new task takes over from a stale ended selection. The hostless cutover was executed on
+> 2026-12-20 (3/3 online, own `/mcp/all` and `/api/group/mcp` working). Full acceptance remains
+> **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the 2026-12-20 verification is in
+> `docs/design/2026-12-20-next-step-plan.md`. Statements below that say the page chrome is
+> Chinese-only, that approvals are the default for routine calls, or that the hostless cutover was
+> not executed are the 2026-12-19 record.
+>
 > **Where it stands (2026-12-19, after the operator-directed 2.2.1 canary).** The **final UI/MCP
 > direction** — the Task API, lean AI tool profiles, approvals, read-only observation,
 > pause/takeover/handover, the Option D Chinese AI-operations page and Access — shipped in the

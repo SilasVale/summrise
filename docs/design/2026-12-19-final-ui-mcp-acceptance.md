@@ -1,5 +1,18 @@
 # Final UI/MCP acceptance checklist (candidate on `final-ui-mcp`)
 
+> **2026-12-20 update — this remains the 2.2.1 closeout record; no row is converted here.** The
+> hostless cutover was executed on 2026-12-20 (vm2 hubless, group `Local` 3/3 online, `/mcp/all`
+> and `/api/group/mcp` verified) and the next candidate in the tree changes defaults/UI:
+> routine MCP calls automate by default (`ask_tools` empty; configured ask policy still asks), the
+> local page defaults to English with a 中/EN switch, the operation desktop and MCP-driven page
+> gate replace the earlier mockup, and Windows data moves under `<install>\data`. Its verification
+> is recorded separately in `docs/design/2026-12-20-next-step-plan.md`; those checks do **not**
+> re-verify or convert the rows below. In particular the M10-1/M10-2 default `ask_tools` wording
+> below is the 2.2.1 record and is superseded for the next candidate by
+> `docs/design/2026-12-18-mcp-api.md` and `docs/design/2026-12-20-next-step-plan.md`. Overall
+> verdict remains **PARTIAL / NOT RELEASABLE**, `R-1`..`R-6` remain **NOT RUN**, and no release
+> has been published from the 2026-12-20 tree (the published/installed release remains 2.2.1).
+
 **Status: CLOSEOUT — verification record; overall PARTIAL / NOT RELEASABLE.** The final UI/MCP
 code is on `main` (`211a5973`; candidate HEAD `d4eef5d6` — workspace clippy-clean, lint-only;
 shipped in the 2.2.1 canary). Rows were filled on 2026-12-19 from the recorded evidence; **PASS
