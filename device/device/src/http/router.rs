@@ -4,8 +4,9 @@
 //! default dependencies, [`router_with_limits`] shortens the terminal bounds for in-process tests,
 //! and [`router`] is the test-only entry with no mesh slot to fill.
 
-use super::*;
+use super::access;
 use super::operator;
+use super::*;
 
 /// Build the API's router. Test-only: production always has a mesh slot to fill.
 #[cfg(test)]
@@ -34,7 +35,9 @@ pub(crate) fn router_with_limits(
 ) -> (Router, Arc<browser::BrowserRegistry>) {
     // The fixture opens this boot's journal so `/events` (the page's presence channel) and the
     // event-driven assertions in the MCP tests are live rather than `503 closed_unavailable`.
-    let bus = Arc::new(summrise_bus::Bus::open(config.data.join("journal")).expect("the fixture journal opens"));
+    let bus = Arc::new(
+        summrise_bus::Bus::open(config.data.join("journal")).expect("the fixture journal opens"),
+    );
     let (app, browser, _txns, _runs, _server) = router_with(
         config,
         store,
@@ -208,6 +211,14 @@ pub(super) fn router_with_browser(
         // call cards (same task store the Task API writes; loopback + local browser gate).
         .route("/api/local/tasks", get(local_tasks))
         .route("/api/local/tasks/:id", get(local_task_detail))
+        // Access: the known AI credentials, the pinned core/full profile tables and the
+        // per-credential tools profile switch. Local page only (loopback + same-origin); no
+        // group route mirrors them and no AI tool reaches them.
+        .route("/api/local/clients", get(access::list_clients))
+        .route(
+            "/api/local/clients/profile",
+            post(access::set_client_profile),
+        )
         // Approvals: the device-local policy, the pending/recent lists and the page's single-use
         // decision (`allow_once`/`deny`). The AI can never reach these routes.
         .route("/api/local/approvals", get(operator::list_approvals))

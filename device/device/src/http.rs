@@ -37,6 +37,7 @@ use crate::restart;
 use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
+mod access;
 mod app_state;
 mod events_local;
 mod gate;
@@ -46,9 +47,9 @@ mod group_hostless;
 mod journal_read;
 mod local_entry;
 mod local_mcp;
-mod operator;
 #[cfg(test)]
 mod loopback;
+mod operator;
 mod panel_audit;
 mod panel_aux;
 mod panel_browser;
@@ -746,8 +747,7 @@ mod tests {
 
             /// An `AppState` sharing this fixture's registry, so `txn_facts` can be read directly.
             fn app_state(&self) -> AppState {
-                let operator =
-                    crate::operator::OperatorState::load(&self.fixture.config.data);
+                let operator = crate::operator::OperatorState::load(&self.fixture.config.data);
                 let server = Arc::new(crate::mcp::DeviceServer::new(
                     &self.fixture.config,
                     terminal::Limits::default(),

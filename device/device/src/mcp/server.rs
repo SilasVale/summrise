@@ -1,5 +1,10 @@
 //! The MCP handler's core types: the server, one call, its transaction resolution and answer.
 
+use std::any::Any;
+
+use rmcp::model::Tool;
+use summrise_core::{ClientAttribution, HolderKind};
+
 use super::*;
 
 /// The device's MCP handler: one session per client, one registry for every session.
@@ -127,4 +132,77 @@ pub(crate) struct TxnResolution {
 pub(crate) struct Answer {
     pub outcome: Result<CallToolResult, CallFailure>,
     pub journal_seq: Option<u64>,
+}
+
+impl DeviceServer {
+    /// The verified credential key the AI tool profiles apply to for this caller.
+    ///
+    /// * `/mcp` (install token) → `install`;
+    /// * `/mcp/all` (hostless fleet token) → `token:<record>`;
+    /// * the local page bridge, legacy grants/tokens/principals and other non-AI doors → `None`
+    ///   (their catalogue stays exactly the legacy one, internal `txn.*` tools included).
+    pub(crate) fn ai_client_key(&self, caller: Caller<'_>) -> Option<String> {
+        match caller {
+            Caller::Owner => Some("install".to_owned()),
+            Caller::Panel | Caller::Granted { .. } | Caller::Principal { .. } => None,
+            Caller::Console { .. } | Caller::Direct { .. } => {
+                let holder = caller.holder();
+                if holder.kind == HolderKind::Token && holder.caller_device_id().is_some() {
+                    holder.token_record_id().map(|id| format!("token:{id}"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The catalogue for one caller: registry tools filtered by that credential's AI profile
+    /// (`core` default / `full`), then plugin tools (which are not in the pinned profile tables
+    /// and stay advertised). Non-AI/legacy doors keep the whole registry.
+    pub(crate) fn advertised_tools_for(&self, caller: Caller<'_>) -> Vec<Tool> {
+        let mut tools = self.advertised_tools();
+        if let Some(key) = self.ai_client_key(caller) {
+            let profile = self.operator.access.profile_for_key(&key);
+            tools.retain(|tool| {
+                let name = tool.name.as_ref();
+                summrise_core::registry::tool(name).is_none()
+                    || crate::operator::access::profile_allows(profile, name)
+            });
+        }
+        tools
+    }
+
+    /// Record one stateful `/mcp` session at `initialize` (display attribution + presence).
+    pub(crate) fn note_install_session(&self, client: Option<ClientAttribution>, now_ms: i64) {
+        let session: Arc<dyn Any + Send + Sync> = Arc::clone(&self.session) as _;
+        self.operator
+            .access
+            .observed
+            .note_install_session(&session, client, now_ms);
+    }
+
+    /// Record activity on this stateful `/mcp` session (`tools/list` / `tools/call`).
+    pub(crate) fn note_install_activity(&self, client: Option<ClientAttribution>, now_ms: i64) {
+        let session: Arc<dyn Any + Send + Sync> = Arc::clone(&self.session) as _;
+        self.operator
+            .access
+            .observed
+            .note_install_activity(&session, client, now_ms);
+    }
+
+    /// Record fleet-token holder activity observed on this device (the target side of
+    /// `/mcp/all`; the gateway records its own observations in `direct_mcp::caller`).
+    pub(crate) fn note_fleet_caller(&self, caller: Caller<'_>, now_ms: i64) {
+        if let Caller::Console { .. } | Caller::Direct { .. } = caller {
+            let holder = caller.holder();
+            if holder.kind == HolderKind::Token && holder.caller_device_id().is_some() {
+                if let Some(record_id) = holder.token_record_id() {
+                    self.operator
+                        .access
+                        .observed
+                        .note_fleet_activity(record_id, None, now_ms);
+                }
+            }
+        }
+    }
 }

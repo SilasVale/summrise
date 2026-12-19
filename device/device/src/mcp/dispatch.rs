@@ -89,6 +89,9 @@ impl DeviceServer {
                 None,
             );
         };
+        // Boot-scoped Access observations: a fleet-token caller reaching this device counts as
+        // recent `/mcp/all` holder activity (stateless; the only presence signal there is).
+        self.note_fleet_caller(caller, crate::http::now_ms());
 
         match method {
             "initialize" => (
@@ -107,7 +110,7 @@ impl DeviceServer {
             ),
             "ping" => (jsonrpc_result(id, json!({})), None),
             "tools/list" => (
-                jsonrpc_result(id, json!({ "tools": self.advertised_tools() })),
+                jsonrpc_result(id, json!({ "tools": self.advertised_tools_for(caller) })),
                 None,
             ),
             "tools/call" => {

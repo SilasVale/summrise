@@ -8,6 +8,7 @@
 
 #![allow(dead_code)] // a few accessors serve tests or the operator snapshot only
 
+pub(crate) mod access;
 pub(crate) mod approval;
 pub(crate) mod control;
 pub(crate) mod events;
@@ -24,6 +25,7 @@ use serde_json::{json, Value};
 use rand_core::{OsRng, RngCore};
 
 use crate::mcp::Audit;
+use crate::operator::access::AccessState;
 use crate::operator::approval::ApprovalRegistry;
 use crate::operator::control::OperatorControl;
 use crate::operator::inflight::OperatorCalls;
@@ -37,6 +39,8 @@ pub(crate) struct OperatorState {
     pub(crate) approvals: ApprovalRegistry,
     pub(crate) calls: Arc<OperatorCalls>,
     pub(crate) policy: PolicyStore,
+    /// AI tool profiles (device-local file) and boot-scoped Access observations.
+    pub(crate) access: AccessState,
     pub(crate) presence: PagePresence,
     /// Per-task handover serialization (takeover/handback/end); a concurrent operator operation
     /// on the same task is refused `handover_busy`.
@@ -127,12 +131,16 @@ impl OperatorState {
     /// Load the device-local approval policy (corrupt → defaults, never less asking) and open the
     /// in-memory operator state for one boot.
     pub(crate) fn load(data: &Path) -> Arc<Self> {
-        let device_id = crate::identity::peer_id(data).ok().flatten().unwrap_or_default();
+        let device_id = crate::identity::peer_id(data)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         Arc::new(OperatorState {
             control: OperatorControl::new(),
             approvals: ApprovalRegistry::new(device_id.clone()),
             calls: Arc::new(OperatorCalls::new()),
             policy: PolicyStore::load(data),
+            access: AccessState::load(data),
             presence: PagePresence::new(),
             handover_locks: Mutex::new(HashMap::new()),
         })
@@ -166,7 +174,10 @@ mod tests {
         assert!(!state.control.is_operator_paused());
         assert_eq!(state.approvals.pending_count(), 0);
         assert_eq!(state.policy.view()["revision"], 1);
-        assert_eq!(state.policy.effective("install"), policy::PolicyScope::default());
+        assert_eq!(
+            state.policy.effective("install"),
+            policy::PolicyScope::default()
+        );
         assert_eq!(state.presence.count(), 0);
     }
 
@@ -176,9 +187,8 @@ mod tests {
         let body = plain.body();
         assert_eq!(body["error"]["code"], "task_unknown");
         assert_eq!(body["message"], "no such task");
-        let extra = OperatorError::new(409, "calls_in_flight", "two calls remain").with_extra(
-            json!({ "calls": [{ "trace": "call-1", "tool": "runs.exec" }] }),
-        );
+        let extra = OperatorError::new(409, "calls_in_flight", "two calls remain")
+            .with_extra(json!({ "calls": [{ "trace": "call-1", "tool": "runs.exec" }] }));
         let body = extra.body();
         assert_eq!(body["error"]["code"], "calls_in_flight");
         assert_eq!(body["calls"][0]["trace"], "call-1");
@@ -191,7 +201,10 @@ mod tests {
         let state = OperatorState::load(&dir);
         let guard = state.try_task_lock("task-a").expect("first lock");
         assert!(state.try_task_lock("task-a").is_none(), "same task is busy");
-        assert!(state.try_task_lock("task-b").is_some(), "another task is independent");
+        assert!(
+            state.try_task_lock("task-b").is_some(),
+            "another task is independent"
+        );
         drop(guard);
         assert!(state.try_task_lock("task-a").is_some(), "released on drop");
     }
