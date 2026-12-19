@@ -470,12 +470,9 @@ async fn the_audit_rotates_once_at_its_cap_and_replaces_the_previous_generation(
 }
 #[tokio::test]
 async fn the_audit_row_carries_the_purpose_and_the_state_so_an_orphan_group_survives() {
-    let device = start("mcp-gate-orphan").await;
-    let mut client = Client::authorized(&device);
-    client.initialize().await;
+    let (server, config, _dir) = console_server("mcp-gate-orphan");
     let id = json_of(
-        &client
-            .call_raw("terminal.create", json!({ "kind": "pty" }))
+        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
             .await,
     )["id"]
         .as_str()
@@ -483,13 +480,12 @@ async fn the_audit_row_carries_the_purpose_and_the_state_so_an_orphan_group_surv
         .to_owned();
     let purpose = "leave a header the orphan group can read";
     let txn = txn_id_of(
-        &client
-            .call_raw("txn.begin", json!({ "session": id, "purpose": purpose }))
+        &legacy_call(&server, "txn.begin", json!({ "session": id, "purpose": purpose }))
             .await,
     );
-    let _ = client.call_raw("txn.commit", json!({ "txn": txn })).await;
+    let _ = legacy_call(&server, "txn.commit", json!({ "txn": txn })).await;
 
-    let lines = audit_lines(&device);
+    let lines = audit_lines_of(&config);
     let begin = lines
         .iter()
         .find(|line| line["tool"] == "txn.begin" && line["event"] == "begin")

@@ -1131,7 +1131,7 @@ fn response_frame_over_budget(response: &Value) -> Option<usize> {
 }
 
 /// The run id a target answer names, when it carries one (a `runs.exec` result or failure).
-fn response_run_id(response: &Value) -> Option<String> {
+pub(super) fn response_run_id(response: &Value) -> Option<String> {
     let result = response.get("result")?;
     if let Some(structured) = result.get("structuredContent") {
         for key in ["run_id", "id"] {
@@ -2436,4 +2436,52 @@ mod tests {
             "invalid_request"
         );
     }
+
+    #[test]
+    fn oversized_answer_is_a_structured_tool_error_with_the_run_id() {
+        let request = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "runs.exec", "arguments": { "command": "x" } }
+        });
+        let response = json!({
+            "jsonrpc": "2.0", "id": 9,
+            "result": { "content": [{ "type": "text", "text": "{\"id\":\"run-xyz\"}" }], "isError": false }
+        });
+        let answer = oversized_answer(
+            &request,
+            Some("runs.exec"),
+            "target-1",
+            "trace-1",
+            1_200_000,
+            &response,
+        );
+        assert_eq!(answer["id"], 9, "{answer}");
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        let data = &answer["result"]["structuredContent"];
+        assert_eq!(data["code"], "answer_too_large", "{answer}");
+        assert_eq!(data["cause"], "frame_limit", "{answer}");
+        assert_eq!(data["target"], "target-1", "{answer}");
+        assert_eq!(data["tool"], "runs.exec", "{answer}");
+        assert_eq!(data["may_have_run"], true, "{answer}");
+        assert_eq!(data["frame_bytes"], 1_200_000, "{answer}");
+        assert_eq!(data["frame_limit"], 1_048_576, "{answer}");
+        assert_eq!(data["run_id"], "run-xyz", "{answer}");
+        assert!(
+            data["next_action"]
+                .as_str()
+                .is_some_and(|text| text.contains("files.read")),
+            "{answer}"
+        );
+        let text = answer["result"]["content"][0]["text"]
+            .as_str()
+            .expect("a text block");
+        assert!(
+            text.contains("run run-xyz") && text.contains("1200000 bytes"),
+            "{answer}"
+        );
+        let big = json!({"result": {"content": [{"type": "text", "text": "x".repeat(1_100_000)}]}});
+        assert!(response_frame_over_budget(&big).is_some());
+        assert!(response_frame_over_budget(&json!({"result": {"content": []}})).is_none());
+    }
+
 }

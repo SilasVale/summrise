@@ -488,18 +488,21 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     let core_again: Vec<&str> = core_again.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(core_again, advertised, "switching back to core restores the default list");
 
-    // 4. Every machine call needs a working transaction, so the client begins one explicitly: the
-    //    direct `/mcp` door is `install`, which has no device-scope slot to inherit from. This is
-    //    the contract a product client follows; the audit below counts its begin/end pair too.
+    // 4. Every machine call needs working context: the Task API is the AI client's language, so
+    //    the client begins its task and the following bare calls ride its current task. The audit
+    //    below counts the task.begin call and its end row with the eight work calls.
     let begun = call(
         &client,
-        "txn.begin",
-        json!({ "purpose": "the real client's interop pass" }),
+        "task.begin",
+        json!({ "title": "the real client's interop pass" }),
     )
     .await;
     assert_eq!(begun.is_error, Some(false), "{begun:?}");
     let begun: Value = serde_json::from_str(text_of(&begun)).expect("begin answers JSON");
-    let txn = begun["txn"].as_str().expect("a transaction id").to_owned();
+    assert!(
+        begun["task_id"].as_str().is_some_and(|id| id.starts_with("task-")),
+        "task.begin answers a task id: {begun}"
+    );
 
     // 4a. A fresh device's root exists (created at startup), and `files.mkdir` is how a client
     //    creates the first directory: no fixture made `notes` for it.
@@ -510,7 +513,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         workspace.display()
     );
     assert!(!workspace.join("notes").exists());
-    let root = call(&client, "files.list", json!({ "path": "", "txn": txn })).await;
+    let root = call(&client, "files.list", json!({ "path": "" })).await;
     assert_eq!(
         root.is_error,
         Some(false),
@@ -520,7 +523,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     let made = call(
         &client,
         "files.mkdir",
-        json!({ "path": "notes", "txn": txn }),
+        json!({ "path": "notes" }),
     )
     .await;
     assert_eq!(made.is_error, Some(false), "{made:?}");
@@ -531,14 +534,14 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     let written = call(
         &client,
         "files.write",
-        json!({ "path": "notes/client.txt", "content": content, "txn": txn }),
+        json!({ "path": "notes/client.txt", "content": content }),
     )
     .await;
     assert_eq!(written.is_error, Some(false), "{written:?}");
     let read = call(
         &client,
         "files.read",
-        json!({ "path": "notes/client.txt", "txn": txn }),
+        json!({ "path": "notes/client.txt" }),
     )
     .await;
     assert_eq!(read.is_error, Some(false), "{read:?}");
@@ -552,14 +555,14 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     let appended = call(
         &client,
         "memory.append",
-        json!({ "text": "the rmcp client remembers this", "tags": ["interop"], "txn": txn }),
+        json!({ "text": "the rmcp client remembers this", "tags": ["interop"] }),
     )
     .await;
     assert_eq!(appended.is_error, Some(false), "{appended:?}");
     let found = call(
         &client,
         "memory.search",
-        json!({ "query": "remembers", "txn": txn }),
+        json!({ "query": "remembers" }),
     )
     .await;
     assert_eq!(found.is_error, Some(false), "{found:?}");
@@ -577,7 +580,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         .expect("the fixture path is UTF-8")
         .to_owned();
     for path in ["../outside.txt".to_owned(), absolute] {
-        let refused = call(&client, "files.read", json!({ "path": path, "txn": txn })).await;
+        let refused = call(&client, "files.read", json!({ "path": path })).await;
         assert_eq!(
             refused.is_error,
             Some(true),
@@ -595,7 +598,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     }
 
     // 7. The audit records both halves of every call: a begin line before dispatch and an end line
-    //    after it. Nine calls above (the client's own `txn.begin` and eight work calls), so nine of
+    //    after it. Nine calls above (the client's own `task.begin` and eight work calls), so nine of
     //    each; a refused read ends with `ok: false`.
     let audit = fs::read_to_string(device.dir.join("data").join("events.jsonl"))
         .expect("the audit file exists after nine tool calls");
@@ -657,11 +660,11 @@ async fn the_direct_door_records_the_install_token() {
     );
     assert!(session["goal"].is_null(), "no goal was declared: {session}");
 
-    // The close is a machine call on a session, so the client begins that session's transaction.
+    // The close is a machine call on a session; the Task API's current task carries it.
     let begun = call(
         &client,
-        "txn.begin",
-        json!({ "session": id, "purpose": "close the session this test opened" }),
+        "task.begin",
+        json!({ "title": "close the session this test opened" }),
     )
     .await;
     assert_eq!(begun.is_error, Some(false), "{begun:?}");

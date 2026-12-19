@@ -363,30 +363,26 @@ fn json_of(result: &CallToolResult) -> Value {
         .unwrap_or_else(|error| panic!("a JSON tool answer ({error}): {text}"))
 }
 
-/// Every machine call needs a working transaction; the direct `/mcp` door is `install`, so the
-/// client begins one device-scope transaction exactly as a product client does.
-async fn begin_txn(client: &RunningService<RoleClient, ()>) -> String {
+/// Every machine call needs working context; the Task API is the AI client's language, so the
+/// client begins a task and the following bare calls ride the connection's current task.
+async fn begin_task(client: &RunningService<RoleClient, ()>) {
     let result = call(
         client,
-        "txn.begin",
-        json!({ "purpose": "exit-durable runs wire witness" }),
+        "task.begin",
+        json!({ "title": "exit-durable runs wire witness" }),
     )
     .await;
     assert_eq!(
         result.is_error,
         Some(false),
-        "a device-scope transaction begins: {}",
+        "a task begins: {}",
         text_of(&result)
     );
-    json_of(&result)["txn"]
-        .as_str()
-        .expect("a transaction id")
-        .to_owned()
 }
 
 /// Accept one long `wait: false` run and return its id. The accepted answer is checked here so
 /// each witness starts from a real, durable acceptance.
-async fn accept_long(client: &RunningService<RoleClient, ()>, txn: &str, seconds: u64) -> String {
+async fn accept_long(client: &RunningService<RoleClient, ()>, seconds: u64) -> String {
     let result = call(
         client,
         "runs.exec",
@@ -395,7 +391,6 @@ async fn accept_long(client: &RunningService<RoleClient, ()>, txn: &str, seconds
             "args": [seconds.to_string()],
             "wait": false,
             "timeout_ms": 600_000,
-            "txn": txn,
         }),
     )
     .await;
@@ -590,7 +585,7 @@ async fn an_accepted_run_is_durable_before_the_answer_on_the_wire() {
     let fixture = Fixture::new("runs-exit-wire-accepted");
     let device = fixture.start("device");
     let mut client = device.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
 
     let result = call(
         &client,
@@ -600,7 +595,6 @@ async fn an_accepted_run_is_durable_before_the_answer_on_the_wire() {
             "args": ["15"],
             "wait": false,
             "timeout_ms": 60_000,
-            "txn": &txn,
         }),
     )
     .await;
@@ -663,8 +657,8 @@ async fn an_interrupted_run_never_reads_back_as_success() {
     let fixture = Fixture::new("runs-exit-interrupted-readback");
     let mut first = fixture.start("first");
     let mut client = first.connect().await;
-    let txn = begin_txn(&client).await;
-    let id = accept_long(&client, &txn, 30).await;
+    begin_task(&client).await;
+    let id = accept_long(&client, 30).await;
 
     // SIGTERM runs the production teardown, whose one bounded drain kills the still-live child
     // and closes its row `interrupted`. An integration test cannot call `Runs::drain_workers`
@@ -725,8 +719,8 @@ async fn an_interrupted_run_is_unknown_after_restart() {
     let fixture = Fixture::new("runs-exit-unknown-after-restart");
     let mut first = fixture.start("first");
     let mut client = first.connect().await;
-    let txn = begin_txn(&client).await;
-    let id = accept_long(&client, &txn, 30).await;
+    begin_task(&client).await;
+    let id = accept_long(&client, 30).await;
     client.close().await.expect("the MCP client closes");
     first.sigterm();
     assert!(
@@ -803,7 +797,7 @@ async fn a_real_device_sigterm_leaves_no_orphan_and_closes_the_pending_row() {
     let fixture = Fixture::new("runs-exit-sigterm-orphan");
     let mut device = fixture.start("device");
     let mut client = device.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
 
     // The child writes its own pid before blocking, so the witness can prove that a real OS
     // process existed and then check that SIGTERM did not leave it behind.
@@ -817,7 +811,6 @@ async fn a_real_device_sigterm_leaves_no_orphan_and_closes_the_pending_row() {
             "args": ["-c", script],
             "wait": false,
             "timeout_ms": 60_000,
-            "txn": &txn,
         }),
     )
     .await;
@@ -866,12 +859,12 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
     let fixture = Fixture::new("runs-exit-worker-limit-refusal");
     let mut device = fixture.start("device");
     let mut client = device.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
 
     // The production registry cap is 64 live `wait: false` workers. Pin every slot with a run
     // that cannot finish during this test; no test-only knob is added to the device.
     for _ in 0..MAX_WORKERS {
-        accept_long(&client, &txn, 300).await;
+        accept_long(&client, 300).await;
     }
     let before = pending_lines(&fixture.data());
 
@@ -884,7 +877,6 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
             "args": ["-c", format!("echo {marker}; sleep 30")],
             "wait": false,
             "timeout_ms": 300_000,
-            "txn": &txn,
         }),
     )
     .await;
@@ -1057,10 +1049,10 @@ async fn a_supervised_restart_closes_the_open_run_before_the_hook_exits() {
     let fixture = Fixture::new("runs-exit-supervised-restart");
     let mut first = fixture.start_supervised("first");
     let mut client = first.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
     // Fifteen seconds is comfortably alive at restart and does not leave a long orphan: the
     // pre-exit step closes the row honestly without killing the child.
-    let id = accept_long(&client, &txn, 15).await;
+    let id = accept_long(&client, 15).await;
 
     // The same served process also produces a real `update.*` row: the production swap watcher
     // folds a supervisor result and appends it before any restart is requested. This is the
@@ -1086,7 +1078,7 @@ async fn a_supervised_restart_closes_the_open_run_before_the_hook_exits() {
         thread::sleep(Duration::from_millis(50));
     }
 
-    let answer = call(&client, "host.restart", json!({ "txn": &txn })).await;
+    let answer = call(&client, "host.restart", json!({})).await;
     assert_eq!(
         answer.is_error,
         Some(false),

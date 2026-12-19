@@ -280,20 +280,21 @@ async fn a_forward_rule_carries_a_real_http_answer_through_a_real_sshd() {
 
     let begun = call(
         &client,
-        "txn.begin",
-        json!({ "purpose": "prove a real forward through an owned sshd" }),
+        "task.begin",
+        json!({ "title": "prove a real forward through an owned sshd" }),
     )
     .await;
     assert!(
         begun.is_error != Some(true),
-        "txn.begin is accepted: {}",
+        "task.begin is accepted: {}",
         text_of(&begun)
     );
     let begun: Value = serde_json::from_str(text_of(&begun)).expect("begin answers JSON");
-    let txn = begun["txn"]
+    let task_id = begun["task_id"]
         .as_str()
-        .filter(|txn| !txn.is_empty())
-        .expect("begin returns a nonempty transaction id");
+        .filter(|task_id| !task_id.is_empty())
+        .expect("begin returns a nonempty task id")
+        .to_owned();
 
     let added = call(
         &client,
@@ -304,7 +305,6 @@ async fn a_forward_rule_carries_a_real_http_answer_through_a_real_sshd() {
             "target": format!("127.0.0.1:{target_port}"),
             "via": via,
             "auth": { "kind": "key", "path": key },
-            "txn": txn,
         }),
     )
     .await;
@@ -343,7 +343,7 @@ async fn a_forward_rule_carries_a_real_http_answer_through_a_real_sshd() {
     let removed = call(
         &client,
         "forward.remove",
-        json!({ "name": "wire", "txn": txn }),
+        json!({ "name": "wire" }),
     )
     .await;
     assert!(
@@ -354,18 +354,22 @@ async fn a_forward_rule_carries_a_real_http_answer_through_a_real_sshd() {
     assert_eq!(text_of(&removed), "{\"removed\":true}");
     wait_for_listener_refusal(listen_port).await;
 
-    let committed = call(&client, "txn.commit", json!({ "txn": txn })).await;
+    let ended = call(
+        &client,
+        "task.end",
+        json!({ "task_id": task_id, "outcome": "completed" }),
+    )
+    .await;
     assert!(
-        committed.is_error != Some(true),
-        "txn.commit is accepted: {}",
-        text_of(&committed)
+        ended.is_error != Some(true),
+        "task.end is accepted: {}",
+        text_of(&ended)
     );
     let receipt: Value =
-        serde_json::from_str(text_of(&committed)).expect("commit answers a JSON receipt");
-    assert_eq!(receipt["txn"], txn);
-    assert_eq!(receipt["state"], "committed");
-    assert_eq!(receipt.get("session"), Some(&Value::Null));
-    assert_eq!(receipt["by"]["kind"], "install");
+        serde_json::from_str(text_of(&ended)).expect("task.end answers a JSON receipt");
+    assert_eq!(receipt["task_id"], task_id.as_str());
+    assert_eq!(receipt["state"], "completed");
+    assert_eq!(receipt["outcome"], "completed");
     client.cancel().await.expect("the client closes cleanly");
 }
 

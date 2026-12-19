@@ -67,6 +67,13 @@ pub(crate) const GROUP_TERMINAL_MAX_BYTES: usize = 96 * 1024;
 const GROUP_NOTE: &str =
     "this page is sized for /mcp/all, whose answers ride one 1 MiB group mesh frame; larger pages and full-size captures are available on the target's local /mcp door";
 
+/// `browser.eval`'s `next` hint must stay tiny: the expression is caller-controlled and can be
+/// nearly the whole 1 MiB request frame. An expression longer than this is not echoed in `next`;
+/// the answer says to re-run the same expression with `max_bytes` instead.
+const EVAL_NEXT_EXPRESSION_MAX_BYTES: usize = 256;
+/// Upper bound for the whole serialized `next` hint (target + expression + max_bytes).
+const EVAL_NEXT_HINT_MAX_BYTES: usize = 1024;
+
 /// The shaped answer a capability call hands to the finish path.
 pub(crate) struct CapabilityAnswer {
     /// The answer text: the plain text/JSON answer, or for an image the small metadata JSON (the
@@ -1034,22 +1041,47 @@ fn shape_browser_eval(
     };
     let cap = requested.min(ceiling);
     let clamped = requested > ceiling;
-    let next = if cap < ceiling {
-        Some(next_hint(name, base, "max_bytes", json!(ceiling)))
+    let expression_too_long = base
+        .get("expression")
+        .and_then(Value::as_str)
+        .is_some_and(|expression| expression.len() > EVAL_NEXT_EXPRESSION_MAX_BYTES);
+    // A hint is offered only when it is small enough to be safe: a huge caller expression is
+    // never echoed into a response that must fit a 1 MiB group frame.
+    let next = if cap < ceiling && !expression_too_long {
+        let hint = next_hint(name, base, "max_bytes", json!(ceiling));
+        serde_json::to_vec(&hint)
+            .map(|encoded| encoded.len() <= EVAL_NEXT_HINT_MAX_BYTES)
+            .unwrap_or(false)
+            .then_some(hint)
     } else {
         None
     };
+    let next_omitted = |truncated: bool| -> bool { truncated && cap < ceiling && next.is_none() };
     let note = |truncated: bool| -> Option<String> {
-        if !truncated || transport != Transport::Group {
+        if !truncated {
             return None;
         }
-        Some(if clamped {
-            format!("{name}: the requested page was clamped to {cap} bytes; {GROUP_NOTE}")
+        let mut text = if transport == Transport::Group {
+            Some(if clamped {
+                format!("{name}: the requested page was clamped to {cap} bytes; {GROUP_NOTE}")
+            } else {
+                format!(
+                    "{name}: the value is capped at {cap} bytes through /mcp/all by the 1 MiB group mesh frame; {GROUP_NOTE}"
+                )
+            })
         } else {
-            format!(
-                "{name}: the value is capped at {cap} bytes through /mcp/all by the 1 MiB group mesh frame; {GROUP_NOTE}"
-            )
-        })
+            None
+        };
+        if next_omitted(truncated) {
+            let sentence = format!(
+                "the `next` hint is omitted because the request arguments are too large to echo (the expression is longer than {EVAL_NEXT_EXPRESSION_MAX_BYTES} bytes or the hint exceeds {EVAL_NEXT_HINT_MAX_BYTES} bytes); re-run the same expression with max_bytes={ceiling} to retrieve more"
+            );
+            text = Some(match text {
+                Some(group) => format!("{group}; {sentence}"),
+                None => format!("{name}: {sentence}"),
+            });
+        }
+        text
     };
     match object.get("value").cloned() {
         Some(Value::String(value)) => {
@@ -1872,6 +1904,52 @@ mod tests {
             raw.to_string(),
             "the whole value fits the explicit page"
         );
+    }
+
+    #[test]
+    fn browser_eval_never_echoes_an_unbounded_expression_in_next() {
+        // A near-frame-sized expression must not be copied into the answer's next hint.
+        let expression = "x".repeat(200_000);
+        let raw = json!({ "type": "string", "value": "v".repeat(200_000) });
+        let answer = shape_with(
+            "browser.eval",
+            object(json!({ "target": "t", "expression": expression })),
+            raw,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("eval JSON");
+        assert_eq!(
+            body["value"].as_str().expect("value").len(),
+            OUTPUT_CAP_BYTES
+        );
+        assert_eq!(
+            body["next"],
+            Value::Null,
+            "a huge expression is not echoed in next: {}",
+            answer.text.len()
+        );
+        assert!(
+            body["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("next` hint is omitted")
+                    && note.contains("max_bytes=1048576")),
+            "the answer tells the caller how to retrieve more: {body}"
+        );
+        assert!(
+            answer.text.len() < 200_000,
+            "the answer stays bounded by the value cap plus a small note"
+        );
+
+        // A short expression still gets the ordinary, followable full-page hint.
+        let raw = json!({ "type": "string", "value": "v".repeat(200_000) });
+        let answer = shape_with(
+            "browser.eval",
+            object(json!({ "target": "t", "expression": "x" })),
+            raw,
+        );
+        let body: Value = serde_json::from_str(&answer.text).expect("eval JSON");
+        assert_eq!(body["next"]["arguments"]["max_bytes"], OUTPUT_MAX_BYTES);
+        assert_eq!(body["next"]["arguments"]["expression"], "x");
+        assert_eq!(body["next"]["arguments"]["target"], "t");
     }
 
     #[test]

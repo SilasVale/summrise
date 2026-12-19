@@ -242,8 +242,8 @@ fn text_of(result: &CallToolResult) -> &str {
         .unwrap_or_else(|| panic!("a text result: {result:?}"))
 }
 
-/// A successful tool call whose text is a JSON document. Machine calls need a working transaction,
-/// so `txn.begin` is the first call on every fresh device.
+/// A successful tool call whose text is a JSON document. Machine calls need working context,
+/// so `task.begin` is the first call on every fresh device (the Task API is the AI language).
 async fn answer(
     client: &RunningService<RoleClient, ()>,
     tool: &'static str,
@@ -255,22 +255,20 @@ async fn answer(
         .unwrap_or_else(|error| panic!("{tool} answered JSON: {error} ({})", text_of(&result)))
 }
 
-/// Begin a device-scope transaction and return its id for the calls that follow.
-async fn begin_txn(client: &RunningService<RoleClient, ()>) -> String {
+/// Begin a task; the following bare calls ride the connection's current task.
+async fn begin_task(client: &RunningService<RoleClient, ()>) {
     let begun = call(
         client,
-        "txn.begin",
-        json!({ "purpose": "restart-safe runs proof" }),
+        "task.begin",
+        json!({ "title": "restart-safe runs proof" }),
     )
     .await;
-    assert_eq!(begun.is_error, Some(false), "txn.begin answered: {begun:?}");
-    let begun: Value = serde_json::from_str(text_of(&begun)).expect("begin answers JSON");
-    begun["txn"].as_str().expect("a transaction id").to_owned()
+    assert_eq!(begun.is_error, Some(false), "task.begin answered: {begun:?}");
 }
 
 /// `files.read` returns raw bytes as text, not a JSON document.
-async fn read_text(client: &RunningService<RoleClient, ()>, path: &str, txn: &str) -> String {
-    let result = call(client, "files.read", json!({ "path": path, "txn": txn })).await;
+async fn read_text(client: &RunningService<RoleClient, ()>, path: &str) -> String {
+    let result = call(client, "files.read", json!({ "path": path })).await;
     assert_eq!(
         result.is_error,
         Some(false),
@@ -281,13 +279,12 @@ async fn read_text(client: &RunningService<RoleClient, ()>, path: &str, txn: &st
 
 /// The counter command appends one line to `counter` in the files root (`<data>/workspace`). Its
 /// line count is the number of processes that actually ran.
-fn counter_exec(txn: &str) -> Value {
+fn counter_exec() -> Value {
     json!({
         "command": "sh",
         "args": ["-c", "printf 'x\\n' >> counter"],
         "idempotency_key": "k",
         "wait": true,
-        "txn": txn,
     })
 }
 
@@ -304,8 +301,8 @@ async fn a_key_survives_a_restart_without_a_second_spawn() {
         "the device creates the files root at startup"
     );
     let client = first.connect().await;
-    let txn = begin_txn(&client).await;
-    let first_answer = answer(&client, "runs.exec", counter_exec(&txn)).await;
+    begin_task(&client).await;
+    let first_answer = answer(&client, "runs.exec", counter_exec()).await;
     let original_id = first_answer["id"]
         .as_str()
         .expect("a completed run names its id")
@@ -316,7 +313,7 @@ async fn a_key_survives_a_restart_without_a_second_spawn() {
         "the first run actually completed"
     );
     assert_eq!(
-        read_text(&client, "counter", &txn).await,
+        read_text(&client, "counter").await,
         "x\n",
         "the first call spawned exactly once"
     );
@@ -332,8 +329,8 @@ async fn a_key_survives_a_restart_without_a_second_spawn() {
     let second = Device::start(&fixture, "second");
     second.wait_healthy(&http).await;
     let client = second.connect().await;
-    let txn = begin_txn(&client).await;
-    let replay = answer(&client, "runs.exec", counter_exec(&txn)).await;
+    begin_task(&client).await;
+    let replay = answer(&client, "runs.exec", counter_exec()).await;
     assert_eq!(
         replay,
         json!({ "id": &original_id, "state": "unknown", "replayed": true }),
@@ -342,7 +339,7 @@ async fn a_key_survives_a_restart_without_a_second_spawn() {
 
     // The counter is still one line: the retry did not spawn a second process.
     assert_eq!(
-        read_text(&client, "counter", &txn).await,
+        read_text(&client, "counter").await,
         "x\n",
         "a killed-and-restarted device never spawns a second process for a replayed key"
     );
@@ -370,7 +367,7 @@ async fn the_ledger_contains_only_digests() {
     let http = reqwest::Client::new();
     device.wait_healthy(&http).await;
     let client = device.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
 
     let secret_key = "digest-only-secret-key";
     let result = answer(
@@ -381,7 +378,6 @@ async fn the_ledger_contains_only_digests() {
             "args": ["-c", "printf srm_digest_secret"],
             "idempotency_key": secret_key,
             "wait": true,
-            "txn": &txn,
         }),
     )
     .await;
@@ -441,7 +437,7 @@ async fn no_key_or_env_value_is_written_to_disk() {
     let http = reqwest::Client::new();
     device.wait_healthy(&http).await;
     let client = device.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
 
     let result = answer(
         &client,
@@ -452,7 +448,6 @@ async fn no_key_or_env_value_is_written_to_disk() {
             "env": { "TOKEN": "srm_env_secret" },
             "idempotency_key": "srm_key_secret",
             "wait": true,
-            "txn": &txn,
         }),
     )
     .await;
@@ -502,7 +497,7 @@ async fn an_evicted_key_is_no_longer_replayed() {
     let http = reqwest::Client::new();
     device.wait_healthy(&http).await;
     let client = device.connect().await;
-    let txn = begin_txn(&client).await;
+    begin_task(&client).await;
 
     // The first keyed accept is the oldest row, the one a >512 fill will evict.
     let oldest = answer(
@@ -512,7 +507,6 @@ async fn an_evicted_key_is_no_longer_replayed() {
             "command": "true",
             "idempotency_key": "evict-oldest",
             "wait": false,
-            "txn": &txn,
         }),
     )
     .await;
@@ -545,8 +539,7 @@ async fn an_evicted_key_is_no_longer_replayed() {
                 "command": "true",
                 "idempotency_key": key,
                 "wait": false,
-                "txn": &txn,
-            }),
+                }),
         )
         .await;
         assert_eq!(
@@ -577,7 +570,6 @@ async fn an_evicted_key_is_no_longer_replayed() {
             "command": "true",
             "idempotency_key": "evict-oldest",
             "wait": false,
-            "txn": &txn,
         }),
     )
     .await;

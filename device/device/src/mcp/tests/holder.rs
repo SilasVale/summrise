@@ -349,14 +349,21 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
         .as_str()
         .expect("a session id")
         .to_owned();
-    let begun = call_as(
-        &server,
-        one,
-        "txn.begin",
-        json!({ "session": session, "purpose": "token work" }),
-    )
-    .await;
-    let txn = txn_id_of(&begun);
+    // H2: a fleet token is an AI door and the internal `txn.*` tools are refused there, so the
+    // owner's transaction is opened through the registry for the holder-isolation checks below.
+    let txn = server
+        .txns()
+        .begin(
+            holder_one.clone(),
+            "token work",
+            Some(summrise_core::SessionRef::new(session.as_str())),
+            None,
+            crate::http::now_ms(),
+        )
+        .expect("the fixture opens the owner's transaction")
+        .id()
+        .as_str()
+        .to_owned();
 
     let listed = call_as(&server, one, "terminal.list", json!({})).await;
     let sessions = listed_sessions(&listed);
@@ -390,6 +397,18 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
         refused_sentence(&foreign_read).starts_with("terminal.read: session_not_owned: "),
         "{foreign_read}"
     );
+    // A fleet token is an AI door: the internal txn tools are refused outright (H2). A legacy
+    // console token (no caller-device binding, so not an AI door) still drives `txn.*` and sees
+    // the holder rules the moved-token test names: a different holder cannot begin on this
+    // session or commit its transaction.
+    let legacy_other_scopes = scopes.clone();
+    let legacy_other = Caller::Console {
+        token_id: "tok-legacy-other",
+        scopes: &legacy_other_scopes,
+        allow_destructive: true,
+        arrival: Arrival::Mesh,
+        trace: None,
+    };
     let foreign_begin = call_as(
         &server,
         two,
@@ -397,14 +416,38 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
         json!({ "session": session, "purpose": "moved token" }),
     )
     .await;
+    let foreign_begin_message = foreign_begin["error"]["message"].as_str().unwrap_or("");
     assert!(
-        refused_sentence(&foreign_begin).starts_with("txn.begin: session_not_owned: "),
+        foreign_begin_message.starts_with("txn.begin: this internal tool is not available to AI clients"),
         "{foreign_begin}"
     );
-    let foreign_commit = call_as(&server, two, "txn.commit", json!({ "txn": txn })).await;
+    let foreign_begin_legacy = call_as(
+        &server,
+        legacy_other,
+        "txn.begin",
+        json!({ "session": session, "purpose": "moved token" }),
+    )
+    .await;
     assert!(
-        refused_sentence(&foreign_commit).starts_with("txn.commit: txn_not_author: "),
+        refused_sentence(&foreign_begin_legacy).starts_with("txn.begin: session_not_owned: "),
+        "{foreign_begin_legacy}"
+    );
+    let foreign_commit = call_as(&server, two, "txn.commit", json!({ "txn": txn })).await;
+    let foreign_commit_message = foreign_commit["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        foreign_commit_message.starts_with("txn.commit: this internal tool is not available to AI clients"),
         "{foreign_commit}"
+    );
+    let foreign_commit_legacy = call_as(
+        &server,
+        legacy_other,
+        "txn.commit",
+        json!({ "txn": txn }),
+    )
+    .await;
+    assert!(
+        refused_sentence(&foreign_commit_legacy).starts_with("txn.commit: txn_not_author: "),
+        "{foreign_commit_legacy}"
     );
     let foreign_write = call_as(
         &server,
@@ -431,8 +474,30 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
     )
     .await;
     assert_eq!(own["result"]["isError"], false, "{own}");
-    let committed = call_as(&server, one, "txn.commit", json!({ "txn": txn })).await;
-    assert_eq!(committed["result"]["isError"], false, "{committed}");
+    // The original holder's transaction is still working. Its fleet token cannot call the
+    // internal commit tool (H2), so the registry commits it as that holder — the holder rule is
+    // what this test guards, not the retired AI txn tool.
+    let record = server
+        .txns()
+        .get(&summrise_core::TxnId::new(&txn))
+        .expect("the owner's transaction is retained");
+    assert_eq!(
+        record.state(),
+        summrise_core::TxnState::Working,
+        "the owner's write left its transaction working"
+    );
+    let committed = server.txns().end(
+        &summrise_core::TxnId::new(&txn),
+        &holder_one,
+        summrise_core::TxnState::Committed,
+        None,
+        None,
+        crate::http::now_ms(),
+    );
+    assert!(
+        committed.is_ok(),
+        "the original holder commits its own transaction through the registry"
+    );
     let closed = call_as(&server, one, "terminal.close", json!({ "id": session })).await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 }

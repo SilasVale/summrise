@@ -146,6 +146,13 @@ pub(super) fn journal_of(bus: &summrise_bus::Bus) -> Vec<summrise_bus::Envelope>
     events
 }
 
+/// One raw in-process call as the install door — the retained legacy bridge, NOT the `/mcp` AI
+/// door. Tests of the internal transaction machinery use this so `txn.*` stays exercised after
+/// H2 refuses it on AI doors.
+pub(super) async fn legacy_call(server: &DeviceServer, name: &str, arguments: Value) -> Value {
+    call_as(server, Caller::Owner, name, arguments).await
+}
+
 pub(super) async fn tools_call(server: &DeviceServer, name: &str, mut arguments: Value) -> Value {
     // The in-process fixture is a client too: a `Required` tool gets a working transaction of
     // the scope its arguments name, begun and ended directly on the registry (no extra audit

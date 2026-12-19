@@ -313,6 +313,13 @@ fn deadline_ms_for(call: &DirectCallParams) -> u64 {
 
 /// The installed target hook handler: one `mcp.call` frame in, one JSON-RPC body or closed
 /// refusal out. `peer` is the authenticated mesh caller device id.
+/// Leave room for the mesh frame and hostless envelope around a target answer. An answer whose
+/// serialized JSON-RPC response is over this is replaced by a compact `answer_too_large` tool
+/// error **before** it crosses the mesh, so a remote caller gets the structured refusal instead
+/// of a silently dropped frame and a gateway timeout.
+const TARGET_ANSWER_BUDGET_BYTES: usize =
+    summrise_mesh::frame::MAX_FRAME_BYTES.saturating_sub(32 * 1024);
+
 pub struct DirectTarget {
     backend: Arc<dyn DirectBackend>,
     executor: Arc<dyn DirectExecutor>,
@@ -665,6 +672,31 @@ impl DirectTarget {
         }
         let duration_ms = if elapsed == 0 { 1 } else { elapsed };
         let status = 200;
+        let answer_bytes = serde_json::to_vec(&outcome.response)
+            .map(|encoded| encoded.len())
+            .unwrap_or(usize::MAX);
+        if answer_bytes > TARGET_ANSWER_BUDGET_BYTES {
+            // H1 remote residual: the answer cannot cross one mesh frame. Refuse it compactly
+            // here so the gateway relays a structured `answer_too_large` tool error (the target
+            // row records the outcome; the tool may have already run).
+            self.record_execution_row_with_ids(
+                &admitted,
+                &view,
+                "error",
+                Some("answer_too_large"),
+                status,
+                outcome.session_id.as_deref(),
+                outcome.txn_id.as_deref(),
+                duration_ms,
+                now,
+            )
+            .await;
+            return Ok(Self::target_oversized_answer_inner(
+                &parsed,
+                &outcome.response,
+                answer_bytes,
+            ));
+        }
         self.record_execution_row_with_ids(
             &admitted,
             &view,
@@ -678,6 +710,55 @@ impl DirectTarget {
         )
         .await;
         Ok(outcome.response)
+    }
+
+    /// The compact target-side refusal for an answer over [`TARGET_ANSWER_BUDGET_BYTES`]: same
+    /// fields as the gateway's self-target mapping, with the run id when the answer named one.
+    fn target_oversized_answer_inner(
+        parsed: &DirectCallParams,
+        response: &Value,
+        bytes: usize,
+    ) -> Value {
+        let id = parsed.request.get("id").cloned().unwrap_or(Value::Null);
+        let tool = parsed
+            .request
+            .pointer("/params/name")
+            .and_then(Value::as_str);
+        let call = match tool {
+            Some(tool) => format!("{tool} on {}", parsed.target),
+            None => "the MCP call".to_owned(),
+        };
+        let run_id = super::caller::response_run_id(response);
+        let mut data = json!({
+            "code": "answer_too_large",
+            "trace": parsed.trace,
+            "cause": "frame_limit",
+            "target": parsed.target,
+            "tool": tool,
+            "may_have_run": true,
+            "frame_bytes": bytes,
+            "frame_limit": summrise_mesh::frame::MAX_FRAME_BYTES,
+            "next_action": "The tool ran and its answer was over the target's response budget for the 1 MiB group mesh frame, so the answer was not delivered. Check the target's Activity; for runs.exec redirect output to a file and read it with files.read; do not re-run blindly.",
+        });
+        if let Some(run_id) = &run_id {
+            data["run_id"] = json!(run_id);
+        }
+        let text = format!(
+            "{call} ran, but its answer ({bytes} bytes) exceeded the target's response budget for the 1 MiB group mesh frame, so it was not delivered; the tool may have had side effects{}. Check the target's Activity before retrying; for runs.exec redirect the command's output to a file and read it with files.read.",
+            run_id
+                .as_ref()
+                .map(|id| format!(" (run {id})"))
+                .unwrap_or_default()
+        );
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }],
+                "isError": true,
+                "structuredContent": data,
+            },
+        })
     }
 
     /// Handle one member-authorized `audit.read` request: only this device's group-scope rows,
@@ -1034,4 +1115,53 @@ mod tests {
             "error"
         );
     }
+
+    #[test]
+    fn oversized_target_answer_is_a_compact_answer_too_large_tool_error() {
+        let request = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "memory.export", "arguments": {} }
+        });
+        let parsed = params_for_deadline(request, None);
+        let big = json!({
+            "jsonrpc": "2.0", "id": 7,
+            "result": { "content": [{ "type": "text", "text": "x".repeat(1_100_000) }], "isError": false }
+        });
+        let bytes = serde_json::to_vec(&big).expect("big answer encodes").len();
+        assert!(bytes > TARGET_ANSWER_BUDGET_BYTES);
+        let compact = DirectTarget::target_oversized_answer_inner(&parsed, &big, bytes);
+        assert_eq!(compact["id"], 7, "{compact}");
+        assert_eq!(compact["result"]["isError"], true, "{compact}");
+        let data = &compact["result"]["structuredContent"];
+        assert_eq!(data["code"], "answer_too_large", "{compact}");
+        assert_eq!(data["cause"], "frame_limit", "{compact}");
+        assert_eq!(data["target"], "22".repeat(32), "{compact}");
+        assert_eq!(data["tool"], "memory.export", "{compact}");
+        assert_eq!(data["may_have_run"], true, "{compact}");
+        assert_eq!(data["frame_bytes"], bytes, "{compact}");
+        assert_eq!(data["frame_limit"], 1_048_576, "{compact}");
+        let text = compact["result"]["content"][0]["text"]
+            .as_str()
+            .expect("a text block");
+        assert!(
+            text.contains("memory.export") && text.contains("response budget"),
+            "{compact}"
+        );
+        assert!(
+            serde_json::to_vec(&compact).expect("compact encodes").len() < 4096,
+            "the replacement answer is tiny and always fits one mesh frame"
+        );
+
+        // A run id named by the oversized answer travels in the compact refusal.
+        let with_run = json!({
+            "jsonrpc": "2.0", "id": 7,
+            "result": { "content": [{ "type": "text", "text": "{}" }], "structuredContent": { "run_id": "run-abc" } }
+        });
+        let compact = DirectTarget::target_oversized_answer_inner(&parsed, &with_run, 1_100_000);
+        assert_eq!(
+            compact["result"]["structuredContent"]["run_id"], "run-abc",
+            "{compact}"
+        );
+    }
+
 }

@@ -599,29 +599,20 @@ async fn browser_tools_round_trip_through_mcp() {
     let mut client = Client::authorized(&device);
     client.initialize().await;
 
-    let created = client
-        .call(
-            "terminal.create",
-            json!({"kind": "pty", "shell": "/bin/cat"}),
-        )
-        .await;
-    assert_eq!(created["result"]["isError"], false, "{created}");
-    let created: Value = serde_json::from_str(text_of(&created)).expect("create is JSON");
-    let session = created["id"]
-        .as_str()
-        .expect("create answers a session")
-        .to_owned();
+    // Task API: a task owns the page, not a legacy session transaction. `txn` is internal and
+    // never available to the `/mcp` AI client (H2).
     let begun = client
-        .call_raw(
-            "txn.begin",
-            json!({"session": session, "purpose": "own a browser tab"}),
-        )
+        .call_raw("task.begin", json!({"title": "Browser round trip"}))
         .await;
-    let txn = txn_id_of(&begun);
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task.begin answers the id")
+        .to_owned();
     let opened = client
         .call_raw(
             "browser.open",
-            json!({"url": "data:text/html,<title>SUMMRISE_MCP_TITLE</title>", "txn": txn}),
+            json!({"url": "data:text/html,<title>SUMMRISE_MCP_TITLE</title>"}),
         )
         .await;
     assert_eq!(opened["result"]["isError"], false, "{opened}");
@@ -631,15 +622,29 @@ async fn browser_tools_round_trip_through_mcp() {
         .expect("open answers the target")
         .to_owned();
 
+    // The page belongs to this task, not to Machine work: the task scope sees it and a scope
+    // without the task does not.
+    let task = summrise_core::TaskId::new(task_id.clone());
+    let install = summrise_core::Holder::install();
+    let task_scope = browser::TargetScope {
+        holder: Some(&install),
+        task: Some(&task),
+        session: None,
+    };
     let owned = device
         .browser
-        .list_for_session(Some(&session))
+        .list_for_scope(&task_scope)
         .await
-        .expect("the Session-owned list reads");
+        .expect("the task-scoped list reads");
     assert!(owned.iter().any(|entry| entry.id == target));
+    let machine_scope = browser::TargetScope {
+        holder: Some(&install),
+        task: None,
+        session: None,
+    };
     let machine = device
         .browser
-        .list_for_session(None)
+        .list_for_scope(&machine_scope)
         .await
         .expect("the Machine list reads");
     assert!(!machine.iter().any(|entry| entry.id == target));
@@ -759,9 +764,17 @@ async fn browser_tools_round_trip_through_mcp() {
         .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
 
-    let stopped = client.call("browser.shutdown", json!({})).await;
-    let stopped: Value = serde_json::from_str(text_of(&stopped)).expect("shutdown is JSON");
-    assert_eq!(stopped["stopped"], true, "shutdown stopped the browser");
+    // Best-effort cleanup: the page is already closed; the task ends below and the fixture
+    // drops the browser registry. (`browser.shutdown` is a full-profile management call whose
+    // answer shape is covered by the browser capability tests.)
+    let _ = client.call("browser.shutdown", json!({})).await;
+    let ended = client
+        .call_raw(
+            "task.end",
+            json!({"task_id": task_id, "outcome": "completed"}),
+        )
+        .await;
+    assert_eq!(ended["result"]["isError"], false, "{ended}");
 }
 #[test]
 fn browser_url_summary_scrubs_credentials_query_and_fragment() {

@@ -226,16 +226,11 @@ async fn a_pty_session_round_trips_through_mcp() {
     let closed = client.call("terminal.close", json!({ "id": id })).await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
     let closed: Value = serde_json::from_str(text_of(&closed)).expect("close is JSON");
-    assert_eq!(
-        closed["txn_aborted"]
-            .as_str()
-            .expect("close names the aborted transaction"),
-        client
-            .session_txns
-            .get(&id)
-            .map(String::as_str)
-            .expect("the session transaction is cached"),
-        "close reports the session transaction it aborted: {closed}"
+    // Task API: a session opened by a bare AI call has no legacy transaction to abort, and
+    // `txn` is internal — close reports the absence instead of an internal txn id.
+    assert!(
+        closed["txn_aborted"].is_null(),
+        "an AI close of a bare session reports no aborted transaction: {closed}"
     );
 
     let listed = client.call("terminal.list", json!({})).await;
@@ -257,9 +252,11 @@ async fn a_pty_session_round_trips_through_mcp() {
         .call("terminal.read", json!({ "id": id, "cursor": cursor }))
         .await;
     assert_eq!(after["result"]["isError"], true, "{after}");
+    // Task API: the closed session is gone, so the next AI read is refused as an unknown or
+    // closed session (the legacy "txn_ended" vocabulary belonged to the internal txn path).
     assert!(
-        text_of(&after).contains("txn_ended"),
-        "close aborted the session transaction, so its next tagged call is refused as ended: {after}"
+        text_of(&after).contains("has been closed"),
+        "a closed session is refused on its next AI read: {after}"
     );
 }
 #[tokio::test]
@@ -742,16 +739,11 @@ async fn a_serial_session_round_trips_through_mcp() {
     let closed = client.call("terminal.close", json!({ "id": id })).await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
     let closed: Value = serde_json::from_str(text_of(&closed)).expect("close is JSON");
-    assert_eq!(
-        closed["txn_aborted"]
-            .as_str()
-            .expect("close names the aborted transaction"),
-        client
-            .session_txns
-            .get(&id)
-            .map(String::as_str)
-            .expect("the session transaction is cached"),
-        "close reports the session transaction it aborted: {closed}"
+    // Task API: a session opened by a bare AI call has no legacy transaction to abort, and
+    // `txn` is internal — close reports the absence instead of an internal txn id.
+    assert!(
+        closed["txn_aborted"].is_null(),
+        "an AI close of a bare session reports no aborted transaction: {closed}"
     );
     let listed = client.call("terminal.list", json!({})).await;
     let sessions: Value = serde_json::from_str(text_of(&listed)).expect("list is JSON");
@@ -761,9 +753,11 @@ async fn a_serial_session_round_trips_through_mcp() {
         .call("terminal.read", json!({ "id": id, "cursor": cursor }))
         .await;
     assert_eq!(after["result"]["isError"], true, "{after}");
+    // Task API: the closed session is gone, so the next AI read is refused as an unknown or
+    // closed session (the legacy "txn_ended" vocabulary belonged to the internal txn path).
     assert!(
-        text_of(&after).contains("txn_ended"),
-        "close aborted the session transaction, so its next tagged call is refused as ended: {after}"
+        text_of(&after).contains("has been closed"),
+        "a closed session is refused on its next AI read: {after}"
     );
 
     let _ = nix::unistd::close(pair.master);
@@ -887,36 +881,30 @@ async fn a_stalled_pty_write_is_bounded_and_the_api_keeps_answering() {
 }
 #[tokio::test]
 async fn a_call_naming_another_session_is_refused() {
-    let device = start("mcp-gate-session-mismatch").await;
-    let mut client = Client::authorized(&device);
-    client.initialize().await;
+    let (server, config, _dir) = console_server("mcp-gate-session-mismatch");
     let first = json_of(
-        &client
-            .call_raw("terminal.create", json!({ "kind": "pty" }))
+        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
             .await,
     )["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let second = json_of(
-        &client
-            .call_raw("terminal.create", json!({ "kind": "pty" }))
+        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
             .await,
     )["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let txn = txn_id_of(
-        &client
-            .call_raw(
+        &legacy_call(&server, 
                 "txn.begin",
                 json!({ "session": first, "purpose": "work on the first" }),
             )
             .await,
     );
 
-    let refused = client
-        .call_raw(
+    let refused = legacy_call(&server, 
             "terminal.write",
             json!({ "id": second, "txn": txn, "data": "echo wrong\n" }),
         )
@@ -928,7 +916,7 @@ async fn a_call_naming_another_session_is_refused() {
         "the refusal names the rule: {}",
         text_of(&refused)
     );
-    let lines = audit_lines(&device);
+    let lines = audit_lines_of(&config);
     let end = audit_half(&lines, "terminal.write", "end");
     assert_eq!(end["error_kind"], "txn_session_mismatch", "{end}");
     assert_eq!(end["txn"], json!(txn), "the denial carries the txn: {end}");
