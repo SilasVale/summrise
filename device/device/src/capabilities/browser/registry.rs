@@ -3,7 +3,59 @@
 //! Split out of `capabilities::browser` as a pure move; the parent re-exports
 //! `BrowserRegistry` so every existing path keeps working.
 
+use summrise_core::may_operate_session;
+
 use super::*;
+
+/// Who opened one page target and may act on it: the holder (O9), the task when it was opened
+/// under one, and the work session when one was named. `session: None` is Machine work.
+///
+/// This is the unit `browser.click`/`browser.type` omitted-target resolution and the ownership
+/// rule on every page tool read. A target with no entry in the table is legacy Machine work and
+/// is treated as the install holder's, never as a guessed session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetOwner {
+    /// The holder that owns the page (its credential and caller identity).
+    pub holder: Holder,
+    /// The task the page was opened under, when one was bound at open time.
+    pub task: Option<TaskId>,
+    /// The named/carried work session the page was opened under, when one was.
+    pub session: Option<String>,
+}
+
+/// The caller scope a browser tool acts within: the authenticated holder (O9), the resolved
+/// task, and the named/carried work session. `holder: None` is the legacy session-only wrapper
+/// (in-process tests and the broker adapter), which keeps its old permissive scope.
+#[derive(Clone, Copy)]
+pub struct TargetScope<'a> {
+    /// The authenticated holder, when the call arrived through the MCP gate.
+    pub holder: Option<&'a Holder>,
+    /// The task the call is bound to, when one is.
+    pub task: Option<&'a TaskId>,
+    /// The named or carried work session, when one is.
+    pub session: Option<&'a str>,
+}
+
+/// Why a page target could not be resolved before any page action ran.
+#[derive(Debug)]
+pub enum TargetError {
+    /// No `target` was given and several page targets belong to the caller's scope.
+    Required {
+        /// How many page targets the caller may choose between.
+        candidates: usize,
+    },
+    /// No `target` was given and none is open for the caller, or an explicit id names no page.
+    Unknown {
+        /// Whether the caller named the target explicitly.
+        explicit: bool,
+    },
+    /// The target belongs to another holder or to Machine work the caller cannot reach.
+    NotOwned,
+    /// The target belongs to another task of the same holder.
+    TaskMismatch,
+    /// The browser or its target list could not be read.
+    Browser(BrowserError),
+}
 
 /// The device's one browser: Chrome is started by the first tool call that needs it and is killed
 /// when the registry is dropped or `browser.shutdown` runs.
@@ -24,10 +76,13 @@ pub struct BrowserRegistry {
     /// How long Chrome may take to answer `/json/version`; production uses
     /// [`READINESS_TIMEOUT_MS`], a test can shorten it.
     readiness_timeout_ms: u64,
+    /// How long `browser.click`/`browser.type` wait for the selector to match and become
+    /// actionable; [`ELEMENT_WAIT_MS`] unless a test shortens it.
+    element_wait_ms: u64,
     pub(super) browser: tokio::sync::Mutex<Option<Browser>>,
     /// Persistent tab ownership. A missing entry is unattributed Machine work, never a guessed
     /// Session; entries are added only after Chrome confirms a successful open.
-    pub(super) target_owners: Mutex<HashMap<String, Option<String>>>,
+    pub(super) target_owners: Mutex<HashMap<String, TargetOwner>>,
     /// Screencasts by target id. Kept apart from `browser` so a running stream does not hold the
     /// browser's lock while other tools use it.
     casts: std::sync::Mutex<std::collections::HashMap<String, Cast>>,
@@ -67,6 +122,7 @@ impl BrowserRegistry {
             chrome: None,
             allow_user_session: true,
             readiness_timeout_ms: READINESS_TIMEOUT_MS,
+            element_wait_ms: ELEMENT_WAIT_MS,
             browser: tokio::sync::Mutex::new(None),
             target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -86,6 +142,7 @@ impl BrowserRegistry {
             chrome: Some(chrome),
             allow_user_session: false,
             readiness_timeout_ms: READINESS_TIMEOUT_MS,
+            element_wait_ms: ELEMENT_WAIT_MS,
             browser: tokio::sync::Mutex::new(None),
             target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -107,12 +164,21 @@ impl BrowserRegistry {
             chrome: Some(chrome),
             allow_user_session: false,
             readiness_timeout_ms,
+            element_wait_ms: ELEMENT_WAIT_MS,
             browser: tokio::sync::Mutex::new(None),
             target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
             closed: AtomicBool::new(false),
             broker: Arc::new(BrokerSupervisor::off(data)),
         }
+    }
+
+    /// The same test registry with a short selector wait, so a missing-element test does not wait
+    /// the production [`ELEMENT_WAIT_MS`].
+    #[cfg(test)]
+    pub(crate) fn with_element_wait_ms(mut self, element_wait_ms: u64) -> BrowserRegistry {
+        self.element_wait_ms = element_wait_ms;
+        self
     }
 
     /// Start Chrome if it is not running; return the live browser.
@@ -200,12 +266,33 @@ impl BrowserRegistry {
             .collect())
     }
 
-    /// Whether `target` is visible to this Session scope. Unknown ownership is Machine work.
-    pub fn target_allowed(&self, target: &str, session: Option<&str>) -> bool {
-        self.target_owner(target).unwrap_or(None) == session.map(str::to_owned)
+    /// The targets a caller may see: the holder's own pages, plus Machine work for an Owner-side
+    /// door ([`may_operate_session`]). A client credential (`page`, `grant`, `token`, `mesh`) never
+    /// sees a Machine-owned or another holder's target. The legacy session-only scope (`holder:
+    /// None`) keeps the old list-everything shape.
+    pub async fn list_for_scope(
+        &self,
+        scope: &TargetScope<'_>,
+    ) -> Result<Vec<TargetInfo>, BrowserError> {
+        let targets = self.list().await?;
+        let Some(holder) = scope.holder else {
+            return Ok(targets);
+        };
+        Ok(targets
+            .into_iter()
+            .filter(|target| may_operate_session(&self.owner_or_machine(&target.id).holder, holder))
+            .collect())
     }
 
-    fn target_owner(&self, target: &str) -> Option<Option<String>> {
+    /// Whether `target` is visible to this Session scope. Unknown ownership is Machine work.
+    pub fn target_allowed(&self, target: &str, session: Option<&str>) -> bool {
+        match self.target_owner(target) {
+            Some(owner) => owner.session.as_deref() == session,
+            None => session.is_none(),
+        }
+    }
+
+    fn target_owner(&self, target: &str) -> Option<TargetOwner> {
         self.target_owners
             .lock()
             .expect("the target ownership table")
@@ -213,11 +300,21 @@ impl BrowserRegistry {
             .cloned()
     }
 
+    /// A target with no ownership row is legacy Machine work: the install holder's, never a
+    /// guessed session. That is the same fact [`Self::target_allowed`] has always read.
+    fn owner_or_machine(&self, target: &str) -> TargetOwner {
+        self.target_owner(target).unwrap_or_else(|| TargetOwner {
+            holder: Holder::install(),
+            task: None,
+            session: None,
+        })
+    }
+
     /// Whether persisted ownership explicitly attributes `target` to this concrete Session.
     /// Missing ownership and Machine-owned targets provide no Session evidence.
     pub(crate) fn target_owned_by(&self, target: &str, session: &str) -> bool {
         self.target_owner(target)
-            .is_some_and(|owner| owner.as_deref() == Some(session))
+            .is_some_and(|owner| owner.session.as_deref() == Some(session))
     }
 
     /// Validate a panel target without touching Chrome for a known ownership mismatch. Unknown
@@ -229,7 +326,7 @@ impl BrowserRegistry {
         session: Option<&str>,
     ) -> Result<(), BrowserError> {
         if let Some(owner) = self.target_owner(target) {
-            return if owner.as_deref() == session {
+            return if owner.session.as_deref() == session {
                 Ok(())
             } else {
                 Err(BrowserError::TargetSessionMismatch)
@@ -282,14 +379,139 @@ impl BrowserRegistry {
         url: &str,
         session: Option<String>,
     ) -> Result<String, BrowserError> {
+        self.open_attributed(url, session, Holder::panel(), None)
+            .await
+    }
+
+    /// Open a tab and record who owns it (the O9 holder, the bound task and the work session) only
+    /// after Chrome confirms the open. A failed open records nothing.
+    pub async fn open_attributed(
+        &self,
+        url: &str,
+        session: Option<String>,
+        holder: Holder,
+        task: Option<TaskId>,
+    ) -> Result<String, BrowserError> {
         let mut slot = self.browser().await?;
         let browser = slot.as_mut().expect("the registry just made it live");
         let target = browser.open(url).await?;
         self.target_owners
             .lock()
             .expect("the target ownership table")
-            .insert(target.clone(), session);
+            .insert(
+                target.clone(),
+                TargetOwner {
+                    holder,
+                    task,
+                    session,
+                },
+            );
         Ok(target)
+    }
+
+    /// Resolve the target a page tool acts on, and enforce its ownership.
+    ///
+    /// An explicit id must be reachable by the caller's holder, and must not belong to another task
+    /// of the same holder (`session_not_owned` / `task_session_mismatch`). An omitted id (only
+    /// `browser.click`/`browser.type` allow it) resolves only when exactly one live page target
+    /// belongs to the caller: the caller's task when it is bound to one, otherwise its holder and
+    /// session scope. None answers `target_unknown`; several answer `target_required`.
+    pub async fn resolve_target(
+        &self,
+        scope: &TargetScope<'_>,
+        explicit: Option<&str>,
+    ) -> Result<String, TargetError> {
+        if let Some(target) = explicit {
+            let owner = self.owner_or_machine(target);
+            if let Some(holder) = scope.holder {
+                if !may_operate_session(&owner.holder, holder) {
+                    return Err(TargetError::NotOwned);
+                }
+                if let (Some(owner_task), Some(caller_task)) = (&owner.task, scope.task) {
+                    if owner_task != caller_task {
+                        return Err(TargetError::TaskMismatch);
+                    }
+                }
+            }
+            return Ok(target.to_owned());
+        }
+
+        let targets = match self.list_existing().await {
+            Ok(targets) => targets,
+            Err(BrowserError::Stopped) => return Err(TargetError::Unknown { explicit: false }),
+            Err(error) => return Err(TargetError::Browser(error)),
+        };
+        let candidates: Vec<String> = targets
+            .into_iter()
+            .filter(|target| target.kind == "page")
+            .filter(|target| self.target_in_scope(&target.id, scope))
+            .map(|target| target.id)
+            .collect();
+        match candidates.len() {
+            0 => Err(TargetError::Unknown { explicit: false }),
+            1 => Ok(candidates.into_iter().next().expect("one candidate")),
+            count => Err(TargetError::Required { candidates: count }),
+        }
+    }
+
+    /// Whether an omitted-target call would select this page: the holder may operate it, and the
+    /// task/session attribution matches the caller's scope. A task-bound call selects only pages
+    /// opened under that task; a non-task call selects only pages of its own session scope.
+    fn target_in_scope(&self, target: &str, scope: &TargetScope<'_>) -> bool {
+        let owner = self.owner_or_machine(target);
+        let Some(holder) = scope.holder else {
+            return true;
+        };
+        if !may_operate_session(&owner.holder, holder) {
+            return false;
+        }
+        if owner.task.is_some() || scope.task.is_some() {
+            owner.task.as_ref() == scope.task
+        } else {
+            owner.session.as_deref() == scope.session
+        }
+    }
+
+    /// Click the first element matching `selector` in one owned page tab.
+    pub async fn click_target(
+        &self,
+        target: &str,
+        selector: &str,
+        button: MouseButton,
+    ) -> Result<ClickReceipt, BrowserError> {
+        let mut slot = self.browser().await?;
+        let browser = slot.as_mut().expect("the registry just made it live");
+        let (x, y) = browser
+            .click(target, selector, button, self.element_wait_ms)
+            .await?;
+        Ok(ClickReceipt {
+            target: target.to_owned(),
+            selector: selector.to_owned(),
+            button,
+            x,
+            y,
+        })
+    }
+
+    /// Focus the first element matching `selector` in one owned page tab, replace its selected
+    /// content with `text`, and optionally submit with Enter.
+    pub async fn type_target(
+        &self,
+        target: &str,
+        selector: &str,
+        text: &str,
+        submit: bool,
+    ) -> Result<TypeReceipt, BrowserError> {
+        let mut slot = self.browser().await?;
+        let browser = slot.as_mut().expect("the registry just made it live");
+        browser
+            .type_text(target, selector, text, submit, self.element_wait_ms)
+            .await?;
+        Ok(TypeReceipt {
+            target: target.to_owned(),
+            selector: selector.to_owned(),
+            submit,
+        })
     }
 
     /// Navigate an existing page and wait for the new document to be parsed.

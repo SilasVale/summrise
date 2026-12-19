@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::registry::{Capability, ToolDef};
 
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The browser capability drives one headless Chrome for this machine; the first browser tool call starts it. browser.open opens a tab at a URL and waits for the document to be parsed (at most 8 tabs); browser.navigate moves a tab; browser.eval runs a JavaScript expression in it and returns the value (refused over 1 MiB); browser.screenshot returns a base64 PNG (refused over 8 MiB); browser.cast returns the newest frame of a live screencast as base64 JPEG, which stops itself after 60 s unpolled; browser.list names the targets; browser.close closes one tab without stopping the browser, and browser.shutdown stops the browser itself, after which a later call starts it again.";
+pub const GUIDE: &str = "The browser capability drives one headless Chrome for this machine; the first browser tool call starts it. browser.open opens a tab at a URL and waits for the document to be parsed (at most 8 tabs); browser.navigate moves a tab; browser.eval runs a JavaScript expression in it and returns the value (refused over 1 MiB); browser.click clicks the first element matching a CSS selector (left, right or middle; it waits up to 3 s for the element to become visible and interactable, then scrolls it into view and dispatches a real mouse press and release); browser.type focuses and selects the first element matching a CSS selector and inserts text (at most 8192 bytes; submit sends Enter), replacing the selected content; browser.click and browser.type take an optional target — omit it only when exactly one page target is open for the task or holder; browser.screenshot returns a base64 PNG (refused over 8 MiB); browser.cast returns the newest frame of a live screencast as base64 JPEG, which stops itself after 60 s unpolled; browser.list names the targets; browser.close closes one tab without stopping the browser, and browser.shutdown stops the browser itself, after which a later call starts it again.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -35,6 +35,18 @@ pub const CAPABILITY: Capability = Capability {
             destructive: true,
             description: "Evaluate a JavaScript expression in one tab and return its value; a result over 1 MiB is refused.",
             schema: Some(eval_schema),
+        },
+        ToolDef {
+            name: "browser.click",
+            destructive: true,
+            description: "Click the first element matching a CSS selector in one page tab: wait up to 3 s for it to become visible and interactable, scroll it into view and dispatch a real mouse press and release at its centre (left, right or middle; left by default). Omit `target` only when exactly one page target is open for this task or holder; several pages answer target_required and none answers target_unknown. The result names the target, selector, button and clicked coordinates.",
+            schema: Some(click_schema),
+        },
+        ToolDef {
+            name: "browser.type",
+            destructive: true,
+            description: "Focus the first element matching a CSS selector and type text into it, replacing its selected content; `submit: true` sends Enter after the text. Wait up to 3 s for the element, at most 8192 bytes of text; the typed text is never returned or echoed. Omit `target` only when exactly one page target is open for this task or holder; several pages answer target_required and none answers target_unknown.",
+            schema: Some(type_schema),
         },
         ToolDef {
             name: "browser.screenshot",
@@ -117,6 +129,62 @@ fn eval_schema() -> Value {
                 }
             },
             "required": ["target", "expression"],
+            "additionalProperties": false
+    })
+}
+
+fn click_schema() -> Value {
+    json!({
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "The target id browser.list or browser.open returned. Optional: omit it only when exactly one page target is open for this task or holder; several pages answer target_required, none answers target_unknown."
+                },
+                "selector": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "CSS selector for the first element to click: 1 to 512 characters, no control characters."
+                },
+                "button": {
+                    "type": "string",
+                    "enum": ["left", "right", "middle"],
+                    "default": "left",
+                    "description": "Mouse button to dispatch: left (default), right or middle."
+                }
+            },
+            "required": ["selector"],
+            "additionalProperties": false
+    })
+}
+
+fn type_schema() -> Value {
+    json!({
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "The target id browser.list or browser.open returned. Optional: omit it only when exactly one page target is open for this task or holder; several pages answer target_required, none answers target_unknown."
+                },
+                "selector": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "CSS selector for the first element to focus and type into: 1 to 512 characters, no control characters."
+                },
+                "text": {
+                    "type": "string",
+                    "maxLength": 8192,
+                    "description": "The text to insert, replacing the element's selected content; at most 8192 UTF-8 bytes. May be empty, which only focuses and selects the content. Never returned or echoed."
+                },
+                "submit": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Send Enter after typing, submitting a form or triggering the page's Enter handler."
+                }
+            },
+            "required": ["selector", "text"],
             "additionalProperties": false
     })
 }

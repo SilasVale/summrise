@@ -58,6 +58,8 @@ pub(crate) async fn launch_gate() -> tokio::sync::MutexGuard<'static, ()> {
 mod registry_launch_mode_tests;
 
 #[cfg(target_os = "linux")]
+mod actions;
+#[cfg(target_os = "linux")]
 mod cast;
 #[cfg(target_os = "linux")]
 mod cdp;

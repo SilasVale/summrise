@@ -42,6 +42,110 @@ pub struct EvalValue {
     pub value: Option<Value>,
 }
 
+/// The mouse button one `browser.click` dispatches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    /// The primary button (pointer button 0).
+    Left,
+    /// The secondary button (pointer button 2).
+    Right,
+    /// The auxiliary button (pointer button 1).
+    Middle,
+}
+
+impl MouseButton {
+    /// The wire spelling the result, the schema and the browser's button name share.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MouseButton::Left => "left",
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+        }
+    }
+
+    /// The CDP `button` field and the `buttons` bitmask a press carries.
+    pub(super) fn cdp(self) -> (&'static str, u64) {
+        match self {
+            MouseButton::Left => ("left", 1),
+            MouseButton::Right => ("right", 2),
+            MouseButton::Middle => ("middle", 4),
+        }
+    }
+}
+
+/// What one `browser.click` did: the page it acted on, the selector, the button and the clicked
+/// point in CSS pixels relative to the viewport.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClickReceipt {
+    /// The target id the click was dispatched in.
+    pub target: String,
+    /// The selector the first matching element was found with.
+    pub selector: String,
+    /// The button that was pressed and released.
+    pub button: MouseButton,
+    /// The clicked x coordinate in CSS pixels, relative to the viewport.
+    pub x: f64,
+    /// The clicked y coordinate in CSS pixels, relative to the viewport.
+    pub y: f64,
+}
+
+/// What one `browser.type` did: the page, the selector and whether Enter was sent. The typed
+/// text is payload and never returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeReceipt {
+    /// The target id the text was typed into.
+    pub target: String,
+    /// The selector the first matching element was found with.
+    pub selector: String,
+    /// Whether Enter was sent after the text.
+    pub submit: bool,
+}
+
+/// A selector safe to echo in a diagnostic or refusal: control characters become spaces and the
+/// text is capped at [`SELECTOR_ECHO_MAX_CHARS`], so a hostile selector cannot forge log lines or
+/// blow up an error message. It is never the typed text (that is never echoed at all).
+pub(crate) fn selector_echo(selector: &str) -> String {
+    let mut out = String::new();
+    for ch in selector.chars() {
+        if out.chars().count() >= SELECTOR_ECHO_MAX_CHARS {
+            out.pop();
+            out.push('…');
+            return out;
+        }
+        if ch.is_control() {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Validate a CSS selector argument before any browser work: 1 to [`SELECTOR_MAX_CHARS`]
+/// characters, no control characters. Whether it parses as CSS and matches an element is decided
+/// in the page (where Chrome's own parser is the authority).
+pub(crate) fn validate_selector(selector: &str) -> Result<(), BrowserError> {
+    let chars = selector.chars().count();
+    if chars == 0 || chars > SELECTOR_MAX_CHARS || selector.chars().any(char::is_control) {
+        return Err(BrowserError::SelectorInvalid {
+            selector: selector_echo(selector),
+        });
+    }
+    Ok(())
+}
+
+/// Validate typed text before any browser work: at most [`TEXT_MAX_BYTES`] UTF-8 bytes. Empty
+/// text is valid (it clears the selected content); the bytes are never echoed in the refusal.
+pub(crate) fn validate_text(text: &str) -> Result<(), BrowserError> {
+    if text.len() > TEXT_MAX_BYTES {
+        return Err(BrowserError::TextTooLong {
+            bytes: text.len(),
+            max: TEXT_MAX_BYTES,
+        });
+    }
+    Ok(())
+}
+
 /// One captured screenshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screenshot {
@@ -119,6 +223,34 @@ pub enum BrowserError {
     UnknownTarget,
     /// The target belongs to another work Session, or to Machine work.
     TargetSessionMismatch,
+    /// The selector is empty, longer than [`SELECTOR_MAX_CHARS`] characters, contains control
+    /// characters or is not valid CSS. The selector is bounded for the message.
+    SelectorInvalid {
+        /// A bounded, single-line rendering of the selector (never control bytes).
+        selector: String,
+    },
+    /// No element matched the selector within the element wait.
+    ElementNotFound {
+        /// A bounded, single-line rendering of the selector.
+        selector: String,
+    },
+    /// The first matching element did not become visible and interactable within the wait.
+    ElementNotInteractable {
+        /// A bounded, single-line rendering of the selector.
+        selector: String,
+    },
+    /// The first matching element is not an editable text field or contenteditable element.
+    ElementNotEditable {
+        /// A bounded, single-line rendering of the selector.
+        selector: String,
+    },
+    /// The typed text exceeds [`TEXT_MAX_BYTES`].
+    TextTooLong {
+        /// The text's size in bytes.
+        bytes: usize,
+        /// The cap in bytes.
+        max: usize,
+    },
     /// The requested URL did not produce a loaded document: Chrome refused it, showed its error
     /// page, or no commit arrived within [`COMMAND_TIMEOUT_MS`].
     Navigation {
@@ -201,6 +333,36 @@ impl fmt::Display for BrowserError {
             }
             BrowserError::TargetSessionMismatch => {
                 write!(f, "the target belongs to another work session")
+            }
+            BrowserError::SelectorInvalid { selector } => {
+                write!(
+                    f,
+                    "the selector {selector:?} is invalid: it must be 1 to {SELECTOR_MAX_CHARS} \
+                     characters with no control characters, valid CSS and match an element"
+                )
+            }
+            BrowserError::ElementNotFound { selector } => {
+                write!(
+                    f,
+                    "no element matches the selector {selector:?} within {ELEMENT_WAIT_MS} ms"
+                )
+            }
+            BrowserError::ElementNotInteractable { selector } => {
+                write!(
+                    f,
+                    "the element matching the selector {selector:?} is not visible and \
+                     interactable within {ELEMENT_WAIT_MS} ms"
+                )
+            }
+            BrowserError::ElementNotEditable { selector } => {
+                write!(
+                    f,
+                    "the element matching the selector {selector:?} is not an editable text \
+                     field or contenteditable element"
+                )
+            }
+            BrowserError::TextTooLong { bytes, max } => {
+                write!(f, "the text is {bytes} bytes; the cap is {max}")
             }
             BrowserError::Navigation { url, message } => {
                 write!(f, "the page {url} did not load: {message}")

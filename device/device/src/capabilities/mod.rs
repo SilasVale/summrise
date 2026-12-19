@@ -152,7 +152,7 @@ pub async fn call(
         return task::call(tool, arguments, ctx).await;
     }
     if browser::owns(tool) {
-        return browser::call(ctx.browser, ctx.session.as_deref(), tool, arguments).await;
+        return browser::call_for_ctx(ctx, tool, arguments).await;
     }
     if monitor::owns(tool) {
         return monitor::call(ctx.monitor, tool, arguments).await;

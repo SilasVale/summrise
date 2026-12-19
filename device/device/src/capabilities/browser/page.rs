@@ -383,6 +383,153 @@ impl Browser {
         })
     }
 
+    /// Click the first element matching `selector` in `target`, as a real mouse press and release
+    /// at the element's centre.
+    ///
+    /// The element is waited for up to `wait_ms`: while it is missing or not visible/interactable
+    /// the page is re-probed every [`ELEMENT_POLL_MS`]. A selector that is not valid CSS is refused
+    /// at once; a match that never becomes actionable answers `element_not_interactable`; a
+    /// selector that never matches answers `element_not_found`. The page is scrolled so the
+    /// element's centre is in the viewport before dispatch. Navigation is not waited for.
+    pub(super) async fn click(
+        &mut self,
+        target: &str,
+        selector: &str,
+        button: MouseButton,
+        wait_ms: u64,
+    ) -> Result<(f64, f64), BrowserError> {
+        let mut page = self.page_client(target).await?;
+        let state = wait_for_selector(&mut page, selector, wait_ms, ProbeKind::Click).await?;
+        match probe_state(&state) {
+            ProbeState::Ready => {}
+            ProbeState::Missing => {
+                return Err(BrowserError::ElementNotFound {
+                    selector: selector_echo(selector),
+                })
+            }
+            ProbeState::NotInteractable => {
+                return Err(BrowserError::ElementNotInteractable {
+                    selector: selector_echo(selector),
+                })
+            }
+            ProbeState::NotEditable => {
+                return Err(BrowserError::ElementNotInteractable {
+                    selector: selector_echo(selector),
+                })
+            }
+            ProbeState::Invalid => {
+                return Err(BrowserError::SelectorInvalid {
+                    selector: selector_echo(selector),
+                })
+            }
+        }
+        let x = state
+            .get("x")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| BrowserError::Protocol {
+                method: "Runtime.evaluate",
+                message: "the click probe answered no coordinates".to_owned(),
+            })?;
+        let y = state
+            .get("y")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| BrowserError::Protocol {
+                method: "Runtime.evaluate",
+                message: "the click probe answered no coordinates".to_owned(),
+            })?;
+        let (name, mask) = button.cdp();
+        page.command(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": x, "y": y }),
+        )
+        .await?;
+        page.command(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mousePressed",
+                "x": x,
+                "y": y,
+                "button": name,
+                "buttons": mask,
+                "clickCount": 1,
+            }),
+        )
+        .await?;
+        page.command(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseReleased",
+                "x": x,
+                "y": y,
+                "button": name,
+                "buttons": 0,
+                "clickCount": 1,
+            }),
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(ACTION_SETTLE_MS)).await;
+        Ok((x, y))
+    }
+
+    /// Focus the first element matching `selector` in `target`, replace its selected content with
+    /// `text`, and send Enter when `submit` is true.
+    ///
+    /// Matching and readiness follow [`Self::click`]; an element that matches but is not a text
+    /// input, textarea or contenteditable answers `element_not_editable` at once and a hidden or
+    /// disabled element never becomes actionable (`element_not_interactable`). Text is inserted
+    /// through CDP `Input.insertText` so pages and frameworks receive native input events; empty
+    /// text clears the selected content with Backspace. The typed text is never returned in a
+    /// result or an error.
+    pub(super) async fn type_text(
+        &mut self,
+        target: &str,
+        selector: &str,
+        text: &str,
+        submit: bool,
+        wait_ms: u64,
+    ) -> Result<(), BrowserError> {
+        let mut page = self.page_client(target).await?;
+        let state = wait_for_selector(&mut page, selector, wait_ms, ProbeKind::Type).await?;
+        match probe_state(&state) {
+            ProbeState::Ready => {}
+            ProbeState::Missing => {
+                return Err(BrowserError::ElementNotFound {
+                    selector: selector_echo(selector),
+                })
+            }
+            ProbeState::NotInteractable => {
+                return Err(BrowserError::ElementNotInteractable {
+                    selector: selector_echo(selector),
+                })
+            }
+            ProbeState::NotEditable => {
+                return Err(BrowserError::ElementNotEditable {
+                    selector: selector_echo(selector),
+                })
+            }
+            ProbeState::Invalid => {
+                return Err(BrowserError::SelectorInvalid {
+                    selector: selector_echo(selector),
+                })
+            }
+        }
+        if text.is_empty() {
+            // Replacing the selected content with nothing: Backspace deletes the selection and
+            // fires the same native input events a person's key press would.
+            press_key(&mut page, "rawKeyDown", "Backspace", "Backspace", 8, None).await?;
+            press_key(&mut page, "keyUp", "Backspace", "Backspace", 8, None).await?;
+        } else {
+            page.command("Input.insertText", json!({ "text": text }))
+                .await?;
+        }
+        if submit {
+            press_key(&mut page, "keyDown", "Enter", "Enter", 13, Some("\r")).await?;
+            press_key(&mut page, "keyUp", "Enter", "Enter", 13, None).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(ACTION_SETTLE_MS)).await;
+        Ok(())
+    }
+
     /// Capture one page as a base64 PNG.
     pub(super) async fn screenshot(&mut self, target: &str) -> Result<Screenshot, BrowserError> {
         let mut page = self.page_client(target).await?;
@@ -454,6 +601,178 @@ impl Browser {
         }
         closed
     }
+}
+
+/// What the element probe found on one pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeState {
+    /// Matched, visible, not disabled, and (for typing) editable; the probe scrolled/focused/
+    /// selected it and returned the click point where applicable.
+    Ready,
+    /// No element matches the selector yet.
+    Missing,
+    /// Matched, but not visible/interactable or disabled.
+    NotInteractable,
+    /// Matched and visible, but not a text field or contenteditable element.
+    NotEditable,
+    /// The selector is not valid CSS.
+    Invalid,
+}
+
+#[derive(Clone, Copy)]
+enum ProbeKind {
+    Click,
+    Type,
+}
+
+fn probe_state(state: &Value) -> ProbeState {
+    match state.get("state").and_then(Value::as_str) {
+        Some("ready") => ProbeState::Ready,
+        Some("missing") => ProbeState::Missing,
+        Some("not_interactable") => ProbeState::NotInteractable,
+        Some("not_editable") => ProbeState::NotEditable,
+        _ => ProbeState::Invalid,
+    }
+}
+
+/// Wait until the selector matches a ready element, the wait ends, or the selector is invalid.
+///
+/// The probe is a pure in-page read plus `scrollIntoView` (and focus/select for typing); it never
+/// mutates page content, so re-probing is safe. Only `missing` and `not_interactable` keep
+/// polling: an editing target that matched a non-editable element fails at once, and a selector
+/// that is not valid CSS fails at once.
+async fn wait_for_selector(
+    page: &mut CdpClient,
+    selector: &str,
+    wait_ms: u64,
+    kind: ProbeKind,
+) -> Result<Value, BrowserError> {
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+    let expression = match kind {
+        ProbeKind::Click => click_probe(selector),
+        ProbeKind::Type => type_probe(selector),
+    };
+    loop {
+        let state = evaluate_probe(page, &expression).await?;
+        match probe_state(&state) {
+            ProbeState::Missing | ProbeState::NotInteractable if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(ELEMENT_POLL_MS)).await;
+            }
+            _ => return Ok(state),
+        }
+    }
+}
+
+/// Evaluate one probe expression and parse the JSON answer it returns as its string value.
+async fn evaluate_probe(page: &mut CdpClient, expression: &str) -> Result<Value, BrowserError> {
+    let reply = page
+        .command(
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": true }),
+        )
+        .await?;
+    if reply.get("exceptionDetails").is_some() {
+        return Err(BrowserError::Protocol {
+            method: "Runtime.evaluate",
+            message: "the selector probe threw in the page".to_owned(),
+        });
+    }
+    let text = reply
+        .get("result")
+        .and_then(|result| result.get("value"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| BrowserError::Protocol {
+            method: "Runtime.evaluate",
+            message: "the selector probe answered no string".to_owned(),
+        })?;
+    serde_json::from_str(text).map_err(|error| BrowserError::Protocol {
+        method: "Runtime.evaluate",
+        message: format!("the selector probe answered non-JSON: {error}"),
+    })
+}
+
+/// The shared prefix of both probes: the selector as a JSON string literal (so quotes and
+/// backslashes cannot break out), the query, visibility and disabled checks.
+///
+/// The selector was validated for control characters and length on the device before this runs;
+/// `querySelector` still decides whether it is valid CSS, which is why it runs inside `try`.
+fn probe_prefix(selector: &str) -> String {
+    let literal = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_owned());
+    format!(
+        "(function () {{ \"use strict\"; const selector = {literal}; \
+         let el; try {{ el = document.querySelector(selector); }} \
+         catch (error) {{ return JSON.stringify({{ state: \"invalid\" }}); }} \
+         if (!el) {{ return JSON.stringify({{ state: \"missing\" }}); }} \
+         const style = window.getComputedStyle(el); \
+         const rect = el.getBoundingClientRect(); \
+         const visible = rect.width > 0 && rect.height > 0 && \
+           style.display !== \"none\" && style.visibility !== \"hidden\" && \
+           style.visibility !== \"collapse\" && style.opacity !== \"0\"; \
+         const disabled = el.disabled === true || el.getAttribute(\"aria-disabled\") === \"true\"; \
+         if (!visible || disabled) {{ return JSON.stringify({{ state: \"not_interactable\" }}); }} "
+    )
+}
+
+/// The click readiness probe: scroll the first match into view, then report the centre point of
+/// its updated viewport rectangle.
+fn click_probe(selector: &str) -> String {
+    format!(
+        "{} el.scrollIntoView({{ block: \"center\", inline: \"center\" }}); \
+         const after = el.getBoundingClientRect(); \
+         const x = after.left + after.width / 2; \
+         const y = after.top + after.height / 2; \
+         if (!(after.width > 0 && after.height > 0) || !Number.isFinite(x) || !Number.isFinite(y)) \
+           {{ return JSON.stringify({{ state: \"not_interactable\" }}); }} \
+         return JSON.stringify({{ state: \"ready\", x: x, y: y }}); }})()",
+        probe_prefix(selector)
+    )
+}
+
+/// The typing readiness probe: check the first match is an editable text field or
+/// contenteditable element, then scroll it into view, focus it and select its content.
+fn type_probe(selector: &str) -> String {
+    format!(
+        "{} const input = el instanceof HTMLInputElement; \
+         const textarea = el instanceof HTMLTextAreaElement; \
+         const textTypes = [\"text\", \"search\", \"url\", \"tel\", \"email\", \"password\", \"number\"]; \
+         const editable = (input && textTypes.includes(el.type)) || textarea || el.isContentEditable === true; \
+         if (!editable) {{ return JSON.stringify({{ state: \"not_editable\" }}); }} \
+         el.scrollIntoView({{ block: \"center\", inline: \"center\" }}); \
+         el.focus(); \
+         if (input || textarea) {{ el.select(); }} else {{ \
+           const range = document.createRange(); \
+           range.selectNodeContents(el); \
+           const selection = window.getSelection(); \
+           if (selection) {{ selection.removeAllRanges(); selection.addRange(range); }} \
+         }} \
+         return JSON.stringify({{ state: \"ready\" }}); }})()",
+        probe_prefix(selector)
+    )
+}
+
+/// Dispatch one key event with the virtual-key codes a page's handlers read. `text` is the
+/// character a text-producing key (Enter) carries; Backspace has none.
+async fn press_key(
+    page: &mut CdpClient,
+    event_type: &'static str,
+    key: &'static str,
+    code: &'static str,
+    virtual_key: u32,
+    text: Option<&'static str>,
+) -> Result<(), BrowserError> {
+    let mut params = json!({
+        "type": event_type,
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": virtual_key,
+        "nativeVirtualKeyCode": virtual_key,
+    });
+    if let Some(text) = text {
+        params["text"] = json!(text);
+        params["unmodifiedText"] = json!(text);
+    }
+    page.command("Input.dispatchKeyEvent", params).await?;
+    Ok(())
 }
 
 impl Drop for Browser {

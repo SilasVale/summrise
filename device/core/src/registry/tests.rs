@@ -19,7 +19,7 @@ fn the_registry_declares_the_whole_surface_and_fifteen_capabilities() {
         15,
         "fifteen capabilities declare the surface"
     );
-    assert_eq!(tools.len(), 62, "the surface is 62 tools");
+    assert_eq!(tools.len(), 64, "the surface is 64 tools");
     assert_eq!(
         tools,
         [
@@ -45,6 +45,8 @@ fn the_registry_declares_the_whole_surface_and_fifteen_capabilities() {
             "browser.open",
             "browser.navigate",
             "browser.eval",
+            "browser.click",
+            "browser.type",
             "browser.screenshot",
             "browser.cast",
             "browser.close",
@@ -100,7 +102,7 @@ fn the_destructive_flag_is_the_declared_value() {
     // row at all. **One of those, `system.process_kill`, is destructive** — a kill signal that
     // anyone could send through a token that never consented, with the flag that authorizes it
     // unasserted.
-    let expected: [(&str, bool); 62] = [
+    let expected: [(&str, bool); 64] = [
         ("files.read", false),
         ("files.write", true),
         ("files.mkdir", false),
@@ -123,6 +125,8 @@ fn the_destructive_flag_is_the_declared_value() {
         ("browser.open", true),
         ("browser.navigate", true),
         ("browser.eval", true),
+        ("browser.click", true),
+        ("browser.type", true),
         ("browser.screenshot", false),
         ("browser.cast", false),
         ("browser.close", false),
@@ -260,6 +264,21 @@ fn the_browser_descriptions_name_its_caps() {
     for (name, caps) in [
         ("browser.open", &["8 tabs"][..]),
         ("browser.eval", &["1 MiB"][..]),
+        (
+            "browser.click",
+            &[
+                "3 s",
+                "left",
+                "right",
+                "middle",
+                "target_required",
+                "target_unknown",
+            ][..],
+        ),
+        (
+            "browser.type",
+            &["3 s", "8192 bytes", "submit", "never returned"][..],
+        ),
         ("browser.screenshot", &["8 MiB"][..]),
         ("browser.cast", &["8 MiB", "60 s"][..]),
     ] {
@@ -409,7 +428,7 @@ fn every_tool_declares_its_transaction_policy() {
         .flat_map(|capability| capability.tools)
         .map(|tool| tool.name)
         .collect();
-    assert_eq!(declared.len(), 62, "the surface is 62 tools");
+    assert_eq!(declared.len(), 64, "the surface is 64 tools");
 
     let mut required = 0;
     for name in &declared {
@@ -430,8 +449,8 @@ fn every_tool_declares_its_transaction_policy() {
         "the three policies partition the surface"
     );
     assert_eq!(
-        required, 36,
-        "1 Bootstrap + 25 ExemptRead + 36 Required = 62"
+        required, 38,
+        "1 Bootstrap + 25 ExemptRead + 38 Required = 64"
     );
 
     // The other direction: a policy row for a name the registry does not declare is a stale row

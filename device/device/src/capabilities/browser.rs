@@ -67,6 +67,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use summrise_core::{Holder, TaskId};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child as TokioChild, Command as TokioCommand};
@@ -108,15 +109,23 @@ use launch::{
     LaunchAction,
 };
 use page::Browser;
-pub use registry::BrowserRegistry;
+#[cfg(test)]
+pub use registry::TargetOwner;
+pub use registry::{BrowserRegistry, TargetError, TargetScope};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{chrome_or_skip, launch_gate};
 #[cfg(test)]
+pub use tools::call;
+#[cfg(test)]
 pub use tools::names;
-pub use tools::{call, owns};
+pub use tools::{call_for_ctx, owns};
 use tools::{BrowserEvalArgs, BrowserNavigateArgs, BrowserOpenArgs, BrowserTargetArgs};
 use types::TargetEntry;
-pub use types::{BrowserError, CastFrame, EvalValue, Screenshot, TargetInfo};
+pub(crate) use types::{selector_echo, validate_selector, validate_text};
+pub use types::{
+    BrowserError, CastFrame, ClickReceipt, EvalValue, MouseButton, Screenshot, TargetInfo,
+    TypeReceipt,
+};
 
 /// The flag that selects the browse path. Absent or unrecognized values mean `off`.
 pub const BROWSE_BROKER_ENV: &str = "SUMMRISE_BROWSE_BROKER";
@@ -128,6 +137,31 @@ pub const MAX_TABS: usize = 8;
 
 /// The largest evaluation result `browser.eval` returns, as serialized JSON.
 pub const EVAL_MAX_BYTES: usize = 1024 * 1024;
+
+/// The longest selector `browser.click` and `browser.type` accept, in characters.
+pub const SELECTOR_MAX_CHARS: usize = 512;
+
+/// The longest selector a refusal, error or result message echoes, in characters.
+///
+/// A selector is caller input up to [`SELECTOR_MAX_CHARS`]; diagnostics are bounded so a refusal
+/// cannot be made large or carry control bytes into a log or an action card.
+pub const SELECTOR_ECHO_MAX_CHARS: usize = 120;
+
+/// The largest text `browser.type` accepts, in bytes. The typed text is payload: it is never
+/// echoed in a result, an error, an audit summary or an action card.
+pub const TEXT_MAX_BYTES: usize = 8 * 1024;
+
+/// How long `browser.click` and `browser.type` wait for the selector to match and become
+/// actionable, from the element probe's first answer.
+pub const ELEMENT_WAIT_MS: u64 = 3_000;
+
+/// How often the element wait re-probes the page while the element is missing or not ready.
+pub(super) const ELEMENT_POLL_MS: u64 = 50;
+
+/// How long an input action pauses after dispatch so a page's native handlers can run before the
+/// answer is returned. A click that navigates is not waited for; a click that updates the DOM
+/// synchronously has already done so when the CDP acknowledgement arrives.
+pub(super) const ACTION_SETTLE_MS: u64 = 25;
 
 /// The largest screenshot `browser.screenshot` returns, as the decoded PNG's length.
 pub const SCREENSHOT_MAX_BYTES: usize = 8 * 1024 * 1024;

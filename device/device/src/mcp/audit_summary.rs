@@ -35,6 +35,32 @@ pub(crate) fn summarize_args(
         let url = scrub_browser_url(url)?;
         return Some(cap_chars(&format!("url={url}"), ARGS_SUMMARY_MAX));
     }
+    // A browser action names the element it acted on and how, never the payload. `browser.click`
+    // keeps the selector and the button; `browser.type` keeps the selector and whether it
+    // submitted — the typed text is payload and never enters an audit line, an event summary or a
+    // card (the same rule action cards follow). A selector carrying control bytes is not a valid
+    // selector and is not echoed at all.
+    if matches!(tool, "browser.click" | "browser.type") {
+        let selector = args.get("selector").and_then(|value| value.as_str())?;
+        if selector.is_empty() || selector.chars().any(char::is_control) {
+            return None;
+        }
+        let summary = if tool == "browser.click" {
+            let button = match args.get("button").and_then(|value| value.as_str()) {
+                Some("right") => "right",
+                Some("middle") => "middle",
+                _ => "left",
+            };
+            format!("selector={selector} button={button}")
+        } else {
+            let submit = args
+                .get("submit")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            format!("selector={selector} submit={submit}")
+        };
+        return Some(cap_chars(&summary, ARGS_SUMMARY_MAX));
+    }
     // THE AUDIT DOES NOT STORE ARGUMENT VALUES, and that rule is older than this field
     // (`the_audit_never_records_an_argument_value`). One exception is worth its risk: the command
     // line of `runs.exec`, because a transcript that says "ran a command" and not which command

@@ -261,6 +261,43 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
         json!(["target", "expression"]),
         "an evaluation names both the tab and the expression"
     );
+    assert_eq!(
+        schema("browser.click")["required"],
+        json!(["selector"]),
+        "a click names the selector it clicks; target and button are optional"
+    );
+    assert_eq!(
+        schema("browser.click")["properties"]["selector"]["minLength"],
+        1
+    );
+    assert_eq!(
+        schema("browser.click")["properties"]["selector"]["maxLength"],
+        512
+    );
+    assert_eq!(
+        schema("browser.click")["properties"]["button"]["enum"],
+        json!(["left", "right", "middle"]),
+        "a click picks one of the three mouse buttons"
+    );
+    assert_eq!(schema("browser.click")["additionalProperties"], false);
+    assert_eq!(
+        schema("browser.type")["required"],
+        json!(["selector", "text"]),
+        "typing names the field and the text; target and submit are optional"
+    );
+    assert_eq!(
+        schema("browser.type")["properties"]["selector"]["maxLength"],
+        512
+    );
+    assert_eq!(
+        schema("browser.type")["properties"]["text"]["maxLength"],
+        8192
+    );
+    assert_eq!(
+        schema("browser.type")["properties"]["submit"]["type"],
+        "boolean"
+    );
+    assert_eq!(schema("browser.type")["additionalProperties"], false);
     assert_eq!(schema("browser.screenshot")["required"], json!(["target"]));
     assert_eq!(schema("browser.close")["required"], json!(["target"]));
     assert_eq!(
@@ -370,6 +407,8 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
             "browser.open",
             "browser.navigate",
             "browser.eval",
+            "browser.click",
+            "browser.type",
             "browser.screenshot",
             "browser.cast",
             "browser.close",
@@ -421,6 +460,17 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
             "{name}'s description is the registry's sentence, not a second copy"
         );
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+    }
+    for name in ["browser.click", "browser.type"] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is advertised"));
+        assert_eq!(
+            tool["annotations"]["destructiveHint"], true,
+            "{name} changes the page and must be annotated destructive"
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
     }
 }
 #[tokio::test]
@@ -654,7 +704,7 @@ fn every_advertised_schema_is_a_real_object_schema() {
 fn every_schemas_required_set_is_the_parsers_required_set() {
     // The pairs, written out because the mapping is a fact of this module and not of a name
     // convention: a handler parses ONE struct, and this test needs to know which.
-    let pairs: [(&str, Required); 55] = [
+    let pairs: [(&str, Required); 57] = [
         (
             "files.read",
             Required::new(&["path"], &["root", "encoding"]),
@@ -714,6 +764,14 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
         (
             "browser.eval",
             Required::new(&["target", "expression"], &[]),
+        ),
+        (
+            "browser.click",
+            Required::new(&["selector"], &["target", "button"]),
+        ),
+        (
+            "browser.type",
+            Required::new(&["selector", "text"], &["target", "submit"]),
         ),
         ("browser.screenshot", Required::new(&["target"], &[])),
         ("browser.cast", Required::new(&["target"], &[])),

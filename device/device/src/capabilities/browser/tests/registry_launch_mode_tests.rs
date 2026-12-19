@@ -35,7 +35,14 @@ async fn a_known_cross_session_target_is_refused_without_touching_chrome() {
         .target_owners
         .lock()
         .expect("ownership table")
-        .insert("target-a".to_owned(), Some("session-a".to_owned()));
+        .insert(
+            "target-a".to_owned(),
+            TargetOwner {
+                holder: Holder::panel(),
+                task: None,
+                session: Some("session-a".to_owned()),
+            },
+        );
 
     let error = registry
         .validate_target_for_session("target-a", Some("session-b"))

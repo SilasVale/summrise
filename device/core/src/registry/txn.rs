@@ -34,7 +34,7 @@ pub enum TxnPolicy {
 pub const BOOTSTRAP_TXNS: &[&str] = &["terminal.create"];
 
 /// The tools that need no transaction: the device's own transaction tools, the goal claim, the
-/// read-only catalogue and the Task API, twenty-five over the 62-tool surface.
+/// read-only catalogue and the Task API, twenty-five over the 64-tool surface.
 ///
 /// **The exemption is not "read-only".** `txn.begin` opens the record, `txn.commit` and
 /// `txn.abort` close it, and `terminal.goal` writes a claim; they are exempt because a transaction
