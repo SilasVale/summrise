@@ -953,6 +953,42 @@ fn shape_terminal_read(
         None => (OUTPUT_CAP_BYTES, false),
     };
     if raw.len() <= cap {
+        // A short raw page can still stop inside a multi-byte character when the pty chunk ends
+        // mid-character. Keep the same no-split contract as a full page: hold the incomplete
+        // trailing bytes back and return them on the next read at the same cursor, so `data` and
+        // `data_base64` describe the same bytes and `data` never carries a replacement character
+        // for valid text. Binary output (already invalid UTF-8) keeps the legacy raw cut: `data` is
+        // lossy and `data_base64` stays exact.
+        if let Err(error) = std::str::from_utf8(&raw) {
+            if error.error_len().is_none() && error.valid_up_to() > 0 {
+                let kept_len = error.valid_up_to();
+                let kept = &raw[..kept_len];
+                let withheld = (raw.len() - kept_len) as u64;
+                let raw_cursor = object
+                    .get("cursor")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| requested_cursor.saturating_add(raw.len() as u64));
+                let new_cursor = raw_cursor.saturating_sub(withheld);
+                let mut arguments = base.clone();
+                arguments.insert("cursor".to_owned(), json!(new_cursor));
+                let mut shaped = object.clone();
+                shaped.insert(
+                    "data".to_owned(),
+                    json!(String::from_utf8_lossy(kept).into_owned()),
+                );
+                shaped.insert("data_base64".to_owned(), json!(BASE64.encode(kept)));
+                shaped.insert("cursor".to_owned(), json!(new_cursor));
+                shaped.insert("next_cursor".to_owned(), json!(new_cursor));
+                shaped.insert("returned_bytes".to_owned(), json!(kept.len()));
+                shaped.insert("available_bytes".to_owned(), json!(raw.len()));
+                shaped.insert("truncated".to_owned(), json!(true));
+                shaped.insert(
+                    "next".to_owned(),
+                    json!({ "tool": name, "arguments": Value::Object(arguments) }),
+                );
+                return CapabilityAnswer::plain(Value::Object(shaped).to_string());
+            }
+        }
         return CapabilityAnswer::plain(text);
     }
     // The page cut lands on a UTF-8 boundary when the retained prefix is valid text: a 3-byte
