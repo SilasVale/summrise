@@ -20,9 +20,12 @@ console origin, no login page and no hub-origin precedence: `--hub-origin`, `SUM
 host never reads `/session` or probes a hub.
 
 - **Port:** `SUMMRISE_PORT` > the written `device.port` (`%ProgramData%\SummriseHelper\device.port`
-  then `<data>\device.port`) > the pre-first-run `config.yaml` `server.port` > 7737. A custom-port
+  is the narrow user-readable per-boot pointer; then `<install>\data\device.port`, with
+  `SUMMRISE_DATA` as the explicit override; then the legacy `%ProgramData%\Summrise\device.port`
+  until an upgrade migrates) > the pre-first-run `config.yaml` `server.port` > 7737. A custom-port
   install writes its port to `device.port`; the retired 18080 default and the hub-entry listener
-  7736 are never the fallback.
+  7736 are never the fallback. The durable device data root is `<install>\data` (not
+  ProgramData); `%LOCALAPPDATA%\Summrise` is only this host's per-user window state.
 - **Liveness:** the host asks the device's `GET /api/health`; any HTTP answer means the local entry
   is alive. The chosen target is local when it answers, the offline page otherwise.
 - **Offline page:** names the requested address and this machine's local entry, says the local

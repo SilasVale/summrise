@@ -14,18 +14,21 @@ mod screen;
 
 use screen::*;
 
-/// Where the device leaves this boot's token (`ProgramData` gives users read, administrators write).
-pub const TOKEN_FILE: &str = r"C:\ProgramData\SummriseHelper\helper.token";
+use crate::layout;
+
 /// The device's loopback API, where a registration goes — resolved from the device's own port so a
 /// custom-port install registers with the process that is actually serving.
 pub fn device() -> &'static str {
     crate::port::health_addr()
 }
 
+/// Where the device leaves this boot's token for the logged-in helper: the narrow public pointer
+/// directory (`C:\ProgramData\SummriseHelper\helper.token`). It is per-boot and user-readable, not
+/// the durable data root, which is SYSTEM/Administrators-only under `<install>\data`.
 pub fn token_path() -> std::path::PathBuf {
     #[cfg(windows)]
     {
-        std::path::PathBuf::from(TOKEN_FILE)
+        layout::public_token_path(std::path::Path::new(layout::PUBLIC_POINTER_DIR))
     }
     #[cfg(not(windows))]
     {

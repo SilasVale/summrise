@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod baseline;
+mod data_layout;
 mod migration;
 mod paths;
 mod pointer;
@@ -38,6 +39,12 @@ pub use baseline::{
     resolve_baseline_signed_with, restore_current_app, restore_from_previous_at_startup,
     restore_previous_into_current, stage_pending, verify_or_restore, verify_or_restore_at_startup,
     Baseline, BaselineChoice, BaselineInstall, Generation,
+};
+pub use data_layout::{
+    default_data_dir, ensure_layout_marker, layout_marker_path, migrate_data_dir,
+    read_layout_marker, DataMigration, DataMigrationHost, DataMigrationOutcome, LayoutMarker,
+    DATA_DIR_NAME, LAYOUT_MARKER, LAYOUT_NAME, LAYOUT_SCHEMA, LEGACY_DATA_DIR, PUBLIC_POINTER_DIR,
+    PUBLIC_PORT_FILE, PUBLIC_TOKEN_FILE,
 };
 pub use migration::{migrate_layout, Migration, MigrationHost};
 pub use paths::{
@@ -358,7 +365,7 @@ pub fn parse_config(
             None => DEFAULT_PORT,
         },
     };
-    let data = data.unwrap_or_else(|| install.join("data"));
+    let data = data.unwrap_or_else(|| default_data_dir(&install));
     Ok(Config {
         install,
         data,

@@ -35,20 +35,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use summrise_launch::{
-    app_arguments, app_exe, app_pid_file, commit_pending, commit_version, current_pointer,
-    discard_pending, ensure_baseline, failure_code, generation_dir, install_pending_over_app,
-    install_token, launcher_pid_file, link_to_persist, migrate_layout, now_ms, parse_config,
-    parse_service_args, prepare_version, probe_candidate, read_current_pointer, read_swap_request,
-    resolve_baseline, restore_current_app, restore_from_previous_at_startup, same_image,
-    service_launch_arguments, sha256_bytes, split_console_args, stage_pending, staged_exe,
-    staged_sidecar, swap_request, swap_result, token_action, token_text, validate_install_version,
-    validate_staged_update, validate_version_name, verify_or_restore_at_startup, wait_healthy,
-    write_console_link, write_swap_result, Action, AppLocation, Baseline, BaselineChoice,
-    BaselineInstall, Config, ConsoleLink, Generation, Migration, MigrationHost, Pointer,
-    RestartBudget, Restore, Sidecar, StagedPair, StartWatch, SwapRequestState, SwapResult,
-    TokenAction, Version, VersionProbe, APP_EXE, CHILD_JOB_LIMITS, CURRENT_DIR, DEFAULT_PORT,
-    LAUNCHER_EXE, LAUNCHER_PUBKEY_HEX, MAX_RESTARTS, PENDING_DIR, RELEASE_PUBKEY_HEX,
-    STABLE_AFTER_MS, SWAP_REQUEST_TIMEOUT_MS, TOKEN_BYTES,
+    app_arguments, app_exe, app_pid_file, baseline_sidecar, commit_pending, commit_version,
+    current_pointer, discard_pending, ensure_baseline, ensure_layout_marker, failure_code,
+    generation_dir, install_pending_over_app, install_token, launcher_pid_file, link_to_persist,
+    load_sidecar, migrate_data_dir, migrate_layout, now_ms, parse_config, parse_service_args,
+    prepare_version, probe_candidate, read_current_pointer, read_swap_request, resolve_baseline,
+    restore_current_app, restore_from_previous_at_startup, same_image, service_launch_arguments,
+    sha256_bytes, split_console_args, stage_pending, staged_exe, staged_sidecar, swap_request,
+    swap_result, token_action, token_text, validate_install_version, validate_staged_update,
+    validate_version_name, verify_or_restore_at_startup, wait_healthy, write_console_link,
+    write_swap_result, Action, AppLocation, Baseline, BaselineChoice, BaselineInstall, Config,
+    ConsoleLink, DataMigration, DataMigrationHost, DataMigrationOutcome, Generation, Migration,
+    MigrationHost, Pointer, RestartBudget, Restore, Sidecar, StagedPair, StartWatch,
+    SwapRequestState, SwapResult, TokenAction, Version, VersionProbe, APP_EXE, CHILD_JOB_LIMITS,
+    CURRENT_DIR, DEFAULT_PORT, LAUNCHER_EXE, LAUNCHER_PUBKEY_HEX, MAX_RESTARTS, PENDING_DIR,
+    RELEASE_PUBKEY_HEX, STABLE_AFTER_MS, SWAP_REQUEST_TIMEOUT_MS, TOKEN_BYTES,
 };
 use windows_service::service::{
     Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
@@ -60,12 +61,12 @@ use windows_service::service_control_handler::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FALSE, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FALSE, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ALL_ACCESS,
 };
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_CURRENT_SERVER_HANDLE,
@@ -91,7 +92,7 @@ mod swap;
 
 use child_job::ChildJob;
 pub use cli::entry;
-use cli::{config_from_args, exit_for, fail};
+use cli::{config_from_args, exit_for, fail, persist_console_link};
 use commands::{apply, install_version_mode, migrate_layout_mode};
 use control::{open_installed_service, start_service, stop_service};
 use data::ensure_install_token;

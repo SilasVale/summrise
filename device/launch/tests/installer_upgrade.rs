@@ -83,9 +83,15 @@ fn tokenize(command: &str) -> Vec<String> {
 }
 
 /// The command with the NSIS variables replaced by what the setup would pass.
-fn substitute(command: &str, install: &str, data: &str) -> String {
+///
+/// `$R2` is the upgrade probe's data directory: the installer resolves it at runtime to
+/// `<install>\data`, or to the legacy ProgramData root while an existing install is still on the
+/// old layout. `data` is therefore the probe path for the upgrade command.
+fn substitute(command: &str, install: &str, data: &str, legacy: &str) -> String {
     command
         .replace("${DATA_DIR}", data)
+        .replace("${LEGACY_DATA_DIR}", legacy)
+        .replace("$R2", data)
         .replace("${VERSION}", NEW_VERSION)
         .replace("${PORT}", "7737")
         .replace("$INSTDIR", install)
@@ -196,10 +202,36 @@ fn the_setup_calls_the_upgrade_on_a_migrated_install_and_migration_only_once() {
     let command = upgrade_command();
     let expected = "--install-version \"$INSTDIR\\versions\\${VERSION}\" \
                     \"$INSTDIR\\versions\\${VERSION}\\summrise-device.json\" \
-                    --install \"$INSTDIR\" --data \"${DATA_DIR}\" --port ${PORT}";
+                    --install \"$INSTDIR\" --data \"$R2\" --port ${PORT}";
     assert!(
         command.contains(expected),
         "the upgrade argv is the launcher's contract: {command}"
+    );
+    assert!(
+        NSI.contains("!define DATA_DIR \"$INSTDIR\\data\""),
+        "the durable data root is <install>\\data"
+    );
+    assert!(
+        NSI.contains("!define LEGACY_DATA_DIR \"$APPDATA\\Summrise\""),
+        "the legacy ProgramData root is named once as the migration source"
+    );
+    let probe_setup = NSI
+        .find("StrCpy $R2 \"${DATA_DIR}\"")
+        .expect("the upgrade probe defaults to <install>\\data");
+    let probe_legacy = NSI
+        .find("StrCpy $R2 \"${LEGACY_DATA_DIR}\"")
+        .expect("the upgrade probe falls back to the legacy root");
+    let upgrade_call = NSI
+        .find("summrise-launch-${VERSION}.exe\" --install-version")
+        .expect("the upgrade call is present");
+    assert!(
+        probe_setup < probe_legacy && probe_legacy < upgrade_call,
+        "the probe data is resolved before the upgrade call: setup {probe_setup}, legacy \
+         {probe_legacy}, upgrade {upgrade_call}"
+    );
+    assert!(
+        NSI[probe_setup..upgrade_call].contains("${IfNot} ${FileExists} \"$INSTDIR\\data\\*.*\""),
+        "an existing non-empty <install>\\data wins over the legacy root in the probe"
     );
     for staging in [
         "SetOutPath \"$INSTDIR\\versions\\${VERSION}\"",
@@ -326,8 +358,9 @@ fn the_setup_starts_the_service_after_the_pointer_moves_and_requires_the_new_ver
 #[test]
 fn the_installer_argv_is_the_launchers_upgrade_argv() {
     let install = r"C:\Program Files\Summrise";
-    let data = r"C:\ProgramData\Summrise";
-    let argv = tokenize(&substitute(&upgrade_command(), install, data));
+    let data = r"C:\Program Files\Summrise\data";
+    let legacy = r"C:\ProgramData\Summrise";
+    let argv = tokenize(&substitute(&upgrade_command(), install, data, legacy));
 
     assert_eq!(
         argv[0],
@@ -353,6 +386,167 @@ fn the_installer_argv_is_the_launchers_upgrade_argv() {
     assert_eq!(config.install, PathBuf::from(install));
     assert_eq!(config.data, PathBuf::from(data));
     assert_eq!(config.port, 7737);
+}
+
+/// The legacy install is migrated into `<install>\data` by the launcher's `--install-service`,
+/// the repair task carries the same migration flag, and the legacy root is removed only after the
+/// migrated service answers health. The uninstaller keeps `<install>\data` on silent uninstall and
+/// asks before deleting it (or any legacy leftover) interactively.
+#[test]
+fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall() {
+    let install = r"C:\Program Files\Summrise";
+    let data = r"C:\Program Files\Summrise\data";
+    let legacy = r"C:\ProgramData\Summrise";
+
+    let repair_line = NSI
+        .lines()
+        .find(|line| line.contains("FileWrite $9") && line.contains("--install-service"))
+        .expect("repair.cmd re-registers the service");
+    assert!(
+        repair_line.contains("--migrate-from")
+            && repair_line.contains("${LEGACY_DATA_DIR}")
+            && repair_line.contains("${DATA_DIR}"),
+        "the repair task carries the migration flag so a repair during the upgrade cannot mint a \
+         fresh token in the new root before the legacy data moved: {repair_line}"
+    );
+
+    let install_service_line = NSI
+        .lines()
+        .find(|line| line.contains("--install-service --replace-baseline"))
+        .expect("the setup installs the service");
+    let expected =
+        "--install \"$INSTDIR\" --data \"${DATA_DIR}\" --migrate-from \"${LEGACY_DATA_DIR}\"";
+    assert!(
+        install_service_line.contains(expected),
+        "the setup passes the new root and the migration source to the launcher: \
+         {install_service_line}"
+    );
+    let migrate_call_sites = NSI
+        .lines()
+        .filter(|line| {
+            line.contains("--migrate-from")
+                && (line.contains("FileWrite $9") || line.contains("nsExec::ExecToStack"))
+        })
+        .count();
+    assert_eq!(
+        migrate_call_sites, 2,
+        "exactly two setup call sites pass --migrate-from: the repair task and install-service"
+    );
+
+    // The public pointer directory is pinned before the stop: SYSTEM/Administrators full, Users
+    // read+execute, inherited ACEs removed, applied to existing files. A failure aborts untouched.
+    let pointer_acl = NSI
+        .find("pointer-acl: exit $0")
+        .expect("the setup pins the public pointer directory ACL");
+    let stop = NSI
+        .find("Call StopRuntime")
+        .expect("the setup stops the runtime");
+    assert!(
+        pointer_acl < stop,
+        "the pointer ACL is pinned before the service is stopped: acl {pointer_acl}, stop {stop}"
+    );
+    let acl_command = NSI
+        .lines()
+        .find(|line| line.contains("icacls.exe \"$APPDATA\\SummriseHelper\""))
+        .expect("the setup runs icacls on the public pointer directory");
+    for part in [
+        "/inheritance:r",
+        "*S-1-5-18:(OI)(CI)(F)",
+        "*S-1-5-32-544:(OI)(CI)(F)",
+        "*S-1-5-32-545:(OI)(CI)(RX)",
+        "/T /C",
+    ] {
+        assert!(
+            acl_command.contains(part),
+            "the pointer ACL names {part}: {acl_command}"
+        );
+    }
+
+    // The install-service argv is the launcher's contract after NSIS substitution too.
+    let install_service_body = install_service_line
+        .trim()
+        .strip_prefix("nsExec::ExecToStack '")
+        .expect("the setup runs install-service through nsExec")
+        .strip_suffix('\'')
+        .expect("the nsExec argument is quoted");
+    let argv = tokenize(&substitute(install_service_body, install, data, legacy));
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair[0] == "--migrate-from" && pair[1] == legacy),
+        "the launcher sees --migrate-from <legacy>: {argv:?}"
+    );
+    let mut config_args = Vec::new();
+    let mut index = 2;
+    while index < argv.len() {
+        match argv[index].as_str() {
+            "--install-service" | "--replace-baseline" => index += 1,
+            "--migrate-from" | "--seed-sidecar" => {
+                assert!(index + 1 < argv.len(), "{} needs a value", argv[index]);
+                index += 2;
+            }
+            _ => {
+                config_args.push(argv[index].clone());
+                index += 1;
+            }
+        }
+    }
+    let config = parse_config(&config_args, Path::new(r"C:\nowhere"), None)
+        .expect("the install-service argv's install/data/port subset parses");
+    assert_eq!(config.install, PathBuf::from(install));
+    assert_eq!(config.data, PathBuf::from(data));
+    assert_eq!(config.port, 7737);
+
+    let health = NSI
+        .find("health: ok on port ${PORT}")
+        .expect("the setup logs the health answer");
+    let legacy_removal = NSI
+        .find("RMDir /r \"${LEGACY_DATA_DIR}\"")
+        .expect("the legacy root is removed after health");
+    assert!(
+        health < legacy_removal,
+        "the legacy root is kept until the migrated service answers health: health {health}, \
+         removal {legacy_removal}"
+    );
+    assert!(
+        NSI[health..legacy_removal].contains("ONLY AFTER THE MIGRATED SERVICE IS HEALTHY"),
+        "the removal is documented as the post-health cleanup"
+    );
+
+    let uninstall = &NSI[NSI
+        .find("Section \"Uninstall\"")
+        .expect("uninstaller section")..];
+    let silent = uninstall
+        .find("${IfNot} ${Silent}")
+        .expect("the uninstaller gates data deletion on interactivity");
+    let delete_data = uninstall
+        .find("RMDir /r \"${DATA_DIR}\"")
+        .expect("the interactive uninstall can delete <install>\\data");
+    assert!(
+        silent < delete_data,
+        "silent uninstall keeps <install>\\data; only the interactive branch may remove it"
+    );
+    assert_eq!(
+        uninstall.matches("RMDir /r \"${DATA_DIR}\"").count(),
+        1,
+        "there is exactly one deletion of <install>\\data, in the interactive branch"
+    );
+    assert!(
+        uninstall.contains("Delete the device data in ${DATA_DIR}?"),
+        "the interactive uninstall names the new data root in its prompt"
+    );
+    assert!(
+        uninstall.contains("Delete the legacy device data in ${LEGACY_DATA_DIR}?"),
+        "an interactive uninstall can also remove a migration leftover"
+    );
+    for pointer in [
+        r#"Delete "$APPDATA\SummriseHelper\device.port""#,
+        r#"Delete "$APPDATA\SummriseHelper\helper.token""#,
+    ] {
+        assert!(
+            uninstall.contains(pointer),
+            "uninstall removes the per-boot public pointer: {pointer}"
+        );
+    }
 }
 
 #[test]

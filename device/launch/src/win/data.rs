@@ -7,6 +7,50 @@
 use super::*;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
+// Data layout migration host
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The Windows facts [`migrate_data_dir`] needs: free bytes on the target volume and the
+/// SYSTEM/Administrators-only DACL on the staging directory before any copied credential lands.
+pub(super) struct WindowsDataHost;
+
+impl DataMigrationHost for WindowsDataHost {
+    fn available_space(&self, path: &Path) -> Result<u64, String> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free_available: u64 = 0;
+        // SAFETY: `wide` is a live NUL-terminated UTF-16 path, and `free_available` is a valid
+        // out-pointer for the one value this call asks for; the other two out-pointers are NULL,
+        // which GetDiskFreeSpaceExW documents as optional.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "cannot read free space for {}: {}",
+                path.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(free_available)
+    }
+
+    fn protect_staging_dir(&self, path: &Path) -> Result<(), String> {
+        summrise_winsec::protect_dir(path).map_err(|error| {
+            format!(
+                "cannot protect the migration staging directory {} ({error}); refusing to copy \
+                 device data under an unprotected directory",
+                path.display()
+            )
+        })
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
 // The install token (review I9)
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 

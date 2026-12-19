@@ -78,10 +78,14 @@ VIAddVersionKey "LegalCopyright" "Summrise"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Summrise"
 ; The machine environment block: `Path` here is what a prompt opened after the setup inherits.
 !define MACHINE_ENV "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
-; With `SetShellVarContext all`, `$APPDATA` is the machine's ProgramData. NSIS has no
-; `$COMMONAPPDATA` constant: writing one compiles to a literal path and puts the data
-; directory in the wrong place.
-!define DATA_DIR "$APPDATA\Summrise"
+; **THE DATA ROOT IS UNDER THE INSTALLATION DIRECTORY.** New installs keep every durable device
+; file under `<install>\data`; the launcher, helper and desktop read that path from the service
+; argv / their own install directory. With `SetShellVarContext all`, `$APPDATA` is the machine's
+; ProgramData, so `${LEGACY_DATA_DIR}` is the root every installer through 2.2.1 wrote. It is read
+; only as the automatic migration source and removed only after the migrated service answers
+; health (see the install section below); the uninstaller asks before deleting data.
+!define DATA_DIR "$INSTDIR\data"
+!define LEGACY_DATA_DIR "$APPDATA\Summrise"
 
 ; `WM_SETTINGCHANGE` with `lParam = "Environment"` is how a running Explorer tells new processes
 ; that the machine environment changed; without it a prompt opened after the setup keeps the old
@@ -473,7 +477,7 @@ Section "Summrise runtime" SecRuntime
   FileWrite $9 "exit /b %RC%$\r$\n"
   FileWrite $9 ":missing$\r$\n"
   FileWrite $9 "echo %DATE% %TIME% the ${SERVICE} service is missing; re-registering >> $\"$INSTDIR\repair-task.log$\"$\r$\n"
-  FileWrite $9 "$\"$INSTDIR\summrise-launch.exe$\" --install-service --install $\"$INSTDIR$\" --data $\"${DATA_DIR}$\" --seed-sidecar $\"$INSTDIR\summrise-device.sidecar.json$\" --port ${PORT} >> $\"$INSTDIR\repair-task.log$\" 2>&1$\r$\n"
+  FileWrite $9 "$\"$INSTDIR\summrise-launch.exe$\" --install-service --install $\"$INSTDIR$\" --data $\"${DATA_DIR}$\" --migrate-from $\"${LEGACY_DATA_DIR}$\" --seed-sidecar $\"$INSTDIR\summrise-device.sidecar.json$\" --port ${PORT} >> $\"$INSTDIR\repair-task.log$\" 2>&1$\r$\n"
   FileWrite $9 "set RC=%ERRORLEVEL%$\r$\n"
   FileWrite $9 "echo %DATE% %TIME% repair exit %RC% >> $\"$INSTDIR\repair-task.log$\"$\r$\n"
   FileWrite $9 "exit /b %RC%$\r$\n"
@@ -581,12 +585,44 @@ Section "Summrise runtime" SecRuntime
   ${EndIf}
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop"
 
+  ; **THE PUBLIC POINTER DIRECTORY HAS THE ONE NARROW ACL THE HELPER NEEDS.** `helper.token` and
+  ; `device.port` are per-boot pointers for the logged-in helper/desktop (the durable data root
+  ; `<install>\data` is SYSTEM/Administrators only). Pin the directory to SYSTEM/Administrators
+  ; full and BUILTIN\Users read+execute, removing inherited entries and applying it to existing
+  ; files, so a token is never world-readable or user-writable. This runs before any image is
+  ; replaced or the service is stopped: a failure leaves the running product untouched.
+  CreateDirectory "$APPDATA\SummriseHelper"
+  nsExec::ExecToStack 'icacls.exe "$APPDATA\SummriseHelper" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r *S-1-5-32-545:(OI)(CI)(RX) /T /C'
+  Pop $0
+  Pop $1
+  FileWrite $6 "pointer-acl: exit $0$\r$\n$1$\r$\n"
+  ${If} $0 != "0"
+    FileWrite $6 "pointer-acl: could not pin the public pointer directory ACL; refusing to leave a user-writable helper token directory$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "Setup could not protect $APPDATA\SummriseHelper for the helper pointer files (icacls exit $0).$\r$\n$\r$\n$1$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
+    ${EndIf}
+    Abort
+  ${EndIf}
+
   ; **STAGE AND PROVE BEFORE ANY STOP.** An existing install's new generation goes into its own
   ; `versions\<version>\` directory — a new path, so nothing running is touched — and
   ; `--install-version` starts it on a scratch port with a copy of the data directory, requires two
   ; matching `/api/health` answers, and only then moves `current.txt`. A failure here leaves the old
   ; generation serving and the pointer untouched.
   ${If} $R8 != "0"
+    ; **THE UPGRADE PROBE READS THE DATA THE INSTALL IS STILL USING.** Before the migration below
+    ; that is the legacy ProgramData root; after it, `<install>\data`. A non-empty `<install>\data`
+    ; wins (the install is already on the new layout); otherwise the legacy root when present;
+    ; otherwise the new path (the launcher reports the missing data cleanly).
+    StrCpy $R2 "${DATA_DIR}"
+    ${IfNot} ${FileExists} "$INSTDIR\data\*.*"
+      ${If} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
+        StrCpy $R2 "${LEGACY_DATA_DIR}"
+      ${EndIf}
+    ${EndIf}
+    FileWrite $6 "upgrade: probe data $R2$\r$\n"
     FileWrite $6 "upgrade: staging versions\${VERSION}$\r$\n"
     ; A version directory is immutable once named. Copy only what is missing: an existing binary is
     ; never overwritten (the launcher refuses different bytes), and a half-written directory left by
@@ -611,7 +647,7 @@ Section "Summrise runtime" SecRuntime
     SetOutPath "$INSTDIR"
     File /oname=summrise-launch-${VERSION}.exe "${SOURCE}\summrise-launch.exe"
     SetOutPath "$INSTDIR"
-    nsExec::ExecToStack '"$INSTDIR\summrise-launch-${VERSION}.exe" --install-version "$INSTDIR\versions\${VERSION}" "$INSTDIR\versions\${VERSION}\summrise-device.json" --install "$INSTDIR" --data "${DATA_DIR}" --port ${PORT}'
+    nsExec::ExecToStack '"$INSTDIR\summrise-launch-${VERSION}.exe" --install-version "$INSTDIR\versions\${VERSION}" "$INSTDIR\versions\${VERSION}\summrise-device.json" --install "$INSTDIR" --data "$R2" --port ${PORT}'
     Pop $0
     Pop $1
     FileWrite $6 "install-version ${VERSION}: exit $0$\r$\n$1$\r$\n"
@@ -778,13 +814,20 @@ Section "Summrise runtime" SecRuntime
   FileWrite $6 "section: files written, registry $INSTDIR$\r$\n"
   FileWrite $6 "install: $INSTDIR$\r$\n"
   FileWrite $6 "data: ${DATA_DIR}$\r$\n"
+  FileWrite $6 "legacy-data: ${LEGACY_DATA_DIR}$\r$\n"
   FileWrite $6 "port: ${PORT}$\r$\n"
   ; DIAGNOSTIC: the uninstall entry is written before this log opens; read it back so the log says
   ; whether the write landed and in which view.
   ReadRegStr $8 HKLM "${UNINST_KEY}" "DisplayVersion"
   FileWrite $6 "registry readback: '$8' (view 64)$\r$\n"
 
-  nsExec::ExecToStack '"$INSTDIR\summrise-launch.exe" --install-service --replace-baseline --install "$INSTDIR" --data "${DATA_DIR}" --seed-sidecar "$INSTDIR\summrise-device.sidecar.json" --port ${PORT}'
+  ; **THE ONE-TIME DATA MIGRATION IS INSIDE `--install-service`.** Before the service is
+  ; (re-)registered, the launcher copies a legacy ProgramData root to `<install>\data`, verifies it,
+  ; marks the new root, registers the service against it and proves the migrated service answers
+  ; health; a failure rolls the service back to the legacy root and removes the new tree. The
+  ; legacy root is removed only after the health check below succeeds. Passing `--migrate-from`
+  ; every time is idempotent: a missing legacy root or an existing layout marker is a no-op.
+  nsExec::ExecToStack '"$INSTDIR\summrise-launch.exe" --install-service --replace-baseline --install "$INSTDIR" --data "${DATA_DIR}" --migrate-from "${LEGACY_DATA_DIR}" --seed-sidecar "$INSTDIR\summrise-device.sidecar.json" --port ${PORT}'
   Pop $0
   Pop $1
   FileWrite $6 "install-service: exit $0$\r$\n$1$\r$\n"
@@ -903,6 +946,19 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
   FileWrite $6 "health: ok on port ${PORT}$\r$\n"
+  ; **THE LEGACY ROOT IS REMOVED ONLY AFTER THE MIGRATED SERVICE IS HEALTHY.** Until this point it
+  ; was the rollback copy. A failed removal is logged rather than failing an install whose new data
+  ; is already serving; the leftover path is named for the operator.
+  ${If} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
+    RMDir /r "${LEGACY_DATA_DIR}"
+    ${If} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
+      FileWrite $6 "legacy-data: remove failed; leftover remains at ${LEGACY_DATA_DIR}$\r$\n"
+    ${Else}
+      FileWrite $6 "legacy-data: removed ${LEGACY_DATA_DIR} after the migrated service answered healthy$\r$\n"
+    ${EndIf}
+  ${Else}
+    FileWrite $6 "legacy-data: ${LEGACY_DATA_DIR} is absent; nothing to remove$\r$\n"
+  ${EndIf}
   ; **THE PRODUCT'S OWN COMMAND IS A BARE NAME, SO THE MACHINE PATH MUST CARRY THE ROOT.** A prompt
   ; opened anywhere else finds `summrise-device.exe` only when its directory is on the machine Path.
   ; This runs after the health check: a setup that could not prove a working device has no business
@@ -1120,6 +1176,11 @@ Section "Uninstall"
   nsExec::ExecToStack '"$INSTDIR\summrise-launch.exe" --uninstall-service'
   Pop $0
   Pop $1
+  ; The public pointer files are per-boot runtime pointers for the logged-in helper/desktop, not
+  ; product data; the device data below is kept on silent uninstall and asked about interactively.
+  Delete "$APPDATA\SummriseHelper\device.port"
+  Delete "$APPDATA\SummriseHelper\helper.token"
+  RMDir "$APPDATA\SummriseHelper"
 
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell"
   ; An old Electron install may have registered the second owner under its own value; remove it
@@ -1209,9 +1270,16 @@ Section "Uninstall"
   DeleteRegKey HKLM "${UNINST_KEY}"
 
   ; Silent uninstall keeps the data: nobody can answer the question, and deleting state.json, the
-  ; token and the identity behind an operator's back is the worse default.
+  ; token and the identity behind an operator's back is the worse default. The durable data root is
+  ; `${DATA_DIR}` (<install>\data); the legacy ProgramData root can only be a migration leftover
+  ; (for example after a refused/failed migration) and gets its own interactive question.
   ${IfNot} ${Silent}
     MessageBox MB_YESNO|MB_ICONQUESTION "Delete the device data in ${DATA_DIR}?$\r$\n$\r$\nThis permanently deletes state.json, the install token and the device identity.$\r$\n$\r$\nChoose No to keep the data so a reinstall can resume, or Yes to delete it." IDNO +2
     RMDir /r "${DATA_DIR}"
+    RMDir "$INSTDIR"
+    ${If} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
+      MessageBox MB_YESNO|MB_ICONQUESTION "Delete the legacy device data in ${LEGACY_DATA_DIR}?$\r$\n$\r$\nThis is the pre-install-directory data root, left only if an automatic migration did not complete.$\r$\n$\r$\nChoose No to keep it so a reinstall or manual rollback can use it, or Yes to delete it." IDNO +2
+      RMDir /r "${LEGACY_DATA_DIR}"
+    ${EndIf}
   ${EndIf}
 SectionEnd

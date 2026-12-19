@@ -216,7 +216,7 @@ function resolveLocalEntry(): string {
   return localEntryBase({
     env: process.env,
     configPort: configServerPort(),
-    devicePortFile: readDevicePort(),
+    devicePortFile: readDevicePort(process.env, INSTALL_ROOT),
     defaultPort: DEFAULT_LOCAL_PORT,
   });
 }

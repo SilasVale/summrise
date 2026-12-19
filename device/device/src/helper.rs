@@ -14,18 +14,22 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Where the token is left for the logged-in user. `ProgramData`'s inherited ACL gives users read and
+/// Where this boot's token is left for the logged-in user: the narrow public pointer directory
+/// `C:\ProgramData\SummriseHelper`. `ProgramData`'s inherited ACL gives users read and
 /// administrators write — exactly the direction this needs, and the reason the file is not in the
-/// device's own data directory (which is protected to SYSTEM and Administrators).
+/// device's own data directory (`<install>\data`, which is protected to SYSTEM and Administrators).
+/// This directory holds only the per-boot pointer files (`helper.token`, `device.port`); it is not
+/// a product data root.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const TOKEN_FILE: &str = r"C:\ProgramData\SummriseHelper\helper.token";
 
 /// Where the bound port is left for the logged-in user, beside the token.
 ///
-/// The data directory's ACL is SYSTEM and Administrators, so `summrise-shell` running as the
-/// logged-in user could not read `<data>/device.port`; it fell back to the compiled default (7737)
-/// while the device served 18090, and its health check and helper registration were refused. The
-/// helper directory inherits ProgramData's user-read ACL, which is exactly what this pointer needs.
+/// The data directory's ACL is SYSTEM and Administrators, so the helper/desktop running as the
+/// logged-in user cannot read `<install>\data\device.port`; they fall back through this
+/// user-readable pointer first. The helper directory inherits ProgramData's user-read ACL, which
+/// is exactly what this pointer needs (the installer pins the directory to SYSTEM/Administrators
+/// full + Users read).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const PORT_FILE: &str = r"C:\ProgramData\SummriseHelper\device.port";
 
@@ -146,8 +150,8 @@ impl Helper {
     }
 }
 
-/// Where the token goes: `ProgramData` on Windows, a temp directory anywhere else (the device only
-/// runs on Windows in production; the tests run here).
+/// Where the token goes: the public pointer directory on Windows, a temp directory anywhere else
+/// (the device only runs on Windows in production; the tests run here).
 pub fn token_path() -> PathBuf {
     #[cfg(windows)]
     {

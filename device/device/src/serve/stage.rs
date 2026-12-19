@@ -399,8 +399,9 @@ struct CheckUpdateInvocation {
     /// The install root to stage under; `None` means the running app's own directory.
     install: Option<PathBuf>,
     /// The data directory holding `state.json`, when the serving app's `--data` was given. `None`
-    /// means `SUMMRISE_DATA`; it never means `<install>/data`, which is not the launcher's data
-    /// directory.
+    /// means `SUMMRISE_DATA`; it is never guessed from `<install>`: the launcher's service argv
+    /// passes `<install>\data` explicitly, and a custom install passes its own `--data`. Reading a
+    /// guessed path could name a different release than the one the service is actually running.
     data: Option<PathBuf>,
     /// The exact digest an operator has explicitly allowed to be installed again.
     ///
@@ -506,8 +507,10 @@ pub(crate) const BASELINE_SIDECAR: &str = "baseline.json";
 /// The data directory named on the command line, if one was named.
 ///
 /// `--data`, then `SUMMRISE_DATA`: both are the serving app's contract, and neither is guessed from
-/// `<install>`. A state document found at a guessed path can name a different release than the one
-/// the launcher is actually serving, which is exactly how a downgrade slips past the version policy.
+/// `<install>` (even though the launcher's default data root is now `<install>\data`, its service
+/// argv names that path explicitly). A state document found at a guessed path can name a different
+/// release than the one the launcher is actually serving, which is exactly how a downgrade slips
+/// past the version policy.
 fn explicit_data_dir(invocation: &CheckUpdateInvocation) -> Option<PathBuf> {
     invocation
         .data
@@ -1622,9 +1625,10 @@ mod tests {
         let install = dir.join("install");
         write_baseline_sidecar(&install, "2.0.0");
 
-        // A state document at the old guessed `<install>/data` path must not be read: the launcher's
-        // data directory is not derivable from the install root — but that is not a licence to use
-        // the baseline's version and an empty rollback list either (review I3).
+        // A state document at `<install>/data` must not be read when no `--data` was given: the
+        // launcher's default root is `<install>\data`, but its service argv names that root
+        // explicitly and a custom install can name another — and a missing document is not a
+        // licence to use the baseline's version and an empty rollback list either (review I3).
         let guessed = Store::new(&install, install.join("data"), Release::standalone());
         let mut guessed_state = guessed.initial();
         guessed_state.install.version = "9.9.9".to_owned();

@@ -1,1 +1,1 @@
-export function readDevicePort(env?: NodeJS.ProcessEnv): number | undefined;
+export function readDevicePort(env?: NodeJS.ProcessEnv, installRoot?: string): number | undefined;

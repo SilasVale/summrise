@@ -8,6 +8,7 @@ mod helper;
 mod helper_role;
 #[cfg(windows)]
 mod helper_runtime;
+mod layout;
 #[cfg(windows)]
 mod logging;
 #[cfg(windows)]

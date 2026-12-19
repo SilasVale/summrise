@@ -59,12 +59,13 @@ pub fn entry() -> ExitCode {
             Err(error) => fail(&error),
         },
         "--install-service" => match parse_install_args(&args[1..]) {
-            Ok((config, seed_sidecar, console, replace)) => {
-                match persist_console_link(&config, console.as_ref()) {
-                    Ok(()) => exit_for(install(&config, seed_sidecar.as_deref(), replace)),
-                    Err(error) => fail(&error),
-                }
-            }
+            Ok(request) => exit_for(install(
+                &request.config,
+                request.seed_sidecar.as_deref(),
+                request.replace,
+                request.migrate_from.as_deref(),
+                request.console.as_ref(),
+            )),
             Err(error) => fail(&error),
         },
         "--uninstall-service" => exit_for(uninstall()),
@@ -151,6 +152,7 @@ summrise-launch — repair, supervise and swap summrise-device.exe
                       [--sidecar <signed sidecar>]
   summrise-launch --start-shell [--install <dir>]
   summrise-launch --install-service [--replace-baseline] [--seed-sidecar <path>]
+                      [--migrate-from <legacy-data-dir>]
                       [--install DIR] [--data DIR] [--port N]
                       [--files-shared-root PATH]
                       [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]
@@ -174,6 +176,14 @@ without these flags leaves an existing link in place; remove the file to disarm 
 pre-generation flat pair (baseline/summrise-device.exe + baseline/summrise-device.json), or copies
 the install's summrise-device.exe with the signed sidecar named by --seed-sidecar. With neither, the
 install fails and no service is registered. An existing complete current generation is left alone.
+
+--install-service also accepts --migrate-from <legacy-data-dir>: when that directory exists it is
+copied to --data (preflight free space, protected staging, per-file SHA-256 verification, layout
+marker, atomic rename) before the service is registered. The legacy source is never modified; it
+remains the rollback copy. A target that already carries data-layout.json is left alone
+(idempotent); a non-empty target without a marker is refused rather than overwritten. If token
+setup, registration, startup or the post-migration health gate fails, the service is restored to
+the legacy data directory and the new target is rolled back (the legacy data stays intact).
 
 The product never runs --apply: the app writes <install>/swap.request.json and the running
 supervisor performs the swap, writing <install>/swap.result.json. --apply is an operator-only manual
@@ -512,12 +522,19 @@ unsafe fn create_process_in_session(
     }
 }
 
-pub(super) fn parse_install_args(
-    args: &[String],
-) -> Result<(Config, Option<PathBuf>, Option<ConsoleLink>, bool), String> {
+pub(super) struct InstallRequest {
+    pub config: Config,
+    pub seed_sidecar: Option<PathBuf>,
+    pub console: Option<ConsoleLink>,
+    pub replace: bool,
+    pub migrate_from: Option<PathBuf>,
+}
+
+pub(super) fn parse_install_args(args: &[String]) -> Result<InstallRequest, String> {
     let mut launcher_args = Vec::with_capacity(args.len());
     let mut seed_sidecar = None;
     let mut replace = false;
+    let mut migrate_from: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
         if args[index] == "--replace-baseline" {
@@ -529,6 +546,15 @@ pub(super) fn parse_install_args(
                 .ok_or_else(|| "--seed-sidecar needs a path".to_string())?;
             seed_sidecar = Some(absolute(Path::new(value)));
             index += 2;
+        } else if args[index] == "--migrate-from" {
+            let value = args
+                .get(index + 1)
+                .ok_or_else(|| "--migrate-from needs a legacy data directory".to_string())?;
+            if migrate_from.is_some() {
+                return Err("--migrate-from was given more than once".to_string());
+            }
+            migrate_from = Some(absolute(Path::new(value)));
+            index += 2;
         } else {
             launcher_args.push(args[index].clone());
             index += 1;
@@ -536,7 +562,13 @@ pub(super) fn parse_install_args(
     }
     let (launcher_args, console) = split_console_args(&launcher_args)?;
     let config = config_from_args(&launcher_args)?;
-    Ok((config, seed_sidecar, console, replace))
+    Ok(InstallRequest {
+        config,
+        seed_sidecar,
+        console,
+        replace,
+        migrate_from,
+    })
 }
 
 /// Parse a `run` argv: the supervisor's flags plus the deployment link, which is persisted not
