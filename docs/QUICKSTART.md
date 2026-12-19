@@ -170,10 +170,11 @@ controls. The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
    stored only as a hash. `last_used` is not tracked per call: Access says "Not tracked — see
    Activity". AI tokens are client credentials, never a way to sign in to the page or gain admin
    rights.
-5. **Profiles.** By default an AI credential gets the lean **core** profile (~30 tools); the
-   **full** profile (toggled per credential in Access) adds management tools; `txn.*` is never
-   advertised to AI and `browser.cast` is never advertised to AI. Profiles filter `tools/list`
-   only. Exact core/full membership is being pinned in the core registry profile table.
+5. **Profiles.** By default an AI credential gets the lean **core** profile (38 tools); the
+   **full** profile (toggled per credential in Access) adds 22 management tools; the four internal
+   tools (`txn.*`, `browser.cast`) are never advertised to AI. Profiles filter `tools/list` only
+   (list-only: authorization is unchanged); the exact 38/22/4 split is pinned in
+   `device/device/src/operator/access.rs`.
 
 ## 5. Make the first call
 

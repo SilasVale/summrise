@@ -60,7 +60,7 @@ Accept: application/json, text/event-stream
   `client_name` / `client_version` on audit rows, Call/Task events and the page's AI clients list.
   They are display attribution only — never identity proof and never a policy key. Fallback: token
   name or `本机 AI`.
-- **`tools/list` is the advertised AI profile.** The core profile (~30 tools) is advertised by
+- **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
   default; a credential switched to the **full** profile on the Access page also sees management
   tools. The token's `tools` allowlist filters the list too. `txn.*` is never advertised (§4).
 - **What the install token authorizes.** Standing permission for this machine's tools, including
@@ -133,22 +133,25 @@ The device registry declares built-in tools in **15 capability groups** (`task`,
 `terminal`, `runs`, `files`, `memory`, `monitor`, `system`, `host`, `screen`, `forward`, `state`,
 `journal`, `plugins`, and the internal `txn` group). The **AI surface is lean**:
 
-- **Core profile (default, ~30 tools):** `task.*`; browser actions including `browser.click` /
-  `browser.type` / `browser.screenshot` / `browser.close` / `browser.list` / `browser.open` /
-  `browser.navigate` / `browser.eval`; terminal core; `runs.exec` / `runs.status` / `runs.list` /
-  `runs.get`; files; memory core; `state.get`, `host.facts`, `screen.capture`.
-- **Full profile (optional, per AI credential on the Access page):** adds the management tools —
-  `forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
-  `browser.shutdown` (and `browser.cast` is callable only internally for the page/observation,
-  never advertised to AI).
-- **Never advertised to AI:** `txn.begin/commit/abort`. Internal legacy machinery may keep them
-  callable on internal/legacy paths for the page bridge and old tests; new clients never see or use
-  them, no aliases map them to Tasks, and there is no old-client compatibility.
+- **Core profile (default, 38 tools):** `task.begin/update/end/status/list`;
+  `browser.open/navigate/eval/click/type/screenshot/close/list`;
+  `terminal.create/write/read/resize/close/list/screen/goal`; `runs.exec/status/list/get`;
+  `files.read/write/mkdir/list`; `memory.append/update/delete/search/list/export`;
+  `state.get`, `host.facts`, `screen.capture`.
+- **Full profile (optional, per AI credential on the Access page):** adds 22 management tools —
+  `forward.add/remove/list`; `monitor.add/remove/list/probe/status`;
+  `plugins.add/remove/restart/list/inspect/logs`; `system.process_list/process_kill/net_test`;
+  `journal.get/read/day`; `host.restart`; `browser.shutdown`.
+- **Never advertised to AI (4 internal tools):** `txn.begin`, `txn.commit`, `txn.abort` and the
+  page's `browser.cast`. The 64-tool registry is exactly 38 core + 22 full-only + 4 internal
+  (`AI_CORE_TOOLS` / `AI_FULL_TOOLS` / `AI_INTERNAL_TOOLS` in
+  `device/device/src/operator/access.rs`; the page's `GET /api/local/clients` `profiles` table is
+  the same split). The page bridge and legacy/principal doors keep internal paths; `txn` never
+  appears on the page, no aliases map `txn.*` to Tasks, and there is no old-client compatibility.
 - **Profiles filter `tools/list` only**, never authorization; the token's `tools` allowlist also
-  filters the list. Hidden tools are not listed; calls follow existing authorization.
-- **Exact split is a registry constant:** the core/full membership is pinned by the core registry
-  profile table (in progress on `final-ui-mcp`); the areas above are the approved lean direction,
-  not a per-tool count to hard-code in clients.
+  filters the list. A non-internal tool not listed for a profile still follows existing
+  authorization if called (list-only semantics, by design). Internal tools are not advertised at
+  all.
 - **Names:** canonical dotted names are advertised; flattened spellings may at most be accepted
   silently for robustness and are never advertised twice. `/mcp/all` does not advertise duplicate
   flat aliases. Verify the real client's name handling before relying on aliases.
@@ -159,15 +162,15 @@ machine advertises):
 | Group | Tools (names) | AI profile | Notes |
 |---|---|---|---|
 | `task` | `task.begin`, `task.update`, `task.end`, `task.status`, `task.list` | core | Task API; exempt from the legacy working-transaction gate |
-| `browser` | `browser.list`, `browser.open`, `browser.navigate`, `browser.eval`, `browser.click`, `browser.type`, `browser.screenshot`, `browser.close`, `browser.cast`, `browser.shutdown` | core (browser actions/screenshot/close/list/open/navigate/eval/click/type); `browser.shutdown` full; `browser.cast` internal only, never AI | one headless Chrome; first call starts it; screenshot returns an image block; `click {selector, button?}` and `type {selector, text, submit?}` take optional `target` |
+| `browser` | `browser.list`, `browser.open`, `browser.navigate`, `browser.eval`, `browser.click`, `browser.type`, `browser.screenshot`, `browser.close`, `browser.cast`, `browser.shutdown` | core (browser actions/screenshot/close/list/open/navigate/eval/click/type); `browser.shutdown` full; `browser.cast` internal, never AI | one headless Chrome; first call starts it; screenshot returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px); `click {selector, button?}` and `type {selector, text, submit?}` take optional `target` |
 | `terminal` | `terminal.create`, `terminal.write`, `terminal.read`, `terminal.resize`, `terminal.close`, `terminal.list`, `terminal.goal`, `terminal.screen` | core (terminal core subset; exact membership pinned by the registry profile table) | terminal Session = PTY/SSH/serial; `terminal.write`/`runs.exec`/`files.write`/`files.mkdir`/`host.restart` ask by default |
-| `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; default output cap ≈64 KiB with truncation hints |
-| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | reads default ≈64 KiB; writes/mkdir ask by default |
+| `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; output default 64 KiB, explicit `max_output_bytes` up to 1 MiB; history keeps previews only |
+| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | read default 64 KiB, paging with `cursor` / `max_bytes` up to 1 MiB; one file capped at 1 MiB; writes/mkdir ask by default |
 | `memory` | `memory.append`, `memory.update`, `memory.delete`, `memory.search`, `memory.list`, `memory.export` | core (memory core subset; exact membership pinned) | device-local memory store |
 | `monitor` | `monitor.add`, `monitor.remove`, `monitor.list`, `monitor.probe`, `monitor.status` | full | up to 16 watched targets |
 | `system` | `system.process_list`, `system.process_kill`, `system.net_test` | full | process inspection/kill, TCP test |
 | `host` | `host.facts`, `host.restart` | `host.facts` core; `host.restart` full | host facts; restart through the launcher |
-| `screen` | `screen.capture` | core | device screen capture via the helper; returns an image block |
+| `screen` | `screen.capture` | core | device screen capture via the helper; returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px), refused honestly when the helper/screen is unavailable |
 | `forward` | `forward.add`, `forward.remove`, `forward.list` | full | local relay rules through SSH |
 | `state` | `state.get` | core | device state document and health |
 | `journal` | `journal.get`, `journal.read`, `journal.day` | full | reads this machine's record |
@@ -176,13 +179,17 @@ machine advertises):
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
 (base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
-(`mime`, `bytes`, dimensions). Default AI-facing cap is ≤1 MiB per image with bounded dimensions;
-`full: true` opts into a larger capture; `format: "json"` is a fallback for non-vision clients.
-`browser.cast` is not advertised to AI. Default outputs for `files.read`, `runs.exec`,
-`terminal.read` and `browser.eval` are capped at ≈64 KiB with `truncated` / cursor / next hints;
-explicit requests can retrieve more. `browser.click` / `browser.type` with an omitted `target`
-resolve only when exactly one page target exists for the caller's task/holder; otherwise
-`target_required` / `target_unknown`.
+(`mime`, `bytes`, dimensions). The default AI-facing cap is **512 KiB PNG / 1280 px longest side**;
+`full: true` opts into **8 MiB / 4096 px** (local `/mcp`); `format: "json"` is a fallback for
+non-vision clients; a capture that cannot fit is refused honestly. `browser.cast` is not advertised
+to AI. Default outputs for `files.read`, `runs.exec`, `terminal.read` and `browser.eval` are capped
+at **64 KiB** with `truncated` / cursor / `next` hints; an explicit request can retrieve up to
+**1 MiB** per call on local `/mcp` (`files.read {cursor, max_bytes}`; `runs.exec
+{max_output_bytes}`; `terminal.read` existing `cursor` / `limit`; `browser.eval {max_bytes}`).
+`files.read` / `files.write` cap one file at 1 MiB, so paging pages inside a ≤1 MiB file; runs
+history keeps redacted previews only (past output is not paged — redirect to a file and read it).
+`browser.click` / `browser.type` with an omitted `target` resolve only when exactly one page target
+exists for the caller's task/holder; otherwise `target_required` / `target_unknown`.
 
 ## Events, connections and interruption
 

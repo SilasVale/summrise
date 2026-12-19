@@ -41,7 +41,7 @@ explorations, forward/rules notes, program ledger) were removed from the working
   Holder; `txn` never visible to AI or page; no old-client compat), events and connections
   first-class (no polling; `ai_detached`; `observe.follow`; page presence from `/events` SSE),
   layered interruption (30-min expiry only last-resort cleanup + capacity eviction), lean AI
-  surface (core ~30 tools, full adds management, `txn.*` never advertised, no `browser.cast` to
+  surface (core 38 tools, full adds 22 management, `txn.*` never advertised, no `browser.cast` to
   AI, image blocks/caps), approvals on the target local page, read-only observation,
   pause/takeover/handover, and the Option D **Chinese AI-operations workbench** matching the D
   mockups. `v2.2.0` is untouched. The final acceptance checklist

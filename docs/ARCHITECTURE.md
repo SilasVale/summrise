@@ -113,14 +113,18 @@ lock. It:
 
 - advertises and executes the built-in capabilities in the device registry (15 capability groups:
   files, memory, terminal, browser, monitor, runs, system, host, screen, forward, state, journal,
-  plugins, `task`, and the internal `txn`). **Final direction in progress on `final-ui-mcp`:** the
-  AI surface is lean — the core profile (~30 tools default) advertises the Task API, browser actions
-  incl. `browser.click`/`browser.type`/`browser.screenshot`, terminal core, runs, files, memory
-  core, `state.get`, `host.facts` and `screen.capture`; the full profile (per credential on Access)
-  adds management tools (`forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`,
-  `host.restart`, `browser.shutdown`); `txn.*` is never advertised to AI and `browser.cast` is never
-  advertised to AI. The exact core/full split is pinned by the core registry profile table (in
-  progress). It hosts plugin MCP children behind the same MCP surface;
+  plugins, `task`, and the internal `txn`). The AI surface is lean: the core profile (default,
+  38 tools) advertises the Task API, browser actions incl. `browser.click`/`browser.type`/
+  `browser.screenshot`, terminal core, runs, files, memory core, `state.get`, `host.facts` and
+  `screen.capture`; the full profile (per credential on Access) adds 22 management tools
+  (`forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
+  `browser.shutdown`); the four internal tools (`txn.begin/commit/abort`, `browser.cast`) are never
+  advertised to AI. The 38/22/4 split is pinned in `device/device/src/operator/access.rs`
+  (`AI_CORE_TOOLS`/`AI_FULL_TOOLS`/`AI_INTERNAL_TOOLS`, committed `aa38e2de`/`0f3b2dec`).
+  `device/device/src/mcp/media.rs` shapes AI answers: image content blocks (default 512 KiB /
+  1280 px, `full` 8 MiB / 4096 px, `format:"json"`) and 64 KiB default output pages with explicit
+  pages up to 1 MiB (`b85c6210`; `png` 0.17 in `device/device/Cargo.toml`). It hosts plugin MCP
+  children behind the same MCP surface;
 - serves the embedded local page and the local HTTP surface on the loopback listener: `/` (the
   page), `/session` (local scope plus this machine's `name` and `version`, no cookie), `/health`
   and `/api/health`, `/api/state`, the local panel and journal reads, `/events` (self-only SSE; the

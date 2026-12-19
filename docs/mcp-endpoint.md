@@ -35,14 +35,22 @@ released, `/mcp/all` are the client path. An AI token can never open the page or
   `Mcp-Session-Id` header; requests without the install token are `401` before the body is read;
   body cap 8 MiB. `<port>` is in `<data>\device.port` (`18090` on published canary builds; compiled
   default `7737`).
-- The AI surface is the lean **core profile** (~30 tools: Task API, browser actions incl.
+- The AI surface is the lean **core profile** (38 tools: Task API, browser actions incl.
   `browser.click`/`browser.type`/`browser.screenshot`/`browser.close`, terminal core,
   `runs.exec/status/list/get`, files, memory core, `state.get`, `host.facts`, `screen.capture`).
-  The **full profile** (per AI credential on the Access page) adds management tools
+  The **full profile** (per AI credential on the Access page) adds 22 management tools
   (`forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
-  `browser.shutdown`). `txn.*` is never advertised to AI; `browser.cast` is never advertised to
-  AI. Profiles and the token's `tools` allowlist filter `tools/list` only; authorization is
-  unchanged. Exact core/full membership is pinned by the core registry profile table (in progress).
+  `browser.shutdown`). Four internal tools — `txn.begin`/`txn.commit`/`txn.abort` and
+  `browser.cast` — are never advertised to AI. Profiles and the token's `tools` allowlist filter
+  `tools/list` only (list-only: authorization is unchanged); the 38/22/4 split is pinned by
+  `AI_CORE_TOOLS`/`AI_FULL_TOOLS`/`AI_INTERNAL_TOOLS` in `device/device/src/operator/access.rs`
+  (64-tool registry).
+- **Images and output caps:** `browser.screenshot`/`screen.capture` return image blocks (default
+  512 KiB PNG / 1280 px longest side; `full` 8 MiB / 4096 px on local `/mcp`; `format:"json"`
+  fallback). `files.read`, `runs.exec`, `terminal.read` and `browser.eval` default to 64 KiB and
+  accept an explicit page up to 1 MiB per call on local `/mcp` (`cursor`/`max_bytes`,
+  `max_output_bytes`, `limit`), marked `truncated` with cursor/`next` metadata; `files.read` caps
+  one file at 1 MiB. Detail: [CONNECT-MCP.md](CONNECT-MCP.md).
 - `initialize.clientInfo.name/version` is captured per stateful session (or per token+caller on
   `/mcp/all`, last initialize wins) and carried as attribution on audit/events/Access; never
   identity or policy.

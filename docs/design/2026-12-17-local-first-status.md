@@ -6,7 +6,7 @@ or released; final UI/MCP in progress on `final-ui-mcp`, not merged/released/ver
 **Final UI/MCP direction (2026-12-19, in progress — not merged/released/verified).** The final
 design and contract home is [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) (rewritten under operator
 decision D11): one Task language (`txn` never visible to AI or page), Task API with connection/
-holder-current binding + auto ad-hoc task, lean AI profiles (core ~30 tools; full adds management;
+holder-current binding + auto ad-hoc task, lean AI profiles (core 38 tools; full adds 22 management; 4 internal never advertised;
 `txn.*` never advertised; image blocks/caps; no `browser.cast` to AI), approvals on the target
 local page, read-only observation, pause/takeover/handover, events/connections first-class with
 **no polling and no heartbeat** (`ai_detached`/`AI 已断开`, `observe.follow`, page presence from
