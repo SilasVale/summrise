@@ -1,7 +1,22 @@
 # Local-first page and self-hosted group: current status and handoff
 
-**Status as of 2026-12-19 ~02:45 CST (hostless candidate merged to `main` at `5ef77ce9`; not pushed
-or released).** This is the living status
+**Status as of 2026-12-19 (hostless candidate merged to `main` at `5ef77ce9`; not pushed
+or released; final UI/MCP in progress on `final-ui-mcp`, not merged/released/verified).**
+
+**Final UI/MCP direction (2026-12-19, in progress — not merged/released/verified).** The final
+design and contract home is [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) (rewritten under operator
+decision D11): one Task language (`txn` never visible to AI or page), Task API with connection/
+holder-current binding + auto ad-hoc task, lean AI profiles (core ~30 tools; full adds management;
+`txn.*` never advertised; image blocks/caps; no `browser.cast` to AI), approvals on the target
+local page, read-only observation, pause/takeover/handover, events/connections first-class with
+**no polling and no heartbeat** (`ai_detached`/`AI 已断开`, `observe.follow`, page presence from
+`/events` SSE, 30-min idle expiry only last-resort cleanup + capacity eviction), and the Option D
+Chinese AI-operations page. It is **in progress on branch `final-ui-mcp`** (not merged to `main`,
+not pushed, not released or verified; `v2.2.0` untouched). Its acceptance checklist
+[2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) is a draft whose
+rows are all `NOT RUN — verification pending`; docs-lane gate evidence is under
+`/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/docs-final/`.
+ This is the living status
 document for the 2.2.0 local-first work. Slice 1 (local page, local MCP door, desktop shell, brand,
 landing, static gates) is finished, gated and committed on `main` as `d86a90e8` (`4e44ad5e` + slice
 1); the landing is deployed (`0d46451d…`) and verified live. Slice 2 (group backend on the real mesh,
@@ -512,9 +527,13 @@ unreliable and is not being changed further.
   concurrency approximation, per-invite oracle, merge/fsync atomicity, no dedicated hostless HTTP
   handler on the page path, and an already-0755 old data directory not being narrowed). Follow-ups:
   `group/host.rs` still exceeds the new-file limit, legacy hub-entry cleanup and `check-no-console`
-  exemptions, local-page palette token contract, in-repo screenshot tool. The final MCP/UI contract
-  (`mcp-api.md`, external; direction approved, boundaries/final confirmation pending) is **not
-  started**. **Do not describe the hostless candidate as released or deployed.**
+  exemptions, local-page palette token contract (final Option D palette/token extension in progress),
+  in-repo screenshot tool. The final UI/MCP design (contract home `design/2026-12-18-mcp-api.md`,
+  rewritten under D11) is **in progress on branch `final-ui-mcp`** — not merged to `main`, not
+  pushed, not released or verified; its acceptance checklist is the draft
+  `design/2026-12-19-final-ui-mcp-acceptance.md` (all rows `NOT RUN`); `v2.2.0` is untouched.
+  **Do not describe the hostless candidate or the final candidate as released or deployed.**
+  The legacy hub-entry cleanup still applies; final page/AI-ops gates are in progress, not run.
 
 ### 2.3 Commit, push and deploy state
 

@@ -1,5 +1,17 @@
 # Hostless (decentralized) group architecture — approved design (2026-12-18)
 
+
+> **Status banner (2026-12-19).** This approved architecture remains the group base: the candidate
+> (Slices 1–5 plus M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` (local merge; not pushed,
+> not released or deployed). The **final UI/MCP direction** (Task API, lean profiles, approvals,
+> read-only observation, pause/takeover/handover, events/connections first-class with no polling,
+> Option D Chinese AI-operations page) is implemented on top of it **in progress on branch
+> `final-ui-mcp`** (not merged/released/verified); its contract home is
+> [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) and its draft acceptance is
+> [2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) (all rows
+> `NOT RUN — verification pending`). No group-state migration is added unless approval policy is
+> made signed state (decision R2). Nothing below is rewritten; `v2.2.0` is untouched.
+
 **Status: APPROVED for implementation by the operator on 2026-12-18** (after two independent
 reviews and two narrow re-check rounds reporting no remaining approval blockers). Implementation
 is in progress starting with Slice 1; **not yet implemented or validated**. The operator

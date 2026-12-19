@@ -1,5 +1,17 @@
 # Local-first page and self-hosted group: the operator-approved architecture
 
+
+> **Status banner (2026-12-19).** This record's local-first and no-login principles remain. Its
+> fixed-host parts are superseded by the 2026-12-18 hostless architecture (candidate merged to
+> `main` at `5ef77ce9`; not released). Its page and visual shape are amended/superseded by the
+> final MCP/UI design [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) (rewritten 2026-12-19 under
+> operator D11) and the final page design (`.../final-ui-mcp/design/page.md`, DECISIONS D1/D3):
+> the Option D Chinese AI-operations workbench adds the topbar Task/status/pause and the AI-ops
+> sidebar + stage, makes ink the functional accent and reserves orange for brand and confirmation,
+> and keeps the one-page/no-login/local-first rules. The final direction is **in progress on
+> branch `final-ui-mcp`** (not merged/released/verified; acceptance rows `NOT RUN`); history below
+> is not rewritten.
+
 **Status:** operator-approved direction (2026-12-17). Supersedes the earlier hub-entry/public-console
 operator-surface design record (kept in git history). Slice 1 (local page, local MCP, desktop
 shell, light brand, landing, static gates) is committed on `main` as `d86a90e8` and the landing is
