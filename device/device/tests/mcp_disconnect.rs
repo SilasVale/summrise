@@ -293,6 +293,25 @@ fn spawn_abandonable_call(
     })
 }
 
+/// A tools/call (or any request) POST whose response stream is dropped as soon as the response
+/// headers arrive — before reading a frame. The transport has already created the request-wise
+/// stream, so this is the fast-drop path (the handler may not have reached its call gate yet).
+async fn drop_after_headers(http: &reqwest::Client, device: &Device, sid: &str, body: Value) {
+    let response = http
+        .post(device.url("/mcp"))
+        .header("authorization", format!("Bearer {}", token_hex()))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-session-id", sid)
+        .header("mcp-protocol-version", "2025-06-18")
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("the request-wise stream opens");
+    assert_eq!(response.status(), 200, "the stream is accepted");
+    drop(response);
+}
+
 async fn wait_until(label: &str, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -465,6 +484,18 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
     .await;
     assert_eq!(detached["ai_detached"], true);
     assert_eq!(detached["cause"], "disconnect");
+    // R7: the row is the AI holder's disconnect, not the operator's action, and the two abandoned
+    // streams of one session emit it once (idempotent).
+    assert_eq!(detached["by"], "install", "task.detached is attributed to the AI holder: {detached}");
+    assert_eq!(
+        device
+            .audit()
+            .iter()
+            .filter(|row| row["event"] == "task.detached" && row["task_id"] == task_id.as_str())
+            .count(),
+        1,
+        "two abandoned streams of one session detach the task once"
+    );
     wait_operator(&http, &device, "detached task + clear tables", |snapshot| {
         snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
             && snapshot["pending_approvals"]
@@ -627,4 +658,277 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
         })
     })
     .await;
+}
+
+
+#[tokio::test]
+async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
+    let device = Device::start("stream-scope");
+    let http = reqwest::Client::new();
+    device.wait_healthy(&http).await;
+    let _page = open_page(&http, &device).await;
+    let sid = mcp_initialize(&http, &device).await;
+    let begun = mcp_tool_call(
+        &http,
+        &device,
+        &sid,
+        2,
+        "task.begin",
+        json!({ "title": "Scoped stream drops" }),
+    )
+    .await;
+    let task_id = task_id_of(&begun);
+    let task_key = task_id.clone();
+
+    // One slow call that must survive both a non-tool stream drop and a sibling call's fast drop.
+    let sibling = tokio::spawn({
+        let http = http.clone();
+        let device_url = device.url("/mcp");
+        let body = tool_call(
+            3,
+            "runs.exec",
+            json!({ "command": "sleep", "args": ["2"] }),
+        )
+        .to_string();
+        let sid = sid.clone();
+        async move {
+            let response = http
+                .post(device_url)
+                .header("authorization", format!("Bearer {}", token_hex()))
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-session-id", &sid)
+                .header("mcp-protocol-version", "2025-06-18")
+                .body(body)
+                .send()
+                .await
+                .expect("the sibling call answers");
+            assert_eq!(response.status(), 200);
+            let text = response.text().await.unwrap_or_default();
+            sse_message(&text)
+        }
+    });
+    wait_operator(&http, &device, "one slow sibling in flight", |snapshot| {
+        snapshot["in_flight"].as_array().is_some_and(|calls| {
+            calls.len() == 1 && calls[0]["tool"] == "runs.exec"
+        })
+    })
+    .await;
+
+    // R3: a dropped non-call stream (`tools/list`) cancels nothing and detaches nothing.
+    drop_after_headers(&http, &device, &sid, rpc(70, "tools/list", json!({}))).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_operator(&http, &device, "sibling survives a tools/list drop", |snapshot| {
+        snapshot["in_flight"].as_array().is_some_and(|calls| calls.len() == 1)
+            && snapshot["tasks"].as_array().is_some_and(|tasks| {
+                tasks.iter().any(|task| {
+                    task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                })
+            })
+    })
+    .await;
+    assert!(
+        !device
+            .audit()
+            .iter()
+            .any(|row| row["event"] == "task.detached" && row["task_id"] == task_id.as_str()),
+        "a tools/list stream drop must not detach the task"
+    );
+
+    // R1/R3: a second call fast-dropped as soon as its headers arrive — the handler may not even
+    // have reached its call gate — must not run to success, must not cancel the sibling, and
+    // must not detach the task while the sibling is still in flight.
+    drop_after_headers(
+        &http,
+        &device,
+        &sid,
+        tool_call(71, "runs.exec", json!({ "command": "sleep", "args": ["20"] })),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !device.audit().iter().any(|row| {
+            row["event"] == "end"
+                && row["tool"] == "runs.exec"
+                && row["ok"] == true
+                && row["task_id"] == task_id.as_str()
+        }),
+        "neither the fast-dropped sleep nor the 2 s sibling had ended as ok yet"
+    );
+    let snapshot = http
+        .get(device.url("/api/local/operator"))
+        .send()
+        .await
+        .expect("operator snapshot")
+        .text()
+        .await
+        .expect("snapshot body");
+    let snapshot: Value = serde_json::from_str(&snapshot).expect("snapshot json");
+    assert_eq!(
+        snapshot["in_flight"].as_array().map(Vec::len),
+        Some(1),
+        "the sibling is the only call still in flight: {snapshot}"
+    );
+    assert!(
+        !device
+            .audit()
+            .iter()
+            .any(|row| row["event"] == "task.detached" && row["task_id"] == task_id.as_str()),
+        "dropping one of two concurrent calls must not detach the task"
+    );
+
+    // The sibling completes normally: a dropped call's stream did not cancel it.
+    let reply = tokio::time::timeout(Duration::from_secs(10), sibling)
+        .await
+        .expect("the sibling finishes")
+        .expect("the sibling task joins");
+    assert_eq!(reply["result"]["isError"], false, "sibling ok: {reply}");
+    wait_operator(&http, &device, "no calls in flight", |snapshot| {
+        snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
+            && snapshot["tasks"].as_array().is_some_and(|tasks| {
+                tasks.iter().any(|task| {
+                    task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                })
+            })
+    })
+    .await;
+    assert!(
+        !device
+            .audit()
+            .iter()
+            .any(|row| row["event"] == "task.detached" && row["task_id"] == task_id.as_str()),
+        "the task never detached"
+    );
+}
+
+#[tokio::test]
+async fn explicit_notifications_cancelled_is_not_classified_as_a_disconnect() {
+    let device = Device::start("notify-cancel");
+    let http = reqwest::Client::new();
+    device.wait_healthy(&http).await;
+    let _page = open_page(&http, &device).await;
+    let sid = mcp_initialize(&http, &device).await;
+    let begun = mcp_tool_call(
+        &http,
+        &device,
+        &sid,
+        2,
+        "task.begin",
+        json!({ "title": "Explicit cancel" }),
+    )
+    .await;
+    let task_id = task_id_of(&begun);
+    let task_key = task_id.clone();
+
+    // A call waiting for the operator's approval; the client then explicitly cancels it via MCP
+    // `notifications/cancelled` (the connection stays up; this is not a disconnect).
+    let call = tokio::spawn({
+        let http = http.clone();
+        let url = device.url("/mcp");
+        let sid = sid.clone();
+        async move {
+            let body = tool_call(
+                30,
+                "files.write",
+                json!({ "path": "cancelled-by-client.txt", "content": "x" }),
+            );
+            let response = http
+                .post(url)
+                .header("authorization", format!("Bearer {}", token_hex()))
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-session-id", &sid)
+                .header("mcp-protocol-version", "2025-06-18")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("the call answers");
+            assert_eq!(response.status(), 200);
+            let text = response.text().await.unwrap_or_default();
+            text
+        }
+    });
+    wait_operator(&http, &device, "pending approval in flight", |snapshot| {
+        snapshot["in_flight"].as_array().is_some_and(|calls| calls.len() == 1)
+            && snapshot["pending_approvals"]
+                .as_array()
+                .is_some_and(|pending| pending.len() == 1)
+    })
+    .await;
+    let pending_body = http
+        .get(device.url("/api/local/approvals"))
+        .send()
+        .await
+        .expect("approvals answer")
+        .text()
+        .await
+        .expect("approvals body");
+    let pending: Value = serde_json::from_str(&pending_body).expect("approvals JSON");
+    let approval_id = pending["pending"][0]["approval_id"]
+        .as_str()
+        .expect("pending approval id")
+        .to_owned();
+
+    let (status, _, _) = mcp_rpc(
+        &http,
+        &device,
+        Some(&sid),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 30, "reason": "caller changed its mind" }
+        }),
+    )
+    .await;
+    assert_eq!(status, 202, "notifications/cancelled is accepted");
+
+    // rmcp drops the response of an explicitly cancelled request (the request token is gone), so
+    // the response stream ends without a result frame; the observable outcome is the audit row.
+    let _raw = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("the cancelled call's stream ends")
+        .expect("the call task joins");
+
+    let cancelled = wait_audit(&device, "approval cancelled by explicit cancel", |row| {
+        row["event"] == "approval.decided"
+            && row["approval_id"] == approval_id.as_str()
+            && row["state"] == "cancelled"
+    })
+    .await;
+    assert_eq!(cancelled["decision"], "cancelled");
+    assert_eq!(
+        cancelled["reason"], "operator_cancelled",
+        "explicit notifications/cancelled is a caller cancel, not caller_disconnected: {cancelled}"
+    );
+    assert_ne!(cancelled["reason"], "caller_disconnected");
+    assert!(
+        !device.workspace().join("cancelled-by-client.txt").exists(),
+        "the cancelled ask never ran"
+    );
+    wait_audit(&device, "approval-cancelled end row", |row| {
+        row["event"] == "end"
+            && row["tool"] == "files.write"
+            && row["error_kind"] == "approval_cancelled"
+    })
+    .await;
+    wait_operator(&http, &device, "call drained, task still attached", |snapshot| {
+        snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
+            && snapshot["pending_approvals"]
+                .as_array()
+                .is_some_and(|pending| pending.is_empty())
+            && snapshot["tasks"].as_array().is_some_and(|tasks| {
+                tasks.iter().any(|task| {
+                    task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                })
+            })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        !device
+            .audit()
+            .iter()
+            .any(|row| row["event"] == "task.detached" && row["task_id"] == task_id.as_str()),
+        "an explicit cancel is not a disconnect and never detaches the task"
+    );
 }

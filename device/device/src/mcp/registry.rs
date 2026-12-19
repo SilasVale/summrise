@@ -138,12 +138,15 @@ impl ServerHandler for DeviceServer {
             )])
             .into());
         }
+        // An explicit `notifications/cancelled` cancels the request token; it is the caller
+        // cancelling this call (`caller_cancelled`), distinct from the request stream dropping
+        // (`caller_disconnected`, handled by the watch stream).
         let bridge = {
             let control = control.clone();
             let request_ct = context.ct.clone();
             tokio::spawn(async move {
                 request_ct.cancelled().await;
-                control.cancel(crate::remote::CancelReason::CallerDisconnected);
+                control.cancel(crate::remote::CancelReason::CallerCancelled);
             })
         };
         if let Some(sid) = &mcp_session {
