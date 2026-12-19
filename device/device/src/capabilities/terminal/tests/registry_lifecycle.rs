@@ -97,6 +97,57 @@ async fn close_with_txn_without_a_transaction_returns_none_and_writes_no_audit()
 }
 
 #[tokio::test]
+async fn idle_sweep_spares_operator_held_sessions() {
+    let limits = Limits {
+        idle_timeout_ms: 50,
+        ..Limits::default()
+    };
+    let fixture = Fixture::with_limits("terminal-sweep-panel", limits);
+    let held = fixture
+        .registry
+        .create(
+            holder(),
+            None,
+            CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the held session opens");
+    // A handed-over task's terminal session is held by the operator (`panel`).
+    assert!(fixture.registry.set_holder(&held, &Holder::panel()));
+    let idle = fixture
+        .registry
+        .create(
+            holder(),
+            None,
+            CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the idle AI session opens");
+    fixture.advance(50);
+
+    fixture.registry.sweep_idle().await;
+
+    let live: Vec<SessionId> = fixture
+        .registry
+        .list()
+        .into_iter()
+        .map(|session| session.id)
+        .collect();
+    assert!(
+        live.contains(&held),
+        "an operator-held session is not idle-swept"
+    );
+    assert!(
+        !live.contains(&idle),
+        "an idle AI session is still swept"
+    );
+}
+
+#[tokio::test]
 async fn idle_sweep_aborts_the_expired_session_transaction_once() {
     let limits = Limits {
         idle_timeout_ms: 50,

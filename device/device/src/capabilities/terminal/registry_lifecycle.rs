@@ -349,7 +349,15 @@ impl PtyRegistry {
             let ids: Vec<SessionId> = sessions
                 .iter()
                 .filter(|(_, session)| {
-                    now.saturating_sub(session.last_active_ms) >= self.limits.idle_timeout_ms
+                    // Sessions the operator holds (a handed-over task's terminals, or pages the
+                    // operator opened) are not idle AI work: the sweeper must not close them
+                    // while the operator owns them.
+                    let operator_held = matches!(
+                        session.holder.kind,
+                        summrise_core::HolderKind::Panel | summrise_core::HolderKind::Console
+                    );
+                    !operator_held
+                        && now.saturating_sub(session.last_active_ms) >= self.limits.idle_timeout_ms
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
