@@ -83,6 +83,18 @@ pub(super) struct LiveState {
     /// False only when a durable `load` failed or a later write failed. `new()` is not broken:
     /// its in-memory-only mode is an intentional test seam, not an unavailable store.
     pub(super) store_ok: bool,
+    /// Bumped on every accept, state change, output append and removal so an observer can park on
+    /// the watch instead of polling the store.
+    pub(super) changes: tokio::sync::watch::Sender<u64>,
+}
+
+/// One read-only observation of a live run: its confirmed state and the newest output tail.
+#[derive(Clone, Debug)]
+pub(crate) struct RunObserve {
+    pub(crate) state: &'static str,
+    pub(crate) tail: String,
+    pub(crate) total_bytes: u64,
+    pub(crate) truncated: bool,
 }
 
 /// A bounded live-run store with an optional durable key ledger. The entries are

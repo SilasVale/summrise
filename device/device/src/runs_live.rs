@@ -19,7 +19,7 @@ mod store;
 
 pub(crate) use page::{StatusPage, LIVE_MAX_OUTPUT_BYTES, LIVE_MAX_STATUS_PAGE};
 use state::{now_ms, LiveState};
-pub(crate) use state::{LiveRun, LiveRuns, RunState};
+pub(crate) use state::{LiveRun, LiveRuns, RunObserve, RunState};
 
 /// The most live runs retained per boot. Beyond this the oldest accepted run is evicted first.
 pub(crate) const LIVE_MAX_RUNS: usize = 64;

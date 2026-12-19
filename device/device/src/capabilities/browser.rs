@@ -96,7 +96,7 @@ mod types;
 
 use broker::BrokerSupervisor;
 pub use broker::{BrowseHealth, BrowseMode};
-use cast::{now_unix_ms, run_cast, CAST_POLL_MS, CAST_WAIT_MS};
+use cast::{now_unix_ms, run_cast, CAST_WAIT_MS};
 use cdp::{commit_of, event_name, navigation_error, wait_for_ready_state, CdpClient, Commit};
 pub use chrome::discover_chrome;
 #[cfg(test)]
@@ -112,6 +112,7 @@ use page::Browser;
 #[cfg(test)]
 pub use registry::TargetOwner;
 pub use registry::{BrowserRegistry, TargetError, TargetScope};
+pub(crate) use registry::CastObservation;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{chrome_or_skip, launch_gate};
 #[cfg(test)]

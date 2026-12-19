@@ -73,6 +73,10 @@ pub(crate) struct AppState {
     /// its pair of `call.*` events goes here too: without it the person standing at the machine
     /// would be the one actor whose work the journal cannot show.
     pub(super) bus: Option<Arc<summrise_bus::Bus>>,
+    /// The live-run store (the same one `runs.*` tools use), read-only for observation frames.
+    pub(super) runs: Arc<capabilities::runs::Runs>,
+    /// The process-wide read-only observation lease registry (8 connections, 4 per task).
+    pub(super) observe: Arc<crate::observe::ObservationHub>,
     /// The mesh session's shared dial handle, cloned from the slot `http::serve` publishes. The
     /// group client dials the group host's peer id on it (never a second mesh session under this
     /// device's identity); an empty slot means this process has no mesh link to dial with.

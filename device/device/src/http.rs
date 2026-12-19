@@ -49,6 +49,7 @@ mod local_entry;
 mod local_mcp;
 #[cfg(test)]
 mod loopback;
+mod observe;
 mod operator;
 mod panel_audit;
 mod panel_aux;
@@ -74,6 +75,7 @@ mod txn_facts;
 use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
 use local_mcp::local_mcp_call;
+use observe::local_observe;
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
 pub(crate) use panel_audit::panel_call_end;
@@ -549,7 +551,7 @@ mod tests {
         }
 
         /// The same router with an event journal attached, for the tests that read its pair back.
-        fn app_with_bus(&self, bus: Option<Arc<summrise_bus::Bus>>) -> Router {
+        pub(crate) fn app_with_bus(&self, bus: Option<Arc<summrise_bus::Bus>>) -> Router {
             router::test_gate_compat(
                 router::router_with(
                     &self.config,
@@ -775,6 +777,11 @@ mod tests {
                         &self.fixture.config.install,
                     )),
                     txns: self.txns.clone(),
+                    runs: Arc::new(capabilities::runs::Runs::new(
+                        &self.fixture.config.data,
+                        &self.fixture.config.files_root,
+                    )),
+                    observe: Arc::new(crate::observe::ObservationHub::new()),
                     baselines: Arc::new(Baselines::new()),
                     group_dial: crate::mesh::DialSlot::new(),
                     bus: None,
@@ -2254,6 +2261,11 @@ mod tests {
                         &fixture.config.install,
                     )),
                     txns: Arc::new(crate::txns::TxnRegistry::new("close-panel")),
+                    runs: Arc::new(capabilities::runs::Runs::new(
+                        &fixture.config.data,
+                        &fixture.config.files_root,
+                    )),
+                    observe: Arc::new(crate::observe::ObservationHub::new()),
                     baselines: Arc::new(Baselines::new()),
                     group_dial: crate::mesh::DialSlot::new(),
                     bus: None,

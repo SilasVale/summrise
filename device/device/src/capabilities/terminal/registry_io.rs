@@ -217,6 +217,68 @@ impl PtyRegistry {
         Ok(screen_text(&bytes, lines))
     }
 
+    /// The live session's output handle for a read-only observer: unlike [`Self::output_handle`]
+    /// it never refreshes the idle clock, so observing a screen is not activity.
+    fn observe_output_handle(&self, id: &SessionId) -> Result<Arc<Mutex<Output>>, PtyError> {
+        let sessions = lock(&self.sessions);
+        let session = sessions.get(id).ok_or_else(|| unknown(id))?;
+        Ok(Arc::clone(&session.output))
+    }
+
+    /// Read-only screen text for an observer: the newest `lines` lines of the ring, cut to the
+    /// newest `max_bytes` bytes on a character boundary. Never refreshes the idle clock and never
+    /// counts as activity. Answers `(text, total_bytes_seen, truncated)`.
+    pub(crate) fn observe_screen(
+        &self,
+        id: &SessionId,
+        lines: usize,
+        max_bytes: usize,
+    ) -> Result<(String, u64, bool), PtyError> {
+        let output = self.observe_output_handle(id)?;
+        let (bytes, total) = {
+            let output = lock(&output);
+            (output.ring.snapshot(), output.ring.total())
+        };
+        let text = screen_text(&bytes, lines);
+        let (text, truncated) = tail_on_char_boundary(&text, max_bytes);
+        Ok((text, total, truncated))
+    }
+
+    /// Park a read-only observer until new output arrives on `id` or `wait` elapses. `seen` is the
+    /// ring's total bytes when the observer last looked; answers the current total (equal to
+    /// `seen` on a quiet timeout). Never refreshes the idle clock and never counts as activity.
+    pub(crate) async fn observe_wait(
+        &self,
+        id: &SessionId,
+        seen: u64,
+        wait: std::time::Duration,
+    ) -> Result<u64, PtyError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let (total, notify) = {
+                let output = self.observe_output_handle(id)?;
+                let output = lock(&output);
+                (output.ring.total(), Arc::clone(&output.notify))
+            };
+            if total != seen {
+                return Ok(total);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(total);
+            }
+            tokio::select! {
+                _ = notify.notified() => {}
+                _ = tokio::time::sleep(remaining) => return Ok(total),
+            }
+        }
+    }
+
+    /// Whether `id` is still live in the registry.
+    pub(crate) fn observe_alive(&self, id: &SessionId) -> bool {
+        lock(&self.sessions).contains_key(id)
+    }
+
     /// Resize the terminal; a local shell receives `SIGWINCH` and reflows, an SSH shell gets a
     /// window-change request. A serial line has no window, so its resize is a successful no-op.
     ///
@@ -261,4 +323,16 @@ impl PtyRegistry {
         }
         Ok(())
     }
+}
+
+/// Cut `text` to at most `max_bytes` bytes, keeping the newest tail on a character boundary.
+fn tail_on_char_boundary(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), false);
+    }
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    (text[start..].to_owned(), true)
 }

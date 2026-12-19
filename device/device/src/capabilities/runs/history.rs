@@ -59,6 +59,22 @@ impl Runs {
         self.live.page(id, cursor)
     }
 
+    /// Read-only observation of one live run for the page's observation stream: the confirmed
+    /// state and the newest `max_tail` bytes of retained output. Never starts, waits on or mutates
+    /// a run, and never reads the history file.
+    pub(crate) fn observe_run(
+        &self,
+        id: &str,
+        max_tail: usize,
+    ) -> Option<crate::runs_live::RunObserve> {
+        self.live.observe(id, max_tail)
+    }
+
+    /// A change watch for the live-run store (accepts, output appends, state changes, removals).
+    pub(crate) fn observe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.live.changes()
+    }
+
     /// Append one row, rotating a full current file out of the way first.
     pub(super) fn append(&self, record: &Record) -> Result<(), RunsError> {
         let _history = lock(&self.history_lock);

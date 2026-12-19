@@ -178,10 +178,27 @@ pub(super) fn router_with_browser(
         terminal,
         browser: Arc::clone(&browser),
         txns: Arc::clone(&txns),
+        runs: Arc::clone(&runs),
+        observe: Arc::new(crate::observe::ObservationHub::new()),
         baselines,
         bus,
         group_dial,
     };
+    // The process-level mesh/shutdown hooks (group `observe.follow`, `observe.tasks`, device
+    // shutdown) read the observation dependencies through this handle; in production one device
+    // process builds one router.
+    crate::observe::install_deps(Arc::new(crate::observe::ObserveDeps {
+        device_id: state.operator.device_id().to_owned(),
+        audit: state.audit.clone(),
+        bus: state.bus.clone(),
+        txns: state.txns.clone(),
+        terminal: state.terminal.clone(),
+        browser: state.browser.clone(),
+        operator: state.operator.clone(),
+        runs: state.runs.clone(),
+        calls: state.calls.clone(),
+        hub: state.observe.clone(),
+    }));
 
     // `/mcp` is the same secret as `/api/state`: the gate runs before the MCP service sees the
     // request, so an unauthenticated caller cannot even start a handshake. The body limit is inside
@@ -250,6 +267,9 @@ pub(super) fn router_with_browser(
             "/api/local/operator/tasks/:id/end",
             post(operator::operator_end),
         )
+        // Read-only observation: source-driven SSE frames for one task (and optional session),
+        // loopback + same-origin local page only. No input/decision/control route exists here.
+        .route("/api/local/observe", get(local_observe))
         // This boot's journal window (local scope: this device's rows only).
         .route("/journal/read", get(journal_read_api))
         // The live activity journal, self scope (S3b): SSE in the page's preserved wire.

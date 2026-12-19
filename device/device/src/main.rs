@@ -41,6 +41,7 @@ mod lock;
 mod mcp;
 mod mesh;
 mod node;
+mod observe;
 mod operator;
 mod ops_console;
 mod panel;

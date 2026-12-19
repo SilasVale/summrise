@@ -196,6 +196,9 @@ pub async fn serve(
     .with_graceful_shutdown(shutdown_signal())
     .await;
 
+    // Observation leases end with the server (`observe.end` reason `server_stop`).
+    crate::observe::shutdown_installed();
+
     // The browser belongs to the app: close its pages (a page releases its own Web Serial handle on
     // teardown) and then kill its tree, before `main` returns and the process exits. On the abrupt
     // paths this call never runs, and the process-group / job-object ownership is what still ends

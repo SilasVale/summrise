@@ -19,6 +19,7 @@ pub(super) async fn run_cast(
     latest: Arc<std::sync::Mutex<Option<CastFrame>>>,
     stop: Arc<tokio::sync::Notify>,
     asked_at_ms: Arc<AtomicU64>,
+    notify: Arc<tokio::sync::Notify>,
 ) {
     let Ok(mut client) = CdpClient::connect(&url).await else {
         return;
@@ -63,6 +64,7 @@ pub(super) async fn run_cast(
                 *latest
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
+                notify.notify_one();
             }
             let session = message["params"]["sessionId"].as_i64().unwrap_or(0);
             if client
@@ -86,6 +88,7 @@ pub(super) async fn run_cast(
                         *latest
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
+                        notify.notify_one();
                     }
                     let session = message["params"]["sessionId"].as_i64().unwrap_or(0);
                     // The ack keeps Chrome sending; a failed one ends the stream below.

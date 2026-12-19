@@ -12,8 +12,8 @@ use crate::runs_dedupe::{key_digest, request_digest, DedupeLog, DedupeRow, DEDUP
 
 use super::page::build_page;
 use super::{
-    now_ms, AcceptOutcome, LiveRun, LiveRuns, LiveState, RunState, StatusPage, LIVE_MAX_KEY_BYTES,
-    LIVE_MAX_OUTPUT_BYTES, LIVE_MAX_RUNS, LIVE_MAX_STATUS_PAGE,
+    now_ms, AcceptOutcome, LiveRun, LiveRuns, LiveState, RunObserve, RunState, StatusPage,
+    LIVE_MAX_KEY_BYTES, LIVE_MAX_OUTPUT_BYTES, LIVE_MAX_RUNS, LIVE_MAX_STATUS_PAGE,
 };
 
 impl LiveRuns {
@@ -25,6 +25,7 @@ impl LiveRuns {
                 runs: VecDeque::new(),
                 log: None,
                 store_ok: true,
+                changes: tokio::sync::watch::channel(0u64).0,
             }),
         }
     }
@@ -43,6 +44,7 @@ impl LiveRuns {
                 runs: VecDeque::new(),
                 log,
                 store_ok,
+                changes: tokio::sync::watch::channel(0u64).0,
             }),
         }
     }
@@ -132,6 +134,7 @@ impl LiveRuns {
         while state.runs.len() > LIVE_MAX_RUNS {
             state.runs.pop_front();
         }
+        let _ = state.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
         AcceptOutcome::New(id.to_owned())
     }
 
@@ -152,6 +155,7 @@ impl LiveRuns {
             if let (Some(key), Some(log)) = (key.as_deref(), state.log.as_mut()) {
                 let _ = log.forget(key);
             }
+            let _ = state.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
             true
         } else {
             false
@@ -167,6 +171,7 @@ impl LiveRuns {
             if state.is_confirmed_terminal() && run.finished_at_ms.is_none() {
                 run.finished_at_ms = Some(now_ms());
             }
+            let _ = guard.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
         }
     }
 
@@ -192,6 +197,7 @@ impl LiveRuns {
                 run.output_truncated = true;
             }
             debug_assert!(run.output.len() <= cap);
+            let _ = guard.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
         }
     }
 
@@ -202,6 +208,32 @@ impl LiveRuns {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let run = guard.runs.iter().find(|run| run.id == id)?;
         Some(build_page(run, cursor, LIVE_MAX_STATUS_PAGE))
+    }
+
+    /// A watch that wakes whenever any live run is accepted, appended, advanced or removed. The
+    /// observer re-reads its own runs on wake; this is a change signal, not a poll.
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .changes
+            .subscribe()
+    }
+
+    /// One read-only observation of a live run: its confirmed state and the newest `max_tail`
+    /// bytes of retained output. Never mutates the run or the store.
+    pub(crate) fn observe(&self, id: &str, max_tail: usize) -> Option<RunObserve> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let run = guard.runs.iter().find(|run| run.id == id)?;
+        let total = run.output_base.saturating_add(run.output.len() as u64);
+        let cut = run.output.len().saturating_sub(max_tail);
+        let tail = String::from_utf8_lossy(&run.output[cut..]).into_owned();
+        Some(RunObserve {
+            state: run.state.as_str(),
+            tail,
+            total_bytes: total,
+            truncated: run.output_truncated || cut > 0 || run.output_base > 0,
+        })
     }
 }
 
