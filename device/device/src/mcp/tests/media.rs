@@ -814,9 +814,9 @@ async fn browser_eval_caps_default_value_and_explicit_max_bytes_retrieves_more()
     let expression = "\"x\".repeat(200000)";
 
     let first = client
-        .call_raw(
+        .call(
             "browser.eval",
-            json!({ "target": target, "expression": expression, "txn": txn }),
+            json!({ "target": target, "expression": expression }),
         )
         .await;
     assert_eq!(first["result"]["isError"], false, "{first}");
@@ -835,13 +835,12 @@ async fn browser_eval_caps_default_value_and_explicit_max_bytes_retrieves_more()
     );
 
     let more = client
-        .call_raw(
+        .call(
             "browser.eval",
             json!({
                 "target": target,
                 "expression": expression,
                 "max_bytes": 200_000,
-                "txn": txn,
             }),
         )
         .await;
@@ -856,31 +855,305 @@ async fn browser_eval_caps_default_value_and_explicit_max_bytes_retrieves_more()
     assert!(body.get("next").is_none(), "{body}");
 
     let over = client
-        .call_raw(
+        .call(
             "browser.eval",
             json!({
                 "target": target,
                 "expression": expression,
                 "max_bytes": 1_048_577,
-                "txn": txn,
             }),
         )
         .await;
     assert_eq!(over["error"]["code"], -32602, "{over}");
     let zero = client
-        .call_raw(
+        .call(
             "browser.eval",
             json!({
                 "target": target,
                 "expression": expression,
                 "max_bytes": 0,
-                "txn": txn,
             }),
         )
         .await;
     assert_eq!(zero["error"]["code"], -32602, "{zero}");
     let closed = client
-        .call_raw("browser.close", json!({ "target": target, "txn": txn }))
+        .call("browser.close", json!({ "target": target }))
         .await;
     assert_eq!(closed["result"]["isError"], false, "{closed}");
+    let stopped = client.call("browser.shutdown", json!({})).await;
+    assert_eq!(stopped["result"]["isError"], false, "{stopped}");
+}
+
+/// A page filled with incompressible noise: its PNG screenshot is over a megabyte, above the
+/// 512 KiB default cap and under the `full: true` cap of 8 MiB. It is sized to the viewport so
+/// the capture dimensions are predictable across headless window decorations.
+#[cfg(target_os = "linux")]
+fn noisy_canvas_page() -> String {
+    let html = r#"<!doctype html><html><head><meta charset="utf-8"><title>MEDIA_SCREENSHOT</title></head>
+<body style="margin:0;background:white"><canvas id="c" style="display:block"></canvas>
+<script>
+const canvas = document.getElementById('c');
+canvas.width = innerWidth;
+canvas.height = Math.max(0, innerHeight - 100);
+const context = canvas.getContext('2d');
+const pixels = context.createImageData(canvas.width, canvas.height);
+let state = 0x12345678;
+for (let i = 0; i < pixels.data.length; i += 4) {
+  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+  pixels.data[i] = state & 255;
+  pixels.data[i + 1] = (state >>> 8) & 255;
+  pixels.data[i + 2] = (state >>> 16) & 255;
+  pixels.data[i + 3] = 255;
+}
+context.putImageData(pixels, 0, 0);
+</script></body></html>"#;
+    format!("data:text/html;base64,{}", BASE64.encode(html.as_bytes()))
+}
+
+/// Real Chrome: a screenshot over the default cap is scaled inside 512 KiB / 1280 px and points
+/// at `full: true`; `full` retrieves the original; `format: "json"` is the non-vision fallback.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn browser_screenshot_over_the_default_cap_scales_and_full_retrieves_the_original() {
+    if browser::chrome_or_skip().is_none() {
+        return;
+    }
+    let _gate = browser::launch_gate().await;
+    let device = start("mcp-media-screenshot").await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let created = client
+        .call(
+            "terminal.create",
+            json!({ "kind": "pty", "shell": "/bin/cat" }),
+        )
+        .await;
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    let session = json_of(&created)["id"]
+        .as_str()
+        .expect("session")
+        .to_owned();
+    let begun = client
+        .call_raw(
+            "txn.begin",
+            json!({ "session": session, "purpose": "capture a noisy page" }),
+        )
+        .await;
+    let txn = txn_id_of(&begun);
+    let opened = client
+        .call_raw(
+            "browser.open",
+            json!({ "url": noisy_canvas_page(), "txn": txn }),
+        )
+        .await;
+    assert_eq!(opened["result"]["isError"], false, "{opened}");
+    let target = json_of(&opened)["target"]
+        .as_str()
+        .expect("target")
+        .to_owned();
+    // Headless Chrome's viewport is not the whole window (a small amount is decoration), so
+    // learn the viewport from the page before predicting the capture's original dimensions.
+    let viewport = client
+        .call(
+            "browser.eval",
+            json!({
+                "target": target,
+                "expression": "innerWidth + 'x' + innerHeight",
+            }),
+        )
+        .await;
+    assert_eq!(viewport["result"]["isError"], false, "{viewport}");
+    let viewport = json_of(&viewport);
+    let viewport = viewport["value"]
+        .as_str()
+        .expect("a viewport string")
+        .split_once('x')
+        .map(|(width, height)| {
+            (
+                width.parse::<u64>().expect("viewport width"),
+                height.parse::<u64>().expect("viewport height"),
+            )
+        })
+        .expect("viewport as WIDTHxHEIGHT");
+    assert!(
+        viewport.0 <= 1280 && viewport.1 >= 400,
+        "a desktop-sized viewport: {viewport:?}"
+    );
+    let original_width = viewport.0;
+    let original_height = viewport.1;
+
+    // Default: 1280x800 noise exceeds 512 KiB, so the answer is an image block and a metadata
+    // block that names the original, marks the answer scaled/truncated, and offers `full: true`.
+    let captured = client
+        .call("browser.screenshot", json!({ "target": target }))
+        .await;
+    assert_eq!(captured["result"]["isError"], false, "{captured}");
+    let content = captured["result"]["content"]
+        .as_array()
+        .expect("the screenshot content is an array");
+    assert_eq!(content.len(), 2, "image block plus metadata: {captured}");
+    assert_eq!(content[0]["type"], "image", "{captured}");
+    assert_eq!(content[0]["mimeType"], "image/png", "{captured}");
+    let default_png = BASE64
+        .decode(content[0]["data"].as_str().expect("base64 image"))
+        .expect("the image block is base64 PNG");
+    let metadata: Value = serde_json::from_str(content[1]["text"].as_str().expect("metadata text"))
+        .expect("metadata is JSON");
+    assert_eq!(metadata["mime"], "image/png", "{metadata}");
+    assert_eq!(metadata["full"], false, "{metadata}");
+    assert_eq!(
+        metadata["scaled"], true,
+        "noise exceeds the 512 KiB cap: {metadata}"
+    );
+    assert_eq!(metadata["truncated"], true, "{metadata}");
+    assert!(
+        metadata["bytes"].as_u64().expect("bytes") <= 512 * 1024,
+        "the default answer is bounded by 512 KiB: {metadata}"
+    );
+    assert_eq!(
+        metadata["bytes"].as_u64().map(|bytes| bytes as usize),
+        Some(default_png.len()),
+        "bytes is the encoded PNG's length: {metadata}"
+    );
+    let dimensions = png_dimensions(&default_png);
+    assert_eq!(metadata["width"], dimensions.0, "{metadata}");
+    assert_eq!(metadata["height"], dimensions.1, "{metadata}");
+    assert!(
+        dimensions.0 <= 1280 && dimensions.1 <= 1280,
+        "the default image is dimension-bounded: {}x{}",
+        dimensions.0,
+        dimensions.1
+    );
+    assert_eq!(metadata["original"]["width"], original_width, "{metadata}");
+    assert_eq!(
+        metadata["original"]["height"], original_height,
+        "{metadata}"
+    );
+    assert!(
+        metadata["original"]["bytes"]
+            .as_u64()
+            .expect("original bytes")
+            > 512 * 1024,
+        "the original capture is over the default cap: {metadata}"
+    );
+    assert_eq!(
+        metadata["next"],
+        json!({
+            "tool": "browser.screenshot",
+            "arguments": { "target": target, "full": true },
+        }),
+        "the default answer points at full: true"
+    );
+
+    // `full: true` opts into the original capture: under 8 MiB and 4096 px it is not scaled,
+    // and it is larger than the default page.
+    let full = client
+        .call(
+            "browser.screenshot",
+            json!({ "target": target, "full": true }),
+        )
+        .await;
+    assert_eq!(full["result"]["isError"], false, "{full}");
+    let full_content = full["result"]["content"]
+        .as_array()
+        .expect("the full content is an array");
+    assert_eq!(full_content[0]["type"], "image", "{full}");
+    let full_png = BASE64
+        .decode(full_content[0]["data"].as_str().expect("base64 image"))
+        .expect("the full image is base64 PNG");
+    let full_metadata: Value =
+        serde_json::from_str(full_content[1]["text"].as_str().expect("metadata text"))
+            .expect("full metadata is JSON");
+    assert_eq!(full_metadata["full"], true, "{full_metadata}");
+    assert_eq!(
+        full_metadata["scaled"], false,
+        "viewport-sized noise fits the 8 MiB / 4096 px full cap: {full_metadata}"
+    );
+    assert_eq!(full_metadata["truncated"], false, "{full_metadata}");
+    assert_eq!(full_metadata["next"], Value::Null, "{full_metadata}");
+    assert_eq!(
+        png_dimensions(&full_png),
+        (original_width as u32, original_height as u32)
+    );
+    assert_eq!(
+        full_metadata["bytes"].as_u64().map(|bytes| bytes as usize),
+        Some(full_png.len()),
+        "{full_metadata}"
+    );
+    assert!(
+        full_png.len() > default_png.len() && full_png.len() > 512 * 1024,
+        "full retrieves the larger capture: full={} default={}",
+        full_png.len(),
+        default_png.len()
+    );
+
+    // `format: "json"` is the non-vision fallback for the same default capture: one text block
+    // with the base64 in JSON and a next hint that keeps the fallback format.
+    let fallback = client
+        .call(
+            "browser.screenshot",
+            json!({ "target": target, "format": "json" }),
+        )
+        .await;
+    assert_eq!(fallback["result"]["isError"], false, "{fallback}");
+    let fallback_content = fallback["result"]["content"]
+        .as_array()
+        .expect("fallback content");
+    assert_eq!(fallback_content.len(), 1, "one text block: {fallback}");
+    assert_eq!(fallback_content[0]["type"], "text", "{fallback}");
+    let body: Value =
+        serde_json::from_str(fallback_content[0]["text"].as_str().expect("JSON text"))
+            .expect("the fallback is JSON");
+    assert_eq!(body["format"], "png", "{body}");
+    assert_eq!(body["mime"], "image/png", "{body}");
+    assert_eq!(body["scaled"], true, "{body}");
+    assert_eq!(body["truncated"], true, "{body}");
+    assert_eq!(
+        body["next"],
+        json!({
+            "tool": "browser.screenshot",
+            "arguments": { "target": target, "format": "json", "full": true },
+        }),
+        "the fallback keeps format json in its next hint"
+    );
+    assert_eq!(
+        BASE64
+            .decode(body["data"].as_str().expect("base64 image"))
+            .expect("fallback image is base64 PNG"),
+        default_png,
+        "the fallback carries the same default image bytes as the image block"
+    );
+
+    let closed = client
+        .call("browser.close", json!({ "target": target }))
+        .await;
+    assert_eq!(closed["result"]["isError"], false, "{closed}");
+    let stopped = client.call("browser.shutdown", json!({})).await;
+    assert_eq!(stopped["result"]["isError"], false, "{stopped}");
+}
+
+/// On a box with no per-user helper, `screen.capture` is an honest refusal, never a picture.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn screen_capture_refuses_honestly_when_no_helper_is_running() {
+    let device = start("mcp-media-screen-absent").await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let refused = client.call("screen.capture", json!({})).await;
+    assert_eq!(
+        refused["result"]["isError"], true,
+        "no helper is a refusal, not a picture: {refused}"
+    );
+    let message = text_of(&refused);
+    assert!(
+        message.contains("screen.capture: no per-user helper is running on this device"),
+        "the refusal names the tool and the missing helper: {message}"
+    );
+    let content = refused["result"]["content"]
+        .as_array()
+        .expect("a refusal still carries content");
+    assert!(
+        content.iter().all(|block| block["type"] != "image"),
+        "a refusal never carries an image block: {refused}"
+    );
 }
