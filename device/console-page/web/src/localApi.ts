@@ -1405,3 +1405,9 @@ export async function readLocalToolList(fetchFn: FetchLike = defaultFetch): Prom
   }
   return entries;
 }
+
+// AI-operations page reads/actions and pure model (design/page.md §4): re-exported so the page's
+// existing localApi import surface stays one module; the implementations live in `local/`.
+export * from "./local/operatorApi";
+export * from "./local/localAiModel";
+export * from "./local/observeApi";

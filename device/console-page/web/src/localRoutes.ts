@@ -56,6 +56,12 @@ export const ONBOARDED_KEY = "summrise.local.onboarded";
 export const REMEMBERED_ROUTE_KEY = "summrise.local.route";
 export const CACHED_GROUP_KEY = "summrise.local.group";
 /**
+ * The selected AI task id (design/page.md §1.2, §3.1): page state, not an address. `null` (key
+ * absent) means no task is selected; the page falls back to the newest running/handed-over task on
+ * boot. No task deep link — the address still records a position only.
+ */
+export const SELECTED_TASK_KEY = "summrise.local.task";
+/**
  * The hostless status cache (slice 4 §1.5), under its own key: a 2.2.0 host-shaped cache entry
  * must never be replayed as a hostless state, and the two shapes do not share a parser.
  */
@@ -211,6 +217,21 @@ export function readRememberedRoute(): string | null {
 
 export function writeRememberedRoute(hash: string): void {
   writeStorage(REMEMBERED_ROUTE_KEY, hash);
+}
+
+/** Read the selected task id, or null when absent/corrupt (never throws off a blocked store). */
+export function readSelectedTaskId(): string | null {
+  const raw = readStorage(SELECTED_TASK_KEY);
+  if (raw === null) return null;
+  const id = raw.trim();
+  if (id === "" || id.length > 128 || /[\u0000-\u001f\u007f]/.test(id)) return null;
+  return id;
+}
+
+/** Persist the selected task id (`null` clears it). */
+export function writeSelectedTaskId(id: string | null): void {
+  const clean = id === null ? "" : id.trim();
+  writeStorage(SELECTED_TASK_KEY, clean === "" || clean.length > 128 ? null : clean);
 }
 
 export function readCachedGroup(): unknown | null {

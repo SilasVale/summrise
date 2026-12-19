@@ -3,6 +3,7 @@ import {
   deviceLine,
   openLiveActivity,
   runningAt,
+  type LiveHandlers,
   type LiveLine,
   type StartedCall
 } from "./liveActivity";
@@ -10,6 +11,10 @@ import { sameJson } from "./sameJson";
 
 /** How many lines the page keeps: the hub reads five, Activity filters a few hundred. */
 export const LIVE_LIMIT = 200;
+
+/** Additive observers of the same connection (design/page.md §3.1): the raw journal frame and the
+ * snapshot frame body. Passing them never opens a second stream and never changes the line list. */
+export type LiveExtras = Pick<LiveHandlers, "rawDevice" | "aiSnapshot">;
 
 export type LiveFeedState = {
   /** Newest first. */
@@ -60,7 +65,8 @@ export type LiveFeedState = {
 export function useLiveActivity(
   enabled: boolean,
   reread?: () => Promise<unknown>,
-  sessionKey: unknown = null
+  sessionKey: unknown = null,
+  extras?: LiveExtras
 ): LiveFeedState {
   // A replacement can stay enabled. Ownership masks the previous cache on the first render,
   // before cleanup/effects run, and also retires queued callbacks from its old transport.
@@ -78,6 +84,8 @@ export function useLiveActivity(
   // lag use the latest reader while the stream stays one connection.
   const rereadRef = useRef(reread);
   rereadRef.current = reread;
+  const extrasRef = useRef(extras);
+  extrasRef.current = extras;
 
   const retry = useCallback(() => {
     setState("connecting");
@@ -204,7 +212,15 @@ export function useLiveActivity(
       // A reconnect's snapshot replaces the list. A page drawing a fetched window and the stream
       // together has a hole between them until the window is reread; `recoveries` is what says a
       // reread is owed.
-      recovered: () => { if (current()) setRecoveries((value) => value + 1); }
+      recovered: () => { if (current()) setRecoveries((value) => value + 1); },
+      // Additive observers ride the same connection; a caller that passes neither sees exactly the
+      // old behaviour.
+      rawDevice: (device, event) => {
+        if (current()) extrasRef.current?.rawDevice?.(device, event);
+      },
+      aiSnapshot: (frame) => {
+        if (current()) extrasRef.current?.aiSnapshot?.(frame);
+      }
     });
     if (!feed) {
       setState("offline");

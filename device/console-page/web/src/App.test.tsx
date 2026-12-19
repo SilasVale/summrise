@@ -4592,18 +4592,17 @@ describe("Access is hub-only", () => {
     ).toEqual(["terminal", "screen", "files", "runs", "tools", "machine"]);
     expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Fleet" })).toBeNull();
-    // One current tab per navigation group: the rail destination and the workspace strip both
-    // carry aria-current="page" (no data-active fallback).
-    const workspace = screen.getByRole("navigation", { name: "Machine workspace" });
+    // The rail is the one Machine navigation group (the old in-page workspace strip is gone):
+    // exactly one aria-current="page" per group, and the stage holds the active tab body.
+    expect(screen.queryByRole("navigation", { name: "Machine workspace" })).toBeNull();
     const currentIn = (root: HTMLElement) =>
       within(root)
         .getAllByRole("button")
         .filter((button) => button.getAttribute("aria-current") === "page");
     expect(currentIn(rail)).toHaveLength(1);
-    expect(currentIn(workspace)).toHaveLength(1);
     expect(within(rail).getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
-    expect(within(workspace).getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
-    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+    expect(document.querySelector('[data-lf-stage] [data-lf-tab-body][data-lf-tab="terminal"]')).toBeTruthy();
 
     // None of the hub's reads ran: no fleet, tokens, audit, tools, health or workspace calls.
     for (const read of [

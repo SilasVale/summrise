@@ -345,6 +345,10 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
         data_dir: "/home/op/.summrise"
       });
     }
+    if (url === "/api/local/tasks") return reply(200, { tasks: [] });
+    if (url.startsWith("/api/local/tasks/")) return reply(404, { error: "task_unknown", message: "no such task" }, "Not Found");
+    if (url.startsWith("/api/local/approvals")) return reply(200, { pending: [], recent: [], limits: {}, revision: 1 });
+    if (url === "/api/local/operator/pause") return reply(200, { paused: true, revision: 2 });
     if (url.startsWith("/api/panel/ops")) return reply(200, { operations: [], missing_session: false, truncated: false });
     if (url.startsWith("/api/panel/txns")) return reply(200, { txns_working: 0, txns_max: 32, txns: [] });
     if (url.startsWith("/api/panel/")) return reply(200, {});
@@ -442,13 +446,36 @@ describe("the hostless page shell", () => {
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Local only");
     await waitFor(() => expect(document.querySelector('[data-lf-shell]')?.getAttribute("data-group-state")).toBe("local"));
-    const tabs = [...document.querySelectorAll("[data-lf-workspace-tab]")].map((entry) =>
-      entry.getAttribute("data-lf-workspace-tab")
+    // The rail is the only Machine navigation (the old in-page tab strip is gone); each group has
+    // exactly one aria-current and the window strip never claims it.
+    expect(document.querySelector("nav.lf-tabs")).toBeNull();
+    expect(document.querySelectorAll("[data-lf-workspace-tab]").length).toBe(0);
+    const tabs = [...document.querySelectorAll("aside.lf-rail nav[aria-label='Machine'] [data-lf-tab]")].map((entry) =>
+      entry.getAttribute("data-lf-tab")
     );
     expect(tabs).toEqual(["terminal", "screen", "files", "runs", "tools", "machine"]);
+    const current = [...document.querySelectorAll("aside.lf-rail [data-lf-tab][aria-current='page']")].map((entry) => entry.getAttribute("data-lf-tab"));
+    expect(current).toEqual(["terminal"]);
     expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(0);
+    // D shell: the brand lives in the topbar (before the breadcrumb), the ops sidebar shows the
+    // empty AI state only after the first successful task read, and the stage holds the tab body.
+    const brand = document.querySelector("[data-lf-topbar] .lf-brand");
+    expect(brand?.textContent).toContain("Summrise");
+    expect(document.querySelector("aside.lf-rail .lf-brand")).toBeNull();
+    expect(document.querySelector("[data-lf-topbar] [data-lf-breadcrumb]")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector("[data-lf-ai-empty]")?.textContent).toContain("当前没有 AI 任务"));
+    const ops = document.querySelector("[data-lf-ops]")!;
+    expect(ops.textContent).toContain("AI 操作");
+    expect(ops.textContent).toContain("查看接入方式");
+    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-stage] [data-lf-tab-body][data-lf-tab='terminal']")).toBeTruthy();
+    expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
     const footer = document.querySelector("[data-lf-rail-footer]")!.textContent ?? "";
     expect(footer).toContain("Not in a group");
+    // One bounded boot read of the task list; no AI action posts, no approvals read with no task.
+    expect(server.paths().filter((path) => path === "/api/local/tasks").length).toBe(1);
+    expect(server.paths()).not.toContain("/api/local/approvals");
+    expect(server.paths()).not.toContain("/api/local/operator/pause");
     expect(server.fleetCalls()).toBe(0);
     expect(server.paths()).not.toContain("/fleet");
   });
@@ -545,8 +572,8 @@ describe("the hostless page shell", () => {
     const banner = document.querySelector('[data-lf-banner="out-of-sync"]')!;
     expect(banner).toBeTruthy();
     expect(banner.textContent ?? "").toContain("2 pending changes");
-    // Local tabs keep working and the terminal still mounts.
-    expect(document.querySelector('[data-lf-workspace-tab="terminal"]')?.getAttribute("aria-current")).toBe("page");
+    // Local tabs keep working and the terminal still mounts; the rail marks the one current tab.
+    expect(document.querySelector('aside.lf-rail [data-lf-tab="terminal"]')?.getAttribute("aria-current")).toBe("page");
     const syncButton = document.querySelector('[data-lf-banner-action="sync"]') as HTMLButtonElement;
     expect(syncButton.textContent).toBe("Sync now");
     fireEvent.click(syncButton);
@@ -692,6 +719,7 @@ describe("the hostless page route table", () => {
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Local only");
     await waitFor(() => expect(window.location.hash).toBe("#machine/this/files"));
-    expect(document.querySelector('[data-lf-workspace-tab="files"]')?.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector('aside.lf-rail [data-lf-tab="files"]')?.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector('[data-lf-stage] [data-lf-tab-body][data-lf-tab="files"]')).toBeTruthy();
   });
 });

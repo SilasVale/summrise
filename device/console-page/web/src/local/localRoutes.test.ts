@@ -7,15 +7,18 @@ import {
   LOCAL_TABS,
   ONBOARDED_KEY,
   REMEMBERED_ROUTE_KEY,
+  SELECTED_TASK_KEY,
   bootHash,
   machineKey,
   readCachedGroup,
   readCachedHostlessStatus,
   readOnboarded,
   readRememberedRoute,
+  readSelectedTaskId,
   resolveHash,
   routeHash,
   writeCachedGroup,
+  writeSelectedTaskId,
   writeCachedHostlessStatus,
   writeOnboarded,
   writeRememberedRoute
@@ -190,5 +193,25 @@ describe("bootHash and the remembered route", () => {
     expect(localStorage.getItem(CACHED_GROUP_KEY)).toBeNull();
     localStorage.setItem(CACHED_GROUP_KEY, "{not json");
     expect(readCachedGroup()).toBeNull();
+  });
+
+  it("persists the selected AI task id as page state, rejecting corrupt values", () => {
+    expect(SELECTED_TASK_KEY).toBe("summrise.local.task");
+    expect(readSelectedTaskId()).toBeNull();
+    writeSelectedTaskId("task-0123456789abcdef-abcdef-1");
+    expect(localStorage.getItem(SELECTED_TASK_KEY)).toBe("task-0123456789abcdef-abcdef-1");
+    expect(readSelectedTaskId()).toBe("task-0123456789abcdef-abcdef-1");
+    writeSelectedTaskId(null);
+    expect(localStorage.getItem(SELECTED_TASK_KEY)).toBeNull();
+    expect(readSelectedTaskId()).toBeNull();
+    // Corrupt/control/oversized values are ignored rather than replayed as a task id.
+    localStorage.setItem(SELECTED_TASK_KEY, "  ");
+    expect(readSelectedTaskId()).toBeNull();
+    localStorage.setItem(SELECTED_TASK_KEY, "bad\u0007id");
+    expect(readSelectedTaskId()).toBeNull();
+    localStorage.setItem(SELECTED_TASK_KEY, "x".repeat(129));
+    expect(readSelectedTaskId()).toBeNull();
+    writeSelectedTaskId("  task-1  ");
+    expect(readSelectedTaskId()).toBe("task-1");
   });
 });

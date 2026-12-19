@@ -622,4 +622,43 @@ describe("the live activity stream", () => {
     expect(toneOf(plain)).toBe("ok");
     expect(outcomeOf(plain)).toBe("ok");
   });
+
+  it("calls rawDevice before the projected device handler and aiSnapshot for every snapshot frame", () => {
+    const source = new FakeSource("/events");
+    const order: string[] = [];
+    const rawDevice = vi.fn((_device: string, _event: DeviceEvent) => order.push("raw"));
+    const device = vi.fn((_device: string, _event: DeviceEvent) => order.push("device"));
+    const aiSnapshot = vi.fn();
+    const handlers = { snapshot: vi.fn(), activity: vi.fn(), lagged: vi.fn(), error: vi.fn(), rawDevice, device, aiSnapshot };
+    openLiveActivity(handlers, () => source);
+
+    // A snapshot frame reaches aiSnapshot before the line projection; a frame without AI fields is
+    // still delivered to the observer, which ignores whatever it does not know.
+    source.emit("snapshot", { lines: [line(1, "Read `a.txt`")], tasks: [] });
+    expect(aiSnapshot).toHaveBeenCalledWith({ lines: [line(1, "Read `a.txt`")], tasks: [] });
+    expect(handlers.snapshot).toHaveBeenCalledTimes(1);
+
+    // The raw journal event reaches rawDevice before the wasm projection: the event carries the
+    // task payload fields the rail projection drops (task_id/title), so the AI-ops reducer can
+    // read frames the session/call projection does not know about.
+    const started = { device_event: { device: "abc", event: { v: 1, plane: "control", seq: 3, ts: "2026-12-19T00:00:01.000Z", type: "task.started", payload: { task_id: "task-1", title: "T" } } } };
+    source.emit("device", started);
+    expect(rawDevice).toHaveBeenCalledTimes(1);
+    expect(device).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["raw", "device"]);
+    expect(rawDevice.mock.calls[0]![0]).toBe("abc");
+    const rawEvent = rawDevice.mock.calls[0]![1] as DeviceEvent;
+    expect(rawEvent.type).toBe("task.started");
+    expect((rawEvent.payload as unknown as Record<string, unknown>)).toMatchObject({ task_id: "task-1", title: "T" });
+    // The projected event the rail handler receives is the wasm projection (payload whitelisted).
+    expect((device.mock.calls[0]![1] as unknown as { payload: Record<string, unknown> }).payload.task_id).toBeUndefined();
+
+    // Unknown journal kinds never throw on either path: the raw observer sees the frame so the AI
+    // reducer can ignore kinds outside its closed set, and the rail keeps its generic row.
+    const unknown = { device_event: { device: "abc", event: { v: 1, plane: "control", seq: 4, ts: "2026-12-19T00:00:02.000Z", type: "some.future.kind", payload: { whatever: true } } } };
+    source.emit("device", unknown);
+    expect(rawDevice).toHaveBeenCalledTimes(2);
+    expect(handlers.device).toHaveBeenCalledTimes(2);
+    expect((rawDevice.mock.calls[1]![1] as DeviceEvent).type).toBe("some.future.kind");
+  });
 });

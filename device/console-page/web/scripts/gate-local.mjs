@@ -1088,6 +1088,17 @@ async function handleRequest(request, response, html, state) {
     return handleLocalMcp(entry, bodyText, response, state, reply);
   }
 
+  // --- local AI-ops reads (final UI): no AI task in the fixture; one bounded operator snapshot ---
+  if (method === 'GET' && pathname === '/api/local/tasks') {
+    return json(200, { tasks: [] });
+  }
+  if (method === 'GET' && pathname === '/api/local/operator') {
+    return json(200, { v: 1, revision: 1, operator_paused: false, paused_tasks: [], pending_approvals: 0, observe_connections: 0, tasks: [] });
+  }
+  if (method === 'GET' && pathname === '/api/local/approvals') {
+    return json(200, { pending: [], recent: [], limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 3_600_000 }, revision: 1 });
+  }
+
   // --- events SSE -----------------------------------------------------------------------------
   if (method === 'GET' && pathname === '/events') {
     entry.status = 200;
@@ -2007,21 +2018,38 @@ async function assertNarrowRailNames(page, label) {
   const before = page.viewportSize();
   await page.setViewportSize({ width: 760, height: 800 });
   await page.waitForTimeout(150);
-  const rail = await page.evaluate(() =>
-    [...document.querySelectorAll('aside.lf-rail button')]
-      .filter((el) => el.getClientRects().length > 0)
+  const narrow = await page.evaluate(() => {
+    const visible = (el) => el.getClientRects().length > 0;
+    const rail = [...document.querySelectorAll('aside.lf-rail [data-lf-tab], aside.lf-rail [data-lf-fleet]')]
+      .filter(visible)
       .map((el) => ({
-        key: el.getAttribute('data-lf-tab') ?? el.getAttribute('data-lf-fleet') ?? 'brand',
+        key: el.getAttribute('data-lf-tab') ?? el.getAttribute('data-lf-fleet'),
         text: (el.innerText || '').trim(),
         ariaLabel: el.getAttribute('aria-label'),
         title: el.getAttribute('title')
-      }))
-  );
+      }));
+    const brandEl = document.querySelector('[data-lf-topbar] [data-lf-brand]');
+    return {
+      rail,
+      railBrand: document.querySelector('aside.lf-rail .lf-brand') !== null,
+      brand: brandEl && visible(brandEl)
+        ? { ariaLabel: brandEl.getAttribute('aria-label'), title: brandEl.getAttribute('title'), inTopbar: brandEl.closest('[data-lf-topbar]') !== null }
+        : null,
+      topbar: document.querySelector('[data-lf-topbar]') !== null
+    };
+  });
   await page.setViewportSize(before);
-  const navButtons = rail.filter((entry) => entry.key !== 'brand');
-  assert(navButtons.length >= 6, `${label}: narrow rail lost its navigation buttons (${rail.length})`);
-  assert(navButtons.every((entry) => entry.text === ''), `${label}: narrow rail still shows its hidden labels: ${JSON.stringify(navButtons.filter((entry) => entry.text !== ''))}`);
-  for (const entry of rail) {
+  const navButtons = narrow.rail;
+  assert(narrow.topbar, `${label}: topbar missing at 760`);
+  assert(!narrow.railBrand, `${label}: brand is still mounted in the rail`);
+  assert(narrow.brand !== null && narrow.brand.inTopbar, `${label}: brand missing from the topbar at 760`);
+  assertEqual(narrow.brand.ariaLabel, 'Summrise', `${label}: topbar brand accessible label`);
+  assert(navButtons.length >= 6, `${label}: narrow rail lost its navigation buttons (${navButtons.length})`);
+  assert(
+    navButtons.every((entry) => entry.text === ''),
+    `${label}: narrow rail still shows its hidden labels: ${JSON.stringify(navButtons.filter((entry) => entry.text !== ''))}`
+  );
+  for (const entry of navButtons) {
     assert(entry.ariaLabel && entry.ariaLabel.trim() !== '', `${label}: narrow rail button "${entry.key}" has no aria-label`);
     assert(entry.title && entry.title.trim() !== '', `${label}: narrow rail button "${entry.key}" has no title`);
   }
@@ -2031,7 +2059,6 @@ async function assertNarrowRailNames(page, label) {
   if (fleet.length > 0) {
     assertEqual(fleet.map((entry) => entry.ariaLabel).join(','), FLEET_ORDER.map((p) => FLEET_LABELS[p]).join(','), `${label}: narrow rail Fleet labels`);
   }
-  assertEqual(rail.filter((entry) => entry.key === 'brand').map((entry) => entry.ariaLabel).join(','), 'Summrise', `${label}: narrow rail brand label`);
 }
 
 async function assertTabActive(page, tab, { title = 'This machine', machine = 'this' } = {}) {
@@ -2044,22 +2071,17 @@ async function assertTabActive(page, tab, { title = 'This machine', machine = 't
     const strip = document.querySelector('nav.lf-tabs');
     const current = (root) =>
       root ? [...root.querySelectorAll('[data-lf-tab]')].filter((el) => visible(el) && el.getAttribute('aria-current') === 'page').map((el) => el.getAttribute('data-lf-tab')) : [];
-    // The rail marks the destination with `aria-current="page"`; the in-page tab strip marks its
-    // own selection with `aria-current="page"` too. Exactly one tab is current in each navigation
-    // group (rail Machine nav: one; workspace tab strip: one) — no `data-active` fallback.
-    const currentStrip = (root) =>
-      root
-        ? [...root.querySelectorAll('[data-lf-workspace-tab]')]
-            .filter((el) => visible(el) && el.getAttribute('aria-current') === 'page')
-            .map((el) => el.getAttribute('data-lf-workspace-tab'))
-        : [];
+    // The rail is the one Machine navigation group in the final D shell: exactly one tab carries
+    // `aria-current="page"` there. The old in-page tab strip is gone; the window strip is a tablist
+    // and must never use aria-current. A task window stage still maps to its destination's rail tab.
     const railCurrent = current(machineNav);
-    const stripCurrent = currentStrip(strip);
+    const windowCurrent = [...document.querySelectorAll('[data-lf-window-tabs] [aria-current], [data-lf-window-tab][aria-current]')].filter(visible).length;
     const titleEl = document.querySelector('h1[data-lf-page-title], [data-lf-page-title]');
     const breadcrumb = document.querySelector('[data-lf-breadcrumb]');
     return {
       railCurrent,
-      stripCurrent,
+      stripPresent: strip !== null,
+      windowCurrent,
       titleTag: titleEl ? titleEl.tagName : null,
       title: titleEl ? (titleEl.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
       breadcrumb: breadcrumb ? (breadcrumb.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
@@ -2067,7 +2089,8 @@ async function assertTabActive(page, tab, { title = 'This machine', machine = 't
     };
   }, tab);
   assertEqual(stateInfo.railCurrent.join(','), tab, `rail Machine tab aria-current for ${tab}`);
-  assertEqual(stateInfo.stripCurrent.join(','), tab, `tab strip active tab for ${tab}`);
+  assertEqual(stateInfo.stripPresent, false, `removed workspace tab strip is mounted on ${tab}`);
+  assertEqual(stateInfo.windowCurrent, 0, `window tablist carries aria-current on ${tab}`);
   assertEqual(stateInfo.panelCurrent, 0, `Fleet button current while on machine tab ${tab}`);
   assertEqual(stateInfo.titleTag, 'H1', `one h1[data-lf-page-title] for ${tab}`);
   assertEqual(stateInfo.title, title, `page title for ${tab}`);
@@ -2101,8 +2124,8 @@ async function assertFleetActive(page, pageKey, { title = FLEET_LABELS[pageKey] 
   }, pageKey);
   assertEqual(stateInfo.fleetCurrent.join(','), pageKey, `Fleet nav aria-current for ${pageKey}`);
   assertEqual(stateInfo.machineCurrent.length, 0, `a Machine tab stays current on fleet page ${pageKey}`);
-  assertEqual(stateInfo.stripCurrent.length, 0, `workspace strip carries a current tab on fleet page ${pageKey}`);
-  assertEqual(stateInfo.stripPresent, false, `workspace strip is mounted on fleet page ${pageKey}`);
+  assertEqual(stateInfo.stripCurrent.length, 0, `removed workspace strip carries a current tab on fleet page ${pageKey}`);
+  assertEqual(stateInfo.stripPresent, false, `removed workspace strip is mounted on fleet page ${pageKey}`);
   assertEqual(stateInfo.titleTag, 'H1', `one h1[data-lf-page-title] for fleet ${pageKey}`);
   assertEqual(stateInfo.title, title, `fleet page title for ${pageKey}`);
   assert(
@@ -2326,10 +2349,12 @@ async function runLocalLeg(browser, html) {
         return el ? (el.textContent ?? '').replace(/\s+/g, ' ').trim() : null;
       };
       const avatar = document.querySelector('[data-lf-avatar]');
-      const selectorEl = document.querySelector('[data-lf-machine-selector]');
+      const selectorEl = [...document.querySelectorAll('[data-lf-machine-selector]')].find((el) => el.getClientRects().length > 0) ?? document.querySelector('[data-lf-machine-selector]');
       return {
         breadcrumb: text('[data-lf-breadcrumb]'),
         status: text('[data-lf-status]'),
+        brandInTopbar: Boolean(document.querySelector('[data-lf-topbar] [data-lf-brand]')),
+        brandInRail: Boolean(document.querySelector('aside.lf-rail .lf-brand')),
         avatarLabel: avatar ? avatar.getAttribute('aria-label') : null,
         selectorValue: selectorEl ? selectorEl.value : null,
         selectorLabel: selectorEl ? selectorEl.getAttribute('aria-label') : null,
@@ -2343,6 +2368,8 @@ async function runLocalLeg(browser, html) {
       `topbar breadcrumb is not "<machine> / Terminal": ${JSON.stringify(topbar.breadcrumb)}`
     );
     assert(topbar.status !== null && topbar.status.length > 0, 'topbar status pill is missing');
+    assertEqual(topbar.brandInTopbar, true, 'brand is in the topbar');
+    assertEqual(topbar.brandInRail, false, 'brand left the rail');
     assertEqual(topbar.avatarLabel, 'Account menu', 'avatar accessible label');
     assertEqual(topbar.selectorLabel, 'Machine', 'machine selector accessible label');
     assertEqual(topbar.selectorValue, 'this', 'machine selector value');
@@ -2355,17 +2382,36 @@ async function runLocalLeg(browser, html) {
     const tabs = await readTabs(page);
     assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'rail Machine tabs');
     assertEqual(tabs.railTabs.map((entry) => entry.label).join(','), TAB_ORDER.map((tab) => TAB_LABELS[tab]).join(','), 'rail Machine tab labels');
-    assertEqual(tabs.stripTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'tab strip Machine tabs');
-    assertEqual(tabs.stripTabs.map((entry) => entry.label).join(','), TAB_ORDER.map((tab) => TAB_LABELS[tab]).join(','), 'tab strip labels');
-    assertEqual(tabs.stripPresent, true, 'tab strip present');
-    evidence.shell = { chip, footer, breadcrumb: topbar.breadcrumb, status: topbar.status, selector: topbar.selectorOptions, railTabs: tabs.railTabs, stripTabs: tabs.stripTabs };
+    // D shell: the in-page tab strip is gone (the rail is the one Machine navigation group).
+    assertEqual(tabs.stripPresent, false, 'old in-page tab strip is not mounted');
+    assertEqual(tabs.stripTabs.length, 0, 'no [data-lf-workspace-tab] buttons remain');
+    // The workbench: AI-ops sidebar + stage inside the single machine workspace.
+    await waitForCondition(async () => (await bodyText(page)).includes('当前没有 AI 任务'), {
+      timeoutMs: wait(8_000),
+      interval: 150,
+      label: 'empty AI-ops state (当前没有 AI 任务)'
+    });
+    assertEqual(await page.locator('[data-lf-ai-empty]').count(), 1, 'empty AI-ops state mounted once');
+    assert((await bodyText(page)).includes('查看接入方式'), 'empty AI-ops state lacks 查看接入方式');
+    assertEqual(await page.locator('[data-lf-ops]').count(), 1, 'AI-ops sidebar mounted once');
+    assertEqual(await page.locator('[data-lf-stage]').count(), 1, 'display stage mounted once');
+    assertEqual(await page.locator('[data-lf-task-chip]').count(), 0, 'task chip with no task');
+    assertEqual(await page.locator('[data-lf-live-chip]').count(), 0, 'live chip with no task');
+    assertEqual(state.requests.filter((r) => r.method === 'GET' && r.path === '/api/local/tasks').length, 1, 'one bounded task list read on boot');
+    assertEqual(state.requests.filter((r) => r.method === 'GET' && r.path === '/api/local/operator').length, 1, 'one bounded operator snapshot read on boot');
+    assertEqual(state.requests.filter((r) => r.path.startsWith('/api/local/approvals')).length, 0, 'no approvals read while no task is selected');
+    assertEqual(state.requests.filter((r) => r.method === 'POST' && (r.path === '/api/local/operator/pause' || r.path.startsWith('/api/local/approvals'))).length, 0, 'no AI action POST with no task');
+    assertEqual(await page.locator('aside.lf-rail nav[aria-label="Machine"] [aria-current="page"]').count(), 1, 'one aria-current per rail Machine nav');
+    assertEqual(await page.locator('[data-lf-window-tabs]').count(), 0, 'no window strip without a task (tab mode)');
+    evidence.ai = { emptyState: '当前没有 AI 任务', taskReads: 1, operatorReads: 1, approvalsReads: 0 };
+    evidence.shell = { chip, footer, breadcrumb: topbar.breadcrumb, status: topbar.status, selector: topbar.selectorOptions, railTabs: tabs.railTabs, stripPresent: tabs.stripPresent };
     await assertNoFleetNav(page, 'local shell');
     await assertNoLoginWall(page, 'local shell');
     await assertNoReadingFleet(page);
     await assertSkipLink(page, 'local shell');
     await page.screenshot({ path: path.join(OUT, 'local-terminal.png') });
     evidence.screenshots.push(path.join(OUT, 'local-terminal.png'));
-    step('local shell: six Machine tabs in rail and strip, group chip "Local only", no Fleet nav');
+    step('local shell: D workbench — six Machine rail tabs (no strip), brand in topbar, AI-ops empty state + stage, group chip "Local only", no Fleet nav');
     await assertNarrowRailNames(page, 'local shell');
 
     // --- visit all six tabs -------------------------------------------------------------------
@@ -2613,7 +2659,7 @@ async function runGroupRemoteLeg(browser, html) {
       assert(localTerminalProbe, 'the local Terminal never probed terminal.list over /api/local/mcp');
       // The selector lists this machine and the other group machine; the other one is online in
       // this leg so its tabs may call tools.
-      await waitForCondition(async () => (await page.locator('[data-lf-machine-selector] option').allTextContents()).includes(OTHER_NAME), {
+      await waitForCondition(async () => (await page.locator('[data-lf-machine-selector]:visible').locator('option').allTextContents()).includes(OTHER_NAME), {
         timeoutMs: wait(10_000),
         interval: 150,
         label: 'other group machine in the machine selector'
@@ -2625,7 +2671,7 @@ async function runGroupRemoteLeg(browser, html) {
         options.some((option) => option.value === OTHER_MACHINE_KEY && option.label === OTHER_NAME),
         `machine selector does not offer the other group machine: ${JSON.stringify(options)}`
       );
-      assertEqual(await page.locator('[data-lf-machine-selector]').inputValue(), 'this', 'machine selector starts on this machine');
+      assertEqual(await page.locator('[data-lf-machine-selector]:visible').inputValue(), 'this', 'machine selector starts on this machine');
       await assertNoLoginWall(page, 'group-remote boot');
       await assertNoReadingFleet(page);
       const localPostsBeforeSelect = localMcp().length;
@@ -2635,13 +2681,13 @@ async function runGroupRemoteLeg(browser, html) {
 
       // --- select the other group machine ---------------------------------------------------------
       state.phase = 'group-remote:select-other';
-      await page.locator('[data-lf-machine-selector]').selectOption({ label: OTHER_NAME });
+      await page.locator('[data-lf-machine-selector]:visible').selectOption({ label: OTHER_NAME });
       await waitForHash(page, `#machine/${OTHER_MACHINE_KEY}/terminal`);
       // Strict per-nav-group aria-current with the remote machine selected: the rail Machine nav
       // and the workspace strip both mark Terminal; no Fleet button is current.
       const remoteTerminalTab = await assertTabActive(page, 'terminal', { title: OTHER_NAME, machine: OTHER_MACHINE_KEY });
       assertEqual(remoteTerminalTab.breadcrumb, `${OTHER_NAME} / Terminal`, 'remote Terminal breadcrumb');
-      assertEqual(await page.locator('[data-lf-machine-selector]').inputValue(), OTHER_MACHINE_KEY, 'machine selector value for the remote machine');
+      assertEqual(await page.locator('[data-lf-machine-selector]:visible').inputValue(), OTHER_MACHINE_KEY, 'machine selector value for the remote machine');
       const remoteNote = normalize(await page.locator('.lf-remote-note').innerText());
       assert(remoteNote.includes(OTHER_NAME) && /Online/i.test(remoteNote), `remote machine note: ${JSON.stringify(remoteNote)}`);
       // The remote Terminal's own session probe goes through the group proxy as well, with the
@@ -2724,11 +2770,11 @@ async function runGroupRemoteLeg(browser, html) {
       const backAt = Date.now();
       const groupCallsAtBack = state.group.mcpCalls.length;
       const localFilesBeforeBack = localToolCalls('files.list').length;
-      await page.locator('[data-lf-machine-selector]').selectOption('this');
+      await page.locator('[data-lf-machine-selector]:visible').selectOption('this');
       await waitForHash(page, '#machine/this/files');
       const backTab = await assertTabActive(page, 'files', { title: HOSTNAME });
       assertEqual(backTab.breadcrumb, `${HOSTNAME} / Files`, 'back-to-this Files breadcrumb');
-      assertEqual(await page.locator('[data-lf-machine-selector]').inputValue(), 'this', 'machine selector value back on this machine');
+      assertEqual(await page.locator('[data-lf-machine-selector]:visible').inputValue(), 'this', 'machine selector value back on this machine');
       await waitForCondition(() => state.mcp.calls.some((call) => call.name === 'files.list'), {
         timeoutMs: wait(12_000),
         interval: 150,
@@ -2935,7 +2981,8 @@ async function runRealLeg(browser, html) {
     await assertTabActive(page, 'terminal');
     const tabs = await readTabs(page);
     assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'real: rail Machine tabs');
-    assertEqual(tabs.stripTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'real: tab strip');
+    assertEqual(tabs.stripPresent, false, 'real: no old tab strip');
+    assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'real: rail Machine tabs');
     const chip = await chipText(page);
     assertEqual(chip, 'Local only', 'real: local-only group chip');
     await assertNoFleetNav(page, 'real local shell');
