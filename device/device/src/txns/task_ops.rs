@@ -10,8 +10,8 @@
 use std::sync::atomic::Ordering;
 
 use summrise_core::task::{
-    parse_plan_input, validate_key, validate_title, ClientAttribution, Plan, TaskId, TaskOrigin,
-    TaskState, TaskTextError, MAX_RETAINED_TASKS, MAX_TASK_SESSIONS,
+    validate_key, validate_title, ClientAttribution, Plan, TaskId, TaskOrigin, TaskState,
+    TaskTextError, MAX_RETAINED_TASKS, MAX_TASK_SESSIONS,
 };
 use summrise_core::{Holder, HolderKind, SessionRef, Txn, TxnError, TxnId, TxnState};
 
@@ -259,9 +259,9 @@ impl TxnRegistry {
             .end_record(&task.txn, by, txn_state, reason, None, at_ms, true)
             .map_err(|error| match error {
                 TxnError::Unknown => TaskError::Unknown,
-                // Another ending (a concurrent `task.end`, the idle reaper, or capacity pressure)
-                // won between the snapshot and the registry lock: answer the state the record
-                // actually has now, never the pre-lock `running` snapshot.
+                // Defensive mapping for an already-ended transaction (both reads happen under
+                // the same lock today, so this branch is not a live race): answer the task's
+                // actual state now, never the pre-call snapshot.
                 TxnError::Ended => TaskError::Ended {
                     state: inner.tasks.get(id).map_or(task.state, |task| task.state),
                 },
@@ -584,7 +584,11 @@ impl TxnRegistry {
         // explicitly via `_meta.task` / `task.begin.key` / a task-bound call.
         let id = task.id.clone();
         inner.holder_tasks.retain(|_, current| current != &id);
-        Ok(inner.tasks.get(&id).expect("the handover kept the record").clone())
+        Ok(inner
+            .tasks
+            .get(&id)
+            .expect("the handover kept the record")
+            .clone())
     }
 
     /// Return a handed-over task to its AI holder (`by`) and resume it: state `running`,
@@ -660,16 +664,19 @@ impl TxnRegistry {
             .clone())
     }
 
-    /// Discard an auto task created for a call that never ran (authorization/argument/audit
-    /// failure): remove the task and its working transaction from the live registry, clear any
+    /// Discard an auto task created for a call that never ran (argument rejection after
+    /// `adopt_auto_task`, an audit-gate failure, or a pre-dispatch cancellation): remove the task
+    /// and its working transaction from the live registry, detach every session attributed to it
+    /// (the rollback happens before any capability side effect, so an attached session is only
+    /// the caller's own pre-existing unbound session adopted for the call), clear any
     /// holder-current binding, and answer whether a task was discarded. Only an `origin=auto`
-    /// task with no attributed sessions is eligible; a task that has done any work stays.
+    /// task is eligible; a task that has done work is not discarded.
     pub(crate) fn discard_auto_task(&self, id: &TaskId) -> bool {
         let mut inner = self.lock();
         let Some(task) = inner.tasks.get(id) else {
             return false;
         };
-        if task.origin != TaskOrigin::Auto || !task.sessions.is_empty() {
+        if task.origin != TaskOrigin::Auto {
             return false;
         }
         let txn_id = task.txn.clone();
@@ -677,6 +684,8 @@ impl TxnRegistry {
         inner.txns.remove(&txn_id);
         inner.last_used.remove(&txn_id);
         inner.task_keys.retain(|_, key| &key.task_id != id);
+        // Detach the caller's own session adopted before the refusal: the session itself stays
+        // live and unbound, not orphaned behind a task that no longer exists.
         inner.task_sessions.retain(|_, task| task != id);
         inner.holder_tasks.retain(|_, current| current != id);
         inner.ended_tasks.retain(|ended| ended != id);
@@ -872,11 +881,6 @@ impl From<TaskTextError> for TaskError {
     }
 }
 
-/// Normalize a raw plan value for the task operations (the capability parses with `parse_plan_input`).
-pub(crate) fn plan_from_value(value: &serde_json::Value) -> Result<Option<Plan>, TaskTextError> {
-    parse_plan_input(value)
-}
-
 #[cfg(test)]
 impl TxnRegistry {
     /// Test-only handover hook: move a task to `handed_over` for `to`, as the operator takeover
@@ -896,7 +900,8 @@ mod tests {
     use super::*;
     use crate::txns::TxnRegistry;
     use summrise_core::task::{
-        MAX_TASK_SESSIONS, TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS, TASK_IDLE_TIMEOUT_MS,
+        parse_plan_input, MAX_TASK_SESSIONS, TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS,
+        TASK_IDLE_TIMEOUT_MS,
     };
     use summrise_core::TxnError;
 

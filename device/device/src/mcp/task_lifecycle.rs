@@ -223,26 +223,6 @@ impl ScopeRefusal {
         }
     }
 
-    fn mismatch_non_task_txn(name: &str, task: &TaskId) -> ScopeRefusal {
-        ScopeRefusal {
-            kind: "task_session_mismatch",
-            message: format!(
-                "{name}: task_session_mismatch: the explicit legacy transaction is not this \
-                 task's transaction, while the named resource belongs to task {}; pass one \
-                 context",
-                task.as_str()
-            ),
-            data: Some(json!({
-                "code": "task_session_mismatch",
-                "task_id": task.as_str(),
-            })),
-            task_id: Some(task.clone()),
-            plan_step: None,
-            counted: None,
-            carried: None,
-        }
-    }
-
     fn mismatch_legacy(name: &str, task: &TaskId) -> ScopeRefusal {
         ScopeRefusal {
             kind: "task_session_mismatch",

@@ -339,6 +339,11 @@ pub(crate) struct Audit {
     max_bytes: u64,
     next_id: AtomicU64,
     append: Arc<tokio::sync::Mutex<()>>,
+    /// Test-only failpoint: when set, the next `begin` write reports failure. It exercises the
+    /// audit-gate rollback after `can_append` succeeded (the disk-full race) without changing
+    /// production behavior; `cfg(test)` keeps the field out of the binary.
+    #[cfg(test)]
+    fail_next_begin: std::sync::atomic::AtomicBool,
 }
 
 impl Audit {
@@ -353,7 +358,16 @@ impl Audit {
             max_bytes,
             next_id: AtomicU64::new(1),
             append: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            fail_next_begin: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Test-only: make the next `begin` write fail after `can_append` has already succeeded.
+    #[cfg(test)]
+    pub(super) fn fail_next_begin(&self) {
+        self.fail_next_begin
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The lock a capability that writes the state document shares with this log.
@@ -802,6 +816,14 @@ impl DeviceServer {
         bootstrap: bool,
         identity: &AuditIdentity<'_>,
     ) -> bool {
+        #[cfg(test)]
+        if self
+            .audit
+            .fail_next_begin
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
         self.audit
             .begin_enriched(
                 id,

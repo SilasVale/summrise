@@ -165,6 +165,7 @@ pub(crate) use tools::call_traced;
 #[cfg(test)]
 pub use tools::names;
 pub use tools::owns;
+pub(crate) use tools::validate_arguments;
 pub(crate) use tools::{goal_json, holder_json};
 
 mod types;

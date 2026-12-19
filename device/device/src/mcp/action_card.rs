@@ -507,6 +507,40 @@ impl RecentCalls {
         }
     }
 
+    /// Bind the running card for `trace` to the auto task created for it. The card starts before
+    /// the task exists (the task is created only after authorization, schema and audit preflight),
+    /// so a running call and every failure branch that keeps its task need the id attached here;
+    /// `finish` leaves an already-bound task id in place.
+    pub(crate) fn bind_task(&self, trace: &str, task_id: &TaskId) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(card) = inner
+            .iter_mut()
+            .rev()
+            .find(|card| card.trace == trace && card.state == "running")
+        {
+            card.task_id = Some(task_id.clone());
+        }
+    }
+
+    /// Drop task attribution from a card whose auto task was rolled back: the card remains as the
+    /// record of a failed attempt, but it must not point at a task that does not exist.
+    pub(crate) fn clear_task(&self, trace: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(card) = inner
+            .iter_mut()
+            .rev()
+            .find(|card| card.trace == trace && card.state == "running")
+        {
+            card.task_id = None;
+        }
+    }
+
     /// The most recent cards bound to `task_id`, newest first, at most `limit`.
     pub(crate) fn for_task(&self, task_id: &TaskId, limit: usize) -> Vec<CallCard> {
         let inner = self

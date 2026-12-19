@@ -10,9 +10,10 @@ use serde_json::{json, Value};
 
 /// Why one call failed, in the shape each surface renders.
 ///
-/// `Arguments` and `Internal` are protocol errors on both surfaces; `Denied` and `Approval` are the
-/// two authorization answers, with the codes the console path shares with an operator's client;
-/// `Refused` is a capability's answer and stays a tool-level `isError` result where MCP is spoken.
+/// `Arguments` and `Internal` are protocol errors on both surfaces; `Denied` is the authorization
+/// denial, with the code the console path shares with an operator's client; `Refused` is a
+/// capability's answer and stays a tool-level `isError` result where MCP is spoken. Approval
+/// decisions are tool-level results from the approval policy gate, not a `CallFailure` variant.
 pub(crate) enum CallFailure {
     Arguments(String),
     Refused(String),
@@ -20,7 +21,6 @@ pub(crate) enum CallFailure {
     RefusedNamed(String, Value),
     Internal(String),
     Denied(String),
-    Approval(String),
 }
 
 impl CallFailure {
@@ -30,7 +30,6 @@ impl CallFailure {
             CallFailure::Arguments(_) => ErrorCode::INVALID_PARAMS.0,
             CallFailure::Internal(_) => ErrorCode::INTERNAL_ERROR.0,
             CallFailure::Denied(_) => -32001,
-            CallFailure::Approval(_) => -32002,
             CallFailure::Refused(_) | CallFailure::RefusedNamed(..) => ErrorCode::INTERNAL_ERROR.0,
         }
     }
@@ -41,8 +40,7 @@ impl CallFailure {
             | CallFailure::Refused(message)
             | CallFailure::RefusedNamed(message, _)
             | CallFailure::Internal(message)
-            | CallFailure::Denied(message)
-            | CallFailure::Approval(message) => message,
+            | CallFailure::Denied(message) => message,
         }
     }
 
@@ -52,11 +50,6 @@ impl CallFailure {
             CallFailure::Arguments(message) => McpError::invalid_params(message, None),
             CallFailure::Internal(message) => McpError::internal_error(message, None),
             CallFailure::Denied(message) => McpError::new(ErrorCode(-32001), message, None),
-            CallFailure::Approval(prompt) => McpError::new(
-                ErrorCode(-32002),
-                format!("approval required: {prompt}"),
-                None,
-            ),
             CallFailure::Refused(message) | CallFailure::RefusedNamed(message, _) => {
                 McpError::internal_error(message, None)
             }

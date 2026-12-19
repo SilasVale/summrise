@@ -13,7 +13,7 @@ use crate::restart;
 use crate::store::Store;
 use crate::txns::TxnRegistry;
 
-use summrise_core::{ClientAttribution, TaskId};
+use summrise_core::ClientAttribution;
 
 use super::action_card::RecentCalls;
 use super::session::{new_session, SessionHandle};
@@ -119,15 +119,6 @@ impl DeviceServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .client
-            .clone()
-    }
-
-    /// This connection's current task, when a `task.begin` or auto task set one.
-    pub(crate) fn session_current_task(&self) -> Option<TaskId> {
-        self.session
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .current_task
             .clone()
     }
 

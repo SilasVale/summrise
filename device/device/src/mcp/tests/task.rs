@@ -923,34 +923,798 @@ async fn auto_tasks_are_created_only_after_authorization_validation_and_audit() 
         "the audit row keeps the internal transaction join key: {begin}"
     );
 
-    // 7. `_meta.task`/`plan_step` on task control tools is a named `-32602`, not silently ignored.
+    // 7. `_meta.task`/`plan_step` on every task control tool is a named `-32602`, not silently
+    //    ignored; none of them creates or changes a task.
+    let task_id = tasks[0].id.as_str();
+    let task_calls = [
+        ("task.begin", json!({ "title": "Meta rejection" })),
+        (
+            "task.update",
+            json!({ "task_id": task_id, "title": "Meta rejection" }),
+        ),
+        (
+            "task.end",
+            json!({ "task_id": task_id, "state": "completed" }),
+        ),
+        ("task.status", json!({ "task_id": task_id })),
+        ("task.list", json!({})),
+    ];
+    for (tool, arguments) in &task_calls {
+        for (field, meta) in [
+            ("task", json!({ "task": task_id })),
+            ("plan_step", json!({ "plan_step": 0 })),
+        ] {
+            let refused =
+                raw_call(&server, tool, arguments.clone(), Some(meta), Caller::Owner).await;
+            assert_eq!(
+                refused["error"]["code"], -32602,
+                "{tool} with meta.{field}: {refused}"
+            );
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&format!("_meta.summrise.{field}")),
+                "{tool} with meta.{field} names the field: {refused}"
+            );
+        }
+    }
+    assert_eq!(
+        server.txns().tasks().len(),
+        1,
+        "meta rejections changed no task: {:?}",
+        server.txns().tasks()
+    );
+    let _ = config;
+}
+
+/// F1: a schema-valid but semantically malformed bare call creates no task at all. The capability
+/// rules that JSON Schema cannot express (terminal cross-field rules, goal sentences, journal day
+/// ordering/span) are validated before auto-task creation, so there is no task, no `task.started`,
+/// no attached session, no audit row naming a task and no `call.denied` carrying one. The typed
+/// `terminal.create.kind` refusal also creates no task while keeping its legacy tool-level shape.
+#[tokio::test]
+async fn semantic_argument_failures_create_no_auto_task_or_orphan_events() {
+    let (server, config, bus, _dir) = journaled_server("mcp-f1-semantic-arguments");
+
+    // 1. `terminal.create` pty+host: schema-valid, capability `Arguments` (-32602).
+    let bad_create = raw_call(
+        &server,
+        "terminal.create",
+        json!({ "kind": "pty", "host": "x" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(bad_create["error"]["code"], -32602, "{bad_create}");
+    assert!(
+        bad_create["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("kind pty takes")),
+        "the cross-field refusal names the rule: {bad_create}"
+    );
+    assert!(
+        server.txns().tasks().is_empty(),
+        "semantic arguments created no auto task: {:?}",
+        server.txns().tasks()
+    );
+    let events = journal_of(&bus);
+    assert!(
+        events.iter().all(|event| !event.kind.starts_with("task.")),
+        "no task.started or task event: {events:?}"
+    );
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind.starts_with("call."))
+        .collect();
+    assert_eq!(calls.len(), 2, "one call pair: {events:?}");
+    assert_eq!(calls[0].kind, "call.started");
+    assert_eq!(calls[1].kind, "call.denied");
+    for event in &calls {
+        assert!(
+            event.payload.get("task_id").is_none(),
+            "{} carries no phantom task: {}",
+            event.kind,
+            event.payload
+        );
+        assert!(
+            event.payload.get("txn").is_none(),
+            "{} carries no txn: {}",
+            event.kind,
+            event.payload
+        );
+    }
+    let lines = audit_lines_of(&config);
+    let begin = lines
+        .iter()
+        .find(|line| line["tool"] == "terminal.create" && line["event"] == "begin")
+        .expect("the refusal has a begin row");
+    let end = lines
+        .iter()
+        .find(|line| line["event"] == "end" && line["id"] == begin["id"])
+        .expect("the refusal has an end row");
+    assert!(
+        begin.get("task_id").is_none() && end.get("task_id").is_none(),
+        "audit begin/end agree on no task: {begin} / {end}"
+    );
+    assert_eq!(end["error_kind"], "arguments", "{end}");
+
+    // 2. `terminal.goal` on the caller's own unbound session with a semantic conflict: adopted
+    //    session must not be left attached to a ghost task (and with preflight no task is made).
+    let holder = summrise_core::Holder::install();
+    let session = server
+        .terminal
+        .create(
+            holder,
+            None,
+            crate::capabilities::terminal::CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the caller's own unbound session starts");
+    let session_ref = summrise_core::SessionRef::new(session.as_str());
+    let before_goal = journal_of(&bus).len();
+    let bad_goal = raw_call(
+        &server,
+        "terminal.goal",
+        json!({ "id": session.as_str(), "action": "clear", "goal": "x" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(bad_goal["error"]["code"], -32602, "{bad_goal}");
+    assert!(
+        bad_goal["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("action clear takes no goal")),
+        "the goal conflict names the rule: {bad_goal}"
+    );
+    assert!(
+        server.txns().tasks().is_empty(),
+        "the goal conflict created no ghost auto task: {:?}",
+        server.txns().tasks()
+    );
+    assert!(
+        server.txns().session_task(&session_ref).is_none(),
+        "the session stayed unbound"
+    );
+    assert!(
+        server.terminal.holder_of(&session).is_some(),
+        "the caller's session stayed live"
+    );
+    let events = journal_of(&bus);
+    let tail = &events[before_goal..];
+    assert!(
+        tail.iter().all(|event| !event.kind.starts_with("task.")),
+        "the goal conflict published no task event: {tail:?}"
+    );
+    let calls: Vec<_> = tail
+        .iter()
+        .filter(|event| event.kind.starts_with("call."))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        2,
+        "one call pair for the goal conflict: {tail:?}"
+    );
+    for event in &calls {
+        assert!(
+            event.payload.get("task_id").is_none(),
+            "the goal refusal carries no phantom task: {}",
+            event.payload
+        );
+    }
+    let lines = audit_lines_of(&config);
+    let begin = lines
+        .iter()
+        .find(|line| line["tool"] == "terminal.goal" && line["event"] == "begin")
+        .expect("the goal refusal has a begin row");
+    let end = lines
+        .iter()
+        .find(|line| line["event"] == "end" && line["id"] == begin["id"])
+        .expect("the goal refusal has an end row");
+    assert!(
+        begin.get("task_id").is_none() && end.get("task_id").is_none(),
+        "goal audit begin/end agree on no task: {begin} / {end}"
+    );
+    assert_eq!(end["error_kind"], "arguments", "{end}");
+
+    // 3. `terminal.create {"kind":"bogus"}`: the legacy typed tool-level refusal (not `-32602`),
+    //    and now no auto task either; the audit pair still records `refused`.
+    let before_bogus = journal_of(&bus).len();
+    let bogus = raw_call(
+        &server,
+        "terminal.create",
+        json!({ "kind": "bogus" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert!(
+        bogus.get("error").is_none(),
+        "the unsupported kind stays a tool-level refusal: {bogus}"
+    );
+    assert_eq!(bogus["result"]["isError"], true, "{bogus}");
+    let refusal = text_of(&bogus);
+    assert!(
+        refusal.contains("not supported")
+            && refusal.contains("bogus")
+            && refusal.contains("pty")
+            && refusal.contains("ssh")
+            && refusal.contains("serial"),
+        "the typed refusal names the kind and what is supported: {refusal:?}"
+    );
+    assert!(
+        server.txns().tasks().is_empty(),
+        "the bogus kind created no auto task: {:?}",
+        server.txns().tasks()
+    );
+    let events = journal_of(&bus);
+    let tail = &events[before_bogus..];
+    assert!(
+        tail.iter().all(|event| !event.kind.starts_with("task.")),
+        "the bogus kind published no task event: {tail:?}"
+    );
+    let calls: Vec<_> = tail
+        .iter()
+        .filter(|event| event.kind.starts_with("call."))
+        .collect();
+    assert_eq!(calls.len(), 2, "one call pair for the bogus kind: {tail:?}");
+    assert_eq!(calls[1].kind, "call.denied");
+    for event in &calls {
+        assert!(
+            event.payload.get("task_id").is_none(),
+            "the bogus kind call carries no phantom task: {}",
+            event.payload
+        );
+    }
+    let lines = audit_lines_of(&config);
+    let begin = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "terminal.create" && line["event"] == "begin")
+        .expect("the bogus kind has a begin row");
+    let end = lines
+        .iter()
+        .find(|line| line["event"] == "end" && line["id"] == begin["id"])
+        .expect("the bogus kind has an end row");
+    assert!(
+        begin.get("task_id").is_none() && end.get("task_id").is_none(),
+        "bogus-kind audit begin/end agree on no task: {begin} / {end}"
+    );
+    assert_eq!(end["error_kind"], "refused", "{end}");
+
+    // 4. Other schema rules stay ordinary `-32602` before any task: a declared `kind` enum
+    //    elsewhere (monitor), journal.day's semantic range, and browser.type's byte cap.
+    let malformed = [
+        (
+            "monitor.add",
+            json!({ "kind": "bogus", "host": "127.0.0.1", "port": 1 }),
+            "kind is not one of the allowed values",
+        ),
+        (
+            "journal.day",
+            json!({ "day_start_ms": 5_000, "day_end_ms": 5_000 }),
+            "`day_end_ms` must be after `day_start_ms`",
+        ),
+        (
+            "browser.type",
+            json!({ "selector": "#name", "text": "é".repeat(4_097) }),
+            "text_too_long: the text is 8194 bytes; the cap is 8192 bytes",
+        ),
+    ];
+    for (tool, arguments, expected) in malformed {
+        let before = journal_of(&bus).len();
+        let refused = raw_call(&server, tool, arguments, None, Caller::Owner).await;
+        assert_eq!(refused["error"]["code"], -32602, "{tool}: {refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(expected)),
+            "{tool} names the rule {expected:?}: {refused}"
+        );
+        assert!(
+            server.txns().tasks().is_empty(),
+            "{tool} created no auto task: {:?}",
+            server.txns().tasks()
+        );
+        let events = journal_of(&bus);
+        let tail = &events[before..];
+        assert!(
+            tail.iter().all(|event| !event.kind.starts_with("task.")),
+            "{tool} published no task event: {tail:?}"
+        );
+        let calls: Vec<_> = tail
+            .iter()
+            .filter(|event| event.kind.starts_with("call."))
+            .collect();
+        assert_eq!(calls.len(), 2, "{tool} has one call pair: {tail:?}");
+        for event in calls {
+            assert!(
+                event.payload.get("task_id").is_none(),
+                "{tool} carries no phantom task: {}",
+                event.payload
+            );
+        }
+    }
+}
+
+/// F1: a plugin tool's advertised `inputSchema` is validated before an auto task is created, just
+/// like a built-in schema. A malformed plugin call therefore answers `-32602` with no task and
+/// never reaches the plugin. A plugin's own rules beyond its advertised schema are not
+/// classifiable here (its error is a normal `Refused` and any task it produced stays).
+#[tokio::test]
+async fn malformed_plugin_tool_arguments_are_refused_before_an_auto_task() {
+    let (server, config, _dir, _launcher, _source) =
+        server_with_plugin("mcp-f1-plugin-malformed").await;
+    for (case, arguments) in [json!({}), json!({ "name": 7 })].into_iter().enumerate() {
+        let refused = raw_call(&server, "hello.greet", arguments, None, Caller::Owner).await;
+        assert_eq!(refused["error"]["code"], -32602, "case {case}: {refused}");
+        let message = refused["error"]["message"]
+            .as_str()
+            .expect("the refusal has a message");
+        assert!(
+            message.contains("hello.greet") && message.contains("name"),
+            "case {case} names the tool and field: {message}"
+        );
+        assert!(
+            server.txns().tasks().is_empty(),
+            "case {case} created no auto task: {:?}",
+            server.txns().tasks()
+        );
+    }
+    let lines = audit_lines_of(&config);
+    let begins: Vec<_> = lines
+        .iter()
+        .filter(|line| line["tool"] == "hello.greet" && line["event"] == "begin")
+        .collect();
+    assert_eq!(begins.len(), 2, "both refusals are audited: {lines:?}");
+    for begin in begins {
+        assert!(
+            begin.get("task_id").is_none(),
+            "a malformed plugin call names no task: {begin}"
+        );
+    }
+    let ends: Vec<_> = lines.iter().filter(|line| line["event"] == "end").collect();
+    assert_eq!(ends.len(), 2, "one end row per refusal: {lines:?}");
+    for end in ends {
+        assert_eq!(end["ok"], false, "{end}");
+        assert_eq!(end["error_kind"], "arguments", "{end}");
+        assert!(end.get("task_id").is_none(), "{end}");
+    }
+}
+
+/// F1 audit-gate race: `can_append` passed but the begin line became unwritable. The just-created
+/// auto task (with the caller's own session already adopted) is fully rolled back: no ghost task,
+/// the session is unbound again and still live, no `task.started`, and the one `call.denied` names
+/// no task. No audit row is written because the begin could not be.
+#[tokio::test]
+async fn audit_gate_failure_rolls_back_auto_task_and_detaches_session() {
+    let (server, config, bus, _dir) = journaled_server("mcp-f1-audit-gate-rollback");
+    let holder = summrise_core::Holder::install();
+    let session = server
+        .terminal
+        .create(
+            holder,
+            None,
+            crate::capabilities::terminal::CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the caller's own unbound session starts");
+    let session_ref = summrise_core::SessionRef::new(session.as_str());
+    server.audit.fail_next_begin();
+    let refused = raw_call(
+        &server,
+        "terminal.goal",
+        json!({
+            "id": session.as_str(),
+            "action": "set",
+            "goal": "audit gate rollback"
+        }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], -32603, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("audit log is not writable")),
+        "the refusal names the unwritable audit log: {refused}"
+    );
+    assert!(
+        server.txns().tasks().is_empty(),
+        "the audit-gate failure leaves no ghost auto task: {:?}",
+        server.txns().tasks()
+    );
+    assert!(
+        server.txns().session_task(&session_ref).is_none(),
+        "the adopted session is detached from the rolled-back task"
+    );
+    assert!(
+        server.terminal.holder_of(&session).is_some(),
+        "the session itself stays live and unbound"
+    );
+    let events = journal_of(&bus);
+    assert!(
+        events.iter().all(|event| !event.kind.starts_with("task.")),
+        "no task.started or task event on the audit-gate rollback: {events:?}"
+    );
+    let denied: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "call.denied")
+        .collect();
+    assert_eq!(
+        denied.len(),
+        1,
+        "one call.denied on the rollback: {events:?}"
+    );
+    assert!(
+        denied[0].payload.get("task_id").is_none(),
+        "the rollback's call.denied names no discarded task: {}",
+        denied[0].payload
+    );
+    assert!(
+        events.iter().all(|event| event.kind != "call.started"),
+        "no call.started for a call refused before dispatch: {events:?}"
+    );
+    assert!(
+        audit_lines_of(&config).is_empty(),
+        "a failed begin wrote no audit row"
+    );
+}
+
+/// F1: the action card keeps the auto task id from creation onward. A running auto call appears
+/// under `for_task` (the page's task detail read) while it is in flight, and a retained failed
+/// auto call appears there too with its task id instead of being omitted.
+#[tokio::test]
+async fn auto_call_cards_bind_running_and_failed_calls_to_the_task() {
+    // Running: a bare `terminal.read` parks on the caller's own live session until `wait_ms`.
+    let (server, _config, _bus, _dir) = journaled_server("mcp-f1-auto-card-running");
+    let holder = summrise_core::Holder::install();
+    let session = server
+        .terminal
+        .create(
+            holder,
+            None,
+            crate::capabilities::terminal::CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the caller's session starts");
+    let session_id = session.as_str().to_owned();
+    let call_server = server.clone();
+    let pending = tokio::spawn(async move {
+        raw_call(
+            &call_server,
+            "terminal.read",
+            json!({ "id": session_id, "wait_ms": 800 }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let running = loop {
+        if let Some(task) = server.txns().tasks().first() {
+            if let Some(card) = server
+                .recent_calls()
+                .for_task(&task.id, 8)
+                .into_iter()
+                .find(|card| card.tool == "terminal.read" && card.state == "running")
+            {
+                break (task.id.clone(), card);
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the running auto call never appeared under its task"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    assert_eq!(
+        running.1.task_id.as_ref(),
+        Some(&running.0),
+        "the running card carries the auto task id"
+    );
+    let finished = pending.await.expect("the auto call task joins");
+    assert_eq!(finished["result"]["isError"], false, "{finished}");
+    let completed = server
+        .recent_calls()
+        .for_task(&running.0, 8)
+        .into_iter()
+        .find(|card| card.tool == "terminal.read")
+        .expect("the completed auto call is still under its task");
+    assert_eq!(completed.state, "completed", "{}", completed.json());
+    assert_eq!(completed.task_id.as_ref(), Some(&running.0));
+
+    // Failed: a retained auto task's failed call is under the task with its id.
+    let (failed_server, _failed_config, _failed_bus, _failed_dir) =
+        journaled_server("mcp-f1-auto-card-failed");
+    let failed = raw_call(
+        &failed_server,
+        "terminal.read",
+        json!({ "id": "session-999999" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(failed["result"]["isError"], true, "{failed}");
+    let tasks = failed_server.txns().tasks();
+    assert_eq!(
+        tasks.len(),
+        1,
+        "a valid-shape refusal keeps its auto task: {tasks:?}"
+    );
+    let failed_cards = failed_server.recent_calls().for_task(&tasks[0].id, 8);
+    assert_eq!(
+        failed_cards.len(),
+        1,
+        "the failed call is under the task: {failed_cards:?}"
+    );
+    assert_eq!(failed_cards[0].task_id.as_ref(), Some(&tasks[0].id));
+    assert_eq!(failed_cards[0].state, "denied");
+    assert_eq!(failed_cards[0].error_kind.as_deref(), Some("refused"));
+}
+
+/// F5: legacy raw doors (a console grant, a mesh peer, a token without a fleet caller) carry no AI
+/// client attribution at all; a caller-supplied `_meta.summrise.client` is ignored on every one of
+/// them, so they are never mislabeled `本机 AI` or with the attacker's name.
+#[tokio::test]
+async fn legacy_doors_carry_no_ai_client_attribution_and_ignore_payload_client() {
+    let (server, config, _dir) = console_server("mcp-f5-legacy-attribution");
+    let grant = grant_for(&["task.begin", "task.status", "task.list"]);
+    let scopes: Vec<String> = ["task.begin", "task.status", "task.list"]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    let spoof = Some(json!({ "client": { "name": "DSH", "version": "9.1" } }));
+
+    let mut task_ids = Vec::new();
+    for (label, caller) in [
+        (
+            "legacy-grant-loopback",
+            Caller::Granted {
+                grant: &grant,
+                arrival: Arrival::Loopback,
+                peer: None,
+                trace: None,
+            },
+        ),
+        (
+            "legacy-grant-mesh",
+            Caller::Granted {
+                grant: &grant,
+                arrival: Arrival::Mesh,
+                peer: Some("peer-1"),
+                trace: None,
+            },
+        ),
+        (
+            "legacy-console-token-mesh",
+            Caller::Console {
+                token_id: "tok-legacy",
+                scopes: &scopes,
+                allow_destructive: true,
+                arrival: Arrival::Mesh,
+                trace: None,
+            },
+        ),
+    ] {
+        let begun = raw_call(
+            &server,
+            "task.begin",
+            json!({ "title": format!("Legacy {label}") }),
+            spoof.clone(),
+            caller,
+        )
+        .await;
+        assert_eq!(begun["result"]["isError"], false, "{label}: {begun}");
+        let task = answer_json(&begun);
+        let task_id = task["task_id"].as_str().expect("task id").to_owned();
+        assert!(
+            task.get("client").is_none(),
+            "{label} carries no client attribution: {task}"
+        );
+        task_ids.push(task_id);
+    }
+
+    // Every task.begin begin row records no client name/version; the spoof never reached audit.
+    let lines = audit_lines_of(&config);
+    let begins: Vec<_> = lines
+        .iter()
+        .filter(|line| line["tool"] == "task.begin" && line["event"] == "begin")
+        .collect();
+    assert_eq!(begins.len(), 3, "one begin row per legacy door: {lines:?}");
+    for begin in begins {
+        assert!(
+            begin.get("client_name").is_none() && begin.get("client_version").is_none(),
+            "a legacy door records no AI client attribution: {begin}"
+        );
+    }
+    // Each task was created under its own legacy holder; read each back with the same caller.
+    for (task_id, caller) in [
+        (
+            task_ids[0].as_str(),
+            Caller::Granted {
+                grant: &grant,
+                arrival: Arrival::Loopback,
+                peer: None,
+                trace: None,
+            },
+        ),
+        (
+            task_ids[1].as_str(),
+            Caller::Granted {
+                grant: &grant,
+                arrival: Arrival::Mesh,
+                peer: Some("peer-1"),
+                trace: None,
+            },
+        ),
+        (
+            task_ids[2].as_str(),
+            Caller::Console {
+                token_id: "tok-legacy",
+                scopes: &scopes,
+                allow_destructive: true,
+                arrival: Arrival::Mesh,
+                trace: None,
+            },
+        ),
+    ] {
+        let status = raw_call(
+            &server,
+            "task.status",
+            json!({ "task_id": task_id }),
+            None,
+            caller,
+        )
+        .await;
+        assert_eq!(status["result"]["isError"], false, "{status}");
+        let status = answer_json(&status);
+        assert!(
+            status.get("client").is_none(),
+            "the legacy task has no client attribution: {status}"
+        );
+    }
+
+    // A hostless fleet token is an AI holder: its raw door still ignores the payload's client
+    // and attributes the call to the verified credential fallback (`fleet token`), never `DSH`.
+    let fleet_holder = format!("token:tok-fleet:{}", "a".repeat(64));
     let begun = raw_call(
         &server,
         "task.begin",
-        json!({ "title": "Meta rejection" }),
-        Some(json!({ "plan_step": 0 })),
-        Caller::Owner,
+        json!({ "title": "Fleet client spoof" }),
+        spoof,
+        console_caller(&fleet_holder, &scopes),
     )
     .await;
-    assert_eq!(begun["error"]["code"], -32602, "{begun}");
-    assert!(
-        begun.to_string().contains("_meta.summrise.plan_step"),
-        "the refusal names the field: {begun}"
-    );
-    let listed = raw_call(
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let fleet_task = answer_json(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let status = raw_call(
         &server,
-        "task.list",
-        json!({}),
-        Some(json!({ "task": tasks[0].id.as_str() })),
-        Caller::Owner,
+        "task.status",
+        json!({ "task_id": fleet_task }),
+        None,
+        console_caller(&fleet_holder, &scopes),
     )
     .await;
-    assert_eq!(listed["error"]["code"], -32602, "{listed}");
+    assert_eq!(status["result"]["isError"], false, "{status}");
+    let status = answer_json(&status);
+    assert_eq!(status["client"]["name"], "fleet token", "{status}");
     assert!(
-        listed.to_string().contains("_meta.summrise.task"),
-        "the refusal names the field: {listed}"
+        status["client"].get("version").is_none(),
+        "the fallback names no version: {status}"
     );
-    let _ = config;
+    let lines = audit_lines_of(&config);
+    let begin = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
+        .expect("the fleet task.begin begin row");
+    assert_eq!(begin["client_name"], "fleet token", "{begin}");
+    assert!(
+        begin.get("client_version").is_none(),
+        "a fleet token has no client version: {begin}"
+    );
+}
+
+/// F5: on `/mcp`, attribution is the captured `initialize.clientInfo` first, then the request's own
+/// `clientInfo`, then `本机 AI`. A blank handshake models a client that sent no usable name.
+#[tokio::test]
+async fn rmcp_request_client_info_falls_back_after_initialize_and_before_local_ai() {
+    let device = start("mcp-f5-request-client-info").await;
+    let mut blank = Client::authorized(&device);
+    blank
+        .initialize_with_client_info(json!({ "name": "   ", "version": "" }))
+        .await;
+
+    // Request-level clientInfo is the second source when initialize captured nothing usable.
+    let response = blank
+        .request(
+            "tools/call",
+            json!({
+                "name": "task.begin",
+                "arguments": { "title": "Request-level client" },
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "request-client",
+                        "version": "2.0"
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "the request is answered");
+    let message = message_json(response).await;
+    assert_eq!(message["result"]["isError"], false, "{message}");
+    let lines = audit_lines(&device);
+    let begin = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
+        .expect("the request-level task.begin begin row");
+    assert_eq!(begin["client_name"], "request-client", "{begin}");
+    assert_eq!(begin["client_version"], "2.0", "{begin}");
+
+    // With no request-level clientInfo either, the local-AI fallback applies.
+    let response = blank
+        .request(
+            "tools/call",
+            json!({
+                "name": "task.begin",
+                "arguments": { "title": "Fallback client" }
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "the request is answered");
+    let message = message_json(response).await;
+    assert_eq!(message["result"]["isError"], false, "{message}");
+    let lines = audit_lines(&device);
+    let begin = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
+        .expect("the fallback task.begin begin row");
+    assert_eq!(begin["client_name"], "本机 AI", "{begin}");
+    assert!(begin.get("client_version").is_none(), "{begin}");
+
+    // The captured initialize clientInfo still wins over a request-level claim.
+    let mut captured = Client::authorized(&device);
+    captured.initialize().await;
+    let response = captured
+        .request(
+            "tools/call",
+            json!({
+                "name": "task.begin",
+                "arguments": { "title": "Captured client" },
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "request-client",
+                        "version": "2.0"
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "the request is answered");
+    let message = message_json(response).await;
+    assert_eq!(message["result"]["isError"], false, "{message}");
+    let lines = audit_lines(&device);
+    let begin = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
+        .expect("the captured-client task.begin begin row");
+    assert_eq!(begin["client_name"], "device-test", "{begin}");
+    assert_eq!(begin["client_version"], "0.1.0", "{begin}");
 }
 
 /// F3/F4: after takeover the effective holder (panel) operates the task's existing sessions,

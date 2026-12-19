@@ -55,6 +55,14 @@ impl Client {
     }
 
     pub(crate) async fn initialize(&mut self) -> Value {
+        self.initialize_with_client_info(json!({ "name": "device-test", "version": "0.1.0" }))
+            .await
+    }
+
+    /// `initialize` with an explicit `clientInfo` object. The tests use a blank name to model a
+    /// connection whose handshake captured no attribution, so the request-level fallback and the
+    /// local-AI fallback can be exercised without changing the handshake shape.
+    pub(crate) async fn initialize_with_client_info(&mut self, client_info: Value) -> Value {
         let id = self.take_id();
         let response = self
             .post(json!({
@@ -64,7 +72,7 @@ impl Client {
                 "params": {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {},
-                    "clientInfo": { "name": "device-test", "version": "0.1.0" }
+                    "clientInfo": client_info
                 }
             }))
             .await;

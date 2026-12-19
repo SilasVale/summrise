@@ -15,9 +15,6 @@ use super::task::Task;
 /// A working transaction is idle after 24 hours without an admitted call, failure, or refusal.
 pub(crate) const TXN_IDLE_TIMEOUT_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// How often the device checks working transactions for the 24-hour idle cutoff.
-pub(crate) const TXN_REAP_INTERVAL_MS: u64 = 5 * 60 * 1000;
-
 /// This boot's short nonce for transaction ids: six lowercase hex characters.
 ///
 /// Minted once, at process start, from the OS random source; the registry never calls a clock.

@@ -83,7 +83,7 @@ enum AuthDecision {
     Allow,
     Unknown,
     Denied(String),
-    Ask(String),
+    Ask,
 }
 
 /// What one pre-dispatch denial produced: an audited pair, or a `rate_limited` answer with no
@@ -115,17 +115,6 @@ pub(super) fn refusal_facts(identity: &AuditIdentity<'_>) -> RefusalFacts {
 }
 
 impl DeviceServer {
-    pub(super) async fn execute_call(
-        &self,
-        name: &str,
-        arguments: Map<String, Value>,
-        caller: Caller<'_>,
-        control: Option<CallControl>,
-    ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
-        self.execute_call_with_context(name, arguments, caller, control, CallContext::default())
-            .await
-    }
-
     /// The one call path, with the door-parsed binding context (`_meta.summrise`, captured client
     /// attribution, rmcp session handle). Raw doors pass [`CallContext::default`].
     #[allow(clippy::too_many_lines)]
@@ -379,12 +368,12 @@ impl DeviceServer {
         // adjacent for the page and the journal.
         let mut auto_created: Option<TaskId> = None;
         let mut auto_call_started = false;
-        let mut authorize_ask = false;
+        let authorize_ask;
         let mut approval_handled = false;
         let subject = if auto_task {
             let decision = self.evaluate_authorization(caller, name, now_ms);
-            authorize_ask = matches!(decision, AuthDecision::Ask(_));
-            if !matches!(decision, AuthDecision::Allow | AuthDecision::Ask(_)) {
+            authorize_ask = matches!(decision, AuthDecision::Ask);
+            if !matches!(decision, AuthDecision::Allow | AuthDecision::Ask) {
                 let _started = self.publish_call_event(
                     "call.started",
                     &trace,
@@ -413,7 +402,7 @@ impl DeviceServer {
                 subject
             };
             // 3. Schema validation before any approval or task.
-            if let Err(message) = validate_tool_arguments(name, &arguments) {
+            if let Err(message) = validate_tool_arguments(name, &arguments, &self.plugins) {
                 if !auto_call_started {
                     let _started = self.publish_call_event(
                         "call.started",
@@ -421,12 +410,38 @@ impl DeviceServer {
                         subject.clone(),
                         Self::started_payload(&call_audit, None),
                     );
-                    auto_call_started = true;
                 }
                 let denial = self
                     .deny(&call_audit, "deny", "arguments", None, None, subject)
                     .await;
                 return *denial.into_answer(CallFailure::Arguments(message));
+            }
+            // 3b. Semantic argument validation before any approval or task: rules the JSON
+            //     schema cannot express (terminal kind/field combinations and goal sentences,
+            //     journal.day range order/span, browser.type's byte cap). A schema-valid but
+            //     semantically malformed call therefore creates no task, no `task.started`, no
+            //     attached session and no audit row naming a task; the capability never runs.
+            if let Err(failure) = validate_semantic_arguments(name, &arguments) {
+                if !auto_call_started {
+                    let _started = self.publish_call_event(
+                        "call.started",
+                        &trace,
+                        subject.clone(),
+                        Self::started_payload(&call_audit, None),
+                    );
+                }
+                let (decision, kind, ordinary) = match failure {
+                    SemanticFailure::Arguments(message) => {
+                        ("deny", "arguments", CallFailure::Arguments(message))
+                    }
+                    SemanticFailure::Refused(message) => {
+                        ("allow", "refused", CallFailure::Refused(message))
+                    }
+                };
+                let denial = self
+                    .deny(&call_audit, decision, kind, None, None, subject)
+                    .await;
+                return *denial.into_answer(ordinary);
             }
             // 4. Audit preflight: no approval prompt or task when the log cannot record one.
             if !self.audit.can_append().await {
@@ -437,7 +452,6 @@ impl DeviceServer {
                         subject.clone(),
                         Self::started_payload(&call_audit, None),
                     );
-                    auto_call_started = true;
                 }
                 return self
                     .refuse_unwritable_audit(&call_audit, None, subject, None)
@@ -506,6 +520,9 @@ impl DeviceServer {
             };
             let task = self.adopt_auto_task(&scope_input, created);
             auto_created = Some(task.id.clone());
+            // The action card started before the task existed; bind it now so the running call
+            // (and every failure branch that keeps the task) appears under the task's calls.
+            self.calls.bind_task(&trace, &task.id);
             self.operator.calls.set_task(&trace, task.id.as_str());
             task_guard = Some(TaskCallGuard::new(&self.txns, &task.txn));
             resolution.task = Some(task.clone());
@@ -607,7 +624,7 @@ impl DeviceServer {
             .await
         {
             Ok(subject) => subject,
-            Err(answer) => {
+            Err(subject) => {
                 if let Some(task_id) = auto_created.as_ref() {
                     self.txns.discard_auto_task(task_id);
                     clear_current(
@@ -616,8 +633,20 @@ impl DeviceServer {
                         task_id,
                         &self.txns,
                     );
+                    self.calls.clear_task(&trace);
+                    call_audit.task_id = None;
+                    call_audit.plan_step = None;
+                    call_audit.step_title = None;
                 }
-                return *answer;
+                let answer = self
+                    .refuse_unwritable_audit(
+                        &call_audit,
+                        resolution.carried.as_ref(),
+                        subject,
+                        admitted.as_ref(),
+                    )
+                    .await;
+                return *Box::new(answer);
             }
         };
 
@@ -678,6 +707,7 @@ impl DeviceServer {
                     &auto_id,
                     &self.txns,
                 );
+                self.calls.clear_task(&trace);
                 call_audit.task_id = None;
                 call_audit.plan_step = None;
                 call_audit.step_title = None;
@@ -719,9 +749,9 @@ impl DeviceServer {
             .await
         };
         if let Some(task_id) = auto_created.as_ref() {
-            // Schema validation caught every declared argument shape; a capability can still
-            // reject a semantic argument and answer `ToolError::Arguments`. Drop the auto task on
-            // that fallback so no ghost task remains (the audit pair is already on disk).
+            // Defensive fallback: schema and semantic preflight cover every built-in argument
+            // rule before the task exists; if a future capability still answers `Arguments`
+            // after dispatch, drop the auto task and detach its sessions so no ghost survives.
             let rollback = matches!(&result, Err(ToolError::Arguments(_)));
             if rollback {
                 self.txns.discard_auto_task(task_id);
@@ -731,6 +761,7 @@ impl DeviceServer {
                     task_id,
                     &self.txns,
                 );
+                self.calls.clear_task(&trace);
                 call_audit.task_id = None;
                 call_audit.plan_step = None;
                 call_audit.step_title = None;
@@ -835,7 +866,7 @@ impl DeviceServer {
         match authorize(&context, &call) {
             Decision::Allow => AuthDecision::Allow,
             Decision::Deny { reason } => AuthDecision::Denied(reason.to_string()),
-            Decision::Ask { prompt } => AuthDecision::Ask(prompt),
+            Decision::Ask { .. } => AuthDecision::Ask,
         }
     }
 
@@ -844,7 +875,7 @@ impl DeviceServer {
     async fn deny_authorization(
         &self,
         audit: &CallAudit<'_>,
-        caller: Caller<'_>,
+        _caller: Caller<'_>,
         resolution: &TxnResolution,
         decision: AuthDecision,
         subject: Option<Value>,
@@ -881,7 +912,7 @@ impl DeviceServer {
             // `Ask` never reaches this denial builder: it is forwarded to the approval policy
             // gate (`policy_gate`), which creates a pending approval or answers
             // `approval_unavailable` / `approval_denied` / ... — never the legacy `-32002`.
-            AuthDecision::Ask(_) => unreachable!("Ask is decided by the approval gate"),
+            AuthDecision::Ask => unreachable!("Ask is decided by the approval gate"),
         }
     }
 
@@ -902,16 +933,17 @@ impl DeviceServer {
             // Authorization asks a human; whether that ask waits for the local page (or is
             // answered by standing consent) is the approval policy gate's decision, made after
             // admission with the exact effective arguments.
-            AuthDecision::Ask(_) => Ok((subject, true)),
+            AuthDecision::Ask => Ok((subject, true)),
             AuthDecision::Unknown | AuthDecision::Denied(_) => Err(self
                 .deny_authorization(audit, caller, resolution, decision, subject)
                 .await),
         }
     }
 
-    /// Write the authorization line before the capability runs and refuse the call when the log
-    /// is unwritable: the refusal is the answer. The admitted transaction is touched only after
-    /// the line is on disk. Threads the subject back on success.
+    /// Write the authorization line before the capability runs. The admitted transaction is
+    /// touched only after the line is on disk. Threads the subject back on success, or returns it
+    /// with `Err` when the begin line could not be written so the caller can roll back a just-
+    /// created auto task (and clear its audit/card attribution) before answering the refusal.
     async fn audit_gate(
         &self,
         audit: &CallAudit<'_>,
@@ -919,7 +951,7 @@ impl DeviceServer {
         resolution: &TxnResolution,
         admitted: &Option<TxnId>,
         subject: Option<Value>,
-    ) -> Result<Option<Value>, Box<GateAnswer>> {
+    ) -> Result<Option<Value>, Option<Value>> {
         // The trace join key is on both halves; when the call names no session but rides a
         // session-bound transaction, the end row and begin row both carry the transaction's
         // session so an operator can join the call to the session it worked on.
@@ -951,15 +983,7 @@ impl DeviceServer {
             )
             .await
         {
-            return Err(Box::new(
-                self.refuse_unwritable_audit(
-                    audit,
-                    resolution.carried.as_ref(),
-                    subject,
-                    admitted.as_ref(),
-                )
-                .await,
-            ));
+            return Err(subject);
         }
         if let Some(txn) = admitted {
             self.txns.touch(txn, crate::http::now_ms());
@@ -1091,33 +1115,6 @@ impl DeviceServer {
                 approval: ApprovalState::NotRequired,
                 now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
             },
-        }
-    }
-
-    /// The approval refusal as the sentence the caller can act on.
-    ///
-    /// Through the console there is no interactive approval yet, so the only way to consent is the
-    /// signature. Say that in the refusal rather than leaving the operator with a prompt no surface
-    /// can answer.
-    fn approval_prompt(caller: Caller<'_>, prompt: String) -> String {
-        match caller {
-            Caller::Granted { .. } => format!(
-                "{prompt}; this grant did not consent to destructive tools, so mint a \
-                 grant with allow_destructive=true"
-            ),
-            Caller::Console { .. } => format!(
-                "{prompt}; this token did not consent to destructive tools, so mark it \
-                 allow_destructive"
-            ),
-            Caller::Direct { .. } => format!(
-                "{prompt}; this caller credential did not consent to destructive tools, so \
-                 allow destructive tools for it (page policy or the token's allow_destructive)"
-            ),
-            Caller::Principal { .. } => format!(
-                "{prompt}; this assertion did not consent to destructive tools, so mint \
-                 one with allow_destructive=true"
-            ),
-            Caller::Owner | Caller::Panel => prompt,
         }
     }
 
@@ -1379,22 +1376,39 @@ fn display_bound(bound: f64) -> String {
 }
 
 /// Validate a bare AI call's arguments against its declared tool schema before an auto task is
-/// created. The schema is the same one `tools/list` advertises, so a missing/mistyped/unknown
-/// argument is refused `-32602` without creating a task; the capability still performs its own
-/// semantic validation on dispatch. Tools without a declared schema (plugins/unmigrated) pass.
-fn validate_tool_arguments(name: &str, arguments: &Map<String, Value>) -> Result<(), String> {
-    let Some(definition) = registry::tool(name) else {
-        return Ok(());
+/// created. The schema is the same one `tools/list` advertises (a built-in registry tool's, or a
+/// running plugin's advertised `inputSchema`), so a missing/mistyped/unknown argument is refused
+/// `-32602` without creating a task. A plugin can still apply rules beyond its advertised schema
+/// (unclassifiable here); those surface as a normal plugin refusal on dispatch.
+fn validate_tool_arguments(
+    name: &str,
+    arguments: &Map<String, Value>,
+    plugins: &crate::plugins::host::PluginHost,
+) -> Result<(), String> {
+    let schema = if let Some(definition) = registry::tool(name) {
+        super::registry::input_schema(definition)
+    } else {
+        match plugins.tools().into_iter().find(|tool| tool.name == name) {
+            Some(view) => view.input_schema,
+            None => return Ok(()),
+        }
     };
-    let Some(schema_fn) = definition.schema else {
-        return Ok(());
-    };
-    let schema = super::registry::input_schema(definition);
-    let _ = schema_fn;
     // The auto path only runs when no legacy transaction was named; a null `txn` is ignored by
     // the gate and stripped before capabilities, so it is not a schema error.
     let mut cleaned = arguments.clone();
     cleaned.remove(WORKING_TXN_ARG);
+    // `terminal.create.kind` has a capability-typed refusal for an unknown string (the tool-level
+    // "not supported" answer, not a `-32602`); let the semantic preflight decide that case while
+    // the rest of the schema still validates. Every other `kind` enum (monitor, forward, auth,
+    // plugin schemas) stays an ordinary `-32602`.
+    if name == "terminal.create"
+        && cleaned
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| !matches!(kind, "pty" | "ssh" | "serial"))
+    {
+        cleaned.insert("kind".to_owned(), Value::String("pty".to_owned()));
+    }
     let mut errors = Vec::new();
     check_schema(&schema, &Value::Object(cleaned), "arguments", &mut errors);
     if errors.is_empty() {
@@ -1417,6 +1431,69 @@ fn validate_tool_arguments(name: &str, arguments: &Map<String, Value>) -> Result
         }
     }
     Err(format!("{name}: {message}"))
+}
+
+/// A semantic argument failure the capability would otherwise have answered after dispatch.
+#[derive(Debug)]
+enum SemanticFailure {
+    /// Malformed arguments: `-32602`, exactly as a schema-invalid call.
+    Arguments(String),
+    /// A capacity-typed tool refusal whose rule is an argument value (e.g. an unsupported
+    /// terminal kind): the legacy tool-level error result, not a protocol error.
+    Refused(String),
+}
+
+/// Validate the capability argument rules that JSON Schema cannot express, before an auto task
+/// exists. These are the same rules the capability applies at dispatch (the terminal rules share
+/// their helper; journal.day and browser.type mirror their parse/byte checks), so a bare call that
+/// fails one leaves no task, no task event, no attached session and no audit row naming a task.
+fn validate_semantic_arguments(
+    name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<(), SemanticFailure> {
+    match name {
+        "terminal.create" | "terminal.goal" => {
+            match crate::capabilities::terminal::validate_arguments(name, arguments) {
+                Ok(()) => Ok(()),
+                Err(ToolError::Arguments(message)) => Err(SemanticFailure::Arguments(message)),
+                Err(ToolError::Refused(message)) => Err(SemanticFailure::Refused(message)),
+                // Only `Arguments` and `Refused` can come from argument validation; anything
+                // else would be a capability bug and is left to the capability itself.
+                Err(_) => Ok(()),
+            }
+        }
+        "journal.day" => {
+            let start = arguments.get("day_start_ms").and_then(Value::as_u64);
+            let end = arguments.get("day_end_ms").and_then(Value::as_u64);
+            if let (Some(start), Some(end)) = (start, end) {
+                if end <= start {
+                    return Err(SemanticFailure::Arguments(format!(
+                        "{name}: `day_end_ms` must be after `day_start_ms`: the range is half-open, \
+                         [start, end)"
+                    )));
+                }
+                if end - start > 26 * 60 * 60 * 1000 {
+                    return Err(SemanticFailure::Arguments(format!(
+                        "{name}: the range must be no more than 26 hours apart"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        "browser.type" => {
+            if let Some(text) = arguments.get("text").and_then(Value::as_str) {
+                let cap = crate::capabilities::browser::TEXT_MAX_BYTES;
+                if text.len() > cap {
+                    return Err(SemanticFailure::Arguments(format!(
+                        "{name}: text_too_long: the text is {} bytes; the cap is {cap} bytes",
+                        text.len()
+                    )));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn check_schema(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) {
@@ -1448,14 +1525,10 @@ fn check_schema(schema: &Value, value: &Value, path: &str, errors: &mut Vec<Stri
             return;
         }
     }
-    // `kind` on `terminal.create` is a capability-typed refusal ("not supported"), not a
-    // protocol shape error: let the capability answer that case with its own closed error.
-    if path != "kind" {
-        if let Some(enum_values) = object.get("enum").and_then(Value::as_array) {
-            if !enum_values.iter().any(|allowed| allowed == value) {
-                errors.push(format!("{path} is not one of the allowed values"));
-                return;
-            }
+    if let Some(enum_values) = object.get("enum").and_then(Value::as_array) {
+        if !enum_values.iter().any(|allowed| allowed == value) {
+            errors.push(format!("{path} is not one of the allowed values"));
+            return;
         }
     }
     if let Some(text) = value.as_str() {

@@ -62,98 +62,7 @@ pub(crate) async fn call_traced(
     match tool {
         "terminal.create" => {
             let arguments: PtyCreateArgs = parse(arguments, tool)?;
-            let kind = Kind::parse(&arguments.kind).map_err(|error| refused(tool, error))?;
-            let serial_port: String;
-            let target = match kind {
-                Kind::Pty => {
-                    reject_serial_framing(&arguments, tool)?;
-                    if arguments.host.is_some()
-                        || arguments.port.is_some()
-                        || arguments.user.is_some()
-                        || arguments.auth.is_some()
-                        || arguments.host_key.is_some()
-                    {
-                        return Err(ToolError::Arguments(format!(
-                            "{tool}: kind pty takes shell, rows and cols; host, port, user, auth and host_key are for kind ssh"
-                        )));
-                    }
-                    CreateTarget::Pty {
-                        shell: arguments.shell.as_deref(),
-                    }
-                }
-                Kind::Ssh => {
-                    reject_serial_framing(&arguments, tool)?;
-                    if arguments.shell.is_some() {
-                        return Err(ToolError::Arguments(format!(
-                            "{tool}: kind ssh takes host, port, user, auth and optional host_key; shell is for kind pty"
-                        )));
-                    }
-                    let required = |field: &str| {
-                        ToolError::Arguments(format!(
-                            "{tool}: {field} is required when kind is ssh"
-                        ))
-                    };
-                    let host = arguments.host.as_deref().ok_or_else(|| required("host"))?;
-                    let port = match arguments.port.as_ref() {
-                        Some(PortArg::Ssh(port)) => *port,
-                        Some(PortArg::Serial(_)) => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: kind ssh names its TCP port as a number, not a port path"
-                            )));
-                        }
-                        None => return Err(required("port")),
-                    };
-                    let user = arguments.user.as_deref().ok_or_else(|| required("user"))?;
-                    let auth = arguments.auth.as_ref().ok_or_else(|| required("auth"))?;
-                    CreateTarget::Ssh(SshTarget {
-                        host,
-                        port,
-                        user,
-                        auth,
-                        host_key: arguments.host_key.as_deref(),
-                    })
-                }
-                Kind::Serial => {
-                    if arguments.shell.is_some()
-                        || arguments.host.is_some()
-                        || arguments.user.is_some()
-                        || arguments.auth.is_some()
-                        || arguments.host_key.is_some()
-                    {
-                        return Err(ToolError::Arguments(format!(
-                            "{tool}: kind serial takes port and optional baud, parity, data_bits and stop_bits; shell, host, user, auth and host_key are for kind pty or ssh"
-                        )));
-                    }
-                    let port = match arguments.port.as_ref() {
-                        Some(PortArg::Serial(port)) if !port.is_empty() => port.clone(),
-                        Some(PortArg::Serial(_)) => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: kind serial needs a non-empty port path"
-                            )));
-                        }
-                        Some(PortArg::Ssh(_)) => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: kind serial names an OS port path as a string, not a TCP port number"
-                            )));
-                        }
-                        None => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: port is required when kind is serial; it names the OS port, e.g. COM3 or /dev/ttyUSB0"
-                            )));
-                        }
-                    };
-                    let parity = Parity::parse(arguments.parity.as_deref().unwrap_or("none"))
-                        .map_err(|error| refused(tool, error))?;
-                    serial_port = port;
-                    CreateTarget::Serial(SerialTarget {
-                        baud: arguments.baud.unwrap_or(DEFAULT_BAUD),
-                        parity,
-                        data_bits: arguments.data_bits.unwrap_or(DEFAULT_DATA_BITS),
-                        stop_bits: arguments.stop_bits.unwrap_or(DEFAULT_STOP_BITS),
-                        ..SerialTarget::new(&serial_port)
-                    })
-                }
-            };
+            let (kind, target) = create_target(&arguments, tool)?;
             let label = target.label();
             let id = terminal
                 .create_in_task(
@@ -270,28 +179,7 @@ pub(crate) async fn call_traced(
         }
         "terminal.goal" => {
             let arguments: GoalArgs = parse(arguments, tool)?;
-            let id = session_id(tool, &arguments.id)?;
-            let text = match arguments.action.as_str() {
-                "set" => Some(arguments.goal.as_deref().ok_or_else(|| {
-                    ToolError::Arguments(format!(
-                        "{tool}: goal is required when action is set; it is one sentence saying \
-                         what the session is for"
-                    ))
-                })?),
-                "clear" => {
-                    if arguments.goal.is_some() {
-                        return Err(ToolError::Arguments(format!(
-                            "{tool}: action clear takes no goal; it removes the one the session has"
-                        )));
-                    }
-                    None
-                }
-                other => {
-                    return Err(ToolError::Arguments(format!(
-                        "{tool}: action must be \"set\" or \"clear\", not {other:?}"
-                    )))
-                }
-            };
+            let (id, text) = goal_arguments(&arguments, tool)?;
             let goal = terminal
                 .set_goal(&id, text, holder, now_ms())
                 .map_err(|error| goal_or_refused(tool, error))?;
@@ -363,9 +251,11 @@ fn require_owner(
         {
             Ok(())
         }
-        // Task ownership takes precedence over the legacy session-holder rule: a session
-        // attributed to the task this call is bound to is operable by the task's effective
-        // holder (e.g. the operator after handover), which the scope gate already verified.
+        // Task ownership extends the legacy session-holder rule only for the operator: a session
+        // attributed to the task this call is bound to is operable by the operator's own doors
+        // even when the AI holder opened it. The AI (or any non-operator) never operates a
+        // session the operator holds — e.g. after a partial handback where the task resumed but
+        // an unselected session stayed with `panel`.
         Some(owner)
             if task.is_some()
                 && terminal.task_of(id).as_deref() == task.map(|task| task.as_str())
@@ -500,6 +390,175 @@ fn reject_serial_framing(arguments: &PtyCreateArgs, name: &str) -> Result<(), To
         )));
     }
     Ok(())
+}
+
+/// The argument validation of `terminal.create` and `terminal.goal` that happens before the
+/// capability touches a session: the declared shape is checked by the MCP schema preflight, and
+/// these are the capability's own cross-field and sentence rules. The MCP auto-task path runs
+/// this before it creates a task, so a schema-valid but semantically malformed call leaves no
+/// auto task, no `task.started` and no attached session; the same helpers then do the work in the
+/// capability, so there is one copy of each rule.
+pub(crate) fn validate_arguments(
+    tool: &str,
+    arguments: &Map<String, Value>,
+) -> Result<(), ToolError> {
+    match tool {
+        "terminal.create" => {
+            let parsed: PtyCreateArgs = parse(arguments.clone(), tool)?;
+            let _ = create_target(&parsed, tool)?;
+            if let Some(goal) = parsed.goal.as_deref() {
+                summrise_core::validate_goal(goal)
+                    .map_err(|error| ToolError::Arguments(format!("{tool}: {error}")))?;
+            }
+            Ok(())
+        }
+        "terminal.goal" => {
+            let parsed: GoalArgs = parse(arguments.clone(), tool)?;
+            let _ = goal_text(&parsed, tool)?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Parse the kind and build the typed create target for `terminal.create`: the cross-field rules
+/// (which fields belong to pty/ssh/serial, required ssh fields, serial framing) live here once.
+fn create_target<'a>(
+    arguments: &'a PtyCreateArgs,
+    tool: &str,
+) -> Result<(Kind, CreateTarget<'a>), ToolError> {
+    let kind = Kind::parse(&arguments.kind).map_err(|error| refused(tool, error))?;
+    let target = match kind {
+        Kind::Pty => {
+            reject_serial_framing(arguments, tool)?;
+            if arguments.host.is_some()
+                || arguments.port.is_some()
+                || arguments.user.is_some()
+                || arguments.auth.is_some()
+                || arguments.host_key.is_some()
+            {
+                return Err(ToolError::Arguments(format!(
+                    "{tool}: kind pty takes shell, rows and cols; host, port, user, auth and host_key are for kind ssh"
+                )));
+            }
+            CreateTarget::Pty {
+                shell: arguments.shell.as_deref(),
+            }
+        }
+        Kind::Ssh => {
+            reject_serial_framing(arguments, tool)?;
+            if arguments.shell.is_some() {
+                return Err(ToolError::Arguments(format!(
+                    "{tool}: kind ssh takes host, port, user, auth and optional host_key; shell is for kind pty"
+                )));
+            }
+            let required = |field: &str| {
+                ToolError::Arguments(format!("{tool}: {field} is required when kind is ssh"))
+            };
+            let host = arguments.host.as_deref().ok_or_else(|| required("host"))?;
+            let port = match arguments.port.as_ref() {
+                Some(PortArg::Ssh(port)) => *port,
+                Some(PortArg::Serial(_)) => {
+                    return Err(ToolError::Arguments(format!(
+                        "{tool}: kind ssh names its TCP port as a number, not a port path"
+                    )));
+                }
+                None => return Err(required("port")),
+            };
+            let user = arguments.user.as_deref().ok_or_else(|| required("user"))?;
+            let auth = arguments.auth.as_ref().ok_or_else(|| required("auth"))?;
+            CreateTarget::Ssh(SshTarget {
+                host,
+                port,
+                user,
+                auth,
+                host_key: arguments.host_key.as_deref(),
+            })
+        }
+        Kind::Serial => {
+            if arguments.shell.is_some()
+                || arguments.host.is_some()
+                || arguments.user.is_some()
+                || arguments.auth.is_some()
+                || arguments.host_key.is_some()
+            {
+                return Err(ToolError::Arguments(format!(
+                    "{tool}: kind serial takes port and optional baud, parity, data_bits and stop_bits; shell, host, user, auth and host_key are for kind pty or ssh"
+                )));
+            }
+            let port = match arguments.port.as_ref() {
+                Some(PortArg::Serial(port)) if !port.is_empty() => port.as_str(),
+                Some(PortArg::Serial(_)) => {
+                    return Err(ToolError::Arguments(format!(
+                        "{tool}: kind serial needs a non-empty port path"
+                    )));
+                }
+                Some(PortArg::Ssh(_)) => {
+                    return Err(ToolError::Arguments(format!(
+                        "{tool}: kind serial names an OS port path as a string, not a TCP port number"
+                    )));
+                }
+                None => {
+                    return Err(ToolError::Arguments(format!(
+                        "{tool}: port is required when kind is serial; it names the OS port, e.g. COM3 or /dev/ttyUSB0"
+                    )));
+                }
+            };
+            let parity = Parity::parse(arguments.parity.as_deref().unwrap_or("none"))
+                .map_err(|error| refused(tool, error))?;
+            CreateTarget::Serial(SerialTarget {
+                baud: arguments.baud.unwrap_or(DEFAULT_BAUD),
+                parity,
+                data_bits: arguments.data_bits.unwrap_or(DEFAULT_DATA_BITS),
+                stop_bits: arguments.stop_bits.unwrap_or(DEFAULT_STOP_BITS),
+                ..SerialTarget::new(port)
+            })
+        }
+    };
+    Ok((kind, target))
+}
+
+/// Parse the session id and resolve the goal sentence for `terminal.goal`, enforcing the
+/// action/goal and one-sentence rules before the registry is touched.
+fn goal_arguments<'a>(
+    arguments: &'a GoalArgs,
+    tool: &str,
+) -> Result<(SessionId, Option<&'a str>), ToolError> {
+    let id = session_id(tool, &arguments.id)?;
+    let text = goal_text(arguments, tool)?;
+    Ok((id, text))
+}
+
+/// The `terminal.goal` action/goal rule and one-sentence check; the session id shape and owner
+/// checks stay capability refusals after dispatch.
+fn goal_text<'a>(arguments: &'a GoalArgs, tool: &str) -> Result<Option<&'a str>, ToolError> {
+    let text = match arguments.action.as_str() {
+        "set" => {
+            let goal = arguments.goal.as_deref().ok_or_else(|| {
+                ToolError::Arguments(format!(
+                    "{tool}: goal is required when action is set; it is one sentence saying \
+                     what the session is for"
+                ))
+            })?;
+            summrise_core::validate_goal(goal)
+                .map_err(|error| ToolError::Arguments(format!("{tool}: {error}")))?;
+            Some(goal)
+        }
+        "clear" => {
+            if arguments.goal.is_some() {
+                return Err(ToolError::Arguments(format!(
+                    "{tool}: action clear takes no goal; it removes the one the session has"
+                )));
+            }
+            None
+        }
+        other => {
+            return Err(ToolError::Arguments(format!(
+                "{tool}: action must be \"set\" or \"clear\", not {other:?}"
+            )))
+        }
+    };
+    Ok(text)
 }
 
 fn session_id(tool: &str, text: &str) -> Result<SessionId, ToolError> {
