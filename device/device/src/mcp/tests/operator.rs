@@ -3,6 +3,10 @@
 //! local-page security boundary. These are the final-contract tests (D11), not the legacy
 //! `-32002` approval flow.
 
+// Tests that drive a POSIX shell fixture (`/bin/sh`, `/bin/cat`) are `#[cfg(unix)]`: Windows has no
+// such paths, and the gates they model (pause/takeover/handback/end, cancel, hard failure) are run
+// by the Linux CI job and the documented clean-tree gate. The platform-neutral operator tests stay
+// unconditional.
 use super::super::*;
 use super::fixture::*;
 use super::helpers::*;
@@ -355,6 +359,7 @@ async fn raw_tool_controlled(
 
 // ── Pause / takeover / handback / end matrix + F3 fixes ─────────────────────────────────────
 
+#[cfg(unix)]
 #[tokio::test]
 async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() {
     let (server, config, _dir) = approval_server("op-takeover-matrix");
@@ -1051,6 +1056,7 @@ async fn panel_call(base: &str, origin: &str, name: &str, arguments: Value) -> V
 
 // ── Browser takeover/handback and panel-held session protection ──────────────────────────────
 
+#[cfg(unix)]
 #[tokio::test]
 async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handback_leaves() {
     use summrise_core::{Holder, SessionRef};
@@ -1458,6 +1464,7 @@ async fn begin_task_for(server: &DeviceServer, id: u64, title: &str) -> (String,
     (task_id, key)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page() {
     use summrise_core::{Holder, SessionRef};
@@ -1637,6 +1644,7 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
 
 // ── M2: late operator-action failures append refusal rows (failpoint tests) ────────────────────
 
+#[cfg(unix)]
 #[tokio::test]
 async fn operator_end_failure_appends_refusal_row_and_keeps_state() {
     use summrise_core::Holder;
@@ -1777,6 +1785,7 @@ async fn operator_end_failure_appends_refusal_row_and_keeps_state() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn takeover_handover_failure_appends_refusal_and_rolls_back() {
     use summrise_core::{Holder, SessionRef};
@@ -1937,6 +1946,7 @@ fn text_json(reply: &Value) -> Value {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn operator_cancel_wakes_page_terminal_read_long_poll_and_end_succeeds() {
     let device = start("op-cancel-longpoll").await;

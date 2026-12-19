@@ -99,13 +99,16 @@ jobs:
       # `device/`, or from a script that stands somewhere else — which is what keeps a local run and
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
+      # **SINGLE-THREADED LIKE THE DOCUMENTED CLEAN-TREE GATE.** The device suites share
+      # process-global fixtures (observe TEST_DEPS/TEST_BACKEND, shell PTYs, one Chrome harness), so
+      # a parallel test binary races its own fixtures; the gate command runs `--test-threads=1`.
       - name: the device workspace (unit tests)
         env:
           # O23 (`tests/mcp_hub.rs`, also used by `tests/m5_drill.rs`) pins its fixture root at
           # build time; this is the fixture's public key, never a production secret. Release builds
           # take the real var in installer.yml.
           SUMMRISE_CONSOLE_GRANT_KEY: 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
-        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
+        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy -- --test-threads=1
       # THE MONOLITH RATCHET (task-32). Production lines per .rs file may only shrink: the files
       # over the 1500 line-scale carry caps in monolith-ratchet.txt, and any unlisted production
       # file over 1500 fails by name. A split that shrinks a file lowers its cap in the same change.
@@ -309,9 +312,11 @@ jobs:
       # release; repeating them here was a second copy of the same tests on a slower runner. Windows
       # runs the crates whose behaviour is OS-specific (ConPTY/serial, ACLs, sessions) and the
       # lifecycle below, which is the only proof of the service, installer and update swap.
+      # Single-threaded for the same process-global fixtures as the Linux job; the step budget is
+      # 30 minutes so the serial run of the device suite has headroom on a 2-core runner.
       - name: the Windows-specific crates
-        timeout-minutes: 20
-        run: cargo test --manifest-path device/Cargo.toml -p summrise-device -p summrise-winsec -p summrise-winsys -p summrise-helper
+        timeout-minutes: 30
+        run: cargo test --manifest-path device/Cargo.toml -p summrise-device -p summrise-winsec -p summrise-winsys -p summrise-helper -- --test-threads=1
       # **THE LINUX JOB CANNOT SEE A TEST THAT DOES NOT COMPILE ON WINDOWS.** `device`'s tests are
       # `cfg(unix)` in places and plain elsewhere, and the code paths are shared: a
       # `use std::os::unix::…` written without the gate compiles on Linux, refuses on Windows, and
