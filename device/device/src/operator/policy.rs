@@ -3,7 +3,8 @@
 //!
 //! A policy is keyed by the verified credential (`install`, `token:<record>`, `principal:<id>`,
 //! `grant`), never by `clientInfo` (untrusted display text). The file is owner-only and written
-//! atomically; a corrupt or unreadable file falls back to the defaults (more asking, never less).
+//! atomically; a missing file uses the auto defaults, while a corrupt or unreadable file falls
+//! back to a conservative asking scope (never less asking than the defaults).
 //! `authorize`'s `Deny` is never overridden here: this only decides `Allow` vs `Ask` for calls the
 //! authorization gate did not deny.
 
@@ -20,6 +21,18 @@ use summrise_core::registry;
 /// The approval machinery remains available and an operator-configured policy can still list
 /// tools here to require a local-page decision; read-only tools never ask.
 pub(crate) const DEFAULT_ASK_TOOLS: [&str; 0] = [];
+
+/// Conservative fallback when the policy file exists but is corrupt, invalid or unreadable: ask
+/// for the five formerly-default tools and for browser actions. A missing file still uses the
+/// automatic defaults; only a present-but-broken file fails closed instead of silently dropping
+/// an operator's configured approvals.
+const CORRUPT_FALLBACK_ASK_TOOLS: [&str; 5] = [
+    "terminal.write",
+    "runs.exec",
+    "files.write",
+    "files.mkdir",
+    "host.restart",
+];
 
 /// Browser action tools: the class governed by `browser_actions` (default `allow`).
 pub(crate) const BROWSER_ACTIONS: [&str; 5] = [
@@ -177,6 +190,23 @@ impl PolicyFile {
         }
     }
 
+    /// Fail-closed scope for a policy file that exists but cannot be trusted. Never less asking
+    /// than the defaults: the old five tool defaults plus browser-action approval.
+    fn corrupt_fallback() -> Self {
+        let mut ask_tools: Vec<String> = CORRUPT_FALLBACK_ASK_TOOLS
+            .iter()
+            .map(|tool| (*tool).to_owned())
+            .collect();
+        ask_tools.sort();
+        Self {
+            default: PolicyScope {
+                ask_tools,
+                browser_actions: BrowserActionPolicy::Ask,
+            },
+            ..Self::defaults()
+        }
+    }
+
     fn validate(&self) -> Result<(), PolicyError> {
         if self.v != 1 {
             return Err(PolicyError::invalid("unsupported policy version"));
@@ -281,8 +311,9 @@ pub(crate) struct PolicyStore {
 }
 
 impl PolicyStore {
-    /// Load `<data>/approval-policy.json`; a missing file is the defaults (revision 1); a corrupt
-    /// or unreadable file logs and falls back to the defaults (never less asking).
+    /// Load `<data>/approval-policy.json`; a missing file is the automatic defaults (revision 1);
+    /// a corrupt or unreadable file logs and falls back to a conservative asking scope (never
+    /// less asking than the defaults).
     pub(crate) fn load(data: &Path) -> Self {
         let path = data.join(POLICY_FILE);
         let file = match std::fs::read(&path) {
@@ -295,7 +326,7 @@ impl PolicyStore {
                              falling back to the default policy",
                             path.display()
                         );
-                        PolicyFile::defaults()
+                        PolicyFile::corrupt_fallback()
                     }
                 },
                 Err(error) => {
@@ -304,7 +335,7 @@ impl PolicyStore {
                          falling back to the default policy",
                         path.display()
                     );
-                    PolicyFile::defaults()
+                    PolicyFile::corrupt_fallback()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => PolicyFile::defaults(),
@@ -314,7 +345,7 @@ impl PolicyStore {
                      falling back to the default policy",
                     path.display()
                 );
-                PolicyFile::defaults()
+                PolicyFile::corrupt_fallback()
             }
         };
         Self {
@@ -859,12 +890,23 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_or_invalid_policy_file_falls_back_to_defaults() {
+    fn a_corrupt_or_invalid_policy_file_falls_back_to_asking() {
         let dir = dir("policy-corrupt");
+        let fallback = PolicyScope {
+            ask_tools: CORRUPT_FALLBACK_ASK_TOOLS
+                .iter()
+                .map(|tool| (*tool).to_owned())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            browser_actions: BrowserActionPolicy::Ask,
+        };
         std::fs::write(dir.join(POLICY_FILE), b"{not json").unwrap();
         let store = PolicyStore::load(dir.as_ref());
         assert_eq!(store.revision(), 1);
-        assert_eq!(store.effective("install"), PolicyScope::default());
+        assert_eq!(store.effective("install"), fallback);
 
         // Valid JSON with a read-only tool in ask_tools is invalid and falls back too.
         std::fs::write(
@@ -874,10 +916,7 @@ mod tests {
         .unwrap();
         let store = PolicyStore::load(dir.as_ref());
         assert_eq!(store.revision(), 1);
-        assert_eq!(
-            store.effective("install").ask_tools,
-            DEFAULT_ASK_TOOLS.to_vec()
-        );
+        assert_eq!(store.effective("install"), fallback);
 
         // A wrong version or unknown key is corrupt as well.
         std::fs::write(

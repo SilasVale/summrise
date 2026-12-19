@@ -128,7 +128,8 @@ impl OperatorState {
 }
 
 impl OperatorState {
-    /// Load the device-local approval policy (corrupt → defaults, never less asking) and open the
+    /// Load the device-local approval policy (missing → auto defaults; corrupt → conservative
+    /// asking fallback, never less asking) and open the
     /// in-memory operator state for one boot.
     pub(crate) fn load(data: &Path) -> Arc<Self> {
         let device_id = crate::identity::peer_id(data)
