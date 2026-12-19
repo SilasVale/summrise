@@ -1,93 +1,112 @@
-# MCP doors: local `/mcp`, local `/mcp/all`, and the retired `mcp.saisi.online`
+# MCP doors and page channels
 
-> **Status (2026-12-17 ~22:00 CST).** The local door `POST /mcp` with the install token and the
-> page bridge `POST /api/local/mcp` are current and committed with slice 1 (`d86a90e8`). The local
-> `/mcp/all` gateway is a **2.2.0 canary target** and preserved WIP on
-> `wip/lf-snapshot-20261217` (not on `main`) — not usable. The public `mcp.saisi.online` door is
-> **retired** and kept only as transitional legacy until the canary proves. The same holds for
-> `console.saisi.online`. Current state:
-> [the status document](design/2026-12-17-local-first-status.md); client configuration:
-> [`CONNECT-MCP.md`](CONNECT-MCP.md).
+**Status: final direction; implementation in progress on branch `final-ui-mcp`; not merged to
+`main`, not pushed, not released or verified; `v2.2.0` untouched.** The design home is
+[`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
+contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
+[`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group candidate merged to `main` at `5ef77ce9`
+(not pushed, not released); the 2.2.0 canary keeps its earlier host-based group and its remote MCP
+through the `vm2` hub has been unreliable since the 2026-12-18 incident. Current state:
+[status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
-The local-first architecture has **no public MCP origin**. A client on a Summrise machine calls a
-localhost endpoint on that machine; a client elsewhere may later reach the group host over the
-operator's own private network. `mcp.saisi.online` is not part of either path.
+## Doors at a glance
 
-## The doors today
+| Surface | Where | Credential | Reaches | Role / status |
+|---|---|---|---|---|
+| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session; Task API; core profile default, full profile via Access; final direction in progress |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; final Task API in progress; hostless transport merged to `main`, not released |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; never an AI endpoint; never auto-tasked |
+| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; hostless transport merged, not released |
+| `GET /events` | local device, same-origin page | none (loopback + same-origin gate) | page's single live SSE channel | **page only**; task/call/approval/operator/handover/observation events; presence derived from active `/events` connections |
+| `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; final direction in progress |
+| `GET /api/group/observe`, `GET /api/group/tasks` | local page group surface | page caller + member/epoch check | remote read-only observation; one-shot task list fallback | **page only**; remote observation is the `observe.follow` mesh stream bridged to page SSE; no remote decisions |
+| `POST /mcp`, `POST /mcp/all`, `POST /mcp/:device` on a host listener | 2.2.0 host role (rollback/history only) | 2.2.0 credentials | 2.2.0 group | **retained only for 2.2.0 rollback/history**; hostless has no host listener or per-device route |
+| `mcp.saisi.online`, `console.saisi.online`, hub-entry `/mcp*` | old public edge | old grants/tokens | — | **retired**; transitional legacy hostnames only until the canary proves |
 
-| Path | Where | Credential | Status |
-|---|---|---|---|
-| `POST /mcp` | local device `http://127.0.0.1:<port>/mcp` | device install token (`<data>/token`) | **current** |
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | **current**; the page's six Machine tabs |
-| `POST /mcp/all` | local device gateway → mesh → group host MCP router | fleet token (`srm_…`) | **canary target**; paused WIP, not usable |
-| `POST /mcp/all`, `POST /mcp/:device` | group host private listener | fleet token / short-lived grant | **deferred** for the canary; private listener loopback-only |
-| `POST https://mcp.saisi.online/mcp/<device_id>`, `/mcp/all` | old public edge → hub entry | old hub-entry grant or `srm_…` token | **retired**; transitional legacy hostname only |
-| `POST https://console.saisi.online/mcp/...` | old public console/hub-entry origin | old hub-entry grant or token | **retired**; transitional legacy origin only |
+No public MCP origin is promised or required. The local `/mcp` door and, once verified and
+released, `/mcp/all` are the client path. An AI token can never open the page or manage a group.
 
-No public MCP origin is promised or required, and the 2.2.0 canary makes no nginx vhost change for
-MCP. The host-private `/mcp/all` is deferred; the default is the localhost gateway on a Summrise
-machine.
+## Local `/mcp` — the local AI door
 
-## Local `/mcp` — the current door
+`POST http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <the 64 hex characters in
+<data>/token>`:
 
-`POST http://127.0.0.1:<port>/mcp` on the machine itself, with
-`Authorization: Bearer <the 64 hex characters in <data>/token>`:
+- MCP `2025-06-18` over streamable HTTP; stateful MCP session (SSE + JSON answers); no
+  `Mcp-Session-Id` header; requests without the install token are `401` before the body is read;
+  body cap 8 MiB. `<port>` is in `<data>\device.port` (`18090` on published canary builds; compiled
+  default `7737`).
+- The AI surface is the lean **core profile** (~30 tools: Task API, browser actions incl.
+  `browser.click`/`browser.type`/`browser.screenshot`/`browser.close`, terminal core,
+  `runs.exec/status/list/get`, files, memory core, `state.get`, `host.facts`, `screen.capture`).
+  The **full profile** (per AI credential on the Access page) adds management tools
+  (`forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
+  `browser.shutdown`). `txn.*` is never advertised to AI; `browser.cast` is never advertised to
+  AI. Profiles and the token's `tools` allowlist filter `tools/list` only; authorization is
+  unchanged. Exact core/full membership is pinned by the core registry profile table (in progress).
+- `initialize.clientInfo.name/version` is captured per stateful session (or per token+caller on
+  `/mcp/all`, last initialize wins) and carried as attribution on audit/events/Access; never
+  identity or policy.
+- Calls bind to a Task (current task, explicit `_meta.summrise.task`, session inheritance, or an
+  auto ad-hoc task); `_meta.summrise.plan_step` maps a Call to a step. No `txn` argument is sent by
+  new clients.
+- Streaming/event behavior: `notifications/cancelled`, request abort and stream close cancel the
+  in-flight Call and pending approvals immediately; the Task is marked `ai_detached` (resumable)
+  and shown as `AI 已断开` on the page; reconnect with the same holder resumes the Task.
+- The page's **MCP access** card / **Fleet → Access** shows the endpoint, token path, client
+  configuration and the AI clients/policy/profile/token controls. Client contract:
+  [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
-- It is the device's own MCP surface: 57 built-in tools plus every running plugin's tools, MCP
-  `2025-06-18`, JSON answers (no SSE), no `Mcp-Session-Id`.
-- The listener is loopback-only. A request without the install token is `401`; the body cap is
-  8 MiB. The token is the machine owner's credential, not a page login, and is never printed by
-  the page, audit or logs.
-- The page's **MCP access** card shows the endpoint, the install-token path and a client
-  configuration. The full client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
-
-A minimal check from the machine:
+Minimal check from the machine:
 
 ```bash
 TOKEN="$(cat <data>/token)"
 curl -sS -X POST http://127.0.0.1:<port>/mcp \
-  -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-`<port>` is the value in `<data>\device.port` (`18090` on the published 2.0.50 canary builds;
-compiled default `7737`).
+The Task flow (`initialize` → `task.begin` → call → `task.end`) is in
+[`CONNECT-MCP.md#a-quick-check`](CONNECT-MCP.md#a-quick-check).
 
-## Local `/mcp/all` — canary target, paused WIP
+## Local `/mcp/all` — the group AI door
 
-The target is one endpoint per joined machine: `POST http://127.0.0.1:<port>/mcp/all` with a
-fleet token, forwarding over the device's mesh session to the group host's MCP router; the target
-is chosen by the required `device` argument and the host routes the call to that machine. This is
-**not usable**:
+`POST http://127.0.0.1:<port>/mcp/all` on a joined machine with a fleet token (`srm_…`): fleet
+tokens only (a page grant, install token or legacy host grant is refused). The calling machine
+resolves the target from the call's `device` argument (optional only when the token names one
+machine) and makes **one direct mesh hop**; the target verifies caller membership, token record
+and hash from its own merged group state, epoch, explicit machine list, tool scope, destructive
+consent and expiry, then audits. No aggregate/router/relay authority sits in between. Stateless
+between calls: in-flight calls are cancelled on channel close, but there is no persistent
+connection to mark a between-call disconnect; `last_activity_ms`, idle TTL and explicit operator
+end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport
+merged to `main` (`5ef77ce9`) is not released; the final Task API and lean profiles on this door
+are in progress on `final-ui-mcp`.
 
-- the group backend is preserved WIP on `wip/lf-snapshot-20261217`, not on `main`; it was not
-  compiling at the pause and no group suite is green;
-- the group MCP hook (`entry/mcp/group.rs`) is absent and the host answers `mcp_unavailable`;
-- the gateway sends aggregate calls without `device` while the host requires it, so real calls
-  fail `400 invalid_request` before the hook;
-- the 1 MiB mesh frame limit is not yet mapped to `413`, and page remote MCP through the host's
-  loopback `/mcp/:device` (a host-minted short-lived grant) is not wired or proven.
+## Page-only channels (never AI endpoints or tools)
 
-Do not configure `/mcp/all` in a client, and do not treat the group page's token controls as
-working, until the group backend lands and is verified. The target contract and the preserved
-`/mcp/all` behavior are in [`CONNECT-MCP.md`](CONNECT-MCP.md#the-group-doors-paused-wip-canary-target);
-the open must-fixes are in the status document.
-
-## Retired: the public door (`mcp.saisi.online`)
-
-`mcp.saisi.online` used to be a public MCP hostname: Cloudflare tunnel → nginx → the hub entry's
-`/mcp*` doors, while the operator page lived at `console.saisi.online`. Both are retired by the
-2026-12-17 local-first design. At the pause the DNS records and vhosts remain only as
-**transitional legacy** until the 2.2.0 canary proves; teardown follows the canary (with the
-`:443` default-deny guard first). They are not part of the product, no new configuration should
-point at them, and no client should be configured with their old URLs, grants or hub-entry tokens.
-
-The old public-door mechanics — Cloudflare tunnel/CNAME, the self-signed origin certificate, the
-noTLSVerify ingress, the `/mcp*`-only nginx vhost, the `401`/`404` probe matrix, the hub-entry
-grant and token model — are historical (git history). [`CONNECT-MCP.md`](CONNECT-MCP.md#legacy-and-retired)
-summarizes what retired; the old public edge is not a runbook for the current system.
+- **Approvals:** `GET /api/local/approvals?task_id=`, `POST
+  /api/local/approvals/:id/decision {decision:"allow_once"|"deny"}`, `GET|POST
+  /api/local/approvals/policy`. Only the target's loopback + same-origin page decides; page
+  presence is derived from active local `/events` SSE connections (no `/api/local/presence`
+  heartbeat); pending approvals cancel on caller disconnect, task end/pause/handover or page close.
+  Group pages see waiting/result read-only; there is no group decision route.
+- **Operator controls:** `GET /api/local/operator`; `POST /api/local/operator/pause`; `POST
+  /api/local/operator/calls/:trace/cancel`; `POST /api/local/operator/tasks/:task_id/takeover`;
+  `POST /api/local/operator/tasks/:task_id/handback`; `POST
+  /api/local/operator/tasks/:task_id/end`. Local page only; no remote/group route.
+- **Observation:** `GET /api/local/observe?task=&session=` (SSE pushed by source events, ≤2 fps
+  coalesced) and `GET /api/group/observe` (bridged from the `observe.follow` long-lived mesh
+  stream; member + epoch admitted; target pushes frames, approvals, read-only task summaries and
+  session-end events; subscriber close stops the producer; bounded queue + `observe.lagged`; no
+  500 ms `observe.read` polling). Read-only; no input/write/resize/close; not a tool or Call
+  record; nothing persisted; Files/Screen never observed.
+- **Page reads (boot/reconnect only, not polled):** `GET /api/local/tasks`, `GET
+  /api/local/tasks/:task_id`, `GET /api/local/clients`; `GET /api/group/tasks?device=` is
+  reconnect fallback only (remote discovery is pushed by `observe.follow`).
+- **Live channel:** the page has one `/events` SSE; task/call/approval/operator/handover/observe
+  updates arrive as events; no periodic timer polls task lists, approvals, presence or
+  observation.
 
 ## Checks that define "working"
 
@@ -98,18 +117,36 @@ For the current local door, on the machine:
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:<port>/mcp \
   -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-# with the install token -> tools/list answers the live catalogue
+# with the install token -> tools/list answers the advertised AI profile
 TOKEN="$(cat <data>/token)"
 curl -sS -X POST http://127.0.0.1:<port>/mcp \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-The local page must load on `http://127.0.0.1:<port>/` with no `console.saisi.online` request and
-no sign-in; the page bridge is exercised by `npm run gate:local` in `device/console-page/web`
-(5 fixture legs pass on the 19:35 dist; wired into `package.json` and CI's `console-web` job; the
-real-device leg and a joined-group fixture are pending). Group checks — local `/mcp/all` with a
-fleet token reaching a selected machine, host
-and target audit rows, stale-epoch refusal, and the private host door — are pending the group
-backend; the acceptance items are in
-[`design/2026-12-17-local-first-acceptance.md`](design/2026-12-17-local-first-acceptance.md).
+The local page must load on `http://127.0.0.1:<port>/` with no retired public origin request, no
+sign-in and no public console; the page bridge and the AI-operations states are exercised by
+`npm run gate:local` in `device/console-page/web` (the final AI-operations legs and refreshed
+screenshots are in progress; the earlier baseline legs and the real-device leg are supporting
+evidence only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
+the page are in [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
+and are all `NOT RUN — verification pending`. Hostless M1–M8/S5, the real test-group pilot and the
+`Local` cutover are separate release gates.
+
+## Legacy and retired
+
+- **`mcp.saisi.online`, `console.saisi.online`, the hub-entry `/mcp*` doors** — retired; the DNS/
+  vhost remain only as transitional legacy until the canary proves. Do not configure clients
+  against them.
+- **2.2.0 host role and private listener** — retained only for 2.2.0 rollback/history; the
+  hostless group has no host service, port, address or per-device route, and never reads the 2.2.0
+  control store as authority. Hostless targets refuse legacy console/root/subkey grants
+  (`legacy_grant_refused`); old `group-client.json`, `control/` and `group.json` are not authority.
+- **`txn.*` and legacy approval/transaction codes** — internal legacy machinery only; never
+  advertised to AI, never shown on the page, no aliases into Tasks, no old-client compatibility.
+- **The old Connect sheet, hub-entry token lists and five-destination console** — gone with that
+  page; the current page exposes MCP access (avatar menu and Fleet → Access).
+
+See [`CONNECT-MCP.md`](CONNECT-MCP.md) for the client contract and [`ARCHITECTURE.md`](ARCHITECTURE.md)
+for the runtime map.

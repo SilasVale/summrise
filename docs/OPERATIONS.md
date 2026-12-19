@@ -4,16 +4,22 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-**Current state (2026-12-18).** The local-first page, local MCP (`POST /mcp` and the local page door
-`POST /api/local/mcp`) and the local-first desktop shell are landed, committed on `main` (`d86a90e8`,
-pushed); the landing is deployed (`0d46451d…`, verified live). The group backend on the real mesh,
-the mesh client-dial fix, the page group contract, the desktop tray group state and the
-real-process `group_e2e` are landed on `main` in the slice-2 commits (`git log --oneline
-7e5bb167..main`); the 2.2.0 canary is not released or deployed, and the legacy hub-entry
-runtime/page is still in the tree as a follow-up. The 2.1.0 draft is held and obsolete; the 2.2.0
-canary targets are in [the status document](design/2026-12-17-local-first-status.md), which is the
-living handoff — read it with this page. `console.saisi.online` and `mcp.saisi.online` remain only
-as transitional legacy until the canary proves and are not part of the product.
+**Current state (2026-12-19).** The local-first page, local MCP (`POST /mcp` and the page bridge
+`POST /api/local/mcp`), the local-first desktop shell, the hostless group candidate (Slices 1–5
+plus M1–M8/O8/O9/O10) and the slice-2 group work are merged into `main` (hostless at `5ef77ce9`;
+local merge, not pushed, not released or deployed; the landing deployment is the earlier
+`0d46451d…`). The **final UI/MCP direction** — Task API, lean AI profiles, approvals on the target
+local page, read-only observation, pause/takeover/handover, events/connections first-class (no
+polling/heartbeat), the Option D Chinese AI-operations page and Access — is **in progress on branch
+`final-ui-mcp`; not merged to `main`, not pushed, not released or verified** (`v2.2.0` untouched;
+contract home `docs/design/2026-12-18-mcp-api.md`, draft acceptance
+`docs/design/2026-12-19-final-ui-mcp-acceptance.md` with all rows `NOT RUN`). The published 2.2.0
+canary (`b4bf79e1`) keeps its earlier host-based group; its remote MCP through the `vm2` hub has
+been unreliable since the 2026-12-18 incident and is not a path to rely on. The 2.1.0 draft is held
+and obsolete; `console.saisi.online` and `mcp.saisi.online` remain only as transitional legacy
+until the canary proves and are not part of the product. The legacy hub-entry runtime/page is
+still in the tree as a follow-up. Read this page with [the status document](design/2026-12-17-local-first-status.md).
+
 
 ## Build and test
 
@@ -57,19 +63,21 @@ no login: the loopback listener and the same-origin gate are the local proof, an
 account is the operator boundary. `GET /session` on the local device returns the local scope plus
 `name` and `version`, with no cookie; the old hub-entry session shape is retired.
 
-**Local-first page state (2026-12-18, after slice 2):** the page (`src/local/` plus `localApi.ts` /
-`localDoor.ts` / `localRoutes.ts`) and the local MCP route `POST /api/local/mcp` are committed on
-`main` (`d86a90e8`), and the slice-2 page group contract is landed; `dist/index.html` is
-`3ff162f15dc3…` (1,557,921 B; sha256
-`3ff162f15dc3d52daa760d49f2180a0b926f2a638f039866adef26c38e2fdaf7`), built from source and
-matching `scripts/build-web.sh --check`; the full `TZ=UTC npm test` passes on the final tree
-(183 files, 4333 passed, 2 expected fail, exit 0). The local-origin real-browser gate is
-`scripts/gate-local.mjs`: its eight fixture legs pass (`local, join, unreachable, host-down,
-fleet-error, joined, member, group-remote`) against the final dist; `--only real` (`--device-bin` /
-`LOCAL_GATE_DEVICE_BIN`, a real local-role `summrise-device`) was run on Linux in slice 1 and was
-**not** rerun in slice 2, and a real joined-group browser run is canary work. The real-process
-`device/device/tests/group_e2e.rs` covers the group backend path end to end. The page's route table
-and labels now live in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page shape.
+**Local-first page state (2026-12-19; baseline merged, final redesign in progress).** The
+baseline page (`src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`) and
+`POST /api/local/mcp` are on `main`; `dist/index.html` currently serves that baseline, and the
+**final Option D Chinese AI-operations workbench** (topbar Task/status/pause, AI-ops sidebar,
+stage windows, Approvals/Access, events-only live state) is in progress on `final-ui-mcp` and
+will be rebuilt into `dist` once the page lanes merge. Baseline evidence and gates remain valid
+for the baseline only: the full jsdom suite, `--only real` not rerun in slice 2, the baseline
+eight fixture legs (`local, join, unreachable, host-down, fleet-error, joined, member,
+group-remote`) and the `group_e2e` path. The **final** gates — AI-operations fixture legs,
+approval/pause/takeover/observation legs, 1600×896 reference comparison, 20+ refreshed
+screenshots, D1 palette/token extension — are in progress and not yet verified; every acceptance
+row is `NOT RUN`. The canonical URLs use the literal hash `#fleet/<page>`; the old `#fleet` hash
+is not a route. The page's route table and labels live in the page source and `ARCHITECTURE.md`;
+`docs/PRODUCT.md` owns the final page shape.
+
 
 ```bash
 cd device/console-page/web
@@ -89,7 +97,7 @@ covers logic and the token contract.
 
 ```bash
 cd device/console-page/web
-npm run gate:local                          # eight fixture legs (list below)
+npm run gate:local                          # baseline fixture legs (final AI-operations legs in progress)
 node scripts/gate-local.mjs --only local,fleet-error                # subset while iterating
 node scripts/gate-local.mjs --only real --device-bin /path/to/summrise-device   # real-device leg
 ```
@@ -625,7 +633,14 @@ the group host (the M6/2.1.0 deploy record is historical, git history; the 2.2.0
 pending). Never delete or rename `audit.db` by hand: it is the record, the host holds it open, and
 the WAL is part of it.
 
-## The group host (private listener and doors)
+## The group host (2.2.0 canary / rollback history; hostless supersedes)
+
+**Status (2026-12-19).** This section records the 2.2.0 host-based group and its rollback/history
+role. The **hostless candidate** (no host service, port or address; direct peer MCP; Slices 1–5 +
+M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` (not pushed, not released or deployed) and
+supersedes the host-shaped transport; the **final UI/MCP direction** (Task API, approvals,
+observation, pause/takeover/handover, AI-ops page) is in progress on `final-ui-mcp`. The current
+door map is in [`mcp-endpoint.md`](mcp-endpoint.md); `v2.2.0` and its host role remain untouched.
 
 **Retired by the 2026-12-17 local-first design:** the hub-entry operator page at `/` and `/app`,
 the `/next` login-code route, `POST /auth`, the two `HttpOnly` entry cookies, the entry assertion
@@ -665,7 +680,7 @@ value refuses startup. For the 2026-12-18 canary migration the allowlist is the 
 systemd drop-in (`Environment=SUMMRISE_GROUP_MIGRATION_MEMBERS=…`) for the migration boot, then
 check `group.json` holds three roles (hub admin, 9VH/84T members) and `devices.json` is unchanged.
 
-**MCP doors (design §4; state after slice 2):**
+**MCP doors (2.2.0 canary state after slice 2 — historical; current map: [`mcp-endpoint.md`](mcp-endpoint.md)):**
 
 | Door | Where | Credential | Reaches | Status |
 |---|---|---|---|---|
@@ -1016,7 +1031,7 @@ What holds instead:
 - **Local calls vs group calls.** Local page calls audit at the local device; group calls audit at
   the host and the target device.
 
-**Group backend (landed in slice 2):** the group control proxy routes (`/api/group/*`) are live on
+**Group backend (slice-2 baseline; hostless candidate merged at `5ef77ce9`, not released):** the group control proxy routes (`/api/group/*`) are live on
 the local device; admin pairing redemption (`POST /api/group/pair/redeem`) and the page's group
 panel and Fleet reads work through them. The retired browser-session and refresh stores
 (`entry-sessions.json`, `<control>/refresh.json`) belong to the legacy entry mode, which is still
@@ -1028,7 +1043,7 @@ has happened yet.
 
 ### Page browser gates
 
-**Current proof: `gate-local.mjs`.** The local-origin real-browser gate is
+**Baseline proof: `gate-local.mjs`; final AI-operations legs in progress.** The baseline local-origin real-browser gate is
 `npm run gate:local` in `device/console-page/web` (`scripts/gate-local.mjs`, committed with
 slice 1 and extended in slice 2; wired into `package.json` and CI's `console-web` job). It drives
 the committed `dist/index.html` in real Chromium behind a gate-owned loopback fixture, or a real
@@ -1061,53 +1076,26 @@ and 760 narrow, under `/mnt/build/lanes24/lf-evidence/fixture/`) and the `gate-l
 the destination set and widths, and a replacement screenshot tool, still need to be wired into
 `docs/PRODUCT.md` rule 11.
 
-**Known open page checks (status doc):** the local-page palette (`src/local/local.css`) is
-exempted in `layoutContract.test.ts` only; extending `device/ui` and the `summrise-console-page`
-token test to cover it is pending, so a passing old token test does not yet prove the local page's
-contrast. The a11y audit found a live contrast miss in reused `--s5-*` kicker text, a missing skip
-link and unnamed controls; the workspace tab strip needs `aria-current="page"` restored (the gate
-currently accepts `data-active`).
+**Known open page checks (status doc):** the final Option D palette/token extension
+(`local.css`, `layoutContract.test.ts`, `tokens.rs`/`device/ui`), the final D contrast audit, the
+final AI-operations/Gate legs and refreshed screenshots, and the in-repo screenshot tool are in
+progress; baseline audit results (0 contrast failures across 18 states) do not prove the final
+page. See the status doc and the draft acceptance checklist.
 
-## Deploying the 2.1.0 hub (held; historical record)
-
-> **HELD / OBSOLETE (2026-12-17).** The 2.1.0 draft (`486080015`) and tag `v2.1.0` are held and
-> obsolete; their evidence is marked `OBSOLETE` and nothing from that draft may be published,
-> deployed or reused. The M6 cutover — the public `console.saisi.online` origin, operator-token
-> import, `--login-link`, nginx switch, 9VH console retirement and mirror pointer — is retired with
-> the public console. Its procedure was removed from the tree in the 2026-12-17 cleanup and is in
-> git history only. **Do not run it.**
->
-> What replaces it: the local-first/group architecture ships as **2.2.0** (canary first). For the
-> canary the group host is `vm2`, migrated from the 2.1.0 hub to the private group host (no nginx
-> console vhost change; private listener loopback-only). `DESKTOP-9VH92BJ` (9VH, installed 2.1.0)
-> and `DESKTOP-84T3LIN` (84T, 2.0.50) join as existing workspace devices; `DESKTOP-CPH4KB2` stays
-> untouched and 84T's `work.saisi.online` bridge is kept untouched and verified.
-> `console.saisi.online` and `mcp.saisi.online` remain only as transitional legacy until the
-> canary proves; console teardown (with the `:443` default-deny guard first) comes after the
-> canary. The 2.2.0 deployment, migration, upgrade, teardown and rollback runbook is **pending and
-> not written**; current release status is in [RELEASE.md](RELEASE.md).
->
-> The custody mechanics that stay host-side — the root anchor, the epoch subkey, 7-day
-> certificates, `--control-bump-epoch`, the mesh record and the M5 rotation drill — are documented
-> above under "The hub role and key custody" and remain the operator reference for the group
-> host.
 
 ## Cutting a release
 
-**Current release status is [RELEASE.md](RELEASE.md).** As of 2026-12-18: 2.0.50 is the last
-published release still served by the public pointer; 2.1.0 (draft `486080015`, tag `v2.1.0`) is
-held and obsolete; 2.2.0 is the canary target and is not released. Slice 1 is committed and pushed
-with its landing live; slice 2 is landed on `main` in the slice-2 commits. No 2.2.0 tag, installer
-workflow run, draft, pointer move or host migration has happened, and no candidate installer has
-been built or installed. The 2.2.0 release procedure, asset shape, upgrade evidence and the
-removal of the legacy `--login-link` mode are pending and must be written and verified before a tag
-is cut.
-
-The 2.1.0 release procedure (rehearse → build and sign → installer proof → tag/publish, 8 roles /
-22 assets) was removed from this page in the 2026-12-17 cleanup; it is historical (git history)
-and must not be run for 2.2.0. The release tooling still carries the 2.1.0 asset set and legacy
-`console.saisi.online` mirror/pointer references in places — [RELEASE.md](RELEASE.md) owns the
-tooling state; treat every old command as historical until a 2.2.0 runbook replaces it.
+**Current release status is [RELEASE.md](RELEASE.md).** As of 2026-12-19: the **2.2.0 canary**
+(`b4bf79e1`, release `487308970`, 22 assets, unsigned R1/D2) is published, mirrored/pointed and
+deployed to vm2/9VH/84T; its remote MCP through the `vm2` hub has been unreliable since the
+2026-12-18 incident and is not being changed further. The **hostless candidate** (Slices 1–5 plus
+M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` on 2026-12-19 (local fast-forward; **not
+pushed, not released or deployed, no tag chosen**); the real test-group pilot, `Local` cutover,
+real-browser joined-group run, Windows lifecycle and M1–M8/S5 acceptance remain open. The **final
+UI/MCP candidate** is in progress on branch `final-ui-mcp` (**not merged, pushed, released or
+verified**). The 2.1.0 draft (`486080015`, tag `v2.1.0`) is held and obsolete; do not publish,
+finalize or deploy it. No new release, tag, mirror/pointer move or deploy happens without the
+operator and the acceptance gates. `v2.2.0` tag/mirror/pointer/canary stay untouched.
 
 ## 2.2.0 canary runtime notes (2026-12-18, temporary)
 
@@ -1151,7 +1139,8 @@ features:
 
 | Operation | Document |
 |---|---|
-| current state, landed/retired/broken, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
+| final UI/MCP design (contract home; D11 rewrite), draft acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
+| current state, landed/in-progress/retired, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
 | the approved local-first page + group architecture; acceptance checklist | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md), [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) |
 | release status, 2.2.0 gates and the held 2.1.0 | [RELEASE.md](RELEASE.md) |
 | MCP client contract and the door map | [CONNECT-MCP.md](CONNECT-MCP.md), [mcp-endpoint.md](mcp-endpoint.md) |

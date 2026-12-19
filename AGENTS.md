@@ -7,26 +7,36 @@ gates and tools live beside them
 runtime map.
 
 **THE PRODUCT STATEMENT IS `docs/PRODUCT.md`** — the one sentence, the model (Capability, Device,
-Session, Record, Reachability), the page shape (one local page: Machine's six tabs, Fleet only
-when joined) and the design rules. A UI change that has not read it is a guess. The approved
-architecture for the page and the self-hosted group is
-`docs/design/2026-12-17-local-first-group-architecture.md`; it supersedes the hub-entry and
-public-console operator surface of the earlier capability-hub plan (removed from the tree; git
-history only). The build/run map is
+Session, Record, Reachability + Task, Plan/Step, Call, Client, Holder, Authorization, Approval,
+Observation, Pause, Takeover/Handover; `txn` internal only), the final page shape (one local page:
+Machine's six tabs, Fleet four only when joined, the AI-ops sidebar + stage for a client-supplied
+Task) and the design rules (2/15 Option D: ink functional, orange brand/confirmation). A UI change
+that has not read it is a guess. The approved group architecture is
+`docs/design/2026-12-18-hostless-group-architecture.md`; the final UI/MCP design and contract home is
+`docs/design/2026-12-18-mcp-api.md` (D11 rewrite, in progress, not verified). Both supersede the
+hub-entry and public-console operator surface of the earlier capability-hub plan (removed from the
+tree; git history only). The build/run map is
 `docs/OPERATIONS.md`, not the README (the README is the product front page). This file carries only
 the rules that are not reliably discoverable from the tree, plus one-line pointers to the files that
 now own the rest.
 
 **READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
-is the living handoff: what is landed on `main` (slice 1 and the slice-2 group work), known defects
-and follow-ups, the confirmed 2.2.0 canary boundaries and the next steps. [docs/README.md](docs/README.md) is the
-document index: it lists the current documents; the old dated designs, superpowers
-plans/specs/reviews, per-release notes, the 2.1.0 release procedures and the M6 `deploy/` runbooks
-were removed from the tree in the 2026-12-17 cleanup and survive only in git history — they are not
-current instructions. In particular: the public console / hub-entry sign-in, the 2.1.0 draft
-(`486080015`, tag `v2.1.0`, held and obsolete), and the M6 nginx/private-HTTP cutover are retired or
-held; do not follow old docs or old code paths for them. `console.saisi.online` stays only as
-transitional legacy until the 2.2.0 canary proves; it is not part of the product.
+is the living handoff: what landed on `main` (slice 1 and the slice-2 group work; the **hostless
+candidate merged to `main` at `5ef77ce9`**, not pushed/released), the **final UI/MCP implementation
+in progress on branch `final-ui-mcp` (not merged, pushed, released or verified; `v2.2.0`
+untouched)**, known defects and next steps. The final design and contract home is
+[docs/design/2026-12-18-mcp-api.md](docs/design/2026-12-18-mcp-api.md) (rewritten 2026-12-19 under
+operator decision D11); its draft acceptance checklist is
+[docs/design/2026-12-19-final-ui-mcp-acceptance.md](docs/design/2026-12-19-final-ui-mcp-acceptance.md)
+(all rows `NOT RUN — verification pending`). [docs/README.md](docs/README.md) is the document
+index: it lists the current documents; the old dated designs, superpowers plans/specs/reviews,
+per-release notes, the 2.1.0 release procedures and the M6 `deploy/` runbooks were removed from
+the tree in the 2026-12-17 cleanup and survive only in git history — they are not current
+instructions. In particular: the public console / hub-entry sign-in, the 2.1.0 draft (`486080015`,
+tag `v2.1.0`, held and obsolete), and the M6 nginx/private-HTTP cutover are retired or held; do not
+follow old docs or old code paths for them. `console.saisi.online` stays only as transitional
+legacy until the 2.2.0 canary proves; it is not part of the product.
+
 
 **THE REPOSITORY IS WRITTEN IN ENGLISH** — commits, comments, docs. **TALKING TO THE OPERATOR IS IN CHINESE.**
 
@@ -135,12 +145,11 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
   (`device/console-page/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type
   sizes, spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG
   AA in both themes. The test is the source of truth for the counts — do not restate them here.
-  The new local-page palette (`device/console-page/web/src/local/local.css`) is still exempted in
-  `device/console-page/web/src/layoutContract.test.ts`; extending `device/ui` and this token
-  contract to cover it is a pending follow-up, so a passing old token test does not yet prove the
-  local page's contrast. The independent audit measures the drawn pairs directly: the earlier
-  `.page-kicker` contrast miss is fixed (local text accent `#b84307`, 5.46:1) and the final audit
-  reports 0 contrast failures across its 18 states; see the status doc for the remaining follow-ups.
+  The local page's Option D palette (`device/console-page/web/src/local/local.css`; D1: white ground,
+  ink functional accent, orange brand/confirmation only) is in progress and its palette test/token
+  extension is pending in `device/console-page/web/src/layoutContract.test.ts`; the earlier baseline
+  audit reported 0 contrast failures across its 18 states, but the final D audit and token-contract
+  coverage have not run yet — a passing old token test does not prove the final page's contrast.
 - `cargo test --manifest-path device/console-logic/Cargo.toml` and
   `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` — the page's pure
   decisions are Rust/wasm, the artifact is committed, and the check fails when a source edit was not
@@ -150,46 +159,28 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
 
-**THE PAGE'S SHAPE IS ONE LOCAL PAGE — MACHINE + FLEET (WHEN JOINED).** One left rail, one page:
-the rail carries the brand, the machine selector, **Machine** with six tabs — Terminal, Screen,
-Files, Runs, Tools and Machine — then **Fleet** with Overview, Machines, Activity and Access only
-while this machine belongs to a group, and a group footer. Group facts live on the page: the topbar
-group chip opens the group panel, the rail footer names group/host/role/member count, and Fleet
-Access carries the AI-client tokens and MCP endpoints. Onboarding is one card with three choices —
-`Use this machine only`, `Create a group`, `Join a group`. There is no sign-in page, no operator
-token input or session cookie, no public console origin, no second navigation rail, no mobile bottom
-bar and no separate Ops tree. The exact widths and breakpoints live in
-`device/console-page/web/src/local/local.css` and the components under
-`device/console-page/web/src/local/` (the retained hub-mode/legacy styling lives in
-`device/console-page/web/src/app.css` and `device/console-page/web/src/Rail.tsx`) — do not restate
-the numbers here; re-read the local files before relying on
-this paragraph. Each navigation group carries exactly one `aria-current="page"`: the rail Machine
-nav and the workspace tab strip each mark the active tab, and the Fleet nav marks the active Fleet
-page (the strip is absent there); `gate:local` asserts this strictly.
+**THE PAGE'S SHAPE IS ONE LOCAL PAGE — MACHINE + FLEET (WHEN JOINED) + THE AI-OPS WORKSPACE (FINAL DIRECTION, IN PROGRESS).** One left rail, one page, one topbar. The rail carries the brand, the machine selector, **Machine** with six tabs — Terminal, Screen, Files, Runs, Tools and Machine — then **Fleet** with Overview, Machines, Activity and Access only while this machine belongs to a group, and a group footer. The topbar carries the machine breadcrumb, the Task chip (`任务 / <title>`), pending chip (`等待确认 N`), status, live chip (`AI 正在操作` / `AI 已暂停` / `AI 已断开` / `只读观察`), pause (`暂停`/`恢复`), the group chip and the avatar menu. In the machine workspace the middle is the **AI-ops sidebar (320px)** — a workspace pane, not a destination: tasks, plan/steps, Call action cards, approval cards (`允许一次` / `拒绝`), pause, `接手操作`, handback/end, recent tasks and AI clients; the right is the **display stage** with Browser/Terminal/Files/Runs/Screen windows, window strip, Dock, Mission Control and follow. There is no second navigation rail, no mobile bottom bar and no separate Ops tree. The page is the **Option D Chinese AI-operations workbench** matching the D mockups at 1600×896: coherent Chinese chrome with technical nouns preserved (`Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`, tool names); white ground `#ffffff`; **ink `#121214` is the functional accent**; orange `#e8590c` is brand and confirmation only (`等待确认`, `允许一次` `#c2410c` white text, pending badge); small semantic colours only with text labels; no blue functional accent, no blue-purple stage; neutral silver/white glass stage; monochrome Dock; no dark mode. Observation windows are labelled `只读观察 · 终端会话 #1` / `浏览器会话` and have no editable cursor/input; after takeover the handed-over window is interactive (`你已接手`). No-task state: `当前没有 AI 任务` + recent tasks + `查看接入方式`, while the stage shows this machine's normal sessions. Onboarding is one card with three choices — `Use this machine only`, `Create a group`, `Join a group`. There is no sign-in page, no operator token input or session cookie, no public console origin, no second navigation rail, no mobile bottom bar and no separate Ops tree. The exact widths and breakpoints live in `device/console-page/web/src/local/local.css` and the components under `device/console-page/web/src/local/` (the retained legacy hub-mode/legacy styling lives in `device/console-page/web/src/app.css` and `device/console-page/web/src/Rail.tsx`) — do not restate the numbers here; re-read the local files before relying on this paragraph. Each navigation group carries exactly one `aria-current="page"` (the rail Machine nav or Fleet nav; the window strip is a tablist and never uses `aria-current`); `gate:local` asserts this strictly.
 
-**THE GROUP BACKEND IS LANDED (SLICE 2).** The approved group transport is mesh RPC + a
-loopback-only group host (no private HTTP group API, no nginx change in the 2.2.0 canary). The group
-backend, page group contract, desktop tray group state and real-process `group_e2e` are landed on
-`main` in the slice-2 commits (`git log --oneline 7e5bb167..main`); the detailed v1 canary
-boundaries, what slice 2 did and did not retire, and the remaining follow-ups are in
-[docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md). The hub
-boots through `EntryMode::GroupHost` and mounts only `/health`, `/mcp`, `/mcp/all`, `/mcp/:device`
-and the pre-assertion `POST /devices` row (no page, auth, session or control mount). Do not
-re-enable control-fact auto-learn of `host_peer_id`: it is replayable and stays disabled for 2.2.0
-(explicit group address from join or an upgrade-seeded <data>/group-client.json only). The legacy
-hub-entry runtime/page, the remaining old-entry tests and the `check-no-console` allowlist
-exemptions are still in the tree; retiring them is a follow-up, not landed work.
+**THE HOSTLESS GROUP BASE IS MERGED; THE FINAL UI/MCP LAYER IS IN PROGRESS.** The approved hostless group (Slices 1–5 + M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` on 2026-12-19 (local fast-forward; not pushed, not released or deployed); its real test-group pilot, `Local` cutover, real-browser joined-group run, Windows lifecycle and M1–M8/S5 acceptance are separate release gates in [docs/design/2026-12-18-hostless-acceptance-checklist.md](docs/design/2026-12-18-hostless-acceptance-checklist.md). The final UI/MCP direction — Task API, one Task language (`txn` never visible to AI or page; no legacy aliases/old-client compatibility), lean AI profiles (core ~30 tools default; full adds management on Access; `txn.*` never advertised; no `browser.cast` to AI; image blocks/caps), approvals on the target local page (policy, `允许一次`/`拒绝`, TTL, cancel on disconnect), read-only observation (local SSE pushed by source events; group `observe.follow` mesh stream), pause/takeover/handback/end (target-local-page only; group pages read-only), events/connections first-class with **no polling and no heartbeat** (one `/events` SSE for the page; local page presence from active `/events` connections; `ai_detached` + `AI 已断开` on stateful disconnect; 30-min idle expiry only last-resort cleanup + capacity eviction; `/mcp/all` stateless-between-calls limit honest) and the Option D Chinese AI-operations page — is in progress on branch `final-ui-mcp`, **not merged, pushed, released or verified**. The legacy hub-entry page/runtime, its old-mode tests and the `check-no-console` allowlist exemptions are still retained; retiring them is a follow-up. The 2.2.0 host role and its control store remain only for 2.2.0 rollback/history; never treat them as hostless authority.
+
 
 **NO LOGIN, NO OPERATOR TOKEN, NO COOKIE, NO PUBLIC CONSOLE.** The page is served only on this
 machine's loopback origin behind the loopback/same-origin gate; the local OS account is the operator
 boundary. Never reintroduce an operator-token input, login route, operator session cookie or
 `console.saisi.online` runtime reference. AI tokens are AI-client credentials (the install token for
 local `/mcp`, a fleet token for group `/mcp/all`) and never grant page admin rights; group admin is a
-per-device role at the group host, and admin pairing is local-machine pairing. The static gate is
-`node scripts/check-no-console.mjs` (regressions: `node --test scripts/check-no-console.test.mjs`):
-five rules scan the active runtime, page, desktop, landing and CI surfaces for the retired public
-console origin, console service, operator login routes, token/cookie/login-link stores and sign-in
-UI. Its allowlist is scoped to the retained legacy hub-entry code (and the committed bundle that
-still includes it); 19 exemptions remain at the slice-2 landing and retiring them with the old
-entry/page mode is a follow-up. An exemption that matches nothing fails the gate. It runs in CI's
-`device` job and `scripts/pre-push-gates.sh`.
+per-device role read from local canonical group state. Tokens are standing authorization only:
+approval, pause, resume, takeover, handback and end are decided only on the executing machine's
+local page (loopback + same-origin); the AI cannot self-approve, self-resume, edit policy or reclaim
+a Session; group pages observe remote Tasks read-only. `txn` is internal legacy machinery only —
+never advertised to AI, never shown on the page, no aliases into Tasks, no old-client compatibility.
+No polling or heartbeat: events and connections are the live signals (one `/events` SSE for the
+page; `observe.follow` for group observation; local page presence from active `/events`
+connections; `ai_detached`/`AI 已断开` on stateful disconnect; server pushes frames/approvals rather
+than polling). The static gate is `node scripts/check-no-console.mjs` (regressions:
+`node --test scripts/check-no-console.test.mjs`): five rules scan the active runtime, page, desktop,
+landing and CI surfaces for the retired public console origin, console service, operator login
+routes, token/cookie/login-link stores and sign-in UI. Its allowlist is scoped to the retained
+legacy hub-entry code (and the committed bundle that still includes it); retiring those exemptions
+with the old entry/page mode is a follow-up. An exemption that matches nothing fails the gate. It
+runs in CI's `device` job and `scripts/pre-push-gates.sh`.

@@ -15,14 +15,20 @@
 <p align="center"><img src="landing/public/assets/local-page-preview.ded1da9ffa.png" width="860" alt="Design preview of the Summrise local-first page with the hostless group panel, sample data"></p>
 
 An AI client can already talk. Summrise is what lets it **work**: a real Windows machine behind one
-MCP endpoint, a record of everything it did there, and a person who can watch and reverse it.
+MCP endpoint, a record of everything it did there, and a person who can watch the AI's Task live,
+approve one call, pause it or take the keyboard back.
 
 - **Hands, not a lookalike.** A terminal, files, Chrome, the screen and runs on the machine the work
   belongs to - not a hosted sandbox.
-- **One door.** Built-in and plugin tools behind the same endpoint, the same token and the same
-  record; a missing capability is a plugin away.
-- **The brake stays yours.** Every call is an auditable row, a token names the tools and whether
-  destructive calls are allowed, and the page is where you take the keyboard back.
+- **One door, one Task language.** A Task API (`task.begin` -> calls -> `task.end`) with lean AI
+  profiles, plugin tools behind the same endpoint, token and record; `txn` never visible to the AI
+  or the page.
+- **The brake stays yours.** Every call is an auditable row and an action card; a token names the
+  tools and destructive consent; a call that needs confirmation waits for your `允许一次` or `拒绝`
+  on this machine's local page; you can pause, take over the same window, hand back or end.
+- **Watch read-only, act only here.** Observation is a read-only stream; approvals, pause, takeover
+  and handover are decided only on the executing machine's local page. Group pages observe remote
+  Tasks read-only.
 - **It maintains itself.** The launcher verifies, repairs and swaps the app only against a signed
   release document, so a bad network or a bad build is a recoverable state.
 
@@ -31,7 +37,7 @@ MCP endpoint, a record of everything it did there, and a person who can watch an
 <td width="50%" valign="top">
 
 **Operate the real machine**<br>
-Terminal (PTY, SSH, serial), files, browser, screen capture, runs and monitors - on the device, under one authorization check.
+Terminal (PTY, SSH, serial), files, browser with readable `browser.click` / `browser.type`, screen capture, runs and monitors - on the device, under one authorization check.
 
 </td>
 <td width="50%" valign="top">
@@ -44,8 +50,8 @@ A plugin is an MCP server installed from a directory; its tools appear as `<name
 <tr>
 <td width="50%" valign="top">
 
-**Watch and reverse**<br>
-The page shows this machine, and the fleet when you join a group: every call and its evidence, and the same machine's terminal or screen when a person needs to take over.
+**Watch, approve, reverse**<br>
+The Option D Chinese AI-operations workbench: topbar Task/status/pause, an AI-ops sidebar with plan, action cards and `等待确认` approval cards, and stage windows (Browser, Terminal, Files, Runs, Screen). Take over in the same window; the AI cannot reclaim.
 
 </td>
 <td width="50%" valign="top">
@@ -63,29 +69,35 @@ The device dials only the machines in its own group over the operator's private 
 :: 1. install (Windows 10/11; the current installer is on the releases page)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 :: 2. open Summrise on this machine's local page: use it alone, or create/join a group
-::    (no browser console and no public console origin; a join uses an invite link from an
-::    admin)
-:: 3. connect a client and make the first call
+::    (no browser console and no public console origin; a join uses an invite link from an admin)
+:: 3. connect a client and begin a Task
 ::    MCP access on the page (avatar menu; Fleet -> Access when joined): this machine's
-::    http://127.0.0.1:<port>/mcp with its install token, or the group's /mcp/all with
-::    a fleet token and the target device (the token's explicit machine list)
+::    http://127.0.0.1:<port>/mcp with its install token; task.begin -> calls -> task.end.
+::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-The approved direction is a **hostless group**: no fixed host, admins approve changes together,
-every call goes directly from caller to target, and creating a group requires an offline-generated
-recovery-anchor public key. The 2.2.0 canary still runs the earlier host-based group until the
-operator-run migration and cutover; its remote MCP through the `vm2` hub is currently unreliable
-(2026-12-18 incident), and the hostless candidate is not deployed yet. The cutover removes the hub
-relay and the temporary canary transport workarounds and replaces them with direct calls. See
-[Release](docs/RELEASE.md) and [Quick start](docs/QUICKSTART.md) for what is current.
+**Where it stands (2026-12-19).** The **final UI/MCP direction** - Task API, lean AI profiles,
+approvals on the target local page, read-only observation, pause/takeover/handover, events and
+connections first-class (no polling or heartbeat), the Option D Chinese AI-operations page and
+Access - is **in progress on branch `final-ui-mcp`; not merged to `main`, not pushed, not released
+or verified; `v2.2.0` untouched**. Its contract home is
+[`docs/design/2026-12-18-mcp-api.md`](docs/design/2026-12-18-mcp-api.md); its draft acceptance
+checklist [`docs/design/2026-12-19-final-ui-mcp-acceptance.md`](docs/design/2026-12-19-final-ui-mcp-acceptance.md)
+has all rows `NOT RUN — verification pending`. The **hostless group candidate** was merged into
+`main` at `5ef77ce9` on 2026-12-19 (local merge; not pushed, not released or deployed). The
+published `v2.2.0` canary keeps its host-based group; its remote MCP through the `vm2` hub has been
+unreliable since the 2026-12-18 incident. See [Release](docs/RELEASE.md) and
+[Quick start](docs/QUICKSTART.md).
 
 ## Docs
 
 - **[Quick start](docs/QUICKSTART.md)** - install, use alone or join a group, first call, first plugin.
-- **[Product](docs/PRODUCT.md)** - what it is, the model, the pillars and the design rules.
+- **[Product](docs/PRODUCT.md)** - what it is, the Task/Call model, the AI-operations page and the design rules.
+- **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** - Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
+- **[Final acceptance checklist (draft, NOT RUN)](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** - 36 rows, all `NOT RUN — verification pending`.
 - **[Architecture](docs/ARCHITECTURE.md)** - the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** - build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** - how a release is published, deployed and proved.
+- **[Release](docs/RELEASE.md)** - published 2.2.0 canary, merged-but-unreleased hostless candidate, final UI/MCP in progress.
 - **[All documentation](docs/README.md)** - every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 
