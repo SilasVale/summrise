@@ -4581,28 +4581,26 @@ describe("Access is hub-only", () => {
     expect(screen.queryByRole("heading", { name: /Access is on the hub/ })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Use this machine only" }));
-    expect(await screen.findByRole("heading", { name: "This machine", level: 1 })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
 
-    // The local rail carries the six machine tabs, no Access, and Fleet only when joined.
-    const rail = screen.getByRole("navigation", { name: "Machine" });
-    expect(
-      within(rail)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("data-lf-tab"))
-    ).toEqual(["terminal", "screen", "files", "runs", "tools", "machine"]);
+    // Option D: one 56px icon rail with a single aria-current (the workbench), no Access entry and
+    // no Fleet group while local; the 320px AI-ops column shows the no-task state and the stage
+    // holds the ordinary local session windows with the monochrome Dock.
+    const rail = screen.getByRole("navigation", { name: "主导航" });
     expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Fleet" })).toBeNull();
-    // The rail is the one Machine navigation group (the old in-page workspace strip is gone):
-    // exactly one aria-current="page" per group, and the stage holds the active tab body.
     expect(screen.queryByRole("navigation", { name: "Machine workspace" })).toBeNull();
     const currentIn = (root: HTMLElement) =>
       within(root)
         .getAllByRole("button")
         .filter((button) => button.getAttribute("aria-current") === "page");
     expect(currentIn(rail)).toHaveLength(1);
-    expect(within(rail).getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+    expect(currentIn(rail)[0]).toHaveAttribute("data-lf-rail-btn", "workbench");
     expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
-    expect(document.querySelector('[data-lf-stage] [data-lf-tab-body][data-lf-tab="terminal"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务");
+    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
+    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
 
     // None of the hub's reads ran: no fleet, tokens, audit, tools, health or workspace calls.
     for (const read of [
@@ -4628,8 +4626,10 @@ describe("Access is hub-only", () => {
     mocks.session.mockResolvedValue(localSession({ hub_origin: "https://hub.example" }));
     render(<App />);
 
-    expect(await screen.findByRole("heading", { name: "This machine", level: 1 })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
     await waitFor(() => expect(window.location.hash).toBe("#machine/this/terminal"));
+    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Access is on the hub", level: 1 })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Access", level: 1 })).toBeNull();
     expect(document.querySelector(".access-page")).toBeNull();

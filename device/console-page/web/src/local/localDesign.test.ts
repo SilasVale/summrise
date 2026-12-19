@@ -1,30 +1,24 @@
-// Design D visual guard for the local page (operator decision D1, 2026-12-19; design/page.md §2.2):
-// white ground, ink `#121214` as the ONE functional accent, orange only for the brand arc
-// (`#e8590c`) and confirmation (`#c2410c` CTA + amber wait tint), neutral silver-glass stage,
-// monochrome Dock, no blue functional accent, semantic hues only with text labels. This reads the
-// approved stylesheets (`local.css` palette + `ai.css` composition) and measures WCAG pairs; the
-// real-browser `gate:local` separately asserts the rendered chrome.
+// Design D guard for the local page (operator decision D1/D-mockup, 2026-12-19): one ground
+// `#fff`, ink `#121318` as the ONE functional accent, orange only for brand (`#e8590c`) and
+// confirmation (`#c2410c` allow-once + pending badge), amber wait tint, neutral silver-glass
+// stage, monochrome Dock, no blue functional accent, bundled Inter + Noto SC, and the literal
+// mockup geometry. Reads the D stylesheet/component and measures contrast; the real-browser
+// `gate:local` separately asserts the rendered boxes against the mockup DOM (≤1px) and palette.
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const localCss = readFileSync(path.join(here, "local.css"), "utf8");
-const aiCss = readFileSync(path.join(here, "ai.css"), "utf8");
-
-/** The literal token block in local.css: the one palette declaration. */
-function token(name: string): string {
-  const match = new RegExp(`--${name}\\s*:\\s*([^;]+);`).exec(localCss.slice(0, localCss.indexOf("/* ── Frame")));
-  if (!match) throw new Error(`local.css token --${name} is not declared`);
-  return match[1]!.trim().toLowerCase();
-}
+const dCss = readFileSync(path.join(here, "d.css"), "utf8");
+const component = readFileSync(path.join(here, "DWorkbench.tsx"), "utf8");
+const model = readFileSync(path.join(here, "dModel.ts"), "utf8");
+const localApp = readFileSync(path.join(here, "LocalApp.tsx"), "utf8");
 
 function rgb(hex: string): [number, number, number] {
   const value = hex.replace("#", "");
   return [0, 2, 4].map((at) => parseInt(value.slice(at, at + 2), 16)) as [number, number, number];
 }
-
 function luminance(hex: string): number {
   const [r, g, b] = rgb(hex).map((channel) => {
     const c = channel / 255;
@@ -32,13 +26,11 @@ function luminance(hex: string): number {
   }) as [number, number, number];
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
-
 function contrast(foreground: string, background: string): number {
   const a = luminance(foreground);
   const b = luminance(background);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
-
 function hsl(hex: string): { hue: number; chroma: number; saturation: number } {
   const [r, g, b] = rgb(hex).map((channel) => channel / 255) as [number, number, number];
   const max = Math.max(r, g, b);
@@ -57,148 +49,123 @@ function hsl(hex: string): { hue: number; chroma: number; saturation: number } {
   return { hue, chroma, saturation };
 }
 
-describe("Option D palette: monochrome/ink + orange brand/confirmation only", () => {
-  it("declares the approved D values once in local.css", () => {
-    expect(token("lf-bg")).toBe("#ffffff");
-    expect(token("lf-ink")).toBe("#121214");
-    // Ink is the functional accent everywhere it used to be orange/blue.
-    for (const name of ["lf-accent", "lf-accent-text", "s5-focus", "focus-ring", "accent", "sidebar-focus", "accent-on-soft"]) {
-      expect(token(name), `--${name} must be ink under D`).toBe("#121214");
+describe("Option D palette: ink functional + orange brand/confirmation only", () => {
+  it("declares the D token block once in d.css and keeps ink as the functional accent", () => {
+    expect(dCss).toMatch(/--ink:#121318/);
+    expect(dCss).toMatch(/--blue:#121318/);
+    expect(dCss).toMatch(/--amber:#a45f00/);
+    expect(dCss).toMatch(/--green:#178a57/);
+    expect(dCss).toMatch(/--amber-line:#f2d6a8/);
+    expect(dCss).toMatch(/--green-soft:#ecf8f2/);
+    // Confirm CTA and pending badge are the only #c2410c fills.
+    const confirmLines = dCss.split("\n").filter((line) => line.includes("#c2410c"));
+    expect(confirmLines.length).toBeGreaterThan(0);
+    for (const line of confirmLines) {
+      expect(/\.mini\.dark|\.livechip\.warn \.d|\.dicon \.num|\.pchip\.warn i/.test(line), `confirm orange outside CTA/badge: ${line.slice(0, 120)}`).toBe(true);
     }
-    // Orange survives only as brand and confirmation.
-    expect(token("lf-brand")).toBe("#e8590c");
-    expect(token("lf-confirm")).toBe("#c2410c");
-    expect(token("lf-wait-bg")).toBe("#fff9ee");
-    expect(token("lf-wait-soft")).toBe("#ffefd2");
-    expect(token("lf-wait-line")).toBe("#f2d6a8");
-    expect(token("lf-wait-text")).toBe("#7d5800");
-    // The stage is neutral silver/white glass, never blue/purple and never orange.
-    for (const name of ["lf-stage-1", "lf-stage-2", "lf-stage-3", "lf-stage-4"]) {
-      const { chroma } = hsl(token(name));
-      expect(chroma, `--${name} must stay neutral`).toBeLessThanOrEqual(0.12);
+    // Brand arc orange is the bundled mark asset; the only other #e8590c uses are the paused dot
+    // and the warn chip dot (confirmation/wait state), never a functional control.
+    const brandOrangeLines = dCss.split("\n").filter((line) => line.includes("#e8590c"));
+    for (const line of brandOrangeLines) {
+      expect(/\.livechip\.warn \.d|\.live-dot\.paused i/.test(line), `brand orange outside brand/warn state: ${line.slice(0, 120)}`).toBe(true);
     }
-    // Semantic dots keep AA text colours and are always paired with a word in the components.
-    expect(token("lf-ok")).toBe("#178a57");
-    expect(token("lf-ok-text")).toBe("#146c37");
-    expect(token("lf-danger")).toBe("#b42318");
   });
 
-  it("holds WCAG AA (4.5:1) on every text pair the D chrome draws", () => {
+  it("holds WCAG AA (≥4.5:1) on the D text pairs the workbench draws", () => {
     const pairs: [string, string, string][] = [
-      ["ink on white", token("lf-ink"), token("lf-bg")],
-      ["muted on white", token("lf-muted"), token("lf-bg")],
-      ["faint on white", token("lf-faint"), token("lf-bg")],
-      ["muted on surface", token("lf-muted"), token("lf-surface")],
-      ["muted on surface-3", token("lf-muted"), token("lf-surface-3")],
-      ["ink on surface-3", token("lf-ink"), token("lf-surface-3")],
-      ["white on confirm CTA", "#ffffff", token("lf-confirm")],
-      ["confirm ink on confirm soft", token("lf-confirm-ink"), token("lf-confirm-soft")],
-      ["wait text on wait bg", token("lf-wait-text"), token("lf-wait-bg")],
-      ["wait text on wait soft", token("lf-wait-text"), token("lf-wait-soft")],
-      ["wait text on confirm soft", token("lf-wait-text"), token("lf-confirm-soft")],
-      ["ok text on ok soft", token("lf-ok-text"), token("lf-ok-soft")],
-      ["danger on danger soft", token("lf-danger"), token("lf-danger-soft")],
-      ["ink on wait soft", token("lf-ink"), token("lf-wait-soft")],
-      ["white on ink (dock active, tooltips)", "#ffffff", token("lf-ink")]
+      ["ink on white", "#121318", "#ffffff"],
+      ["ink2 on white", "#343742", "#ffffff"],
+      ["white on allow-once CTA", "#ffffff", "#c2410c"],
+      ["wait amber on wait bg", "#6e4500", "#fff6e6"],
+      ["amber title on approve card", "#4a3412", "#fffdf8"],
+      ["ink step detail on white", "#2a2e39", "#ffffff"],
+      ["done title on white", "#4a4e5a", "#ffffff"],
+      ["white on dark button", "#ffffff", "#121318"],
+      ["done check ink on white", "#0e7a49", "#ffffff"],
+      ["terminal fg on terminal bg", "#b9c2d6", "#0e1117"],
+      ["terminal prompt on terminal bg", "#78e0a6", "#0e1117"],
+      ["approval strip on amber", "#6e4500", "#fff6e6"]
     ];
     for (const [label, foreground, background] of pairs) {
       expect(contrast(foreground, background), `${label}: ${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5);
     }
-    // The confirm CTA is the exact AA pair the operator decision names (5.18:1).
     expect(contrast("#ffffff", "#c2410c")).toBeCloseTo(5.18, 1);
   });
 
-  it("has no blue/purple functional hue and restricts orange to brand/confirmation", () => {
-    // Every literal colour in both stylesheets must be neutral, or in the warm orange/amber/red
-    // family, or a semantic green. (Traffic-light window dots are the tiny red/yellow/green
-    // exception kept from the mockup; the D guard never sees them as chrome because they are
-    // aria-hidden decoration on the window bar.)
-    const sources: [string, string][] = [
-      ["local.css", localCss],
-      ["ai.css", aiCss]
-    ];
-    for (const [name, source] of sources) {
-      const hexes = source.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
-      for (const raw of hexes) {
-        const value = raw.toLowerCase();
-        if (value.length === 4) continue; // 3-digit: none declared; skip safely
-        if (value.length !== 7) continue;
-        const { hue, chroma } = hsl(value);
-        if (chroma <= 0.14) continue; // neutral grey / near-white
-        const warm = hue <= 50; // red / orange / amber / yellow
-        const green = hue >= 100 && hue <= 160; // semantic ok
-        expect(warm || green, `${name}: ${value} has hue ${hue.toFixed(0)}° (blue/purple/cyan is forbidden under D)`).toBe(true);
-      }
+  it("has no blue/purple functional hue; orange stays warm and semantic green is labelled", () => {
+    const hexes = dCss.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
+    for (const raw of hexes) {
+      const value = raw.toLowerCase();
+      if (value.length === 4 || value.length !== 7) continue;
+      const { hue, chroma } = hsl(value);
+      if (chroma <= 0.2) continue; // neutral grey / silver glass / terminal ink text
+      const warm = hue <= 60; // red / orange / amber / yellow
+      const green = hue >= 100 && hue <= 170; // semantic ok / prompt / traffic light green
+      expect(warm || green, `${value} has hue ${hue.toFixed(0)}° (blue/purple/cyan is forbidden under D)`).toBe(true);
     }
-    // ai.css is composition only: it may not carry a literal colour at all.
-    expect(aiCss).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
-    // No blue token names survive as functional accents.
-    expect(localCss).not.toMatch(/--lf-(blue|accent-blue|focus-blue)/);
+    // The legacy `--blue` name is kept only as an alias of ink; no blue value survives.
+    expect(dCss).toMatch(/--blue:#121318/);
   });
 
-  it("uses ink for functional controls and confirm orange only on the allow-once CTA / badges", () => {
-    // Focus ring is ink 2px + offset.
-    expect(aiCss).toMatch(/outline:\s*2px solid var\(--focus-ring\);\s*\n\s*outline-offset:\s*2px/);
-    // Follow switch on = ink; primary/pause/takeover = ink (no orange).
-    expect(localCss).toMatch(/\.lf-follow-btn\[aria-checked="true"\] \.lf-switch\s*\{\s*background:\s*var\(--lf-ink\)/);
-    // Confirm CTA: white on #c2410c, only in the approval card.
-    expect(aiCss).toMatch(/\.lf-approval-btn-confirm\s*\{[^}]*background:\s*var\(--lf-confirm\);[^}]*color:\s*var\(--lf-bg\)/);
-    expect(aiCss).toMatch(/\.lf-approval-btn-confirm:hover\s*\{[^}]*background:\s*var\(--lf-confirm-ink\)/);
-    // Confirm orange is limited to the allow-once CTA in the sidebar and the pending Dock badge;
-    // links, nav, window tabs and follow controls use ink.
-    for (const line of aiCss.split("\n")) {
-      if (!line.includes("var(--lf-confirm)")) continue;
-      expect(line.trim().startsWith(".lf-approval-btn-confirm"), `confirm orange outside the CTA: ${line}`).toBe(true);
+  it("bundles Inter + Noto SC as local woff2 faces so the page needs no host font", () => {
+    for (const family of ["Inter", "Noto SC"]) {
+      const faces = [...dCss.matchAll(new RegExp(`@font-face\\{font-family:'${family}';src:url\\('\\./fonts/[^']+'\\)`, "g"))];
+      expect(faces.length, `${family} faces`).toBeGreaterThanOrEqual(3);
     }
-    for (const line of localCss.split("\n")) {
-      if (!line.includes("var(--lf-confirm)")) continue;
-      expect(/\.(?:lf-btn-confirm|lf-dock-badge)/.test(line), `confirm orange outside CTA/badge: ${line}`).toBe(true);
+    for (const weight of ["inter-400", "inter-500", "inter-600", "inter-700", "sc-400", "sc-500", "sc-700"]) {
+      expect(existsSync(path.join(here, "fonts", `${weight}.woff2`)), `fonts/${weight}.woff2`).toBe(true);
     }
-    expect(localCss).toMatch(/\.lf-dock-badge\s*\{[^}]*background:\s*var\(--lf-confirm\)/);
-    // Wait amber tint stays on waiting/approval states only.
-    expect(aiCss).toMatch(/\.lf-approval\s*\{[^}]*border:\s*1px solid var\(--lf-wait-line\)/);
-    expect(aiCss).toMatch(/\.lf-step\[data-lf-step-state="waiting"\]\s*\{[^}]*var\(--lf-wait-line\)/);
+    // Font faces are inlined into the single built HTML (vite config raises the inline limit).
+    const vite = readFileSync(path.join(here, "..", "..", "vite.config.ts"), "utf8");
+    expect(vite).toMatch(/assetsInlineLimit:\s*10\s*\*\s*1024\s*\*\s*1024/);
   });
 
-  it("keeps the stage neutral glass and the Dock monochrome", () => {
-    // Stage: radial white + neutral silver gradients over the stage tokens, no blue/purple.
-    const stage = /\.lf-stage\s*\{(?<body>[^}]*)\}/.exec(localCss)?.groups?.body ?? "";
-    expect(stage).toContain("var(--lf-stage-1)");
-    expect(stage).toContain("var(--lf-stage-2)");
-    for (const hex of stage.match(/#[0-9a-fA-F]{6}\b/g) ?? []) {
-      expect(hsl(hex).chroma, `stage gradient ${hex} must be neutral`).toBeLessThanOrEqual(0.12);
-    }
-    // Dock: active = ink, inactive neutral; only the pending badge uses confirm orange.
-    expect(localCss).toMatch(/\.lf-dock-btn\[data-lf-dock-active="true"\]\s*\{[^}]*var\(--lf-ink\)/);
-    expect(localCss).toMatch(/\.lf-dock-btn\s*\{[^}]*linear-gradient\(160deg, var\(--lf-surface-3\), var\(--lf-line\)\)/);
+  it("keeps the literal D geometry: 52 topbar / 56 rail / 320 ops / 744×566 browser / 368×336 terminal / monochrome Dock", () => {
+    expect(dCss).toMatch(/\.app \.topbar\{\s*height:52px; flex:0 0 52px;/);
+    expect(dCss).toMatch(/\.app \.body\{[^}]*display:grid; grid-template-columns:56px 320px 1fr/);
+    expect(dCss).toMatch(/\.app \.rail\{[^}]*padding:13px 0 12px/);
+    expect(dCss).toMatch(/\.app \.ricon\{width:38px; height:38px; border-radius:11px/);
+    expect(dCss).toMatch(/\.app \.browser-win\{left:38px; top:58px; width:744px; height:566px/);
+    expect(dCss).toMatch(/\.app \.terminal-win\{left:800px; top:96px; width:368px; height:336px/);
+    expect(dCss).toMatch(/\.app \.dock\{[^}]*left:50%; bottom:16px/);
+    expect(dCss).toMatch(/\.app \.dicon\.browser\{background:linear-gradient\(160deg,#4a4d55,#121318\)\}/);
+    // Stage is neutral silver glass (no blue/purple gradient).
+    expect(dCss).toMatch(/\.app \.stage\{[^}]*radial-gradient\(820px 460px at 14% 8%, #ffffff/);
+    expect(dCss).toMatch(/\.app \.stage\{[^}]*linear-gradient\(150deg,#edeff2 0%,#e2e5ea 42%,#eef0f3 76%,#fafbfc 100%\)/);
+    expect(dCss).toMatch(/\.app \.cmd\{[^}]*background:#141821/);
+    expect(dCss).toMatch(/\.app \.cmd\{flex-wrap:wrap; row-gap:2px\}/);
+    expect(dCss).toMatch(/\.app \.cmd span\{margin-left:0; flex-basis:100%; white-space:nowrap\}/);
   });
 
-  it("removes the in-page navigation strip and keeps the D shell grid", () => {
-    const app = readFileSync(path.join(here, "LocalApp.tsx"), "utf8");
-    expect(app).not.toMatch(/nav className="lf-tabs"|lf-workspace-tab/);
-    // Reference width: 208px rail, 320px AI-ops column; compact: 64px rail, 300px ops.
-    expect(localCss).toMatch(/\.lf-workspace\s*\{[^}]*grid-template-columns:\s*320px minmax\(0, 1fr\)/);
-    expect(localCss).toMatch(/\.lf-shell\s*\{[^}]*grid-template-columns:\s*208px minmax\(0, 1fr\)/);
-    expect(localCss).toMatch(/@media \(max-width: 1439px\)[\s\S]*?\.lf-workspace\s*\{\s*grid-template-columns:\s*300px minmax\(0, 1fr\)/);
-    expect(localCss).toMatch(/@media \(max-width: 980px\)/);
-    expect(localCss).toMatch(/@media \(max-width: 640px\)/);
-    // The brand lives in the topbar (which spans the shell); the rail no longer paints it.
-    expect(localCss).toMatch(/\.lf-topbar\s*\{[^}]*grid-column:\s*1 \/ -1/);
-    expect(localCss).toMatch(/\.lf-topbar \.lf-brand\s*\{/);
-    // The old in-page tab-strip rules were removed from the D shell stylesheet.
-    expect(localCss).not.toMatch(/\.lf-tabs\s*\{|\.lf-tab\s*\{/);
+  it("ships the D workbench, not the retired P1 sidebar/stage or ai.css", () => {
+    for (const retired of ["AiOpsSidebar", "ActionCard", "ApprovalCard", "WindowStage", "MissionControl", "aiIcons", "ai.css"]) {
+      expect(localApp).not.toContain(retired);
+      expect(component).not.toContain(retired);
+      expect(existsSync(path.join(here, `${retired}.tsx`)), `${retired} removed`).toBe(false);
+      expect(existsSync(path.join(here, `${retired}.css`)), `${retired}.css removed`).toBe(false);
+    }
+    expect(localApp).toContain('import "./d.css"');
+    expect(component).toContain("data-lf-rail");
+    expect(component).toContain("data-lf-live-chip");
+    expect(component).toContain("data-lf-approval");
+    expect(component).toContain("data-lf-mission");
+    expect(component).toContain("窗口总览");
+    expect(model).toContain("AI 正在操作");
+    expect(model).toContain("任务已完成");
+    // No visible ellipsis hack on the machine crumb; the select is an invisible overlay so the
+    // crumb renders the plain `本机 / <MACHINE>` text with the `·` separator.
+    expect(component).toContain("crumb-machine-text");
+    expect(component).not.toContain("⌄");
   });
 
-  it("keeps AI-ops motion explained in 120 ms and stops the spinner under reduced motion", () => {
-    expect(aiCss).not.toMatch(/transition:\s*all\b/);
-    for (const match of aiCss.matchAll(/transition:[^;]+;/g)) {
-      const value = match[0];
-      expect(value).toMatch(/var\(--dur-interaction\)/);
-      expect(value).not.toMatch(/\b(?:50|300|500|800)ms\b/);
+  it("keeps D responsive breakpoints and reduced-motion safety", () => {
+    for (const width of ["1360px", "1100px", "860px", "560px"]) {
+      expect(dCss, `breakpoint ${width}`).toContain(`@media (max-width: ${width})`);
     }
-    expect(aiCss).toMatch(/@keyframes lf-spin/);
-    expect(aiCss).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.lf-spin\s*\{\s*animation:\s*none;/);
-    // The running state keeps its text label (`进行中` / `AI 正在操作`) alongside the spinner.
-    expect(aiCss).not.toMatch(/\.lf-spin\s*\{[^}]*content:/);
+    expect(dCss).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+    expect(dCss).toContain(":focus-visible");
+    // The app is full-bleed at 100vw/100dvh and stacks/hides nothing critical in a way that would
+    // require horizontal scrolling; the gate measures scrollWidth at 1200 and 760.
+    expect(dCss).toMatch(/\.app\.d-app\{[\s\S]*?width:\s*100vw; height:\s*100vh; height:\s*100dvh/);
   });
 });

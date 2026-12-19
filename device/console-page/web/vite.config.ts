@@ -10,5 +10,5 @@ export default defineConfig({
   // es2022 for the wasm logic seam: its module initializes once at import time with top-level
   // await, and a component must never render against half-loaded logic. WebView2 and every
   // supported browser are Chromium/modern; es2020 could not express it.
-  build: { target: "es2022", assetsInlineLimit: 1024 * 1024, cssCodeSplit: false }
+  build: { target: "es2022", assetsInlineLimit: 10 * 1024 * 1024, cssCodeSplit: false }
 });

@@ -1,0 +1,5 @@
+# The page tree is kept LF for byte-reproducible builds (root .gitattributes). Binary assets are
+# bytes, not text, so the fonts and the gate's fixture screenshot opt out explicitly; without
+# this a CRLF byte pair (0d 0a) inside a font or PNG is silently rewritten on commit.
+*.woff2 binary
+*.png binary

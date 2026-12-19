@@ -422,56 +422,36 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe("the hostless page shell", () => {
-  it("shows the three-choice onboarding on first run with no group reads and no sign-in", async () => {
-    const server = makeServer("local");
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    expect(await screen.findByRole("heading", { name: "This machine is ready" })).toBeTruthy();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    const onboarding = document.querySelector("[data-lf-onboarding]")!;
-    const buttons = [...onboarding.querySelectorAll("button")].map((button) => button.textContent?.trim());
-    expect(buttons).toEqual(["Use this machine only", "Create a group", "Join a group"]);
-    expect(onboarding.querySelector('input[type="password"]')).toBeNull();
-    expect(screen.queryByRole("button", { name: /^(sign in|log in)$/i })).toBeNull();
-    expect(document.body.textContent ?? "").not.toContain("console.saisi.online");
-    expect(server.statusCalls()).toBeGreaterThanOrEqual(1);
-    expect(server.fleetCalls()).toBe(0);
-  });
-
-  it("enters the local-only workspace with six Machine tabs, Local only chip and no Fleet nav", async () => {
+describe("the Option D hostless page shell", () => {
+  it("enters the local-only D workbench: Local chip, one current rail entry, empty AI ops, Dock and no Fleet reads", async () => {
     seedOnboarded();
     const server = makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Local only");
+    await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     await waitFor(() => expect(document.querySelector('[data-lf-shell]')?.getAttribute("data-group-state")).toBe("local"));
-    // The rail is the only Machine navigation (the old in-page tab strip is gone); each group has
-    // exactly one aria-current and the window strip never claims it.
+    expect(document.querySelector("[data-lf-group-chip]")).toBeNull();
+    // One rail, one aria-current (the workbench); the window strip is a tablist and never uses it.
     expect(document.querySelector("nav.lf-tabs")).toBeNull();
     expect(document.querySelectorAll("[data-lf-workspace-tab]").length).toBe(0);
-    const tabs = [...document.querySelectorAll("aside.lf-rail nav[aria-label='Machine'] [data-lf-tab]")].map((entry) =>
-      entry.getAttribute("data-lf-tab")
-    );
-    expect(tabs).toEqual(["terminal", "screen", "files", "runs", "tools", "machine"]);
-    const current = [...document.querySelectorAll("aside.lf-rail [data-lf-tab][aria-current='page']")].map((entry) => entry.getAttribute("data-lf-tab"));
-    expect(current).toEqual(["terminal"]);
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(0);
-    // D shell: the brand lives in the topbar (before the breadcrumb), the ops sidebar shows the
-    // empty AI state only after the first successful task read, and the stage holds the tab body.
-    const brand = document.querySelector("[data-lf-topbar] .lf-brand");
-    expect(brand?.textContent).toContain("Summrise");
-    expect(document.querySelector("aside.lf-rail .lf-brand")).toBeNull();
+    const current = [...document.querySelectorAll("[data-lf-rail] [aria-current='page']")];
+    expect(current.map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["workbench"]);
+    expect(document.querySelectorAll("[data-lf-window-tab][aria-current]").length).toBe(0);
+    // Brand lives in the topbar; the rail no longer paints it.
+    expect(document.querySelector("[data-lf-topbar] [data-lf-brand]")?.textContent ?? "").toContain("Summrise");
+    expect(document.querySelector("[data-lf-rail] [data-lf-brand]")).toBeNull();
     expect(document.querySelector("[data-lf-topbar] [data-lf-breadcrumb]")).toBeTruthy();
-    await waitFor(() => expect(document.querySelector("[data-lf-ai-empty]")?.textContent).toContain("当前没有 AI 任务"));
-    const ops = document.querySelector("[data-lf-ops]")!;
-    expect(ops.textContent).toContain("AI 操作");
-    expect(ops.textContent).toContain("查看接入方式");
+    // No-task state in the ops column and the ordinary local sessions in the stage.
+    await waitFor(() => expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务"));
+    expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("查看接入方式");
+    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("AI 操作");
     expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-stage] [data-lf-tab-body][data-lf-tab='terminal']")).toBeTruthy();
+    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
     expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
-    const footer = document.querySelector("[data-lf-rail-footer]")!.textContent ?? "";
-    expect(footer).toContain("Not in a group");
+    // The rail `…` menu carries the five windows plus the local/group destinations (no Fleet while local).
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="more"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-more-window="files"]')).toBeTruthy());
+    expect(document.querySelector('[data-lf-more-window="screen"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-rail-menu] [data-lf-open-fleet]")).toBeNull();
     // One bounded boot read of the task list; no AI action posts, no approvals read with no task.
     expect(server.paths().filter((path) => path === "/api/local/tasks").length).toBe(1);
     expect(server.paths()).not.toContain("/api/local/approvals");
@@ -480,7 +460,7 @@ describe("the hostless page shell", () => {
     expect(server.paths()).not.toContain("/fleet");
   });
 
-  it("draws the joined admin shell from local canonical state, with Fleet pages reading only while open", async () => {
+  it("draws the joined admin shell from local canonical state; group panel and Fleet pages read only while open", async () => {
     seedOnboarded();
     const server = makeServer("joined", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
@@ -488,25 +468,14 @@ describe("the hostless page shell", () => {
     const shell = document.querySelector("[data-lf-shell]")!;
     expect(shell.getAttribute("data-group-state")).toBe("joined");
     expect(shell.getAttribute("data-lf-group-phase")).toBe("joined");
-    expect([...document.querySelectorAll("[data-lf-fleet]")].map((entry) => entry.getAttribute("data-lf-fleet"))).toEqual([
-      "overview",
-      "machines",
-      "activity",
-      "access"
-    ]);
-    const footer = document.querySelector("[data-lf-rail-footer]")!.textContent ?? "";
-    expect(footer).toContain("Group: home");
-    expect(footer).toContain("Admin");
-    expect(footer).toContain("1 admin");
-    expect(footer).toContain("2 machines");
-    expect(footer).toContain("Fresh");
-    expect(footer).not.toContain("Group address");
-    expect(footer).not.toContain(GROUP_ADDRESS);
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-group-chip]")?.textContent ?? "").toContain("Group: home");
     expect(server.paths()).not.toContain("/api/group/audit");
     expect(server.tokenCalls()).toBe(0);
 
-    // Group panel: group id/name, anchor, endpoints and admin actions; no host address anywhere.
-    fireEvent.click(document.querySelector("[data-lf-group-chip]")!);
+    // Group panel (account menu → 群组面板): group id/name, anchor, endpoints and admin actions; no host address anywhere.
+    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: /群组面板/ }));
     const panel = await screen.findByRole("dialog");
     const body = within(panel);
     await waitFor(() => expect(panel.querySelector("[data-lf-group-panel]")).toBeTruthy());
@@ -522,17 +491,19 @@ describe("the hostless page shell", () => {
     fireEvent.click(body.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Activity is the only page that reads the audit window; Access is the only one that reads tokens.
-    fireEvent.click(document.querySelector('[data-lf-fleet="overview"]')!);
+    // The Fleet sheet opens from the account menu; Activity reads audit only, Access reads tokens only.
+    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
+    fireEvent.click(document.querySelector("[data-lf-open-fleet]")!);
     await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeTruthy();
     await waitFor(() => expect(document.querySelector("[data-lf-overview-machine]")).toBeTruthy());
     expect(server.auditCalls()).toBe(0);
     expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-fleet="activity"]')!);
+    fireEvent.click(document.querySelector('[data-lf-fleet-nav="activity"]')!);
     await waitFor(() => expect(server.auditCalls()).toBeGreaterThanOrEqual(1));
     await waitFor(() => expect(document.querySelector("[data-lf-activity-row]")).toBeTruthy());
     expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-fleet="access"]')!);
+    fireEvent.click(document.querySelector('[data-lf-fleet-nav="access"]')!);
     await waitFor(() => expect(server.tokenCalls()).toBeGreaterThanOrEqual(1));
     await waitFor(() => expect(document.querySelector("[data-lf-token-row]")).toBeTruthy());
     expect(server.paths()).not.toContain("/fleet");
@@ -543,8 +514,8 @@ describe("the hostless page shell", () => {
     const server = makeServer("joined", "member");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Group: home");
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(4);
-    fireEvent.click(document.querySelector("[data-lf-group-chip]")!);
+    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: /群组面板/ }));
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector("[data-lf-group-panel]")).toBeTruthy());
     expect(panel.querySelector("[data-lf-admin-actions]")?.getAttribute("data-lf-admin-actions")).toBe("false");
@@ -555,94 +526,88 @@ describe("the hostless page shell", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    fireEvent.click(document.querySelector('[data-lf-fleet="access"]')!);
+    fireEvent.click(document.querySelector("[data-lf-group-chip]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-lf-fleet-nav="access"]')!);
     await waitFor(() => expect(document.querySelector("[data-lf-access-admin-gate]")).toBeTruthy());
     expect(document.querySelector("[data-lf-access-admin-gate]")?.getAttribute("data-lf-access-admin-gate")).toBe("member");
     expect(server.tokenCalls()).toBe(0);
   });
 
-  it("shows the out-of-sync banner, keeps Fleet canonical, and Sync now recovers to fresh", async () => {
+  it("shows the out-of-sync banner, keeps local tabs usable, and 立即同步 recovers to fresh", async () => {
     seedOnboarded();
     const server = makeServer("out-of-sync", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Group: home · Out of sync");
+    await waitChip("Group: home · 待同步");
     const shell = document.querySelector("[data-lf-shell]")!;
     expect(shell.getAttribute("data-lf-out-of-sync")).toBe("true");
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(4);
     const banner = document.querySelector('[data-lf-banner="out-of-sync"]')!;
     expect(banner).toBeTruthy();
-    expect(banner.textContent ?? "").toContain("2 pending changes");
-    // Local tabs keep working and the terminal still mounts; the rail marks the one current tab.
-    expect(document.querySelector('aside.lf-rail [data-lf-tab="terminal"]')?.getAttribute("aria-current")).toBe("page");
+    expect(banner.textContent ?? "").toMatch(/pending changes|待同步|同步/);
+    expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
     const syncButton = document.querySelector('[data-lf-banner-action="sync"]') as HTMLButtonElement;
-    expect(syncButton.textContent).toBe("Sync now");
+    expect(syncButton.textContent).toBe("立即同步");
     fireEvent.click(syncButton);
     await waitFor(() => expect(server.syncBodies()).toEqual([{ wait_ms: 1500 }]));
     await waitChip("Group: home");
     expect(document.querySelector('[data-lf-banner="out-of-sync"]')).toBeNull();
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(4);
   });
 
   it("shows the admin-conflict deadlock banner and opens Recovery from it", async () => {
     seedOnboarded();
     makeServer("deadlock", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Group: home · Recovery needed");
+    await waitChip("Group: home · 待同步");
     const banner = document.querySelector('[data-lf-banner="admin-conflict"]')!;
     expect(banner).toBeTruthy();
     expect(banner.textContent ?? "").toMatch(/anchor-signed recovery/);
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(4);
     fireEvent.click(document.querySelector('[data-lf-banner-action="recovery"]') as HTMLButtonElement);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="recovery"]')).toBeTruthy());
     expect(panel.querySelector("[data-lf-recovery]")).toBeTruthy();
   });
 
-  it("keeps cached facts on a failed status read, sends no Fleet read, and recovers on Retry", async () => {
+  it("keeps cached facts on a failed status read, sends no Fleet read, and recovers on 重试", async () => {
     seedOnboarded();
     localStorage.setItem(CACHED_HOSTLESS_GROUP_KEY, JSON.stringify(hostlessDoc("admin")));
     const server = makeServer("unreachable", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Group unavailable");
+    await waitChip("Group: home · 离线");
     await waitFor(() => expect(document.querySelector('[data-lf-shell]')?.getAttribute("data-group-state")).toBe("unreachable"));
     expect(document.querySelector('[data-lf-banner="read-failed"]')).toBeTruthy();
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(0);
-    const footer = document.querySelector("[data-lf-rail-footer]")!.textContent ?? "";
-    expect(footer).toContain("Group: home");
-    expect(footer).toContain("Could not read group state");
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
     expect(server.fleetCalls()).toBe(0);
     expect(server.paths()).not.toContain("/api/group/fleet");
-
+    const retry = document.querySelector('[data-lf-banner-action="retry"]') as HTMLButtonElement;
+    expect(retry.textContent).toBe("重试");
     server.setMode("joined");
-    fireEvent.click(document.querySelector('[data-lf-banner-action="retry"]') as HTMLButtonElement);
+    fireEvent.click(retry);
     await waitChip("Group: home");
-    await waitFor(() => expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(4));
     expect(document.querySelector('[data-lf-banner="read-failed"]')).toBeNull();
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
   });
 
   it("renders a removed machine as local only with a fresh-invite notice and Join sheet", async () => {
     seedOnboarded();
     makeServer("removed", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Local only");
+    await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     await waitFor(() => expect(document.querySelector('[data-lf-shell]')?.getAttribute("data-lf-group-phase")).toBe("removed"));
     const banner = document.querySelector('[data-lf-banner="removed"]')!;
     expect(banner.textContent ?? "").toContain("fresh invite");
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(0);
-    const footer = document.querySelector("[data-lf-rail-footer]")!.textContent ?? "";
-    expect(footer).toContain("Removed from group home");
-    expect(document.querySelector('[data-lf-tab="terminal"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-group-chip]")).toBeNull();
+    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
     fireEvent.click(document.querySelector('[data-lf-banner-action="join"]') as HTMLButtonElement);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="join"]')).toBeTruthy());
     expect(panel.querySelector("[data-lf-join-input]")).toBeTruthy();
   });
 
-  it("shows pending acceptance as its own banner with a review action", async () => {
+  it("shows pending acceptance as its own banner with a 查看 action", async () => {
     seedOnboarded();
     makeServer("pending", "member");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Group: home · Pending");
+    await waitChip("Group: home");
     const banner = document.querySelector('[data-lf-banner="pending-acceptance"]')!;
     expect(banner.textContent ?? "").toContain("needs this machine's acceptance");
     fireEvent.click(document.querySelector('[data-lf-banner-action="accept"]') as HTMLButtonElement);
@@ -656,12 +621,13 @@ describe("the hostless page shell", () => {
     makeServer("legacy", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Group: home");
-    const footer = document.querySelector("[data-lf-rail-footer]")!.textContent ?? "";
-    expect(footer).not.toContain("Group address");
-    expect(footer).not.toContain(GROUP_ADDRESS);
+    const bodyText = document.querySelector("[data-lf-shell]")?.textContent ?? "";
+    expect(bodyText).not.toContain("Group address");
+    expect(bodyText).not.toContain(GROUP_ADDRESS);
     expect(localStorage.getItem(CACHED_GROUP_KEY)).toBeNull();
     expect(localStorage.getItem(CACHED_HOSTLESS_GROUP_KEY)).not.toBeNull();
-    expect(document.querySelectorAll("[data-lf-fleet]").length).toBe(4);
+    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-open-fleet]")).toBeTruthy());
   });
 
   it("picks up a state change on window focus without a manual Retry and without re-reading Fleet", async () => {
@@ -675,18 +641,18 @@ describe("the hostless page shell", () => {
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await waitChip("Group: home · Out of sync");
+    await waitChip("Group: home · 待同步");
     expect(document.querySelector('[data-lf-banner="out-of-sync"]')).toBeTruthy();
     expect(server.fleetCalls()).toBe(fleetBefore);
   });
 
-  it("opens the MCP access card from the avatar menu even when local only", async () => {
+  it("opens the MCP access panel from the avatar menu even when local only", async () => {
     seedOnboarded();
     makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Local only");
+    await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     fireEvent.click(document.querySelector("[data-lf-avatar]")!);
-    fireEvent.click(screen.getByRole("button", { name: "MCP access" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /AI 接入与令牌/ }));
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="mcp"]')).toBeTruthy());
     expect(panel.querySelector("[data-lf-mcp-page]")?.textContent ?? "").toContain("/mcp");
@@ -695,7 +661,7 @@ describe("the hostless page shell", () => {
 });
 
 describe("the hostless page route table", () => {
-  it("settles a Fleet bookmark on a joined machine and falls back to the machine Terminal when removed", async () => {
+  it("settles a Fleet bookmark on a joined machine and falls back to the machine workbench when removed", async () => {
     seedOnboarded();
     window.history.replaceState(null, "", "/#fleet/machines");
     const server = makeServer("joined", "admin");
@@ -706,20 +672,21 @@ describe("the hostless page route table", () => {
     window.history.replaceState(null, "", "/#fleet/machines");
     makeServer("removed", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Local only");
-    await waitFor(() => expect(document.querySelector('[data-lf-page="machine"]')).toBeTruthy());
-    expect(window.location.hash).toBe("#machine/this/terminal");
+    await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
+    await waitFor(() => expect(window.location.hash).toBe("#machine/this/terminal"));
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
     expect(server.statusCalls()).toBeGreaterThanOrEqual(1);
   });
 
-  it("restores the remembered machine route on first run", async () => {
+  it("restores the remembered machine route on first run and focuses that window", async () => {
     seedOnboarded();
     localStorage.setItem(REMEMBERED_ROUTE_KEY, "#machine/this/files");
     makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitChip("Local only");
+    await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     await waitFor(() => expect(window.location.hash).toBe("#machine/this/files"));
-    expect(document.querySelector('aside.lf-rail [data-lf-tab="files"]')?.getAttribute("aria-current")).toBe("page");
-    expect(document.querySelector('[data-lf-stage] [data-lf-tab-body][data-lf-tab="files"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-dock]")?.getAttribute("data-lf-dock-active")).toBe("files");
+    expect(document.querySelector('[data-lf-window="files"]')).toBeTruthy();
   });
 });

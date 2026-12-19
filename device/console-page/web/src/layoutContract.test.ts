@@ -1005,7 +1005,10 @@ describe("the page draws through tokens", () => {
     // `device/ui` does not carry those values yet (Rust slice, outside this page lane); when it
     // does, this file's variables become aliases of the generated tokens and the allowance goes.
     // Every other local file composes with those variables.
-    const allowed = new Set(["terminalWorkspaceHelpers.ts", "local.css"]);
+    // d.css is the Option D mockup-exact sheet (design/d-monochrome): its literal palette and
+    // geometry values are the approved visual contract, scoped under `.app`, so it joins the
+    // allowance with local.css until the D tokens move into the generated sheet.
+    const allowed = new Set(["terminalWorkspaceHelpers.ts", "local.css", "d.css"]);
     const offenders: string[] = [];
     for (const file of walk(here)) {
       const ext = path.extname(file);

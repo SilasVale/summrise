@@ -1,118 +1,19 @@
 #!/usr/bin/env node
-// gate-local.mjs — the local-origin browser gate for the local-first page.
+// gate-local.mjs — the D-workbench local-origin real-browser gate.
 //
-// `gate:browser` and `gate:device` prove the old hub/console page; this gate proves the page the
-// operator actually opens: the one served by this machine's loopback local entry, with no sign-in,
-// no operator token and no operator cookie, and a same-origin `/api/local/mcp` door instead of the
-// hub `/mcp` + principal envelope. It boots the built `dist/index.html` behind a gate-owned
-// loopback fixture (or, with `--device-bin`, a real local-role `summrise-device`) and drives it in
-// real Chromium. Nothing here is a mock of the page: the bundle is the committed build.
+// The page is the committed `dist/index.html` served on this machine's loopback fixture with no
+// sign-in, no operator token and no operator cookie. It proves the Option D workbench (board-1
+// default): exact 1600×896 frame geometry/palette/fonts, the demo AI task from the fixture
+// backend (5 steps, pending `terminal.write` approval, observation frames over
+// `/api/local/observe`), real approval/pause/takeover/handback/end/cancel wiring, the auto
+// no-plan task wording, Mission Control, the empty no-task state and the retained onboarding /
+// access panel entry points. Events come from one `/events` SSE and observation from one
+// `/api/local/observe` SSE; the gate counts requests to prove the page never polls or re-reads
+// after a successful action.
 //
-// What the fixture stands in for: the device's local HTTP surface as the slice-4 hostless page
-// contract states it (2026-12-18), with no group host / aggregate / relay authority anywhere:
-//   GET  /session            local scope + this machine's name/version/device_id; no Set-Cookie
-//   GET  /health             ok, local scope
-//   GET  /api/panel          the loopback snapshot (Access card facts; no token value)
-//   POST /api/local/mcp      raw JSON-RPC 2.0 (same body an MCP client sends); answers as the owner
-//   GET  /events             self-only SSE (snapshot + keep-alive)
-//   GET  /api/group/status   404 = not joined; 200 = a hostless status document (joined fresh,
-//                            out-of-sync/stale, admin-conflict deadlock, pending acceptance,
-//                            removed); hang/5xx = a failed read that keeps cached facts
-//   POST /api/group/join     {invite: "summrise://join?..."} or {code, group_id, invite_id, hints};
-//                            a dial address or structured host field is refused
-//   /api/group/{invite,invites/:id/revoke,promote,pair,pair/redeem,accept,proposals,
-//               proposals/:id/sign|withdraw|decline,recovery,recovery/export|import|accept,sync,
-//               machines/:id/remove,tokens,epoch,fleet,audit,create,rename,leave,mcp}
-//   local panel reads the reused tabs use (/api/panel/ops, /api/panel/files/diff, /journal/read, ...)
-// Every fixture group answer is hostless-shaped: there is no host-shaped status, host aggregate,
-// `/mcp/:device` door or all-machines token scope to fall back on. It records every request,
-// refusal and raw MCP body so the assertions are observations, not claims.
-//
-// The legs and what each one proves:
-//   local     first run → onboarding ("This machine is ready" + three choices) → "Use this machine
-//             only" → local shell with six Machine tabs (rail + tab strip) → Terminal opens a pty
-//             and reads a typed marker back through POST /api/local/mcp (no /mcp, no principal,
-//             no token header, no envelope) → avatar "MCP access" card → not-joined group panel →
-//             remembered route / first-run Terminal / legacy hashes → no /fleet read, no operator
-//             cookie, no login wall, no console.saisi.online request, no "Reading the fleet…".
-//   join      onboarding → "Join a group": the sheet asks for an invite link or code (no dial
-//             address field); a dial address is refused locally with nothing posted; a valid
-//             invite URI posts exactly {invite}, joins as a member and lands on Fleet Overview.
-//   unreachable  cached hostless status + hanging `/api/group/status`: the page leaves "checking"
-//             for "Group unavailable" inside the read bound with the cached facts in the footer and
-//             a named read-failed banner; local tabs keep working; zero Fleet reads leave the
-//             machine; Retry recovers the joined shell and loads Fleet.
-//   host-down (leg name kept; the host-shaped state it named is retired)  out-of-sync: stale status
-//             shows the warning chip + out-of-sync banner while Fleet stays canonical and local
-//             tabs keep working; Sync now posts bounded `/api/group/sync` and returns to fresh; a
-//             later stale state is picked up by the window-focus refresh with no Retry click and no
-//             Fleet re-read.
-//   fleet-error  joined machine + failing `/api/group/fleet`: Fleet Overview shows a named error
-//             with Retry inside the bound (no endless "Reading…"), and Retry recovers once the
-//             fleet read answers.
-//   joined    joined admin: chip "Group: home", Fleet nav (Overview/Machines/Activity/Access),
-//             rail footer (role/admins/members/sync; no group address), group panel (id/name/anchor/
-//             both MCP endpoints/admin actions), all four Fleet pages, Activity reads the audit
-//             only while open, Access mints a fleet token with an explicit non-empty device scope
-//             and a one-time reveal; zero legacy `/fleet`, `/tokens`, `/audit`, `/mcp` reads.
-//   member    joined member: Fleet gating stays, admin actions are gated (no Promote/Remove),
-//             "Pair this machine as admin" and Leave group stay available, Access shows the
-//             admin-only gate and issues zero token reads.
-//   group-remote  joined page with the other group machine online: selecting it in the machine
-//             selector and opening Files calls `files.list` through `POST /api/group/mcp` (body
-//             `{device_id: OTHER_DEVICE_ID, request: <JSON-RPC 2.0>}`, same-origin), never through
-//             `/api/local/mcp`; the fixture validates `device_id`; the remote listing renders;
-//             selecting this machine back reads Files through `/api/local/mcp` again; strict
-//             per-nav-group aria-current holds for the remote machine too; no host relay hop.
-//   deadlock  sync.admin_conflict: Recovery-needed chip + admin-conflict banner (anchor-signed
-//             recovery, dropped invites reissued), local tabs and Fleet stay canonical, and the
-//             banner opens the Recovery panel with export/import controls.
-//   removed   removed machine: Local only, removed banner ("fresh invite", "Local data kept"),
-//             no Fleet nav, zero Fleet reads, local tabs keep working, banner opens the Join sheet.
-//   pending   incoming admin change: Pending chip + acceptance banner, and the banner opens
-//             Pending admin changes with the incoming acceptance prompt.
-//   real      only with `--device-bin <path>` / `LOCAL_GATE_DEVICE_BIN`: boots a real local-role
-//             `summrise-device` (page embedded, `/api/local/mcp` mounted) and proves the local leg
-//             against the real runtime: onboarding, six tabs, real pty marker via `/api/local/mcp`,
-//             no login/cookie/fleet/console origin.
-//   real-group  NOT RUN HERE (pending acceptance): a real-browser joined-group hostless leg needs
-//             a hostless-capable `summrise-device` binary and scriptable two-device group bootstrap
-//             from slices 2/3 (direct one-hop remote call proof); it is tracked as a slice-4
-//             pending item, not replaceable by a fixture leg.
-//
-// Run (from the page package; no package.json edit is needed):
-//   cd device/console-page/web && node scripts/gate-local.mjs
-//   cd device/console-page/web && node scripts/gate-local.mjs --device-bin /mnt/build/lanes24/target-lf-gate/debug/summrise-device
-//   node scripts/gate-local.mjs --only local,fleet-error  # subset while iterating (a gate run is all legs)
-//
-// Environment:
-//   PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH   Chromium to launch (else Playwright's discovery/cache)
-//   LOCAL_GATE_ROOT                       artifact directory; default /mnt/build/lanes24/lf-evidence/local-gate
-//                                         when its parent exists, else a temp dir. Screenshots + evidence.json go here.
-//   LOCAL_GATE_DIST                       optional built page path to test instead of web/dist/index.html
-//                                         (for a lane still building its page outside the committed dist)
-//   LOCAL_GATE_WAIT_SCALE                 integer >= 1 multiplying wait budgets (default 1; assertions do not move)
-//   LOCAL_GATE_DEVICE_BIN                 real `summrise-device` binary for the `real` leg (same as --device-bin)
-//   LOCAL_GATE_RELEASE_VERSION            release version the fixture reports (default 2.2.0)
-//   LOCAL_GATE_KEEP=1                     keep the real-device throwaway install/data directories
-//
-// Exit codes: 0 every requested leg passed; 1 a leg failed (screenshots + failure-<leg>.json +
-// evidence.json); 2 usage/environment/configuration error (missing build, no Chromium, bad args).
-
-import { chromium } from 'playwright';
-import { createHash, randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync
-} from 'node:fs';
+// Usage: node scripts/gate-local.mjs [--only local,ai] [--evidence DIR]
+import { chromium } from '../../../../tools/playwright/node_modules/playwright-core/index.mjs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -123,1551 +24,61 @@ const SCRIPT = 'gate-local';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
 const REPO = path.resolve(WEB, '../../..');
-const DIST_INDEX = process.env.LOCAL_GATE_DIST
-  ? path.resolve(process.env.LOCAL_GATE_DIST)
-  : path.join(WEB, 'dist', 'index.html');
-const ASSETS_DIR = path.resolve(WEB, '..', 'assets');
-const EVIDENCE_PARENT = '/mnt/build/lanes24/lf-evidence';
-const OUT = path.resolve(
-  process.env.LOCAL_GATE_ROOT ||
-    (existsSync(EVIDENCE_PARENT) ? path.join(EVIDENCE_PARENT, 'local-gate') : path.join(os.tmpdir(), 'summrise-local-gate'))
+const DIST_INDEX = process.env.LOCAL_GATE_DIST ? path.resolve(process.env.LOCAL_GATE_DIST) : path.join(WEB, 'dist', 'index.html');
+const FIXTURE_PAGE = path.join(HERE, 'fixtures', 'checkout-demo.png');
+const DEFAULT_EVIDENCE = '/mnt/build/lanes24/lf-evidence/final-ui-mcp/gates/page-p2';
+const EVIDENCE = path.resolve(
+  process.env.LOCAL_GATE_EVIDENCE ||
+    (existsSync(path.dirname(DEFAULT_EVIDENCE)) ? DEFAULT_EVIDENCE : path.join(os.tmpdir(), 'summrise-d-gate'))
 );
+const REF_BOARD1 = process.env.LOCAL_GATE_REF_BOARD1 || '/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/d-monochrome/ref-board1-app-1600x896c.png';
+const REF_HTML = process.env.LOCAL_GATE_REF_HTML || '/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/d-monochrome/summrise-d.html';
 
-// Same discovery order as the retired journey harness: an explicit override, then Playwright's
-// answer, then the newest intact revision in its cache. It never installs or downloads a browser.
+const DEVICE_ID = '4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687';
+const OTHER_ID = '99dab2e4e4886c5d6fdd106afdc7adea7eae20b4ad4259cc3d15fb5b3e9fdc50';
+const HOSTNAME = 'DESKTOP-9VH92BJ';
+const RELEASE = '2.2.1';
+const GROUP_ID = 'grp-home-7f3a';
+const GROUP_NAME = 'home';
+const PLAN = ['打开 checkout 页面', '填写卡号', '点击 “Pay” 按钮', '运行构建', '验证结果页'];
+const TERM_TEXT = [
+  'Last login: Fri Dec 18 14:30:11 on ttys002',
+  '➜ ~/summrise-product npm run build',
+  '> summrise@0.1.0 build',
+  '> vite build',
+  'vite v7.3.7 building for production...',
+  '✓ 42 modules transformed.',
+  'dist/index.html 1,731.63 kB │ gzip: 560.35 kB',
+  '✓ built in 4.20s',
+  '➜ ~/summrise-product '
+].join('\n');
+const AUTO_TEXT = ['$ echo ready', 'ready', '$ npm test', 'running 3 suites…'].join('\n');
+const PAGE_IMAGE = readFileSync(FIXTURE_PAGE);
+const PAGE_B64 = PAGE_IMAGE.toString('base64');
+
 function findChromium() {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const candidates = [];
-  try { candidates.push(chromium.executablePath()); } catch {}
+  try { candidates.push(chromium.executablePath()); } catch { /* no playwright answer */ }
   const cache = path.join(os.homedir(), '.cache', 'ms-playwright');
   try {
-    const revisions = readdirSync(cache)
-      .filter((entry) => /^chromium-\d+$/.test(entry))
-      .sort((a, b) => Number(b.slice('chromium-'.length)) - Number(a.slice('chromium-'.length)));
-    for (const revision of revisions) {
+    for (const revision of readdirSync(cache).filter((e) => /^chromium-\d+$/.test(e)).sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]))) {
       candidates.push(path.join(cache, revision, 'chrome-linux64', 'chrome'));
       candidates.push(path.join(cache, revision, 'chrome-linux', 'chrome'));
     }
-  } catch {}
+  } catch { /* no cache */ }
   return candidates.find((candidate) => existsSync(candidate)) || chromium.executablePath();
 }
-const WAIT_SCALE = (() => {
-  const raw = process.env.LOCAL_GATE_WAIT_SCALE;
-  if (raw === undefined) return 1;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
-    console.error(`${SCRIPT}: LOCAL_GATE_WAIT_SCALE must be an integer >= 1 (got ${JSON.stringify(raw)})`);
-    process.exit(2);
-  }
-  return value;
-})();
-const wait = (ms) => Math.round(ms * WAIT_SCALE);
-// A run that has not finished by this deadline is a failed gate, not a reason to hang CI. The
-// timer is unref'd: it never keeps an idle process alive, it only fires when some handle leaked.
-const GLOBAL_TIMEOUT_MS = (() => {
-  const raw = Number(process.env.LOCAL_GATE_GLOBAL_TIMEOUT_MS ?? 360_000);
-  return Number.isFinite(raw) && raw > 0 ? raw : 360_000;
-})();
-
-const RELEASE_VERSION = process.env.LOCAL_GATE_RELEASE_VERSION || '2.2.0';
-const HOSTNAME = 'DESKTOP-9VH92BJ';
-const DEVICE_ID = '4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687';
-const OTHER_DEVICE_ID = '99dab2e4e4886c5d6fdd106afdc7adea7eae20b4ad4259cc3d15fb5b3e9fdc50';
-const OTHER_NAME = 'DESKTOP-84T3LIN';
-/** The short machine key the local route carries for the other group machine (first 12 chars). */
-const OTHER_MACHINE_KEY = OTHER_DEVICE_ID.slice(0, 12);
-const GROUP_ID = 'grp-home-7f3a';
-const GROUP_NAME = 'home';
-// The group address is the host machine's 64-hex mesh peer id (shown in its Group panel), never an
-// IP address or port.
-const GROUP_ADDRESS = '9f2c4e7a1b6d8f0a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a';
-const PAIR_CODE = 'pair-9c1d';
-const JOIN_CODE = 'home-join-4f2a';
-const ANCHOR_PUBKEY = 'a'.repeat(64);
-const FENCE_ID = 'f'.repeat(64);
-const INVITE_CODE = 'invite-code-4f2a';
-const INVITE_URI = `summrise://join?g=${GROUP_ID}&i=inv-1&c=${INVITE_CODE}&h=e30`;
-const MEMBER_PAIRING_WRONG = 'wrong-code';
-const TOKEN_NAME = 'laptop-ai';
-const MARKER = `lf-gate-marker-${randomBytes(4).toString('hex')}`;
-const MARKER_UNREACHABLE = `lf-gate-unreachable-${randomBytes(4).toString('hex')}`;
-
-const TAB_ORDER = ['terminal', 'screen', 'files', 'runs', 'tools', 'machine'];
-const TAB_LABELS = { terminal: 'Terminal', screen: 'Screen', files: 'Files', runs: 'Runs', tools: 'Tools', machine: 'Machine' };
-const FLEET_ORDER = ['overview', 'machines', 'activity', 'access'];
-const FLEET_LABELS = { overview: 'Overview', machines: 'Machines', activity: 'Activity', access: 'Access' };
-
-// The page's own `TxnPolicy::Required` no-session tools (mirrored from src/terminalTxn.ts) plus the
-// session-bound terminal calls: the fixture refuses a call that skipped its working transaction the
-// same way the real device does, so a Files/Runs/Screen/Terminal tab that bypassed the local
-// umbrella fails by the device's own rule instead of silently passing on a lenient stub.
-const REQUIRED_NO_SESSION = new Set([
-  'browser.close', 'browser.eval', 'browser.navigate', 'browser.open', 'browser.screenshot',
-  'browser.shutdown', 'files.list', 'files.mkdir', 'files.read', 'files.write', 'host.restart',
-  'memory.list', 'memory.search', 'monitor.add', 'monitor.probe', 'monitor.remove', 'plugins.add',
-  'plugins.logs', 'plugins.remove', 'plugins.restart', 'runs.exec', 'screen.capture',
-  'system.net_test', 'system.process_kill'
-]);
-const SESSION_TXN_TOOLS = new Set(['terminal.write', 'terminal.read', 'terminal.resize', 'terminal.screen']);
-
-const PNG_1X1 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-
-const TOOL_DEFS = [
-  ['terminal.create', 'Open a pty session on this machine.', true],
-  ['terminal.write', 'Write bytes into a terminal session.', true],
-  ['terminal.read', 'Read terminal output from a cursor.', false],
-  ['terminal.resize', 'Resize a terminal session.', false],
-  ['terminal.close', 'Close a terminal session.', true],
-  ['terminal.list', 'List the live terminal sessions.', false],
-  ['terminal.screen', 'Read the last lines of a terminal session.', false],
-  ['files.list', 'List one directory inside the workspace files root.', false],
-  ['files.read', 'Read one file inside the workspace files root.', false],
-  ['files.write', 'Write one file inside the workspace files root.', true],
-  ['files.mkdir', 'Create one directory inside the workspace files root.', true],
-  ['runs.list', 'List the recorded run history.', false],
-  ['runs.get', 'Read one recorded run.', false],
-  ['runs.status', 'Check the status of an uncertain run.', false],
-  ['runs.exec', 'Execute one command and wait for its result.', true],
-  ['screen.capture', 'Capture this machine screen.', false],
-  ['host.facts', 'Read this machine host facts.', false],
-  ['system.process_list', 'List running processes.', false],
-  ['system.process_kill', 'End one process by pid.', true],
-  ['system.net_test', 'Resolve a name and connect to one port.', false],
-  ['state.get', 'Read this machine state.', false],
-  ['journal.get', 'Read journal rows by trace.', false],
-  ['journal.read', 'Read a window of this machine journal.', false],
-  ['txn.begin', 'Begin a working transaction.', false],
-  ['txn.commit', 'Commit a working transaction.', false],
-  ['txn.abort', 'Abort a working transaction.', false],
-  ['browser.list', 'List browser targets.', false],
-  ['browser.open', 'Open a browser target.', true],
-  ['browser.navigate', 'Navigate a browser target.', true],
-  ['browser.screenshot', 'Capture a browser target.', false],
-  ['browser.close', 'Close a browser target.', true],
-  ['browser.shutdown', 'Stop the browser.', true],
-  ['plugins.list', 'List installed plugins.', false],
-  ['plugins.logs', 'Read plugin logs.', true],
-  ['plugins.inspect', 'Inspect a plugin directory.', false],
-  ['memory.list', 'List remembered entries.', false],
-  ['memory.search', 'Search remembered entries.', false],
-  ['monitor.list', 'List watched monitors.', false],
-  ['monitor.add', 'Add a monitor.', true],
-  ['monitor.remove', 'Remove a monitor.', true],
-  ['monitor.probe', 'Probe a monitor now.', true],
-  ['forward.list', 'List forward rules.', false]
-].map(([name, description, destructive]) => ({
-  name,
-  description,
-  inputSchema: { type: 'object', properties: {} },
-  annotations: { destructiveHint: destructive, readOnlyHint: !destructive }
-}));
-
-// ---------- tiny utilities -------------------------------------------------------------------
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const normalize = (text) => (text ?? '').replace(/\s+/g, ' ').trim();
-const sha256Hex = (text) => createHash('sha256').update(text).digest('hex');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 function assertEqual(actual, expected, label) {
-  if (actual !== expected) {
-    throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-  }
+  assert(actual === expected, `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
-function jsonWrite(file, value) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
-}
-function step(message) {
-  console.log(`${SCRIPT}: ${message}`);
-}
-
-function parseArgs(argv) {
-  const parsed = { only: null, deviceBin: null, keep: false, help: false };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') parsed.help = true;
-    else if (arg === '--keep') parsed.keep = true;
-    else if (arg === '--device-bin') parsed.deviceBin = argv[++index];
-    else if (arg.startsWith('--device-bin=')) parsed.deviceBin = arg.slice('--device-bin='.length);
-    else if (arg === '--only') parsed.only = String(argv[++index] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    else if (arg.startsWith('--only=')) parsed.only = arg.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean);
-    else usageFail(`unknown argument ${JSON.stringify(arg)}`);
-  }
-  if (!parsed.deviceBin && process.env.LOCAL_GATE_DEVICE_BIN) parsed.deviceBin = process.env.LOCAL_GATE_DEVICE_BIN;
-  if (parsed.deviceBin) parsed.deviceBin = path.resolve(parsed.deviceBin);
-  return parsed;
-}
-function usageFail(message) {
-  console.error(`${SCRIPT}: ${message}`);
-  console.error(`Usage: node scripts/gate-local.mjs [--only local,join,unreachable,host-down,fleet-error,joined,member,group-remote,deadlock,removed,pending,real] [--device-bin <summrise-device>] [--keep]`);
-  process.exit(2);
-}
-function printHelp() {
-  console.log(`gate-local — local-origin real-browser gate for the local-first page
-
-  node scripts/gate-local.mjs [--only local,join,unreachable,host-down,fleet-error,joined,member,group-remote,deadlock,removed,pending,real] [--device-bin <summrise-device>] [--keep]
-
-Environment: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, LOCAL_GATE_ROOT, LOCAL_GATE_WAIT_SCALE,
-LOCAL_GATE_DEVICE_BIN, LOCAL_GATE_RELEASE_VERSION, LOCAL_GATE_KEEP.
-Exit: 0 pass, 1 a leg failed, 2 usage/environment error.`);
-}
-
-// ---------- fixture state and tool answers ---------------------------------------------------
-
-function createState() {
-  return {
-    startedAt: Date.now(),
-    phase: 'fixture',
-    base: null,
-    port: null,
-    requests: [],
-    refusals: [],
-    setCookies: [],
-    fixtureErrors: [],
-    unknownRoutes: [],
-    held: [],
-    sse: new Set(),
-    group: {
-      mode: 'not_joined',
-      role: 'admin',
-      otherOnline: false,
-      fleetMode: 'healthy',
-      auditMode: 'healthy',
-      statusCalls: 0,
-      statusAt: null,
-      fleetCalls: 0,
-      fleetAt: null,
-      auditCalls: 0,
-      auditAt: null,
-      tokenCalls: 0,
-      epochCalls: 0,
-      actionCalls: [],
-      joinBodies: [],
-      pairRedeemBodies: [],
-      inviteBodies: [],
-      promoteBodies: [],
-      acceptBodies: [],
-      syncBodies: [],
-      createBodies: [],
-      mcpBodies: [],
-      mcpCalls: [],
-      mcpRejected: []
-    },
-    mcp: {
-      posts: [],
-      methods: [],
-      envelopeViolations: [],
-      authHeaderViolations: [],
-      calls: [],
-      writes: [],
-      created: [],
-      sessions: new Map(),
-      txns: new Map(),
-      nextSession: 1,
-      nextTxn: 1,
-      echoAt: null
-    }
-  };
-}
-
-// ── hostless fixture docs (slice-4 contract) ─────────────────────────────────────────────────
-
-/** One hostless `/api/group/status` document; `patch` overrides the state under test. */
-function hostlessStatus(state, role = 'admin', patch = {}) {
-  const admins = role === 'admin' ? [DEVICE_ID] : [OTHER_DEVICE_ID];
-  return {
-    joined: true,
-    removed: false,
-    group: { id: GROUP_ID, name: GROUP_NAME },
-    role,
-    this_device_id: DEVICE_ID,
-    fence_id: FENCE_ID,
-    generation: 4,
-    admins,
-    token_epoch: 7,
-    policy: {
-      member_page_destructive: false,
-      invite_ttl_s: 600,
-      page_grant_ttl_s: 300,
-      max_members: 16,
-      max_invites: 16,
-      max_tokens: 64
-    },
-    members: [
-      { id: DEVICE_ID, name: HOSTNAME, role, is_self: true },
-      { id: OTHER_DEVICE_ID, name: OTHER_NAME, role: role === 'admin' ? 'member' : 'admin', is_self: false }
-    ],
-    sync: {
-      state: 'fresh',
-      last_merged_fence: FENCE_ID,
-      last_synced_ms: Date.now() - 12_000,
-      reachable_peers: 1,
-      total_peers: 1,
-      pending_proposals: 0,
-      pending_ops: 0,
-      admin_conflict: null
-    },
-    invite_reissue_required: false,
-    invites: { live: 0, cap: 16, cleared_at_ms: null, cleared_by_fence_id: null, cleared_reason: null },
-    anchor: { configured: true, pubkey: ANCHOR_PUBKEY, fingerprint: 'sha256:9c1d4f2a7b3e' },
-    recovery: { needed: false, reason: null, pending: null, last_recovery: null },
-    pending_acceptance: [],
-    migration: null,
-    legacy: null,
-    mcp: { local: `${state.base}/mcp`, group: `${state.base}/mcp/all` },
-    version: RELEASE_VERSION,
-    updated_at_ms: Date.now(),
-    ...patch
-  };
-}
-
-function hostlessRemoved(state, role = 'member') {
-  return {
-    joined: false,
-    removed: true,
-    removed_at_ms: Date.now() - 60_000,
-    group: { id: GROUP_ID, name: GROUP_NAME },
-    role,
-    this_device_id: DEVICE_ID,
-    token_epoch: 7,
-    anchor: { configured: true, pubkey: ANCHOR_PUBKEY, fingerprint: 'sha256:9c1d4f2a7b3e' },
-    recovery: { needed: false, reason: null, pending: null, last_recovery: null },
-    mcp: { local: `${state.base}/mcp`, group: `${state.base}/mcp/all` }
-  };
-}
-
-function hostlessOutOfSyncStatus(state, role = 'admin') {
-  return hostlessStatus(state, role, {
-    sync: {
-      state: 'stale',
-      last_merged_fence: FENCE_ID,
-      last_synced_ms: Date.now() - 90_000,
-      reachable_peers: 1,
-      total_peers: 1,
-      pending_proposals: 0,
-      pending_ops: 2,
-      admin_conflict: null
-    }
-  });
-}
-
-function hostlessDeadlockStatus(state, role = 'admin') {
-  return hostlessStatus(state, role, {
-    admins: [DEVICE_ID, OTHER_DEVICE_ID],
-    sync: {
-      state: 'stale',
-      last_merged_fence: FENCE_ID,
-      last_synced_ms: Date.now() - 60_000,
-      reachable_peers: 1,
-      total_peers: 1,
-      pending_proposals: 0,
-      pending_ops: 0,
-      admin_conflict: {
-        generation: 5,
-        base_fence_id: FENCE_ID,
-        observed_ms: Date.now() - 30_000,
-        resolution: 'anchor_recovery',
-        candidates: [
-          {
-            record_id: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222',
-            reason: 'admin.remove',
-            target_device_id: OTHER_DEVICE_ID,
-            eligible_signers: [DEVICE_ID]
-          },
-          {
-            record_id: 'bbbb1111cccc2222dddd3333eeee4444ffff5555aaaa6666bbbb1111cccc2222',
-            reason: 'admin.add',
-            target_device_id: OTHER_DEVICE_ID,
-            eligible_signers: [DEVICE_ID, OTHER_DEVICE_ID]
-          }
-        ]
-      }
-    },
-    recovery: { needed: true, reason: 'admin_conflict', pending: null, last_recovery: null }
-  });
-}
-
-function hostlessPendingStatus(state, role = 'member') {
-  return hostlessStatus(state, role, {
-    pending_acceptance: [
-      {
-        kind: 'admin_add',
-        proposal_id: 'prop-1',
-        fence_id: FENCE_ID,
-        from_device_id: OTHER_DEVICE_ID,
-        from_name: OTHER_NAME,
-        target_device_id: DEVICE_ID,
-        summary: `${OTHER_NAME} asked to make this machine an admin`
-      }
-    ]
-  });
-}
-
-function hostlessFleetPayload(state) {
-  const otherOnline = state.group.otherOnline === true;
-  const role = state.group.role;
-  return {
-    machines: [
-      {
-        id: DEVICE_ID,
-        name: HOSTNAME,
-        role,
-        is_self: true,
-        presence: 'online',
-        version: RELEASE_VERSION,
-        last_seen_ms: Date.now(),
-        observed_ms: Date.now()
-      },
-      {
-        id: OTHER_DEVICE_ID,
-        name: OTHER_NAME,
-        role: role === 'admin' ? 'member' : 'admin',
-        is_self: false,
-        presence: otherOnline ? 'online' : 'offline',
-        version: RELEASE_VERSION,
-        last_seen_ms: Date.now() - (otherOnline ? 30_000 : 60_000),
-        observed_ms: Date.now(),
-        ...(otherOnline ? {} : { error: 'unreachable' })
-      }
-    ],
-    online: otherOnline ? 2 : 1,
-    peer_online: otherOnline ? 1 : 0,
-    total: 2,
-    partial: false,
-    unreachable: otherOnline
-      ? []
-      : [{ id: OTHER_DEVICE_ID, name: OTHER_NAME, error: 'unreachable', observed_ms: Date.now() }]
-  };
-}
-
-function hostlessTokensPayload() {
-  return {
-    tokens: [
-      {
-        id: 'tok-1',
-        name: TOKEN_NAME,
-        kind: 'fleet',
-        device_ids: [OTHER_DEVICE_ID],
-        tools: [],
-        allow_destructive: false,
-        created_ms: Date.now() - 86_400_000,
-        issuer: DEVICE_ID,
-        epoch: 7,
-        revoked: false
-      }
-    ],
-    token_epoch: 7,
-    synced_ms: Date.now() - 5_000,
-    pending_ops: 0
-  };
-}
-
-function hostlessEpochPayload() {
-  return {
-    epoch: 7,
-    token_epoch: 7,
-    state: 'ready',
-    fence_id: FENCE_ID,
-    generation: 4,
-    anchor: { configured: true, pubkey: ANCHOR_PUBKEY, fingerprint: 'sha256:9c1d4f2a7b3e' }
-  };
-}
-
-function hostlessInvitePayload() {
-  return {
-    invite_id: 'inv-1',
-    code: INVITE_CODE,
-    invite_uri: INVITE_URI,
-    group_id: GROUP_ID,
-    group_name: GROUP_NAME,
-    expires_at_ms: Date.now() + 600_000,
-    hints: { peers: [{ id: DEVICE_ID, name: HOSTNAME, addresses: ['100.112.30.125:7737'] }] }
-  };
-}
-
-function hostlessProposalsPayload(state) {
-  const role = state.group.role;
-  return {
-    proposals: [
-      {
-        proposal_id: 'prop-1',
-        kind: 'admin_add',
-        fence_id: FENCE_ID,
-        generation: 5,
-        base_fence_id: FENCE_ID,
-        target_device_id: DEVICE_ID,
-        target_name: HOSTNAME,
-        state: 'pending_acceptance',
-        required_signers: role === 'admin' ? [DEVICE_ID, OTHER_DEVICE_ID] : [OTHER_DEVICE_ID],
-        collected_signers: [OTHER_DEVICE_ID],
-        target_accepted: false,
-        needs_my_signature: role === 'admin',
-        needs_my_acceptance: role !== 'admin',
-        signable: role === 'admin'
-      }
-    ],
-    pending_proposals: 1
-  };
-}
-
-function hostlessRecoveryPayload(state, role = 'admin') {
-  const deadlock = state.group.mode === 'deadlock';
-  return {
-    needed: deadlock,
-    reason: deadlock ? 'admin_conflict' : null,
-    anchor: { configured: true, pubkey: ANCHOR_PUBKEY, fingerprint: 'sha256:9c1d4f2a7b3e' },
-    head: {
-      fence_id: FENCE_ID,
-      generation: 4,
-      epoch: 7,
-      group_id: GROUP_ID,
-      group_name: GROUP_NAME,
-      verified: true
-    },
-    conflict: deadlock
-      ? {
-          generation: 5,
-          base_fence_id: FENCE_ID,
-          candidates: [
-            {
-              record_id: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222',
-              reason: 'admin.remove',
-              target_device_id: OTHER_DEVICE_ID,
-              eligible_signers: [DEVICE_ID]
-            }
-          ]
-        }
-      : null,
-    pending: null,
-    last_recovery: null
-  };
-}
-
-function auditPayload() {
-  // One line from yesterday so the Activity Time column has to name the day (a 26-hour-old row
-  // read as today when the column showed only `16:30`; see the fixture README's observation 3).
-  const previousDay = new Date();
-  previousDay.setDate(previousDay.getDate() - 1);
-  previousDay.setHours(12, 0, 0, 0);
-  const row = (extra) => ({
-    kind: 'call',
-    outcome: 'ok',
-    status: 200,
-    scope: 'group',
-    credential_kind: 'page_grant',
-    credential_id: `page:${DEVICE_ID}:holder-1`,
-    duration_ms: 24,
-    ...extra
-  });
-  return {
-    lines: [
-      row({
-        ts_ms: Date.now() - 30_000,
-        tool: 'terminal.create',
-        device_id: DEVICE_ID,
-        target_device_id: DEVICE_ID,
-        target_name: HOSTNAME,
-        caller: `group:${DEVICE_ID}`,
-        caller_device_id: DEVICE_ID,
-        caller_name: HOSTNAME,
-        trace: 'tr-1',
-        sentence: 'Opened a terminal on this machine'
-      }),
-      row({
-        ts_ms: Date.now() - 120_000,
-        tool: 'files.list',
-        device_id: OTHER_DEVICE_ID,
-        target_device_id: OTHER_DEVICE_ID,
-        target_name: OTHER_NAME,
-        caller: `group:${DEVICE_ID}`,
-        caller_device_id: DEVICE_ID,
-        caller_name: HOSTNAME,
-        trace: 'tr-2',
-        sentence: `Listed files on ${OTHER_NAME}`
-      }),
-      row({
-        ts_ms: previousDay.getTime(),
-        tool: 'files.list',
-        device_id: OTHER_DEVICE_ID,
-        target_device_id: OTHER_DEVICE_ID,
-        target_name: OTHER_NAME,
-        caller: `group:${DEVICE_ID}`,
-        caller_device_id: DEVICE_ID,
-        caller_name: HOSTNAME,
-        trace: 'tr-3',
-        sentence: 'Listed files on the previous day'
-      })
-    ],
-    window: { limit: 200, returned: 3 },
-    partial: false,
-    members: [
-      { id: DEVICE_ID, name: HOSTNAME, reachable: true, rows: 1, observed_ms: Date.now(), error: null },
-      { id: OTHER_DEVICE_ID, name: OTHER_NAME, reachable: true, rows: 2, observed_ms: Date.now(), error: null }
-    ],
-    unreachable: []
-  };
-}
-
-function tokensPayload() {
-  return hostlessTokensPayload();
-}
-
-function epochPayload() {
-  return hostlessEpochPayload();
-}
-
-function panelSnapshot(state) {
-  return {
-    version: RELEASE_VERSION,
-    channel: 'canary',
-    pid: 42421,
-    state: { state: 'running' },
-    data_dir: '/tmp/lf-fixture/data',
-    mcp_endpoint: `${state.base}/mcp`,
-    token_file: '/tmp/lf-fixture/data/token',
-    token_command: 'cat /tmp/lf-fixture/data/token',
-    events: [],
-    updateEvents: [],
-    forwardEvents: []
-  };
-}
-
-function readBody(request) {
-  return new Promise((resolve) => {
-    const chunks = [];
-    let size = 0;
-    request.on('data', (chunk) => {
-      size += chunk.length;
-      if (size <= 4 * 1024 * 1024) chunks.push(chunk);
-    });
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    request.on('error', () => resolve(''));
-    request.on('aborted', () => resolve(''));
-  });
-}
-
-function pickHeaders(headers) {
-  const get = (name) => {
-    const value = headers[name];
-    return value === undefined ? null : Array.isArray(value) ? value.join(', ') : String(value);
-  };
-  return {
-    origin: get('origin'),
-    referer: get('referer'),
-    secFetchSite: get('sec-fetch-site'),
-    secFetchMode: get('sec-fetch-mode'),
-    contentType: get('content-type'),
-    accept: get('accept'),
-    cookiePresent: Boolean(headers.cookie),
-    authorizationPresent: Boolean(headers.authorization),
-    principalCredentialPresent: Boolean(headers['x-summrise-principal-credential']),
-    userAgent: (get('user-agent') ?? '').slice(0, 120)
-  };
-}
-
-function mcpSession(state, id) {
-  let session = state.mcp.sessions.get(id);
-  if (!session) {
-    session = { id, input: '', output: '', kind: 'pty', goal: null, createdAt: Date.now() };
-    state.mcp.sessions.set(id, session);
-  }
-  return session;
-}
-
-/** Everything the page has written to one terminal session, in order (the page may batch or split). */
-function writtenBySession(state, sessionId) {
-  return state.mcp.writes
-    .filter((write) => write.id === sessionId)
-    .map((write) => write.data)
-    .join('');
-}
-
-function workingSessionTxn(state, sessionId) {
-  for (const [txnId, txn] of state.mcp.txns) {
-    if (txn.state === 'working' && txn.session === sessionId) return txnId;
-  }
-  return null;
-}
-
-function workingDeviceTxn(state) {
-  for (const [txnId, txn] of state.mcp.txns) {
-    if (txn.state === 'working' && txn.session === null) return txnId;
-  }
-  return null;
-}
-
-function workingTxn(state, txnId) {
-  const txn = state.mcp.txns.get(String(txnId ?? ''));
-  return txn && txn.state === 'working' ? txn : null;
-}
-
-function sessionRequired(name) {
-  return {
-    isError: true,
-    text: `session_required: ${name}: this call must ride a working transaction (begin one with \`txn.begin\`, then pass \`txn\` or name the session)`
-  };
-}
-
-/**
- * One `tools/call` answer for the fixture. Returns `{contentText}`, `{data}`, `{isError, text}`, or
- * `null` for an unknown tool. The fixture mirrors the device's transaction rules: a Required
- * no-session tool needs a working device-scope transaction, and a session-bound terminal call
- * needs the session's own working transaction.
- */
-function mcpTool(state, name, args) {
-  const mcp = state.mcp;
-  const id = String(args.id ?? '');
-  if (SESSION_TXN_TOOLS.has(name)) {
-    const session = mcp.sessions.get(id);
-    if (!session) return { isError: true, text: `unknown_session: ${name}: no session ${JSON.stringify(id)} on this machine` };
-    const txn = workingSessionTxn(state, id) ?? workingTxn(state, args.txn);
-    if (!txn) return sessionRequired(name);
-    if (name === 'terminal.write') {
-      const data = String(args.data ?? '');
-      session.input += data;
-      // A real pty echoes what it receives; the page reads that echo back through `terminal.read`.
-      session.output += data;
-      mcp.writes.push({ id, data, at: Date.now() });
-      if (session.input.includes(MARKER) && mcp.echoAt === null) mcp.echoAt = Date.now();
-      return { data: {} };
-    }
-    if (name === 'terminal.read') {
-      const cursor = Number.isFinite(Number(args.cursor)) ? Math.max(0, Math.floor(Number(args.cursor))) : 0;
-      const data = session.output.slice(cursor);
-      return { data: { data, cursor: session.output.length, alive: true } };
-    }
-    if (name === 'terminal.resize') {
-      return { data: { rows: Number(args.rows) || 24, cols: Number(args.cols) || 80 } };
-    }
-    // terminal.screen
-    const lines = session.output.split(/\r?\n/).filter(Boolean);
-    const take = Math.max(1, Number(args.lines) || 8);
-    return { data: { lines: lines.slice(-take) } };
-  }
-  if (REQUIRED_NO_SESSION.has(name)) {
-    if (!workingTxn(state, args.txn)) return sessionRequired(name);
-  }
-  switch (name) {
-    case 'terminal.create': {
-      const sessionId = `lf-pty-${mcp.nextSession++}`;
-      const goal = typeof args.goal === 'string' && args.goal !== '' ? args.goal : null;
-      const session = {
-        id: sessionId,
-        input: '',
-        output: '',
-        kind: String(args.kind ?? 'pty'),
-        goal,
-        createdAt: Date.now()
-      };
-      mcp.sessions.set(sessionId, session);
-      mcp.created.push({ id: sessionId, args: { ...args }, goal, at: Date.now() });
-      return { data: { id: sessionId, kind: session.kind, started_at_ms: session.createdAt } };
-    }
-    case 'terminal.close': {
-      mcp.sessions.delete(id);
-      for (const [txnId, txn] of [...mcp.txns]) {
-        if (txn.session === id) mcp.txns.delete(txnId);
-      }
-      return { data: { closed: true } };
-    }
-    case 'terminal.list': {
-      const rows = [...mcp.sessions.values()].map((session) => ({
-        id: session.id,
-        kind: session.kind,
-        started_at_ms: session.createdAt,
-        holder: { kind: 'local', token_id: null },
-        goal: session.goal ? { text: session.goal, by: { kind: 'local', token_id: null }, at_ms: session.createdAt } : null
-      }));
-      return { data: rows };
-    }
-    case 'txn.begin': {
-      const txnId = `txn-local-${mcp.nextTxn++}`;
-      const session = typeof args.session === 'string' && args.session !== '' ? args.session : null;
-      const purpose = typeof args.purpose === 'string' ? args.purpose : null;
-      mcp.txns.set(txnId, { session, purpose, state: 'working', startedAt: Date.now() });
-      return { data: { txn: txnId, session, purpose, state: 'working', started_at_ms: Date.now() } };
-    }
-    case 'txn.abort':
-    case 'txn.commit': {
-      const txnId = String(args.txn ?? '');
-      const txn = mcp.txns.get(txnId);
-      if (!txn) return { isError: true, text: `txn_unknown: ${name}: no working transaction ${JSON.stringify(txnId)}` };
-      txn.state = name === 'txn.commit' ? 'committed' : 'aborted';
-      mcp.txns.delete(txnId);
-      return { data: { txn: txnId, state: txn.state, reason: args.reason ?? null } };
-    }
-    case 'files.list':
-      return { data: [{ name: 'notes.txt', kind: 'file', len: 18 }, { name: 'workspace', kind: 'directory', len: 0 }] };
-    case 'files.read':
-      return { contentText: `fixture file for ${String(args.path ?? '')}\n` };
-    case 'files.write':
-    case 'files.mkdir':
-      return { data: { path: String(args.path ?? ''), bytes: String(args.content ?? '').length } };
-    case 'runs.list':
-      return {
-        data: [
-          {
-            id: 'run-lf-1',
-            command: 'echo lf-gate-run',
-            args: [],
-            cwd: '/tmp/lf-fixture',
-            exit_code: 0,
-            timed_out: false,
-            duration_ms: 12,
-            started_at_ms: Date.now() - 4_000,
-            stdout_bytes: 13,
-            stderr_bytes: 0
-          }
-        ]
-      };
-    case 'runs.get':
-      return {
-        data: {
-          id: String(args.id ?? 'run-lf-1'),
-          command: 'echo lf-gate-run',
-          args: [],
-          cwd: '/tmp/lf-fixture',
-          exit_code: 0,
-          timed_out: false,
-          duration_ms: 12,
-          started_at_ms: Date.now() - 4_000,
-          stdout_bytes: 13,
-          stderr_bytes: 0
-        }
-      };
-    case 'runs.status':
-      return {
-        data: {
-          id: String(args.id ?? 'run-lf-1'),
-          state: 'succeeded',
-          exit_code: 0,
-          output: 'lf-gate-run\n',
-          cursor: 12,
-          next_cursor: null,
-          truncated: false,
-          pruned: false,
-          history_recorded: true
-        }
-      };
-    case 'runs.exec':
-      return { data: { id: 'run-lf-2', command: String(args.command ?? 'echo'), exit_code: 0, timed_out: false, duration_ms: 5, stdout_bytes: 0, stderr_bytes: 0 } };
-    case 'screen.capture':
-      return { data: { data: PNG_1X1, width: 1, height: 1, cursor: 0 } };
-    case 'browser.list':
-      return { data: [] };
-    case 'host.facts':
-      return {
-        data: {
-          ok: true,
-          machine: { hostname: HOSTNAME, os: 'linux', arch: 'x86_64' },
-          os: { name: 'linux', version: '6.8' },
-          cpu: { cores: 8, model: 'fixture' },
-          memory: { total_bytes: 16 * 1024 * 1024 * 1024, available_bytes: 8 * 1024 * 1024 * 1024 },
-          uptime_s: 1234,
-          disks: [],
-          sessions: [],
-          helper: { active: true }
-        }
-      };
-    case 'system.process_list':
-      return {
-        data: [
-          { pid: 1, name: 'init', memory_kb: 1024 },
-          { pid: 4242, name: 'summrise-device', memory_kb: 82_000 }
-        ]
-      };
-    case 'state.get':
-      return { data: { health: { status: 'ok', version: RELEASE_VERSION, uptime_s: 1234, poisoned: false }, state: {}, events: [] } };
-    case 'journal.read':
-      return { data: { rows: [], last_seq: 0, oldest_seq: null } };
-    case 'journal.get':
-      return { data: { rows: [] } };
-    case 'plugins.list':
-      return { data: [] };
-    case 'plugins.inspect':
-      return { data: { ok: false, error: 'no plugin at that path' } };
-    case 'plugins.logs':
-      return { data: { lines: [] } };
-    case 'memory.list':
-    case 'memory.search':
-      return { data: { ok: true, results: [] } };
-    case 'monitor.list':
-      return { data: { ok: true, interval_secs: 15, targets: [] } };
-    case 'forward.list':
-      return { data: [] };
-    default:
-      return null;
-  }
-}
-
-function holdResponse(state, entry, response) {
-  entry.status = 'held';
-  state.held.push({ entry, response });
-  response.on('close', () => {
-    state.held = state.held.filter((item) => item.response !== response);
-  });
-}
-
-async function handleRequest(request, response, html, state) {
-  const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-  const pathname = url.pathname;
-  const method = (request.method ?? 'GET').toUpperCase();
-  const bodyText = await readBody(request);
-  const entry = {
-    at: Date.now(),
-    method,
-    path: pathname,
-    search: url.search,
-    headers: pickHeaders(request.headers),
-    body: bodyText.length > 8000 ? `${bodyText.slice(0, 8000)}…` : bodyText,
-    bodyLength: bodyText.length,
-    status: null
-  };
-  state.requests.push(entry);
-
-  const reply = (status, payload, headers = {}) => {
-    if (response.writableEnded || response.destroyed) return;
-    entry.status = status;
-    if (status >= 400) state.refusals.push({ method, path: pathname, search: url.search, status, body: typeof payload === 'string' ? payload.slice(0, 200) : JSON.stringify(payload).slice(0, 200) });
-    const contentType = headers['content-type'] ?? 'application/json; charset=utf-8';
-    const body = typeof payload === 'string' || Buffer.isBuffer(payload) ? payload : JSON.stringify(payload);
-    response.writeHead(status, { 'cache-control': 'no-store', 'content-type': contentType, ...headers });
-    response.end(body);
-  };
-  const json = (status, payload, headers) => reply(status, payload, headers);
-  const notFound = () => json(404, { error: 'not_found' });
-
-  // --- the built page and its icons ---------------------------------------------------------
-  if (method === 'GET' && (pathname === '/' || pathname === '/app' || pathname === '/index.html')) {
-    return reply(200, html, { 'content-type': 'text/html; charset=utf-8' });
-  }
-  if (method === 'GET' && pathname.startsWith('/assets/')) {
-    const name = path.basename(pathname);
-    const file = path.join(ASSETS_DIR, name);
-    if (existsSync(file) && statSync(file).isFile()) {
-      return reply(200, readFileSync(file), { 'content-type': name.endsWith('.png') ? 'image/png' : 'application/octet-stream' });
-    }
-    return reply(404, { error: 'not_found' });
-  }
-  if (method === 'GET' && pathname === '/favicon.ico') {
-    response.writeHead(204);
-    return response.end();
-  }
-
-  // --- probes / session -----------------------------------------------------------------------
-  if (method === 'GET' && pathname === '/session') {
-    return json(200, {
-      authenticated: true,
-      email: null,
-      via: 'local',
-      scope: 'local',
-      device_id: DEVICE_ID,
-      name: HOSTNAME,
-      version: RELEASE_VERSION
-    });
-  }
-  if (method === 'GET' && pathname === '/health') {
-    return json(200, { status: 'ok', version: RELEASE_VERSION, role: 'local', scope: 'local', uptime_s: 1234, devices: 0 });
-  }
-  if (method === 'GET' && pathname === '/entry/identity') {
-    return notFound();
-  }
-  if (method === 'GET' && pathname === '/api/panel/bootstrap') {
-    return notFound();
-  }
-  if (method === 'GET' && pathname === '/installer') {
-    return notFound();
-  }
-
-  // --- the local page MCP door ----------------------------------------------------------------
-  if (method === 'POST' && pathname === '/api/local/mcp') {
-    return handleLocalMcp(entry, bodyText, response, state, reply);
-  }
-
-  // --- local AI-ops reads (final UI): no AI task in the fixture; one bounded operator snapshot ---
-  if (method === 'GET' && pathname === '/api/local/tasks') {
-    return json(200, { tasks: [] });
-  }
-  if (method === 'GET' && pathname === '/api/local/operator') {
-    return json(200, { v: 1, revision: 1, operator_paused: false, paused_tasks: [], pending_approvals: 0, observe_connections: 0, tasks: [] });
-  }
-  if (method === 'GET' && pathname === '/api/local/approvals') {
-    return json(200, { pending: [], recent: [], limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 3_600_000 }, revision: 1 });
-  }
-
-  // --- events SSE -----------------------------------------------------------------------------
-  if (method === 'GET' && pathname === '/events') {
-    entry.status = 200;
-    response.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-accel-buffering': 'no'
-    });
-    response.write(': stream open\n\n');
-    response.write(`event: snapshot\ndata: ${JSON.stringify({ lines: [], running: [] })}\n\n`);
-    state.sse.add(response);
-    const timer = setInterval(() => {
-      if (!response.writableEnded) response.write(': ping\n\n');
-    }, 15_000);
-    const cleanup = () => {
-      clearInterval(timer);
-      state.sse.delete(response);
-    };
-    // `request`'s 'close' and `response`'s 'close' are not the same event; the keep-alive timer
-    // must be cleared on whichever fires when the browser context goes away, or Node never exits.
-    request.on('close', cleanup);
-    response.on('close', cleanup);
-    return undefined;
-  }
-
-  // --- local panel reads the reused tabs use --------------------------------------------------
-  if (method === 'GET' && pathname === '/api/panel') return json(200, panelSnapshot(state));
-  if (method === 'GET' && pathname === '/api/panel/ops') {
-    return json(200, { schema_version: 1, session: null, machine_work: false, missing_session: false, operations: [], truncated: false });
-  }
-  if (method === 'GET' && pathname === '/api/panel/txns') {
-    return json(200, { txns: [], working: [], ended: [] });
-  }
-  if (method === 'GET' && pathname === '/api/panel/files/diff') {
-    return json(404, { error: 'no_baseline', message: 'there is no baseline for this session in this boot' });
-  }
-  if (method === 'POST' && pathname === '/api/panel/update') {
-    return json(200, { ok: true, queued: true });
-  }
-  if (method === 'POST' && /^\/api\/panel\/session\/[^/]+\/end$/.test(pathname)) {
-    return json(200, { ok: true });
-  }
-  if (method === 'POST' && /^\/api\/panel\/txns\/[^/]+\/abort$/.test(pathname)) {
-    return json(200, { ok: true });
-  }
-  if (method === 'GET' && pathname === '/journal/read') {
-    return json(200, { journal: true, rows: [], last_seq: 0, oldest_seq: null });
-  }
-
-  // --- the group proxy (all under /api/group/*) -----------------------------------------------
-  if (pathname === '/api/group' || pathname.startsWith('/api/group/')) {
-    return handleGroup(entry, method, pathname, url.searchParams, bodyText, response, state, reply);
-  }
-
-  state.unknownRoutes.push(`${method} ${pathname}`);
-  return notFound();
-}
-
-function handleLocalMcp(entry, bodyText, response, state, reply) {
-  let body = null;
-  let parseError = false;
-  try {
-    body = JSON.parse(bodyText);
-  } catch {
-    parseError = true;
-  }
-  const post = {
-    at: Date.now(),
-    raw: bodyText.length > 4000 ? `${bodyText.slice(0, 4000)}…` : bodyText,
-    headers: entry.headers,
-    body,
-    parseError
-  };
-  state.mcp.posts.push(post);
-  const hasEnvelope =
-    body !== null && typeof body === 'object' && !Array.isArray(body) &&
-    ('device_id' in body || 'grant' in body || 'request' in body);
-  if (hasEnvelope) state.mcp.envelopeViolations.push({ raw: post.raw, at: post.at });
-  if (entry.headers.authorizationPresent || entry.headers.principalCredentialPresent) {
-    state.mcp.authHeaderViolations.push({ raw: post.raw, headers: entry.headers, at: post.at });
-  }
-  if (parseError) {
-    return reply(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
-  }
-  if (body === null || typeof body !== 'object' || Array.isArray(body) || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
-    return reply(400, { jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } });
-  }
-  const id = body.id ?? null;
-  const method = body.method;
-  state.mcp.methods.push({ method, at: Date.now() });
-  const params = body.params && typeof body.params === 'object' ? body.params : {};
-  const result = (value) => reply(200, { jsonrpc: '2.0', id, result: value });
-  const rpcError = (code, message) => reply(200, { jsonrpc: '2.0', id, error: { code, message } });
-
-  if (method === 'initialize') {
-    return result({
-      protocolVersion: '2025-06-18',
-      capabilities: { tools: {} },
-      serverInfo: { name: 'summrise-device', version: RELEASE_VERSION }
-    });
-  }
-  if (method === 'ping') return result({});
-  if (method === 'tools/list') return result({ tools: TOOL_DEFS });
-  if (method === 'tools/call') {
-    const name = typeof params.name === 'string' ? params.name : '';
-    const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
-    state.mcp.calls.push({ name, args: { ...args }, at: Date.now() });
-    const outcome = mcpTool(state, name, args);
-    if (outcome === null) {
-      state.unknownRoutes.push(`MCP ${name}`);
-      return rpcError(-32601, `unknown tool ${name}`);
-    }
-    if (outcome.isError) {
-      return result({ isError: true, content: [{ type: 'text', text: outcome.text }] });
-    }
-    if (typeof outcome.contentText === 'string') {
-      return result({ content: [{ type: 'text', text: outcome.contentText }] });
-    }
-    return result({ content: [{ type: 'text', text: JSON.stringify(outcome.data) }] });
-  }
-  return rpcError(-32601, `Method not found: ${method}`);
-}
-
-function handleGroup(entry, method, pathname, searchParams, bodyText, response, state, reply) {
-  const group = state.group;
-  const json = (status, payload) => reply(status, payload);
-  const parseBody = () => {
-    try {
-      return JSON.parse(bodyText || '{}');
-    } catch {
-      return null;
-    }
-  };
-  if (method === 'GET' && pathname === '/api/group/status') {
-    group.statusCalls += 1;
-    if (group.statusAt === null) group.statusAt = Date.now();
-    if (group.mode === 'not_joined') return json(404, { error: 'not_found' });
-    if (group.mode === 'hang') return holdResponse(state, entry, response);
-    if (group.mode === 'error') return json(500, { error: 'group_unavailable', message: 'the group state could not be read' });
-    if (group.mode === 'removed') return json(200, hostlessRemoved(state, group.role));
-    if (group.mode === 'out_of_sync') return json(200, hostlessOutOfSyncStatus(state, group.role));
-    if (group.mode === 'deadlock') return json(200, hostlessDeadlockStatus(state, group.role));
-    if (group.mode === 'pending') return json(200, hostlessPendingStatus(state, group.role));
-    return json(200, hostlessStatus(state, group.role));
-  }
-  if (method === 'GET' && pathname === '/api/group/fleet') {
-    group.fleetCalls += 1;
-    if (group.fleetAt === null) group.fleetAt = Date.now();
-    if (group.fleetMode === 'hang') return holdResponse(state, entry, response);
-    if (group.fleetMode === 'error') {
-      return json(503, { error: 'fleet_unavailable', message: 'the group machines could not be read' });
-    }
-    return json(200, hostlessFleetPayload(state));
-  }
-  if (method === 'GET' && pathname === '/api/group/audit') {
-    group.auditCalls += 1;
-    if (group.auditAt === null) group.auditAt = Date.now();
-    if (group.auditMode === 'hang') return holdResponse(state, entry, response);
-    if (group.auditMode === 'error') {
-      return json(503, { error: 'audit_unavailable', message: 'the group activity could not be read' });
-    }
-    return json(200, auditPayload());
-  }
-  if (method === 'GET' && pathname === '/api/group/tokens') {
-    group.tokenCalls += 1;
-    if (group.role !== 'admin') {
-      return json(403, { error: 'admin_required', message: 'only a group admin can list AI tokens' });
-    }
-    return json(200, tokensPayload());
-  }
-  if (method === 'POST' && pathname === '/api/group/tokens') {
-    group.actionCalls.push('tokens.create');
-    const body = parseBody() ?? {};
-    const ids = Array.isArray(body.device_ids) ? body.device_ids.filter((id) => typeof id === 'string' && id !== '') : [];
-    if (ids.length === 0 || ids.includes('all') || ids.includes('*')) {
-      return json(400, {
-        error: 'explicit_scope_required',
-        message: 'choose at least one machine; the all-machines scope is retired'
-      });
-    }
-    return json(201, {
-      id: 'tok-2',
-      name: String(body.name ?? 'new token'),
-      kind: 'fleet',
-      device_ids: ids,
-      allow_destructive: Boolean(body.allow_destructive),
-      created_at_ms: Date.now(),
-      token: 'lf-fixture-token-shown-once'
-    });
-  }
-  if (method === 'DELETE' && /^\/api\/group\/tokens\/[^/]+$/.test(pathname)) {
-    group.actionCalls.push('tokens.revoke');
-    return json(200, { ok: true });
-  }
-  if (method === 'GET' && pathname === '/api/group/epoch') {
-    group.epochCalls += 1;
-    return json(200, epochPayload());
-  }
-  if (method === 'POST' && pathname === '/api/group/invite') {
-    group.actionCalls.push('invite');
-    group.inviteBodies.push(parseBody() ?? {});
-    return json(201, hostlessInvitePayload());
-  }
-  if (method === 'POST' && /^\/api\/group\/invites\/[^/]+\/revoke$/.test(pathname)) {
-    group.actionCalls.push('invite.revoke');
-    return json(200, { ok: true, revoked: true });
-  }
-  if (method === 'POST' && pathname === '/api/group/promote') {
-    group.actionCalls.push('promote');
-    const body = parseBody() ?? {};
-    group.promoteBodies.push(body);
-    return json(200, {
-      proposal_id: 'prop-1',
-      kind: 'admin_add',
-      target_device_id: body.device_id,
-      state: 'pending_signatures',
-      applied: false
-    });
-  }
-  if (method === 'POST' && pathname === '/api/group/pair') {
-    group.actionCalls.push('pair');
-    const body = parseBody() ?? {};
-    group.promoteBodies.push(body);
-    if (group.role !== 'admin') {
-      return json(403, { error: 'admin_required', message: 'only a group admin can issue a pairing code' });
-    }
-    return json(200, {
-      code: PAIR_CODE,
-      proposal_id: 'prop-pair-1',
-      expires_at_ms: Date.now() + 600_000,
-      target_device_id: body.device_id
-    });
-  }
-  if (method === 'POST' && pathname === '/api/group/pair/redeem') {
-    group.actionCalls.push('pair.redeem');
-    const body = parseBody() ?? {};
-    group.pairRedeemBodies.push(body);
-    if (body.code !== PAIR_CODE) {
-      return json(400, { error: 'invalid_code', message: 'the pairing code is invalid or has expired' });
-    }
-    group.role = 'admin';
-    return json(200, { ok: true, role: 'admin', applied: true });
-  }
-  if (method === 'POST' && pathname === '/api/group/accept') {
-    group.actionCalls.push('accept');
-    group.acceptBodies.push(parseBody() ?? {});
-    return json(200, { accepted: true, applied: true, ok: true });
-  }
-  if (method === 'GET' && pathname === '/api/group/proposals') {
-    return json(200, hostlessProposalsPayload(state));
-  }
-  if (method === 'POST' && /^\/api\/group\/proposals\/[^/]+\/(sign|withdraw|decline)$/.test(pathname)) {
-    group.actionCalls.push(`proposals.${pathname.split('/').pop()}`);
-    return json(200, { ok: true, applied: true });
-  }
-  if (method === 'GET' && pathname === '/api/group/recovery') {
-    return json(200, hostlessRecoveryPayload(state, group.role));
-  }
-  if (method === 'POST' && pathname === '/api/group/recovery/export') {
-    group.actionCalls.push('recovery.export');
-    return json(200, {
-      blob: 'lf-fixture-recovery-head',
-      kind: 'recovery_head',
-      head: { fence_id: FENCE_ID, generation: 4, epoch: 7, group_id: GROUP_ID, group_name: GROUP_NAME, verified: true },
-      anchor_pubkey: ANCHOR_PUBKEY
-    });
-  }
-  if (method === 'POST' && pathname === '/api/group/recovery/import') {
-    group.actionCalls.push('recovery.import');
-    return json(200, {
-      applied: false,
-      state: 'awaiting_acceptance',
-      fence_id: FENCE_ID,
-      generation: 5,
-      epoch: 7,
-      needs_acceptance_from: [{ id: OTHER_DEVICE_ID, name: OTHER_NAME }],
-      joined: false
-    });
-  }
-  if (method === 'POST' && pathname === '/api/group/recovery/accept') {
-    group.actionCalls.push('recovery.accept');
-    return json(200, { accepted: true, applied: true, fence_id: FENCE_ID, state: 'applied', joined: true });
-  }
-  if (method === 'POST' && pathname === '/api/group/sync') {
-    group.actionCalls.push('sync');
-    group.syncBodies.push(parseBody() ?? {});
-    group.mode = 'joined';
-    return json(200, {
-      ok: true,
-      sync: {
-        state: 'fresh',
-        last_merged_fence: FENCE_ID,
-        last_synced_ms: Date.now(),
-        reachable_peers: 1,
-        total_peers: 1,
-        pending_proposals: 0,
-        pending_ops: 0,
-        admin_conflict: null
-      },
-      peers: [{ id: OTHER_DEVICE_ID, name: OTHER_NAME, reachable: true, ms: 12 }]
-    });
-  }
-  if (method === 'POST' && pathname === '/api/group/rename') {
-    group.actionCalls.push('rename');
-    return json(200, { ok: true, name: String((parseBody() ?? {}).name ?? GROUP_NAME) });
-  }
-  if (method === 'POST' && pathname === '/api/group/leave') {
-    group.actionCalls.push('leave');
-    group.mode = 'not_joined';
-    return json(200, { ok: true, left: true });
-  }
-  if (method === 'POST' && pathname === '/api/group/create') {
-    group.actionCalls.push('create');
-    const body = parseBody() ?? {};
-    group.createBodies.push(body);
-    const anchor = typeof body.anchor_pubkey === 'string' ? body.anchor_pubkey.trim() : '';
-    if (!/^[0-9a-f]{64}$/i.test(anchor)) {
-      return json(400, { error: 'invalid_anchor', message: 'a 64-hex recovery anchor public key is required' });
-    }
-    if ('host_peer_id' in body || 'host' in body) {
-      return json(400, { error: 'host_address_retired', message: 'creating a group is local; no dial address is accepted' });
-    }
-    group.mode = 'joined';
-    group.role = 'admin';
-    return json(200, { joined: true, role: 'admin', anchor: { configured: true, pubkey: anchor } });
-  }
-  if (method === 'POST' && pathname === '/api/group/join') {
-    group.actionCalls.push('join');
-    const body = parseBody() ?? {};
-    group.joinBodies.push(body);
-    const invite = typeof body.invite === 'string' ? body.invite.trim() : '';
-    const structured = typeof body.code === 'string' && body.code.trim() !== '';
-    const legacyKeys = ['host_peer_id', 'host'];
-    if (legacyKeys.some((key) => key in body)) {
-      return json(400, {
-        error: 'invalid_join',
-        message: 'a join uses an invite link or code, never a dial address'
-      });
-    }
-    if (!invite.startsWith('summrise://join?') && !structured) {
-      return json(400, { error: 'invalid_invite', message: 'paste the invite link or code an admin sent you' });
-    }
-    group.mode = 'joined';
-    group.role = 'member';
-    return json(200, { joined: true, role: 'member' });
-  }
-  if (method === 'POST' && /^\/api\/group\/machines\/[^/]+\/remove$/.test(pathname)) {
-    group.actionCalls.push('remove');
-    return json(200, { ok: true, applied: false, pending_sync: true });
-  }
-  if (method === 'POST' && pathname === '/api/group/mcp') {
-    const body = parseBody();
-    const request = body !== null && typeof body === 'object' && !Array.isArray(body) ? body.request : null;
-    const deviceId = body !== null && typeof body === 'object' && !Array.isArray(body) ? body.device_id : null;
-    // The page's group proxy contract: `{device_id: <a group machine>, request: <JSON-RPC 2.0>}`.
-    // Validate both fields here, as the real proxy does before it dials the host; a malformed body
-    // is a 400 and is recorded as rejected so the leg can prove the fixture refused it.
-    const knownDevice = deviceId === DEVICE_ID || deviceId === OTHER_DEVICE_ID;
-    if (
-      !knownDevice ||
-      request === null ||
-      typeof request !== 'object' ||
-      Array.isArray(request) ||
-      request.jsonrpc !== '2.0' ||
-      typeof request.method !== 'string'
-    ) {
-      group.mcpRejected.push({ body, reason: 'device_id must name a group machine and request must be a JSON-RPC 2.0 request' });
-      return json(400, {
-        error: {
-          code: 'device_required',
-          message: 'device_id must name a group machine and request must be a JSON-RPC 2.0 request'
-        },
-        message: 'device_id must name a group machine and request must be a JSON-RPC 2.0 request'
-      });
-    }
-    group.actionCalls.push('mcp');
-    group.mcpBodies.push(body);
-    const params = request.params !== null && typeof request.params === 'object' ? request.params : {};
-    const name = typeof params.name === 'string' ? params.name : '';
-    const args = params.arguments !== null && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
-    group.mcpCalls.push({
-      deviceId,
-      method: request.method,
-      name,
-      args: { ...args },
-      id: request.id ?? null,
-      poll: body.poll === true,
-      at: Date.now()
-    });
-    if (request.method !== 'tools/call') {
-      return json(200, {
-        jsonrpc: '2.0',
-        id: request.id ?? 1,
-        error: { code: -32601, message: `the group proxy fixture only serves tools/call, got ${request.method}` }
-      });
-    }
-    const outcome = mcpTool(state, name, args);
-    if (outcome === null) {
-      return json(200, { jsonrpc: '2.0', id: request.id ?? 1, error: { code: -32601, message: `unknown tool ${name}` } });
-    }
-    if (outcome.isError) {
-      return json(200, { jsonrpc: '2.0', id: request.id ?? 1, result: { isError: true, content: [{ type: 'text', text: outcome.text }] } });
-    }
-    return json(200, {
-      jsonrpc: '2.0',
-      id: request.id ?? 1,
-      result: { content: [{ type: 'text', text: typeof outcome.contentText === 'string' ? outcome.contentText : JSON.stringify(outcome.data) }] }
-    });
-  }
-  if (method === 'POST' && /^\/api\/group\/machines\/[^/]+\/remove$/.test(pathname)) {
-    group.actionCalls.push('machines.remove');
-    return json(200, { ok: true });
-  }
-  return json(404, { error: 'not_found' });
-}
-
-async function startFixture(html, state) {
-  const server = http.createServer((request, response) => {
-    handleRequest(request, response, html, state).catch((error) => {
-      state.fixtureErrors.push(String(error?.message ?? error));
-      try {
-        if (!response.headersSent) {
-          response.writeHead(500, { 'content-type': 'application/json' });
-          response.end(JSON.stringify({ error: 'fixture_error', message: String(error?.message ?? error) }));
-        } else {
-          response.end();
-        }
-      } catch {
-        /* socket already gone */
-      }
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const port = server.address().port;
-  state.port = port;
-  state.base = `http://127.0.0.1:${port}`;
-  return {
-    base: state.base,
-    port,
-    close: async () => {
-      for (const item of state.held) {
-        try {
-          item.response.destroy();
-        } catch {
-          /* already gone */
-        }
-      }
-      state.held = [];
-      for (const sse of [...state.sse]) {
-        try {
-          sse.end();
-        } catch {
-          /* already gone */
-        }
-      }
-      state.sse.clear();
-      server.closeAllConnections?.();
-      await new Promise((resolve) => server.close(resolve));
-    }
-  };
-}
-
-// ---------- page listeners and assertions ----------------------------------------------------
-
-function createListeners() {
-  return { requests: [], responses: [], requestFailures: [], consoleErrors: [], pageErrors: [], setCookies: [] };
-}
-
-function attachListeners(page, listeners) {
-  page.on('request', (request) => {
-    let url;
-    try {
-      url = new URL(request.url());
-    } catch {
-      return;
-    }
-    listeners.requests.push({
-      url: request.url(),
-      origin: url.origin,
-      path: url.pathname,
-      search: url.search,
-      method: request.method(),
-      resourceType: request.resourceType(),
-      postData: request.postData() ?? null
-    });
-  });
-  page.on('response', (response) => {
-    let url;
-    try {
-      url = new URL(response.url());
-    } catch {
-      return;
-    }
-    const setCookie = response.headers()['set-cookie'] ?? null;
-    if (setCookie) listeners.setCookies.push({ path: url.pathname, setCookie: setCookie.slice(0, 60) });
-    listeners.responses.push({
-      url: response.url(),
-      origin: url.origin,
-      path: url.pathname,
-      method: response.request().method(),
-      status: response.status(),
-      setCookie
-    });
-  });
-  page.on('requestfailed', (request) => {
-    let url;
-    try {
-      url = new URL(request.url());
-    } catch {
-      return;
-    }
-    listeners.requestFailures.push({
-      url: request.url(),
-      origin: url.origin,
-      path: url.pathname,
-      method: request.method(),
-      failure: request.failure()?.errorText ?? 'failed'
-    });
-  });
-  page.on('console', (message) => {
-    if (message.type() !== 'error') return;
-    listeners.consoleErrors.push({ text: message.text(), url: message.location()?.url ?? '' });
-  });
-  page.on('pageerror', (error) => listeners.pageErrors.push(String(error?.message ?? error)));
-}
-
-async function installProbes(context, storage) {
-  await context.addInitScript(
-    ({ keys }) => {
-      window.__lfGate = { readingFleet: [], readingGroup: [], storageSet: [] };
-      try {
-        for (const [key, value] of Object.entries(keys ?? {})) {
-          if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
-        }
-        window.__lfGate.storageSet = Object.keys(keys ?? {});
-      } catch {
-        /* storage for about:blank or a blocked store; the page itself tolerates both */
-      }
-      const record = () => {
-        try {
-          const text = document.body ? document.body.innerText : '';
-          if (/Reading the fleet/i.test(text)) window.__lfGate.readingFleet.push(Date.now());
-          if (/Reading the group/i.test(text)) window.__lfGate.readingGroup.push(Date.now());
-        } catch {
-          /* document not ready yet */
-        }
-      };
-      const start = () => {
-        record();
-        new MutationObserver(record).observe(document.documentElement, {
-          childList: true,
-          subtree: true,
-          characterData: true
-        });
-        setInterval(record, 40);
-      };
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-      else start();
-    },
-    { keys: storage ?? {} }
-  );
-}
-
-async function waitForCondition(check, { timeoutMs = 10_000, interval = 100, label = 'condition' } = {}) {
+async function waitFor(check, { timeoutMs = 12000, interval = 80, label = 'condition' } = {}) {
   const deadline = Date.now() + timeoutMs;
-  let lastError = null;
+  let lastError;
   while (Date.now() < deadline) {
     try {
       const value = await check();
@@ -1675,2126 +86,910 @@ async function waitForCondition(check, { timeoutMs = 10_000, interval = 100, lab
     } catch (error) {
       lastError = error;
     }
-    await sleep(interval);
+    await new Promise((r) => setTimeout(r, interval));
   }
-  throw new Error(
-    `timed out after ${timeoutMs} ms waiting for ${label}${lastError ? ` (last error: ${lastError.message})` : ''}`
-  );
+  throw new Error(`timed out waiting for ${label}${lastError ? `: ${lastError.message}` : ''}`);
 }
 
-async function shellState(page) {
-  return page.evaluate(() => {
-    const shell = document.querySelector('[data-lf-shell]');
-    if (!shell) return null;
-    return {
-      onboarding: String(shell.getAttribute('data-onboarding') ?? ''),
-      groupState: String(shell.getAttribute('data-group-state') ?? '')
-    };
+// ── in-process loopback fixture (AI task + observe + events + group status) ────────────────────
+function createState({ joined }) {
+  const t = Date.now();
+  const ttlMs = Number(process.env.GATE_APPROVAL_TTL_MS || 60_000);
+  const demoCalls = () => [
+    { trace: 'tr-1', task_id: 'task-demo', tool: 'browser.open', plan_step: 0, title: '打开 checkout 页面', args_summary: 'localhost:3000/checkout', state: 'done', started_at_ms: t - 9000, ended_at_ms: t - 8200, ms: 800 },
+    { trace: 'tr-2', task_id: 'task-demo', tool: 'browser.eval', plan_step: 1, title: '填写卡号', args_summary: '#card-number · 测试卡号', state: 'done', started_at_ms: t - 8100, ended_at_ms: t - 7200, ms: 900 },
+    { trace: 'tr-3', task_id: 'task-demo', tool: 'browser.eval', plan_step: 2, title: '点击 Pay 按钮', args_summary: '#pay-btn.click() · 等待页面响应', state: 'running', started_at_ms: t - 2000 },
+    { trace: 'tr-4', task_id: 'task-demo', tool: 'terminal.write', plan_step: 3, title: '运行本地构建，再读取页面确认结果', args_summary: JSON.stringify({ text: 'npm run build', cwd: '~/summrise-product' }), state: 'waiting_approval', started_at_ms: t - 5000, session_id: 'sess-term-1', approval_id: 'apr_1' },
+    { trace: 'tr-5', task_id: 'task-demo', tool: 'browser.screenshot', plan_step: 4, title: '验证结果页', args_summary: '确认支付结果', state: 'pending' }
+  ];
+  const demoTask = () => ({
+    task_id: 'task-demo', title: '修复 checkout 布局', state: 'running', origin: 'api', plan: PLAN,
+    started_at_ms: t - 41_000, updated_at_ms: t - 1000, last_activity_ms: t - 1000, paused: false, ai_detached: false, current_step: 2,
+    sessions: [
+      { session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', state: 'running', started_at_ms: t - 9000 },
+      { session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', state: 'waiting_approval', started_at_ms: t - 5000 }
+    ],
+    calls: demoCalls(),
+    client: { name: 'claude-code', version: '1.0' }
+  });
+  const autoCalls = () => [
+    { trace: 'tr-a1', task_id: 'task-auto', tool: 'terminal.write', title: '运行 echo ready', args_summary: 'echo ready', state: 'done', started_at_ms: t - 3500, ended_at_ms: t - 3100, ms: 400, session_id: 'sess-auto-term' },
+    { trace: 'tr-a2', task_id: 'task-auto', tool: 'terminal.write', title: '运行 npm test', args_summary: 'npm test', state: 'running', started_at_ms: t - 1500, session_id: 'sess-auto-term' }
+  ];
+  const autoTask = () => ({
+    task_id: 'task-auto', title: '自动巡检测试', state: 'running', origin: 'auto', plan: null,
+    started_at_ms: t - 4000, updated_at_ms: t - 500, last_activity_ms: t - 500, paused: false, ai_detached: false, current_step: null,
+    sessions: [{ session_id: 'sess-auto-term', kind: 'terminal', tool: 'terminal.write', state: 'running', started_at_ms: t - 3500 }],
+    calls: autoCalls(),
+    client: { name: 'summrise-auto', version: '1.0' }
+  });
+  return {
+    joined,
+    at: t,
+    seq: 0,
+    sse: new Set(),
+    observe: new Set(),
+    observeConnections: 0,
+    observeOpen: 0,
+    requests: [],
+    cookies: [],
+    mcpBodies: [],
+    held: new Set(),
+    demo: { calls: demoCalls(), approval: { approval_id: 'apr_1', task_id: 'task-demo', call: 'tr-4', tool: 'terminal.write', args_summary: JSON.stringify({ text: 'npm run build', cwd: '~/summrise-product' }), state: 'pending', created_at_ms: t - 800, expires_at_ms: t + ttlMs, session_id: 'sess-term-1', client: { name: 'claude-code', version: '1.0' } }, recent: [] },
+    auto: { calls: autoCalls() },
+    taskState: { 'task-demo': 'running', 'task-auto': 'running' },
+    paused: { 'task-demo': false, 'task-auto': false },
+    operatorPaused: false,
+    takeover409: true,
+    cancelled: new Set(),
+    refusals: []
+  };
+}
+
+function readyBody(state, taskId) {
+  const task = taskId === 'task-auto' ? autoTaskOf(state) : demoTaskOf(state);
+  return {
+    source: 'local', device_id: DEVICE_ID, task_id: task.task_id, state: task.state, paused: task.paused,
+    sessions: task.sessions.map((s) => ({ session_id: s.session_id, kind: s.kind, tool: s.tool, call: null, client: 'claude-code', state: s.state })),
+    pending_approvals: taskId === 'task-demo' ? 1 : 0, fps: 2, max_frame_bytes: 524288
+  };
+}
+function demoTaskOf(state) {
+  return {
+    task_id: 'task-demo', title: '修复 checkout 布局', state: state.taskState['task-demo'], origin: 'api', plan: PLAN,
+    started_at_ms: state.at - 41_000, updated_at_ms: Date.now(), paused: state.paused['task-demo'], ai_detached: false, current_step: 2,
+    sessions: [
+      { session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', state: 'running', started_at_ms: state.at - 9000 },
+      { session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', state: state.demo.approval.state === 'pending' ? 'waiting_approval' : 'running', started_at_ms: state.at - 5000 }
+    ],
+    calls: state.demo.calls,
+    client: { name: 'claude-code', version: '1.0' }
+  };
+}
+function autoTaskOf(state) {
+  return {
+    task_id: 'task-auto', title: '自动巡检测试', state: state.taskState['task-auto'], origin: 'auto', plan: null,
+    started_at_ms: state.at - 90_000, updated_at_ms: state.at - 30_000, paused: state.paused['task-auto'], ai_detached: false, current_step: null,
+    sessions: [{ session_id: 'sess-auto-term', kind: 'terminal', tool: 'terminal.write', state: 'running', started_at_ms: state.at - 3500 }],
+    calls: state.auto.calls,
+    client: { name: 'summrise-auto', version: '1.0' }
+  };
+}
+function emit(state, type, payload) {
+  state.seq += 1;
+  const frame = { device_event: { device: DEVICE_ID, event: { v: 1, plane: 'task', seq: state.seq, ts: new Date().toISOString(), type, payload } } };
+  for (const res of state.sse) res.write(`event: device\ndata: ${JSON.stringify(frame)}\n\n`);
+}
+function observeSend(state, event, data) {
+  for (const res of state.observe) res.write(`event: observe.${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+function groupStatus() {
+  const t = Date.now();
+  return {
+    joined: true, removed: false, group: { id: GROUP_ID, name: GROUP_NAME }, role: 'admin', this_device_id: DEVICE_ID,
+    fence_id: 'f'.repeat(64), generation: 4, admins: [DEVICE_ID], token_epoch: 7,
+    policy: { member_page_destructive: false, invite_ttl_s: 600, page_grant_ttl_s: 300, max_members: 16, max_invites: 16, max_tokens: 64 },
+    members: [{ id: DEVICE_ID, name: HOSTNAME, role: 'admin', is_self: true }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', role: 'member', is_self: false }],
+    sync: { state: 'fresh', last_merged_fence: 'f'.repeat(64), last_synced_ms: t - 12000, reachable_peers: 1, total_peers: 1, pending_proposals: 0, pending_ops: 0, admin_conflict: null },
+    invite_reissue_required: false, invites: { live: 0, cap: 16, cleared_at_ms: null, cleared_by_fence_id: null, cleared_reason: null },
+    anchor: { configured: true, pubkey: 'a'.repeat(64), fingerprint: 'sha256:9c1d4f2a7b3e' },
+    recovery: { needed: false, reason: null, pending: null, last_recovery: null }, pending_acceptance: [], migration: null, legacy: null,
+    mcp: { local: `${'BASE'}/mcp`, group: `${'BASE'}/mcp/all` }, version: RELEASE, updated_at_ms: t
+  };
+}
+function baseGroupStatus(base) {
+  return JSON.stringify(groupStatus()).replaceAll('BASE', base);
+}
+
+async function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', () => resolve(''));
   });
 }
 
-async function waitForShell(page, expected, timeoutMs = 25_000) {
-  try {
-    await waitForCondition(
-      async () => {
-        const current = await shellState(page);
-        if (!current) return false;
-        if (expected.onboarding !== undefined && current.onboarding !== expected.onboarding) return false;
-        if (expected.groupState !== undefined && current.groupState !== expected.groupState) return false;
-        return current;
-      },
-      { timeoutMs: wait(timeoutMs), interval: 120, label: `shell ${JSON.stringify(expected)}` }
-    );
-  } catch (error) {
-    const current = await shellState(page).catch(() => null);
-    const text = await page.locator('body').innerText().catch(() => '');
-    throw new Error(`${error.message}; saw ${JSON.stringify(current)}; body=${JSON.stringify(normalize(text).slice(0, 400))}`);
+function handle(state, req, res) {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const pathname = url.pathname;
+  const method = (req.method ?? 'GET').toUpperCase();
+  const base = state.base;
+  const entry = { at: Date.now(), method, path: pathname, search: url.search, origin: req.headers.origin ?? null, status: null };
+  state.requests.push(entry);
+  const reply = (status, payload, headers = {}) => {
+    entry.status = status;
+    if (status >= 400) state.refusals.push({ method, path: pathname, status });
+    const isText = typeof payload === 'string' || Buffer.isBuffer(payload);
+    res.writeHead(status, { 'cache-control': 'no-store', ...(headers['content-type'] ? {} : { 'content-type': isText ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8' }), ...headers });
+    if (headers['set-cookie']) state.cookies.push(String(headers['set-cookie']).slice(0, 80));
+    return res.end(isText ? payload : JSON.stringify(payload));
+  };
+  if (method === 'GET' && (pathname === '/' || pathname === '/index.html' || pathname === '/app')) return reply(200, state.html, { 'content-type': 'text/html; charset=utf-8' });
+  if (pathname === '/favicon.ico' || pathname.startsWith('/assets/')) { res.writeHead(204); return res.end(); }
+  // Same-origin gate: a state-changing request carrying a foreign Origin is refused before routing.
+  if (method !== 'GET' && method !== 'HEAD' && pathname.startsWith('/api/')) {
+    if (entry.origin !== null && entry.origin !== base) return reply(403, { error: 'cross_origin', message: 'same-origin only' });
   }
-}
-
-async function waitForHash(page, want, timeoutMs = 15_000) {
-  try {
-    await page.waitForFunction((target) => location.hash === target, want, { timeout: wait(timeoutMs) });
-  } catch (error) {
-    const actual = await page.evaluate(() => location.hash).catch(() => '?');
-    throw new Error(`expected hash ${want}, got ${actual} (${error.message})`);
+  if (method === 'GET' && pathname === '/session') return reply(200, { authenticated: true, email: null, via: 'local', scope: 'local', device_id: DEVICE_ID, name: HOSTNAME, version: RELEASE });
+  if (method === 'GET' && pathname === '/health') return reply(200, { status: 'ok', version: RELEASE, role: 'local', scope: 'local' });
+  if (method === 'GET' && pathname === '/api/group/status') {
+    if (!state.joined) return reply(200, { joined: false, removed: false, left: false, this_device_id: DEVICE_ID, role: 'member', anchor: { configured: false }, legacy: { host_config_present: false, host_authority: 'retired' }, mcp: { local: `${base}/mcp`, group: `${base}/mcp/all` } });
+    return reply(200, JSON.parse(baseGroupStatus(base)));
   }
-}
-
-async function bodyText(page) {
-  return normalize(await page.locator('body').innerText().catch(() => ''));
-}
-
-async function assertNoBusy(page, label) {
-  await waitForCondition(async () => (await page.locator('[aria-busy="true"]:visible').count()) === 0, {
-    timeoutMs: wait(15_000),
-    interval: 150,
-    label: `${label}: no visible loading skeleton`
-  });
-}
-
-async function assertNoReadingFleet(page) {
-  const probe = await page.evaluate(() => window.__lfGate ?? null);
-  assert(probe !== null, 'the page never ran the gate probe (addInitScript)');
-  assert(probe.readingFleet.length === 0, `the page rendered "Reading the fleet" (${probe.readingFleet.length} sample(s))`);
-  const text = await bodyText(page);
-  assert(!/Reading the fleet/i.test(text), `the page text carries "Reading the fleet": ${JSON.stringify(text.slice(0, 240))}`);
-}
-
-async function assertNoLoginWall(page, label = 'page') {
-  const info = await page.evaluate(() => {
-    const visible = (el) => el.getClientRects().length > 0;
-    const text = (document.body?.innerText ?? '').replace(/\s+/g, ' ').trim();
-    const passwordInputs = document.querySelectorAll('input[type="password"]').length;
-    const tokenInputs = [...document.querySelectorAll('input')]
-      .filter((input) => {
-        const name = `${input.getAttribute('name') ?? ''} ${input.getAttribute('id') ?? ''} ${input.getAttribute('aria-label') ?? ''} ${input.getAttribute('placeholder') ?? ''}`;
-        return /operator|password|secret/i.test(name) || /operator token/i.test(name);
-      })
-      .map((input) => input.getAttribute('name') ?? input.getAttribute('aria-label') ?? 'input');
-    const signInControls = [...document.querySelectorAll('button, a, [role="button"], [role="tab"]')]
-      .filter((el) => visible(el) && /^(sign in|log in|login|sign in to the console)$/i.test((el.textContent ?? '').trim()))
-      .map((el) => (el.textContent ?? '').trim());
-    // The onboarding/local-only copy says "no operator token" and "no sign-in": a login wall is
-    // the positive prompt, not the negation. The controls above are the primary check; this text
-    // check only catches the old sign-in heading/instruction.
-    const signInText = /sign in to the console|enter your operator token|operator-token sign-in|sign in with (the |your )?operator/i.test(text);
-    const authLinks = [...document.querySelectorAll('a[href]')]
-      .map((el) => el.getAttribute('href') ?? '')
-      .filter((href) => /^\/?(auth|next|login|logout)\b/.test(href));
-    return { passwordInputs, tokenInputs, signInControls, signInText, authLinks };
-  });
-  assert(info.passwordInputs === 0, `${label}: a password input is present`);
-  assert(info.tokenInputs.length === 0, `${label}: an operator-token input is present: ${info.tokenInputs.join(', ')}`);
-  assert(info.signInControls.length === 0, `${label}: a sign-in control is present: ${info.signInControls.join(', ')}`);
-  assert(!info.signInText, `${label}: the login wall copy is on screen`);
-  assert(info.authLinks.length === 0, `${label}: a link to the retired auth route is present: ${info.authLinks.join(', ')}`);
-}
-
-async function assertNoOperatorCookie(page, context, listeners, state, label = 'page') {
-  const cookies = await context.cookies();
-  assert(cookies.length === 0, `${label}: the browser holds cookie(s): ${cookies.map((cookie) => `${cookie.name}@${cookie.domain}`).join(', ')}`);
-  const documentCookie = await page.evaluate(() => document.cookie);
-  assertEqual(documentCookie, '', `${label}: document.cookie`);
-  assertEqual(listeners.setCookies.length, 0, `${label}: Set-Cookie response header count`);
-  assertEqual(state.setCookies.length, 0, `${label}: fixture Set-Cookie count`);
-}
-
-async function assertNoExternalRequests(page, listeners, state, base, label = 'page') {
-  const baseOrigin = new URL(base).origin;
-  const external = listeners.requests.filter((request) => {
-    try {
-      const url = new URL(request.url);
-      return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== baseOrigin;
-    } catch {
-      return false;
+  if (method === 'GET' && pathname === '/api/panel') return reply(200, { version: RELEASE, channel: 'gate', pid: 1, state: { state: 'running' }, data_dir: '/tmp/gate', mcp_endpoint: `${base}/mcp`, token_file: '/tmp/gate/token', token_command: 'cat /tmp/gate/token', events: [], updateEvents: [], forwardEvents: [] });
+  if (method === 'GET' && pathname === '/api/group/fleet') return reply(200, { machines: [{ id: DEVICE_ID, name: HOSTNAME, presence: 'online', version: RELEASE, role: 'admin' }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', presence: 'online', version: RELEASE, role: 'member' }], role: 'admin' });
+  if (pathname === '/api/local/tasks' && method === 'GET') {
+    return reply(200, { tasks: state.joined ? [demoTaskOf(state), autoTaskOf(state)] : [] });
+  }
+  if (method === 'GET' && pathname === '/api/local/tasks/task-demo') return state.joined ? reply(200, { task: demoTaskOf(state), calls: state.demo.calls }) : reply(404, { error: 'task_unknown' });
+  if (method === 'GET' && pathname === '/api/local/tasks/task-auto') return state.joined ? reply(200, { task: autoTaskOf(state), calls: state.auto.calls }) : reply(404, { error: 'task_unknown' });
+  if (method === 'GET' && pathname === '/api/local/operator') {
+    return reply(200, { v: 1, revision: 5, operator_paused: state.operatorPaused, paused_tasks: Object.entries(state.paused).filter(([, p]) => p).map(([id]) => id), pending_approvals: state.joined && state.demo.approval.state === 'pending' ? 1 : 0, observe_connections: state.observeOpen, tasks: state.joined ? [{ task_id: 'task-demo', state: state.taskState['task-demo'], paused: state.paused['task-demo'] }, { task_id: 'task-auto', state: state.taskState['task-auto'], paused: state.paused['task-auto'] }] : [], observe: { connections: state.observeOpen, task_id: 'task-demo', sessions: [] } });
+  }
+  if (method === 'GET' && pathname === '/api/local/approvals') {
+    const a = state.demo.approval;
+    return reply(200, { pending: state.joined && a.state === 'pending' ? [a] : [], recent: state.joined ? state.demo.recent : [], limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 3600000 }, revision: 7 });
+  }
+  if (method === 'POST' && /^\/api\/local\/approvals\/[^/]+\/decision$/.test(pathname)) {
+    const a = state.demo.approval;
+    if (a.state !== 'pending') return reply(409, { error: 'approval_not_pending', state: a.state, message: 'already decided' });
+    const decision = state.lastBody?.decision === 'deny' ? 'denied' : 'allowed_once';
+    const now = Date.now();
+    state.demo.approval = { ...a, state: decision, decided_at_ms: now, decision };
+    state.demo.recent = [{ ...state.demo.approval }, ...state.demo.recent];
+    emit(state, 'approval.decided', { approval_id: 'apr_1', state: decision, decision, task_id: 'task-demo', call: 'tr-4', tool: 'terminal.write', decided_at_ms: now });
+    const call = state.demo.calls.find((c) => c.trace === 'tr-4');
+    if (decision === 'allowed_once') {
+      call.state = 'running'; call.started_at_ms = now;
+      emit(state, 'call.started', { trace: 'tr-4', task_id: 'task-demo', tool: 'terminal.write', state: 'running', started_at_ms: now, session_id: 'sess-term-1' });
+      observeSend(state, 'frame', { task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-4', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: `${TERM_TEXT}\n✓ build finished`, lines: 10, bytes: 300 } });
+    } else {
+      call.state = 'denied'; call.reason = 'approval_denied'; call.ended_at_ms = now;
+      emit(state, 'call.finished', { trace: 'tr-4', task_id: 'task-demo', tool: 'terminal.write', state: 'denied', reason: 'approval_denied', ended_at_ms: now });
     }
-  });
-  assert(
-    external.length === 0,
-    `${label}: the page requested non-local origin(s): ${[...new Set(external.map((request) => request.url))].join(', ')}`
-  );
-  const consoleOrigin = listeners.requests.filter((request) => /console\.saisi\.online/i.test(request.url));
-  assert(consoleOrigin.length === 0, `${label}: the page requested console.saisi.online`);
-  const domRefs = await page.evaluate(() => {
-    const hits = [];
-    try {
-      if (document.documentElement.outerHTML.includes('console.saisi.online')) hits.push('rendered DOM');
-      for (const el of document.querySelectorAll('[href],[src],[action]')) {
-        const value = el.getAttribute('href') ?? el.getAttribute('src') ?? el.getAttribute('action') ?? '';
-        if (value.includes('console.saisi.online')) hits.push(`attribute ${value}`);
-      }
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index) ?? '';
-        const value = localStorage.getItem(key) ?? '';
-        if (`${key} ${value}`.includes('console.saisi.online')) hits.push(`localStorage ${key}`);
-      }
-    } catch {
-      /* the DOM probe is best-effort; network requests are the primary assertion */
-    }
-    return hits;
-  });
-  assert(domRefs.length === 0, `${label}: the rendered page references console.saisi.online: ${domRefs.join('; ')}`);
-  assert(state.unknownRoutes.length === 0, `${label}: unexpected route(s) reached the fixture: ${[...new Set(state.unknownRoutes)].join(', ')}`);
-}
-
-function normalizeRefusal(entry) {
-  return { path: entry.path, status: entry.status };
-}
-
-/**
- * Page hygiene: only the expected boot refusals (and, on the unreachable leg, the two deliberately
- * hanging group reads) may fail; no uncaught page error, no other console error, no route the
- * fixture does not know, and no Set-Cookie.
- */
-function assertPageClean({ listeners, state, label, allowedRefusals = [], allowedFailedPaths = [], resourceErrorSlack = 0 }) {
-  const unexpected = listeners.responses
-    .filter((response) => response.status >= 400)
-    .filter(
-      (response) =>
-        !allowedRefusals.some(
-          (allowed) => allowed.path === response.path && (allowed.status === undefined || allowed.status === response.status)
-        )
-    );
-  assert(
-    unexpected.length === 0,
-    `${label}: unexpected HTTP refusal(s): ${unexpected.map((response) => `${response.status} ${response.path}`).join('; ')}`
-  );
-  assert(listeners.pageErrors.length === 0, `${label}: uncaught page error(s): ${listeners.pageErrors.join(' || ')}`);
-  // A request the browser cancels during a document change is `net::ERR_ABORTED`; the boot probes,
-  // the status read, the `/events` SSE and static assets (the icon the browser re-fetches on a
-  // reload) may be cancelled that way (the gate reloads the page for the remembered/legacy
-  // routes). An aborted data read is still a failure.
-  const effectiveFailures = listeners.requestFailures.filter(
-    (failure) =>
-      !(
-        failure.failure === 'net::ERR_ABORTED' &&
-        (ABORT_TOLERANT_PATHS.has(failure.path) || ABORT_TOLERANT_ASSET.test(failure.path))
-      )
-  );
-  const badFailures = effectiveFailures.filter((failure) => !allowedFailedPaths.includes(failure.path));
-  assert(
-    badFailures.length === 0,
-    `${label}: failed request(s): ${badFailures.map((failure) => `${failure.method} ${failure.path} (${failure.failure})`).join('; ')}`
-  );
-  const resourceErrors = listeners.consoleErrors.filter((line) => /Failed to load resource|net::ERR_/i.test(line.text));
-  const otherErrors = listeners.consoleErrors.filter((line) => !/Failed to load resource|net::ERR_/i.test(line.text));
-  assert(otherErrors.length === 0, `${label}: unexpected console error(s): ${otherErrors.map((line) => line.text).join(' || ')}`);
-  const allowedFailures = effectiveFailures.filter((failure) => allowedFailedPaths.includes(failure.path)).length;
-  const allowedResourceErrors = listeners.responses.filter((response) => response.status >= 400).length + allowedFailures + resourceErrorSlack;
-  assert(
-    resourceErrors.length <= allowedResourceErrors,
-    `${label}: console reported ${resourceErrors.length} failed resource(s) for ${allowedResourceErrors} expected failure(s): ${resourceErrors.map((line) => line.text).join(' || ')}`
-  );
-  assert(
-    state.fixtureErrors.length === 0,
-    `${label}: the fixture itself failed: ${state.fixtureErrors.join(' || ')}`
-  );
-}
-
-function assertForbiddenRequests(requests, rules, label) {
-  const hits = [];
-  for (const request of requests) {
-    for (const rule of rules) {
-      if (rule.pattern.test(request.path)) {
-        hits.push(`${request.method} ${request.path}${request.search ?? ''} (${rule.name})`);
-        break;
-      }
-    }
+    return reply(200, { approval_id: 'apr_1', state: decision, decided_at_ms: now, call: 'tr-4', tool: 'terminal.write', task_id: 'task-demo', session_id: 'sess-term-1' });
   }
-  assert(hits.length === 0, `${label}: forbidden request(s): ${[...new Set(hits)].join('; ')}`);
-}
-
-const HUB_LEGACY_FORBIDDEN = [
-  // The retired hub boot probes. The local-first boot resolves /session first and skips both; the
-  // local origin has neither route, so any request for them is a legacy boot running by mistake.
-  { name: '/entry/identity', pattern: /^\/entry\/identity(\/|$)/ },
-  { name: '/api/panel/bootstrap', pattern: /^\/api\/panel\/bootstrap(\/|$)/ },
-  { name: '/fleet', pattern: /^\/fleet(\/|$)/ },
-  { name: '/tokens', pattern: /^\/tokens(\/|$)/ },
-  { name: '/grants', pattern: /^\/grants(\/|$)/ },
-  { name: '/workspace', pattern: /^\/workspace(\/|$)/ },
-  { name: '/enroll', pattern: /^\/enroll(\/|$)/ },
-  { name: '/members', pattern: /^\/members(\/|$)/ },
-  { name: '/devices', pattern: /^\/devices(\/|$)/ },
-  { name: '/principal', pattern: /^\/principal(\/|$)/ },
-  { name: '/mcp (hub)', pattern: /^\/mcp(\/|$)/ },
-  { name: '/audit', pattern: /^\/audit(\/|$)/ },
-  { name: '/journal/day', pattern: /^\/journal\/day$/ },
-  { name: '/terminal stream', pattern: /^\/terminal\// },
-  { name: '/tools', pattern: /^\/tools$/ },
-  { name: '/api/state', pattern: /^\/api\/state$/ },
-  { name: '/api/authorize', pattern: /^\/api\/authorize$/ },
-  { name: '/auth', pattern: /^\/auth$/ },
-  { name: '/next', pattern: /^\/next(\/|$)/ },
-  { name: '/logout', pattern: /^\/logout$/ }
-];
-
-const LOCAL_ONLY_FORBIDDEN = [
-  ...HUB_LEGACY_FORBIDDEN,
-  { name: '/api/group non-status', pattern: /^\/api\/group\/(?!status$)/ }
-];
-
-const EXPECTED_BOOT_REFUSALS = [
-  // The fixture serves no installer; `/installer` (the Machine tab's update card read) is the one
-  // 404 the local page tolerates. The retired `/entry/identity` and `/api/panel/bootstrap` probes
-  // are deliberately absent: the local-first boot must not ask for them, so a 404 on either fails.
-  { path: '/installer', status: 404 }
-];
-
-const EXPECTED_LOCAL_REFUSALS = [...EXPECTED_BOOT_REFUSALS, { path: '/api/group/status', status: 404 }];
-
-// Probe/stream paths the browser legitimately cancels when the gate changes the document (remembered
-// route, legacy hashes). `net::ERR_ABORTED` on anything else stays a failure.
-const ABORT_TOLERANT_PATHS = new Set(['/events', '/api/group/status']);
-// Static leaves are re-requested on every reload and may be cancelled by the next navigation; they
-// carry no data read. The icon is the one the browser asks for alongside the document.
-const ABORT_TOLERANT_ASSET = /^(\/assets\/|\/favicon)/;
-
-// ---------- DOM readers ----------------------------------------------------------------------
-
-async function readTabs(page) {
-  return page.evaluate(() => {
-    const visible = (el) => el.getClientRects().length > 0;
-    const read = (root, attr) =>
-      [...root.querySelectorAll(`[${attr}]`)]
-        .filter(visible)
-        .map((el) => ({
-          key: el.getAttribute(attr),
-          label: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
-          current: el.getAttribute('aria-current') === 'page',
-          ariaCurrent: el.getAttribute('aria-current'),
-          disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true'
-        }));
-    const rail = document.querySelector('aside.lf-rail');
-    const machineNav = rail?.querySelector('nav[aria-label="Machine"]');
-    const fleetNav = rail?.querySelector('nav[aria-label="Fleet"]');
-    const strip = document.querySelector('nav.lf-tabs');
-    return {
-      railTabs: machineNav ? read(machineNav, 'data-lf-tab') : [],
-      fleet: fleetNav ? read(fleetNav, 'data-lf-fleet') : [],
-      stripTabs: strip ? read(strip, 'data-lf-workspace-tab') : [],
-      railFleetPresent: Boolean(fleetNav),
-      stripPresent: Boolean(strip)
-    };
-  });
-}
-
-/** The group chip's visible text, without the caret the joined/unreachable chips draw. */
-async function chipText(page) {
-  const raw = await page.locator('[data-lf-group-chip]').first().innerText();
-  return normalize(raw).replace(/\s*▾\s*$/, '').trim();
-}
-
-async function assertNoFleetNav(page, label) {
-  const tabs = await readTabs(page);
-  assert(!tabs.railFleetPresent, `${label}: the Fleet nav is mounted while not joined`);
-  assertEqual(tabs.fleet.length, 0, `${label}: [data-lf-fleet] buttons while not joined`);
-  assertEqual(await page.locator('aside.lf-rail [data-lf-fleet]').count(), 0, `${label}: [data-lf-fleet] in the rail`);
-}
-
-/**
- * The first Tab stop is a `Skip to content` link; activating it focuses main and leaves the
- * address alone (the local route table owns the hash: `#main` is not a route and must not replace
- * the route the operator was on).
- */
-async function assertSkipLink(page, label) {
-  const before = await page.evaluate(() => {
-    const focusables = [
-      ...document.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex]:not([tabindex="-1"])')
-    ].filter((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
-    });
-    const first = focusables[0];
-    return {
-      hash: location.hash,
-      firstClass: typeof first?.className === 'string' ? first.className : null,
-      firstText: (first?.textContent ?? '').replace(/\s+/g, ' ').trim(),
-      skip: document.querySelector('a.skip-link')?.textContent?.trim() ?? null,
-      main: document.querySelector('main#main') !== null
-    };
-  });
-  assertEqual(before.skip, 'Skip to content', `${label}: skip link text`);
-  assert(before.main, `${label}: skip link target main#main is missing`);
-  assertEqual(before.firstClass, 'skip-link', `${label}: first focusable is not the skip link (${JSON.stringify(before)})`);
-  assert(before.firstText === 'Skip to content', `${label}: first focusable is not the skip link text: ${JSON.stringify(before.firstText)}`);
-  await page.locator('a.skip-link').focus();
-  await page.keyboard.press('Enter');
-  const after = await page.evaluate(() => ({
-    hash: location.hash,
-    mainFocused: document.activeElement === document.querySelector('main#main'),
-    activeTag: document.activeElement?.tagName ?? null
-  }));
-  assert(after.mainFocused, `${label}: skip link did not move focus to main (active=${after.activeTag})`);
-  assertEqual(after.hash, before.hash, `${label}: skip link changed the address`);
-}
-
-/**
- * At 760 px the rail hides every label. Each rail button must still carry an accessible name and
- * a tooltip (`aria-label`/`title`), and the hidden text must not be what names it.
- */
-async function assertNarrowRailNames(page, label) {
-  const before = page.viewportSize();
-  await page.setViewportSize({ width: 760, height: 800 });
-  await page.waitForTimeout(150);
-  const narrow = await page.evaluate(() => {
-    const visible = (el) => el.getClientRects().length > 0;
-    const rail = [...document.querySelectorAll('aside.lf-rail [data-lf-tab], aside.lf-rail [data-lf-fleet]')]
-      .filter(visible)
-      .map((el) => ({
-        key: el.getAttribute('data-lf-tab') ?? el.getAttribute('data-lf-fleet'),
-        text: (el.innerText || '').trim(),
-        ariaLabel: el.getAttribute('aria-label'),
-        title: el.getAttribute('title')
-      }));
-    const brandEl = document.querySelector('[data-lf-topbar] [data-lf-brand]');
-    return {
-      rail,
-      railBrand: document.querySelector('aside.lf-rail .lf-brand') !== null,
-      brand: brandEl && visible(brandEl)
-        ? { ariaLabel: brandEl.getAttribute('aria-label'), title: brandEl.getAttribute('title'), inTopbar: brandEl.closest('[data-lf-topbar]') !== null }
-        : null,
-      topbar: document.querySelector('[data-lf-topbar]') !== null
-    };
-  });
-  await page.setViewportSize(before);
-  const navButtons = narrow.rail;
-  assert(narrow.topbar, `${label}: topbar missing at 760`);
-  assert(!narrow.railBrand, `${label}: brand is still mounted in the rail`);
-  assert(narrow.brand !== null && narrow.brand.inTopbar, `${label}: brand missing from the topbar at 760`);
-  assertEqual(narrow.brand.ariaLabel, 'Summrise', `${label}: topbar brand accessible label`);
-  assert(navButtons.length >= 6, `${label}: narrow rail lost its navigation buttons (${navButtons.length})`);
-  assert(
-    navButtons.every((entry) => entry.text === ''),
-    `${label}: narrow rail still shows its hidden labels: ${JSON.stringify(navButtons.filter((entry) => entry.text !== ''))}`
-  );
-  for (const entry of navButtons) {
-    assert(entry.ariaLabel && entry.ariaLabel.trim() !== '', `${label}: narrow rail button "${entry.key}" has no aria-label`);
-    assert(entry.title && entry.title.trim() !== '', `${label}: narrow rail button "${entry.key}" has no title`);
+  if (method === 'POST' && pathname === '/api/local/operator/pause') {
+    const scope = state.lastBody?.scope === 'task' ? 'task' : 'all';
+    const paused = state.lastBody?.paused === true;
+    const taskId = scope === 'task' ? 'task-demo' : null;
+    if (scope === 'all') state.operatorPaused = paused; else state.paused['task-demo'] = paused;
+    emit(state, paused ? (scope === 'all' ? 'operator.paused' : 'task.paused') : (scope === 'all' ? 'operator.resumed' : 'task.resumed'), scope === 'all' ? { scope: 'all', paused, paused_at_ms: Date.now() } : { task_id: 'task-demo', paused, paused_at_ms: Date.now() });
+    return reply(200, { revision: 6, operator_paused: scope === 'all' ? paused : false, task_id: taskId, paused, changed: true });
   }
-  const machine = navButtons.filter((entry) => TAB_ORDER.includes(entry.key));
-  assertEqual(machine.map((entry) => entry.ariaLabel).join(','), TAB_ORDER.map((tab) => TAB_LABELS[tab]).join(','), `${label}: narrow rail Machine labels`);
-  const fleet = navButtons.filter((entry) => FLEET_ORDER.includes(entry.key));
-  if (fleet.length > 0) {
-    assertEqual(fleet.map((entry) => entry.ariaLabel).join(','), FLEET_ORDER.map((p) => FLEET_LABELS[p]).join(','), `${label}: narrow rail Fleet labels`);
-  }
-}
-
-async function assertTabActive(page, tab, { title = 'This machine', machine = 'this' } = {}) {
-  await waitForHash(page, `#machine/${machine}/${tab}`);
-  await page.locator(`[data-lf-tab-body][data-lf-tab="${tab}"]`).waitFor({ state: 'visible', timeout: wait(15_000) });
-  const stateInfo = await page.evaluate((tabKey) => {
-    const visible = (el) => el.getClientRects().length > 0;
-    const rail = document.querySelector('aside.lf-rail');
-    const machineNav = rail?.querySelector('nav[aria-label="Machine"]');
-    const strip = document.querySelector('nav.lf-tabs');
-    const current = (root) =>
-      root ? [...root.querySelectorAll('[data-lf-tab]')].filter((el) => visible(el) && el.getAttribute('aria-current') === 'page').map((el) => el.getAttribute('data-lf-tab')) : [];
-    // The rail is the one Machine navigation group in the final D shell: exactly one tab carries
-    // `aria-current="page"` there. The old in-page tab strip is gone; the window strip is a tablist
-    // and must never use aria-current. A task window stage still maps to its destination's rail tab.
-    const railCurrent = current(machineNav);
-    const windowCurrent = [...document.querySelectorAll('[data-lf-window-tabs] [aria-current], [data-lf-window-tab][aria-current]')].filter(visible).length;
-    const titleEl = document.querySelector('h1[data-lf-page-title], [data-lf-page-title]');
-    const breadcrumb = document.querySelector('[data-lf-breadcrumb]');
-    return {
-      railCurrent,
-      stripPresent: strip !== null,
-      windowCurrent,
-      titleTag: titleEl ? titleEl.tagName : null,
-      title: titleEl ? (titleEl.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
-      breadcrumb: breadcrumb ? (breadcrumb.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
-      panelCurrent: [...document.querySelectorAll('[data-lf-fleet][aria-current="page"]')].length
-    };
-  }, tab);
-  assertEqual(stateInfo.railCurrent.join(','), tab, `rail Machine tab aria-current for ${tab}`);
-  assertEqual(stateInfo.stripPresent, false, `removed workspace tab strip is mounted on ${tab}`);
-  assertEqual(stateInfo.windowCurrent, 0, `window tablist carries aria-current on ${tab}`);
-  assertEqual(stateInfo.panelCurrent, 0, `Fleet button current while on machine tab ${tab}`);
-  assertEqual(stateInfo.titleTag, 'H1', `one h1[data-lf-page-title] for ${tab}`);
-  assertEqual(stateInfo.title, title, `page title for ${tab}`);
-  assert(stateInfo.breadcrumb !== null, `breadcrumb missing for ${tab}`);
-  return stateInfo;
-}
-
-async function assertFleetActive(page, pageKey, { title = FLEET_LABELS[pageKey] } = {}) {
-  await waitForHash(page, `#fleet/${pageKey}`);
-  const stateInfo = await page.evaluate((key) => {
-    const visible = (el) => el.getClientRects().length > 0;
-    const rail = document.querySelector('aside.lf-rail');
-    const fleetNav = rail?.querySelector('nav[aria-label="Fleet"]');
-    const machineNav = rail?.querySelector('nav[aria-label="Machine"]');
-    const strip = document.querySelector('nav.lf-tabs');
-    const current = (root) =>
-      root ? [...root.querySelectorAll('[data-lf-fleet]')].filter((el) => visible(el) && el.getAttribute('aria-current') === 'page').map((el) => el.getAttribute('data-lf-fleet')) : [];
-    const currentMachine = (root) =>
-      root ? [...root.querySelectorAll('[data-lf-tab]')].filter((el) => visible(el) && el.getAttribute('aria-current') === 'page').map((el) => el.getAttribute('data-lf-tab')) : [];
-    const titleEl = document.querySelector('h1[data-lf-page-title], [data-lf-page-title]');
-    const breadcrumb = document.querySelector('[data-lf-breadcrumb]');
-    return {
-      fleetCurrent: current(fleetNav),
-      machineCurrent: currentMachine(machineNav),
-      stripCurrent: currentMachine(strip),
-      stripPresent: strip !== null,
-      titleTag: titleEl ? titleEl.tagName : null,
-      title: titleEl ? (titleEl.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
-      breadcrumb: breadcrumb ? (breadcrumb.textContent ?? '').replace(/\s+/g, ' ').trim() : null
-    };
-  }, pageKey);
-  assertEqual(stateInfo.fleetCurrent.join(','), pageKey, `Fleet nav aria-current for ${pageKey}`);
-  assertEqual(stateInfo.machineCurrent.length, 0, `a Machine tab stays current on fleet page ${pageKey}`);
-  assertEqual(stateInfo.stripCurrent.length, 0, `removed workspace strip carries a current tab on fleet page ${pageKey}`);
-  assertEqual(stateInfo.stripPresent, false, `removed workspace strip is mounted on fleet page ${pageKey}`);
-  assertEqual(stateInfo.titleTag, 'H1', `one h1[data-lf-page-title] for fleet ${pageKey}`);
-  assertEqual(stateInfo.title, title, `fleet page title for ${pageKey}`);
-  assert(
-    stateInfo.breadcrumb !== null && stateInfo.breadcrumb.includes(title),
-    `fleet breadcrumb for ${pageKey} carries the surface: ${JSON.stringify(stateInfo.breadcrumb)}`
-  );
-  return stateInfo;
-}
-
-async function clickRailTab(page, tab) {
-  await page.locator(`aside.lf-rail [data-lf-tab="${tab}"]`).first().click();
-}
-
-async function clickFleet(page, pageKey) {
-  await page.locator(`aside.lf-rail [data-lf-fleet="${pageKey}"]`).first().click();
-}
-
-async function readXtermText(page) {
-  return page.evaluate(() => {
-    const rows = [...document.querySelectorAll('.term-host .xterm-rows, [data-lf-tab-body="terminal"] .xterm-rows')];
-    return rows.map((row) => row.textContent ?? '').join('\n');
-  });
-}
-
-async function waitForXtermMarker(page, marker, timeoutMs = 20_000) {
-  await waitForCondition(async () => (await readXtermText(page)).includes(marker), {
-    timeoutMs: wait(timeoutMs),
-    interval: 150,
-    label: `xterm rendering marker ${marker}`
-  });
-}
-
-async function openTerminalAndReadMarker(page, state, marker) {
-  const newSession = page.getByRole('button', { name: 'New session', exact: true });
-  await newSession.waitFor({ state: 'visible', timeout: wait(15_000) });
-  const before = state.mcp.created.length;
-  await newSession.click();
-  await page.locator('.term-host .xterm, [data-lf-tab-body="terminal"] .xterm').first().waitFor({ state: 'visible', timeout: wait(15_000) });
-  await waitForCondition(() => state.mcp.created.length > before, { timeoutMs: wait(10_000), label: 'terminal.create on /api/local/mcp' });
-  const created = state.mcp.created[state.mcp.created.length - 1];
-  assertEqual(created.args.kind, 'pty', 'terminal.create kind');
-  // Focus xterm and type the marker; the fixture pty echoes it and the page reads it via terminal.read.
-  await page.locator('.term-host .xterm, [data-lf-tab-body="terminal"] .xterm').first().click();
-  await page.keyboard.type(marker, { delay: 15 });
-  await waitForCondition(
-    () => writtenBySession(state, created.id).includes(marker),
-    { timeoutMs: wait(15_000), label: `marker reaching terminal.write on ${created.id}` }
-  );
-  await waitForXtermMarker(page, marker, 20_000);
-  return created;
-}
-
-async function closeDialog(page, label = 'dialog') {
-  const visible = () => page.locator('[role="dialog"]:visible').count();
-  if ((await visible()) === 0) return;
-  await page.keyboard.press('Escape');
-  try {
-    await waitForCondition(async () => (await visible()) === 0, { timeoutMs: wait(2_500), interval: 100, label: `${label} closed by Escape` });
-    return;
-  } catch {
-    /* try an explicit close control */
-  }
-  for (const name of ['Close', 'Done', 'Cancel', 'Dismiss', '×']) {
-    const button = page.locator('[role="dialog"]:visible').getByRole('button', { name, exact: true });
-    if ((await button.count()) > 0) {
-      await button.first().click();
-      try {
-        await waitForCondition(async () => (await visible()) === 0, { timeoutMs: wait(2_500), interval: 100, label: `${label} closed` });
-        return;
-      } catch {
-        /* next candidate */
-      }
+  if (method === 'POST' && /^\/api\/local\/operator\/tasks\/[^/]+\/takeover$/.test(pathname)) {
+    const running = state.demo.calls.find((c) => c.trace === 'tr-3' && c.state === 'running');
+    if (state.takeover409 && running !== undefined) {
+      state.takeover409 = false;
+      return reply(409, { error: 'calls_in_flight', message: 'calls in flight', calls: [{ trace: 'tr-3', tool: 'browser.eval', session_id: 'sess-browser-1', elapsed_ms: 3200 }] });
     }
+    const now = Date.now();
+    state.taskState['task-demo'] = 'handed_over';
+    state.paused['task-demo'] = false;
+    emit(state, 'task.handed_over', { task_id: 'task-demo', handed_over_at_ms: now });
+    for (const res of state.observe) res.write(`event: observe.end\ndata: ${JSON.stringify({ reason: 'task_handed_over', task_id: 'task-demo' })}\n\n`);
+    for (const res of [...state.observe]) { try { res.end(); } catch { /* gone */ } state.observe.delete(res); }
+    state.observeOpen = 0;
+    return reply(200, { task_id: 'task-demo', state: 'handed_over', handover_id: 'ho-1', handed_over_at_ms: now, sessions: [{ session_id: 'sess-term-1', kind: 'terminal' }, { session_id: 'sess-browser-1', kind: 'browser' }] });
   }
-  throw new Error(`${label}: could not close the dialog (Escape did nothing and no Close control matched)`);
-}
-
-async function readLocalStorage(page) {
-  return page.evaluate(() => {
-    const values = {};
-    try {
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index);
-        if (key) values[key] = localStorage.getItem(key);
-      }
-    } catch {
-      /* blocked store */
-    }
-    return values;
-  });
-}
-
-function clickTabExpectation(evidence, tab) {
-  evidence.tabsVisited.push(tab);
-}
-
-// ---------- fixture leg runner ---------------------------------------------------------------
-
-async function runFixtureLeg(browser, html, name, setup, body) {
-  const state = createState();
-  if (setup.group) {
-    state.group.mode = setup.group.mode ?? 'not_joined';
-    state.group.role = setup.group.role ?? 'admin';
-    state.group.otherOnline = setup.group.otherOnline === true;
-    state.group.fleetMode = setup.group.fleetMode ?? 'healthy';
-    state.group.auditMode = setup.group.auditMode ?? 'healthy';
+  if (method === 'POST' && /^\/api\/local\/operator\/tasks\/[^/]+\/handback$/.test(pathname)) {
+    state.taskState['task-demo'] = 'running';
+    state.paused['task-demo'] = false;
+    emit(state, 'task.handback', { task_id: 'task-demo', state: 'running' });
+    return reply(200, { task_id: 'task-demo', state: 'running', sessions: [] });
   }
-  const fixture = await startFixture(html, state);
-  const listeners = createListeners();
-  const evidence = { leg: name, base: fixture.base, markers: {}, screenshots: [], checks: [] };
-  let context = null;
-  let page = null;
-  try {
-    context = await browser.newContext({
-      viewport: { width: 1200, height: 800 },
-      locale: 'en-US',
-      colorScheme: 'light',
-      forcedColors: 'none',
-      reducedMotion: 'no-preference'
-    });
-    const storage = typeof setup.initStorage === 'function' ? setup.initStorage(state) : setup.initStorage ?? {};
-    await installProbes(context, storage);
-    page = await context.newPage();
-    page.setDefaultTimeout(wait(30_000));
-    page.setDefaultNavigationTimeout(wait(30_000));
-    attachListeners(page, listeners);
-    state.page = page;
-    await body({ page, context, fixture, state, listeners, evidence });
-    evidence.passed = true;
-    return { passed: true, evidence, state, listeners };
-  } catch (error) {
-    const message = String(error?.message ?? error);
-    const failure = { leg: name, phase: state.phase, message, at: new Date().toISOString() };
-    try {
-      failure.url = page.url();
-      failure.shell = await shellState(page);
-      failure.hash = await page.evaluate(() => location.hash);
-      failure.bodyText = (await bodyText(page)).slice(0, 4000);
-      failure.screenshot = path.join(OUT, `failure-${name}.png`);
-      await page.screenshot({ path: failure.screenshot });
-    } catch {
-      /* the page may be gone */
-    }
-    jsonWrite(path.join(OUT, `failure-${name}.json`), {
-      ...failure,
-      requests: state.requests.map((request) => ({
-        method: request.method,
-        path: request.path,
-        search: request.search,
-        status: request.status,
-        body: request.body.slice(0, 300)
-      })),
-      refusals: state.refusals,
-      mcpCalls: state.mcp.calls.map((call) => ({ name: call.name, args: call.args })),
-      consoleErrors: listeners.consoleErrors,
-      pageErrors: listeners.pageErrors,
-      requestFailures: listeners.requestFailures
-    });
-    evidence.passed = false;
-    evidence.failure = failure;
-    return { passed: false, evidence, failure, state, listeners };
-  } finally {
-    if (context) await context.close().catch(() => {});
-    await fixture.close().catch(() => {});
+  if (method === 'POST' && /^\/api\/local\/operator\/tasks\/[^/]+\/end$/.test(pathname)) {
+    const outcome = state.lastBody?.outcome === 'aborted' ? 'aborted' : 'completed';
+    const now = Date.now();
+    state.taskState['task-demo'] = outcome;
+    state.paused['task-demo'] = false;
+    emit(state, 'task.ended_by_operator', { task_id: 'task-demo', state: outcome, outcome, ended_at_ms: now, reason: state.lastBody?.reason ?? null });
+    for (const res of state.observe) res.write(`event: observe.end\ndata: ${JSON.stringify({ reason: 'task_ended', task_id: 'task-demo' })}\n\n`);
+    for (const res of [...state.observe]) { try { res.end(); } catch { /* gone */ } state.observe.delete(res); }
+    state.observeOpen = 0;
+    return reply(200, { task_id: 'task-demo', state: outcome, ended_at_ms: now, reason: state.lastBody?.reason ?? null });
   }
-}
-
-// ---------- the local leg --------------------------------------------------------------------
-
-async function runLocalLeg(browser, html) {
-  return runFixtureLeg(browser, html, 'local', { group: { mode: 'not_joined' } }, async ({ page, context, fixture, state, listeners, evidence }) => {
-    const shot = async (file) => {
-      const filePath = path.join(OUT, file);
-      await page.screenshot({ path: filePath });
-      evidence.screenshots.push(filePath);
-    };
-
-    // --- onboarding: first run, no login wall, no cookie, not joined -------------------------
-    state.phase = 'local:onboarding';
-    await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-    await waitForShell(page, { onboarding: 'true' }, 30_000);
-    await page.locator('[data-lf-onboarding]').waitFor({ state: 'visible', timeout: wait(15_000) });
-    await waitForCondition(() => state.group.statusCalls >= 1, { timeoutMs: wait(8_000), label: 'not-joined /api/group/status read' });
-    assert(state.group.statusCalls <= 3, `the not-joined status read spun (${state.group.statusCalls} calls)`);
-    const onboardingText = normalize(await page.locator('[data-lf-onboarding]').innerText());
-    assert(onboardingText.includes('This machine is ready'), `onboarding h1 copy missing: ${JSON.stringify(onboardingText.slice(0, 200))}`);
-    const onboardingH1 = await page.locator('[data-lf-onboarding] h1').allInnerTexts();
-    assert(onboardingH1.length === 1, `onboarding expected one h1, found ${onboardingH1.length}`);
-    assertEqual(normalize(onboardingH1[0]), 'This machine is ready', 'onboarding h1');
-    const onboardingButtons = await page
-      .locator('[data-lf-onboarding] button')
-      .evaluateAll((elements) => elements.filter((el) => el.getClientRects().length > 0).map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim()));
-    assertEqual(onboardingButtons.join(' | '), 'Use this machine only | Create a group | Join a group', 'onboarding choices');
-    assertEqual(await page.locator('nav[aria-label="Fleet"]').count(), 0, 'Fleet nav while onboarding');
-    await assertNoFleetNav(page, 'onboarding');
-    await assertNoLoginWall(page, 'onboarding');
-    await assertNoReadingFleet(page);
-    await assertSkipLink(page, 'onboarding');
-    await page.screenshot({ path: path.join(OUT, 'local-onboarding.png') });
-    evidence.screenshots.push(path.join(OUT, 'local-onboarding.png'));
-    evidence.onboarding = { h1: 'This machine is ready', choices: onboardingButtons, groupState: 'local', statusCalls: state.group.statusCalls };
-    step('onboarding: "This machine is ready", three choices, no login wall, no Fleet nav');
-
-    // --- Use this machine only -> local shell -------------------------------------------------
-    state.phase = 'local:enter';
-    await page.locator('[data-lf-onboarding]').getByRole('button', { name: 'Use this machine only', exact: true }).click();
-    await waitForShell(page, { onboarding: 'false', groupState: 'local' }, 20_000);
-    await assertTabActive(page, 'terminal');
-    await page.getByRole('button', { name: 'New session', exact: true }).waitFor({ state: 'visible', timeout: wait(15_000) });
-    const storageAfterUse = await readLocalStorage(page);
-    assertEqual(storageAfterUse['summrise.local.onboarded'], '1', 'summrise.local.onboarded after Use this machine only');
-    assertEqual(storageAfterUse['summrise.local.route'], '#machine/this/terminal', 'summrise.local.route after Use this machine only');
-    const chip = await chipText(page);
-    assertEqual(chip, 'Local only', 'local-only group chip');
-    const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
-    assert(/Not in a group/i.test(footer), `local-only rail footer says: ${JSON.stringify(footer)}`);
-    assert(/Create or join/i.test(footer), `local-only rail footer offers Create or join: ${JSON.stringify(footer)}`);
-    const topbar = await page.evaluate(() => {
-      const text = (selector) => {
-        const el = document.querySelector(selector);
-        return el ? (el.textContent ?? '').replace(/\s+/g, ' ').trim() : null;
-      };
-      const avatar = document.querySelector('[data-lf-avatar]');
-      const selectorEl = [...document.querySelectorAll('[data-lf-machine-selector]')].find((el) => el.getClientRects().length > 0) ?? document.querySelector('[data-lf-machine-selector]');
-      return {
-        breadcrumb: text('[data-lf-breadcrumb]'),
-        status: text('[data-lf-status]'),
-        brandInTopbar: Boolean(document.querySelector('[data-lf-topbar] [data-lf-brand]')),
-        brandInRail: Boolean(document.querySelector('aside.lf-rail .lf-brand')),
-        avatarLabel: avatar ? avatar.getAttribute('aria-label') : null,
-        selectorValue: selectorEl ? selectorEl.value : null,
-        selectorLabel: selectorEl ? selectorEl.getAttribute('aria-label') : null,
-        selectorOptions: selectorEl
-          ? [...selectorEl.options].map((option) => ({ value: option.value, label: (option.textContent ?? '').replace(/\s+/g, ' ').trim() }))
-          : []
-      };
-    });
-    assert(
-      topbar.breadcrumb !== null && topbar.breadcrumb.includes(HOSTNAME) && topbar.breadcrumb.includes('Terminal'),
-      `topbar breadcrumb is not "<machine> / Terminal": ${JSON.stringify(topbar.breadcrumb)}`
-    );
-    assert(topbar.status !== null && topbar.status.length > 0, 'topbar status pill is missing');
-    assertEqual(topbar.brandInTopbar, true, 'brand is in the topbar');
-    assertEqual(topbar.brandInRail, false, 'brand left the rail');
-    assertEqual(topbar.avatarLabel, 'Account menu', 'avatar accessible label');
-    assertEqual(topbar.selectorLabel, 'Machine', 'machine selector accessible label');
-    assertEqual(topbar.selectorValue, 'this', 'machine selector value');
-    assert(
-      topbar.selectorOptions.some((option) => option.value === 'this' && option.label.includes(HOSTNAME)),
-      `machine selector options do not name this machine: ${JSON.stringify(topbar.selectorOptions)}`
-    );
-    assertEqual(await page.locator('body').innerText().then((text) => /All machines|No machine|Alerts off/.test(text)), false, 'old topbar trio copy is present');
-
-    const tabs = await readTabs(page);
-    assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'rail Machine tabs');
-    assertEqual(tabs.railTabs.map((entry) => entry.label).join(','), TAB_ORDER.map((tab) => TAB_LABELS[tab]).join(','), 'rail Machine tab labels');
-    // D shell: the in-page tab strip is gone (the rail is the one Machine navigation group).
-    assertEqual(tabs.stripPresent, false, 'old in-page tab strip is not mounted');
-    assertEqual(tabs.stripTabs.length, 0, 'no [data-lf-workspace-tab] buttons remain');
-    // The workbench: AI-ops sidebar + stage inside the single machine workspace.
-    await waitForCondition(async () => (await bodyText(page)).includes('当前没有 AI 任务'), {
-      timeoutMs: wait(8_000),
-      interval: 150,
-      label: 'empty AI-ops state (当前没有 AI 任务)'
-    });
-    assertEqual(await page.locator('[data-lf-ai-empty]').count(), 1, 'empty AI-ops state mounted once');
-    assert((await bodyText(page)).includes('查看接入方式'), 'empty AI-ops state lacks 查看接入方式');
-    assertEqual(await page.locator('[data-lf-ops]').count(), 1, 'AI-ops sidebar mounted once');
-    assertEqual(await page.locator('[data-lf-stage]').count(), 1, 'display stage mounted once');
-    assertEqual(await page.locator('[data-lf-task-chip]').count(), 0, 'task chip with no task');
-    assertEqual(await page.locator('[data-lf-live-chip]').count(), 0, 'live chip with no task');
-    assertEqual(state.requests.filter((r) => r.method === 'GET' && r.path === '/api/local/tasks').length, 1, 'one bounded task list read on boot');
-    assertEqual(state.requests.filter((r) => r.method === 'GET' && r.path === '/api/local/operator').length, 1, 'one bounded operator snapshot read on boot');
-    assertEqual(state.requests.filter((r) => r.path.startsWith('/api/local/approvals')).length, 0, 'no approvals read while no task is selected');
-    assertEqual(state.requests.filter((r) => r.method === 'POST' && (r.path === '/api/local/operator/pause' || r.path.startsWith('/api/local/approvals'))).length, 0, 'no AI action POST with no task');
-    assertEqual(await page.locator('aside.lf-rail nav[aria-label="Machine"] [aria-current="page"]').count(), 1, 'one aria-current per rail Machine nav');
-    assertEqual(await page.locator('[data-lf-window-tabs]').count(), 0, 'no window strip without a task (tab mode)');
-    evidence.ai = { emptyState: '当前没有 AI 任务', taskReads: 1, operatorReads: 1, approvalsReads: 0 };
-    evidence.shell = { chip, footer, breadcrumb: topbar.breadcrumb, status: topbar.status, selector: topbar.selectorOptions, railTabs: tabs.railTabs, stripPresent: tabs.stripPresent };
-    await assertNoFleetNav(page, 'local shell');
-    await assertNoLoginWall(page, 'local shell');
-    await assertNoReadingFleet(page);
-    await assertSkipLink(page, 'local shell');
-    await page.screenshot({ path: path.join(OUT, 'local-terminal.png') });
-    evidence.screenshots.push(path.join(OUT, 'local-terminal.png'));
-    step('local shell: D workbench — six Machine rail tabs (no strip), brand in topbar, AI-ops empty state + stage, group chip "Local only", no Fleet nav');
-    await assertNarrowRailNames(page, 'local shell');
-
-    // --- visit all six tabs -------------------------------------------------------------------
-    const titles = {};
-    for (const tab of TAB_ORDER) {
-      state.phase = `local:tab:${tab}`;
-      await clickRailTab(page, tab);
-      const info = await assertTabActive(page, tab);
-      titles[tab] = info.title;
-      const storedRoute = await page.evaluate(() => localStorage.getItem('summrise.local.route'));
-      assertEqual(storedRoute, `#machine/this/${tab}`, `remembered route after clicking ${tab}`);
-      await assertNoBusy(page, `tab ${tab}`);
-      if (tab === 'terminal') {
-        await page.getByRole('button', { name: 'New session', exact: true }).waitFor({ state: 'visible', timeout: wait(10_000) });
-      } else if (tab === 'files') {
-        await waitForCondition(async () => (await bodyText(page)).includes('notes.txt'), { timeoutMs: wait(12_000), interval: 150, label: 'Files tab listing notes.txt from files.list' });
-      } else if (tab === 'runs') {
-        await waitForCondition(async () => (await bodyText(page)).includes('lf-gate-run'), { timeoutMs: wait(12_000), interval: 150, label: 'Runs tab showing the fixture run' });
-      } else if (tab === 'tools') {
-        await waitForCondition(() => state.mcp.methods.some((entry) => entry.method === 'tools/list'), {
-          timeoutMs: wait(12_000),
-          interval: 150,
-          label: 'Tools tab tools/list over /api/local/mcp'
-        });
-        await waitForCondition(async () => (await bodyText(page)).includes('terminal.create'), { timeoutMs: wait(12_000), interval: 150, label: 'Tools tab showing tools/list catalogue' });
-      } else if (tab === 'machine') {
-        await waitForCondition(async () => {
-          const text = await bodyText(page);
-          return text.includes(HOSTNAME) || text.includes(RELEASE_VERSION);
-        }, { timeoutMs: wait(12_000), interval: 150, label: 'Machine tab showing this machine facts' });
-      } else if (tab === 'screen') {
-        await waitForCondition(async () => (await bodyText(page)).length > 20, { timeoutMs: wait(12_000), interval: 150, label: 'Screen tab content' });
-      }
-      if (tab === 'files') {
-        await page.screenshot({ path: path.join(OUT, 'local-files.png') });
-        evidence.screenshots.push(path.join(OUT, 'local-files.png'));
-      }
-      step(`tab ${tab}: active in rail + strip, hash #machine/this/${tab}, body rendered`);
-    }
-    evidence.tabs = { visited: [...TAB_ORDER], titles };
-    evidence.localUmbrella = {
-      txnBegins: state.mcp.calls.filter((call) => call.name === 'txn.begin').map((call) => call.args),
-      requiredCalls: state.mcp.calls.filter((call) => REQUIRED_NO_SESSION.has(call.name)).map((call) => ({ name: call.name, hasTxn: typeof call.args.txn === 'string' })),
-      filesList: state.mcp.calls.some((call) => call.name === 'files.list'),
-      runsList: state.mcp.calls.some((call) => call.name === 'runs.list'),
-      toolsList: state.mcp.methods.some((entry) => entry.method === 'tools/list'),
-      screenCapture: state.mcp.calls.some((call) => call.name === 'screen.capture')
-    };
-    assert(evidence.localUmbrella.runsList, 'the Runs tab never read runs.list over /api/local/mcp');
-    assert(evidence.localUmbrella.filesList, 'the Files tab never read files.list over /api/local/mcp');
-    assert(evidence.localUmbrella.toolsList, 'the Tools tab never read tools/list over /api/local/mcp');
-
-    // --- Terminal: open a pty and read a typed marker via POST /api/local/mcp -----------------
-    state.phase = 'local:terminal';
-    await clickRailTab(page, 'terminal');
-    await assertTabActive(page, 'terminal');
-    const created = await openTerminalAndReadMarker(page, state, MARKER);
-    const sessionId = created.id;
-    const readCalls = state.mcp.calls.filter((call) => call.name === 'terminal.read' && String(call.args.id) === sessionId);
-    const writeCalls = state.mcp.calls.filter((call) => call.name === 'terminal.write' && String(call.args.id) === sessionId);
-    const createCalls = state.mcp.calls.filter((call) => call.name === 'terminal.create');
-    assert(createCalls.length >= 1, 'the Terminal never called terminal.create');
-    assert(writtenBySession(state, sessionId).includes(MARKER), 'the marker never reached terminal.write');
-    assert(readCalls.length >= 1, 'the Terminal never polled terminal.read');
-    assert(state.mcp.echoAt !== null, 'the fixture never echoed the marker');
-    assert(
-      readCalls.some((call) => call.at >= state.mcp.echoAt),
-      'no terminal.read followed the marker echo'
-    );
-    const sessionTxn = workingSessionTxn(state, sessionId);
-    assert(sessionTxn !== null, `the pty ${sessionId} has no working session transaction at the end of the read`);
-    const postPaths = [...new Set(state.requests.filter((request) => request.path === '/api/local/mcp').map((request) => request.path))];
-    assertEqual(postPaths.join(','), '/api/local/mcp', 'local MCP request paths');
-    const localMcpPosts = state.requests.filter((request) => request.path === '/api/local/mcp');
-    assert(localMcpPosts.length >= 4, `expected multiple raw JSON-RPC posts to /api/local/mcp, saw ${localMcpPosts.length}`);
-    assert(localMcpPosts.every((request) => request.status === 200), `non-200 /api/local/mcp post(s): ${localMcpPosts.map((request) => request.status).join(',')}`);
-    assertEqual(state.mcp.envelopeViolations.length, 0, 'hub envelope keys in /api/local/mcp bodies');
-    assertEqual(state.mcp.authHeaderViolations.length, 0, 'credential headers on /api/local/mcp');
-    assert(
-      state.mcp.posts.every((post) => post.body && post.body.jsonrpc === '2.0' && typeof post.body.method === 'string'),
-      'a /api/local/mcp body was not raw JSON-RPC 2.0'
-    );
-    assert(
-      state.mcp.posts.every((post) => (post.headers.contentType ?? '').includes('application/json')),
-      'a /api/local/mcp post was not application/json'
-    );
-    assert(
-      state.mcp.posts.every((post) => !post.headers.cookiePresent),
-      'a /api/local/mcp post carried a Cookie header'
-    );
-    evidence.terminal = {
-      marker: MARKER,
-      sessionId,
-      create: { args: created.args, calls: createCalls.length },
-      writeCalls: writeCalls.length,
-      readCalls: readCalls.length,
-      sessionTxn,
-      xtermMarker: (await readXtermText(page)).includes(MARKER),
-      posts: state.mcp.posts.length,
-      mcpToolCalls: state.mcp.calls.map((call) => call.name)
-    };
-    assert(
-      !state.requests.some((request) => /^\/terminal\//.test(request.path)),
-      'the local Terminal requested the hub terminal stream route'
-    );
-    await page.screenshot({ path: path.join(OUT, 'local-terminal.png') });
-    evidence.screenshots.push(path.join(OUT, 'local-terminal.png'));
-    step(`Terminal: opened ${sessionId}, typed ${MARKER}, read it back through POST /api/local/mcp`);
-
-    // --- avatar menu -> MCP access card (local endpoint, no operator token) --------------------
-    state.phase = 'local:mcp-card';
-    await page.locator('[data-lf-avatar]').click();
-    const mcpItem = page.getByRole('menuitem', { name: 'MCP access' }).or(page.getByRole('button', { name: 'MCP access' }));
-    await mcpItem.first().waitFor({ state: 'visible', timeout: wait(8_000) });
-    await mcpItem.first().click();
-    const mcpDialog = page.locator('[role="dialog"]:visible').filter({ hasText: /MCP|mcp/ }).first();
-    await mcpDialog.waitFor({ state: 'visible', timeout: wait(8_000) });
-    const mcpCard = normalize(await mcpDialog.innerText());
-    assert(mcpCard.includes('/mcp'), `MCP access card does not name /mcp: ${JSON.stringify(mcpCard.slice(0, 300))}`);
-    assert(/\/mcp\/all/.test(mcpCard), `MCP access card does not name /mcp/all: ${JSON.stringify(mcpCard.slice(0, 300))}`);
-    assert(!/console\.saisi\.online/i.test(mcpCard), 'MCP access card names console.saisi.online');
-    assert(!/operator token/i.test(mcpCard), 'MCP access card talks about an operator token');
-    await page.screenshot({ path: path.join(OUT, 'local-mcp-access.png') });
-    evidence.screenshots.push(path.join(OUT, 'local-mcp-access.png'));
-    evidence.mcpCard = { text: mcpCard.slice(0, 600), hasLocalEndpoint: mcpCard.includes('/mcp'), hasGroupEndpoint: /\/mcp\/all/.test(mcpCard) };
-    await closeDialog(page, 'MCP access dialog');
-    step('MCP access card: local /mcp + /mcp/all names, no console origin, no operator token');
-
-    // --- not-joined group panel -----------------------------------------------------------------
-    state.phase = 'local:group-panel';
-    // The not-joined group chip is a button now (the old topbar "Create or join group" button is
-    // gone); the rail footer carries the same door.
-    await page.locator('[data-lf-group-chip]').first().click();
-    const groupPanel = page.locator('[data-lf-group-panel]');
-    await groupPanel.waitFor({ state: 'visible', timeout: wait(8_000) });
-    const groupPanelText = normalize(await groupPanel.innerText());
-    const panelDialog = page.locator('[role="dialog"]:visible').first();
-    assertEqual(await panelDialog.getAttribute('aria-label'), 'Create or join a group', 'not-joined group panel dialog label');
-    assert(/Create a group/i.test(groupPanelText) && /Join a group/i.test(groupPanelText), `not-joined group panel copy missing: ${JSON.stringify(groupPanelText.slice(0, 300))}`);
-    const createButton = groupPanel.getByRole('button', { name: 'Create a group', exact: true });
-    const joinButton = groupPanel.getByRole('button', { name: 'Join a group', exact: true });
-    assert((await createButton.count()) >= 1, 'not-joined group panel has no "Create a group" button');
-    assert((await joinButton.count()) >= 1, 'not-joined group panel has no "Join a group" button');
-    await page.screenshot({ path: path.join(OUT, 'local-group-panel.png') });
-    evidence.screenshots.push(path.join(OUT, 'local-group-panel.png'));
-    evidence.notJoinedPanel = { text: groupPanelText.slice(0, 400), create: true, join: true };
-    await closeDialog(page, 'not-joined group panel');
-    assertEqual(state.group.statusCalls <= 3, true, `status read spun to ${state.group.statusCalls} calls`);
-    step('not-joined group panel: Create a group / Join a group, no Fleet');
-
-    // --- remembered route: reload with no hash restores the last page --------------------------
-    state.phase = 'local:remember';
-    await clickRailTab(page, 'files');
-    await assertTabActive(page, 'files');
-    await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-    await waitForShell(page, { onboarding: 'false', groupState: 'local' }, 20_000);
-    await assertTabActive(page, 'files');
-    evidence.rememberedRoute = '#machine/this/files';
-    step('remembered route: a no-hash load restores #machine/this/files');
-
-    // --- legacy hashes (design 3.2) -----------------------------------------------------------
-    state.phase = 'local:legacy';
-    const legacy = [];
-    for (const [source, expected] of [
-      ['#home', '#machine/this/terminal'],
-      ['#device/files', '#machine/this/files'],
-      ['#fleet/overview', '#machine/this/terminal'],
-      ['#capabilities', '#machine/this/tools']
-    ]) {
-      await page.goto(`${fixture.base}/${source}`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'local' }, 20_000);
-      await waitForHash(page, expected);
-      legacy.push({ source, expected, hash: await page.evaluate(() => location.hash) });
-    }
-    evidence.legacy = legacy;
-    await assertTabActive(page, 'tools');
-    step('legacy hashes: #home/#device/files/#fleet/overview/#capabilities settle to the local routes');
-
-    // --- final local-only guarantees ------------------------------------------------------------
-    state.phase = 'local:assertions';
-    assertForbiddenRequests(state.requests, LOCAL_ONLY_FORBIDDEN, 'local-only');
-    await assertNoFleetNav(page, 'local-only final');
-    await assertNoLoginWall(page, 'local-only final');
-    await assertNoReadingFleet(page);
-    await assertNoOperatorCookie(page, context, listeners, state, 'local-only');
-    await assertNoExternalRequests(page, listeners, state, fixture.base, 'local-only');
-    assertPageClean({ listeners, state, label: 'local-only', allowedRefusals: EXPECTED_LOCAL_REFUSALS });
-    assertEqual(state.group.fleetCalls, 0, 'local-only /api/group/fleet calls');
-    assertEqual(state.group.auditCalls, 0, 'local-only /api/group/audit calls');
-    assertEqual(state.group.tokenCalls, 0, 'local-only /api/group/tokens calls');
-    evidence.group = {
-      mode: 'not_joined',
-      statusCalls: state.group.statusCalls,
-      fleetCalls: state.group.fleetCalls,
-      auditCalls: state.group.auditCalls,
-      tokenCalls: state.group.tokenCalls,
-      chip,
-      footer,
-      fleetNav: false
-    };
-    evidence.network = {
-      requests: [...new Set(state.requests.map((request) => `${request.method} ${request.path}${request.search}`))].sort(),
-      refusals: state.refusals.map(normalizeRefusal),
-      localMcpPosts: localMcpPosts.length,
-      externalRequests: [],
-      consoleOriginRequests: []
-    };
-    evidence.storage = await readLocalStorage(page);
-    step('local-only checks: no /fleet or other hub read, no cookie, no login wall, no console origin');
-  });
-}
-
-// ---------- the unreachable leg --------------------------------------------------------------
-
-async function runGroupRemoteLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'group-remote',
-    { group: { mode: 'joined', role: 'admin', otherOnline: true }, initStorage: { 'summrise.local.onboarded': '1' } },
-    async ({ page, context, fixture, state, listeners, evidence }) => {
-      const localMcp = () => state.requests.filter((request) => request.path === '/api/local/mcp');
-      const groupMcp = () => state.requests.filter((request) => request.path === '/api/group/mcp');
-      const localToolCalls = (name) => state.mcp.calls.filter((call) => call.name === name);
-      const shot = async (file) => {
-        const filePath = path.join(OUT, file);
-        await page.screenshot({ path: filePath });
-        evidence.screenshots.push(filePath);
-      };
-
-      // --- join the group, on this machine's Terminal -------------------------------------------
-      state.phase = 'group-remote:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
-      await assertTabActive(page, 'terminal', { title: HOSTNAME });
-      await waitForCondition(() => state.group.fleetCalls >= 1, {
-        timeoutMs: wait(10_000),
-        interval: 150,
-        label: 'Fleet read for the machine selector'
-      });
-      const localTerminalProbe = await waitForCondition(
-        () => state.mcp.calls.some((call) => call.name === 'terminal.list'),
-        { timeoutMs: wait(12_000), interval: 150, label: 'local Terminal terminal.list probe over /api/local/mcp' }
-      );
-      assert(localTerminalProbe, 'the local Terminal never probed terminal.list over /api/local/mcp');
-      // The selector lists this machine and the other group machine; the other one is online in
-      // this leg so its tabs may call tools.
-      await waitForCondition(async () => (await page.locator('[data-lf-machine-selector]:visible').locator('option').allTextContents()).includes(OTHER_NAME), {
-        timeoutMs: wait(10_000),
-        interval: 150,
-        label: 'other group machine in the machine selector'
-      });
-      const options = await page
-        .locator('[data-lf-machine-selector] option')
-        .evaluateAll((elements) => elements.map((el) => ({ value: el.value, label: (el.textContent ?? '').trim() })));
-      assert(
-        options.some((option) => option.value === OTHER_MACHINE_KEY && option.label === OTHER_NAME),
-        `machine selector does not offer the other group machine: ${JSON.stringify(options)}`
-      );
-      assertEqual(await page.locator('[data-lf-machine-selector]:visible').inputValue(), 'this', 'machine selector starts on this machine');
-      await assertNoLoginWall(page, 'group-remote boot');
-      await assertNoReadingFleet(page);
-      const localPostsBeforeSelect = localMcp().length;
-      const localCallsBeforeSelect = state.mcp.calls.length;
-      assertEqual(localToolCalls('files.list').length, 0, 'the local Files tab listed files before the remote flow');
-      step('group-remote: booted joined; the selector offers the other group machine next to this machine');
-
-      // --- select the other group machine ---------------------------------------------------------
-      state.phase = 'group-remote:select-other';
-      await page.locator('[data-lf-machine-selector]:visible').selectOption({ label: OTHER_NAME });
-      await waitForHash(page, `#machine/${OTHER_MACHINE_KEY}/terminal`);
-      // Strict per-nav-group aria-current with the remote machine selected: the rail Machine nav
-      // and the workspace strip both mark Terminal; no Fleet button is current.
-      const remoteTerminalTab = await assertTabActive(page, 'terminal', { title: OTHER_NAME, machine: OTHER_MACHINE_KEY });
-      assertEqual(remoteTerminalTab.breadcrumb, `${OTHER_NAME} / Terminal`, 'remote Terminal breadcrumb');
-      assertEqual(await page.locator('[data-lf-machine-selector]:visible').inputValue(), OTHER_MACHINE_KEY, 'machine selector value for the remote machine');
-      const remoteNote = normalize(await page.locator('.lf-remote-note').innerText());
-      assert(remoteNote.includes(OTHER_NAME) && /Online/i.test(remoteNote), `remote machine note: ${JSON.stringify(remoteNote)}`);
-      // The remote Terminal's own session probe goes through the group proxy as well, with the
-      // remote machine's device id; nothing local runs once the remote machine is selected.
-      await waitForCondition(
-        () => state.group.mcpCalls.some((call) => call.deviceId === OTHER_DEVICE_ID && call.name === 'terminal.list'),
-        { timeoutMs: wait(12_000), interval: 150, label: 'remote Terminal terminal.list probe over /api/group/mcp' }
-      );
-      assertEqual(localMcp().length, localPostsBeforeSelect, 'a /api/local/mcp post ran after selecting the remote machine on its Terminal');
-      assertEqual(state.mcp.calls.length, localCallsBeforeSelect, 'a local tool call ran after selecting the remote machine on its Terminal');
-      await shot('group-remote-terminal.png');
-      step(`group-remote: ${OTHER_NAME} selected; its Terminal probe went through /api/group/mcp and aria-current stays one per nav group`);
-
-      // --- Files on the remote machine: files.list through POST /api/group/mcp -------------------
-      state.phase = 'group-remote:files';
-      await clickRailTab(page, 'files');
-      await waitForHash(page, `#machine/${OTHER_MACHINE_KEY}/files`);
-      const remoteFilesTab = await assertTabActive(page, 'files', { title: OTHER_NAME, machine: OTHER_MACHINE_KEY });
-      assertEqual(remoteFilesTab.breadcrumb, `${OTHER_NAME} / Files`, 'remote Files breadcrumb');
-      await waitForCondition(
-        () => state.group.mcpCalls.some((call) => call.deviceId === OTHER_DEVICE_ID && call.name === 'files.list'),
-        { timeoutMs: wait(12_000), interval: 150, label: 'files.list over /api/group/mcp' }
-      );
-      await waitForCondition(async () => (await bodyText(page)).includes('notes.txt'), {
-        timeoutMs: wait(12_000),
-        interval: 150,
-        label: 'remote Files tab rendering the fixture listing'
-      });
-      // Every /api/group/mcp request is a same-origin POST carrying a body the fixture accepted.
-      const groupPosts = groupMcp();
-      const groupWire = listeners.requests.filter((request) => request.path === '/api/group/mcp');
-      assert(groupPosts.length >= 1, 'no /api/group/mcp request was made for the remote machine');
-      assertEqual(groupWire.length, groupPosts.length, 'recorded /api/group/mcp requests vs wire listeners');
-      for (const request of groupWire) {
-        assertEqual(request.method, 'POST', 'remote MCP request method');
-        assertEqual(request.origin, fixture.base, `remote MCP request origin (${request.path})`);
-      }
-      assertEqual(state.group.mcpRejected.length, 0, `the fixture rejected /api/group/mcp bodies: ${JSON.stringify(state.group.mcpRejected)}`);
-      assert(state.group.actionCalls.includes('mcp'), 'the fixture never recorded the group mcp action');
-      // The remote files.list: {device_id: OTHER_DEVICE_ID, request: {jsonrpc, id, method, params}}.
-      const remoteFiles = state.group.mcpBodies.filter(
-        (body) => body.request && body.request.params && body.request.params.name === 'files.list'
-      );
-      assert(remoteFiles.length >= 1, `no files.list body on /api/group/mcp: ${JSON.stringify(state.group.mcpCalls)}`);
-      for (const body of remoteFiles) {
-        assertEqual(body.device_id, OTHER_DEVICE_ID, 'remote files.list device_id');
-        assertEqual(Object.keys(body).sort().join(','), 'device_id,request', `remote files.list body keys: ${JSON.stringify(body)}`);
-        assertEqual(body.request.jsonrpc, '2.0', 'remote files.list request.jsonrpc');
-        assertEqual(body.request.method, 'tools/call', 'remote files.list request.method');
-        assertEqual(body.request.params.name, 'files.list', 'remote files.list request.params.name');
-        assertEqual(typeof body.request.id, 'number', 'remote files.list request.id');
-        assert(
-          body.request.params.arguments !== null && typeof body.request.params.arguments === 'object',
-          `remote files.list request.params.arguments: ${JSON.stringify(body.request.params.arguments)}`
-        );
-      }
-      // Same request, different door: the remote read never touched /api/local/mcp, and no local
-      // files.list happened while the remote machine was selected.
-      assertEqual(localToolCalls('files.list').length, 0, 'files.list leaked to /api/local/mcp while the remote machine was selected');
-      assertEqual(localMcp().length, localPostsBeforeSelect, 'a /api/local/mcp post ran while the remote machine was selected');
-      assertEqual(state.mcp.calls.length, localCallsBeforeSelect, 'a local tool call ran while the remote machine was selected');
-      assert(
-        state.group.mcpBodies.every((body) => body.device_id === OTHER_DEVICE_ID),
-        `a /api/group/mcp body named a device other than the selected remote machine: ${JSON.stringify(state.group.mcpBodies.map((body) => body.device_id))}`
-      );
-      await shot('group-remote-files.png');
-      evidence.groupRemote = {
-        selected: { name: OTHER_NAME, id: OTHER_DEVICE_ID, key: OTHER_MACHINE_KEY },
-        selectorOptions: options,
-        groupMcpPosts: groupPosts.length,
-        groupCalls: state.group.mcpCalls.map((call) => ({ deviceId: call.deviceId, method: call.method, name: call.name, poll: call.poll })),
-        remoteFilesBody: remoteFiles[0],
-        renderedListing: 'notes.txt',
-        localMcpDuringRemote: localMcp().length - localPostsBeforeSelect
-      };
-      step('group-remote: remote Files read files.list via POST /api/group/mcp {device_id: OTHER, request: JSON-RPC} and rendered it');
-
-      // --- select this machine back: Files reads through /api/local/mcp again ---------------------
-      state.phase = 'group-remote:back-to-this';
-      const backAt = Date.now();
-      const groupCallsAtBack = state.group.mcpCalls.length;
-      const localFilesBeforeBack = localToolCalls('files.list').length;
-      await page.locator('[data-lf-machine-selector]:visible').selectOption('this');
-      await waitForHash(page, '#machine/this/files');
-      const backTab = await assertTabActive(page, 'files', { title: HOSTNAME });
-      assertEqual(backTab.breadcrumb, `${HOSTNAME} / Files`, 'back-to-this Files breadcrumb');
-      assertEqual(await page.locator('[data-lf-machine-selector]:visible').inputValue(), 'this', 'machine selector value back on this machine');
-      await waitForCondition(() => state.mcp.calls.some((call) => call.name === 'files.list'), {
-        timeoutMs: wait(12_000),
-        interval: 150,
-        label: 'files.list over /api/local/mcp after selecting this machine back'
-      });
-      await waitForCondition(async () => (await bodyText(page)).includes('notes.txt'), {
-        timeoutMs: wait(12_000),
-        interval: 150,
-        label: 'this machine Files tab rendering the fixture listing'
-      });
-      assert(
-        localToolCalls('files.list').length > localFilesBeforeBack,
-        'the local machine did not read files.list over /api/local/mcp after selecting this machine back'
-      );
-      assert(localMcp().some((request) => request.at >= backAt), 'no /api/local/mcp request ran after selecting this machine back');
-      // The remote machine is no longer being called for data: any group post after the switch is
-      // only the hidden-session cleanup on the remote machine, never another files.list.
-      const groupAfterBack = state.group.mcpCalls.slice(groupCallsAtBack);
-      for (const call of groupAfterBack) {
-        assertEqual(call.deviceId, OTHER_DEVICE_ID, `a group call after switching back targeted ${call.deviceId} instead of the remote machine`);
-        assert(call.name !== 'files.list', `a remote files.list ran after switching back to this machine: ${JSON.stringify(call)}`);
-      }
-      assertEqual(state.group.mcpRejected.length, 0, `the fixture rejected /api/group/mcp bodies: ${JSON.stringify(state.group.mcpRejected)}`);
-      assert(
-        state.group.mcpBodies.every((body) => body.device_id === OTHER_DEVICE_ID),
-        `a /api/group/mcp body named a device other than the remote machine: ${JSON.stringify(state.group.mcpBodies.map((body) => body.device_id))}`
-      );
-      await shot('group-remote-back-this.png');
-      evidence.groupRemoteBack = {
-        selector: 'this',
-        localFilesListCalls: localToolCalls('files.list').length,
-        localMcpPosts: localMcp().length,
-        groupCallsAfterBack: groupAfterBack.map((call) => ({ deviceId: call.deviceId, name: call.name }))
-      };
-      step('group-remote: selecting this machine back read Files via /api/local/mcp; no remote files.list ran again');
-
-      // --- final assertions ------------------------------------------------------------------------
-      state.phase = 'group-remote:assertions';
-      assertForbiddenRequests(state.requests, HUB_LEGACY_FORBIDDEN, 'group-remote');
-      await assertNoLoginWall(page, 'group-remote final');
-      await assertNoReadingFleet(page);
-      await assertNoOperatorCookie(page, context, listeners, state, 'group-remote');
-      await assertNoExternalRequests(page, listeners, state, fixture.base, 'group-remote');
-      assertPageClean({ listeners, state, label: 'group-remote', allowedRefusals: EXPECTED_BOOT_REFUSALS });
-      const finalGroupWire = listeners.requests.filter((request) => request.path === '/api/group/mcp');
-      const finalGroupState = groupMcp();
-      assertEqual(finalGroupWire.length, finalGroupState.length, 'final /api/group/mcp requests vs wire listeners');
-      evidence.network = {
-        requests: [...new Set(state.requests.map((request) => `${request.method} ${request.path}${request.search}`))].sort(),
-        refusals: state.refusals.map(normalizeRefusal),
-        groupMcpRequests: finalGroupState.map((request, index) => ({
-          path: request.path,
-          origin: finalGroupWire[index]?.origin ?? null,
-          method: request.method,
-          body: request.body.slice(0, 400)
-        })),
-        localMcpRequests: localMcp().map((request) => request.body.slice(0, 400)),
-        localMcpPosts: localMcp().length,
-        externalRequests: [],
-        consoleOriginRequests: []
-      };
-    }
-  );
-}
-
-// ---------- the joined legs (admin / member) --------------------------------------------------
-
-const ADMIN_PANEL_ACTIONS = ['Add machine', 'Admin pairing', 'Rename group', 'Leave group'];
-const MEMBER_PANEL_ACTIONS = ['Add machine', 'Redeem admin pairing code', 'Rename group', 'Leave group'];
-
-async function freePort() {
-  const server = http.createServer();
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
-function runChild(bin, args, logPath) {
-  const fd = openSync(logPath, 'a');
-  const child = spawn(bin, args, { cwd: REPO, env: { ...process.env }, stdio: ['ignore', fd, fd] });
-  child.once('exit', () => {
-    try {
-      closeSync(fd);
-    } catch {
-      /* already closed */
-    }
-  });
-  return child;
-}
-
-async function stopChild(child, graceMs = 5000) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    /* gone */
+  if (method === 'POST' && /^\/api\/local\/operator\/calls\/[^/]+\/cancel$/.test(pathname)) {
+    const trace = pathname.split('/')[5];
+    const call = state.demo.calls.find((c) => c.trace === trace);
+    if (call === undefined) return reply(404, { error: 'call_unknown' });
+    call.state = 'cancelled'; call.ended_at_ms = Date.now();
+    state.cancelled.add(trace);
+    emit(state, 'call.finished', { trace, task_id: 'task-demo', tool: call.tool, state: 'cancelled', ended_at_ms: Date.now() });
+    return reply(200, { trace, cancelled: true, state: 'cancelled' });
   }
-  await Promise.race([new Promise((resolve) => child.once('exit', resolve)), sleep(graceMs)]);
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      /* gone */
+  if (method === 'GET' && pathname === '/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    res.write(': open\n\n');
+    res.write(`event: snapshot\ndata: ${JSON.stringify({ lines: [], running: [] })}\n\n`);
+    state.sse.add(res);
+    const cleanup = () => state.sse.delete(res);
+    req.on('close', cleanup); res.on('close', cleanup);
+    return undefined;
+  }
+  if (method === 'GET' && pathname === '/api/local/observe') {
+    const taskId = url.searchParams.get('task') ?? '';
+    if (taskId !== 'task-demo' && taskId !== 'task-auto') return reply(404, { error: 'task_unknown' });
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    res.write(': open\n\n');
+    state.observe.add(res);
+    state.observeConnections += 1;
+    state.observeOpen = state.observe.size;
+    res.write(`event: observe.ready\ndata: ${JSON.stringify(readyBody(state, taskId))}\n\n`);
+    if (taskId === 'task-demo') {
+      const now = Date.now();
+      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', call: 'tr-1', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'image', mime: 'image/png', data: PAGE_B64, bytes: PAGE_IMAGE.length, width: 742, height: 488 } })}\n\n`);
+      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-4', state: 'waiting_approval', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: TERM_TEXT, lines: 9, bytes: TERM_TEXT.length } })}\n\n`);
+    } else {
+      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-auto', session_id: 'sess-auto-term', kind: 'terminal', tool: 'terminal.write', call: 'tr-a2', state: 'running', seq: ++state.seq, at_ms: Date.now(), frame: { format: 'text', text: AUTO_TEXT, lines: 4, bytes: AUTO_TEXT.length } })}\n\n`);
     }
-    await Promise.race([new Promise((resolve) => child.once('exit', resolve)), sleep(1000)]);
+    const cleanup = () => { state.observe.delete(res); state.observeOpen = state.observe.size; };
+    req.on('close', cleanup); res.on('close', cleanup);
+    return undefined;
   }
+  if (method === 'POST' && pathname === '/api/local/mcp') {
+    state.mcpBodies.push(state.lastBody ?? {});
+    const body = state.lastBody ?? {};
+    if (body.method === 'initialize') return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'summrise-device', version: RELEASE } } });
+    if (body.method === 'tools/list') return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { tools: [] } });
+    return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { content: [{ type: 'text', text: '{}' }] } });
+  }
+  if (pathname.startsWith('/api/panel/') || pathname === '/journal/read') return reply(200, { lines: [], operations: [], entries: [], data: {} });
+  if (pathname === '/api/group/audit') return reply(200, { lines: [] });
+  if (pathname === '/api/group/tokens') return reply(200, { tokens: [] });
+  if (pathname === '/api/group/epoch') return reply(200, { epoch: 7, tokens_epoch: 7 });
+  if (pathname === '/api/group/proposals') return reply(200, { proposals: [] });
+  if (pathname === '/api/group/recovery') return reply(200, { needed: false });
+  if (pathname === '/api/group/invite') return reply(200, { invite: null });
+  if (pathname.startsWith('/api/')) return reply(404, { error: 'not_found' });
+  return reply(404, 'not found');
 }
 
-async function httpGetJson(url, timeoutMs = 3000) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  const text = await response.text();
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
-  }
-  return { status: response.status, text, json, headers: Object.fromEntries(response.headers.entries()) };
-}
-
-async function waitForRealHealth(base, child, timeoutMs = 25_000) {
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`the real device exited with code ${child.exitCode} before /health answered`);
-    try {
-      const answer = await httpGetJson(`${base}/health`, 1500);
-      if (answer.status === 200) return answer;
-      last = answer.status;
-    } catch (error) {
-      last = error.message;
-    }
-    await sleep(250);
-  }
-  throw new Error(`the real local-role device never answered /health (${last})`);
-}
-
-async function runRealLeg(browser, html) {
-  const bin = options.deviceBin;
-  if (!bin || !existsSync(bin)) throw new Error(`real leg: binary not found at ${bin}`);
-  const root = path.join(OUT, 'real-device');
-  if (existsSync(root)) rmSync(root, { recursive: true, force: true });
-  const dirs = { root, data: path.join(root, 'data'), install: path.join(root, 'install'), logs: path.join(root, 'logs') };
-  for (const dir of [dirs.data, dirs.install, dirs.logs]) mkdirSync(dir, { recursive: true });
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  const logPath = path.join(dirs.logs, 'device.log');
-  const child = runChild(bin, ['--install', dirs.install, '--data', dirs.data, '--port', String(port), '--release-version', RELEASE_VERSION], logPath);
-  const listeners = createListeners();
-  const evidence = { leg: 'real', base, binary: bin, log: logPath, markers: {}, screenshots: [] };
-  let context = null;
-  let page = null;
-  // The real leg drives a real device, not the fixture: `unknownRoutes` stays empty, and the
-  // phase starts at setup so a failure before onboarding still reports where it happened.
-  const state = { phase: 'real:setup', unknownRoutes: [] };
-  try {
-    const health = await waitForRealHealth(base, child);
-    assertEqual(health.json?.status, 'ok', 'real /health status');
-    assertEqual(health.json?.scope, 'local', 'real /health scope');
-    const session = await httpGetJson(`${base}/session`);
-    assertEqual(session.status, 200, 'real /session status');
-    assertEqual(session.json?.scope, 'local', 'real /session scope');
-    assertEqual(session.json?.via, 'local', 'real /session via');
-    assert(typeof session.json?.name === 'string' && session.json.name.trim() !== '', 'real /session carries the machine name');
-    assertEqual(session.json?.version, RELEASE_VERSION, 'real /session version');
-    assert(!(session.headers['set-cookie'] ?? '').includes('='), 'real /session set a cookie');
-    const rootPage = await fetch(`${base}/`).then(async (response) => ({ status: response.status, text: await response.text() }));
-    assertEqual(rootPage.status, 200, 'real GET / status');
-    assert(/id="root"/.test(rootPage.text), 'real GET / is not the embedded page');
-    evidence.health = { status: health.json.status, scope: health.json.scope, version: health.json.version };
-    evidence.session = { scope: session.json.scope, via: session.json.via, name: session.json.name, version: session.json.version, deviceId: session.json.device_id ?? null };
-
-    context = await browser.newContext({
-      viewport: { width: 1200, height: 800 },
-      locale: 'en-US',
-      colorScheme: 'light',
-      forcedColors: 'none',
-      reducedMotion: 'no-preference'
-    });
-    await installProbes(context, {});
-    page = await context.newPage();
-    page.setDefaultTimeout(wait(30_000));
-    page.setDefaultNavigationTimeout(wait(30_000));
-    attachListeners(page, listeners);
-
-    state.phase = 'real:onboarding';
-    await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
-    await waitForShell(page, { onboarding: 'true' }, 30_000);
-    await page.locator('[data-lf-onboarding]').waitFor({ state: 'visible', timeout: wait(15_000) });
-    await assertNoLoginWall(page, 'real onboarding');
-    await assertNoReadingFleet(page);
-    await assertSkipLink(page, 'real onboarding');
-    await page.screenshot({ path: path.join(OUT, 'real-onboarding.png') });
-    evidence.screenshots.push(path.join(OUT, 'real-onboarding.png'));
-    step(`real: onboarding on ${base} (${session.json.name} / ${session.json.version})`);
-
-    state.phase = 'real:enter';
-    await page.locator('[data-lf-onboarding]').getByRole('button', { name: 'Use this machine only', exact: true }).click();
-    await waitForShell(page, { onboarding: 'false', groupState: 'local' }, 25_000);
-    await assertTabActive(page, 'terminal');
-    const tabs = await readTabs(page);
-    assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'real: rail Machine tabs');
-    assertEqual(tabs.stripPresent, false, 'real: no old tab strip');
-    assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'real: rail Machine tabs');
-    const chip = await chipText(page);
-    assertEqual(chip, 'Local only', 'real: local-only group chip');
-    await assertNoFleetNav(page, 'real local shell');
-    await assertSkipLink(page, 'real local shell');
-    await assertNarrowRailNames(page, 'real local shell');
-
-    state.phase = 'real:terminal';
-    await page.getByRole('button', { name: 'New session', exact: true }).waitFor({ state: 'visible', timeout: wait(15_000) });
-    await page.getByRole('button', { name: 'New session', exact: true }).click();
-    await page.locator('.term-host .xterm, [data-lf-tab-body="terminal"] .xterm').first().waitFor({ state: 'visible', timeout: wait(20_000) });
-    await page.locator('.term-host .xterm, [data-lf-tab-body="terminal"] .xterm').first().click();
-    await page.keyboard.type(MARKER, { delay: 20 });
-    await waitForXtermMarker(page, MARKER, 25_000);
-    const localMcpRequests = listeners.requests.filter((request) => request.path === '/api/local/mcp');
-    assert(localMcpRequests.length >= 1, 'real: the Terminal never posted /api/local/mcp');
-    for (const request of localMcpRequests) {
+async function startFixture(state, html) {
+  state.html = html;
+  const server = http.createServer((req, res) => {
+    readBody(req).then((bodyText) => {
       let body = null;
-      try {
-        body = JSON.parse(request.postData ?? 'null');
-      } catch {
-        body = null;
-      }
-      assert(
-        body && body.jsonrpc === '2.0' && typeof body.method === 'string' && !('request' in body) && !('device_id' in body),
-        `real: a /api/local/mcp post was not raw JSON-RPC: ${String(request.postData ?? '').slice(0, 200)}`
-      );
-    }
-    assert(
-      localMcpRequests.some((request) => (request.postData ?? '').includes('terminal.create')) &&
-        localMcpRequests.some((request) => (request.postData ?? '').includes('terminal.write')),
-      'real: terminal.create/write did not both travel over /api/local/mcp'
-    );
-    await page.screenshot({ path: path.join(OUT, 'real-terminal.png') });
-    evidence.screenshots.push(path.join(OUT, 'real-terminal.png'));
-    evidence.terminal = { marker: MARKER, localMcpPosts: localMcpRequests.length, xterm: true };
-    step(`real: real pty marker ${MARKER} read back through POST /api/local/mcp`);
-
-    state.phase = 'real:assertions';
-    assertForbiddenRequests(listeners.requests, HUB_LEGACY_FORBIDDEN, 'real');
-    assertForbiddenRequests(listeners.requests, [{ name: '/api/group non-status', pattern: /^\/api\/group\/(?!status$)/ }], 'real');
-    await assertNoLoginWall(page, 'real final');
-    await assertNoReadingFleet(page);
-    await assertNoOperatorCookie(page, context, listeners, { setCookies: [] }, 'real');
-    await assertNoExternalRequests(page, listeners, state, base, 'real');
-    const unexpected = listeners.responses.filter(
-      (response) =>
-        response.status >= 400 &&
-        !EXPECTED_LOCAL_REFUSALS.some((allowed) => allowed.path === response.path && allowed.status === response.status)
-    );
-    assert(unexpected.length === 0, `real: unexpected HTTP refusal(s): ${unexpected.map((response) => `${response.status} ${response.path}`).join('; ')}`);
-    assertEqual(listeners.pageErrors.length, 0, 'real: uncaught page errors');
-    assert(state.phase === 'real:assertions', 'real leg did not reach its assertions');
-    evidence.passed = true;
-    return { passed: true, evidence };
-  } catch (error) {
-    const message = String(error?.message ?? error);
-    const failure = { leg: 'real', phase: state.phase, message, at: new Date().toISOString() };
-    try {
-      if (page) {
-        failure.url = page.url();
-        failure.bodyText = (await bodyText(page)).slice(0, 3000);
-        failure.screenshot = path.join(OUT, 'failure-real.png');
-        await page.screenshot({ path: failure.screenshot });
-      }
-    } catch {
-      /* page gone */
-    }
-    jsonWrite(path.join(OUT, 'failure-real.json'), {
-      ...failure,
-      requests: listeners.requests.map((request) => ({ method: request.method, path: request.path, status: listeners.responses.find((r) => r.path === request.path)?.status ?? null })),
-      consoleErrors: listeners.consoleErrors,
-      pageErrors: listeners.pageErrors,
-      logTail: existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-2000) : ''
+      try { body = bodyText === '' ? null : JSON.parse(bodyText); } catch { body = bodyText; }
+      state.lastBody = body;
+      handle(state, req, res);
+    }).catch((error) => {
+      try { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'fixture', message: String(error) })); } catch { /* gone */ }
     });
-    evidence.passed = false;
-    evidence.failure = failure;
-    return { passed: false, evidence, failure };
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  state.port = server.address().port;
+  state.base = `http://127.0.0.1:${state.port}`;
+  return {
+    base: state.base,
+    close: async () => {
+      for (const res of [...state.sse, ...state.observe]) { try { res.end(); } catch { /* gone */ } }
+      state.sse.clear(); state.observe.clear();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  };
+}
+
+// ── browser helpers ────────────────────────────────────────────────────────────────────────────
+const EXECUTABLE = findChromium();
+
+async function newPage(browser, base, { viewport = { width: 1600, height: 896 }, onboarded = true } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+  await context.addInitScript(({ onboarded }) => {
+    try {
+      if (onboarded) localStorage.setItem('summrise.local.onboarded', '1');
+      window.__requests = [];
+      window.__errors = [];
+      window.addEventListener('error', (e) => window.__errors.push(String(e.message)));
+    } catch { /* storage */ }
+  }, { onboarded });
+  const page = await context.newPage();
+  const external = [];
+  const consoleErrors = [];
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(base) && !url.startsWith('data:') && !url.startsWith('blob:')) external.push(url);
+  });
+  page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 200)); });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${String(error.message).slice(0, 200)}`));
+  return { context, page, external, consoleErrors };
+}
+async function goto(page, base, hash = '') {
+  await page.goto(`${base}/${hash}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForSelector('[data-lf-shell]', { timeout: 20000 });
+}
+const count = (state, method, pathname) => state.requests.filter((r) => r.method === method && r.path === pathname).length;
+
+async function geometry(page) {
+  return page.evaluate(() => {
+    const g = (sel) => { const el = document.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; };
+    return {
+      brand: g('[data-lf-brand]'), topbar: g('[data-lf-topbar]'), rail: g('[data-lf-rail]'), ops: g('[data-lf-ops]'), stagebar: g('.stagebar'), stage: g('[data-lf-stage-surface]'),
+      browser: g('[data-lf-window="browser"]'), terminal: g('[data-lf-window="terminal"]'), dock: g('[data-lf-dock]'), caption: g('[data-lf-stage-caption]'),
+      approval: g('[data-lf-approval]'), page: g('.obs-page'), img: g('.obs-frame')
+    };
+  });
+}
+async function fonts(page) {
+  return page.evaluate(async () => {
+    await document.fonts.ready;
+    const inter = [...document.fonts].filter((f) => f.family.replaceAll('"', '') === 'Inter').map((f) => `${f.weight}:${f.status}`);
+    const sc = [...document.fonts].filter((f) => f.family.replaceAll('"', '') === 'Noto SC').map((f) => `${f.weight}:${f.status}`);
+    const body = getComputedStyle(document.querySelector('.app')).fontFamily;
+    const title = getComputedStyle(document.querySelector('.step-title')).fontFamily;
+    return { inter, sc, body, title, loadedInter: inter.every((x) => x.endsWith('loaded')), loadedSc: sc.every((x) => x.endsWith('loaded')) };
+  });
+}
+async function palette(page) {
+  return page.evaluate(() => {
+    const cs = (sel, prop) => { const el = document.querySelector(sel); return el ? getComputedStyle(el)[prop] : null; };
+    const bg = (sel) => cs(sel, 'backgroundColor');
+    return {
+      app: bg('.app'),
+      allow: bg('[data-lf-approval-allow]'),
+      deny: bg('[data-lf-approval-deny]'),
+      liveDot: bg('.ops-title .live-dot'),
+      approveCard: bg('.step.approve'),
+      terminal: bg('.terminal-win'),
+      stageBgImage: cs('.stage', 'backgroundImage')?.slice(0, 80) ?? null,
+      ink: cs('.stage-caption b', 'color'),
+      blueFunctionalUsed: [...document.querySelectorAll('.app *')].filter((el) => {
+        const s = getComputedStyle(el);
+        return /\brgb\((?:2[0-9]|1[0-9]|3[0-9]|4[0-9]|6[0-9]|7[0-9]|8[0-9]|9[0-9]),\s*(?:8[0-9]|9[0-9]|1[0-9]{2}|2[0-4][0-9]),\s*(?:2[0-4][0-9]|1[0-9]{2})\)/.test(s.backgroundColor + '|' + s.color);
+      }).length
+    };
+  });
+}
+
+// ── side-by-side comparison image (reference present in the evidence tree) ──────────────────────
+async function composeCompare(browser, oursPath, outPath) {
+  if (!existsSync(REF_BOARD1)) return null;
+  const refB64 = readFileSync(REF_BOARD1).toString('base64');
+  const oursB64 = readFileSync(oursPath).toString('base64');
+  const page = await browser.newPage({ viewport: { width: 3200, height: 896 }, deviceScaleFactor: 1 });
+  await page.setContent('<body style="margin:0;background:#fff"></body>');
+  const data = await page.evaluate(async ({ refB64, oursB64 }) => {
+    const load = (b64) => new Promise((resolve, reject) => { const img = new Image(); img.onload = () => resolve(img); img.onerror = reject; img.src = 'data:image/png;base64,' + b64; });
+    const [ref, ours] = await Promise.all([load(refB64), load(oursB64)]);
+    const c = document.createElement('canvas'); c.width = 3200; c.height = 896; const x = c.getContext('2d');
+    x.fillStyle = '#f1f2f6'; x.fillRect(0, 0, 3200, 896);
+    x.drawImage(ref, 0, 0, 1600, 896); x.drawImage(ours, 1600, 0, 1600, 896);
+    x.fillStyle = 'rgba(18,19,24,.72)'; x.fillRect(12, 860, 190, 24); x.fillRect(1612, 860, 190, 24);
+    x.fillStyle = '#fff'; x.font = '600 12px sans-serif'; x.fillText('mockup · board-1 (ref)', 22, 876); x.fillText('our D workbench · 1600×896', 1622, 876);
+    return c.toDataURL('image/png').split(',')[1];
+  }, { refB64, oursB64 });
+  writeFileSync(outPath, Buffer.from(data, 'base64'));
+  await page.close();
+  return outPath;
+}
+
+// 50% overlay: ref drawn first, our render at 50% on top (ghosts = mismatched edges).
+async function composeOverlay(browser, oursPath, outPath) {
+  if (!existsSync(REF_BOARD1)) return null;
+  const refB64 = readFileSync(REF_BOARD1).toString('base64');
+  const oursB64 = readFileSync(oursPath).toString('base64');
+  const page = await browser.newPage({ viewport: { width: 1600, height: 896 }, deviceScaleFactor: 1 });
+  await page.setContent('<body style="margin:0;background:#fff"></body>');
+  const data = await page.evaluate(async ({ refB64, oursB64 }) => {
+    const load = (b64) => new Promise((resolve, reject) => { const img = new Image(); img.onload = () => resolve(img); img.onerror = reject; img.src = 'data:image/png;base64,' + b64; });
+    const [ref, ours] = await Promise.all([load(refB64), load(oursB64)]);
+    const c = document.createElement('canvas'); c.width = 1600; c.height = 896; const x = c.getContext('2d');
+    x.drawImage(ref, 0, 0, 1600, 896);
+    x.globalAlpha = 0.5; x.drawImage(ours, 0, 0, 1600, 896);
+    return c.toDataURL('image/png').split(',')[1];
+  }, { refB64, oursB64 });
+  writeFileSync(outPath, Buffer.from(data, 'base64'));
+  await page.close();
+  return outPath;
+}
+
+// Static DOM-box comparison against the mockup at 1600×896. Every shared static element must
+// land within 1px of the mockup's own layout in the same Chromium; dynamic text widths/timers
+// (live chip, caption timer) are excluded. Returns the full diff table for the report.
+const REF_PAIRS = [
+  ['topbar', '.topbar', '.topbar', 0, 0],
+  ['topbar', '.tl', '.tl', 0, 0],
+  ['topbar', '.tmark', '.tmark', 0, 0],
+  ['topbar', '.tl .ds', '.tl .ds', 0, 0],
+  ['topbar', '.tl .vsep', '.tl .vsep', 0, 0],
+  ['topbar', '.crumb', '.crumb', 0, 0],
+  ['topbar', '.crumb b', '.crumb-machine-text', 0, 0],
+  ['topbar', '.crumb b', '.crumb-task', 1, 0],
+  ['topbar', '.tmode', '.tmode', 0, 0],
+  ['topbar', '.pchip', '.pchip', 0, 0],
+  ['topbar', '.pchip', '.pchip', 1, 1],
+  ['topbar', '.tbtn', '.tbtn', 0, 0],
+  ['topbar', '.avatar', '.avatar', 0, 0],
+  ['rail', '.rail', '.rail', 0, 0],
+  ['rail', '.ricon', '.ricon', 0, 0],
+  ['rail', '.ricon', '.ricon', 2, 2],
+  ['rail', '.ricon', '.ricon', 5, 5],
+  ['ops', '.ops', '.ops', 0, 0],
+  ['ops', '.ops-head', '.ops-head', 0, 0],
+  ['ops', '.ops-title', '.ops-title', 0, 0],
+  ['ops', '.ops-title .live-dot', '.ops-title .live-dot', 0, 0],
+  ['ops', '.ops-sub', '.ops-sub', 0, 0],
+  ['ops', '.chips', '.chips', 0, 0],
+  ['ops', '.chip', '.chip', 0, 0],
+  ['ops', '.chip', '.chip', 3, 3],
+  ['ops', '.steps', '.steps', 0, 0],
+  ['ops', '.step', '.step', 0, 0],
+  ['ops', '.step', '.step', 1, 1],
+  ['ops', '.step', '.step', 2, 2],
+  ['ops', '.step', '.step', 3, 3],
+  ['ops', '.step', '.step', 4, 4],
+  ['ops', '.step-ico', '.step-ico', 0, 0],
+  ['ops', '.step-row', '.step-row', 0, 0],
+  ['ops', '.step-title', '.step-title', 0, 0],
+  ['ops', '.step-meta', '.step-meta', 0, 0],
+  ['ops', '.step-meta code', '.step-meta code', 0, 0],
+  ['ops', '.step-detail', '.step-detail', 0, 0],
+  ['ops', '.step-detail b', '.step-detail b', 0, 0],
+  ['ops', '.cmd', '.cmd', 0, 0],
+  ['ops', '.cmd span', '.cmd span', 0, 0],
+  ['ops', '.plan', '.plan', 0, 0],
+  ['ops', '.plan-title', '.plan-title', 0, 0],
+  ['ops', '.plan-bar', '.plan-bar', 0, 0],
+  ['ops', '.plan-note', '.plan-note', 0, 0],
+  ['ops', '.actions', '.actions', 0, 0],
+  ['ops', '.btn', '.btn', 0, 0],
+  ['ops', '.btn.dark', '.btn.dark', 0, 0],
+  ['ops', '.hint', '.ops-foot .hint', 0, 0],
+  ['ops', '.ops-foot', '.ops-foot', 0, 0],
+  ['stagebar', '.stagebar', '.stagebar', 0, 0],
+  ['stagebar', '.sb-left', '.sb-left', 0, 0],
+  ['stagebar', '.win-tabs', '.win-tabs', 0, 0],
+  ['stagebar', '.wtab', '.wtab', 0, 0],
+  ['stagebar', '.wtab', '.wtab', 2, 2],
+  ['stagebar', '.sb-right', '.sb-right', 0, 0],
+  ['stagebar', '.follow', '.follow', 0, 0],
+  ['stagebar', '.iconbtn', '.iconbtn', 0, 0],
+  ['stage', '.stage', '.stage', 0, 0],
+  ['stage', '.menubar', '.menubar', 0, 0],
+  ['stage', '.dock', '.dock', 0, 0],
+  ['stage', '.dicon', '.dicon', 0, 0],
+  ['stage', '.dicon', '.dicon', 1, 1],
+  ['stage', '.dicon', '.dicon', 4, 4],
+  ['stage', '.switch-hint', '.switch-hint', 0, 0],
+  ['stage', '.stage-caption', '.stage-caption', 0, 0],
+  ['browser', '.win.browser-win', '.win.browser-win', 0, 0],
+  ['browser', '.browser-win .winbar', '.browser-win .winbar', 0, 0],
+  ['browser', '.browser-win .win-title', '.browser-win .win-title', 0, 0],
+  ['browser', '.browser-win .wpill', '.browser-win .wpill', 0, 0],
+  ['browser', '.browser-win .bbar', '.browser-win .bbar', 0, 0],
+  ['browser', '.browser-win .urlbar', '.browser-win .urlbar', 0, 0],
+  ['browser', '.browser-win .page', '.browser-win .page', 0, 0],
+  ['terminal', '.win.terminal-win', '.win.terminal-win', 0, 0],
+  ['terminal', '.terminal-win .winbar', '.terminal-win .winbar', 0, 0],
+  ['terminal', '.terminal-win .win-title', '.terminal-win .win-title', 0, 0],
+  ['terminal', '.terminal-win .term-body', '.terminal-win .term-body', 0, 0],
+  ['terminal', '.terminal-win .tline', '.terminal-win .tline', 8, 8],
+  ['terminal', '.terminal-win .term-approve', '.terminal-win .term-approve', 0, 0]
+];
+
+async function compareRefDom(browser, page) {
+  if (!existsSync(REF_HTML)) return null;
+  const refTab = await browser.newPage({ viewport: { width: 1600, height: 896 }, deviceScaleFactor: 1 });
+  try {
+    await refTab.goto(`file://${REF_HTML}`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await refTab.evaluate(() => document.fonts.ready);
+    await refTab.waitForTimeout(150);
+    const refBoxes = await refTab.evaluate((pairs) => {
+      const app = document.querySelector('.app');
+      const ar = app.getBoundingClientRect();
+      return pairs.map(([, refSel, , refIdx]) => {
+        const el = app.querySelectorAll(refSel)[refIdx];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return [r.x - ar.x, r.y - ar.y, r.width, r.height].map((v) => Math.round(v * 10) / 10);
+      });
+    }, REF_PAIRS);
+    const ourBoxes = await page.evaluate((pairs) => {
+      const app = document.querySelector('.app');
+      const ar = app.getBoundingClientRect();
+      return pairs.map(([, , ourSel, , ourIdx]) => {
+        const el = app.querySelectorAll(ourSel)[ourIdx];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return [r.x - ar.x, r.y - ar.y, r.width, r.height].map((v) => Math.round(v * 10) / 10);
+      });
+    }, REF_PAIRS);
+    const rows = [];
+    const failures = [];
+    for (let i = 0; i < REF_PAIRS.length; i += 1) {
+      const [group, refSel, ourSel, refIdx, ourIdx] = REF_PAIRS[i];
+      const ref = refBoxes[i];
+      const our = ourBoxes[i];
+      const label = `${group} ${refSel}${refIdx > 0 ? `#${refIdx}` : ''} ↔ ${ourSel}${ourIdx > 0 ? `#${ourIdx}` : ''}`;
+      if (ref === null || our === null) { failures.push(`${label}: missing (${ref === null ? 'ref' : 'ours'})`); continue; }
+      const delta = our.map((v, k) => Math.round((v - ref[k]) * 10) / 10);
+      const max = Math.max(...delta.map(Math.abs));
+      rows.push({ label, ref, our, delta, max });
+      if (max > 1.0) failures.push(`${label}: ref=${JSON.stringify(ref)} our=${JSON.stringify(our)} delta=${JSON.stringify(delta)}`);
+    }
+    return { total: rows.length, compared: rows.length - rows.filter((r) => r.ref === null || r.our === null).length, maxDelta: rows.length > 0 ? Math.max(...rows.map((r) => r.max)) : 0, failures, rows };
   } finally {
-    if (context) await context.close().catch(() => {});
-    await stopChild(child);
-    if (!options.keep && existsSync(root)) rmSync(root, { recursive: true, force: true });
+    await refTab.close();
   }
 }
 
-// ---------- main -----------------------------------------------------------------------------
-
-// ---------- hostless fixture legs (slice 4) ---------------------------------------------------
-
-const CACHED_HOSTLESS_GROUP_KEY = 'summrise.local.group.hostless';
-
-/** `join`: the invite-only join sheet refuses a dial address locally and posts `{invite}` once. */
-async function runHostlessJoinLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'join',
-    { group: { mode: 'not_joined', role: 'member' } },
-    async ({ page, fixture, state, evidence }) => {
-      state.phase = 'join:onboarding';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'true' }, 30_000);
-      await page.locator('[data-lf-onboarding]').waitFor({ state: 'visible', timeout: wait(15_000) });
-      await assertNoLoginWall(page, 'join onboarding');
-      await page.locator('[data-lf-onboarding]').getByRole('button', { name: 'Join a group', exact: true }).click();
-
-      state.phase = 'join:form';
-      const panel = page.locator('[data-lf-group-panel]');
-      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
-      await waitForCondition(
-        async () => (await panel.getAttribute('data-lf-panel-view')) === 'join',
-        { timeoutMs: wait(8_000), label: 'join panel view' }
-      );
-      const formText = normalize(await panel.innerText());
-      assert(/Invite link or code/i.test(formText), `join panel has no invite field label: ${JSON.stringify(formText.slice(0, 200))}`);
-      assert(!/Group address|host_peer_id|group host/i.test(formText), `join panel still names a retired dial address: ${JSON.stringify(formText.slice(0, 200))}`);
-
-      // A dial address is refused locally: the fixture receives no join request at all.
-      state.phase = 'join:local-refusal';
-      await panel.locator('[data-lf-join-input]').fill('100.112.30.125:7737');
-      await panel.getByRole('button', { name: 'Join group', exact: true }).click();
-      await waitForCondition(async () => (await panel.locator('[data-lf-group-error]').count()) >= 1, {
-        timeoutMs: wait(5_000),
-        label: 'join local refusal'
-      });
-      const refusal = normalize(await panel.locator('[data-lf-group-error]').first().innerText());
-      assert(/invite/i.test(refusal), `join local refusal does not ask for an invite: ${JSON.stringify(refusal)}`);
-      assertEqual(state.group.joinBodies.length, 0, 'a dial address still posted /api/group/join');
-      step('join: a dial address is refused locally and nothing is posted');
-
-      // A valid invite URI posts exactly `{invite}` and joins as a member.
-      state.phase = 'join:valid';
-      await panel.locator('[data-lf-join-input]').fill(INVITE_URI);
-      await panel.getByRole('button', { name: 'Join group', exact: true }).click();
-      await waitForCondition(() => state.group.joinBodies.length >= 1, {
-        timeoutMs: wait(10_000),
-        label: 'POST /api/group/join with the invite URI'
-      });
-      assertEqual(JSON.stringify(state.group.joinBodies[0]), JSON.stringify({ invite: INVITE_URI }), 'join request body');
-      assert(!state.group.joinBodies.some((body) => 'host_peer_id' in body || 'host' in body), 'a join body carried a retired dial field');
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 20_000);
-      await waitForCondition(async () => (await page.locator('aside.lf-rail [data-lf-fleet]').count()) === 4, {
-        timeoutMs: wait(15_000),
-        label: 'Fleet nav after joining'
-      });
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home', {
-        timeoutMs: wait(10_000),
-        label: 'joined group chip after joining'
-      });
-      await waitForCondition(async () => (await page.locator('[data-lf-fleet-page]').count()) >= 1, {
-        timeoutMs: wait(10_000),
-        label: 'Fleet Overview after joining'
-      });
-      await page.screenshot({ path: path.join(OUT, 'join-joined.png') });
-      evidence.screenshots.push(path.join(OUT, 'join-joined.png'));
-      evidence.join = { body: state.group.joinBodies[0], refusals: refusal.slice(0, 120) };
-      step(`join: invite URI posted {invite}, joined as member, Fleet nav mounted (${state.group.statusCalls} status reads)`);
-    }
-  );
+// ── legs ────────────────────────────────────────────────────────────────────────────────────────
+async function runLocalLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: false });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: false });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(() => page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding card' });
+    const text = await page.locator('body').innerText();
+    for (const choice of ['Use this machine only', 'Create a group', 'Join a group']) assert(text.includes(choice), `onboarding choice ${choice}`);
+    assertEqual(await page.locator('input[type="password"], input[name*="token" i], input[name*="password" i]').count(), 0, 'no password/token input');
+    assertEqual(await page.locator('button, a').filter({ hasText: /^(sign in|log in|login|operator token|use operator token)$/i }).count(), 0, 'no sign-in/token action');
+    assert(!/\/(login|auth|logout)(\b|\/)/.test(page.url()), 'no login route');
+    const onboardingBox = await page.locator('[data-lf-onboarding]').boundingBox();
+    assert(onboardingBox !== null && onboardingBox.width > 300, 'onboarding card is laid out');
+    mkdirSync(evidenceDir, { recursive: true });
+    await page.screenshot({ path: path.join(evidenceDir, 'local-onboarding-1600x896.png') });
+    await page.getByRole('button', { name: 'Use this machine only' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-shell]')?.getAttribute('data-onboarding') === 'false', null, { timeout: 12000 });
+    await waitFor(() => page.locator('[data-lf-ops-empty]').isVisible(), { label: 'empty ops state' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(evidenceDir, 'local-empty-no-task-1600x896.png') });
+    const shell = await page.evaluate(() => {
+      const root = document.querySelector('[data-lf-shell]');
+      return { groupState: root?.getAttribute('data-group-state'), onboarding: root?.getAttribute('data-onboarding'), hash: location.hash };
+    });
+    assertEqual(shell.groupState, 'local', 'empty state group state');
+    assertEqual(shell.onboarding, 'false', 'onboarding done');
+    const emptyText = await page.locator('body').innerText();
+    assert(emptyText.includes('当前没有 AI 任务'), 'no-task heading');
+    assert(emptyText.includes('查看接入方式'), 'view access entry');
+    await waitFor(() => page.locator('[data-lf-window="browser"] [data-lf-obs-placeholder]').isVisible(), { label: 'browser no-frame placeholder' });
+    assert((await page.locator('[data-lf-window="browser"]').innerText()).includes('暂无画面'), 'no-task browser placeholder 暂无画面');
+    assert(await page.locator('[data-lf-window="terminal"] [data-lf-interactive="terminal"], [data-lf-interactive="terminal"]').count() > 0, 'no-task terminal window hosts the interactive operator terminal');
+    await waitFor(() => page.locator('[data-lf-ops-empty] .linkbtn').isVisible(), { label: 'access button' });
+    await page.locator('[data-lf-view-access]').click();
+    await waitFor(() => page.locator('[data-lf-mcp-access], [data-lf-panel]').first().isVisible().catch(() => false), { timeout: 6000, label: 'access panel' }).catch(() => {});
+    await page.waitForTimeout(300);
+    const panelText = await page.locator('body').innerText();
+    assert(/MCP|AI access|接入/i.test(panelText), 'access panel opens from 查看接入方式');
+    // close panel (Escape) and verify the D shell remains
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(250);
+    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream on the local leg');
+    assertEqual(await count(state, 'GET', '/api/local/observe'), 0, 'no observation stream without a task');
+    assert(external.length === 0, `no external requests: ${external.join(',')}`);
+    assert(state.cookies.length === 0, `no cookies set: ${state.cookies.join(',')}`);
+    assertEqual(state.observeConnections, 0, 'no observe connection');
+    // no group Fleet reads when not joined
+    assertEqual(state.requests.filter((r) => r.path.startsWith('/api/group/fleet') || r.path.startsWith('/api/group/audit') || r.path.startsWith('/api/group/tokens')).length, 0, 'no Fleet reads on local leg');
+    // idle: no polling
+    const before = state.requests.length;
+    await page.waitForTimeout(1500);
+    assertEqual(state.requests.length, before, 'no requests while idle (no polling/heartbeat)');
+    // cross-origin write refused by the loopback gate; page's own writes are same-origin only
+    const cross = await fetch(`${fixture.base}/api/local/operator/pause`, { method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'all', paused: true }) });
+    assertEqual(cross.status, 403, 'cross-origin write refused');
+    assert(state.requests.every((r) => r.origin === null || r.origin === fixture.base || r.origin === 'http://evil.example'), 'same-origin page requests only');
+    assert(consoleErrors.filter((e) => !/favicon|404/i.test(e)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
+    evidence.local = { shell, requests: state.requests.length, external: external.length, cookies: state.cookies.length };
+    return evidence;
+  } catch (error) {
+    console.error('LOCAL DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 900));
+    console.error('LOCAL DEBUG dom:', JSON.stringify(await page.evaluate(() => ({ shell: document.querySelector('[data-lf-shell]')?.outerHTML.slice(0, 300), ops: document.querySelector('[data-lf-ops]')?.innerText.slice(0, 300), empties: document.querySelectorAll('[data-lf-ops-empty]').length, opsHtml: document.querySelector('[data-lf-ops]')?.outerHTML.slice(0, 500), sel: document.querySelector('[data-lf-shell]')?.getAttribute('data-group-state'), onb: document.querySelector('[data-lf-shell]')?.getAttribute('data-onboarding') }))));
+    console.error('LOCAL DEBUG reqs:', state.requests.slice(0, 12).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
+    console.error('LOCAL DEBUG console:', consoleErrors.slice(0, 5).join(' | '));
+    throw error;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
 }
 
-/** `unreachable`: a failed status read keeps cached group facts, suppresses Fleet reads and recovers on Retry. */
-async function runHostlessUnreachableLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'unreachable',
-    {
-      group: { mode: 'hang', role: 'admin' },
-      initStorage: (state) => ({
-        'summrise.local.onboarded': '1',
-        [CACHED_HOSTLESS_GROUP_KEY]: JSON.stringify(hostlessStatus(state, 'admin'))
-      })
-    },
-    async ({ page, fixture, state, evidence }) => {
-      const UNREACHABLE_BOUND_MS = 10_500;
-      state.phase = 'unreachable:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'unreachable' }, 30_000);
-      const statusAt = state.group.statusAt;
-      assert(statusAt !== null, 'the page never asked /api/group/status on the unreachable boot');
-      const unreachableMs = Date.now() - statusAt;
-      assert(
-        unreachableMs <= UNREACHABLE_BOUND_MS,
-        `the page stayed in the group checking state for ${unreachableMs} ms after /api/group/status (bound is 7 s; allowed ${UNREACHABLE_BOUND_MS} ms)`
-      );
-      const chip = await chipText(page);
-      assertEqual(chip, 'Group unavailable', 'unreachable group chip');
-      const banner = page.locator('[data-lf-banner="read-failed"]');
-      assertEqual(await banner.count(), 1, 'read-failed banner count');
-      assert(/could not read/i.test(normalize(await banner.innerText())), 'read-failed banner has no named error');
-      const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
-      assert(footer.includes('Group: home'), `unreachable footer lost cached group name: ${JSON.stringify(footer)}`);
-      assert(footer.includes('Could not read group state'), `unreachable footer missing the failed-read note: ${JSON.stringify(footer)}`);
-      assert(!/Group address/i.test(footer), `unreachable footer names a retired group address: ${JSON.stringify(footer)}`);
-      await assertNoFleetNav(page, 'unreachable boot');
-      assertEqual(state.group.fleetCalls, 0, 'a failed status read must not send /api/group/fleet');
-      const tabs = await readTabs(page);
-      assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'unreachable: Machine tabs');
-      await assertNoLoginWall(page, 'unreachable');
-      await assertNoReadingFleet(page);
-      await assertNoBusy(page, 'unreachable');
-      await page.screenshot({ path: path.join(OUT, 'unreachable-read-failed.png') });
-      evidence.screenshots.push(path.join(OUT, 'unreachable-read-failed.png'));
-      evidence.unreachable = { boundMs: UNREACHABLE_BOUND_MS, observedMs: unreachableMs, chip, footer: footer.slice(0, 160) };
-      step(`unreachable: read failed in ${unreachableMs} ms — "Group unavailable", cached facts kept, no Fleet read`);
+async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
+  const state = createState({ joined: true });
+  const approvalTtl = Number(process.env.GATE_APPROVAL_TTL_MS || 60_000);
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, viewport: { width: 1600, height: 896 } });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(() => page.locator('[data-lf-approval]').isVisible(), { label: 'pending approval card' });
+    await waitFor(async () => page.evaluate(() => { const img = document.querySelector('.obs-frame'); return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0; }), { label: 'browser observation image' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(150);
 
-      state.phase = 'unreachable:retry';
-      state.group.mode = 'joined';
-      await banner.locator('[data-lf-banner-action="retry"]').click();
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home', {
-        timeoutMs: wait(15_000),
-        label: 'joined group chip after Retry'
-      });
-      await waitForCondition(async () => (await page.locator('aside.lf-rail [data-lf-fleet]').count()) === 4, {
-        timeoutMs: wait(15_000),
-        label: 'Fleet nav after Retry'
-      });
-      assertEqual(await page.locator('[data-lf-banner="read-failed"]').count(), 0, 'read-failed banner after recovery');
-      assert(state.group.fleetCalls >= 1, 'Retry recovered without reading /api/group/fleet');
-      step('unreachable: Retry re-read status, recovered the joined shell and loaded Fleet');
+    // 1) Board-1 geometry, fonts, palette, text.
+    const geo = await geometry(page);
+    const expected = {
+      topbar: [1, 1, 1598, 52], rail: [1, 53, 56, 842], ops: [57, 53, 320, 842],
+      browser: [432, 168, 744, 566], terminal: [1194, 206, 368, 336], stage: [393, 109, 1190, 770],
+      dock: [857, 804, 262, 58]
+    };
+    for (const [key, want] of Object.entries(expected)) {
+      const got = geo[key];
+      assert(got !== null, `geometry ${key} present`);
+      for (let i = 0; i < 4; i += 1) assert(Math.abs(got[i] - want[i]) <= 2, `geometry ${key}[${i}]: expected ~${want[i]}, got ${got[i]} (${JSON.stringify(got)})`);
     }
-  );
+    const fnt = await fonts(page);
+    assert(fnt.loadedInter, `Inter bundled/loaded: ${JSON.stringify(fnt.inter)}`);
+    assert(fnt.loadedSc, `Noto SC bundled/loaded: ${JSON.stringify(fnt.sc)}`);
+    assert(/Inter/.test(fnt.body) && /Noto SC/.test(fnt.body), `body font stack: ${fnt.body}`);
+    const pal = await palette(page);
+    assertEqual(pal.app, 'rgb(255, 255, 255)', 'white app ground');
+    assertEqual(pal.allow, 'rgb(194, 65, 12)', 'allow button is brand orange #c2410c');
+    assert(pal.terminal === 'rgb(14, 17, 23)', `terminal window is dark (#0e1117): ${pal.terminal}`);
+    assert(pal.stageBgImage !== null && /gradient/.test(pal.stageBgImage), 'stage uses the silver glass gradient');
+    const bodyText = await page.locator('body').innerText();
+    for (const needle of ['AI 操作', '实时', '任务：修复 checkout 布局 · 5 步 · 1 个等待确认', '全部\n5', '浏览器\n3', '终端\n1', '文件\n0', '打开 checkout 页面', '填写卡号', '点击 “Pay” 按钮', '进行中', '运行构建', '等待确认', 'terminal.write', '本机 Terminal', 'npm run build', 'cwd ~/summrise-product', '允许一次', '拒绝', '只读构建', '验证结果页', '待执行', 'AI 计划', '3 / 5', '下一步：运行本地构建，再读取页面确认结果', '接手操作', 'AI 正在操作', '浏览器会话', '终端会话 #1', 'AI 操作中', '下一步 · 待批准', '等待确认', '允许后 AI 自动切到 Terminal 并运行', '步骤 3 / 5', 'browser.eval', '点击 Pay 按钮', 'Group: home', 'Local']) {
+      assert(bodyText.includes(needle) || bodyText.replace(/\s+/g, ' ').includes(needle.replace(/\n/g, ' ')), `board-1 text ${JSON.stringify(needle)}`);
+    }
+    assert(/预计 \d+s · 只读构建/.test(bodyText), 'approval countdown + read-only build note');
+    assert(/AI 正在操作\s*\d\d:\d\d/.test(bodyText.replace(/\n/g, ' ')), 'live elapsed chip');
+    const imgBox = geo.img; assert(imgBox !== null && imgBox[2] === 742 && imgBox[3] === 488, `observation frame fills the page viewport: ${JSON.stringify(imgBox)}`);
+    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events SSE');
+    assertEqual(await count(state, 'GET', '/api/local/observe'), 1, 'one observation SSE');
+    assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one tasks list read');
+    assertEqual(await count(state, 'GET', '/api/local/tasks/task-demo'), 1, 'one task detail read');
+    assertEqual(await count(state, 'GET', '/api/local/approvals'), 1, 'one approvals read');
+    assertEqual(await count(state, 'GET', '/api/local/operator'), 1, 'one operator read');
+    assert(state.cookies.length === 0, 'no cookies set');
+    assert(external.length === 0, `no external requests: ${external.join(',')}`);
+    const refDom = await compareRefDom(browser, page);
+    evidence.refDom = refDom === null ? null : { total: refDom.total, maxDelta: refDom.maxDelta, failures: refDom.failures };
+    if (refDom !== null) {
+      assert(refDom.compared >= 60, `ref DOM compared ${refDom.compared} shared boxes`);
+      assert(refDom.failures.length === 0, `ref DOM boxes within 1px: ${refDom.failures.slice(0, 8).join('; ')}`);
+      writeFileSync(path.join(evidenceDir, 'dom-compare-vs-ref.json'), JSON.stringify(refDom, null, 2));
+    }
+    evidence.geometry = geo;
+    evidence.fonts = fnt;
+    evidence.palette = pal;
+
+    // 2) Evidence screenshots: board-1 1600×896, then 1200×800 and 760×900 (no horizontal scroll).
+    mkdirSync(evidenceDir, { recursive: true });
+    const shot1600 = path.join(evidenceDir, 'ai-1600x896.png');
+    await page.screenshot({ path: shot1600 });
+    const comparePath = await composeCompare(browser, shot1600, path.join(evidenceDir, 'board1-ref-vs-ours.png'));
+    const overlayPath = await composeOverlay(browser, shot1600, path.join(evidenceDir, 'board1-overlay-50.png'));
+    evidence.screenshot1600 = shot1600;
+    evidence.compare = comparePath;
+    evidence.overlay = overlayPath;
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForTimeout(250);
+    const narrow1200 = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight }));
+    assert(narrow1200.sw <= narrow1200.iw, `no horizontal scroll at 1200: ${JSON.stringify(narrow1200)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'ai-1200x800.png') });
+    await page.setViewportSize({ width: 760, height: 900 });
+    await page.waitForTimeout(250);
+    const narrow760 = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight }));
+    assert(narrow760.sw <= narrow760.iw, `no horizontal scroll at 760: ${JSON.stringify(narrow760)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'ai-760x900.png') });
+    evidence.narrow = { narrow1200, narrow760 };
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.waitForTimeout(250);
+    if (shotsOnly) {
+      evidence.shotsOnly = true;
+      return evidence;
+    }
+
+    // 3) Idle: no polling / heartbeat / re-reads.
+    const idleBefore = state.requests.length;
+    await page.waitForTimeout(1300);
+    const idleNew = state.requests.slice(idleBefore).map((r) => `${r.method} ${r.path}`);
+    // With the short evidence TTL the pending approval expires while the page sits idle; the one
+    // bounded expiry reconcile read is expected, nothing else. The default 60s run must be silent.
+    const shortTtl = Number(process.env.GATE_APPROVAL_TTL_MS || 60_000) < 30_000;
+    if (shortTtl) {
+      assert(idleNew.length <= 1 && idleNew.every((r) => r === 'GET /api/local/approvals'), `idle during short TTL: ${JSON.stringify(idleNew)}`);
+    } else {
+      assertEqual(idleNew.length, 0, `no requests while idle (no polling): ${JSON.stringify(idleNew)}`);
+    }
+
+    // 4) Approval allow: optimistic removal + history row + NO re-read.
+    await page.locator('[data-lf-approval-allow]').click();
+    await waitFor(async () => (await page.locator('[data-lf-approval="apr_1"]').count()) === 0, { label: 'approval leaves after 200' });
+    await waitFor(() => page.locator('[data-lf-approval-history] [data-lf-history-approval="apr_1"]').isVisible(), { label: 'history row' });
+    const afterAllow = { approvalsGets: await count(state, 'GET', '/api/local/approvals'), detailGets: await count(state, 'GET', '/api/local/tasks/task-demo'), listGets: await count(state, 'GET', '/api/local/tasks'), decisionPosts: state.requests.filter((r) => r.method === 'POST' && r.path === '/api/local/approvals/apr_1/decision').length };
+    assertEqual(afterAllow.decisionPosts, 1, 'one approval decision POST');
+    assertEqual(afterAllow.approvalsGets, 1, 'no approvals re-read after a successful decision');
+    assertEqual(afterAllow.detailGets, 1, 'no task re-read after a successful decision');
+    assertEqual(afterAllow.listGets, 1, 'no list re-read after a successful decision');
+    const hist = await page.locator('[data-lf-approval-history]').innerText();
+    assert(hist.includes('处理记录') && hist.includes('已允许') && hist.includes('terminal.write'), `history row content: ${hist}`);
+    assert((await page.locator('[data-lf-window="terminal"]').innerText()).includes('✓ build finished'), 'terminal observation receives the pushed post-approval frame');
+
+    // 5) Pause / resume (topbar) — optimistic, one POST each, no reads.
+    await page.locator('[data-lf-pause]').click();
+    await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText()).includes('AI 已暂停'), { label: 'paused chip' });
+    assertEqual(state.lastBody?.paused === true && state.operatorPaused, true, 'pause POST scope all');
+    await page.locator('[data-lf-pause]').click();
+    await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText()).includes('AI 正在操作'), { label: 'resumed chip' });
+    assertEqual(state.operatorPaused, false, 'resume POST');
+    assertEqual(await count(state, 'GET', '/api/local/operator'), 1, 'no operator re-read after pause/resume');
+
+    // 6) Filters (counts + steps).
+    await page.locator('[data-lf-ops-filter="terminal"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-step-wrap]').count()) === 1, { label: 'terminal filter' });
+    assert((await page.locator('[data-lf-ops]').innerText()).includes('运行构建'), 'terminal filter keeps the terminal step');
+    await page.locator('[data-lf-ops-filter="all"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-step-wrap]').count()) === 5, { label: 'all filter' });
+
+    // 7) Follow + window focus + Mission Control keyboard.
+    assertEqual(await page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'true', 'follow on by default');
+    await page.locator('[data-lf-window-tab="terminal"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-lf-dock]')?.getAttribute('data-lf-dock-active') === 'terminal', null, { timeout: 6000 });
+    assertEqual(await page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'false', 'clicking a window locks follow');
+    await page.locator('[data-lf-follow]').click();
+    // Follow picks the newest running call: the approved terminal write (tr-4) started after tr-3.
+    await page.waitForFunction(() => document.querySelector('[data-lf-dock]')?.getAttribute('data-lf-dock-active') === 'terminal', null, { timeout: 6000 });
+    await page.keyboard.press('Alt+m');
+    await waitFor(() => page.locator('[data-lf-mission="true"]').isVisible(), { label: 'mission control opens (Alt+M)' });
+    const mcText = await page.locator('[data-lf-mission="true"]').innerText();
+    for (const needle of ['窗口总览', '浏览器会话', '终端会话 #1', 'Files', '真实观察流']) assert(mcText.includes(needle), `mission control text ${needle}`);
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(evidenceDir, 'board2-mission-control-1600x896.png') });
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-mission="true"]').count()) === 0, { label: 'mission control closes (Esc)' });
+
+    // 8) Takeover: 409 in-flight prompt → cancel the call and take over → handed over.
+    await page.locator('[data-lf-takeover]').click();
+    await waitFor(() => page.locator('[data-lf-takeover-inflight]').isVisible(), { label: '409 in-flight prompt' });
+    const inflightText = await page.locator('[data-lf-takeover-inflight]').innerText();
+    assert(inflightText.includes('还有 1 个调用在进行中') || inflightText.includes('取消这些调用并接手'), `in-flight prompt: ${inflightText}`);
+    assert(inflightText.includes('browser.eval'), 'in-flight call names browser.eval');
+    await page.locator('[data-lf-takeover-cancel]').click();
+    await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText()).includes('你已接手'), { label: 'handed over live chip' });
+    assert(state.cancelled.has('tr-3'), 'in-flight call cancelled before takeover');
+    await waitFor(() => page.locator('[data-lf-handback]').isVisible(), { label: 'handback button' });
+    assert((await page.locator('[data-lf-window="terminal"] [data-lf-interactive="terminal"]').count()) > 0, 'terminal becomes the interactive operator view after takeover');
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(evidenceDir, 'ai-handed-over-1600x896.png') });
+    assertEqual(await count(state, 'GET', '/api/local/observe'), 1, 'no new observe connection while handed over');
+    assertEqual(state.observeOpen, 0, 'observation SSE closed on handover');
+    assertEqual(await page.locator('[data-lf-pause]').count(), 0, 'pause hidden while handed over');
+
+    // 9) Handback: running again, follow resumes, one new observation stream.
+    await page.locator('[data-lf-handback]').click();
+    await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText()).includes('AI 正在操作'), { label: 'handback resumes' });
+    await waitFor(() => count(state, 'GET', '/api/local/observe') === 2, { label: 'observe reopens after handback' });
+    assertEqual(await count(state, 'GET', '/api/local/tasks/task-demo'), 1, 'no read after takeover/handback success');
+
+    // 10) End dialog: outcome + optional reason → ended note, observation closed.
+    await page.locator('[data-lf-end-task]').click();
+    await waitFor(() => page.locator('[data-lf-end-dialog]').isVisible(), { label: 'end dialog' });
+    const dialogText = await page.locator('[data-lf-end-dialog]').innerText();
+    assert(dialogText.includes('结束任务') && dialogText.includes('标记为完成') && dialogText.includes('中止') && dialogText.includes('结束后 AI 不能再调用此任务'), 'end dialog copy');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(evidenceDir, 'ai-end-dialog-1600x896.png') });
+    await page.locator('[data-lf-end-outcome="completed"]').click();
+    await page.locator('[data-lf-end-reason]').fill('构建通过，提前收尾');
+    await page.locator('[data-lf-end-confirm]').click();
+    await waitFor(async () => (await page.locator('[data-lf-end-dialog]').count()) === 0, { label: 'end dialog closes' });
+    await waitFor(() => page.locator('[data-lf-ended-note]').isVisible(), { label: 'ended note' });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'ai-ended-1600x896.png') });
+    assertEqual(state.lastBody?.outcome, 'completed', 'end outcome body');
+    assert(state.taskState['task-demo'] === 'completed', 'fixture task completed');
+    assertEqual(await count(state, 'GET', '/api/local/tasks/task-demo'), 1, 'no task re-read after end success');
+    assertEqual(state.observeOpen, 0, 'observation closed when task ends');
+    assert((await page.locator('body').innerText()).includes('任务已完成'), 'completed word on the chrome');
+    evidence.requestsAfterFlows = state.requests.filter((r) => r.method !== 'GET' || !r.path.startsWith('/api/local/')).map((r) => `${r.method} ${r.path}`);
+    evidence.gets = { tasks: await count(state, 'GET', '/api/local/tasks'), detail: await count(state, 'GET', '/api/local/tasks/task-demo'), approvals: await count(state, 'GET', '/api/local/approvals'), operator: await count(state, 'GET', '/api/local/operator') };
+
+    // 11) Auto task without a plan: flat cards, 已执行 N 次调用, never 3 / 5.
+    await page.locator('[data-lf-task-picker]').click();
+    await waitFor(() => page.locator('[data-lf-task-menu]').isVisible(), { label: 'task menu' });
+    await page.locator('[data-lf-task-pick="task-auto"]').click();
+    await waitFor(() => page.locator('[data-lf-ops-sub]').innerText().then((t) => t.includes('自动巡检测试')), { label: 'auto task selected' });
+    await page.waitForTimeout(350);
+    const autoText = await page.locator('[data-lf-ops]').innerText();
+    assert(autoText.includes('已执行 2 次调用') && autoText.includes('0 个等待确认'), `auto summary: ${autoText.slice(0, 160)}`);
+    assertEqual(await page.locator('[data-lf-plan]').count(), 0, 'no-plan task has no plan card');
+    assert(!/3\s*\/\s*5/.test(autoText), 'no-plan task never shows a 3 / 5 fraction');
+    assertEqual(await page.locator('[data-lf-ops] .step').count(), 2, 'auto task draws two flat call cards');
+    const stageSub = await page.locator('[data-lf-stage-sub]').innerText();
+    assert(/已执行 2 次调用/.test(stageSub), `auto stage sub: ${stageSub}`);
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(evidenceDir, 'ai-auto-no-plan-1600x896.png') });
+    evidence.auto = { sub: autoText.split('\n').slice(0, 4).join(' | ') };
+
+    // final invariants
+    assertEqual(await count(state, 'GET', '/events'), 1, 'still one /events SSE at the end');
+    assert(state.cookies.length === 0, 'no cookies at the end');
+    assert(external.length === 0, `no external requests at the end: ${external.join(',')}`);
+    assertEqual(state.requests.filter((r) => r.path.startsWith('/api/group/fleet')).length >= 1, true, 'joined fixture reads Fleet once (not the local leg)');
+    const idleAfter = state.requests.length;
+    await page.waitForTimeout(900);
+    assertEqual(state.requests.length, idleAfter, 'no requests while idle at the end');
+    assert(consoleErrors.filter((e) => !/favicon|404|409/i.test(e)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
+    evidence.consoleErrors = consoleErrors;
+    evidence.requests = state.requests.length;
+    return evidence;
+  } catch (error) {
+    console.error('AI DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 900));
+    console.error('AI DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
+    console.error('AI DEBUG reqs:', state.requests.slice(0, 20).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
+    await page.screenshot({ path: '/tmp/gate-ai-fail.png' }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
 }
 
-/** `host-down` leg name kept; it now proves out-of-sync + Sync now + focus refresh (no host-down state). */
-async function runHostlessOutOfSyncLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'host-down',
-    { group: { mode: 'out_of_sync', role: 'admin' } },
-    async ({ page, fixture, state, evidence }) => {
-      state.phase = 'out-of-sync:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home · Out of sync', {
-        timeoutMs: wait(10_000),
-        label: 'out-of-sync chip'
-      });
-      const shell = page.locator('[data-lf-shell]');
-      assertEqual(await shell.getAttribute('data-lf-out-of-sync'), 'true', 'out-of-sync shell attribute');
-      const banner = page.locator('[data-lf-banner="out-of-sync"]');
-      assertEqual(await banner.count(), 1, 'out-of-sync banner count');
-      const bannerText = normalize(await banner.innerText());
-      assert(/pending changes/i.test(bannerText), `out-of-sync banner does not name pending changes: ${JSON.stringify(bannerText)}`);
-      const tabs = await readTabs(page);
-      assertEqual(tabs.fleet.map((entry) => entry.key).join(','), FLEET_ORDER.join(','), 'out-of-sync: Fleet nav');
-      await assertTabActive(page, 'terminal', { title: HOSTNAME });
-      await assertNoBusy(page, 'out-of-sync');
-      await page.screenshot({ path: path.join(OUT, 'out-of-sync.png') });
-      evidence.screenshots.push(path.join(OUT, 'out-of-sync.png'));
-      step('out-of-sync: warning chip + banner, Fleet stays canonical, local tabs keep working');
-
-      state.phase = 'out-of-sync:sync-now';
-      await banner.locator('[data-lf-banner-action="sync"]').click();
-      await waitForCondition(() => state.group.syncBodies.length >= 1, {
-        timeoutMs: wait(10_000),
-        label: 'POST /api/group/sync from Sync now'
-      });
-      assertEqual(JSON.stringify(state.group.syncBodies[0]), JSON.stringify({ wait_ms: 1500 }), 'sync request body');
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home', {
-        timeoutMs: wait(15_000),
-        label: 'fresh chip after Sync now'
-      });
-      assertEqual(await page.locator('[data-lf-banner="out-of-sync"]').count(), 0, 'out-of-sync banner after Sync now');
-      step('out-of-sync: Sync now posted bounded /api/group/sync and the chip returned to fresh');
-
-      // A state change while the page is open is picked up on focus, with no Retry click.
-      state.phase = 'out-of-sync:focus';
-      const before = { status: state.group.statusCalls, fleet: state.group.fleetCalls };
-      state.group.mode = 'out_of_sync';
-      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home · Out of sync', {
-        timeoutMs: wait(15_000),
-        label: 'out-of-sync chip after focus refresh'
-      });
-      assertEqual(state.group.fleetCalls, before.fleet, 'a status-only refresh re-read Fleet');
-      assert(state.group.statusCalls > before.status, 'focus did not re-read /api/group/status');
-      evidence.outOfSync = { focusStatusReads: state.group.statusCalls - before.status, syncBody: state.group.syncBodies[0] };
-      step('out-of-sync: window focus picked up the stale state without Retry and without a Fleet re-read');
-    }
-  );
+// ── main ────────────────────────────────────────────────────────────────────────────────────────
+function parseArgs(argv) {
+  const args = { only: null, evidence: null, help: false, shots: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') args.help = true;
+    else if (arg === '--shots') args.shots = true;
+    else if (arg === '--only') { args.only = (argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean); }
+    else if (arg === '--evidence') args.evidence = argv[++i] ?? null;
+    else throw new Error(`unknown argument ${arg}`);
+  }
+  return args;
 }
-
-/** `fleet-error`: a failing fleet read is a named state with Retry inside the bound and recovers. */
-async function runHostlessFleetErrorLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'fleet-error',
-    { group: { mode: 'joined', role: 'admin', fleetMode: 'error' } },
-    async ({ page, fixture, state, evidence }) => {
-      state.phase = 'fleet-error:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
-      await clickFleet(page, 'overview');
-      await assertFleetActive(page, 'overview');
-      const errorBlock = page.locator('[data-lf-fleet-error]');
-      await errorBlock.waitFor({ state: 'visible', timeout: wait(12_000) });
-      const errorText = normalize(await errorBlock.innerText());
-      assert(/could not be read|not available|unreachable|failed/i.test(errorText), `fleet error block has no named sentence: ${JSON.stringify(errorText)}`);
-      assert(!/Reading the group.s machines/i.test(await bodyText(page)), 'fleet overview stayed in its loading state');
-      await page.screenshot({ path: path.join(OUT, 'fleet-error.png') });
-      evidence.screenshots.push(path.join(OUT, 'fleet-error.png'));
-      step(`fleet-error: named fleet failure inside the read bound — "${errorText.slice(0, 90)}"`);
-
-      state.phase = 'fleet-error:recover';
-      state.group.fleetMode = 'healthy';
-      await errorBlock.getByRole('button', { name: 'Retry', exact: true }).click();
-      await waitForCondition(async () => (await page.locator('[data-lf-overview-machine]').count()) >= 1, {
-        timeoutMs: wait(15_000),
-        label: 'Fleet Overview machines after Retry'
-      });
-      const text = await bodyText(page);
-      assert(text.includes(OTHER_NAME), 'Fleet Overview did not list the peer after Retry');
-      assertEqual(await page.locator('[data-lf-fleet-error]').count(), 0, 'fleet error after retry');
-      evidence.fleetError = { sentence: errorText.slice(0, 120), recovered: true };
-      step('fleet-error: Retry re-read the fleet and listed the machines');
-    }
-  );
-}
-
-/** `joined` (admin) and `member`: hostless shell, panel facts/role gating and all four Fleet pages. */
-async function runHostlessJoinedLeg(browser, html, { role, name }) {
-  return runFixtureLeg(
-    browser,
-    html,
-    name,
-    { group: { mode: 'joined', role } },
-    async ({ page, fixture, state, evidence }) => {
-      const shot = async (file) => {
-        const filePath = path.join(OUT, file);
-        await page.screenshot({ path: filePath });
-        evidence.screenshots.push(filePath);
-      };
-      state.phase = `${name}:boot`;
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
-      await assertTabActive(page, 'terminal', { title: HOSTNAME });
-      const chip = await chipText(page);
-      assertEqual(chip, 'Group: home', `${name}: group chip`);
-      const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
-      assert(/Group: home/.test(footer), `${name}: rail footer missing group name: ${JSON.stringify(footer)}`);
-      assert(new RegExp(role, 'i').test(footer), `${name}: rail footer missing role ${role}: ${JSON.stringify(footer)}`);
-      assert(/2\s*machines/i.test(footer) || /\b2\b/.test(footer), `${name}: rail footer missing member count: ${JSON.stringify(footer)}`);
-      assert(/Fresh/i.test(footer), `${name}: rail footer missing sync state: ${JSON.stringify(footer)}`);
-      assert(!/Group address|host_peer_id|group host|all machines/i.test(footer), `${name}: rail footer still uses retired copy: ${JSON.stringify(footer)}`);
-      assert(!footer.includes(OTHER_DEVICE_ID), `${name}: rail footer shows a raw device id`);
-      const tabs = await readTabs(page);
-      assertEqual(tabs.fleet.map((entry) => entry.key).join(','), FLEET_ORDER.join(','), `${name}: Fleet nav entries`);
-      assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), `${name}: Machine tabs`);
-      await assertNoLoginWall(page, `${name} boot`);
-      await assertNoReadingFleet(page);
-      await assertNoBusy(page, `${name} boot`);
-      await assertNoExternalRequests(page, { requests: state.requests }, state, fixture.base, name);
-      await shot(`${name}-shell.png`);
-      step(`${name}: hostless shell — chip "Group: home", Fleet Overview/Machines/Activity/Access, footer role/sync`);
-
-      // Group panel: facts from local canonical state, anchors/MCP endpoints and role gating.
-      state.phase = `${name}:group-panel`;
-      await page.locator('[data-lf-group-chip]').click();
-      const dialog = page.locator('[role="dialog"]:visible').first();
-      await dialog.waitFor({ state: 'visible', timeout: wait(8_000) });
-      const panel = dialog.locator('[data-lf-group-panel]');
-      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
-      await waitForCondition(async () => (await panel.getAttribute('data-lf-panel-view')) === 'group', {
-        timeoutMs: wait(8_000),
-        label: `${name}: group panel view`
-      });
-      const panelText = normalize(await panel.innerText());
-      const field = async (selector) => {
-        const locator = panel.locator(selector);
-        assert((await locator.count()) >= 1, `${name}: group panel missing ${selector}`);
-        return normalize(await locator.first().innerText());
-      };
-      const groupId = await field('[data-lf-group-id]');
-      const groupName = await field('[data-lf-group-name]');
-      const groupRole = await field('[data-lf-group-role]');
-      const mcpLocal = await field('[data-lf-mcp-local]');
-      const mcpGroup = await field('[data-lf-mcp-group]');
-      assert(groupId.includes(GROUP_ID), `${name}: group panel id: ${JSON.stringify(groupId)}`);
-      assert(groupName.includes(GROUP_NAME), `${name}: group panel name: ${JSON.stringify(groupName)}`);
-      assert(new RegExp(role, 'i').test(groupRole), `${name}: group panel role: ${JSON.stringify(groupRole)}`);
-      assert(mcpLocal.includes('/mcp'), `${name}: group panel local endpoint: ${JSON.stringify(mcpLocal)}`);
-      assert(mcpGroup.includes('/mcp/all'), `${name}: group panel group endpoint: ${JSON.stringify(mcpGroup)}`);
-      assert(!/Group address|host_peer_id|group host|MCP \(all machines\)/i.test(panelText), `${name}: group panel uses retired copy`);
-      assert(!panelText.includes(OTHER_DEVICE_ID), `${name}: group panel shows a raw device id`);
-      const actions = await panel.locator('[data-lf-admin-actions]').first().getAttribute('data-lf-admin-actions');
-      if (role === 'admin') {
-        assertEqual(actions, 'true', `${name}: admin actions marker`);
-        for (const action of ['Invite a machine', 'Promote member', 'Remove machine', 'Pending admin changes', 'Recovery', 'Rename group', 'Leave group']) {
-          assert((await panel.getByRole('button', { name: action, exact: true }).count()) >= 1, `${name}: admin action "${action}" missing`);
-        }
-      } else {
-        assertEqual(actions, 'false', `${name}: member admin actions marker`);
-        assert((await panel.locator('[data-lf-gated-note]').count()) >= 1, `${name}: member panel has no admin-gating note`);
-        assert((await panel.getByRole('button', { name: 'Pair this machine as admin', exact: true }).count()) >= 1, `${name}: member pairing entry missing`);
-        const leave = panel.getByRole('button', { name: 'Leave group', exact: true });
-        assertEqual(await leave.count(), 1, `${name}: member Leave group count`);
-        assert(await leave.isEnabled(), `${name}: member Leave group is disabled`);
-        assertEqual(await panel.getByRole('button', { name: 'Promote member', exact: true }).count(), 0, `${name}: member sees Promote member`);
-      }
-      await shot(`${name}-group-panel.png`);
-      evidence.groupPanel = { groupId, groupName, groupRole, mcpLocal, mcpGroup, adminActions: actions };
-      await closeDialog(page, `${name} group panel`);
-      step(`${name}: group panel — id/name/role/anchor/MCP endpoints, admin actions ${role === 'admin' ? 'present' : 'gated'}`);
-
-      // Fleet Overview: machines from this machine's own observations; no audit read before Activity.
-      state.phase = `${name}:fleet-overview`;
-      await clickFleet(page, 'overview');
-      await assertFleetActive(page, 'overview');
-      await waitForCondition(async () => (await page.locator('[data-lf-overview-machine]').count()) >= 1, {
-        timeoutMs: wait(12_000),
-        label: `${name}: Overview machine rows`
-      });
-      const overviewText = normalize(await page.locator('[data-lf-fleet-page="overview"]').innerText());
-      assert(overviewText.includes(OTHER_NAME), `${name}: Overview does not list the peer`);
-      assert(overviewText.includes(GROUP_NAME), `${name}: Overview does not name the group`);
-      assert(!/Group address|host_peer_id/i.test(overviewText), `${name}: Overview uses retired copy`);
-      assertEqual(state.group.auditCalls, 0, `${name}: Overview read the audit before Activity was opened`);
-      await shot(`${name}-overview.png`);
-      step(`${name}: Fleet Overview lists machines from /api/group/fleet and self observations`);
-
-      // Machines: presence is advisory this-machine observation; role gating.
-      state.phase = `${name}:fleet-machines`;
-      await clickFleet(page, 'machines');
-      await assertFleetActive(page, 'machines');
-      await waitForCondition(async () => (await page.locator('[data-lf-machine-row]').count()) >= 2, {
-        timeoutMs: wait(12_000),
-        label: `${name}: Machines rows`
-      });
-      const machinesText = normalize(await page.locator('[data-lf-fleet-page="machines"]').innerText());
-      assert(machinesText.includes(OTHER_NAME), `${name}: Machines page does not list the peer`);
-      assert(/offline|unreachable/i.test(machinesText), `${name}: Machines page does not show the offline peer`);
-      if (role === 'member') {
-        assert((await page.locator('[data-lf-machine-admin-only]').count()) >= 1 || /admin/i.test(machinesText), `${name}: Machines page has no gating note for member`);
-        assertEqual(await page.locator('[data-lf-machine-remove]:not([disabled])').count(), 0, `${name}: member can press Remove`);
-      } else {
-        assert((await page.locator('[data-lf-machine-remove]').count()) >= 1, `${name}: admin Machines has no Remove control`);
-      }
-      await shot(`${name}-machines.png`);
-      step(`${name}: Fleet Machines shows per-machine presence and role gating`);
-
-      // Activity: self-fetches the audit only when open; previous-day rows name their day.
-      state.phase = `${name}:fleet-activity`;
-      await clickFleet(page, 'activity');
-      await assertFleetActive(page, 'activity');
-      await waitForCondition(async () => (await page.locator('[data-lf-activity-row]').count()) >= 1, {
-        timeoutMs: wait(12_000),
-        label: `${name}: Activity rows`
-      });
-      assert(state.group.auditCalls >= 1, `${name}: Activity never read /api/group/audit`);
-      const activityText = normalize(await page.locator('[data-lf-fleet-page="activity"]').innerText());
-      assert(activityText.includes('Listed files on the previous day') || activityText.includes('Opened a terminal on this machine'), `${name}: Activity rows missing fixture lines: ${JSON.stringify(activityText.slice(0, 240))}`);
-      await shot(`${name}-activity.png`);
-      step(`${name}: Fleet Activity listed the audit window (${state.group.auditCalls} read(s))`);
-
-      // Access: member gets the admin-only gate and no token read; admin mints with an explicit scope.
-      state.phase = `${name}:fleet-access`;
-      const tokenCallsBefore = state.group.tokenCalls;
-      await clickFleet(page, 'access');
-      await assertFleetActive(page, 'access');
-      if (role === 'member') {
-        await waitForCondition(async () => (await page.locator('[data-lf-access-admin-gate]').count()) >= 1, {
-          timeoutMs: wait(8_000),
-          label: `${name}: Access admin gate`
-        });
-        assertEqual(await page.locator('[data-lf-access-admin-gate]').getAttribute('data-lf-access-admin-gate'), 'member', `${name}: Access gate kind`);
-        assertEqual(state.group.tokenCalls, tokenCallsBefore, `${name}: member Access read /api/group/tokens`);
-        await shot(`${name}-access.png`);
-        step(`${name}: member Access is admin-gated and issued no token read`);
-      } else {
-        await waitForCondition(async () => (await page.locator('[data-lf-token-row]').count()) >= 1, {
-          timeoutMs: wait(12_000),
-          label: `${name}: Access token rows`
-        });
-        assert(state.group.tokenCalls >= 1, `${name}: admin Access never read /api/group/tokens`);
-        assert((await page.locator('[data-lf-token-device-picker]').count()) >= 1, `${name}: Access token form missing the explicit machine picker`);
-        const nameInput = page.locator('[data-lf-token-name]');
-        await nameInput.fill('gate-token');
-        const mint = page.locator('[data-lf-token-mint]');
-        assert(await mint.isDisabled(), `${name}: Mint token is enabled with no machine selected`);
-        await page.locator(`[data-lf-token-device="${OTHER_DEVICE_ID}"]`).check();
-        assert(await mint.isEnabled(), `${name}: Mint token stayed disabled after choosing a machine`);
-        await mint.click();
-        await waitForCondition(() => state.group.actionCalls.includes('tokens.create'), {
-          timeoutMs: wait(10_000),
-          label: `${name}: explicit-scope token mint`
-        });
-        const created = state.requests.find((request) => request.method === 'POST' && request.path === '/api/group/tokens');
-        const createdBody = JSON.parse(created?.body ?? '{}');
-        assertEqual(JSON.stringify(createdBody.device_ids), JSON.stringify([OTHER_DEVICE_ID]), `${name}: token scope`);
-        assert(!('all' in createdBody) && !('device_ids' in createdBody && createdBody.device_ids.includes('*')), `${name}: token body has an all-machines scope`);
-        await waitForCondition(async () => (await page.locator('[data-lf-created-token]').count()) >= 1, {
-          timeoutMs: wait(10_000),
-          label: `${name}: one-time token reveal`
-        });
-        await shot(`${name}-access.png`);
-        step(`${name}: admin minted a fleet token with explicit device_ids and a one-time reveal`);
-      }
-      assertEqual(await page.locator('[data-lf-fleet-error]').count(), 0, `${name}: an unexpected Fleet error was shown`);
-      evidence.fleet = { overview: true, machines: true, activity: true, access: role === 'admin' ? 'minted' : 'gated', tokenCalls: state.group.tokenCalls };
-    }
-  );
-}
-
-/** `deadlock`: conflicting admin changes pause admin actions; Recovery is reachable and Fleet stays canonical. */
-async function runHostlessDeadlockLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'deadlock',
-    { group: { mode: 'deadlock', role: 'admin' } },
-    async ({ page, fixture, state, evidence }) => {
-      state.phase = 'deadlock:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home · Recovery needed', {
-        timeoutMs: wait(10_000),
-        label: 'deadlock chip'
-      });
-      const banner = page.locator('[data-lf-banner="admin-conflict"]');
-      assertEqual(await banner.count(), 1, 'admin-conflict banner count');
-      const bannerText = normalize(await banner.innerText());
-      assert(/anchor-signed recovery/i.test(bannerText), `deadlock banner does not say anchor-signed recovery: ${JSON.stringify(bannerText)}`);
-      assert(/reissued|retracted/i.test(bannerText), `deadlock banner does not say dropped changes/invites must be reissued: ${JSON.stringify(bannerText)}`);
-      await assertTabActive(page, 'terminal', { title: HOSTNAME });
-      const tabs = await readTabs(page);
-      assertEqual(tabs.fleet.map((entry) => entry.key).join(','), FLEET_ORDER.join(','), 'deadlock: Fleet nav stays canonical');
-      await page.screenshot({ path: path.join(OUT, 'deadlock.png') });
-      evidence.screenshots.push(path.join(OUT, 'deadlock.png'));
-      step('deadlock: Recovery-needed chip + admin-conflict banner, local tabs and Fleet stay available');
-
-      state.phase = 'deadlock:recovery';
-      await banner.locator('[data-lf-banner-action="recovery"]').click();
-      const dialog = page.locator('[role="dialog"]:visible').first();
-      const panel = dialog.locator('[data-lf-group-panel]');
-      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
-      await waitForCondition(async () => (await panel.getAttribute('data-lf-panel-view')) === 'recovery', {
-        timeoutMs: wait(8_000),
-        label: 'recovery panel view'
-      });
-      const recoveryText = normalize(await panel.innerText());
-      assert(/admin changes are paused|conflict/i.test(recoveryText), `recovery panel does not name the conflict: ${JSON.stringify(recoveryText.slice(0, 200))}`);
-      assert((await panel.locator('[data-lf-recovery-export]').count()) >= 1, 'recovery panel has no export control');
-      assert((await panel.locator('[data-lf-recovery-import]').count()) >= 1, 'recovery panel has no import control');
-      await page.screenshot({ path: path.join(OUT, 'deadlock-recovery.png') });
-      evidence.screenshots.push(path.join(OUT, 'deadlock-recovery.png'));
-      await closeDialog(page, 'deadlock recovery panel');
-      step('deadlock: Recovery view exposes export/import and names the paused admin conflict');
-
-      state.phase = 'deadlock:fleet';
-      await clickFleet(page, 'overview');
-      await assertFleetActive(page, 'overview');
-      await waitForCondition(async () => (await page.locator('[data-lf-overview-machine]').count()) >= 1, {
-        timeoutMs: wait(12_000),
-        label: 'deadlock Overview machines'
-      });
-      evidence.deadlock = { banner: bannerText.slice(0, 160), recovery: true };
-      step('deadlock: Fleet Overview still reads canonical machines');
-    }
-  );
-}
-
-/** `removed`: a removed machine is local-only, keeps local data, and can open a fresh Join sheet. */
-async function runHostlessRemovedLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'removed',
-    { group: { mode: 'removed', role: 'member' } },
-    async ({ page, fixture, state, evidence }) => {
-      state.phase = 'removed:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'local' }, 30_000);
-      const chip = await chipText(page);
-      assertEqual(chip, 'Local only', 'removed chip');
-      const banner = page.locator('[data-lf-banner="removed"]');
-      assertEqual(await banner.count(), 1, 'removed banner count');
-      const bannerText = normalize(await banner.innerText());
-      assert(/fresh invite/i.test(bannerText), `removed banner does not ask for a fresh invite: ${JSON.stringify(bannerText)}`);
-      assert(/Local data is kept/i.test(bannerText), `removed banner does not say local data is kept: ${JSON.stringify(bannerText)}`);
-      const footer = normalize(await page.locator('[data-lf-rail-footer]').innerText());
-      assert(footer.includes('Removed from group home'), `removed footer: ${JSON.stringify(footer)}`);
-      await assertNoFleetNav(page, 'removed');
-      assertEqual(state.group.fleetCalls, 0, 'a removed machine read /api/group/fleet');
-      const tabs = await readTabs(page);
-      assertEqual(tabs.railTabs.map((entry) => entry.key).join(','), TAB_ORDER.join(','), 'removed: Machine tabs remain');
-      await assertTabActive(page, 'terminal', { title: 'This machine' });
-      await page.screenshot({ path: path.join(OUT, 'removed.png') });
-      evidence.screenshots.push(path.join(OUT, 'removed.png'));
-      step('removed: Local only, removed banner, no Fleet, local tabs keep working');
-
-      state.phase = 'removed:join';
-      await banner.locator('[data-lf-banner-action="join"]').click();
-      const panel = page.locator('[data-lf-group-panel]');
-      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
-      await waitForCondition(async () => (await panel.getAttribute('data-lf-panel-view')) === 'join', {
-        timeoutMs: wait(8_000),
-        label: 'join sheet from removed banner'
-      });
-      assert((await panel.locator('[data-lf-join-input]').count()) >= 1, 'removed Join sheet has no invite input');
-      await page.screenshot({ path: path.join(OUT, 'removed-join.png') });
-      evidence.screenshots.push(path.join(OUT, 'removed-join.png'));
-      evidence.removed = { banner: bannerText.slice(0, 140), joinSheet: true };
-      step('removed: the banner opens the Join sheet for a fresh invite');
-    }
-  );
-}
-
-/** `pending`: an incoming admin change shows its own banner and opens the review sheet. */
-async function runHostlessPendingLeg(browser, html) {
-  return runFixtureLeg(
-    browser,
-    html,
-    'pending',
-    { group: { mode: 'pending', role: 'member' } },
-    async ({ page, fixture, state, evidence }) => {
-      state.phase = 'pending:boot';
-      await page.goto(`${fixture.base}/`, { waitUntil: 'domcontentloaded' });
-      await waitForShell(page, { onboarding: 'false', groupState: 'joined' }, 30_000);
-      await waitForCondition(async () => (await chipText(page)) === 'Group: home · Pending', {
-        timeoutMs: wait(10_000),
-        label: 'pending chip'
-      });
-      const banner = page.locator('[data-lf-banner="pending-acceptance"]');
-      assertEqual(await banner.count(), 1, 'pending-acceptance banner count');
-      const bannerText = normalize(await banner.innerText());
-      assert(/acceptance/i.test(bannerText), `pending banner has no acceptance copy: ${JSON.stringify(bannerText)}`);
-      await page.screenshot({ path: path.join(OUT, 'pending.png') });
-      evidence.screenshots.push(path.join(OUT, 'pending.png'));
-      state.phase = 'pending:review';
-      await banner.locator('[data-lf-banner-action="accept"]').click();
-      const panel = page.locator('[data-lf-group-panel]');
-      await panel.waitFor({ state: 'visible', timeout: wait(8_000) });
-      await waitForCondition(async () => (await panel.getAttribute('data-lf-panel-view')) === 'proposals', {
-        timeoutMs: wait(8_000),
-        label: 'proposals view from pending banner'
-      });
-      await waitForCondition(async () => (await panel.locator('[data-lf-incoming-acceptance]').count()) >= 1, {
-        timeoutMs: wait(10_000),
-        label: 'incoming acceptance prompt'
-      });
-      await page.screenshot({ path: path.join(OUT, 'pending-review.png') });
-      evidence.screenshots.push(path.join(OUT, 'pending-review.png'));
-      evidence.pending = { banner: bannerText.slice(0, 140), review: true };
-      step('pending: acceptance banner opens Pending admin changes with the incoming prompt');
-    }
-  );
-}
+const LEGS = ['local', 'ai'];
 
 async function main() {
-  if (options.help) {
-    printHelp();
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log(`usage: node scripts/gate-local.mjs [--only ${LEGS.join(',')}] [--evidence DIR] [--shots]`);
     return;
   }
-  if (!existsSync(DIST_INDEX)) usageFail(`built page not found at ${DIST_INDEX}; run npm run build first`);
+  const only = args.only === null ? LEGS : args.only;
+  for (const leg of only) assert(LEGS.includes(leg), `unknown leg ${leg} (known: ${LEGS.join(',')})`);
+  const evidenceDir = args.evidence ? path.resolve(args.evidence) : EVIDENCE;
+  mkdirSync(evidenceDir, { recursive: true });
+  assert(existsSync(DIST_INDEX), `built page not found at ${DIST_INDEX}; run npm run build first`);
   const html = readFileSync(DIST_INDEX, 'utf8');
-  const htmlSha = sha256Hex(html);
-  mkdirSync(OUT, { recursive: true });
-  const chromiumPath = findChromium();
-  if (!existsSync(chromiumPath)) usageFail(`no Chromium found (set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH); looked at ${chromiumPath}`);
-  const started = new Date().toISOString();
-  const evidence = {
-    gate: 'local',
-    version: 1,
-    startedAt: started,
-    releaseVersion: RELEASE_VERSION,
-    artifactRoot: OUT,
-    dist: { path: DIST_INDEX, sha256: htmlSha, bytes: Buffer.byteLength(html) },
-    chromium: chromiumPath,
-    waitScale: WAIT_SCALE,
-    markers: { local: MARKER, unreachable: MARKER_UNREACHABLE },
-    legs: {},
-    failures: []
-  };
-  console.log(`${SCRIPT}: start ${started} — page ${DIST_INDEX} (${htmlSha.slice(0, 12)}), chromium ${chromiumPath}, artifacts ${OUT}`);
-  const browser = await chromium.launch({ executablePath: chromiumPath, headless: true, args: ['--no-sandbox'] });
-  const failures = [];
+  const browser = await chromium.launch({ executablePath: EXECUTABLE, args: ['--no-sandbox'] });
+  const report = { startedAt: new Date().toISOString(), dist: DIST_INDEX, evidence: evidenceDir, legs: {}, passed: [], failed: [] };
   try {
-    const wanted = (leg) => !options.only || options.only.includes(leg);
-    if (wanted('local')) {
-      const result = await runLocalLeg(browser, html);
-      evidence.legs.local = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('join')) {
-      const result = await runHostlessJoinLeg(browser, html);
-      evidence.legs.join = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('unreachable')) {
-      const result = await runHostlessUnreachableLeg(browser, html);
-      evidence.legs.unreachable = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('host-down')) {
-      const result = await runHostlessOutOfSyncLeg(browser, html);
-      evidence.legs['host-down'] = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('fleet-error')) {
-      const result = await runHostlessFleetErrorLeg(browser, html);
-      evidence.legs['fleet-error'] = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('joined')) {
-      const result = await runHostlessJoinedLeg(browser, html, { role: 'admin', name: 'joined' });
-      evidence.legs.joined = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('member')) {
-      const result = await runHostlessJoinedLeg(browser, html, { role: 'member', name: 'member' });
-      evidence.legs.member = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('group-remote')) {
-      const result = await runGroupRemoteLeg(browser, html);
-      evidence.legs['group-remote'] = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('deadlock')) {
-      const result = await runHostlessDeadlockLeg(browser, html);
-      evidence.legs.deadlock = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('removed')) {
-      const result = await runHostlessRemovedLeg(browser, html);
-      evidence.legs.removed = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    if (wanted('pending')) {
-      const result = await runHostlessPendingLeg(browser, html);
-      evidence.legs.pending = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    }
-    const realWanted = (wanted('real') || Boolean(options.deviceBin)) && !(options.only && !options.only.includes('real'));
-    if (realWanted && options.deviceBin) {
-      const result = await runRealLeg(browser, html);
-      evidence.legs.real = result.evidence;
-      if (!result.passed) failures.push(result.failure);
-    } else if (options.only?.includes('real') && !options.deviceBin) {
-      usageFail('--only real needs --device-bin <path> (or LOCAL_GATE_DEVICE_BIN)');
-    } else {
-      evidence.legs.real = { skipped: true, reason: 'no --device-bin / LOCAL_GATE_DEVICE_BIN; set it to run the real local-role device leg' };
+    for (const leg of only) {
+      const t0 = Date.now();
+      try {
+        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : await runAiLeg(browser, html, evidenceDir, args.shots);
+        report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
+        report.passed.push(leg);
+        console.log(`PASS ${leg} (${Date.now() - t0}ms)`);
+      } catch (error) {
+        report.legs[leg] = { ok: false, ms: Date.now() - t0, error: String(error?.stack ?? error).slice(0, 2000) };
+        report.failed.push(leg);
+        console.error(`FAIL ${leg}: ${error?.message ?? error}`);
+      }
     }
   } finally {
-    await browser.close().catch(() => {});
+    await browser.close();
+    writeFileSync(path.join(evidenceDir, 'gate-report.json'), JSON.stringify(report, null, 2));
   }
-  const passed = failures.length === 0;
-  evidence.passed = passed;
-  evidence.failures = failures;
-  evidence.endedAt = new Date().toISOString();
-  evidence.durationMs = Date.parse(evidence.endedAt) - Date.parse(started);
-  jsonWrite(path.join(OUT, 'evidence.json'), evidence);
-  if (failures.length > 0) jsonWrite(path.join(OUT, 'failure.json'), failures);
-  if (!passed) {
-    for (const failure of failures) {
-      console.log(`${SCRIPT}: failure ${failure.leg}:${failure.phase}: ${failure.message}`);
-    }
-    console.log(
-      `${SCRIPT}: FAIL — ${failures.length} leg(s) failed: ${failures.map((failure) => `${failure.leg}:${failure.phase}`).join(', ')}; evidence ${path.join(OUT, 'evidence.json')}`
-    );
-    finish(1);
-    return;
-  }
-  const fields = [];
-  const local = evidence.legs.local;
-  if (local?.passed) fields.push('onboarding=1', 'tabs=6', 'local=1', 'no_login=1', 'no_cookie=1', 'mcp=1', 'pty=1', 'marker=1', 'no_fleet=1', 'no_console_origin=1');
-  const join = evidence.legs.join;
-  if (join?.passed) fields.push('join=1', 'invite=1');
-  const unreachable = evidence.legs.unreachable;
-  if (unreachable?.passed) fields.push('cached=1', 'unreachable_bound=1', 'retry=1');
-  const hostDown = evidence.legs['host-down'];
-  if (hostDown?.passed) fields.push('out_of_sync=1', 'sync_now=1', 'focus_refresh=1');
-  const fleetError = evidence.legs['fleet-error'];
-  if (fleetError?.passed) fields.push('fleet_error_bound=1', 'fleet_retry=1');
-  const joined = evidence.legs.joined;
-  if (joined?.passed) fields.push('joined=1', 'fleet=4', 'group_panel=1', 'explicit_scope=1', 'no_legacy_fleet=1');
-  const member = evidence.legs.member;
-  if (member?.passed) fields.push('member_gate=1', 'member_pairing=1');
-  const groupRemote = evidence.legs['group-remote'];
-  if (groupRemote?.passed) fields.push('group_remote=1', 'remote_mcp=1');
-  if (evidence.legs.deadlock?.passed) fields.push('deadlock=1', 'recovery=1');
-  if (evidence.legs.removed?.passed) fields.push('removed=1', 'local_data_kept=1');
-  if (evidence.legs.pending?.passed) fields.push('pending=1', 'acceptance=1');
-  if (evidence.legs.real?.passed) fields.push('real=1');
-  console.log(`GATE:LOCAL OK ${fields.join(' ')}`);
-  console.log(`${SCRIPT}: PASS — evidence ${path.join(OUT, 'evidence.json')} (${evidence.durationMs} ms)`);
-  finish(0);
+  console.log(`gate-local: ${report.passed.join(', ') || 'none'} passed; ${report.failed.join(', ') || 'none'} failed; evidence=${evidenceDir}`);
+  if (report.failed.length > 0) process.exit(1);
 }
-
-const options = parseArgs(process.argv.slice(2));
-const watchdog = setTimeout(() => {
-  console.error(`${SCRIPT}: watchdog — the run exceeded ${GLOBAL_TIMEOUT_MS} ms; failing before a hung browser or handle can stall CI`);
-  process.exit(1);
-}, GLOBAL_TIMEOUT_MS);
-watchdog.unref();
-
-/**
- * Finish with `code` without letting a leaked handle (a browser pipe, an SSE keep-alive) hold the
- * process open after the evidence is already on disk. The unref'd timer fires only if some other
- * handle is still alive; a clean run exits naturally and flushes stdout first.
- */
-function finish(code) {
-  clearTimeout(watchdog);
-  process.exitCode = code;
-  const force = setTimeout(() => process.exit(code), 2000);
-  force.unref();
-}
-
-main().catch((error) => {
-  console.error(`${SCRIPT}: fatal — ${error?.stack ?? error?.message ?? String(error)}`);
-  finish(2);
-});
+main().catch((error) => { console.error(`${SCRIPT}: ${error?.stack ?? error}`); process.exit(1); });

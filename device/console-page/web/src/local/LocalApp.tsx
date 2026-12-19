@@ -34,15 +34,12 @@ import {
   writeSelectedTaskId,
   DEFAULT_LOCAL_HASH,
   FLEET_PAGE_LABELS,
-  LOCAL_TABS,
-  LOCAL_TAB_LABELS,
   machineKey,
   readCachedHostlessStatus,
   readOnboarded,
   writeCachedHostlessStatus
 } from "../localRoutes";
 import type { LocalRoute, LocalTab } from "../localRoutes";
-import logoUrl from "../logo.svg";
 import {
   deriveGroupView,
   emptyHostlessStatus,
@@ -76,23 +73,12 @@ import { SystemPage } from "../SystemPage";
 import { TerminalWorkspace } from "../TerminalWorkspace";
 import { ToolsTab } from "../ToolsTab";
 import type { Grant } from "../terminal";
-import {
-  FleetPage,
-  LocalAccess,
-  LocalActivity,
-  LocalMachines,
-  LocalOverview,
-  roleLabel
-} from "./LocalFleet";
+import { cancelCall, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
+import { FleetPage, LocalAccess, LocalActivity, LocalMachines, LocalOverview, roleLabel } from "./LocalFleet";
 import { LocalGroupPanel, LocalOnboarding, type PanelView } from "./LocalGroup";
-import { AiOpsSidebar } from "./AiOpsSidebar";
-import { WindowStage } from "./WindowStage";
-import { PauseIcon, PlayIcon } from "./aiIcons";
 import { AI_COPY, aiErrorSentence } from "./localAiCopy";
 import {
   aiDefaultWindow,
-  aiElapsedClock,
-  aiElapsedMs,
   aiFollowTarget,
   aiLiveStatus,
   aiMergeApprovals,
@@ -101,16 +87,21 @@ import {
   aiMergeTaskRead,
   aiMergeTaskReadUnderEvents,
   aiPendingApprovals,
+  aiRecentTasks,
   aiTaskView,
   aiTasksNewestFirst,
   aiTaskWindows,
-  aiWindowForTab,
   aiWindowTab,
+  type AiApproval,
+  type AiInflightCall,
+  type AiTask,
   type AiWindowKind
 } from "./localAiModel";
 import { useLocalFeed } from "./localFeed";
+import { observeWanted, useTaskObserve } from "./useTaskObserve";
+import { DWorkbench, type DDecisionError, type DWorkbenchProps } from "./DWorkbench";
 import "./local.css";
-import "./ai.css";
+import "./d.css";
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
@@ -122,21 +113,6 @@ const defaultFetch: FetchLike = (input, init) => fetch(input, init);
  */
 export const GROUP_STATUS_REFRESH_MS = 20_000;
 
-const RAIL_ICONS: Record<LocalTab | "overview" | "machines" | "activity" | "access", string> = {
-  terminal: "M4 5h16v14H4zM7.5 9l3 3-3 3M12.5 15h4",
-  screen: "M3 4.5h18v11H3zM8 19.5h8M12 15.5v4",
-  files: "M3 6.5h6.5l2 2H21v10H3z",
-  runs: "M4 6h16M4 12h16M4 18h10",
-  tools: "M14.5 6.5a3.5 3.5 0 0 0-4.7 4.4L4 16.7 7.3 20l5.8-5.8a3.5 3.5 0 0 0 4.4-4.7l-2.2 2.2-2.3-2.3 2.2-2.2z",
-  machine: "M4 5h16v10H4zM8 19h8M12 15v4",
-  overview: "M4 10.5 12 4l8 6.5V20H4v-9.5ZM9.5 20v-5.5h5V20",
-  machines: "M3 4.5h13v10H3zM7 19h5M9.5 14.5V19M19 8h2v12h-6v-2",
-  activity: "M3 12h4l2.5-6 4 12 2.5-6h5",
-  access: "M9 10V7a3 3 0 0 1 6 0v3M6 10h12v10H6zM12 14v2"
-};
-
-const FLEET_ORDER = ["overview", "machines", "activity", "access"] as const;
-
 type MachineOption = {
   key: string;
   id: string;
@@ -147,14 +123,6 @@ type MachineOption = {
   remote: boolean;
 };
 
-function RailIcon({ path }: { path: string }) {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={path} />
-    </svg>
-  );
-}
-
 function initialHash(): string {
   const direct = typeof window === "undefined" ? "" : window.location.hash;
   if (resolveHash(direct, { joined: true }).canonical !== null) return direct === "" ? DEFAULT_LOCAL_HASH : direct;
@@ -162,38 +130,6 @@ function initialHash(): string {
   if (remembered !== null && resolveHash(remembered, { joined: true }).canonical !== null) return remembered;
   return DEFAULT_LOCAL_HASH;
 }
-
-function surfacePlainSentence(groupName: string | null, remote: boolean, readFailed: boolean): string {
-  if (groupName === null) {
-    if (readFailed) {
-      return "This machine's group state could not be read right now. Local tabs keep working; Retry from the banner.";
-    }
-    return remote
-      ? "A group machine; its group facts are not known right now, so its tabs may fail until the group state is read."
-      : "Works directly on this machine with no group and no sign-in. Full six tabs are local.";
-  }
-  if (readFailed) {
-    return `This machine belongs to group "${groupName}", but its group state could not be read right now. Local tabs keep working; cached facts stay in the group panel.`;
-  }
-  if (remote) {
-    return `A machine in group "${groupName}", reached directly from this machine over the group's mesh session. Local tabs stay available.`;
-  }
-  return `Same page, same origin: machine tabs always work; Fleet appears because this machine belongs to group "${groupName}".`;
-}
-
-/** The chip/pill dot class for a hostless tone. */
-function dotClass(tone: "ok" | "warn" | "neutral"): string {
-  return tone === "ok" ? "lf-dot lf-dot-ok" : tone === "warn" ? "lf-dot lf-dot-warn" : "lf-dot lf-dot-neutral";
-}
-
-const BANNER_ACTION_LABEL: Record<string, string> = {
-  retry: "Retry",
-  sync: "Sync now",
-  recovery: "Open recovery",
-  accept: "Review",
-  join: "Join a group",
-  create: "Create a group"
-};
 
 export function LocalApp({
   session,
@@ -240,12 +176,10 @@ export function LocalApp({
   const [screenView, setScreenView] = useState<"desktop" | "browser">("desktop");
   const [openTool, setOpenTool] = useState<string | null>(null);
   const [fleetRead, setFleetRead] = useState<HostlessRead<HostlessFleet> | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [pendingFleetNavigation, setPendingFleetNavigation] = useState(false);
   const statusFlight = useRef<Promise<GroupStatusModelRead> | null>(null);
   const mountedRef = useRef(true);
   const fleetSeq = useRef(0);
-  const menuSummaryRef = useRef<HTMLElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
 
   const view: GroupView = useMemo(
@@ -565,13 +499,24 @@ export function LocalApp({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(() => readSelectedTaskId());
   const [tasksRead, setTasksRead] = useState<{ state: "connecting" | "ok" | "failed" }>({ state: "connecting" });
   const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
-  const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<DDecisionError | null>(null);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [opsOpen, setOpsOpen] = useState(true);
   const [follow, setFollow] = useState(true);
   const [lockedWindow, setLockedWindow] = useState<AiWindowKind | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [missionOpen, setMissionOpen] = useState(false);
+  const [endDialogOpen, setEndDialogOpen] = useState(false);
+  const [endBusy, setEndBusy] = useState(false);
+  const [endError, setEndError] = useState<string | null>(null);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
+  const [takeoverError, setTakeoverError] = useState<string | null>(null);
+  const [inflightCalls, setInflightCalls] = useState<AiInflightCall[]>([]);
+  const [handbackBusy, setHandbackBusy] = useState(false);
+  const [handbackError, setHandbackError] = useState<string | null>(null);
+  const [cancellingTrace, setCancellingTrace] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<{ trace: string; text: string } | null>(null);
   const tasksSeq = useRef(0);
   const taskDetailSeq = useRef(0);
   const approvalsSeq = useRef(0);
@@ -694,56 +639,95 @@ export function LocalApp({
   }, []);
 
   const onDecide = useCallback(
-    async (approvalId: string, decision: "allow_once" | "deny") => {
+    async (approval: AiApproval, decision: "allow_once" | "deny") => {
       if (decidingApprovalId !== null) return;
-      setDecidingApprovalId(approvalId);
+      setDecidingApprovalId(approval.approvalId);
       setDecisionError(null);
-      const result = await decideApproval(approvalId, decision, fetchFn);
+      const result = await decideApproval(approval.approvalId, decision, fetchFn);
       if (!mountedRef.current) return;
       setDecidingApprovalId(null);
-      if (result.kind !== "ok") {
-        const uncertain = result.code === "timeout" || result.code === "network";
-        setDecisionError(uncertain ? AI_COPY.unknownResult : aiErrorSentence(result.code));
-        // Reconcile with one bounded read; the same decision is never sent twice.
+      if (result.kind === "ok") {
+        const value = result.value;
+        // A 200 is applied optimistically so the pending card leaves at once and the decision
+        // appears in 处理记录; the pushed event/next read confirms the same state. No re-read.
+        applyAi((state) => {
+          const existing = state.approvals[approval.approvalId] ?? approval;
+          const nextApproval: AiApproval = {
+            ...existing,
+            state: value.state,
+            decidedAtMs: value.decidedAtMs ?? Date.now(),
+            decision
+          };
+          const tasks = { ...state.tasks };
+          const taskId = value.taskId ?? approval.taskId;
+          const task = taskId !== null ? tasks[taskId] : undefined;
+          if (task !== undefined) {
+            tasks[task.id] = {
+              ...task,
+              calls: task.calls.map((call) => {
+                const bound =
+                  call.trace === (value.call ?? approval.call) ||
+                  (call.approvalId !== null && call.approvalId === approval.approvalId);
+                if (!bound) return call;
+                return decision === "allow_once"
+                  ? { ...call, rawState: "running", approvalId: approval.approvalId }
+                  : { ...call, rawState: "denied", reason: "approval_denied", approvalId: approval.approvalId };
+              })
+            };
+          }
+          const approvalOrder = state.approvalOrder.includes(approval.approvalId)
+            ? state.approvalOrder
+            : [approval.approvalId, ...state.approvalOrder].slice(0, 64);
+          return { ...state, approvals: { ...state.approvals, [approval.approvalId]: nextApproval }, approvalOrder, tasks };
+        });
+        return;
+      }
+      const code = result.code;
+      if (code === "timeout" || code === "network") {
+        // The outcome is unknown: one bounded reconcile read, never an automatic resend.
+        setDecisionError({ approvalId: approval.approvalId, decision, text: AI_COPY.unknownResult, retry: true });
         void loadApprovals(selectedTaskId);
+      } else if (
+        code === "approval_not_pending" ||
+        code === "approval_expired" ||
+        code === "approval_cancelled" ||
+        code === "approval_unknown"
+      ) {
+        const text =
+          code === "approval_not_pending"
+            ? AI_COPY.alreadyHandled
+            : code === "approval_expired"
+              ? AI_COPY.expiredShort
+              : code === "approval_cancelled"
+                ? AI_COPY.cancelledShort
+                : AI_COPY.unavailable;
+        setDecisionError({ approvalId: approval.approvalId, decision, text, retry: false });
+        void loadApprovals(selectedTaskId);
+      } else {
+        setDecisionError({ approvalId: approval.approvalId, decision, text: aiErrorSentence(code), retry: true });
       }
     },
-    [decidingApprovalId, fetchFn, loadApprovals, selectedTaskId]
+    [decidingApprovalId, fetchFn, applyAi, loadApprovals, selectedTaskId]
   );
-  // The tab title follows the local route table; the hub page's title effect stays out of local.
-  const pageTitle = route.kind === "fleet" ? FLEET_PAGE_LABELS[route.page] : LOCAL_TAB_LABELS[route.tab];
+
+  // ── Onboarding / group / address helpers ──────────────────────────────────────────────────
   useEffect(() => {
-    document.title = onboarding ? "Set up · Summrise" : `${pageTitle} · Summrise`;
-  }, [onboarding, pageTitle]);
+    document.title = onboarding
+      ? "开始设置 · Summrise"
+      : route.kind === "fleet"
+        ? `${FLEET_PAGE_LABELS[route.page]} · Summrise`
+        : "本机 AI 操作 · Summrise";
+  }, [onboarding, route]);
 
   const localEndpoint = status?.mcp.local ?? snapshot?.mcpEndpoint ?? `${window.location.origin}/mcp`;
   const groupEndpoint = status?.mcp.group ?? `${window.location.origin}/mcp/all`;
-
   const openPanel = (view: PanelView) => {
-    setMenuOpen(false);
     setPanel(view);
   };
-  // Rail tab click. With a running task selected the click locks follow to that destination's
-  // window (Tools/Machine are full destinations and simply leave window mode); it is an operator
-  // action, so the route is remembered. Auto-follow below never writes the remembered route.
-  const goTab = (tab: LocalTab) => {
-    setOpenTool(null);
-    if (taskForPage !== null) {
-      if (tab === "tools" || tab === "machine") {
-        setFollow(false);
-      } else {
-        const window = aiWindowForTab(tab, screenView);
-        setFollow(false);
-        setLockedWindow(window);
-        if (window === "browser") setScreenView("browser");
-        else if (window === "screen") setScreenView("desktop");
-      }
-    }
-    go({ kind: "machine", machine: activeMachineKey, tab }, "switch");
-  };
-  const goFleet = (page: "overview" | "machines" | "activity" | "access", mode: "switch" | "enter" = "switch") => {
-    if (!routeJoined) return;
-    go({ kind: "fleet", page }, mode);
+  const leaveGroupView = () => {
+    setPanel(null);
+    void refreshAfterChange();
+    go({ kind: "machine", machine: "this", tab: "terminal" }, "enter");
   };
   const selectMachine = (key: string) => {
     setSelectedKey(key);
@@ -756,19 +740,11 @@ export function LocalApp({
   const useAlone = () => {
     writeOnboarded(true);
     setOnboarded(true);
-    // Choosing "Use this machine only" is an operator navigation: it also writes the remembered
-    // machine route (the canonical settle effect no longer rewrites the memory; auto-follow must
-    // never do so).
     if (route.kind !== "machine") {
       go({ kind: "machine", machine: "this", tab: "terminal" }, "enter");
       return;
     }
     writeRememberedRoute(routeHash(route));
-  };
-  const leaveGroupView = () => {
-    setPanel(null);
-    void refreshAfterChange();
-    go({ kind: "machine", machine: "this", tab: "terminal" }, "enter");
   };
   const openBannerAction = (banner: HostlessBanner) => {
     switch (banner.action) {
@@ -782,9 +758,7 @@ export function LocalApp({
         openPanel("recovery");
         return;
       case "accept":
-        openPanel(
-          view.recoveryPendingAcceptance && view.pendingAcceptance.length === 0 ? "recovery" : "proposals"
-        );
+        openPanel(view.recoveryPendingAcceptance && view.pendingAcceptance.length === 0 ? "recovery" : "proposals");
         return;
       case "join":
         openPanel("join");
@@ -799,85 +773,99 @@ export function LocalApp({
   const bannerBusy = (banner: HostlessBanner): boolean =>
     banner.action === "retry" ? refreshing : banner.action === "sync" ? syncing : false;
 
-  // ── Window mode, follow/lock and operator pause (design/page.md §3.2, §3.5, D10) ────────────
+  // ── AI task + observation wiring ───────────────────────────────────────────────────────────
   const taskForPage = selected.remote ? null : selectedTask;
   const taskView = useMemo(
     () => (taskForPage !== null ? aiTaskView(taskForPage, { nowMs, approvals: pendingApprovals }) : null),
     [taskForPage, nowMs, pendingApprovals]
   );
+  const history = useMemo(() => {
+    const list = Object.values(ai.approvals).filter(
+      (approval) =>
+        approval.state !== "pending" &&
+        (selectedTaskId === null || approval.taskId === null || approval.taskId === selectedTaskId)
+    );
+    return list
+      .sort((left, right) => (right.decidedAtMs ?? right.createdAtMs ?? 0) - (left.decidedAtMs ?? left.createdAtMs ?? 0))
+      .slice(0, 5);
+  }, [ai.approvals, selectedTaskId]);
+  const recentTasks = useMemo(() => aiRecentTasks(ai, 4), [ai]);
   const liveStatus = aiLiveStatus(taskForPage, ai.operatorPaused, selected.remote);
   const pausedForTask = taskForPage !== null && (taskForPage.paused || ai.operatorPaused);
-  // Task window mode covers the four window destinations; Tools and Machine always render their
-  // full destination page without a window strip (design/page.md §1.2).
-  const taskStage = taskForPage !== null && route.kind === "machine" && route.tab !== "tools" && route.tab !== "machine";
-  const taskWindows = useMemo(() => aiTaskWindows(taskForPage), [taskForPage]);
+  const feedLive = live.state === "live";
+  const observeEnabled = onboarded && observeWanted(taskForPage, selected.remote, true);
+  const observe = useTaskObserve({ taskId: taskForPage?.id ?? null, enabled: observeEnabled });
+  const [observeLiveSinceMs, setObserveLiveSinceMs] = useState<number | null>(null);
+  useEffect(() => {
+    if (observe.state.phase === "live") setObserveLiveSinceMs((current) => current ?? Date.now());
+    else setObserveLiveSinceMs(null);
+  }, [observe.state.phase, taskForPage?.id]);
+
+  const taskWindows = useMemo(() => (taskForPage !== null ? aiTaskWindows(taskForPage) : []), [taskForPage]);
+  const windowTabs: AiWindowKind[] = taskForPage !== null ? taskWindows : ["browser", "terminal", "files"];
   const followTarget = useMemo(
     () => (taskForPage !== null ? aiFollowTarget(taskForPage, taskForPage.calls, follow ? null : lockedWindow) : null),
     [taskForPage, follow, lockedWindow]
   );
   const defaultWindow = taskForPage !== null ? aiDefaultWindow(taskForPage) : "browser";
-  const focusedWindow: AiWindowKind = follow ? followTarget?.window ?? defaultWindow : lockedWindow ?? defaultWindow;
-  const effectiveRailTab: LocalTab = taskStage ? aiWindowTab(focusedWindow) : route.kind === "machine" ? route.tab : "terminal";
-  const activeTab: LocalTab = taskStage ? aiWindowTab(focusedWindow) : route.kind === "machine" ? route.tab : "terminal";
-  const activeScreenView: "desktop" | "browser" = taskStage ? (focusedWindow === "browser" ? "browser" : "desktop") : screenView;
-  const activeDockWindow: AiWindowKind | null =
-    route.kind === "machine"
-      ? route.tab === "screen"
+  const routeTab: LocalTab = route.kind === "machine" ? route.tab : "terminal";
+  const focusedWindow: AiWindowKind =
+    taskForPage !== null
+      ? follow
+        ? followTarget?.window ?? defaultWindow
+        : lockedWindow ?? defaultWindow
+      : routeTab === "screen"
         ? screenView === "browser"
           ? "browser"
-          : null
-        : route.tab === "terminal" || route.tab === "files" || route.tab === "runs"
-          ? route.tab
-          : null
-      : null;
+          : "screen"
+        : routeTab === "files"
+          ? "files"
+          : routeTab === "runs"
+            ? "runs"
+            : "terminal";
 
-  // A local UI clock for elapsed times and countdowns only; it issues no read and no request.
+  // The only local timer is the UI clock for elapsed times / countdowns; it issues no request.
   useEffect(() => {
     if (taskForPage === null || taskForPage.state !== "running") return;
+    setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [taskForPage]);
 
-  // Auto-follow moves the address to the focused window's mapped tab with a replace and never
-  // writes the remembered route; operator clicks go through goTab/focusWindow instead.
+  // An approval past its TTL is reconciled once with one bounded approvals read (never polled,
+  // never re-sent): the pending card turns expired and the read records the decided/expired row.
+  const expiredReconciled = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!taskStage || route.kind !== "machine") return;
-    const wantedTab = aiWindowTab(focusedWindow);
-    if (route.tab === wantedTab) return;
-    const wantedHash = routeHash({ kind: "machine", machine: activeMachineKey, tab: wantedTab });
-    setHash(wantedHash);
-    navigate("form", wantedHash);
-  }, [taskStage, route, focusedWindow, activeMachineKey]);
+    if (!onboarded || selectedTaskId === null) return;
+    const overdue = pendingApprovals.filter(
+      (approval) =>
+        approval.state === "pending" &&
+        approval.expiresAtMs !== null &&
+        approval.expiresAtMs <= nowMs &&
+        !expiredReconciled.current.has(approval.approvalId)
+    );
+    if (overdue.length === 0) return;
+    for (const approval of overdue) expiredReconciled.current.add(approval.approvalId);
+    void loadApprovals(selectedTaskId);
+  }, [nowMs, pendingApprovals, selectedTaskId, loadApprovals, onboarded]);
 
-  // Lock a window and move the address to its mapped destination (operator choice; follow off).
-  const focusWindow = useCallback(
-    (window: AiWindowKind) => {
-      setFollow(false);
-      setLockedWindow(window);
-      if (window === "browser") setScreenView("browser");
-      else if (window === "screen") setScreenView("desktop");
-      if (route.kind !== "machine") return;
-      const tab = aiWindowTab(window);
-      if (route.tab !== tab) {
-        const nextHash = routeHash({ kind: "machine", machine: activeMachineKey, tab });
-        setHash(nextHash);
-        navigate("form", nextHash);
-      }
+  // Mission Control / end dialog belong to the selected running task only.
+  useEffect(() => {
+    if (taskForPage === null || taskForPage.state !== "running") setMissionOpen(false);
+  }, [taskForPage]);
+
+  // ── Pause / takeover / handback / end / cancel ─────────────────────────────────────────────
+  const applyTaskPatch = useCallback(
+    (taskId: string, patch: Partial<AiTask>) => {
+      applyAi((state) => {
+        const task = state.tasks[taskId];
+        if (task === undefined) return state;
+        return { ...state, tasks: { ...state.tasks, [taskId]: { ...task, ...patch } } };
+      });
     },
-    [route, activeMachineKey]
+    [applyAi]
   );
-  const onDockWindow = (window: AiWindowKind) => {
-    if (taskStage) {
-      focusWindow(window);
-      return;
-    }
-    if (window === "browser" || window === "screen") setScreenView("browser");
-    go({ kind: "machine", machine: activeMachineKey, tab: aiWindowTab(window) }, "switch");
-  };
-  // Pause follows operator.md §3: task pause is per-task (`scope:"task"`), topbar pause is
-  // machine-wide (`scope:"all"`). Resuming clears whichever pause is active: the operator-wide
-  // one first, else the task's. The UI waits for the pushed `operator.paused|resumed`/task state
-  // and never resends on its own; an uncertain failure rereads once.
+
   const runPause = useCallback(
     async (scope: "all" | "task", taskId: string | null, pausedState: boolean) => {
       if (pauseBusy || taskForPage === null || taskForPage.state !== "running") return;
@@ -886,16 +874,33 @@ export function LocalApp({
       const result = await pauseTaskApi(scope, taskId, pausedState, fetchFn);
       if (!mountedRef.current) return;
       setPauseBusy(false);
-      if (result.kind !== "ok") {
-        setPauseError(AI_COPY.pauseFailed);
-        if (result.code === "task_unknown" || result.code === "task_ended" || result.code === "task_handed_over" || result.code === "timeout" || result.code === "network") {
-          void loadTaskDetail(taskForPage.id);
-          void loadTasks();
-          void loadOperator();
-        }
+      if (result.kind === "ok") {
+        applyAi((state) => {
+          if (scope === "all") {
+            const operatorPaused = result.value.operatorPaused ?? pausedState;
+            const pausedTasks = operatorPaused ? state.pausedTasks : {};
+            return { ...state, operatorPaused, pausedTasks };
+          }
+          const target = taskId !== null ? state.tasks[taskId] : undefined;
+          if (target === undefined) return state;
+          return { ...state, tasks: { ...state.tasks, [target.id]: { ...target, paused: result.value.paused ?? pausedState } } };
+        });
+        return;
+      }
+      setPauseError(AI_COPY.pauseFailed);
+      if (
+        result.code === "task_unknown" ||
+        result.code === "task_ended" ||
+        result.code === "task_handed_over" ||
+        result.code === "timeout" ||
+        result.code === "network"
+      ) {
+        void loadTaskDetail(taskForPage.id);
+        void loadTasks();
+        void loadOperator();
       }
     },
-    [pauseBusy, taskForPage, fetchFn, loadTaskDetail, loadTasks, loadOperator]
+    [pauseBusy, taskForPage, fetchFn, applyAi, loadTaskDetail, loadTasks, loadOperator]
   );
   const resumePausedTask = useCallback(() => {
     if (taskForPage === null) return;
@@ -907,29 +912,312 @@ export function LocalApp({
     if (pausedForTask) return resumePausedTask();
     return runPause("all", null, true);
   }, [taskForPage, pausedForTask, resumePausedTask, runPause]);
-  const toggleTaskPause = useCallback(() => {
-    if (taskForPage === null) return;
-    if (pausedForTask) return resumePausedTask();
-    return runPause("task", taskForPage.id, true);
-  }, [taskForPage, pausedForTask, resumePausedTask, runPause]);
 
-  // ── Machine tab / window bodies ────────────────────────────────────────────────────────────
-  // The terminal host stays mounted across tab/window switches so an open pty survives a look at
-  // Files; the other destination bodies render only for the active tab/window.
-  const terminalVisible = activeTab === "terminal";
-  const terminalBody = (
-    <div
-      className="lf-terminal-host"
-      hidden={!terminalVisible}
-      data-lf-tab-body={terminalVisible ? "true" : undefined}
-      data-lf-tab={terminalVisible ? "terminal" : undefined}
-    >
+  const takeoverBusyRef = useRef(false);
+  const setTakeoverBusyBoth = useCallback((value: boolean) => {
+    takeoverBusyRef.current = value;
+    setTakeoverBusy(value);
+  }, []);
+  const attemptTakeover = useCallback(async () => {
+    if (taskForPage === null || taskForPage.state !== "running" || takeoverBusyRef.current) return;
+    setTakeoverBusyBoth(true);
+    setTakeoverError(null);
+    const result = await takeoverApi(taskForPage.id, undefined, fetchFn);
+    if (!mountedRef.current) return;
+    setTakeoverBusyBoth(false);
+    if (result.kind === "ok") {
+      applyTaskPatch(result.value.taskId, {
+        state: "handed_over",
+        paused: false,
+        handedOverAtMs: result.value.handedOverAtMs ?? Date.now(),
+        updatedAtMs: Date.now()
+      });
+      setInflightCalls([]);
+      setMissionOpen(false);
+      setEndDialogOpen(false);
+      return;
+    }
+    if (result.code === "calls_in_flight") {
+      setInflightCalls(result.calls ?? []);
+      setTakeoverError(null);
+      return;
+    }
+    setInflightCalls([]);
+    setTakeoverError(aiErrorSentence(result.code));
+    if (
+      result.code === "timeout" ||
+      result.code === "network" ||
+      result.code === "task_unknown" ||
+      result.code === "task_ended" ||
+      result.code === "task_handed_over" ||
+      result.code === "handover_busy" ||
+      result.code === "no_handover_sessions"
+    ) {
+      void loadTaskDetail(taskForPage.id);
+      void loadTasks();
+      void loadOperator();
+    }
+  }, [taskForPage, fetchFn, applyTaskPatch, setTakeoverBusyBoth, loadTaskDetail, loadTasks, loadOperator]);
+
+  const onTakeover = useCallback(() => {
+    setInflightCalls([]);
+    void attemptTakeover();
+  }, [attemptTakeover]);
+
+  const onCancelInflightTakeover = useCallback(async () => {
+    if (taskForPage === null || taskForPage.state !== "running" || takeoverBusyRef.current) return;
+    if (inflightCalls.length === 0) return;
+    setTakeoverBusyBoth(true);
+    setTakeoverError(null);
+    for (const call of inflightCalls) {
+      const result = await cancelCall(call.trace, fetchFn);
+      if (!mountedRef.current) return;
+      if (result.kind !== "ok") {
+        setTakeoverBusyBoth(false);
+        setTakeoverError(`${AI_COPY.cancelCallFailed} · ${aiErrorSentence(result.code)}`);
+        return;
+      }
+    }
+    setInflightCalls([]);
+    setTakeoverBusyBoth(false);
+    await attemptTakeover();
+  }, [taskForPage, inflightCalls, fetchFn, setTakeoverBusyBoth, attemptTakeover]);
+
+  const onWaitRetryTakeover = useCallback(() => {
+    setInflightCalls([]);
+    void attemptTakeover();
+  }, [attemptTakeover]);
+
+  const onHandback = useCallback(async () => {
+    if (handbackBusy || taskForPage === null || taskForPage.state !== "handed_over") return;
+    setHandbackBusy(true);
+    setHandbackError(null);
+    const result = await handbackApi(taskForPage.id, undefined, fetchFn);
+    if (!mountedRef.current) return;
+    setHandbackBusy(false);
+    if (result.kind === "ok") {
+      applyTaskPatch(result.value.taskId, {
+        state: "running",
+        paused: false,
+        handedOverAtMs: null,
+        updatedAtMs: Date.now()
+      });
+      return;
+    }
+    setHandbackError(aiErrorSentence(result.code));
+    if (
+      result.code === "timeout" ||
+      result.code === "network" ||
+      result.code === "task_not_handed_over" ||
+      result.code === "task_ended" ||
+      result.code === "task_unknown" ||
+      result.code === "no_handover_sessions"
+    ) {
+      void loadTaskDetail(taskForPage.id);
+      void loadTasks();
+    }
+  }, [handbackBusy, taskForPage, fetchFn, applyTaskPatch, loadTaskDetail, loadTasks]);
+
+  const confirmEnd = useCallback(
+    async (outcome: "completed" | "aborted", reason: string) => {
+      if (endBusy || taskForPage === null) return;
+      setEndBusy(true);
+      setEndError(null);
+      const trimmed = reason.trim();
+      const result = await endTaskApi(taskForPage.id, outcome, trimmed === "" ? undefined : trimmed, fetchFn);
+      if (!mountedRef.current) return;
+      setEndBusy(false);
+      if (result.kind === "ok") {
+        applyTaskPatch(result.value.taskId, {
+          state: result.value.state,
+          endedAtMs: result.value.endedAtMs ?? Date.now(),
+          reason: result.value.reason,
+          updatedAtMs: Date.now()
+        });
+        setEndDialogOpen(false);
+        setMissionOpen(false);
+        return;
+      }
+      setEndError(aiErrorSentence(result.code));
+      if (
+        result.code === "timeout" ||
+        result.code === "network" ||
+        result.code === "task_ended" ||
+        result.code === "task_unknown" ||
+        result.code === "task_handed_over"
+      ) {
+        void loadTaskDetail(taskForPage.id);
+        void loadTasks();
+      }
+    },
+    [endBusy, taskForPage, fetchFn, applyTaskPatch, loadTaskDetail, loadTasks]
+  );
+
+  const onCancelCall = useCallback(
+    async (trace: string) => {
+      if (cancellingTrace !== null) return;
+      setCancellingTrace(trace);
+      setCancelError(null);
+      const result = await cancelCall(trace, fetchFn);
+      if (!mountedRef.current) return;
+      setCancellingTrace(null);
+      if (result.kind === "ok") {
+        if (result.value.cancelled || result.value.state === "cancelled") {
+          applyAi((state) => {
+            const tasks = { ...state.tasks };
+            for (const id of Object.keys(tasks)) {
+              const task = tasks[id]!;
+              if (!task.calls.some((call) => call.trace === trace)) continue;
+              tasks[id] = {
+                ...task,
+                calls: task.calls.map((call) =>
+                  call.trace === trace ? { ...call, rawState: "cancelled", endedAtMs: Date.now(), reason: "operator_cancelled" } : call
+                )
+              };
+              break;
+            }
+            return { ...state, tasks };
+          });
+        }
+        return;
+      }
+      setCancelError({ trace, text: aiErrorSentence(result.code) });
+      if ((result.code === "timeout" || result.code === "network" || result.code === "call_unknown") && taskForPage !== null) {
+        void loadTaskDetail(taskForPage.id);
+      }
+    },
+    [cancellingTrace, fetchFn, applyAi, taskForPage, loadTaskDetail]
+  );
+
+  // ── Window focus, follow/lock, Mission Control and keyboard shortcuts ──────────────────────
+  const focusWindow = useCallback(
+    (window: AiWindowKind) => {
+      setMissionOpen(false);
+      if (taskForPage !== null && !selected.remote) {
+        setFollow(false);
+        setLockedWindow(window);
+      }
+      if (window === "browser") setScreenView("browser");
+      else if (window === "screen") setScreenView("desktop");
+      const tab: LocalTab = aiWindowTab(window);
+      if (route.kind === "machine" && route.tab === tab) return;
+      const machine = route.kind === "machine" ? route.machine : activeMachineKey;
+      go({ kind: "machine", machine, tab }, "switch");
+    },
+    [taskForPage, selected.remote, route, activeMachineKey, go]
+  );
+  const onToggleFollow = useCallback(() => {
+    setFollow((current) => {
+      if (!current) setLockedWindow(null);
+      return !current;
+    });
+  }, []);
+
+  const goTab = (tab: LocalTab) => {
+    setOpenTool(null);
+    setMissionOpen(false);
+    go({ kind: "machine", machine: activeMachineKey, tab }, "switch");
+  };
+  const goFleet = (page: "overview" | "machines" | "activity" | "access", mode: "switch" | "enter" = "switch") => {
+    if (!routeJoined) return;
+    setMissionOpen(false);
+    setEndDialogOpen(false);
+    go({ kind: "fleet", page }, mode);
+  };
+
+  // Global keyboard shortcuts: Alt+M toggles Mission Control, Alt+1..5 focuses a window,
+  // Esc closes the topmost dialog/Mission Control and otherwise pauses the running task.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        if (event.key !== "Escape") return;
+      }
+      if (event.altKey && !event.shiftKey) {
+        const key = event.key.toLowerCase();
+        if (key === "m") {
+          if (taskForPage !== null) {
+            event.preventDefault();
+            setMissionOpen((open) => !open);
+          }
+          return;
+        }
+        const map: Record<string, AiWindowKind> = { "1": "browser", "2": "terminal", "3": "files", "4": "runs", "5": "screen" };
+        const window = map[key];
+        if (window !== undefined) {
+          event.preventDefault();
+          focusWindow(window);
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        if (endDialogOpen) {
+          if (!endBusy) {
+            event.preventDefault();
+            setEndDialogOpen(false);
+          }
+          return;
+        }
+        if (missionOpen) {
+          event.preventDefault();
+          setMissionOpen(false);
+          return;
+        }
+        if (taskForPage !== null && taskForPage.state === "running" && !pausedForTask && !pauseBusy && !selected.remote) {
+          event.preventDefault();
+          void runPause("all", null, true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [taskForPage, endDialogOpen, endBusy, missionOpen, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
+
+  const onRailHome = useCallback(() => {
+    setMissionOpen(false);
+    setEndDialogOpen(false);
+    setOpsOpen(true);
+    if (route.kind !== "machine" || route.tab === "tools" || route.tab === "machine") {
+      go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch");
+    }
+    if (taskForPage !== null) {
+      setFollow(true);
+      setLockedWindow(null);
+    }
+  }, [route, activeMachineKey, go, taskForPage]);
+
+  const onOpenGroup = useCallback(() => {
+    if (hasGroup) goFleet("overview");
+    else setPanel("group");
+  }, [hasGroup, goFleet]);
+
+  const onOpenGroupPanel = useCallback(() => setPanel(hasGroup ? "group" : "group"), [hasGroup]);
+  const onOpenMCP = useCallback(() => setPanel("mcp"), []);
+  const onOpenTools = useCallback(() => goTab("tools"), [activeMachineKey]);
+  const onOpenSystem = useCallback(() => goTab("machine"), [activeMachineKey]);
+  const onReloadTasks = useCallback(() => {
+    void loadTasks();
+    void loadOperator();
+    if (selectedTaskId !== null) {
+      void loadTaskDetail(selectedTaskId);
+      void loadApprovals(selectedTaskId);
+    }
+  }, [loadTasks, loadOperator, selectedTaskId, loadTaskDetail, loadApprovals]);
+  const onRefresh = useCallback(() => {
+    void refreshAfterChange();
+    void loadGroup("retry");
+  }, [refreshAfterChange, loadGroup]);
+
+  // ── Interactive / embedded window content (only mounted in its window) ─────────────────────
+  const interactiveTerminal = (
+    <div className="lf-terminal-host" data-lf-tab-body="true" data-lf-tab="terminal">
       <div className="terminal-page lf-terminal-page">
         <section className="panel terminal-panel">
           <TerminalWorkspace
             key={grant.deviceId}
             grant={grant}
-            visible={terminalVisible}
+            visible
             deviceOnline={selected.online}
             lastSeenMs={null}
             deviceName={selected.name}
@@ -944,68 +1232,30 @@ export function LocalApp({
       </div>
     </div>
   );
-  const tabContent = (
-    <>
-      {terminalBody}
-      {activeTab === "screen" && (
-        <section className="lf-tab-panel" data-lf-tab-body="true" data-lf-tab="screen">
-          <ScreenPage
-            grant={grant}
-            deviceId={selected.id}
-            view={activeScreenView}
-            onViewChange={(next) => {
-              if (taskStage) focusWindow(next === "browser" ? "browser" : "screen");
-              else setScreenView(next);
-            }}
-            deviceOnline={selected.online}
-          />
-        </section>
-      )}
-      {activeTab === "files" && (
-        <section className="lf-tab-panel" data-lf-tab-body="true" data-lf-tab="files">
-          <FilesPage grant={grant} deviceOnline={selected.online} />
-        </section>
-      )}
-      {activeTab === "runs" && (
-        <section className="lf-tab-panel" data-lf-tab-body="true" data-lf-tab="runs">
-          <RunsPage grant={grant} focusRunId={null} deviceOnline={selected.online} />
-        </section>
-      )}
-      {activeTab === "tools" && (
-        <section className="lf-tab-panel" data-lf-tab-body="true" data-lf-tab="tools">
-          <ToolsTab
-            device={device}
-            deviceOnline={selected.online}
-            grant={grant}
-            tool={openTool}
-            onTool={setOpenTool}
-            onMachine={() => goTab("machine")}
-            onBrowser={() => {
-              setScreenView("browser");
-              goTab("screen");
-            }}
-          />
-        </section>
-      )}
-      {activeTab === "machine" && (
-        <section className="lf-tab-panel" data-lf-tab-body="true" data-lf-tab="machine">
-          <SystemPage
-            grant={grant}
-            device={device}
-            deviceOnline={selected.online}
-            consoleStartedAt={null}
-            consoleHealth={null}
-            fleet={machineOptions.map((option) => ({ version: option.version }))}
-            vitals={[]}
-          />
-        </section>
-      )}
-    </>
+  const interactiveBrowser = (
+    <ScreenPage
+      grant={grant}
+      deviceId={selected.id}
+      view="browser"
+      onViewChange={(next) => setScreenView(next)}
+      deviceOnline={selected.online}
+    />
+  );
+  const embeddedFiles = <FilesPage grant={grant} deviceOnline={selected.online} />;
+  const embeddedRuns = <RunsPage grant={grant} focusRunId={null} deviceOnline={selected.online} />;
+  const embeddedScreen = (
+    <ScreenPage
+      grant={grant}
+      deviceId={selected.id}
+      view={screenView}
+      onViewChange={(next) => {
+        if (taskForPage !== null && !selected.remote) focusWindow(next === "browser" ? "browser" : "screen");
+        else setScreenView(next);
+      }}
+      deviceOnline={selected.online}
+    />
   );
 
-  // The skip link is the page's first Tab stop (PRODUCT rule 8): it moves focus into the content
-  // without changing the address, exactly like the hub shell's (App.tsx). The local route table owns
-  // the hash, so letting the browser follow `#main` would leave an address the routes do not know.
   const skipLink = (
     <a
       className="skip-link"
@@ -1015,16 +1265,66 @@ export function LocalApp({
         mainRef.current?.focus();
       }}
     >
-      Skip to content
+      跳到内容
     </a>
   );
 
-  // ── Onboarding: first run, not joined ───────────────────────────────────────────────────────
+  // Banner stack (group state facts keep their existing actions; only the chrome is D).
+  const bannerActionLabel = (action: string): string =>
+    action === "retry" ? "重试" : action === "sync" ? "立即同步" : action === "recovery" ? "恢复" : action === "accept" ? "查看" : action === "join" ? "重新加入" : action;
+  const bannerNodes =
+    syncError === null && view.banners.length === 0 ? null : (
+      <div className="d-banners" data-lf-banners="true">
+        {syncError !== null && (
+          <div className="lf-error" role="alert" data-lf-sync-error="true">
+            <span>同步没有执行：{syncError}</span>
+            <button type="button" className="lf-btn lf-btn-small" disabled={syncing} onClick={() => void syncNow()}>
+              {syncing ? "正在同步…" : "重试同步"}
+            </button>
+          </div>
+        )}
+        {view.banners.map((banner) => (
+          <div
+            key={banner.id}
+            className={banner.tone === "info" ? "lf-notice lf-banner" : "lf-error lf-banner"}
+            role={banner.tone === "error" ? "alert" : "status"}
+            data-lf-banner={banner.id}
+            data-lf-banner-tone={banner.tone}
+            data-lf-out-of-sync={banner.id === "out-of-sync" ? "true" : undefined}
+            data-lf-admin-conflict={banner.id === "admin-conflict" ? "true" : undefined}
+            data-lf-recovery-needed={banner.id === "recovery-needed" ? "true" : undefined}
+            data-lf-pending-acceptance={banner.id === "pending-acceptance" ? "true" : undefined}
+            data-lf-invite-reissue={banner.id === "invite-reissue" ? "true" : undefined}
+            data-lf-removed={banner.id === "removed" ? "true" : undefined}
+            data-lf-left={banner.id === "left" ? "true" : undefined}
+            data-lf-legacy-pending={banner.id === "legacy-pending" ? "true" : undefined}
+            data-lf-migration={banner.id === "migration" ? "true" : undefined}
+          >
+            <span>
+              <strong>{banner.title}</strong> {banner.body}
+            </span>
+            {banner.action !== null && (
+              <button
+                type="button"
+                className="lf-btn lf-btn-small"
+                data-lf-banner-action={banner.action}
+                disabled={bannerBusy(banner)}
+                onClick={() => openBannerAction(banner)}
+              >
+                {bannerBusy(banner) ? "…" : bannerActionLabel(banner.action)}
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+
+  // ── Onboarding (first run, not joined): one card, three choices, D ground ──────────────────
   if (onboarding) {
     return (
-      <div className="lf-shell lf-shell-onboarding" data-lf-shell="true" data-group-state="local" data-onboarding="true">
+      <div className="app d-app d-onboarding-app" data-lf-shell="true" data-group-state="local" data-onboarding="true">
         {skipLink}
-        <main className="lf-onboarding-main" id="main" tabIndex={-1} data-lf-main="true" ref={mainRef}>
+        <main className="lf-onboarding-main d-onboarding-main" id="main" tabIndex={-1} data-lf-main="true" ref={mainRef}>
           <LocalOnboarding
             onUseAlone={useAlone}
             onCreate={() => setPanel("create")}
@@ -1055,21 +1355,8 @@ export function LocalApp({
     );
   }
 
-  // The topbar pill: joined and readable is Online; a failed read degrades to Offline when cached
-  // facts name a group; everything else is Local.
-  const pillText = checking
-    ? "Checking"
-    : view.phase === "failed"
-      ? view.joined
-        ? "Offline"
-        : "Local"
-      : view.joined
-        ? "Online"
-        : "Local";
-  const pillTone = checking ? "neutral" : pillText === "Online" ? "ok" : pillText === "Offline" ? "warn" : "neutral";
-
-  // The data attribute old gates and the shell tests read: hostless phases fold into the four
-  // shell states (`joined`, `local`, `unreachable` for a failed read, `checking`).
+  // Hostless phases fold into the shell's data-group-state values (`joined`, `local`,
+  // `unreachable`, `checking`) — the state the D shell and tests read.
   const shellGroupState = checking
     ? "checking"
     : view.phase === "failed"
@@ -1077,77 +1364,103 @@ export function LocalApp({
       : view.canReadFleet
         ? "joined"
         : "local";
+  const groupChipLabel = checking
+    ? "检查群组…"
+    : view.chipKind === "local"
+      ? null
+      : view.chipKind === "group"
+        ? `Group: ${groupName ?? "group"}`
+        : view.phase === "failed"
+          ? groupName !== null
+            ? `Group: ${groupName} · 离线`
+            : "群组不可用"
+          : `Group: ${groupName ?? "group"} · 待同步`;
 
-  const groupChip = checking ? (
-    <span className="lf-chip" data-lf-group-chip="true">
-      Checking group
-    </span>
-  ) : (
-    <button
-      type="button"
-      className={"lf-chip " + (view.chipTone === "warn" ? "lf-chip-warn" : "lf-chip-group")}
-      data-lf-group-chip="true"
-      data-lf-chip-tone={view.chipTone}
-      data-lf-chip-kind={view.chipKind}
-      onClick={() => openPanel("group")}
-    >
-      {view.chipKind === "group" || view.chipKind === "warn" ? (
-        <span className={dotClass(view.chipTone)} aria-hidden="true" />
-      ) : null}
-      {view.chipLabel}
-      <span className="lf-caret" aria-hidden="true">▾</span>
-    </button>
-  );
-
-  const banners = (
-    <div className="lf-stack" data-lf-banners="true">
-      {syncError !== null && (
-        <div className="lf-error" role="alert" data-lf-sync-error="true">
-          <span>Sync did not run: {syncError}</span>
-          <button type="button" className="lf-btn lf-btn-small" disabled={syncing} onClick={() => void syncNow()}>
-            {syncing ? "Syncing…" : "Retry sync"}
-          </button>
-        </div>
-      )}
-      {view.banners.map((banner) => (
-        <div
-          key={banner.id}
-          className={banner.tone === "info" ? "lf-notice lf-banner" : "lf-error lf-banner"}
-          role={banner.tone === "error" ? "alert" : "status"}
-          data-lf-banner={banner.id}
-          data-lf-banner-tone={banner.tone}
-          data-lf-out-of-sync={banner.id === "out-of-sync" ? "true" : undefined}
-          data-lf-admin-conflict={banner.id === "admin-conflict" ? "true" : undefined}
-          data-lf-recovery-needed={banner.id === "recovery-needed" ? "true" : undefined}
-          data-lf-pending-acceptance={banner.id === "pending-acceptance" ? "true" : undefined}
-          data-lf-invite-reissue={banner.id === "invite-reissue" ? "true" : undefined}
-          data-lf-removed={banner.id === "removed" ? "true" : undefined}
-          data-lf-left={banner.id === "left" ? "true" : undefined}
-          data-lf-legacy-pending={banner.id === "legacy-pending" ? "true" : undefined}
-          data-lf-migration={banner.id === "migration" ? "true" : undefined}
-        >
-          <span>
-            <strong>{banner.title}</strong> {banner.body}
-          </span>
-          {banner.action !== null && (
-            <button
-              type="button"
-              className="lf-btn lf-btn-small"
-              data-lf-banner-action={banner.action}
-              disabled={bannerBusy(banner)}
-              onClick={() => openBannerAction(banner)}
-            >
-              {bannerBusy(banner) ? `${BANNER_ACTION_LABEL[banner.action]}…` : BANNER_ACTION_LABEL[banner.action]}
-            </button>
-          )}
-        </div>
-      ))}
-    </div>
-  );
+  const auxTab = route.kind === "machine" && (route.tab === "tools" || route.tab === "machine") ? route.tab : null;
+  const wbProps: DWorkbenchProps = {
+    machineName: contextMachine.name,
+    machineOptions: machineOptions.map((option) => ({
+      key: option.key,
+      name: option.name,
+      online: option.online,
+      remote: option.remote
+    })),
+    machineKey: effectiveMachine.key,
+    onSelectMachine: selectMachine,
+    groupState: shellGroupState,
+    groupChipLabel,
+    groupChipWarn: view.chipTone === "warn",
+    hasGroup,
+    onOpenGroup,
+    onOpenGroupPanel,
+    onOpenMCP,
+    onOpenTools,
+    onOpenSystem,
+    onOpenFleet: (page) => goFleet(page),
+    onRefresh,
+    onReloadTasks,
+    task: taskForPage,
+    view: taskView,
+    pendingApprovals,
+    history,
+    recentTasks,
+    onSelectTask: selectTask,
+    nowMs,
+    liveStatus,
+    operatorPaused: ai.operatorPaused,
+    feedLive,
+    tasksState: tasksRead.state,
+    remote: selected.remote,
+    observation: observe.state,
+    observeLiveSinceMs,
+    onObserveRetry: observe.retry,
+    decidingApprovalId,
+    decisionError,
+    onDecide: (approval, decision) => void onDecide(approval, decision),
+    onRetryDecision: (approval, decision) => void onDecide(approval, decision),
+    pauseBusy,
+    pauseError,
+    pausedForTask,
+    onTogglePause: toggleOperatorPause,
+    takeover: { busy: takeoverBusy, error: takeoverError, inflight: inflightCalls },
+    onTakeover,
+    onCancelInflightTakeover: () => void onCancelInflightTakeover(),
+    onWaitRetryTakeover,
+    handbackBusy,
+    handbackError,
+    onHandback: () => void onHandback(),
+    endDialogOpen,
+    onOpenEnd: () => setEndDialogOpen(true),
+    onCloseEnd: () => {
+      if (!endBusy) setEndDialogOpen(false);
+    },
+    onConfirmEnd: (outcome, reason) => void confirmEnd(outcome, reason),
+    endBusy,
+    endError,
+    onCancelCall: (trace) => void onCancelCall(trace),
+    cancellingTrace,
+    cancelError,
+    focusedWindow,
+    windowTabs,
+    follow,
+    onFocusWindow: focusWindow,
+    onToggleFollow,
+    missionOpen,
+    onOpenMission: () => setMissionOpen(true),
+    onCloseMission: () => setMissionOpen(false),
+    interactiveTerminal,
+    interactiveBrowser,
+    embeddedFiles,
+    embeddedRuns,
+    embeddedScreen,
+    opsOpen,
+    onToggleOps: () => setOpsOpen((open) => !open),
+    onRailHome
+  };
 
   return (
     <div
-      className="lf-shell"
+      className="app d-app"
       data-lf-shell="true"
       data-group-state={shellGroupState}
       data-lf-group-phase={checking ? "checking" : view.phase}
@@ -1156,446 +1469,175 @@ export function LocalApp({
       data-lf-status-refresh-ms={refreshMs}
     >
       {skipLink}
-      <header className="lf-topbar" data-lf-topbar="true">
-        <div className="lf-topbar-left">
-          <button
-            type="button"
-            className="lf-brand"
-            data-lf-brand="true"
-            aria-label="Summrise"
-            title="Summrise"
-            onClick={() => {
-              if (hasGroup) goFleet("overview", "switch");
-              else go({ kind: "machine", machine: "this", tab: "terminal" }, "switch");
-            }}
-          >
-            <img src={logoUrl} alt="" width={26} height={26} />
-            <span>Summrise</span>
-          </button>
-          <span className="lf-brand-sep" aria-hidden="true" />
-          <div className="lf-breadcrumb" data-lf-breadcrumb="true" role="navigation" aria-label="Current location">
-            <strong>{contextMachine.name}</strong>
-            <span className="lf-crumb-sep" aria-hidden="true"> / </span>
-            <span data-lf-breadcrumb-destination="true">
-              {route.kind === "fleet" ? FLEET_PAGE_LABELS[route.page] : LOCAL_TAB_LABELS[effectiveRailTab]}
-            </span>
-          </div>
-          {taskForPage !== null ? (
-            <button
-              type="button"
-              className="lf-task-chip"
-              data-lf-task-chip="true"
-              title={`${AI_COPY.task} / ${taskForPage.title || AI_COPY.untitledTask}`}
-              onClick={() => {
-                setOpsOpen(true);
-                const select = document.getElementById("lf-ops-task-select");
-                if (select instanceof HTMLElement) select.focus();
-                else document.querySelector<HTMLElement>("[data-lf-ops]")?.focus();
-              }}
-            >
-              <span className="lf-task-chip-label">{AI_COPY.task} /{" "}</span>
-              <span className="lf-task-chip-title">{taskForPage.title || AI_COPY.untitledTask}</span>
-            </button>
-          ) : null}
-        </div>
-        <div className="lf-topbar-actions">
-          <div className="lf-topbar-machine" data-lf-topbar-machine="true">
-            <label className="lf-visually-hidden" htmlFor="lf-topbar-machine-select">Machine</label>
-            <select
-              id="lf-topbar-machine-select"
-              className="lf-machine-select"
-              aria-label="Machine"
-              data-lf-machine-selector="true"
-              value={route.kind === "machine" ? activeMachineKey : contextMachine.key}
-              onChange={(event) => selectMachine(event.target.value)}
-            >
-              {machineOptions.map((option) => (
-                <option key={option.key} value={option.key}>
-                  {option.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          {pendingApprovals.length > 0 && !selected.remote ? (
-            <button
-              type="button"
-              className="lf-pending-chip"
-              data-lf-pending-chip="true"
-              onClick={() => {
-                const target = document.querySelector<HTMLElement>("[data-lf-approval]");
-                if (target !== null) target.scrollIntoView({ block: "nearest" });
-                target?.querySelector<HTMLElement>("button")?.focus();
-              }}
-            >
-              {AI_COPY.pendingChip(pendingApprovals.length)}
-            </button>
-          ) : null}
-          {liveStatus !== "none" ? (
-            <span className="lf-live-chip" data-lf-live-chip="true" data-lf-live={liveStatus} role="status">
-              <span className="lf-live-dot" aria-hidden="true" />
-              {liveStatus === "operating" ? (
-                <>
-                  {AI_COPY.aiOperating}{" "}
-                  <span className="lf-live-time" data-lf-live-time="true">
-                    {aiElapsedClock(aiElapsedMs(taskForPage?.startedAtMs ?? null, nowMs))}
-                  </span>
-                </>
-              ) : liveStatus === "paused" ? (
-                AI_COPY.aiPaused
-              ) : liveStatus === "detached" ? (
-                AI_COPY.aiDetached
-              ) : (
-                AI_COPY.observe
-              )}
-            </span>
-          ) : null}
-          {pauseError !== null ? (
-            <span className="lf-topbar-error" role="alert" data-lf-pause-error="true">
-              {pauseError}
-            </span>
-          ) : null}
-          <span className={"lf-pill lf-pill-" + (pillTone === "ok" ? "ok" : pillTone === "warn" ? "warn" : "neutral")} data-lf-status="true">
-            <span className={dotClass(pillTone)} aria-hidden="true" />
-            {pillText}
-          </span>
-          {groupChip}
-          {taskForPage !== null && taskForPage.state === "running" && !selected.remote ? (
-            <button
-              type="button"
-              className="lf-topbar-btn lf-pause-btn"
-              data-lf-pause="true"
-              data-lf-pause-state={pausedForTask ? "paused" : "running"}
-              disabled={pauseBusy}
-              title={ai.operatorPaused ? AI_COPY.pauseAll : AI_COPY.pause}
-              onClick={() => void toggleOperatorPause()}
-            >
-              {pausedForTask ? <PlayIcon size={11} /> : <PauseIcon size={11} />}
-              {pauseBusy ? (pausedForTask ? AI_COPY.resumePending : AI_COPY.pausePending) : pausedForTask ? AI_COPY.resume : AI_COPY.pause}
-            </button>
-          ) : null}
-          {/* A disclosure, not a menu: Escape closes it and returns focus to the summary, and the
-              summary carries aria-expanded. The avatar's two entries are plain buttons. */}
-          <details
-            className="lf-avatar-menu"
-            open={menuOpen}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || !menuOpen) return;
-              event.preventDefault();
-              event.stopPropagation();
-              setMenuOpen(false);
-              menuSummaryRef.current?.focus();
-            }}
-          >
-            <summary
-              ref={menuSummaryRef}
-              aria-label="Account menu"
-              aria-expanded={menuOpen}
-              data-lf-avatar="true"
-              onClick={(event) => {
-                event.preventDefault();
-                setMenuOpen((open) => !open);
-              }}
-            >
-              S
-            </summary>
-            <div className="lf-menu">
-              <button type="button" onClick={() => openPanel("mcp")}>MCP access</button>
-              <button type="button" onClick={() => openPanel("group")}>
-                {hasGroup ? "Group panel" : "Create or join a group"}
-              </button>
-            </div>
-          </details>
-        </div>
-      </header>
+      <DWorkbench {...wbProps} />
+      {bannerNodes}
 
-      <aside className="lf-rail" aria-label="Summrise navigation" data-lf-rail="true">
-        <div className="lf-machine-card" data-lf-rail-machine="true">
-          <label className="lf-machine-label" htmlFor="lf-machine-select">Machine</label>
-          <select
-            id="lf-machine-select"
-            className="lf-machine-select"
-            aria-label="Machine"
-            data-lf-machine-selector="true"
-            value={route.kind === "machine" ? activeMachineKey : contextMachine.key}
-            onChange={(event) => selectMachine(event.target.value)}
-          >
-            {machineOptions.map((option) => (
-              <option key={option.key} value={option.key}>
-                {option.name}
-              </option>
-            ))}
-          </select>
-          <span className="lf-machine-sub">
-            {route.kind === "machine" ? "" : "selected · "}
-            {selected.remote ? (selected.online ? "Online" : "Offline") : view.joined && !readFailed ? "this machine · Online" : "this machine · Local"}
-          </span>
-        </div>
-
-        <nav className="lf-nav" aria-label="Machine">
-          <p className="lf-rail-label">Machine</p>
-          {LOCAL_TABS.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              className="lf-nav-btn"
-              data-lf-tab={tab}
-              aria-label={LOCAL_TAB_LABELS[tab]}
-              title={LOCAL_TAB_LABELS[tab]}
-              aria-current={route.kind === "machine" && effectiveRailTab === tab ? "page" : undefined}
-              onClick={() => goTab(tab)}
-            >
-              <RailIcon path={RAIL_ICONS[tab]} />
-              <span>{LOCAL_TAB_LABELS[tab]}</span>
-            </button>
-          ))}
-        </nav>
-
-        {hasGroup && (
-          <nav className="lf-nav" aria-label="Fleet">
-            <p className="lf-rail-label">Fleet · group &ldquo;{groupName ?? "group"}&rdquo;</p>
-            {FLEET_ORDER.map((page) => (
-              <button
-                key={page}
-                type="button"
-                className="lf-nav-btn"
-                data-lf-fleet={page}
-                aria-label={FLEET_PAGE_LABELS[page]}
-                title={FLEET_PAGE_LABELS[page]}
-                aria-current={route.kind === "fleet" && route.page === page ? "page" : undefined}
-                onClick={() => goFleet(page)}
-              >
-                <RailIcon path={RAIL_ICONS[page]} />
-                <span>{FLEET_PAGE_LABELS[page]}</span>
-              </button>
-            ))}
-          </nav>
-        )}
-
-        <div
-          className="lf-rail-foot"
-          data-lf-rail-footer="true"
-          data-lf-footer-title={checking ? "Checking" : view.footerTitle}
-          data-lf-footer-sub={checking ? "" : view.footerSub}
-        >
-          {checking ? (
-            <p className="lf-foot-meta">Checking group…</p>
-          ) : view.phase === "local-only" ||
-            view.phase === "removed" ||
-            view.phase === "left" ||
-            view.phase === "legacy-pending" ? (
-            <>
-              <p className="lf-foot-group" data-lf-footer-title="true">
-                {view.footerTitle}
-              </p>
-              {view.phase !== "local-only" && (
-                <p className="lf-foot-meta" data-lf-footer-sub="true">
-                  {view.footerSub}
-                </p>
-              )}
-              <button
-                type="button"
-                className="lf-link"
-                data-lf-footer-create-join="true"
-                onClick={() => openPanel("group")}
-              >
-                Create or join a group →
-              </button>
-            </>
-          ) : (
-            <>
-              <p className="lf-foot-group" data-lf-footer-title="true">
-                {view.footerTitle}
-              </p>
-              <p className="lf-foot-meta" data-lf-footer-sub="true">
-                {view.footerSub}
-              </p>
-              {view.readFailed && (
-                <button type="button" className="lf-link" onClick={() => openPanel("group")}>
-                  Open group panel →
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      </aside>
-
-      <main className="lf-main" id="main" tabIndex={-1} data-lf-main="true" ref={mainRef}>
-        {banners}
-        {route.kind === "machine" ? (
-          <div
-            className="lf-workbench"
-            data-lf-page="machine"
-            data-lf-workbench="true"
-            data-lf-window-mode={taskStage ? "task" : "tab"}
-            data-lf-selected-machine={activeMachineKey}
-          >
-            <header className="lf-page-head lf-workbench-head">
-              <div>
-                <h1 className="lf-title" data-lf-page-title="true">
-                  {hasGroup || selected.remote ? selected.name : "This machine"}
-                </h1>
-                <p className="lf-sub">{surfacePlainSentence(groupName, selected.remote, readFailed)}</p>
+      {auxTab !== null && (
+        <div className="d-sheet-backdrop" data-lf-aux-sheet={auxTab} role="presentation" onClick={(event) => { if (event.target === event.currentTarget) goTab("terminal"); }}>
+          <div className="d-sheet" role="dialog" aria-modal="true" aria-label={auxTab === "tools" ? "工具 · Tools" : "机器 · Machine"}>
+            <div className="d-sheet-head">
+              <div className="d-sheet-title">
+                <span>{auxTab === "tools" ? "工具 · Tools" : "机器 · Machine"}</span>
+                <span className="tag">{auxTab === "tools" ? "MCP" : "本机"}</span>
               </div>
-              {selected.remote && (
-                <p className="lf-sub lf-remote-note">
-                  Selected machine: <strong>{selected.name}</strong> · {selected.online ? "Online" : "Offline"}
-                </p>
-              )}
-            </header>
-
-            <div className="lf-workspace" data-lf-workspace="true">
-              <AiOpsSidebar
-                ai={ai}
-                selectedTaskId={selected.remote ? null : selectedTaskId}
-                task={taskForPage}
-                view={taskView}
-                readState={selected.remote ? "ok" : tasksRead.state}
-                remote={selected.remote}
-                remoteListPending={selected.remote}
-                liveStatus={liveStatus}
-                feedState={live.state}
-                operatorPaused={ai.operatorPaused}
-                nowMs={nowMs}
-                opsOpen={opsOpen}
-                onToggleOps={() => setOpsOpen((open) => !open)}
-                onSelectTask={selectTask}
-                onFocusWindow={taskStage ? focusWindow : undefined}
-                onOpenAccess={() => openPanel("mcp")}
-                onRetry={() => void loadTasks()}
-                approvals={selected.remote ? [] : pendingApprovals}
-                onDecide={selected.remote ? undefined : (id, decision) => void onDecide(id, decision)}
-                decidingApprovalId={decidingApprovalId}
-                decisionError={decisionError}
-                onPauseTask={selected.remote || taskForPage === null ? undefined : () => void toggleTaskPause()}
-                onResumeTask={selected.remote || taskForPage === null ? undefined : () => void toggleTaskPause()}
-                pauseBusy={pauseBusy}
-                pauseError={pauseError}
-              />
-              <div className="lf-stagewrap" data-lf-stagewrap="true">
-                <WindowStage
-                  mode={taskStage ? "task" : "tab"}
-                  tab={activeTab}
-                  tabLabel={LOCAL_TAB_LABELS[activeTab]}
-                  tabBody={tabContent}
-                  task={taskForPage}
-                  taskView={taskView}
-                  windows={taskStage ? taskWindows : ["browser", "terminal", "files", "runs"]}
-                  focusedWindow={focusedWindow}
-                  activeDockWindow={activeDockWindow}
-                  follow={follow}
-                  onFocusWindow={focusWindow}
-                  onDockWindow={onDockWindow}
-                  onToggleFollow={() => {
-                    if (follow) {
-                      setLockedWindow(focusedWindow);
+              <button type="button" className="d-sheet-close" data-lf-aux-close="true" aria-label="关闭" onClick={() => goTab("terminal")}>×</button>
+            </div>
+            <div className="d-sheet-body legacy-embed">
+              {auxTab === "tools" ? (
+                <ToolsTab
+                  device={device}
+                  deviceOnline={selected.online}
+                  grant={grant}
+                  tool={openTool}
+                  onTool={setOpenTool}
+                  onMachine={() => goTab("machine")}
+                  onBrowser={() => {
+                    setScreenView("browser");
+                    if (taskForPage !== null) {
                       setFollow(false);
-                    } else {
-                      setFollow(true);
-                      setLockedWindow(null);
+                      setLockedWindow("browser");
                     }
+                    goTab("screen");
                   }}
-                  remote={selected.remote}
-                  paused={pausedForTask}
-                  liveStatus={liveStatus}
-                  pendingApprovals={selected.remote ? 0 : pendingApprovals.length}
-                  onEscapePause={
-                    taskStage && taskForPage !== null && taskForPage.state === "running" && !selected.remote && !pausedForTask
-                      ? () => void toggleTaskPause()
-                      : undefined
-                  }
                 />
-              </div>
+              ) : (
+                <SystemPage
+                  grant={grant}
+                  device={device}
+                  deviceOnline={selected.online}
+                  consoleStartedAt={null}
+                  consoleHealth={null}
+                  fleet={machineOptions.map((option) => ({ version: option.version }))}
+                  vitals={[]}
+                />
+              )}
             </div>
           </div>
-        ) : (
-          <div className="lf-main-scroll" data-lf-fleet-scroll="true">
-            <FleetPage
-              page={route.page}
-              groupName={groupName ?? "group"}
-              syncBadge={
-                <span className="lf-muted" data-lf-fleet-sync={view.sync.state}>
-                  {view.syncLine}
-                </span>
-              }
-            >
-              <>
-                {status !== null && route.page === "overview" && (
-                  <LocalOverview
-                    status={status}
-                    view={view}
-                    thisId={thisId}
-                    thisName={facts.name}
-                    fleet={fleetRead}
-                    fetchFn={fetchFn}
-                    onRetryFleet={() => void loadFleet()}
-                    onOpenMachine={openMachine}
-                    onOpenAddMachine={() => openPanel("add")}
-                    onOpenProposals={() => openPanel("proposals")}
-                    onOpenRecovery={() => openPanel("recovery")}
-                    onOpenActivity={() => goFleet("activity")}
-                    onOpenAccess={() => goFleet("access")}
-                  />
-                )}
-                {status !== null && route.page === "machines" && (
-                  <LocalMachines
-                    status={status}
-                    view={view}
-                    thisId={thisId}
-                    thisName={facts.name}
-                    fleet={fleetRead}
-                    fetchFn={fetchFn}
-                    onRetryFleet={() => void loadFleet()}
-                    onOpenMachine={openMachine}
-                    onOpenAddMachine={() => openPanel("add")}
-                    onOpenProposals={() => openPanel("proposals")}
-                    onOpenRecovery={() => openPanel("recovery")}
-                    onOpenGroupPanel={() => openPanel("group")}
-                    onChanged={() => {
-                      void refreshAfterChange();
-                    }}
-                  />
-                )}
-                {status !== null && route.page === "activity" && (
-                  <LocalActivity
-                    status={status}
-                    view={view}
-                    thisId={thisId}
-                    thisName={facts.name}
-                    fleet={fleetRead}
-                    fetchFn={fetchFn}
-                    onRefresh={() => {
-                      void refreshAfterChange();
-                    }}
-                    onOpenMachine={openMachine}
-                  />
-                )}
-                {status !== null && route.page === "access" && (
-                  <LocalAccess
-                    status={status}
-                    view={view}
-                    thisId={thisId}
-                    thisName={facts.name}
-                    localEndpoint={localEndpoint}
-                    tokenFile={snapshot?.tokenFile ?? null}
-                    tokenCommand={snapshot?.tokenCommand ?? null}
-                    groupEndpoint={groupEndpoint}
-                    fetchFn={fetchFn}
-                    onChanged={() => {
-                      void refreshAfterChange();
-                    }}
-                    onOpenGroupPanel={() => openPanel("group")}
-                    onOpenRecovery={() => openPanel("recovery")}
-                    onOpenActivity={() => goFleet("activity")}
-                  />
-                )}
-              </>
-            </FleetPage>
+        </div>
+      )}
+
+      {route.kind === "fleet" && hasGroup && (
+        <div className="d-sheet-backdrop" data-lf-fleet-sheet="true" role="presentation">
+          <div className="d-sheet d-fleet-sheet" role="dialog" aria-modal="true" aria-label={`Fleet · ${FLEET_PAGE_LABELS[route.page]}`}>
+            <div className="d-sheet-head">
+              <div className="d-sheet-title">
+                <span>Fleet · {FLEET_PAGE_LABELS[route.page]}</span>
+                <span className="tag">只读</span>
+              </div>
+              <div className="d-fleet-nav">
+                {(["overview", "machines", "activity", "access"] as const).map((page) => (
+                  <button
+                    key={page}
+                    type="button"
+                    className={"chip" + (route.page === page ? " on" : "")}
+                    data-lf-fleet-nav={page}
+                    aria-current={route.page === page ? "page" : undefined}
+                    onClick={() => goFleet(page)}
+                  >
+                    {FLEET_PAGE_LABELS[page]}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="d-sheet-close"
+                data-lf-fleet-close="true"
+                aria-label="关闭 Fleet"
+                onClick={() => go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch")}
+              >
+                ×
+              </button>
+            </div>
+            <div className="d-sheet-body legacy-embed" data-lf-fleet="true" data-lf-fleet-page={route.page}>
+              {status === null ? (
+                <div className="lf-muted" style={{ padding: 16 }}>正在读取群组状态…</div>
+              ) : (
+                <FleetPage
+                  page={route.page}
+                  groupName={groupName ?? "group"}
+                  syncBadge={<span className="lf-muted" data-lf-fleet-sync={view.sync.state}>{view.syncLine}</span>}
+                >
+                  <>
+                    {route.page === "overview" && (
+                      <LocalOverview
+                        status={status}
+                        view={view}
+                        thisId={thisId}
+                        thisName={facts.name}
+                        fleet={fleetRead}
+                        fetchFn={fetchFn}
+                        onRetryFleet={() => void loadFleet()}
+                        onOpenMachine={openMachine}
+                        onOpenAddMachine={() => openPanel("add")}
+                        onOpenProposals={() => openPanel("proposals")}
+                        onOpenRecovery={() => openPanel("recovery")}
+                        onOpenActivity={() => goFleet("activity")}
+                        onOpenAccess={() => goFleet("access")}
+                      />
+                    )}
+                    {route.page === "machines" && (
+                      <LocalMachines
+                        status={status}
+                        view={view}
+                        thisId={thisId}
+                        thisName={facts.name}
+                        fleet={fleetRead}
+                        fetchFn={fetchFn}
+                        onRetryFleet={() => void loadFleet()}
+                        onOpenMachine={openMachine}
+                        onOpenAddMachine={() => openPanel("add")}
+                        onOpenProposals={() => openPanel("proposals")}
+                        onOpenRecovery={() => openPanel("recovery")}
+                        onOpenGroupPanel={() => openPanel("group")}
+                        onChanged={() => {
+                          void refreshAfterChange();
+                        }}
+                      />
+                    )}
+                    {route.page === "activity" && (
+                      <LocalActivity
+                        status={status}
+                        view={view}
+                        thisId={thisId}
+                        thisName={facts.name}
+                        fleet={fleetRead}
+                        fetchFn={fetchFn}
+                        onRefresh={() => {
+                          void refreshAfterChange();
+                        }}
+                        onOpenMachine={openMachine}
+                      />
+                    )}
+                    {route.page === "access" && (
+                      <LocalAccess
+                        status={status}
+                        view={view}
+                        thisId={thisId}
+                        thisName={facts.name}
+                        localEndpoint={localEndpoint}
+                        tokenFile={snapshot?.tokenFile ?? null}
+                        tokenCommand={snapshot?.tokenCommand ?? null}
+                        groupEndpoint={groupEndpoint}
+                        fetchFn={fetchFn}
+                        onChanged={() => {
+                          void refreshAfterChange();
+                        }}
+                        onOpenGroupPanel={() => openPanel("group")}
+                        onOpenRecovery={() => openPanel("recovery")}
+                        onOpenActivity={() => goFleet("activity")}
+                      />
+                    )}
+                  </>
+                </FleetPage>
+              )}
+            </div>
           </div>
-        )}
-        {refreshing && (
-          <p className="sr-only" role="status">Checking the group…</p>
-        )}
-      </main>
+        </div>
+      )}
+
+      {refreshing && (
+        <p className="sr-only" role="status">正在检查群组…</p>
+      )}
 
       {panel !== null && (
         <LocalGroupPanel
