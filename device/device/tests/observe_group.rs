@@ -170,10 +170,7 @@ impl SseConn {
             self.body.append(&mut self.raw);
             return;
         }
-        loop {
-            let Some(line_end) = self.raw.windows(2).position(|window| window == b"\r\n") else {
-                break;
-            };
+        while let Some(line_end) = self.raw.windows(2).position(|window| window == b"\r\n") {
             let line = String::from_utf8_lossy(&self.raw[..line_end]).to_string();
             let size_text = line.trim().split(';').next().unwrap_or("").trim();
             let Ok(size) = usize::from_str_radix(size_text, 16) else {
@@ -271,32 +268,6 @@ async fn wait_until(label: &str, deadline: Duration, mut check: impl FnMut() -> 
         }
         assert!(Instant::now() < limit, "timed out waiting for {label}");
         tokio::time::sleep(Duration::from_millis(150)).await;
-    }
-}
-
-async fn wait_request(
-    label: &str,
-    port: u16,
-    path: &str,
-    deadline: Duration,
-) -> Result<(u16, String), String> {
-    let limit = Instant::now() + deadline;
-    let mut last = String::new();
-    loop {
-        match SseConn::open(port, path).await {
-            Ok(conn) => {
-                conn.close();
-                return Ok((200, String::new()));
-            }
-            Err((status, body)) if status == 200 => return Ok((status, body)),
-            Err((status, body)) => {
-                last = format!("HTTP {status}: {body}");
-                if Instant::now() >= limit {
-                    return Err(format!("{label} failed: {last}"));
-                }
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-        }
     }
 }
 

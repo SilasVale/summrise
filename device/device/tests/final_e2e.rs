@@ -50,7 +50,7 @@
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -472,18 +472,6 @@ fn ok_json(message: &Value, label: &str) -> Value {
         .unwrap_or_else(|| panic!("{label} answers text: {message}"));
     serde_json::from_str(text)
         .unwrap_or_else(|error| panic!("{label} text is JSON ({error}): {text}"))
-}
-
-fn ok_text(message: &Value, label: &str) -> String {
-    assert_eq!(
-        message["result"]["isError"],
-        json!(false),
-        "{label} succeeds: {message}"
-    );
-    message["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{label} answers text: {message}"))
-        .to_owned()
 }
 
 fn is_refused(message: &Value) -> bool {
@@ -2099,16 +2087,15 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
                 );
                 ready = Some(data);
             }
-            "observe.frame" => {
+            "observe.frame"
                 if data["kind"] == "terminal"
                     && data["session_id"] == json!(session)
                     && data["frame"]["text"]
                         .as_str()
                         .unwrap_or_default()
-                        .contains("hello-observe")
-                {
-                    terminal_frame = Some(data);
-                }
+                        .contains("hello-observe") =>
+            {
+                terminal_frame = Some(data);
             }
             _ => {}
         }
