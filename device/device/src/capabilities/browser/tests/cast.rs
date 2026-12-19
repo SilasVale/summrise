@@ -61,7 +61,10 @@ fn cast_refs_orders_observers_asks_and_multiple_targets() {
     assert_eq!((refs.observers(), refs.asks()), (2, 0));
     assert!(!refs.release_observer(), "the first of two observers left");
     assert!(!refs.idle());
-    assert!(refs.release_observer(), "the last observer left: stop the reader");
+    assert!(
+        refs.release_observer(),
+        "the last observer left: stop the reader"
+    );
 
     // An in-flight `cast` ask survives the last observer leaving; the reader is not stopped.
     let mut refs = CastRefs::default();

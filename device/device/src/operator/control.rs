@@ -55,7 +55,10 @@ impl OperatorControl {
     pub(crate) fn set_task_paused(&self, task_id: &str, paused: bool, now_ms: i64) -> (bool, u64) {
         let mut inner = self.lock();
         let changed = if paused {
-            inner.paused_tasks.insert(task_id.to_owned(), now_ms).is_none()
+            inner
+                .paused_tasks
+                .insert(task_id.to_owned(), now_ms)
+                .is_none()
         } else {
             inner.paused_tasks.remove(task_id).is_some()
         };

@@ -93,10 +93,12 @@ impl SessionManager for ObservedSessionManager {
         // gate still names this exact request (and a non-tool stream drop names no call at all).
         let request = request_identity(&message);
         if let (Some((rid, is_call)), Some(server)) = (&request, self.server.upgrade()) {
-            server
-                .operator()
-                .calls
-                .request_open(&id.to_string(), &server.session_handle(), rid, *is_call);
+            server.operator().calls.request_open(
+                &id.to_string(),
+                &server.session_handle(),
+                rid,
+                *is_call,
+            );
         }
         let inner = self.inner.create_stream(id, message).await?;
         Ok(WatchStream {

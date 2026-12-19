@@ -109,10 +109,10 @@ use launch::{
     LaunchAction,
 };
 use page::Browser;
+pub(crate) use registry::CastObservation;
 #[cfg(test)]
 pub use registry::TargetOwner;
 pub use registry::{BrowserRegistry, TargetError, TargetScope};
-pub(crate) use registry::CastObservation;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{chrome_or_skip, launch_gate};
 #[cfg(test)]

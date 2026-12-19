@@ -356,16 +356,19 @@ impl DeviceServer {
                     }
                     "browser.open" => {
                         if let Some(task) = resolution.task.as_ref() {
-                            let target = serde_json::from_str::<Value>(&text)
-                                .ok()
-                                .and_then(|answer| {
-                                    answer.get("target").and_then(|target| {
-                                        target
-                                            .as_str()
-                                            .or_else(|| target.get("id").and_then(Value::as_str))
-                                            .map(str::to_owned)
-                                    })
-                                });
+                            let target =
+                                serde_json::from_str::<Value>(&text)
+                                    .ok()
+                                    .and_then(|answer| {
+                                        answer.get("target").and_then(|target| {
+                                            target
+                                                .as_str()
+                                                .or_else(|| {
+                                                    target.get("id").and_then(Value::as_str)
+                                                })
+                                                .map(str::to_owned)
+                                        })
+                                    });
                             if let Some(target) = target {
                                 let session_id = format!("browser:{target}");
                                 if self
@@ -433,10 +436,7 @@ impl DeviceServer {
                     Some(blocks) => blocks,
                     None => vec![ContentBlock::text(text)],
                 };
-                (
-                    Ok(CallToolResult::success(content)),
-                    seq,
-                )
+                (Ok(CallToolResult::success(content)), seq)
             }
             // D9: a call stopped by the caller's deadline or disconnect is not a permission
             // refusal. Its audit end row carries `cancelled`/`timeout`, the refusal limiter is

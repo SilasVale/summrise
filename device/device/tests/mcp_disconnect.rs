@@ -122,16 +122,14 @@ impl Device {
         let mut last = String::new();
         while Instant::now() < deadline {
             match http.get(self.url("/api/health")).send().await {
-                Ok(response) if response.status().is_success() => {
-                    match response.text().await {
-                        Ok(body) => match serde_json::from_str::<Value>(&body) {
-                            Ok(health) if health["status"] == "ok" => return,
-                            Ok(_) => last = format!("not ok yet: {body}"),
-                            Err(error) => last = format!("health not JSON ({error}): {body}"),
-                        },
-                        Err(error) => last = format!("health body unreadable: {error}"),
-                    }
-                }
+                Ok(response) if response.status().is_success() => match response.text().await {
+                    Ok(body) => match serde_json::from_str::<Value>(&body) {
+                        Ok(health) if health["status"] == "ok" => return,
+                        Ok(_) => last = format!("not ok yet: {body}"),
+                        Err(error) => last = format!("health not JSON ({error}): {body}"),
+                    },
+                    Err(error) => last = format!("health body unreadable: {error}"),
+                },
                 Ok(response) => last = format!("/api/health answered {}", response.status()),
                 Err(error) => last = format!("/api/health not up yet: {error}"),
             }
@@ -171,7 +169,11 @@ fn rpc(id: u64, method: &str, params: Value) -> Value {
 }
 
 fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
-    rpc(id, "tools/call", json!({ "name": name, "arguments": arguments }))
+    rpc(
+        id,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
 }
 
 /// One stateful MCP request; answers `(status, session id header, JSON-RPC message)`.
@@ -248,8 +250,12 @@ async fn mcp_tool_call(
     name: &str,
     arguments: Value,
 ) -> Value {
-    let (status, _, message) = mcp_rpc(http, device, Some(sid), tool_call(id, name, arguments)).await;
-    assert_eq!(status, 200, "{name} answers on the stateful session: {message}");
+    let (status, _, message) =
+        mcp_rpc(http, device, Some(sid), tool_call(id, name, arguments)).await;
+    assert_eq!(
+        status, 200,
+        "{name} answers on the stateful session: {message}"
+    );
     message
 }
 
@@ -258,7 +264,8 @@ fn task_id_of(message: &Value) -> String {
     let text = message["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("a text result: {message}"));
-    let parsed: Value = serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"));
+    let parsed: Value =
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"));
     parsed["task_id"]
         .as_str()
         .unwrap_or_else(|| panic!("task id in {parsed}"))
@@ -323,7 +330,12 @@ async fn wait_until(label: &str, mut check: impl FnMut() -> bool) {
     panic!("timed out waiting for: {label}");
 }
 
-async fn wait_operator(http: &reqwest::Client, device: &Device, label: &str, check: impl Fn(&Value) -> bool) {
+async fn wait_operator(
+    http: &reqwest::Client,
+    device: &Device,
+    label: &str,
+    check: impl Fn(&Value) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = Value::Null;
     while Instant::now() < deadline {
@@ -341,11 +353,7 @@ async fn wait_operator(http: &reqwest::Client, device: &Device, label: &str, che
     panic!("timed out waiting for operator snapshot: {label}; last: {last}");
 }
 
-async fn wait_audit(
-    device: &Device,
-    label: &str,
-    predicate: impl Fn(&Value) -> bool,
-) -> Value {
+async fn wait_audit(device: &Device, label: &str, predicate: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(found) = device.audit().into_iter().find(|row| predicate(row)) {
@@ -400,7 +408,11 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
         &http,
         &device,
         &sid,
-        tool_call(3, "runs.exec", json!({ "command": "sleep", "args": ["20"] })),
+        tool_call(
+            3,
+            "runs.exec",
+            json!({ "command": "sleep", "args": ["20"] }),
+        ),
     );
     let asking = spawn_abandonable_call(
         &http,
@@ -412,12 +424,19 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
             json!({ "path": "never-after-disconnect.txt", "content": "x" }),
         ),
     );
-    wait_operator(&http, &device, "two in-flight calls + one pending approval", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.len() == 2)
-            && snapshot["pending_approvals"]
+    wait_operator(
+        &http,
+        &device,
+        "two in-flight calls + one pending approval",
+        |snapshot| {
+            snapshot["in_flight"]
                 .as_array()
-                .is_some_and(|pending| pending.len() == 1)
-    })
+                .is_some_and(|calls| calls.len() == 2)
+                && snapshot["pending_approvals"]
+                    .as_array()
+                    .is_some_and(|pending| pending.len() == 1)
+        },
+    )
     .await;
     let pending_body = http
         .get(device.url("/api/local/approvals"))
@@ -455,9 +474,16 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
         .send()
         .await
         .expect("decision endpoint answers");
-    assert_eq!(decision.status(), 409, "a cancelled approval cannot be allowed afterwards");
+    assert_eq!(
+        decision.status(),
+        409,
+        "a cancelled approval cannot be allowed afterwards"
+    );
     assert!(
-        !device.workspace().join("never-after-disconnect.txt").exists(),
+        !device
+            .workspace()
+            .join("never-after-disconnect.txt")
+            .exists(),
         "the ask never ran after the caller went away"
     );
 
@@ -486,7 +512,10 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
     assert_eq!(detached["cause"], "disconnect");
     // R7: the row is the AI holder's disconnect, not the operator's action, and the two abandoned
     // streams of one session emit it once (idempotent).
-    assert_eq!(detached["by"], "install", "task.detached is attributed to the AI holder: {detached}");
+    assert_eq!(
+        detached["by"], "install",
+        "task.detached is attributed to the AI holder: {detached}"
+    );
     assert_eq!(
         device
             .audit()
@@ -497,7 +526,9 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
         "two abandoned streams of one session detach the task once"
     );
     wait_operator(&http, &device, "detached task + clear tables", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.is_empty())
             && snapshot["pending_approvals"]
                 .as_array()
                 .is_some_and(|pending| pending.is_empty())
@@ -515,13 +546,18 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
     // attached before `task.status` is even called, and `task.attached` is announced. The task
     // is still running.
     let sid2 = mcp_initialize(&http, &device).await;
-    wait_operator(&http, &device, "initialize reattached the task", |snapshot| {
-        snapshot["tasks"].as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| {
-                task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+    wait_operator(
+        &http,
+        &device,
+        "initialize reattached the task",
+        |snapshot| {
+            snapshot["tasks"].as_array().is_some_and(|tasks| {
+                tasks.iter().any(|task| {
+                    task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                })
             })
-        })
-    })
+        },
+    )
     .await;
     let status_reply = mcp_tool_call(
         &http,
@@ -543,9 +579,9 @@ async fn a_dropped_mcp_stream_cancels_in_flight_work_and_pending_approval_then_r
     // observable resume facts are the cleared flag in the status answer and in the snapshot.
     wait_operator(&http, &device, "reattached task", |snapshot| {
         snapshot["tasks"].as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| {
-                task["task_id"] == task_key.as_str() && task["ai_detached"] == false
-            })
+            tasks
+                .iter()
+                .any(|task| task["task_id"] == task_key.as_str() && task["ai_detached"] == false)
         })
     })
     .await;
@@ -583,16 +619,24 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
     drop(get_stream);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
-        !device.audit().iter().any(|row| row["event"] == "task.detached"),
+        !device
+            .audit()
+            .iter()
+            .any(|row| row["event"] == "task.detached"),
         "a dropped standalone GET stream is not a disconnect"
     );
-    wait_operator(&http, &device, "still attached after GET drop", |snapshot| {
-        snapshot["tasks"].as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| {
-                task["task_id"] == task_id.as_str() && task["ai_detached"] == false
+    wait_operator(
+        &http,
+        &device,
+        "still attached after GET drop",
+        |snapshot| {
+            snapshot["tasks"].as_array().is_some_and(|tasks| {
+                tasks
+                    .iter()
+                    .any(|task| task["task_id"] == task_id.as_str() && task["ai_detached"] == false)
             })
-        })
-    })
+        },
+    )
     .await;
 
     // A slow call is in flight when the client ends the session with DELETE /mcp.
@@ -600,10 +644,16 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
         &http,
         &device,
         &sid,
-        tool_call(3, "runs.exec", json!({ "command": "sleep", "args": ["20"] })),
+        tool_call(
+            3,
+            "runs.exec",
+            json!({ "command": "sleep", "args": ["20"] }),
+        ),
     );
     wait_operator(&http, &device, "one in-flight call", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.len() == 1)
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.len() == 1)
     })
     .await;
     let deleted = http
@@ -632,11 +682,13 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
     })
     .await;
     wait_operator(&http, &device, "detached after DELETE", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.is_empty())
             && snapshot["tasks"].as_array().is_some_and(|tasks| {
-                tasks.iter().any(|task| {
-                    task["task_id"] == task_id.as_str() && task["ai_detached"] == true
-                })
+                tasks
+                    .iter()
+                    .any(|task| task["task_id"] == task_id.as_str() && task["ai_detached"] == true)
             })
     })
     .await;
@@ -661,14 +713,13 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
     assert_eq!(status_json["ai_detached"], false, "{status_json}");
     wait_operator(&http, &device, "reattached task", |snapshot| {
         snapshot["tasks"].as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| {
-                task["task_id"] == task_id.as_str() && task["ai_detached"] == false
-            })
+            tasks
+                .iter()
+                .any(|task| task["task_id"] == task_id.as_str() && task["ai_detached"] == false)
         })
     })
     .await;
 }
-
 
 #[tokio::test]
 async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
@@ -693,12 +744,8 @@ async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
     let sibling = tokio::spawn({
         let http = http.clone();
         let device_url = device.url("/mcp");
-        let body = tool_call(
-            3,
-            "runs.exec",
-            json!({ "command": "sleep", "args": ["2"] }),
-        )
-        .to_string();
+        let body =
+            tool_call(3, "runs.exec", json!({ "command": "sleep", "args": ["2"] })).to_string();
         let sid = sid.clone();
         async move {
             let response = http
@@ -718,23 +765,30 @@ async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
         }
     });
     wait_operator(&http, &device, "one slow sibling in flight", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| {
-            calls.len() == 1 && calls[0]["tool"] == "runs.exec"
-        })
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.len() == 1 && calls[0]["tool"] == "runs.exec")
     })
     .await;
 
     // R3: a dropped non-call stream (`tools/list`) cancels nothing and detaches nothing.
     drop_after_headers(&http, &device, &sid, rpc(70, "tools/list", json!({}))).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    wait_operator(&http, &device, "sibling survives a tools/list drop", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.len() == 1)
-            && snapshot["tasks"].as_array().is_some_and(|tasks| {
-                tasks.iter().any(|task| {
-                    task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+    wait_operator(
+        &http,
+        &device,
+        "sibling survives a tools/list drop",
+        |snapshot| {
+            snapshot["in_flight"]
+                .as_array()
+                .is_some_and(|calls| calls.len() == 1)
+                && snapshot["tasks"].as_array().is_some_and(|tasks| {
+                    tasks.iter().any(|task| {
+                        task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                    })
                 })
-            })
-    })
+        },
+    )
     .await;
     assert!(
         !device
@@ -751,7 +805,11 @@ async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
         &http,
         &device,
         &sid,
-        tool_call(71, "runs.exec", json!({ "command": "sleep", "args": ["20"] })),
+        tool_call(
+            71,
+            "runs.exec",
+            json!({ "command": "sleep", "args": ["20"] }),
+        ),
     )
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -793,7 +851,9 @@ async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
         .expect("the sibling task joins");
     assert_eq!(reply["result"]["isError"], false, "sibling ok: {reply}");
     wait_operator(&http, &device, "no calls in flight", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.is_empty())
             && snapshot["tasks"].as_array().is_some_and(|tasks| {
                 tasks.iter().any(|task| {
                     task["task_id"] == task_key.as_str() && task["ai_detached"] == false
@@ -858,7 +918,9 @@ async fn explicit_notifications_cancelled_is_not_classified_as_a_disconnect() {
         }
     });
     wait_operator(&http, &device, "pending approval in flight", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.len() == 1)
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.len() == 1)
             && snapshot["pending_approvals"]
                 .as_array()
                 .is_some_and(|pending| pending.len() == 1)
@@ -920,17 +982,24 @@ async fn explicit_notifications_cancelled_is_not_classified_as_a_disconnect() {
             && row["error_kind"] == "approval_cancelled"
     })
     .await;
-    wait_operator(&http, &device, "call drained, task still attached", |snapshot| {
-        snapshot["in_flight"].as_array().is_some_and(|calls| calls.is_empty())
-            && snapshot["pending_approvals"]
+    wait_operator(
+        &http,
+        &device,
+        "call drained, task still attached",
+        |snapshot| {
+            snapshot["in_flight"]
                 .as_array()
-                .is_some_and(|pending| pending.is_empty())
-            && snapshot["tasks"].as_array().is_some_and(|tasks| {
-                tasks.iter().any(|task| {
-                    task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                .is_some_and(|calls| calls.is_empty())
+                && snapshot["pending_approvals"]
+                    .as_array()
+                    .is_some_and(|pending| pending.is_empty())
+                && snapshot["tasks"].as_array().is_some_and(|tasks| {
+                    tasks.iter().any(|task| {
+                        task["task_id"] == task_key.as_str() && task["ai_detached"] == false
+                    })
                 })
-            })
-    })
+        },
+    )
     .await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(
@@ -941,7 +1010,6 @@ async fn explicit_notifications_cancelled_is_not_classified_as_a_disconnect() {
         "an explicit cancel is not a disconnect and never detaches the task"
     );
 }
-
 
 #[tokio::test]
 async fn a_closed_session_detaches_every_running_task_of_the_holder() {

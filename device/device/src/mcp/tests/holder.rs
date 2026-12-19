@@ -418,7 +418,8 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
     .await;
     let foreign_begin_message = foreign_begin["error"]["message"].as_str().unwrap_or("");
     assert!(
-        foreign_begin_message.starts_with("txn.begin: this internal tool is not available to AI clients"),
+        foreign_begin_message
+            .starts_with("txn.begin: this internal tool is not available to AI clients"),
         "{foreign_begin}"
     );
     let foreign_begin_legacy = call_as(
@@ -435,16 +436,12 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
     let foreign_commit = call_as(&server, two, "txn.commit", json!({ "txn": txn })).await;
     let foreign_commit_message = foreign_commit["error"]["message"].as_str().unwrap_or("");
     assert!(
-        foreign_commit_message.starts_with("txn.commit: this internal tool is not available to AI clients"),
+        foreign_commit_message
+            .starts_with("txn.commit: this internal tool is not available to AI clients"),
         "{foreign_commit}"
     );
-    let foreign_commit_legacy = call_as(
-        &server,
-        legacy_other,
-        "txn.commit",
-        json!({ "txn": txn }),
-    )
-    .await;
+    let foreign_commit_legacy =
+        call_as(&server, legacy_other, "txn.commit", json!({ "txn": txn })).await;
     assert!(
         refused_sentence(&foreign_commit_legacy).starts_with("txn.commit: txn_not_author: "),
         "{foreign_commit_legacy}"

@@ -89,7 +89,10 @@ fn holder_facts(holder: &Holder) -> Value {
         HolderKind::Panel => ("local_page", "panel".to_owned()),
         HolderKind::Console => (
             "console_operator",
-            holder.token_id.clone().unwrap_or_else(|| "operator".to_owned()),
+            holder
+                .token_id
+                .clone()
+                .unwrap_or_else(|| "operator".to_owned()),
         ),
         HolderKind::Grant => ("console_grant", holder.identity()),
         HolderKind::Mesh => ("mesh_grant", holder.identity()),
@@ -135,11 +138,7 @@ fn task_error_status(error: &TaskError) -> (u16, &'static str, Value) {
     match error {
         TaskError::Unknown => (404, "task_unknown", json!({})),
         TaskError::Ended { state } => (409, "task_ended", json!({ "state": state.as_str() })),
-        TaskError::HandedOver => (
-            409,
-            "task_handed_over",
-            json!({ "state": "handed_over" }),
-        ),
+        TaskError::HandedOver => (409, "task_handed_over", json!({ "state": "handed_over" })),
         TaskError::NotOwned => (403, "task_not_owned", json!({})),
         other => (409, other.code(), other.data()),
     }
@@ -471,10 +470,7 @@ impl DeviceServer {
             return false;
         }
         let key = client_key(caller, audit.holder);
-        let scope = self
-            .operator
-            .policy
-            .effective(key.as_deref().unwrap_or(""));
+        let scope = self.operator.policy.effective(key.as_deref().unwrap_or(""));
         if let (Some(key), Some(client)) = (key.as_deref(), audit.client) {
             let label = match &client.version {
                 Some(version) => format!("{} {}", client.name, version),
@@ -618,10 +614,10 @@ impl DeviceServer {
         // written, the pending is cancelled and the call refused before anything waits.
         let requested = handle.facts.requested_row();
         if !events::emit(self.audit.as_ref(), self.bus.as_deref(), requested, now_ms).await {
-            let _ = self
-                .operator
-                .approvals
-                .cancel(&handle.approval_id, "audit_unavailable", now_ms);
+            let _ =
+                self.operator
+                    .approvals
+                    .cancel(&handle.approval_id, "audit_unavailable", now_ms);
             self.operator.calls.clear_approval(audit.trace);
             return Err(self
                 .refuse_gate(
@@ -639,10 +635,11 @@ impl DeviceServer {
         // Re-check presence after insert: a page that closed between the first check and the
         // insert leaves a pending nobody can decide; cancel it immediately (no side effect).
         if !self.operator.presence.is_present() {
-            let _ = self
-                .operator
-                .approvals
-                .cancel(&handle.approval_id, REASON_PAGE_CLOSED, crate::http::now_ms());
+            let _ = self.operator.approvals.cancel(
+                &handle.approval_id,
+                REASON_PAGE_CLOSED,
+                crate::http::now_ms(),
+            );
             self.operator.calls.clear_approval(audit.trace);
             return Err(self
                 .refuse_gate(
@@ -657,9 +654,7 @@ impl DeviceServer {
                 )
                 .await);
         }
-        let outcome = self
-            .wait_for_approval(audit, &mut handle, control)
-            .await;
+        let outcome = self.wait_for_approval(audit, &mut handle, control).await;
         self.operator.calls.clear_approval(audit.trace);
         match outcome {
             WaitOutcome::Allowed => {
@@ -735,13 +730,15 @@ impl DeviceServer {
                     CancelReason::CallerDisconnected => {
                         (approval::REASON_CALLER_DISCONNECTED, "caller_disconnected")
                     }
-                    CancelReason::CallerCancelled => (REASON_OPERATOR_CANCELLED, "operator_cancelled"),
+                    CancelReason::CallerCancelled => {
+                        (REASON_OPERATOR_CANCELLED, "operator_cancelled")
+                    }
                     CancelReason::Deadline => ("deadline", "deadline"),
                 };
-                if let Some(change) = self
-                    .operator
-                    .approvals
-                    .cancel(&handle.approval_id, reason_word, now_ms)
+                if let Some(change) =
+                    self.operator
+                        .approvals
+                        .cancel(&handle.approval_id, reason_word, now_ms)
                 {
                     let _ = self
                         .emit_approval_changes(std::slice::from_ref(&change), now_ms)
@@ -800,7 +797,10 @@ impl DeviceServer {
         control: &CallControl,
     ) -> Result<(), (&'static str, String)> {
         if let Some(reason) = control.reason() {
-            return Err((reason.cause(), "the caller disconnected while the approval waited".to_owned()));
+            return Err((
+                reason.cause(),
+                "the caller disconnected while the approval waited".to_owned(),
+            ));
         }
         let holder = audit.holder;
         if let Some(task) = &resolution.task {
@@ -810,7 +810,10 @@ impl DeviceServer {
             if current.state.is_ended() {
                 return Err((
                     "task_ended",
-                    format!("the task ended ({}) while the approval waited", current.state.as_str()),
+                    format!(
+                        "the task ended ({}) while the approval waited",
+                        current.state.as_str()
+                    ),
                 ));
             }
             if current.state == TaskState::HandedOver {
@@ -1013,10 +1016,8 @@ impl DeviceServer {
                     .with_extra(json!({ "state": "handed_over" })));
                 }
                 let revision_before = self.operator.control.revision();
-                let (changed, revision) = self
-                    .operator
-                    .control
-                    .set_task_paused(raw, paused, now_ms);
+                let (changed, revision) =
+                    self.operator.control.set_task_paused(raw, paused, now_ms);
                 let store_result = self.txns.set_task_paused(&task_id, paused, now_ms);
                 if let Err(error) = store_result {
                     if changed {
@@ -1064,10 +1065,10 @@ impl DeviceServer {
                 }
                 let mut approvals_cancelled = 0usize;
                 if paused {
-                    let changes = self
-                        .operator
-                        .approvals
-                        .cancel_task(raw, "operator_paused", now_ms);
+                    let changes =
+                        self.operator
+                            .approvals
+                            .cancel_task(raw, "operator_paused", now_ms);
                     approvals_cancelled = changes.len();
                     let _ = self.emit_approval_changes(&changes, now_ms).await;
                 }
@@ -1117,10 +1118,10 @@ impl DeviceServer {
                 "no in-flight call with that trace exists on this device",
             ));
         };
-        let changes = self
-            .operator
-            .approvals
-            .cancel_trace(trace, REASON_OPERATOR_CANCELLED, now_ms);
+        let changes =
+            self.operator
+                .approvals
+                .cancel_trace(trace, REASON_OPERATOR_CANCELLED, now_ms);
         let approvals_cancelled = changes.len();
         let _ = self.emit_approval_changes(&changes, now_ms).await;
         Ok(json!({
@@ -1183,8 +1184,7 @@ impl DeviceServer {
         let handover_id = format!("hnd_{}", random_hex(16));
 
         // 1. Pause the task: new AI calls refuse `task_paused` while the transfer runs.
-        if let Err(error) = self.pause_for_handover(&task, "takeover", now_ms).await
-        {
+        if let Err(error) = self.pause_for_handover(&task, "takeover", now_ms).await {
             return Err(error);
         }
         // 2. `handover.started` is on disk before any cancellation side effect.
@@ -1204,17 +1204,19 @@ impl DeviceServer {
             }),
         );
         if !self.emit_operator(started, now_ms).await {
-            self.rollback_handover_pause(&task_id, now_ms, "handover_aborted").await;
+            self.rollback_handover_pause(&task_id, now_ms, "handover_aborted")
+                .await;
             return Err(audit_unavailable_error());
         }
 
         // 3. Cancel pending approvals, then in-flight calls; drain up to 5 s.
-        let cancelled = self
-            .operator
-            .approvals
-            .cancel_task(raw_task_id, REASON_HANDED_OVER, now_ms);
+        let cancelled =
+            self.operator
+                .approvals
+                .cancel_task(raw_task_id, REASON_HANDED_OVER, now_ms);
         if !self.emit_approval_changes(&cancelled, now_ms).await {
-            self.rollback_handover_pause(&task_id, now_ms, "handover_aborted").await;
+            self.rollback_handover_pause(&task_id, now_ms, "handover_aborted")
+                .await;
             return Err(audit_unavailable_error());
         }
         let _ = self
@@ -1227,8 +1229,12 @@ impl DeviceServer {
             .drain_task(raw_task_id, Duration::from_millis(TAKEOVER_DRAIN_MS))
             .await;
         if !remaining.is_empty() {
-            self.rollback_handover_pause(&task_id, now_ms, "handover_refused").await;
-            let calls: Vec<Value> = remaining.iter().map(InFlightSummary::conflict_json).collect();
+            self.rollback_handover_pause(&task_id, now_ms, "handover_refused")
+                .await;
+            let calls: Vec<Value> = remaining
+                .iter()
+                .map(InFlightSummary::conflict_json)
+                .collect();
             let refused = EmittedRow::new(
                 "handover.refused",
                 "local",
@@ -1268,9 +1274,7 @@ impl DeviceServer {
                             .await);
                     };
                     match self.terminal.holder_of(&sid) {
-                        Some(owner) if owner == from_holder => {
-                            (Some(sid), holder_facts(&owner))
-                        }
+                        Some(owner) if owner == from_holder => (Some(sid), holder_facts(&owner)),
                         _ => {
                             return Err(self
                                 .abort_handover(&task_id, &handover_id, now_ms, "session_gone")
@@ -1343,7 +1347,8 @@ impl DeviceServer {
             }),
         );
         if !events::write_audit_only(self.audit.as_ref(), &handover, now_ms).await {
-            self.rollback_handover_pause(&task_id, now_ms, "handover_aborted").await;
+            self.rollback_handover_pause(&task_id, now_ms, "handover_aborted")
+                .await;
             return Err(audit_unavailable_error());
         }
 
@@ -1413,7 +1418,8 @@ impl DeviceServer {
                     self.terminal.set_holder(changed, previous);
                 }
                 let (status, code, extra) = task_error_status(&error);
-                self.rollback_handover_pause(&task_id, now_ms, "handover_refused").await;
+                self.rollback_handover_pause(&task_id, now_ms, "handover_refused")
+                    .await;
                 // The write-ahead `handover` row is matched by a refusal row, so a reader can
                 // tell this takeover aborted (no `task.handed_over` row or event follows).
                 self.emit_handover_refused(&task_id, &handover_id, now_ms, code)
@@ -1474,7 +1480,12 @@ impl DeviceServer {
         if let Err(error) = store {
             self.operator.control.clear_task_paused(task.id.as_str());
             let (status, code, extra) = task_error_status(&error);
-            return Err(OperatorError::new(status, code, "the task could not be paused for handover").with_extra(extra));
+            return Err(OperatorError::new(
+                status,
+                code,
+                "the task could not be paused for handover",
+            )
+            .with_extra(extra));
         }
         let row = EmittedRow::new(
             "operator.paused",
@@ -1554,7 +1565,8 @@ impl DeviceServer {
         now_ms: i64,
         reason: &str,
     ) -> OperatorError {
-        self.rollback_handover_pause(task_id, now_ms, "handover_refused").await;
+        self.rollback_handover_pause(task_id, now_ms, "handover_refused")
+            .await;
         self.emit_handover_refused(task_id, handover_id, now_ms, reason)
             .await;
         OperatorError::new(
@@ -1731,9 +1743,7 @@ impl DeviceServer {
             for (changed, previous) in swapped.iter().rev() {
                 self.terminal.set_holder(changed, previous);
             }
-            let _ = self
-                .txns
-                .handover_task(&task_id, &Holder::panel(), now_ms);
+            let _ = self.txns.handover_task(&task_id, &Holder::panel(), now_ms);
             return Err(audit_unavailable_error());
         }
         self.operator.control.clear_task_paused(raw_task_id);
@@ -1821,7 +1831,8 @@ impl DeviceServer {
         }
         let handover_id = format!("hnd_{}", random_hex(16));
         if !was_paused {
-            self.pause_for_handover(&task, "operator_end", now_ms).await?;
+            self.pause_for_handover(&task, "operator_end", now_ms)
+                .await?;
         }
         let cancelled = self
             .operator
@@ -1842,7 +1853,10 @@ impl DeviceServer {
                 self.rollback_handover_pause(&task_id, now_ms, "operator_end_refused")
                     .await;
             }
-            let calls: Vec<Value> = remaining.iter().map(InFlightSummary::conflict_json).collect();
+            let calls: Vec<Value> = remaining
+                .iter()
+                .map(InFlightSummary::conflict_json)
+                .collect();
             return Err(OperatorError::new(
                 409,
                 "calls_in_flight",
@@ -1981,7 +1995,6 @@ impl DeviceServer {
             "task": task_json,
         }))
     }
-
 }
 
 /// The approval wait's terminal outcome.

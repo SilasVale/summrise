@@ -207,9 +207,7 @@ async fn c_binding_flow_attributes_sessions_plan_steps_and_refuses_after_end() {
     for legacy in ["txn.abort", "txn.commit"] {
         let refused = call_meta(&mut client, legacy, json!({ "txn": task_txn }), None).await;
         assert_eq!(refused["error"]["code"], -32602, "{refused}");
-        let message = refused["error"]["message"]
-            .as_str()
-            .unwrap_or_default();
+        let message = refused["error"]["message"].as_str().unwrap_or_default();
         assert!(
             message.starts_with(&format!(
                 "{legacy}: this internal tool is not available to AI clients"
@@ -2429,8 +2427,7 @@ async fn operator_end_closes_task_browser_sessions_and_refreshes_task() {
     );
     assert_eq!(ended["browser_pages"]["kept"], json!([]), "{ended}");
     assert_eq!(
-        ended["browser_pages"]["failed"][0]["target"],
-        "operator-page-fail",
+        ended["browser_pages"]["failed"][0]["target"], "operator-page-fail",
         "{ended}"
     );
     let rows = ended["task"]["sessions"].as_array().expect("sessions");
@@ -2455,14 +2452,17 @@ async fn operator_end_closes_task_browser_sessions_and_refreshes_task() {
         .iter()
         .filter(|event| event.kind == "task.session" && event.payload["state"] == "closed")
         .collect();
-    assert_eq!(closed.len(), 1, "only the page that closed is announced: {events:?}");
+    assert_eq!(
+        closed.len(),
+        1,
+        "only the page that closed is announced: {events:?}"
+    );
     assert_eq!(
         closed[0].payload["session_id"],
         json!("browser:operator-page-close")
     );
     assert_eq!(
-        closed[0].payload["tool"],
-        "task.ended_by_operator",
+        closed[0].payload["tool"], "task.ended_by_operator",
         "the close names the operator end: {}",
         closed[0].payload
     );

@@ -375,7 +375,9 @@ impl HostlessNode {
             .and_then(|value| value.get("params"))
             .cloned()
             .unwrap_or_else(|| json!({}));
-        self.transport.open_stream(peer, &op, params, budget_ms).await
+        self.transport
+            .open_stream(peer, &op, params, budget_ms)
+            .await
     }
 
     // ── Read model: status / fleet / epoch / invites / tokens / proposals / recovery ───────

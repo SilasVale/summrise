@@ -115,7 +115,8 @@ impl OperatorCalls {
         let inner = self.lock();
         for entry in inner.entries.values() {
             if entry.control.same_signal(&gone.control) {
-                gone.in_flight.push((entry.task_id.clone(), entry.trace.clone()));
+                gone.in_flight
+                    .push((entry.task_id.clone(), entry.trace.clone()));
             }
         }
         Some(gone)

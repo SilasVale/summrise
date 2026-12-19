@@ -471,17 +471,19 @@ async fn the_audit_rotates_once_at_its_cap_and_replaces_the_previous_generation(
 #[tokio::test]
 async fn the_audit_row_carries_the_purpose_and_the_state_so_an_orphan_group_survives() {
     let (server, config, _dir) = console_server("mcp-gate-orphan");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let purpose = "leave a header the orphan group can read";
     let txn = txn_id_of(
-        &legacy_call(&server, "txn.begin", json!({ "session": id, "purpose": purpose }))
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": purpose }),
+        )
+        .await,
     );
     let _ = legacy_call(&server, "txn.commit", json!({ "txn": txn })).await;
 

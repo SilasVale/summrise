@@ -68,11 +68,7 @@ impl PageViewerGuard {
         bus: Option<Arc<summrise_bus::Bus>>,
     ) -> Self {
         state.presence.enter();
-        Self {
-            state,
-            audit,
-            bus,
-        }
+        Self { state, audit, bus }
     }
 }
 
@@ -82,14 +78,14 @@ impl Drop for PageViewerGuard {
             return;
         }
         let now_ms = crate::http::now_ms();
-        let cancelled = self
-            .state
-            .approvals
-            .cancel_all("page_closed", now_ms);
+        let cancelled = self.state.approvals.cancel_all("page_closed", now_ms);
         if cancelled.is_empty() {
             return;
         }
-        let rows: Vec<EmittedRow> = cancelled.iter().map(|change| change.decided_row()).collect();
+        let rows: Vec<EmittedRow> = cancelled
+            .iter()
+            .map(|change| change.decided_row())
+            .collect();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let audit = Arc::clone(&self.audit);
             let bus = self.bus.clone();

@@ -140,11 +140,11 @@ impl ServerHandler for DeviceServer {
         // stream or a `tools/list` stream drop never touches this control.
         let request_id = super::session_watch::request_key(&context.id);
         let (control, abandoned) = match &mcp_session {
-            Some(sid) => self.operator().calls.request_begin(
-                sid,
-                &request_id,
-                &self.session_handle(),
-            ),
+            Some(sid) => {
+                self.operator()
+                    .calls
+                    .request_begin(sid, &request_id, &self.session_handle())
+            }
             None => (crate::remote::CallControl::new(u64::MAX), false),
         };
         if abandoned {

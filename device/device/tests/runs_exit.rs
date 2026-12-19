@@ -126,7 +126,6 @@ impl Fixture {
         )
         .expect("the fixture approval policy is written");
 
-
         let stdout =
             File::create(logs.join(format!("{label}.out"))).expect("the stdout log is created");
         let stderr =
@@ -174,7 +173,6 @@ impl Fixture {
             r#"{"v":1,"revision":1,"updated_at_ms":1,"default":{"ask_tools":[],"browser_actions":"allow"},"clients":{}}"#,
         )
         .expect("the fixture approval policy is written");
-
 
         let stdout =
             File::create(logs.join(format!("{label}.out"))).expect("the stdout log is created");

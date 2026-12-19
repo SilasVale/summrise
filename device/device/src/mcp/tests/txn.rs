@@ -415,25 +415,26 @@ async fn an_exempt_read_is_audited_with_no_transaction() {
 #[tokio::test]
 async fn a_call_on_the_transactions_session_inherits_it() {
     let (server, config, _dir) = console_server("mcp-gate-inherit");
-    let created = legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-        .await;
+    let created = legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await;
     let id = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
 
-    let begun = legacy_call(&server, 
-            "txn.begin",
-            json!({ "session": id, "purpose": "verify the suite" }),
-        )
-        .await;
+    let begun = legacy_call(
+        &server,
+        "txn.begin",
+        json!({ "session": id, "purpose": "verify the suite" }),
+    )
+    .await;
     let txn = txn_id_of(&begun);
 
-    let written = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": id, "data": "echo inherited\n" }),
-        )
-        .await;
+    let written = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": id, "data": "echo inherited\n" }),
+    )
+    .await;
     assert_eq!(written["result"]["isError"], false, "{written}");
 
     let lines = audit_lines_of(&config);
@@ -683,11 +684,12 @@ async fn a_session_less_call_without_any_transaction_runs_under_an_auto_task() {
 async fn beginning_on_an_unknown_session_carries_the_restart_hint() {
     let (server, config, _dir) = console_server("mcp-txn-begin-unknown-session");
 
-    let refused = legacy_call(&server, 
-            "txn.begin",
-            json!({ "session": "session-999999", "purpose": "after the restart" }),
-        )
-        .await;
+    let refused = legacy_call(
+        &server,
+        "txn.begin",
+        json!({ "session": "session-999999", "purpose": "after the restart" }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let sentence = text_of(&refused);
@@ -762,8 +764,12 @@ async fn a_call_under_an_unknown_transaction_is_refused() {
 async fn committing_an_unknown_transaction_carries_the_restart_hint() {
     let (server, config, _dir) = console_server("mcp-txn-commit-unknown");
 
-    let refused = legacy_call(&server, "txn.commit", json!({ "txn": "txn-before-the-restart-1" }))
-        .await;
+    let refused = legacy_call(
+        &server,
+        "txn.commit",
+        json!({ "txn": "txn-before-the-restart-1" }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let sentence = text_of(&refused);
@@ -818,23 +824,26 @@ async fn a_txn_argument_that_is_not_an_id_is_refused() {
 #[tokio::test]
 async fn a_session_scoped_call_cannot_use_a_device_scope_transaction() {
     let (server, config, _dir) = console_server("mcp-gate-scope-session");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let machine = txn_id_of(
-        &legacy_call(&server, "txn.begin", json!({ "purpose": "work on the machine" }))
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "purpose": "work on the machine" }),
+        )
+        .await,
     );
 
-    let refused = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": id, "txn": machine, "data": "echo scope\n" }),
-        )
-        .await;
+    let refused = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": id, "txn": machine, "data": "echo scope\n" }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let lines = audit_lines_of(&config);
@@ -849,26 +858,26 @@ async fn a_session_scoped_call_cannot_use_a_device_scope_transaction() {
 #[tokio::test]
 async fn a_device_scope_call_cannot_use_a_session_transaction() {
     let (server, config, _dir) = console_server("mcp-gate-scope-machine");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let session_txn = txn_id_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({ "session": id, "purpose": "work on the session" }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "work on the session" }),
+        )
+        .await,
     );
 
-    let refused = legacy_call(&server, 
-            "files.write",
-            json!({ "path": "wrong.txt", "content": "x", "txn": session_txn }),
-        )
-        .await;
+    let refused = legacy_call(
+        &server,
+        "files.write",
+        json!({ "path": "wrong.txt", "content": "x", "txn": session_txn }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let lines = audit_lines_of(&config);
@@ -879,26 +888,26 @@ async fn a_device_scope_call_cannot_use_a_session_transaction() {
 #[tokio::test]
 async fn a_second_begin_on_the_same_session_is_refused() {
     let (server, config, _dir) = console_server("mcp-gate-second-begin");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let first = txn_id_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({ "session": id, "purpose": "the first attempt" }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "the first attempt" }),
+        )
+        .await,
     );
 
-    let second = legacy_call(&server, 
-            "txn.begin",
-            json!({ "session": id, "purpose": "the second attempt" }),
-        )
-        .await;
+    let second = legacy_call(
+        &server,
+        "txn.begin",
+        json!({ "session": id, "purpose": "the second attempt" }),
+    )
+    .await;
 
     assert_eq!(second["result"]["isError"], true, "{second}");
     assert!(
@@ -934,28 +943,28 @@ async fn a_second_begin_on_the_same_session_is_refused() {
 #[tokio::test]
 async fn a_call_under_an_ended_transaction_is_refused() {
     let (server, config, _dir) = console_server("mcp-gate-ended");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let txn = txn_id_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({ "session": id, "purpose": "a finished unit" }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "a finished unit" }),
+        )
+        .await,
     );
     let committed = legacy_call(&server, "txn.commit", json!({ "txn": txn })).await;
     assert_eq!(committed["result"]["isError"], false, "{committed}");
 
-    let refused = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": id, "txn": txn, "data": "echo late\n" }),
-        )
-        .await;
+    let refused = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": id, "txn": txn, "data": "echo late\n" }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     assert!(
@@ -975,43 +984,42 @@ async fn a_call_under_an_ended_transaction_is_refused() {
 #[tokio::test]
 async fn the_receipt_puts_declaration_beside_observation() {
     let (server, config, _dir) = console_server("mcp-gate-receipt");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
-    let other = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let other = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let txn = txn_id_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({ "session": id, "purpose": "two writes and a refusal" }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "two writes and a refusal" }),
+        )
+        .await,
     );
 
     for data in ["echo one\n", "echo two\n"] {
-        let written = legacy_call(&server, 
-                "terminal.write",
-                json!({ "id": id, "txn": txn, "data": data }),
-            )
-            .await;
+        let written = legacy_call(
+            &server,
+            "terminal.write",
+            json!({ "id": id, "txn": txn, "data": data }),
+        )
+        .await;
         assert_eq!(written["result"]["isError"], false, "{written}");
     }
     // A denied call with the txn resolved still counts as a refusal of it: the transaction is
     // named, but it belongs to the other session.
-    let denied = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": other, "txn": txn, "data": "not counted as a call\n" }),
-        )
-        .await;
+    let denied = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": other, "txn": txn, "data": "not counted as a call\n" }),
+    )
+    .await;
     assert_eq!(denied["result"]["isError"], true, "{denied}");
 
     let receipt = json_of(&legacy_call(&server, "txn.commit", json!({ "txn": txn })).await);
@@ -1314,33 +1322,34 @@ async fn every_door_begins_a_transaction_from_a_credential_that_predates_it() {
 #[tokio::test]
 async fn an_abort_reverts_nothing_and_records_its_reason() {
     let (server, config, _dir) = console_server("mcp-gate-abort");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let txn = txn_id_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({ "session": id, "purpose": "an attempt" }),
-            )
-            .await,
-    );
-    let written = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": id, "txn": txn, "data": "echo not undone\n" }),
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "an attempt" }),
         )
-        .await;
+        .await,
+    );
+    let written = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": id, "txn": txn, "data": "echo not undone\n" }),
+    )
+    .await;
     assert_eq!(written["result"]["isError"], false, "{written}");
 
     let receipt = json_of(
-        &legacy_call(&server, 
-                "txn.abort",
-                json!({ "txn": txn, "reason": "the build was red" }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.abort",
+            json!({ "txn": txn, "reason": "the build was red" }),
+        )
+        .await,
     );
 
     assert_eq!(receipt["state"], "aborted", "{receipt}");
@@ -1353,11 +1362,12 @@ async fn an_abort_reverts_nothing_and_records_its_reason() {
     let listed = json_of(&legacy_call(&server, "terminal.list", json!({})).await);
     assert_eq!(listed[0]["id"], json!(id), "{listed}");
 
-    let refused = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": id, "txn": txn, "data": "echo after\n" }),
-        )
-        .await;
+    let refused = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": id, "txn": txn, "data": "echo after\n" }),
+    )
+    .await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let lines = audit_lines_of(&config);
     let commit_end = audit_half(&lines, "txn.abort", "end");
@@ -1366,24 +1376,23 @@ async fn an_abort_reverts_nothing_and_records_its_reason() {
 #[tokio::test]
 async fn a_begin_with_a_goal_writes_the_session_goal_and_snapshots_it() {
     let (server, config, _dir) = console_server("mcp-gate-begin-goal");
-    let id = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
 
     let begun = json_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({
-                    "session": id,
-                    "purpose": "ship the spine",
-                    "goal": "ship the spine this week",
-                }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({
+                "session": id,
+                "purpose": "ship the spine",
+                "goal": "ship the spine this week",
+            }),
+        )
+        .await,
     );
     let txn = begun["txn"].as_str().expect("a txn id").to_owned();
     assert_eq!(
@@ -1409,14 +1418,19 @@ async fn a_begin_with_a_goal_writes_the_session_goal_and_snapshots_it() {
 
     // It changed: the receipt names the new goal.
     let txn = txn_id_of(
-        &legacy_call(&server, "txn.begin", json!({ "session": id, "purpose": "rewrite" }))
-            .await,
-    );
-    let set = legacy_call(&server, 
-            "terminal.goal",
-            json!({ "id": id, "action": "set", "goal": "rewrite the parser" }),
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "rewrite" }),
         )
-        .await;
+        .await,
+    );
+    let set = legacy_call(
+        &server,
+        "terminal.goal",
+        json!({ "id": id, "action": "set", "goal": "rewrite the parser" }),
+    )
+    .await;
     assert_eq!(set["result"]["isError"], false, "{set}");
     let receipt = json_of(&legacy_call(&server, "txn.commit", json!({ "txn": txn })).await);
     assert_eq!(
@@ -1426,11 +1440,19 @@ async fn a_begin_with_a_goal_writes_the_session_goal_and_snapshots_it() {
 
     // It was cleared: the ending names the absence rather than omitting the field.
     let txn = txn_id_of(
-        &legacy_call(&server, "txn.begin", json!({ "session": id, "purpose": "clear it" }))
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": id, "purpose": "clear it" }),
+        )
+        .await,
     );
-    let cleared = legacy_call(&server, "terminal.goal", json!({ "id": id, "action": "clear" }))
-        .await;
+    let cleared = legacy_call(
+        &server,
+        "terminal.goal",
+        json!({ "id": id, "action": "clear" }),
+    )
+    .await;
     assert_eq!(cleared["result"]["isError"], false, "{cleared}");
     let receipt = json_of(&legacy_call(&server, "txn.commit", json!({ "txn": txn })).await);
     assert!(

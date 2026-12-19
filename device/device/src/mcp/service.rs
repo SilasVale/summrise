@@ -172,7 +172,9 @@ pub(crate) fn service_with_terminal_and_baselines(
             let server = Arc::clone(&server);
             move || Ok((*server).clone())
         },
-        Arc::new(super::session_watch::ObservedSessionManager::new(Arc::downgrade(&server))),
+        Arc::new(super::session_watch::ObservedSessionManager::new(
+            Arc::downgrade(&server),
+        )),
         StreamableHttpServerConfig::default(),
     );
     (service, terminal, browser, txns, runs, server)

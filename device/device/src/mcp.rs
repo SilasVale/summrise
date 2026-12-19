@@ -74,12 +74,12 @@ use registry::alias_target;
 #[cfg(test)]
 use registry::{input_schema, registry_tools, with_working_txn_arg};
 pub(crate) use registry::{parse, ToolError};
-pub(crate) use session::SessionHandle;
 pub(crate) use server::TxnResolution;
 pub(crate) use server::{Answer, Call, CallContext, DeviceServer};
 #[cfg(test)]
 pub(crate) use service::service_with_terminal;
 pub(crate) use service::service_with_terminal_and_baselines;
+pub(crate) use session::SessionHandle;
 #[cfg(test)]
 use txn_lifecycle::reap_idle;
 use txn_lifecycle::spawn_txn_reaper;

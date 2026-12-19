@@ -882,33 +882,31 @@ async fn a_stalled_pty_write_is_bounded_and_the_api_keeps_answering() {
 #[tokio::test]
 async fn a_call_naming_another_session_is_refused() {
     let (server, config, _dir) = console_server("mcp-gate-session-mismatch");
-    let first = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let first = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
-    let second = json_of(
-        &legacy_call(&server, "terminal.create", json!({ "kind": "pty" }))
-            .await,
-    )["id"]
+    let second = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
+        ["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
     let txn = txn_id_of(
-        &legacy_call(&server, 
-                "txn.begin",
-                json!({ "session": first, "purpose": "work on the first" }),
-            )
-            .await,
+        &legacy_call(
+            &server,
+            "txn.begin",
+            json!({ "session": first, "purpose": "work on the first" }),
+        )
+        .await,
     );
 
-    let refused = legacy_call(&server, 
-            "terminal.write",
-            json!({ "id": second, "txn": txn, "data": "echo wrong\n" }),
-        )
-        .await;
+    let refused = legacy_call(
+        &server,
+        "terminal.write",
+        json!({ "id": second, "txn": txn, "data": "echo wrong\n" }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     assert!(

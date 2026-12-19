@@ -122,13 +122,7 @@ impl OperatorSessions {
 
     /// Register a request-wise stream as soon as the transport creates it, before the handler
     /// runs: a fast drop then still reaches this exact request. `is_call` marks a `tools/call`.
-    pub(crate) fn open_request(
-        &self,
-        sid: &str,
-        handle: SessionHandle,
-        rid: &str,
-        is_call: bool,
-    ) {
+    pub(crate) fn open_request(&self, sid: &str, handle: SessionHandle, rid: &str, is_call: bool) {
         let mut inner = self.lock();
         let entry = inner
             .entry(sid.to_owned())
@@ -223,12 +217,7 @@ impl OperatorSessions {
     /// One request-wise stream dropped before its answer arrived. Only a `tools/call` leaves
     /// something to cancel; a non-call stream (or an unknown request) returns `None` and touches
     /// nothing else on the session.
-    pub(crate) fn drop_request(
-        &self,
-        sid: &str,
-        rid: &str,
-        is_call: bool,
-    ) -> Option<GoneRequest> {
+    pub(crate) fn drop_request(&self, sid: &str, rid: &str, is_call: bool) -> Option<GoneRequest> {
         if !is_call {
             // Remove the non-call slot, but do not cancel or detach anything.
             let mut inner = self.lock();

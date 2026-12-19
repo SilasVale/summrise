@@ -55,7 +55,9 @@ pub(super) async fn local_observe(
     }
     for key in params.keys() {
         if key != "task" && key != "session" {
-            return bad_request("unknown query parameter; local observe takes task and optional session");
+            return bad_request(
+                "unknown query parameter; local observe takes task and optional session",
+            );
         }
     }
     let raw_task = params.get("task").map(String::as_str).unwrap_or("");
@@ -357,7 +359,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Ok(rows) = bus.scan_newest(512) {
-                if let Some(row) = rows.iter().find(|row| row.kind == kind && pred(&row.payload)) {
+                if let Some(row) = rows
+                    .iter()
+                    .find(|row| row.kind == kind && pred(&row.payload))
+                {
                     return row.payload.clone();
                 }
             }
@@ -452,16 +457,24 @@ mod tests {
         let mut settled = frame.clone();
         let settle_deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            assert!(Instant::now() < settle_deadline, "the terminal source never settled: {settled}");
+            assert!(
+                Instant::now() < settle_deadline,
+                "the terminal source never settled: {settled}"
+            );
             match stream.next_event(Duration::from_millis(900)).await {
                 Some((event, data)) if event == "observe.frame" => {
                     settled = data;
                 }
-                Some((event, data)) => panic!("unexpected event before the quiet window: {event} {data}"),
+                Some((event, data)) => {
+                    panic!("unexpected event before the quiet window: {event} {data}")
+                }
                 None => break,
             }
         }
-        assert_eq!(settled["state"], "idle", "the call state settled: {settled}");
+        assert_eq!(
+            settled["state"], "idle",
+            "the call state settled: {settled}"
+        );
         assert!(settled["frame"]["text"]
             .as_str()
             .unwrap_or_default()
@@ -519,24 +532,31 @@ mod tests {
         let rows = bus.scan_newest(1024).expect("journal readable");
         let started_rows: Vec<_> = rows
             .iter()
-            .filter(|row| {
-                row.kind == "observe.started" && row.payload["task_id"] == json!(task_id)
-            })
+            .filter(|row| row.kind == "observe.started" && row.payload["task_id"] == json!(task_id))
             .collect();
         let stopped_rows: Vec<_> = rows
             .iter()
-            .filter(|row| {
-                row.kind == "observe.stopped" && row.payload["task_id"] == json!(task_id)
-            })
+            .filter(|row| row.kind == "observe.stopped" && row.payload["task_id"] == json!(task_id))
             .collect();
-        assert_eq!(started_rows.len(), 1, "exactly one started row: {started_rows:?}");
-        assert_eq!(stopped_rows.len(), 1, "exactly one stopped row: {stopped_rows:?}");
+        assert_eq!(
+            started_rows.len(),
+            1,
+            "exactly one started row: {started_rows:?}"
+        );
+        assert_eq!(
+            stopped_rows.len(),
+            1,
+            "exactly one stopped row: {stopped_rows:?}"
+        );
         assert_eq!(stopped_rows[0].payload["reason"], "task_ended");
         assert!(stopped_rows[0].payload.get("data").is_none());
         assert!(stopped_rows[0].payload.get("text").is_none());
         for row in [&started_rows[0].payload, &stopped_rows[0].payload] {
             let text = row.to_string();
-            assert!(!text.contains("hello-observe"), "audit leaks screen text: {text}");
+            assert!(
+                !text.contains("hello-observe"),
+                "audit leaks screen text: {text}"
+            );
         }
         // The durable audit rows carry local scope and closed facts only (no pixels, no screen).
         let audit_text = std::fs::read_to_string(fixture.config.data.join("events.jsonl"))
@@ -544,16 +564,21 @@ mod tests {
         let audit_rows: Vec<Value> = audit_text
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|row| {
-                row["event"] == "observe.started" || row["event"] == "observe.stopped"
-            })
+            .filter(|row| row["event"] == "observe.started" || row["event"] == "observe.stopped")
             .collect();
-        assert_eq!(audit_rows.len(), 2, "one audit row per transition: {audit_rows:?}");
+        assert_eq!(
+            audit_rows.len(),
+            2,
+            "one audit row per transition: {audit_rows:?}"
+        );
         for row in &audit_rows {
             assert_eq!(row["scope"], "local", "{row}");
             assert_eq!(row["task_id"], json!(task_id), "{row}");
         }
-        assert!(!audit_text.contains("hello-observe"), "audit leaks screen text");
+        assert!(
+            !audit_text.contains("hello-observe"),
+            "audit leaks screen text"
+        );
         // Observation itself wrote no call row: only the test's own MCP/operator actions did.
         let calls_after = rows
             .iter()
@@ -565,7 +590,11 @@ mod tests {
         );
     }
 
-    fn assert_refusal(result: Result<SseStream, (StatusCode, Value, HeaderMap)>, status: StatusCode, code: &str) {
+    fn assert_refusal(
+        result: Result<SseStream, (StatusCode, Value, HeaderMap)>,
+        status: StatusCode,
+        code: &str,
+    ) {
         match result {
             Ok(_) => panic!("expected {status} {code}, stream opened"),
             Err((got, body, _headers)) => {
@@ -578,7 +607,10 @@ mod tests {
     #[tokio::test]
     async fn local_observe_parameter_matrix_session_filter_and_handover_end() {
         let fixture = fixture("observe-local-matrix", Some(&token_hex()));
-        fixture.store.save(&fixture.store.initial()).expect("state saves");
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("state saves");
         let bus = Arc::new(
             summrise_bus::Bus::open(fixture.config.data.join("journal")).expect("journal opens"),
         );
@@ -594,8 +626,16 @@ mod tests {
         assert_ne!(unknown, task_id);
 
         // Invalid params (400) before any stream opens.
-        assert_refusal(open_sse(&app, "/api/local/observe").await, StatusCode::BAD_REQUEST, "invalid_request");
-        assert_refusal(open_sse(&app, "/api/local/observe?task=").await, StatusCode::BAD_REQUEST, "invalid_request");
+        assert_refusal(
+            open_sse(&app, "/api/local/observe").await,
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+        assert_refusal(
+            open_sse(&app, "/api/local/observe?task=").await,
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
         assert_refusal(
             open_sse(&app, &format!("/api/local/observe?task={task_id}&bogus=1")).await,
             StatusCode::BAD_REQUEST,
@@ -619,12 +659,20 @@ mod tests {
         );
         // Unknown / mismatched session (404 observe_unknown_session).
         assert_refusal(
-            open_sse(&app, &format!("/api/local/observe?task={task_id}&session=session-999")).await,
+            open_sse(
+                &app,
+                &format!("/api/local/observe?task={task_id}&session=session-999"),
+            )
+            .await,
             StatusCode::NOT_FOUND,
             "observe_unknown_session",
         );
         assert_refusal(
-            open_sse(&app, &format!("/api/local/observe?task={task_id}&session=browser:nope")).await,
+            open_sse(
+                &app,
+                &format!("/api/local/observe?task={task_id}&session=browser:nope"),
+            )
+            .await,
             StatusCode::NOT_FOUND,
             "observe_unknown_session",
         );
@@ -694,12 +742,25 @@ mod tests {
     #[tokio::test]
     async fn local_observe_enforces_connection_caps_and_reconnects_with_a_fresh_snapshot() {
         let fixture = fixture("observe-local-caps", Some(&token_hex()));
-        fixture.store.save(&fixture.store.initial()).expect("state saves");
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("state saves");
         let app = fixture.app();
         let task_a = begin_task(&app, "Observe caps A").await;
         let task_b = {
-            let begun = mcp_call(&app, 11, "task.begin", json!({ "title": "Observe caps B" }), None).await;
-            tool_json(&begun, "task.begin")["task_id"].as_str().expect("task id").to_owned()
+            let begun = mcp_call(
+                &app,
+                11,
+                "task.begin",
+                json!({ "title": "Observe caps B" }),
+                None,
+            )
+            .await;
+            tool_json(&begun, "task.begin")["task_id"]
+                .as_str()
+                .expect("task id")
+                .to_owned()
         };
         let session_id = create_terminal(&app, &task_a).await;
 
@@ -720,7 +781,12 @@ mod tests {
             Err((status, body, headers)) => {
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
                 assert_eq!(body["error"], json!("observe_limit"), "{body}");
-                assert_eq!(headers.get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()), Some("2"));
+                assert_eq!(
+                    headers
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("2")
+                );
             }
             Ok(_) => panic!("a fifth connection on one task must be refused"),
         }
@@ -740,7 +806,12 @@ mod tests {
             Err((status, body, headers)) => {
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
                 assert_eq!(body["error"], json!("observe_limit"), "{body}");
-                assert_eq!(headers.get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()), Some("2"));
+                assert_eq!(
+                    headers
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("2")
+                );
             }
             Ok(_) => panic!("a ninth process-wide connection must be refused"),
         }
@@ -754,7 +825,10 @@ mod tests {
                 Ok(stream) => break stream,
                 Err((status, body, _)) => {
                     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-                    assert!(Instant::now() < deadline, "the closed lease never released its slot");
+                    assert!(
+                        Instant::now() < deadline,
+                        "the closed lease never released its slot"
+                    );
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
@@ -784,7 +858,10 @@ mod tests {
             .next_event(Duration::from_secs(5))
             .await
             .expect("first event arrives");
-        assert_eq!(event, "observe.ready", "a reconnect's first event is a fresh ready");
+        assert_eq!(
+            event, "observe.ready",
+            "a reconnect's first event is a fresh ready"
+        );
         let first_frame = first
             .wait_for("observe.frame", Duration::from_secs(5))
             .await
@@ -797,7 +874,10 @@ mod tests {
                 Ok(stream) => break stream,
                 Err((status, body, _)) => {
                     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-                    assert!(Instant::now() < deadline, "lease slot did not drain for reconnect");
+                    assert!(
+                        Instant::now() < deadline,
+                        "lease slot did not drain for reconnect"
+                    );
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
@@ -806,7 +886,10 @@ mod tests {
             .next_event(Duration::from_secs(5))
             .await
             .expect("reconnect answers ready");
-        assert_eq!(event, "observe.ready", "reconnect gets a fresh snapshot: {ready}");
+        assert_eq!(
+            event, "observe.ready",
+            "reconnect gets a fresh snapshot: {ready}"
+        );
         assert_eq!(ready["task_id"], json!(task_a));
         let replay = second
             .wait_for("observe.frame", Duration::from_secs(5))
@@ -818,7 +901,10 @@ mod tests {
     #[tokio::test]
     async fn local_observe_streams_run_tail_and_session_end() {
         let fixture = fixture("observe-local-run", Some(&token_hex()));
-        fixture.store.save(&fixture.store.initial()).expect("state saves");
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("state saves");
         let bus = Arc::new(
             summrise_bus::Bus::open(fixture.config.data.join("journal")).expect("journal opens"),
         );
@@ -861,7 +947,10 @@ mod tests {
         let tail = frame["frame"]["tail"].as_str().unwrap_or_default();
         assert!(tail.contains("hello-run"), "run tail: {tail}");
         assert!(
-            filtered.next_event(Duration::from_millis(700)).await.is_none(),
+            filtered
+                .next_event(Duration::from_millis(700))
+                .await
+                .is_none(),
             "a finished run does not produce timer frames"
         );
         drop(filtered);
@@ -882,8 +971,14 @@ mod tests {
             .iter()
             .filter_map(|session| session["session_id"].as_str())
             .collect();
-        assert!(ids.contains(&session_id.as_str()), "terminal observed: {ids:?}");
-        assert!(ids.contains(&format!("run:{run_id}").as_str()), "run observed: {ids:?}");
+        assert!(
+            ids.contains(&session_id.as_str()),
+            "terminal observed: {ids:?}"
+        );
+        assert!(
+            ids.contains(&format!("run:{run_id}").as_str()),
+            "run observed: {ids:?}"
+        );
         let _ = live
             .wait_for("observe.frame", Duration::from_secs(5))
             .await

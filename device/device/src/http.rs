@@ -75,9 +75,9 @@ mod txn_facts;
 use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
 use local_mcp::local_mcp_call;
-use observe::{group_observe, group_tasks, local_observe};
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
+use observe::{group_observe, group_tasks, local_observe};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
 use panel_call::{panel_call_begin, panel_not_audited, publish_panel_call};

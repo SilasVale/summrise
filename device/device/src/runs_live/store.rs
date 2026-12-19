@@ -134,7 +134,9 @@ impl LiveRuns {
         while state.runs.len() > LIVE_MAX_RUNS {
             state.runs.pop_front();
         }
-        let _ = state.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
+        let _ = state
+            .changes
+            .send_modify(|tick| *tick = tick.wrapping_add(1));
         AcceptOutcome::New(id.to_owned())
     }
 
@@ -155,7 +157,9 @@ impl LiveRuns {
             if let (Some(key), Some(log)) = (key.as_deref(), state.log.as_mut()) {
                 let _ = log.forget(key);
             }
-            let _ = state.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
+            let _ = state
+                .changes
+                .send_modify(|tick| *tick = tick.wrapping_add(1));
             true
         } else {
             false
@@ -171,7 +175,9 @@ impl LiveRuns {
             if state.is_confirmed_terminal() && run.finished_at_ms.is_none() {
                 run.finished_at_ms = Some(now_ms());
             }
-            let _ = guard.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
+            let _ = guard
+                .changes
+                .send_modify(|tick| *tick = tick.wrapping_add(1));
         }
     }
 
@@ -197,7 +203,9 @@ impl LiveRuns {
                 run.output_truncated = true;
             }
             debug_assert!(run.output.len() <= cap);
-            let _ = guard.changes.send_modify(|tick| *tick = tick.wrapping_add(1));
+            let _ = guard
+                .changes
+                .send_modify(|tick| *tick = tick.wrapping_add(1));
         }
     }
 

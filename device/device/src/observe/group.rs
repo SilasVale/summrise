@@ -20,9 +20,7 @@ use serde_json::{json, Value};
 use summrise_core::TaskId;
 use summrise_mesh::{Channel, ChannelSendHalf, Frame, Kind};
 
-use super::{
-    open_lease, prepare_local, EventQueue, LeaseSpec, ObservedSession, OpenError,
-};
+use super::{open_lease, prepare_local, EventQueue, LeaseSpec, ObservedSession, OpenError};
 use crate::group::direct_mcp::admission::parse_epoch_proof;
 use crate::group::direct_mcp::{installed_backend, DirectBackend};
 use crate::group::hostless::protocol;

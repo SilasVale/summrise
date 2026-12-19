@@ -438,12 +438,7 @@ impl BrowserRegistry {
     /// take-over takes the task's pages from the AI holder so AI and legacy-txn calls are refused
     /// (`session_not_owned`), and handback returns them to the AI holder. Answers `false` when
     /// the target has no ownership row (already closed / never attributed): nothing changes.
-    pub(crate) fn transfer_owner(
-        &self,
-        target: &str,
-        to: &Holder,
-        task: Option<&TaskId>,
-    ) -> bool {
+    pub(crate) fn transfer_owner(&self, target: &str, to: &Holder, task: Option<&TaskId>) -> bool {
         let mut owners = self
             .target_owners
             .lock()
@@ -514,7 +509,11 @@ impl BrowserRegistry {
     /// a caller bound to that same task; the local AI without a task (e.g. a legacy `txn.begin`
     /// call) is refused (`task_session_mismatch`), so a partial takeover's unselected pages stay
     /// out of reach. The operator's own doors may still continue a task's pages without naming it.
-    fn task_scope_matches(owner: &TargetOwner, scope_task: Option<&TaskId>, holder: &Holder) -> bool {
+    fn task_scope_matches(
+        owner: &TargetOwner,
+        scope_task: Option<&TaskId>,
+        holder: &Holder,
+    ) -> bool {
         match (&owner.task, scope_task) {
             (Some(owner_task), Some(caller_task)) => owner_task == caller_task,
             (Some(_), None) => Self::operator_door(holder),
@@ -984,7 +983,10 @@ impl BrowserRegistry {
                 }
             });
         }
-        if casts.get(target).is_some_and(|cast| !cast.task.is_finished()) {
+        if casts
+            .get(target)
+            .is_some_and(|cast| !cast.task.is_finished())
+        {
             let cast = casts.get_mut(target).expect("the entry was just observed");
             if ask {
                 cast.refs.ask();
@@ -1150,7 +1152,10 @@ impl BrowserRegistry {
     /// legacy AI is refused as soon as any task-owned page or row exists. This closes the B1/B2
     /// bypass where handover left an unselected page AI-owned (or the operator closed its page)
     /// and window-global shutdown still destroyed it.
-    fn shutdown_refusal_for(owner: &TargetOwner, scope: &TargetScope<'_>) -> Option<ShutdownRefusal> {
+    fn shutdown_refusal_for(
+        owner: &TargetOwner,
+        scope: &TargetScope<'_>,
+    ) -> Option<ShutdownRefusal> {
         let Some(holder) = scope.holder else {
             return None;
         };

@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::admission::{admit_target, AdmissionContext, AdmittedCall};
-use crate::remote::CallControl;
 use super::audit::{GroupAuditRow, GroupAuditStore, RowFacts, RowRole};
 use super::caller::{activity_audit, call_fleet, call_page};
 use super::exec::{DirectExecutor, DirectTarget, ExecOutcome};
@@ -23,6 +22,7 @@ use super::frame::{
     DirectCredential, Door, GrantScope, PageGrant, ReplayCache,
 };
 use super::*;
+use crate::remote::CallControl;
 
 const GROUP: &str = "99";
 const TOKEN_HEX: &str = "11";
@@ -4362,7 +4362,10 @@ async fn mesh_channel_close_cancels_an_in_flight_call_and_audits_cancelled() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(started, "the target call reached the executor before the cancel");
+    assert!(
+        started,
+        "the target call reached the executor before the cancel"
+    );
 
     // The channel-close signal: the external control cancels; the call ends promptly instead of
     // waiting for a deadline, and answers the structured cancelled tool result.
@@ -4388,7 +4391,10 @@ async fn mesh_channel_close_cancels_an_in_flight_call_and_audits_cancelled() {
         .unwrap_or_else(|| panic!("a target row for the cancelled call: {rows:?}"));
     assert_eq!(row.outcome, "cancelled");
     assert_eq!(row.refusal.as_deref(), Some("caller_disconnected"));
-    assert_eq!(row.status, 200, "the structured cancelled answer is a 200 tool result");
+    assert_eq!(
+        row.status, 200,
+        "the structured cancelled answer is a 200 tool result"
+    );
 }
 
 // ── Final Task API routing on `/mcp/all`, profile filtering and gateway catalogue ───────────
@@ -4428,10 +4434,7 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
         3,
         Some(expiry),
     )];
-    let a = net.add_device(
-        0xaa,
-        view_with(&owner, &[&owner, &peer], 3, tokens.clone()),
-    );
+    let a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
     let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
     let begun = call_fleet(
         net.backend(&owner),
@@ -4450,7 +4453,10 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tool.as_deref(), Some("task.begin"));
     assert_eq!(
-        calls[0].arguments.as_ref().and_then(|args| args.get("device")),
+        calls[0]
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("device")),
         None,
         "the gateway strips the injected device before the target: {:?}",
         calls[0].arguments
@@ -4473,10 +4479,7 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
         3,
         Some(expiry),
     )];
-    let _a = net.add_device(
-        0xaa,
-        view_with(&owner, &[&owner, &peer], 3, tokens.clone()),
-    );
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
     let peer_device = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
     let begun = call_fleet(
         net.backend(&owner),
@@ -4488,7 +4491,11 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
     .expect("task.begin to the single in-scope machine");
     assert_eq!(begun["result"]["isError"], false, "{begun}");
     let frames = net.frames();
-    assert_eq!(frames.len(), 1, "one direct hop to the single in-scope machine");
+    assert_eq!(
+        frames.len(),
+        1,
+        "one direct hop to the single in-scope machine"
+    );
     assert_eq!(frames[0].to, peer);
     assert_eq!(frames[0].op, "mcp.call");
     assert_eq!(
@@ -4500,7 +4507,13 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
     let calls = peer_device.executor.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tool.as_deref(), Some("task.begin"));
-    assert_eq!(calls[0].arguments.as_ref().and_then(|args| args.get("device")), None);
+    assert_eq!(
+        calls[0]
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("device")),
+        None
+    );
 
     // 3. The gateway is out of scope and two machines are in scope: `-32602` ambiguous, no dial.
     let net = Net::new();
@@ -4513,10 +4526,7 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
         3,
         Some(expiry),
     )];
-    let _a = net.add_device(
-        0xaa,
-        view_with(&owner, &[&owner, &peer, &c], 3, tokens),
-    );
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer, &c], 3, tokens));
     let ambiguous = call_fleet(
         net.backend(&owner),
         Some(net.target(&owner)),
@@ -4545,19 +4555,12 @@ async fn task_begin_omitted_device_prefers_the_gateway_then_the_single_machine_t
         3,
         Some(expiry),
     )];
-    let _a = net.add_device(
-        0xaa,
-        view_with(&owner, &[&owner, &peer, &c], 3, tokens),
-    );
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer, &c], 3, tokens));
     let refused = call_fleet(
         net.backend(&owner),
         Some(net.target(&owner)),
         &token,
-        &tool_call(
-            73,
-            "task.begin",
-            json!({ "title": "Inspect", "device": c }),
-        ),
+        &tool_call(73, "task.begin", json!({ "title": "Inspect", "device": c })),
     )
     .await
     .expect("out-of-scope explicit device is a served -32602");
@@ -4586,7 +4589,10 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
         0xaa,
         view_with(&owner, &[&owner, &peer, &c], 3, tokens.clone()),
     );
-    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer, &c], 3, tokens.clone()));
+    let b = net.add_device(
+        0xbb,
+        view_with(&peer, &[&owner, &peer, &c], 3, tokens.clone()),
+    );
     let c_device = net.add_device(0xcc, view_with(&c, &[&owner, &peer, &c], 3, tokens));
     let peer_task = TaskId::mint(&peer, "boot", 7);
     let peer_task = peer_task.as_str().to_owned();
@@ -4630,7 +4636,11 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
             "{tool}: device is not a base task argument on the target"
         );
         let calls = b.executor.calls();
-        assert_eq!(calls.len(), calls_before + 1, "{tool} executed on the target");
+        assert_eq!(
+            calls.len(),
+            calls_before + 1,
+            "{tool} executed on the target"
+        );
         let last = calls.last().expect("the call");
         assert_eq!(last.tool.as_deref(), Some(tool));
         assert_eq!(last.holder, owner_holder);
@@ -4667,7 +4677,10 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
     )
     .await
     .expect("mismatch is a served tool error");
-    assert!(task_unknown(&answer), "explicit device must match the prefix: {answer}");
+    assert!(
+        task_unknown(&answer),
+        "explicit device must match the prefix: {answer}"
+    );
     assert_eq!(net.frames().len(), frames_before, "mismatch never dials");
     assert_eq!(
         b.executor.calls().len() + c_device.executor.calls().len(),
@@ -4704,7 +4717,11 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
     // 5. A malformed task id shape is `task_unknown`, no dial: never echoed or guessed.
     let frames_before = net.frames().len();
     for (id, tool, args) in [
-        (86, "task.status", json!({ "task_id": "task-not-a-real-id" })),
+        (
+            86,
+            "task.status",
+            json!({ "task_id": "task-not-a-real-id" }),
+        ),
         (87, "task.end", json!({ "task_id": "not-even-a-task" })),
         (
             88,
@@ -4722,7 +4739,11 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
         .expect("malformed id is a served tool error");
         assert!(task_unknown(&answer), "{tool} malformed id: {answer}");
     }
-    assert_eq!(net.frames().len(), frames_before, "malformed ids never dial");
+    assert_eq!(
+        net.frames().len(),
+        frames_before,
+        "malformed ids never dial"
+    );
 
     // 6. A well-formed task id minted by a machine outside the token's scope matches zero
     //    in-scope machines: `task_unknown`, no dial.
@@ -4737,7 +4758,11 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
     .await
     .expect("outside prefix is a served tool error");
     assert!(task_unknown(&answer), "{answer}");
-    assert_eq!(net.frames().len(), frames_before, "zero matches never dials");
+    assert_eq!(
+        net.frames().len(),
+        frames_before,
+        "zero matches never dials"
+    );
 
     // 7. Malformed arguments (missing or non-string task_id) stay `-32602` argument errors.
     let frames_before = net.frames().len();
@@ -4756,7 +4781,11 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
         .expect("bad arguments are a served -32602");
         assert_eq!(answer["error"]["code"], -32602, "{tool}: {answer}");
     }
-    assert_eq!(net.frames().len(), frames_before, "bad arguments never dial");
+    assert_eq!(
+        net.frames().len(),
+        frames_before,
+        "bad arguments never dial"
+    );
 
     // 8. Two in-scope machines whose device ids share the task id's 16-hex prefix: the routing
     //    is ambiguous, so `task_unknown` and never a guess.
@@ -4771,10 +4800,7 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
         3,
         Some(expiry),
     )];
-    let _a = net.add_device(
-        0xaa,
-        view_with(&owner, &[&owner, &peer, &twin], 3, tokens),
-    );
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer, &twin], 3, tokens));
     let answer = call_fleet(
         net.backend(&owner),
         Some(net.target(&owner)),
@@ -4867,14 +4893,25 @@ async fn fleet_tools_list_never_advertises_txn_or_cast_and_initialize_is_observe
     )
     .await
     .expect("initialize");
-    assert_eq!(first["result"]["serverInfo"]["name"], "summrise-group-gateway");
-    let observed = access.observed.fleet_view(&record_id, crate::http::now_ms());
-    assert_eq!(observed.client.as_ref().map(|c| c.name.as_str()), Some("DeepSeek Harness"));
+    assert_eq!(
+        first["result"]["serverInfo"]["name"],
+        "summrise-group-gateway"
+    );
+    let observed = access
+        .observed
+        .fleet_view(&record_id, crate::http::now_ms());
+    assert_eq!(
+        observed.client.as_ref().map(|c| c.name.as_str()),
+        Some("DeepSeek Harness")
+    );
     assert_eq!(
         observed.client.as_ref().and_then(|c| c.version.as_deref()),
         Some("0.4.0")
     );
-    assert!(observed.connected, "recent gateway activity counts as connected");
+    assert!(
+        observed.connected,
+        "recent gateway activity counts as connected"
+    );
     assert!(observed.last_seen_ms.is_some());
 
     // Last initialize wins; a later version replaces the first.
@@ -4887,8 +4924,13 @@ async fn fleet_tools_list_never_advertises_txn_or_cast_and_initialize_is_observe
     )
     .await
     .expect("second initialize");
-    assert_eq!(second["result"]["serverInfo"]["name"], "summrise-group-gateway");
-    let observed = access.observed.fleet_view(&record_id, crate::http::now_ms());
+    assert_eq!(
+        second["result"]["serverInfo"]["name"],
+        "summrise-group-gateway"
+    );
+    let observed = access
+        .observed
+        .fleet_view(&record_id, crate::http::now_ms());
     assert_eq!(
         observed.client.as_ref().and_then(|c| c.version.as_deref()),
         Some("0.5.0"),
@@ -4958,7 +5000,9 @@ async fn target_tools_list_intersects_the_token_allowlist_with_the_credentials_p
             caller_device_id: owner.clone(),
             epoch: 3,
             door: Door::Fleet,
-            credential: DirectCredential::FleetToken { token: token.clone() },
+            credential: DirectCredential::FleetToken {
+                token: token.clone(),
+            },
             deadline_ms: Some(5_000),
             epoch_proof: None,
         })

@@ -340,12 +340,7 @@ async fn a_forward_rule_carries_a_real_http_answer_through_a_real_sshd() {
         .expect("the block does not panic");
     assert_eq!(body, marker, "the far side's answer travelled the rule");
 
-    let removed = call(
-        &client,
-        "forward.remove",
-        json!({ "name": "wire" }),
-    )
-    .await;
+    let removed = call(&client, "forward.remove", json!({ "name": "wire" })).await;
     assert!(
         removed.is_error != Some(true),
         "forward.remove is accepted: {}",

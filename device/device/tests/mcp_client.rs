@@ -107,7 +107,6 @@ impl Device {
         )
         .expect("the fixture approval policy is written");
 
-
         let logs = dir.join("logs");
         fs::create_dir_all(&logs).expect("the log directory is creatable");
         let stdout = File::create(logs.join("device.out")).expect("the stdout log is created");
@@ -401,10 +400,9 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         .await
         .expect("GET /api/local/clients answers");
     assert_eq!(clients.status(), 200);
-    let clients: Value = serde_json::from_str(
-        &clients.text().await.expect("the clients body is readable"),
-    )
-    .expect("the clients body is JSON");
+    let clients: Value =
+        serde_json::from_str(&clients.text().await.expect("the clients body is readable"))
+            .expect("the clients body is JSON");
     assert_eq!(clients["v"], 1, "{clients}");
     assert_eq!(
         clients["profiles"]["core"]["tools"]
@@ -431,7 +429,10 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         "the page-pinned credential kind: {install}"
     );
     assert_eq!(install["tools_profile"], "core", "{install}");
-    assert_eq!(install["connected"], true, "the live session is connected: {install}");
+    assert_eq!(
+        install["connected"], true,
+        "the live session is connected: {install}"
+    );
     let origin = format!("http://127.0.0.1:{}", device.port);
     let set_profile = |profile: &'static str| {
         let http = http.clone();
@@ -480,13 +481,19 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         "full adds management: {full_names:?}"
     );
     let (status, text) = set_profile("core").await;
-    assert_eq!(status, 200, "switch the install credential back to core: {text}");
+    assert_eq!(
+        status, 200,
+        "switch the install credential back to core: {text}"
+    );
     let core_again = client
         .list_all_tools()
         .await
         .expect("core tools/list answers again");
     let core_again: Vec<&str> = core_again.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(core_again, advertised, "switching back to core restores the default list");
+    assert_eq!(
+        core_again, advertised,
+        "switching back to core restores the default list"
+    );
 
     // 4. Every machine call needs working context: the Task API is the AI client's language, so
     //    the client begins its task and the following bare calls ride its current task. The audit
@@ -500,7 +507,9 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     assert_eq!(begun.is_error, Some(false), "{begun:?}");
     let begun: Value = serde_json::from_str(text_of(&begun)).expect("begin answers JSON");
     assert!(
-        begun["task_id"].as_str().is_some_and(|id| id.starts_with("task-")),
+        begun["task_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("task-")),
         "task.begin answers a task id: {begun}"
     );
 
@@ -520,12 +529,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         "the fresh root lists as an empty directory rather than NotFound: {root:?}"
     );
     assert_eq!(text_of(&root), "[]");
-    let made = call(
-        &client,
-        "files.mkdir",
-        json!({ "path": "notes" }),
-    )
-    .await;
+    let made = call(&client, "files.mkdir", json!({ "path": "notes" })).await;
     assert_eq!(made.is_error, Some(false), "{made:?}");
     assert!(workspace.join("notes").is_dir());
 
@@ -538,12 +542,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     )
     .await;
     assert_eq!(written.is_error, Some(false), "{written:?}");
-    let read = call(
-        &client,
-        "files.read",
-        json!({ "path": "notes/client.txt" }),
-    )
-    .await;
+    let read = call(&client, "files.read", json!({ "path": "notes/client.txt" })).await;
     assert_eq!(read.is_error, Some(false), "{read:?}");
     assert_eq!(
         text_of(&read),
@@ -559,12 +558,7 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
     )
     .await;
     assert_eq!(appended.is_error, Some(false), "{appended:?}");
-    let found = call(
-        &client,
-        "memory.search",
-        json!({ "query": "remembers" }),
-    )
-    .await;
+    let found = call(&client, "memory.search", json!({ "query": "remembers" })).await;
     assert_eq!(found.is_error, Some(false), "{found:?}");
     let entries: Value = serde_json::from_str(text_of(&found)).expect("search answers JSON");
     assert_eq!(entries[0]["text"], "the rmcp client remembers this");

@@ -105,26 +105,14 @@ async fn idle_sweep_spares_operator_held_sessions() {
     let fixture = Fixture::with_limits("terminal-sweep-panel", limits);
     let held = fixture
         .registry
-        .create(
-            holder(),
-            None,
-            CreateTarget::Pty { shell: None },
-            24,
-            80,
-        )
+        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
         .await
         .expect("the held session opens");
     // A handed-over task's terminal session is held by the operator (`panel`).
     assert!(fixture.registry.set_holder(&held, &Holder::panel()));
     let idle = fixture
         .registry
-        .create(
-            holder(),
-            None,
-            CreateTarget::Pty { shell: None },
-            24,
-            80,
-        )
+        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
         .await
         .expect("the idle AI session opens");
     fixture.advance(50);
@@ -141,10 +129,7 @@ async fn idle_sweep_spares_operator_held_sessions() {
         live.contains(&held),
         "an operator-held session is not idle-swept"
     );
-    assert!(
-        !live.contains(&idle),
-        "an idle AI session is still swept"
-    );
+    assert!(!live.contains(&idle), "an idle AI session is still swept");
 }
 
 #[tokio::test]

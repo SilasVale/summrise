@@ -263,7 +263,11 @@ async fn begin_task(client: &RunningService<RoleClient, ()>) {
         json!({ "title": "restart-safe runs proof" }),
     )
     .await;
-    assert_eq!(begun.is_error, Some(false), "task.begin answered: {begun:?}");
+    assert_eq!(
+        begun.is_error,
+        Some(false),
+        "task.begin answered: {begun:?}"
+    );
 }
 
 /// `files.read` returns raw bytes as text, not a JSON document.
@@ -536,10 +540,10 @@ async fn an_evicted_key_is_no_longer_replayed() {
             &client,
             "runs.exec",
             json!({
-                "command": "true",
-                "idempotency_key": key,
-                "wait": false,
-                }),
+            "command": "true",
+            "idempotency_key": key,
+            "wait": false,
+            }),
         )
         .await;
         assert_eq!(

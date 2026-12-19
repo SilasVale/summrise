@@ -194,7 +194,6 @@ impl ObservationHub {
     pub(crate) fn subscribe_shutdown(&self) -> tokio::sync::watch::Receiver<bool> {
         self.shutdown.subscribe()
     }
-
 }
 
 /// A held observation lease slot; dropping it releases the slot.
@@ -2068,15 +2067,60 @@ mod tests {
         // Same body, different metadata: each field alone must produce a new signature so the
         // transition is emitted rather than suppressed as a duplicate frame.
         for changed in [
-            frame_signature("t:same-screen:false", "idle", "terminal.read", Some("call-1"), Some("ai")),
-            frame_signature("t:same-screen:false", "waiting_approval", "terminal.read", Some("call-1"), Some("ai")),
-            frame_signature("t:same-screen:false", "running", "terminal.write", Some("call-1"), Some("ai")),
-            frame_signature("t:same-screen:false", "running", "terminal.read", Some("call-2"), Some("ai")),
-            frame_signature("t:same-screen:false", "running", "terminal.read", None, Some("ai")),
-            frame_signature("t:same-screen:false", "running", "terminal.read", Some("call-1"), Some("other")),
-            frame_signature("t:same-screen:false", "running", "terminal.read", Some("call-1"), None),
+            frame_signature(
+                "t:same-screen:false",
+                "idle",
+                "terminal.read",
+                Some("call-1"),
+                Some("ai"),
+            ),
+            frame_signature(
+                "t:same-screen:false",
+                "waiting_approval",
+                "terminal.read",
+                Some("call-1"),
+                Some("ai"),
+            ),
+            frame_signature(
+                "t:same-screen:false",
+                "running",
+                "terminal.write",
+                Some("call-1"),
+                Some("ai"),
+            ),
+            frame_signature(
+                "t:same-screen:false",
+                "running",
+                "terminal.read",
+                Some("call-2"),
+                Some("ai"),
+            ),
+            frame_signature(
+                "t:same-screen:false",
+                "running",
+                "terminal.read",
+                None,
+                Some("ai"),
+            ),
+            frame_signature(
+                "t:same-screen:false",
+                "running",
+                "terminal.read",
+                Some("call-1"),
+                Some("other"),
+            ),
+            frame_signature(
+                "t:same-screen:false",
+                "running",
+                "terminal.read",
+                Some("call-1"),
+                None,
+            ),
         ] {
-            assert_ne!(base, changed, "a metadata-only change is a new frame signature");
+            assert_ne!(
+                base, changed,
+                "a metadata-only change is a new frame signature"
+            );
         }
     }
 }

@@ -1166,7 +1166,8 @@ async fn handle_channel(
                 let send = Arc::clone(&send);
                 let closed = closed_rx.clone();
                 tokio::spawn(async move {
-                    crate::observe::group::serve_follow(peer, payload, frame_id, send, closed).await;
+                    crate::observe::group::serve_follow(peer, payload, frame_id, send, closed)
+                        .await;
                 });
             }
             Kind::Req if crate::group::hostless::protocol::is_hostless_payload(&frame.payload) => {

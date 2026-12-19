@@ -1163,5 +1163,4 @@ mod tests {
             "{compact}"
         );
     }
-
 }

@@ -453,12 +453,7 @@ impl ApprovalRegistry {
                 break id;
             }
         };
-        let binding = binding_hash(
-            &self.salt,
-            &self.device_id,
-            spec,
-            now_ms,
-        );
+        let binding = binding_hash(&self.salt, &self.device_id, spec, now_ms);
         let facts = ApprovalFacts {
             approval_id: approval_id.clone(),
             device_id: self.device_id.clone(),
@@ -554,7 +549,8 @@ impl ApprovalRegistry {
             .recent
             .iter()
             .filter(|row| {
-                task_id.is_none_or(|wanted| row.get("task_id").and_then(Value::as_str) == Some(wanted))
+                task_id
+                    .is_none_or(|wanted| row.get("task_id").and_then(Value::as_str) == Some(wanted))
             })
             .cloned()
             .collect();
@@ -609,12 +605,9 @@ impl ApprovalRegistry {
             entry.decided_at_ms = Some(now_ms);
             let wake = entry.wake.clone();
             let change = change_of(entry, now_ms);
-            let recent = entry.facts.recent_json(
-                ApprovalState::Expired,
-                "expired",
-                None,
-                now_ms,
-            );
+            let recent = entry
+                .facts
+                .recent_json(ApprovalState::Expired, "expired", None, now_ms);
             inner.recent.push_back(recent);
             while inner.recent.len() > MAX_RECENT {
                 inner.recent.pop_front();
@@ -702,12 +695,9 @@ impl ApprovalRegistry {
             reason: None,
             decided_at_ms: now_ms,
         };
-        let recent = entry.facts.recent_json(
-            change.state,
-            change.decision,
-            None,
-            now_ms,
-        );
+        let recent = entry
+            .facts
+            .recent_json(change.state, change.decision, None, now_ms);
         inner.recent.push_back(recent);
         while inner.recent.len() > MAX_RECENT {
             inner.recent.pop_front();
@@ -719,11 +709,7 @@ impl ApprovalRegistry {
     /// Roll back a claimed decision whose audit row could not be written: the entry stays pending
     /// (unless a cancellation waited for it, in which case it becomes cancelled and is returned
     /// for the caller to audit as a cancelled transition).
-    pub(crate) fn abort_decision(
-        &self,
-        approval_id: &str,
-        now_ms: i64,
-    ) -> Option<ApprovalChange> {
+    pub(crate) fn abort_decision(&self, approval_id: &str, now_ms: i64) -> Option<ApprovalChange> {
         let mut inner = self.lock();
         let entry = inner.entries.get_mut(approval_id)?;
         entry.deciding = false;
@@ -767,7 +753,9 @@ impl ApprovalRegistry {
         entry.decided_at_ms = Some(now_ms);
         let wake = entry.wake.clone();
         let change = change_of(entry, now_ms);
-        let recent = entry.facts.recent_json(ApprovalState::Expired, "expired", None, now_ms);
+        let recent = entry
+            .facts
+            .recent_json(ApprovalState::Expired, "expired", None, now_ms);
         inner.recent.push_back(recent);
         while inner.recent.len() > MAX_RECENT {
             inner.recent.pop_front();
@@ -1081,7 +1069,10 @@ mod tests {
         let registry = ApprovalRegistry::new("device-a".to_owned());
         let args_one = args("git status");
         let handle = registry
-            .request(&spec(&args_one, "call-1", "install", Some("task-a"), 61_000), 1_000)
+            .request(
+                &spec(&args_one, "call-1", "install", Some("task-a"), 61_000),
+                1_000,
+            )
             .expect("pending");
         assert_eq!(registry.pending_count(), 1);
         assert!(handle.approval_id.starts_with("apr_"));
@@ -1104,7 +1095,13 @@ mod tests {
             entry.get("args").is_none(),
             "the exact arguments are stored server-side, never listed"
         );
-        assert_eq!(registry.list(Some("task-b"))["pending"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            registry.list(Some("task-b"))["pending"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
 
         // Claim then finish an allow_once: the state becomes allowed_once and the entry leaves
         // the pending list exactly once.
@@ -1154,11 +1151,31 @@ mod tests {
             binding(&registry_a, &one, "call-1", Some("task-a"), 1_000),
             "the same binding inputs are deterministic"
         );
-        assert_ne!(base, binding(&registry_a, &two, "call-1", Some("task-a"), 1_000), "args");
-        assert_ne!(base, binding(&registry_a, &one, "call-2", Some("task-a"), 1_000), "call");
-        assert_ne!(base, binding(&registry_a, &one, "call-1", Some("task-b"), 1_000), "task");
-        assert_ne!(base, binding(&registry_a, &one, "call-1", Some("task-a"), 1_001), "created");
-        assert_ne!(base, binding(&registry_b, &one, "call-1", Some("task-a"), 1_000), "salt");
+        assert_ne!(
+            base,
+            binding(&registry_a, &two, "call-1", Some("task-a"), 1_000),
+            "args"
+        );
+        assert_ne!(
+            base,
+            binding(&registry_a, &one, "call-2", Some("task-a"), 1_000),
+            "call"
+        );
+        assert_ne!(
+            base,
+            binding(&registry_a, &one, "call-1", Some("task-b"), 1_000),
+            "task"
+        );
+        assert_ne!(
+            base,
+            binding(&registry_a, &one, "call-1", Some("task-a"), 1_001),
+            "created"
+        );
+        assert_ne!(
+            base,
+            binding(&registry_b, &one, "call-1", Some("task-a"), 1_000),
+            "salt"
+        );
         assert_ne!(
             base,
             binding(&other_device, &one, "call-1", Some("task-a"), 1_000),
@@ -1192,13 +1209,22 @@ mod tests {
         for index in 0..MAX_PENDING_PER_TASK {
             registry
                 .request(
-                    &spec(&a, &format!("task-call-{index}"), &format!("h{index}"), Some("task-1"), 61_000),
+                    &spec(
+                        &a,
+                        &format!("task-call-{index}"),
+                        &format!("h{index}"),
+                        Some("task-1"),
+                        61_000,
+                    ),
                     1_000 + index as i64,
                 )
                 .expect("within the task cap");
         }
         let refused = registry
-            .request(&spec(&a, "task-call-x", "h-x", Some("task-1"), 61_000), 2_000)
+            .request(
+                &spec(&a, "task-call-x", "h-x", Some("task-1"), 61_000),
+                2_000,
+            )
             .unwrap_err();
         assert_eq!(refused, RequestError::TaskLimit);
 
@@ -1207,7 +1233,13 @@ mod tests {
         for index in 0..MAX_PENDING {
             registry
                 .request(
-                    &spec(&a, &format!("global-{index}"), &format!("holder-{index}"), None, 61_000),
+                    &spec(
+                        &a,
+                        &format!("global-{index}"),
+                        &format!("holder-{index}"),
+                        None,
+                        61_000,
+                    ),
                     1_000 + index as i64,
                 )
                 .expect("within the global cap");
@@ -1227,11 +1259,16 @@ mod tests {
             .request(&spec(&args_one, "call-1", "install", None, 1_500), 1_000)
             .expect("pending");
         assert!(registry.expire(&handle.approval_id, 1_499).is_none());
-        let expired = registry.expire(&handle.approval_id, 1_500).expect("expired row");
+        let expired = registry
+            .expire(&handle.approval_id, 1_500)
+            .expect("expired row");
         assert_eq!(expired.state, ApprovalState::Expired);
         assert_eq!(expired.decision, "expired");
         assert!(registry.expire(&handle.approval_id, 1_600).is_none());
-        assert_eq!(registry.state(&handle.approval_id).unwrap().state, ApprovalState::Expired);
+        assert_eq!(
+            registry.state(&handle.approval_id).unwrap().state,
+            ApprovalState::Expired
+        );
         let refused = registry
             .claim_decision(&handle.approval_id, Decision::AllowOnce, 1_600)
             .unwrap_err();
@@ -1246,7 +1283,9 @@ mod tests {
             .claim_decision(&handle.approval_id, Decision::AllowOnce, 2_500)
             .unwrap_err();
         assert_eq!((late.http, late.code), (409, "approval_expired"));
-        let transition = late.transition.expect("the claim's expiry transition is audited");
+        let transition = late
+            .transition
+            .expect("the claim's expiry transition is audited");
         assert_eq!(transition.state, ApprovalState::Expired);
         assert_eq!(registry.pending_count(), 0);
 
@@ -1258,7 +1297,10 @@ mod tests {
             .claim_decision(&handle.approval_id, Decision::Deny, 3_100)
             .expect("claim deny");
         registry.finish_decision(&claimed, 3_100).unwrap();
-        assert_eq!(registry.state(&handle.approval_id).unwrap().state, ApprovalState::Denied);
+        assert_eq!(
+            registry.state(&handle.approval_id).unwrap().state,
+            ApprovalState::Denied
+        );
 
         // Cancellation: pending -> cancelled with reason; late decisions are 409 approval_cancelled.
         let handle = registry
@@ -1269,7 +1311,12 @@ mod tests {
         assert_eq!(cancelled[0].state, ApprovalState::Cancelled);
         assert_eq!(cancelled[0].decision, "cancelled");
         assert_eq!(cancelled[0].reason, Some(REASON_PAGE_CLOSED));
-        assert!(registry.cancel_trace("call-4", REASON_PAGE_CLOSED, 4_200).is_empty(), "once only");
+        assert!(
+            registry
+                .cancel_trace("call-4", REASON_PAGE_CLOSED, 4_200)
+                .is_empty(),
+            "once only"
+        );
         let late = registry
             .claim_decision(&handle.approval_id, Decision::AllowOnce, 4_200)
             .unwrap_err();
@@ -1281,7 +1328,10 @@ mod tests {
         let args_one = args("git status");
         let registry = ApprovalRegistry::new("device-a".to_owned());
         let mut handle = registry
-            .request(&spec(&args_one, "call-race", "install", None, 61_000), 1_000)
+            .request(
+                &spec(&args_one, "call-race", "install", None, 61_000),
+                1_000,
+            )
             .expect("pending");
         let claimed = registry
             .claim_decision(&handle.approval_id, Decision::AllowOnce, 1_100)
@@ -1299,15 +1349,15 @@ mod tests {
         // Wake must happen when the decision commits; the waiter sees AllowedOnce + cancel_pending.
         let finish = registry.finish_decision(&claimed, 1_200).unwrap();
         assert_eq!(finish.state, ApprovalState::AllowedOnce);
-        let changed = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            handle.changed(),
-        )
-        .await;
+        let changed =
+            tokio::time::timeout(std::time::Duration::from_millis(200), handle.changed()).await;
         assert!(changed.is_ok(), "finish wakes the waiter");
         let view = registry.state(&handle.approval_id).unwrap();
         assert_eq!(view.state, ApprovalState::AllowedOnce);
-        assert!(view.cancel_pending, "the waiter refuses instead of invoking");
+        assert!(
+            view.cancel_pending,
+            "the waiter refuses instead of invoking"
+        );
     }
 
     #[test]
@@ -1369,7 +1419,10 @@ mod tests {
         let change = registry.finish_decision(&claimed, 1_100).expect("finish");
         let audit = change.decided_row().audit_json(1_100);
         let serialized = audit.to_string();
-        assert!(serialized.contains("\"event\":\"approval.decided\""), "{serialized}");
+        assert!(
+            serialized.contains("\"event\":\"approval.decided\""),
+            "{serialized}"
+        );
         assert!(serialized.contains("\"decision\":\"deny\""));
         assert!(serialized.contains("\"state\":\"denied\""));
         assert!(!serialized.contains("SENTINEL_SECRET_VALUE"));

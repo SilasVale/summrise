@@ -89,7 +89,11 @@ fn relax_policy(server: &DeviceServer) {
             expected_revision: Some(1),
         })
         .expect("the default policy can be narrowed in a test");
-    server.operator().policy.commit(planned, now_ms()).expect("commit");
+    server
+        .operator()
+        .policy
+        .commit(planned, now_ms())
+        .expect("commit");
 }
 
 // ── Server-level approval gate ───────────────────────────────────────────────────────────────
@@ -116,10 +120,16 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
     });
     wait_pending(&server, 1).await;
     let pending = server.operator().approvals.list(None)["pending"][0].clone();
-    let approval_id = pending["approval_id"].as_str().expect("approval id").to_owned();
+    let approval_id = pending["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_owned();
     assert_eq!(pending["tool"], "runs.exec");
     assert_eq!(pending["state"], "pending");
-    assert!(pending.get("txn").is_none(), "pending carries no txn: {pending}");
+    assert!(
+        pending.get("txn").is_none(),
+        "pending carries no txn: {pending}"
+    );
     assert_eq!(
         server.operator().calls.list()[0].approval_id.as_deref(),
         Some(approval_id.as_str()),
@@ -145,7 +155,11 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
     let requested = wait_audit_event(&config, "approval.requested", 1).await;
     assert_eq!(requested[0]["approval_id"], approval_id);
     assert!(requested[0].get("txn").is_none());
-    assert!(requested[0].get("arguments").is_none(), "requested rows carry summaries only: {}", requested[0]);
+    assert!(
+        requested[0].get("arguments").is_none(),
+        "requested rows carry summaries only: {}",
+        requested[0]
+    );
 
     // 2. Deny: a structured `approval_denied` and no side effect; arguments never reach the page
     //    or the audit rows (only the scrubbed summary).
@@ -169,21 +183,34 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
         !pending.to_string().contains(sentinel),
         "pending objects carry no argument payloads: {pending}"
     );
-    let approval_id = pending["approval_id"].as_str().expect("approval id").to_owned();
+    let approval_id = pending["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_owned();
     let claimed = server
         .operator()
         .approvals
         .claim_decision(&approval_id, Decision::Deny, now_ms())
         .expect("decision accepted");
-    server.operator().approvals.finish_decision(&claimed, now_ms()).expect("denied");
+    server
+        .operator()
+        .approvals
+        .finish_decision(&claimed, now_ms())
+        .expect("denied");
     let reply = call.await.expect("call task joined");
     assert_eq!(code_of(&reply), "approval_denied", "{reply}");
-    assert!(!config.files_root.join("denied.txt").exists(), "deny ran nothing");
+    assert!(
+        !config.files_root.join("denied.txt").exists(),
+        "deny ran nothing"
+    );
     let requested = wait_audit_event(&config, "approval.requested", 2).await;
     assert_eq!(requested[1]["tool"], "files.write");
     assert!(requested[1].get("txn").is_none());
     let audit_text = fs::read_to_string(config.data.join("events.jsonl")).expect("audit readable");
-    assert!(!audit_text.contains(sentinel), "audit rows never carry argument payloads");
+    assert!(
+        !audit_text.contains(sentinel),
+        "audit rows never carry argument payloads"
+    );
 
     // 3. Deadline: the approval TTL is min(60 s, deadline - 250 ms); no decision → expired, no run.
     let server2 = server.clone();
@@ -209,7 +236,11 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
     let decided = wait_audit_event(&config, "approval.decided", 1).await;
     assert_eq!(decided[0]["decision"], "expired");
     assert_eq!(decided[0]["state"], "expired");
-    assert!(decided[0].get("txn").is_none(), "operator rows carry no txn: {}", decided[0]);
+    assert!(
+        decided[0].get("txn").is_none(),
+        "operator rows carry no txn: {}",
+        decided[0]
+    );
 
     // 4. Caller disconnect: cancel the in-flight trace → `approval_cancelled`,
     //    reason `caller_disconnected`, nothing runs.
@@ -236,7 +267,10 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
     assert_eq!(cancelled.trace, trace);
     let reply = call.await.expect("call task joined");
     assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
-    assert_eq!(reply["result"]["structuredContent"]["cause"], "caller_disconnected");
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"],
+        "caller_disconnected"
+    );
     assert!(!config.files_root.join("disconnect.txt").exists());
     let decided = wait_audit_event(&config, "approval.decided", 2).await;
     assert_eq!(decided[1]["state"], "cancelled");
@@ -277,11 +311,23 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
     .await;
     assert_eq!(code_of(&reply), "approval_unavailable", "{reply}");
     assert_eq!(reply["result"]["structuredContent"]["cause"], "page_absent");
-    assert_eq!(server.operator().approvals.pending_count(), 0, "no pending created");
+    assert_eq!(
+        server.operator().approvals.pending_count(),
+        0,
+        "no pending created"
+    );
     assert!(!config.files_root.join("nopage.txt").exists());
 
     // 7. Read-only calls never ask, even with no page connected.
-    let reply = raw_tool(&server, 7, "files.list", json!({ "path": "." }), None, Caller::Owner).await;
+    let reply = raw_tool(
+        &server,
+        7,
+        "files.list",
+        json!({ "path": "." }),
+        None,
+        Caller::Owner,
+    )
+    .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
 }
 
@@ -323,7 +369,10 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
     )
     .await;
     assert_eq!(begun["result"]["isError"], false, "{begun}");
-    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let task_key = TaskId::parse(&task_id).expect("a well-formed task id");
     let created = raw_tool(
         &server,
@@ -335,10 +384,18 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
     )
     .await;
     assert_eq!(created["result"]["isError"], false, "{created}");
-    let session = json_of(&created)["id"].as_str().expect("session id").to_owned();
+    let session = json_of(&created)["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
     let session_key = SessionId::parse(&session).expect("a well-formed session id");
     assert!(
-        server.txns.task(&task_key).expect("task").sessions.contains_key(&session),
+        server
+            .txns
+            .task(&task_key)
+            .expect("task")
+            .sessions
+            .contains_key(&session),
         "terminal.create attached the session to the task"
     );
     let ai_write = raw_tool(
@@ -365,14 +422,26 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         .expect("the legacy session txn opens")
         .id()
         .clone();
-    assert!(server.txns.working_on(&SessionRef::new(session.as_str())).is_some());
+    assert!(server
+        .txns
+        .working_on(&SessionRef::new(session.as_str()))
+        .is_some());
 
     // Takeover: pauses, cancels/drains, transfers the session holder to `panel` and hands the
     // task over; the active legacy txn must not block the operator (F3b).
-    let takeover = server.operator_takeover(&task_id, None).await.expect("takeover");
+    let takeover = server
+        .operator_takeover(&task_id, None)
+        .await
+        .expect("takeover");
     assert_eq!(takeover["state"], "handed_over");
-    assert_eq!(server.txns.task(&task_key).expect("task").state, TaskState::HandedOver);
-    assert_eq!(server.terminal.holder_of(&session_key), Some(Holder::panel()));
+    assert_eq!(
+        server.txns.task(&task_key).expect("task").state,
+        TaskState::HandedOver
+    );
+    assert_eq!(
+        server.terminal.holder_of(&session_key),
+        Some(Holder::panel())
+    );
     let panel_write = raw_tool(
         &server,
         4,
@@ -389,7 +458,11 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
     // `legacy_txn` is still working (the task's own working txn is separate); close it so the
     // handback path is not accidentally riding a legacy id.
     let legacy = server.txns.get(&legacy_txn).expect("legacy txn");
-    assert_eq!(legacy.task(), None, "a txn.begin {session} on a task session stays a legacy txn");
+    assert_eq!(
+        legacy.task(),
+        None,
+        "a txn.begin {session} on a task session stays a legacy txn"
+    );
 
     // The former AI owner cannot reclaim the handed-over task or its session.
     let reclaimed = raw_tool(
@@ -411,7 +484,11 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         Caller::Owner,
     )
     .await;
-    assert_eq!(code_of(&reclaimed_end), "task_handed_over", "{reclaimed_end}");
+    assert_eq!(
+        code_of(&reclaimed_end),
+        "task_handed_over",
+        "{reclaimed_end}"
+    );
 
     // Handback: the session goes back to the AI holder and the task resumes.
     let handback = server
@@ -419,7 +496,10 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         .await
         .expect("handback");
     assert_eq!(handback["state"], "running");
-    assert_eq!(server.terminal.holder_of(&session_key), Some(Holder::install()));
+    assert_eq!(
+        server.terminal.holder_of(&session_key),
+        Some(Holder::install())
+    );
     let resumed = raw_tool(
         &server,
         7,
@@ -429,11 +509,17 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         Caller::Owner,
     )
     .await;
-    assert_eq!(resumed["result"]["isError"], false, "AI resumes after handback: {resumed}");
+    assert_eq!(
+        resumed["result"]["isError"], false,
+        "AI resumes after handback: {resumed}"
+    );
 
     // Pause the task: the AI is refused `task_paused` before any session/PTY side effect; the
     // operator's page may keep operating and creating sessions under the paused task (F3a).
-    let pause = server.operator_pause("task", Some(&task_id), true, Some("operator pause")).await.expect("pause");
+    let pause = server
+        .operator_pause("task", Some(&task_id), true, Some("operator pause"))
+        .await
+        .expect("pause");
     assert_eq!(pause["paused"], true);
     let ai_paused_write = raw_tool(
         &server,
@@ -444,7 +530,11 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         Caller::Owner,
     )
     .await;
-    assert_eq!(code_of(&ai_paused_write), "task_paused", "{ai_paused_write}");
+    assert_eq!(
+        code_of(&ai_paused_write),
+        "task_paused",
+        "{ai_paused_write}"
+    );
     let before_sessions = server.txns.task(&task_key).expect("task").sessions.len();
     let ai_paused_create = raw_tool(
         &server,
@@ -455,7 +545,11 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         Caller::Owner,
     )
     .await;
-    assert_eq!(code_of(&ai_paused_create), "task_paused", "{ai_paused_create}");
+    assert_eq!(
+        code_of(&ai_paused_create),
+        "task_paused",
+        "{ai_paused_create}"
+    );
     assert_eq!(
         server.txns.task(&task_key).expect("task").sessions.len(),
         before_sessions,
@@ -470,7 +564,10 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         Caller::Panel,
     )
     .await;
-    assert_eq!(panel_paused_write["result"]["isError"], false, "{panel_paused_write}");
+    assert_eq!(
+        panel_paused_write["result"]["isError"], false,
+        "{panel_paused_write}"
+    );
     let panel_create = raw_tool(
         &server,
         11,
@@ -480,7 +577,10 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
         Caller::Panel,
     )
     .await;
-    assert_eq!(panel_create["result"]["isError"], false, "operator attach on paused task: {panel_create}");
+    assert_eq!(
+        panel_create["result"]["isError"], false,
+        "operator attach on paused task: {panel_create}"
+    );
     assert_eq!(
         server.txns.task(&task_key).expect("task").sessions.len(),
         before_sessions + 1
@@ -494,9 +594,15 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
     assert_eq!(end["state"], "aborted");
     let ended = server.txns.task(&task_key).expect("retained task");
     assert!(ended.state.is_ended());
-    assert_eq!(ended.ended_by.as_ref().map(Holder::identity), Some("panel".to_owned()));
+    assert_eq!(
+        ended.ended_by.as_ref().map(Holder::identity),
+        Some("panel".to_owned())
+    );
     assert_eq!(ended.reason.as_deref(), Some("done by the operator"));
-    assert_eq!(server.terminal.holder_of(&session_key), Some(Holder::panel()));
+    assert_eq!(
+        server.terminal.holder_of(&session_key),
+        Some(Holder::panel())
+    );
     let ai_after_end = raw_tool(
         &server,
         12,
@@ -539,8 +645,14 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
     assert_eq!(ended_row["task_id"], task_id);
     for line in &lines {
         if line["by"] == "operator" {
-            assert!(line.get("txn").is_none(), "operator row carries no txn: {line}");
-            assert!(line.get("arguments").is_none(), "operator row carries no arguments: {line}");
+            assert!(
+                line.get("txn").is_none(),
+                "operator row carries no txn: {line}"
+            );
+            assert!(
+                line.get("arguments").is_none(),
+                "operator row carries no arguments: {line}"
+            );
         }
     }
 }
@@ -560,7 +672,11 @@ fn device_origin(_device: &Device) -> String {
 }
 
 async fn http_get(url: &str) -> (u16, Value) {
-    let response = reqwest::Client::new().get(url).send().await.expect("GET answers");
+    let response = reqwest::Client::new()
+        .get(url)
+        .send()
+        .await
+        .expect("GET answers");
     let status = response.status().as_u16();
     let body = response.text().await.unwrap_or_default();
     let value = serde_json::from_str(&body).unwrap_or(Value::Null);
@@ -679,7 +795,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     assert_eq!(status, 400, "unknown tools refused: {invalid}");
     let (status, unchanged) = http_get(&format!("{base}/api/local/approvals/policy")).await;
     assert_eq!(status, 200);
-    assert_eq!(unchanged["revision"], 2, "refused updates never change the file");
+    assert_eq!(
+        unchanged["revision"], 2,
+        "refused updates never change the file"
+    );
     let policy_rows = wait_audit_event(&device.config, "approval.policy.updated", 1).await;
     assert_eq!(policy_rows[0]["revision"], 2);
 
@@ -702,7 +821,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     let paused_call = client.call_raw("files.list", json!({ "path": "." })).await;
     assert_eq!(code_of(&paused_call), "operator_paused", "{paused_call}");
     let panel_state = panel_call(&base, &origin, "state.get", json!({})).await;
-    assert_eq!(panel_state["result"]["isError"], false, "page calls are exempt from pause: {panel_state}");
+    assert_eq!(
+        panel_state["result"]["isError"], false,
+        "page calls are exempt from pause: {panel_state}"
+    );
     let (status, resumed) = http_post(
         &format!("{base}/api/local/operator/pause"),
         &[("origin", origin.as_str())],
@@ -713,8 +835,18 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     assert_eq!(resumed["operator_paused"], false);
     let resumed_call = client.call_raw("files.list", json!({ "path": "." })).await;
     assert_eq!(resumed_call["result"]["isError"], false, "{resumed_call}");
-    assert_eq!(wait_audit_event(&device.config, "operator.paused", 1).await.len(), 1);
-    assert_eq!(wait_audit_event(&device.config, "operator.resumed", 1).await.len(), 1);
+    assert_eq!(
+        wait_audit_event(&device.config, "operator.paused", 1)
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        wait_audit_event(&device.config, "operator.resumed", 1)
+            .await
+            .len(),
+        1
+    );
 
     // 5. `/events` is the presence channel: one live SSE connection makes the page present;
     //    dropping it clears presence. No `/api/local/presence` route exists.
@@ -735,7 +867,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     }
     assert!(present, "an active /events SSE connection is page presence");
     let (status, absent) = http_get(&format!("{base}/api/local/presence")).await;
-    assert_eq!(status, 404, "the legacy presence heartbeat route is gone: {absent}");
+    assert_eq!(
+        status, 404,
+        "the legacy presence heartbeat route is gone: {absent}"
+    );
 
     // 6. Approval decision round trip on the live page: `files.write` asks; the page sees the
     //    pending; `allow_once` runs the exact call once; the file appears; no argument payload
@@ -755,7 +890,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     for _ in 0..400 {
         let (status, list) = http_get(&format!("{base}/api/local/approvals")).await;
         assert_eq!(status, 200, "{list}");
-        if let Some(pending) = list["pending"].as_array().and_then(|pending| pending.first()) {
+        if let Some(pending) = list["pending"]
+            .as_array()
+            .and_then(|pending| pending.first())
+        {
             approval_id = pending["approval_id"].as_str().map(str::to_owned);
             assert_eq!(pending["tool"], "files.write");
             assert!(!pending.to_string().contains(sentinel));
@@ -793,7 +931,8 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
         .expect("call task joined");
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     assert_eq!(
-        fs::read_to_string(device.config.files_root.join("http-allow.txt")).expect("the file exists"),
+        fs::read_to_string(device.config.files_root.join("http-allow.txt"))
+            .expect("the file exists"),
         sentinel
     );
     // Replaying the same decision is a late decision on a terminal approval: 409, no second run.
@@ -803,11 +942,17 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
         &post_body(json!({ "decision": "allow_once" })),
     )
     .await;
-    assert_eq!(status, 409, "a consumed approval cannot be replayed: {late}");
-    assert!(matches!(
-        late["error"]["code"].as_str(),
-        Some("approval_not_pending" | "approval_expired" | "approval_cancelled")
-    ), "{late}");
+    assert_eq!(
+        status, 409,
+        "a consumed approval cannot be replayed: {late}"
+    );
+    assert!(
+        matches!(
+            late["error"]["code"].as_str(),
+            Some("approval_not_pending" | "approval_expired" | "approval_cancelled")
+        ),
+        "{late}"
+    );
     let (status, unknown) = http_post(
         &format!("{base}/api/local/approvals/apr_00000000000000000000000000000000/decision"),
         &[("origin", origin.as_str())],
@@ -819,7 +964,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     // The page's own copy of the decision: approval_id is page-only, and the audit/event rows
     // never carry the content or a txn.
     let audit_text = fs::read_to_string(device.config.data.join("events.jsonl")).expect("audit");
-    assert!(!audit_text.contains(sentinel), "audit rows carry no argument payloads");
+    assert!(
+        !audit_text.contains(sentinel),
+        "audit rows carry no argument payloads"
+    );
     let decided_rows = wait_audit_event(&device.config, "approval.decided", 1).await;
     assert_eq!(decided_rows[0]["decision"], "allow_once");
     assert!(decided_rows[0].get("txn").is_none());
@@ -847,7 +995,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(pending_ready, "a pending approval reached the page before close");
+    assert!(
+        pending_ready,
+        "a pending approval reached the page before close"
+    );
     drop(sse);
     let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
         .await
@@ -886,11 +1037,17 @@ async fn panel_call(base: &str, origin: &str, name: &str, arguments: Value) -> V
         .send()
         .await
         .expect("the page door answers");
-    assert_eq!(response.status(), 200, "the local page door answers JSON-RPC");
-    let body = response.text().await.expect("the page door body is readable");
+    assert_eq!(
+        response.status(),
+        200,
+        "the local page door answers JSON-RPC"
+    );
+    let body = response
+        .text()
+        .await
+        .expect("the page door body is readable");
     serde_json::from_str(&body).unwrap_or_else(|error| panic!("JSON-RPC body: {error}: {body}"))
 }
-
 
 // ── Browser takeover/handback and panel-held session protection ──────────────────────────────
 
@@ -912,7 +1069,10 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
     )
     .await;
     assert_eq!(begun["result"]["isError"], false, "{begun}");
-    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let task_key = TaskId::parse(&task_id).expect("task id");
 
     // A terminal session and two browser pages attributed to the task (no Chrome needed: the
@@ -928,7 +1088,10 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
     )
     .await;
     assert_eq!(created["result"]["isError"], false, "{created}");
-    let session = json_of(&created)["id"].as_str().expect("session id").to_owned();
+    let session = json_of(&created)["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
     for target in ["target-a", "target-b"] {
         let key = format!("browser:{target}");
         server
@@ -948,15 +1111,24 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
     }
 
     // Takeover moves both page targets and the terminal to the operator.
-    let takeover = server.operator_takeover(&task_id, None).await.expect("takeover");
+    let takeover = server
+        .operator_takeover(&task_id, None)
+        .await
+        .expect("takeover");
     assert_eq!(takeover["state"], "handed_over");
     for target in ["target-a", "target-b"] {
         let owner = server.browser.owner_of(target).expect("seeded owner");
-        assert_eq!(owner.holder, Holder::panel(), "page {target} moved to panel");
+        assert_eq!(
+            owner.holder,
+            Holder::panel(),
+            "page {target} moved to panel"
+        );
         assert_eq!(owner.task.as_ref(), Some(&task_key));
     }
     assert_eq!(
-        server.terminal.holder_of(&SessionId::parse(&session).unwrap()),
+        server
+            .terminal
+            .holder_of(&SessionId::parse(&session).unwrap()),
         Some(Holder::panel())
     );
 
@@ -971,7 +1143,10 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
         Caller::Owner,
     )
     .await;
-    assert_eq!(direct["result"]["isError"], true, "AI refused handed-over page: {direct}");
+    assert_eq!(
+        direct["result"]["isError"], true,
+        "AI refused handed-over page: {direct}"
+    );
     assert_eq!(code_of(&direct), "session_not_owned", "{direct}");
     let legacy = server
         .txns
@@ -988,7 +1163,10 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
         Caller::Owner,
     )
     .await;
-    assert_eq!(bypass["result"]["isError"], true, "legacy-txn bypass refused: {bypass}");
+    assert_eq!(
+        bypass["result"]["isError"], true,
+        "legacy-txn bypass refused: {bypass}"
+    );
     assert_eq!(code_of(&bypass), "session_not_owned", "{bypass}");
 
     // Partial handback: only target-a goes back; target-b and the terminal stay with the
@@ -1008,7 +1186,9 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
         "an unselected page stays with the operator"
     );
     assert_eq!(
-        server.terminal.holder_of(&SessionId::parse(&session).unwrap()),
+        server
+            .terminal
+            .holder_of(&SessionId::parse(&session).unwrap()),
         Some(Holder::panel()),
         "an unselected terminal stays with the operator"
     );
@@ -1021,7 +1201,10 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
         Caller::Owner,
     )
     .await;
-    assert_eq!(ai_page["result"]["isError"], true, "AI refused panel-held page: {ai_page}");
+    assert_eq!(
+        ai_page["result"]["isError"], true,
+        "AI refused panel-held page: {ai_page}"
+    );
     assert_eq!(code_of(&ai_page), "session_not_owned", "{ai_page}");
     let ai_terminal = raw_tool(
         &server,
@@ -1042,7 +1225,9 @@ async fn takeover_transfers_browser_pages_and_blocks_ai_legacy_and_partial_handb
         "the terminal refusal names the ownership rule: {ai_terminal}"
     );
     assert_eq!(
-        server.terminal.holder_of(&SessionId::parse(&session).unwrap()),
+        server
+            .terminal
+            .holder_of(&SessionId::parse(&session).unwrap()),
         Some(Holder::panel()),
         "the refused write did not move the session"
     );
@@ -1080,7 +1265,10 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
     )
     .await;
     assert_eq!(begun["result"]["isError"], false, "{begun}");
-    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let task_key = TaskId::parse(&task_id).expect("task id");
     for target in ["target-a", "target-b"] {
         server
@@ -1112,7 +1300,13 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
     );
     let legacy = server
         .txns
-        .begin(Holder::install(), "legacy partial takeover bypass", None, None, now)
+        .begin(
+            Holder::install(),
+            "legacy partial takeover bypass",
+            None,
+            None,
+            now,
+        )
         .expect("legacy txn")
         .id()
         .clone();
@@ -1125,7 +1319,10 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
         Caller::Owner,
     )
     .await;
-    assert_eq!(bypass["result"]["isError"], true, "B1 legacy navigate blocked: {bypass}");
+    assert_eq!(
+        bypass["result"]["isError"], true,
+        "B1 legacy navigate blocked: {bypass}"
+    );
     assert_eq!(code_of(&bypass), "task_session_mismatch", "{bypass}");
 
     // B2: the AI's browser.shutdown must not destroy the operator-held page (or the task's
@@ -1139,14 +1336,20 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
         Caller::Owner,
     )
     .await;
-    assert_eq!(shutdown["result"]["isError"], true, "B2 AI shutdown blocked: {shutdown}");
+    assert_eq!(
+        shutdown["result"]["isError"], true,
+        "B2 AI shutdown blocked: {shutdown}"
+    );
     assert_eq!(code_of(&shutdown), "session_not_owned", "{shutdown}");
     assert_eq!(
         server.browser.owner_of("target-a").expect("owner").holder,
         Holder::panel(),
         "the operator's page survived the AI's shutdown attempt"
     );
-    assert!(server.browser.owner_of("target-b").is_some(), "the task's page survived");
+    assert!(
+        server.browser.owner_of("target-b").is_some(),
+        "the task's page survived"
+    );
     assert!(
         server
             .browser
@@ -1160,7 +1363,6 @@ async fn partial_takeover_keeps_unselected_page_from_ai_legacy_calls_and_shutdow
         "the operator may still shut the browser down"
     );
 }
-
 
 #[tokio::test]
 async fn task_list_and_begin_key_reattach_detached_task() {
@@ -1177,11 +1379,17 @@ async fn task_list_and_begin_key_reattach_detached_task() {
     )
     .await;
     assert_eq!(begun["result"]["isError"], false, "{begun}");
-    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let task_key = TaskId::parse(&task_id).expect("task id");
 
     // Detached as if the AI connection went away.
-    assert!(server.txns.mark_task_detached(&task_key, now_ms()).is_some());
+    assert!(server
+        .txns
+        .mark_task_detached(&task_key, now_ms())
+        .is_some());
     assert!(server.txns.task(&task_key).expect("task").ai_detached);
 
     // R6: task.list by the same holder attaches the task and answers it attached.
@@ -1196,7 +1404,10 @@ async fn task_list_and_begin_key_reattach_detached_task() {
     assert!(!server.txns.task(&task_key).expect("task").ai_detached);
 
     // Detach again; a task.begin replay with the same key attaches it as well.
-    assert!(server.txns.mark_task_detached(&task_key, now_ms()).is_some());
+    assert!(server
+        .txns
+        .mark_task_detached(&task_key, now_ms())
+        .is_some());
     let replay = raw_tool(
         &server,
         3,
@@ -1207,13 +1418,16 @@ async fn task_list_and_begin_key_reattach_detached_task() {
     )
     .await;
     assert_eq!(replay["result"]["isError"], false, "{replay}");
-    assert_eq!(json_of(&replay)["task_id"], task_id, "the key replayed the task");
+    assert_eq!(
+        json_of(&replay)["task_id"],
+        task_id,
+        "the key replayed the task"
+    );
     assert!(
         !server.txns.task(&task_key).expect("task").ai_detached,
         "task.begin key replay clears ai_detached"
     );
 }
-
 
 // ── M1: window-global browser.shutdown applies task attribution ──────────────────────────────
 
@@ -1236,7 +1450,10 @@ async fn begin_task_for(server: &DeviceServer, id: u64, title: &str) -> (String,
     )
     .await;
     assert_eq!(begun["result"]["isError"], false, "{begun}");
-    let task_id = json_of(&begun)["task_id"].as_str().expect("task id").to_owned();
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let key = TaskId::parse(&task_id).expect("task id");
     (task_id, key)
 }
@@ -1262,7 +1479,10 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
     )
     .await;
     assert_eq!(term["result"]["isError"], false, "{term}");
-    let terminal = json_of(&term)["id"].as_str().expect("session id").to_owned();
+    let terminal = json_of(&term)["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
     server
         .txns
         .attach_session(
@@ -1274,16 +1494,23 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
             now,
         )
         .expect("terminal attaches");
-    server
-        .browser
-        .test_seed_owner("target-h", Holder::install(), Some(task_h_key.clone()), None);
+    server.browser.test_seed_owner(
+        "target-h",
+        Holder::install(),
+        Some(task_h_key.clone()),
+        None,
+    );
     let takeover = server
         .operator_takeover(&task_h, Some(&[format!("terminal:{terminal}")]))
         .await
         .expect("terminal-only takeover");
     assert_eq!(takeover["state"], "handed_over");
     assert_eq!(
-        server.browser.owner_of("target-h").expect("page row").holder,
+        server
+            .browser
+            .owner_of("target-h")
+            .expect("page row")
+            .holder,
         Holder::install(),
         "the unselected page stays AI-owned while the task is handed over"
     );
@@ -1296,7 +1523,10 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
         Caller::Owner,
     )
     .await;
-    assert_eq!(shutdown["result"]["isError"], true, "M1 terminal-only AI shutdown refused: {shutdown}");
+    assert_eq!(
+        shutdown["result"]["isError"], true,
+        "M1 terminal-only AI shutdown refused: {shutdown}"
+    );
     assert_eq!(code_of(&shutdown), "task_session_mismatch", "{shutdown}");
     assert!(
         server.browser.owner_of("target-h").is_some(),
@@ -1313,7 +1543,8 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
 
     // (b) Partial takeover where the operator then closes its own page: only the handed-over
     // task's remaining AI-owned page is left, and AI shutdown is still refused.
-    let (task_p, task_p_key) = begin_task_for(&server, 4, "Partial takeover then operator close").await;
+    let (task_p, task_p_key) =
+        begin_task_for(&server, 4, "Partial takeover then operator close").await;
     for target in ["target-p-a", "target-p-b"] {
         server
             .txns
@@ -1348,7 +1579,10 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
         Caller::Owner,
     )
     .await;
-    assert_eq!(shutdown["result"]["isError"], true, "M1 shutdown refused after panel page closed: {shutdown}");
+    assert_eq!(
+        shutdown["result"]["isError"], true,
+        "M1 shutdown refused after panel page closed: {shutdown}"
+    );
     assert_eq!(code_of(&shutdown), "task_session_mismatch", "{shutdown}");
     assert!(
         server.browser.owner_of("target-p-b").is_some(),
@@ -1361,9 +1595,12 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
     server
         .browser
         .test_seed_owner("target-t1", Holder::install(), Some(task_1_key), None);
-    server
-        .browser
-        .test_seed_owner("target-t2", Holder::install(), Some(task_2_key.clone()), None);
+    server.browser.test_seed_owner(
+        "target-t2",
+        Holder::install(),
+        Some(task_2_key.clone()),
+        None,
+    );
     let shutdown = raw_tool(
         &server,
         8,
@@ -1373,10 +1610,18 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
         Caller::Owner,
     )
     .await;
-    assert_eq!(shutdown["result"]["isError"], true, "T1-bound shutdown cannot destroy T2's page: {shutdown}");
+    assert_eq!(
+        shutdown["result"]["isError"], true,
+        "T1-bound shutdown cannot destroy T2's page: {shutdown}"
+    );
     assert_eq!(code_of(&shutdown), "task_session_mismatch", "{shutdown}");
     assert_eq!(
-        server.browser.owner_of("target-t2").expect("T2 row").task.as_ref(),
+        server
+            .browser
+            .owner_of("target-t2")
+            .expect("T2 row")
+            .task
+            .as_ref(),
         Some(&task_2_key),
         "T2's page survived T1's shutdown attempt"
     );
@@ -1413,7 +1658,8 @@ async fn operator_end_failure_appends_refusal_row_and_keeps_state() {
     )
     .await;
     assert_eq!(term_a["result"]["isError"], false, "{term_a}");
-    let sid_a = SessionId::parse(json_of(&term_a)["id"].as_str().expect("session id")).expect("session");
+    let sid_a =
+        SessionId::parse(json_of(&term_a)["id"].as_str().expect("session id")).expect("session");
     assert!(server.txns.set_task_paused(&key_a, true, now).is_ok());
     crate::mcp::operator::force_end_failure_for(&task_a);
     let error = server
@@ -1470,8 +1716,12 @@ async fn operator_end_failure_appends_refusal_row_and_keeps_state() {
     )
     .await;
     assert_eq!(term_b["result"]["isError"], false, "{term_b}");
-    let sid_b = SessionId::parse(json_of(&term_b)["id"].as_str().expect("session id")).expect("session");
-    server.operator_takeover(&task_b, None).await.expect("takeover");
+    let sid_b =
+        SessionId::parse(json_of(&term_b)["id"].as_str().expect("session id")).expect("session");
+    server
+        .operator_takeover(&task_b, None)
+        .await
+        .expect("takeover");
     assert_eq!(server.terminal.holder_of(&sid_b), Some(Holder::panel()));
     crate::mcp::operator::force_end_failure_for(&task_b);
     let error = server
@@ -1545,7 +1795,8 @@ async fn takeover_handover_failure_appends_refusal_and_rolls_back() {
     )
     .await;
     assert_eq!(term["result"]["isError"], false, "{term}");
-    let sid = SessionId::parse(json_of(&term)["id"].as_str().expect("session id")).expect("session");
+    let sid =
+        SessionId::parse(json_of(&term)["id"].as_str().expect("session id")).expect("session");
     server
         .txns
         .attach_session(
@@ -1576,8 +1827,15 @@ async fn takeover_handover_failure_appends_refusal_and_rolls_back() {
         Some(Holder::install()),
         "the terminal holder rolled back"
     );
-    let owner = server.browser.owner_of("target-f").expect("browser owner row");
-    assert_eq!(owner.holder, Holder::install(), "the browser page rolled back");
+    let owner = server
+        .browser
+        .owner_of("target-f")
+        .expect("browser owner row");
+    assert_eq!(
+        owner.holder,
+        Holder::install(),
+        "the browser page rolled back"
+    );
     assert_eq!(owner.task.as_ref(), Some(&task_key));
     let task = server.txns.task(&task_key).expect("task");
     assert_eq!(task.state, TaskState::Running);
@@ -1660,8 +1918,15 @@ async fn page_call_meta(
         .send()
         .await
         .expect("the page door answers");
-    assert_eq!(response.status(), 200, "the local page door answers JSON-RPC");
-    let body = response.text().await.expect("the page door body is readable");
+    assert_eq!(
+        response.status(),
+        200,
+        "the local page door answers JSON-RPC"
+    );
+    let body = response
+        .text()
+        .await
+        .expect("the page door body is readable");
     serde_json::from_str(&body).unwrap_or_else(|error| panic!("JSON-RPC body: {error}: {body}"))
 }
 
@@ -1807,7 +2072,10 @@ async fn operator_cancel_wakes_page_terminal_read_long_poll_and_end_succeeds() {
         &post_body(json!({ "outcome": "completed", "reason": "long poll cancelled" })),
     )
     .await;
-    assert_eq!(status, 200, "operator end succeeds after the cancelled read: {ended}");
+    assert_eq!(
+        status, 200,
+        "operator end succeeds after the cancelled read: {ended}"
+    );
     assert_eq!(ended["state"], "completed", "{ended}");
     assert!(
         end_started.elapsed() < std::time::Duration::from_secs(2),

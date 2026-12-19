@@ -308,7 +308,11 @@ fn rpc(id: u64, method: &str, params: Value) -> Value {
 }
 
 fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
-    rpc(id, "tools/call", json!({ "name": name, "arguments": arguments }))
+    rpc(
+        id,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
 }
 
 fn tool_call_meta(id: u64, name: &str, arguments: Value, meta: Value) -> Value {
@@ -393,8 +397,12 @@ async fn call_tool(
     name: &str,
     arguments: Value,
 ) -> Value {
-    let (status, _, message) = mcp_rpc(http, device, Some(sid), tool_call(id, name, arguments)).await;
-    assert_eq!(status, 200, "{name} answers on the stateful session: {message}");
+    let (status, _, message) =
+        mcp_rpc(http, device, Some(sid), tool_call(id, name, arguments)).await;
+    assert_eq!(
+        status, 200,
+        "{name} answers on the stateful session: {message}"
+    );
     message
 }
 
@@ -407,9 +415,17 @@ async fn call_tool_meta(
     arguments: Value,
     meta: Value,
 ) -> Value {
-    let (status, _, message) =
-        mcp_rpc(http, device, Some(sid), tool_call_meta(id, name, arguments, meta)).await;
-    assert_eq!(status, 200, "{name} answers on the stateful session: {message}");
+    let (status, _, message) = mcp_rpc(
+        http,
+        device,
+        Some(sid),
+        tool_call_meta(id, name, arguments, meta),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "{name} answers on the stateful session: {message}"
+    );
     message
 }
 
@@ -454,7 +470,8 @@ fn ok_json(message: &Value, label: &str) -> Value {
     let text = message["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("{label} answers text: {message}"));
-    serde_json::from_str(text).unwrap_or_else(|error| panic!("{label} text is JSON ({error}): {text}"))
+    serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("{label} text is JSON ({error}): {text}"))
 }
 
 fn ok_text(message: &Value, label: &str) -> String {
@@ -563,7 +580,11 @@ async fn open_events(http: &reqwest::Client, device: &Device) -> PageEvents {
         .send()
         .await
         .expect("the /events stream opens");
-    assert_eq!(response.status().as_u16(), 200, "the local /events stream is served");
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "the local /events stream is served"
+    );
     let text = Arc::new(Mutex::new(String::new()));
     let sink = Arc::clone(&text);
     let handle = tokio::spawn(async move {
@@ -603,7 +624,14 @@ async fn wait_events_text(events: &PageEvents, label: &str, needle: &str) {
             return;
         }
         if Instant::now() >= deadline {
-            let tail: String = text.chars().rev().take(2000).collect::<String>().chars().rev().collect();
+            let tail: String = text
+                .chars()
+                .rev()
+                .take(2000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
             panic!("timed out waiting for /events to carry {label} ({needle:?}); tail: {tail}");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -649,11 +677,7 @@ impl SseReader {
     }
 }
 
-async fn wait_audit(
-    device: &Device,
-    label: &str,
-    predicate: impl Fn(&Value) -> bool,
-) -> Value {
+async fn wait_audit(device: &Device, label: &str, predicate: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         if let Some(row) = device.audit().into_iter().find(|row| predicate(row)) {
@@ -661,7 +685,10 @@ async fn wait_audit(
         }
         if Instant::now() >= deadline {
             let rows = device.audit();
-            panic!("timed out waiting for audit row: {label}; audit tail: {:?}", &rows[rows.len().saturating_sub(15)..]);
+            panic!(
+                "timed out waiting for audit row: {label}; audit tail: {:?}",
+                &rows[rows.len().saturating_sub(15)..]
+            );
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -677,7 +704,8 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     let sid = mcp_initialize(&http, &device, "final-e2e-ai").await;
 
     // ── tools/list: lean core profile, no internal tools, no full-profile management ──
-    let (status, _, listed) = mcp_rpc(&http, &device, Some(&sid), rpc(2, "tools/list", json!({}))).await;
+    let (status, _, listed) =
+        mcp_rpc(&http, &device, Some(&sid), rpc(2, "tools/list", json!({}))).await;
     assert_eq!(status, 200, "tools/list answers: {listed}");
     let names: Vec<String> = listed["result"]["tools"]
         .as_array()
@@ -717,7 +745,12 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         !names.iter().any(|name| name.starts_with("txn.")),
         "no txn.* tool is advertised to AI: {names:?}"
     );
-    for full_only in ["host.restart", "monitor.add", "system.process_list", "journal.read"] {
+    for full_only in [
+        "host.restart",
+        "monitor.add",
+        "system.process_list",
+        "journal.read",
+    ] {
         assert!(
             !names.iter().any(|name| name == full_only),
             "the default core profile hides full-profile {full_only}: {names:?}"
@@ -735,7 +768,10 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     )
     .await;
     assert_refused(&txn_refused, "AI txn.begin", &[]);
-    eprintln!("AI txn.begin refusal code = {:?}", refusal_code(&txn_refused));
+    eprintln!(
+        "AI txn.begin refusal code = {:?}",
+        refusal_code(&txn_refused)
+    );
     let cast_refused = call_tool(
         &http,
         &device,
@@ -746,11 +782,17 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     )
     .await;
     assert_refused(&cast_refused, "AI browser.cast", &[]);
-    eprintln!("AI browser.cast refusal code = {:?}", refusal_code(&cast_refused));
+    eprintln!(
+        "AI browser.cast refusal code = {:?}",
+        refusal_code(&cast_refused)
+    );
 
     let (status, tasks) = get_json(&http, &device.url("/api/local/tasks")).await;
     assert_eq!(status, 200, "tasks page read: {tasks}");
-    assert_eq!(tasks["total"], 0, "internal tool refusals created no task: {tasks}");
+    assert_eq!(
+        tasks["total"], 0,
+        "internal tool refusals created no task: {tasks}"
+    );
     let audit = device.audit();
     assert!(
         !audit
@@ -761,7 +803,11 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
 
     // ── a bare call auto-creates an ad-hoc task (origin auto, scrubbed title, no plan) ──
     let facts = call_tool(&http, &device, &sid, 5, "host.facts", json!({})).await;
-    assert_eq!(facts["result"]["isError"], json!(false), "host.facts succeeds: {facts}");
+    assert_eq!(
+        facts["result"]["isError"],
+        json!(false),
+        "host.facts succeeds: {facts}"
+    );
     let auto_task = {
         let (status, tasks) = get_json(&http, &device.url("/api/local/tasks")).await;
         assert_eq!(status, 200, "tasks page read: {tasks}");
@@ -800,11 +846,18 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     assert_eq!(begin["state"], "running", "{begin}");
     assert_eq!(begin["plan"][0]["title"], "Read code", "{begin}");
     assert_eq!(begin["plan"][1]["title"], "Patch", "{begin}");
-    assert!(begin.get("txn").is_none(), "D11: no txn in a task answer: {begin}");
+    assert!(
+        begin.get("txn").is_none(),
+        "D11: no txn in a task answer: {begin}"
+    );
 
     let replay = call_tool(&http, &device, &sid, 7, "task.begin", begin_body.clone()).await;
     let replay = ok_json(&replay, "task.begin replay");
-    assert_eq!(replay["task_id"], json!(task_id), "the key replay returns the same task: {replay}");
+    assert_eq!(
+        replay["task_id"],
+        json!(task_id),
+        "the key replay returns the same task: {replay}"
+    );
     let conflict = call_tool(
         &http,
         &device,
@@ -814,7 +867,11 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         json!({ "title": "Different title", "plan": ["Read code", "Patch"], "key": "final-e2e-flow-1" }),
     )
     .await;
-    assert_refused(&conflict, "same key with a different title", &["task_key_conflict"]);
+    assert_refused(
+        &conflict,
+        "same key with a different title",
+        &["task_key_conflict"],
+    );
 
     // ── task.update / task.status / task.list ──
     let updated = call_tool(
@@ -832,7 +889,11 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     .await;
     let updated = ok_json(&updated, "task.update");
     assert_eq!(updated["title"], "Fix checkout final", "{updated}");
-    assert_eq!(updated["plan"].as_array().map(Vec::len), Some(3), "{updated}");
+    assert_eq!(
+        updated["plan"].as_array().map(Vec::len),
+        Some(3),
+        "{updated}"
+    );
     assert_eq!(updated["state"], "running", "{updated}");
 
     let status_msg = call_tool(
@@ -848,12 +909,23 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     assert_eq!(status_json["task_id"], json!(task_id), "{status_json}");
     assert_eq!(status_json["state"], "running", "{status_json}");
     assert_eq!(status_json["title"], "Fix checkout final", "{status_json}");
-    assert_eq!(status_json["client"]["name"], "final-e2e-ai", "{status_json}");
+    assert_eq!(
+        status_json["client"]["name"], "final-e2e-ai",
+        "{status_json}"
+    );
     assert_eq!(status_json["client"]["version"], "0.1.0", "{status_json}");
     assert_eq!(status_json["paused"], false, "{status_json}");
     assert_eq!(status_json["ai_detached"], false, "{status_json}");
 
-    let listed_msg = call_tool(&http, &device, &sid, 11, "task.list", json!({ "limit": 10 })).await;
+    let listed_msg = call_tool(
+        &http,
+        &device,
+        &sid,
+        11,
+        "task.list",
+        json!({ "limit": 10 }),
+    )
+    .await;
     let listed_tasks = ok_json(&listed_msg, "task.list");
     let ids: Vec<&str> = listed_tasks["tasks"]
         .as_array()
@@ -861,8 +933,14 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         .iter()
         .filter_map(|task| task["task_id"].as_str())
         .collect();
-    assert!(ids.contains(&task_id.as_str()), "task.list names the explicit task: {ids:?}");
-    assert!(ids.contains(&auto_task.as_str()), "task.list names the auto task: {ids:?}");
+    assert!(
+        ids.contains(&task_id.as_str()),
+        "task.list names the explicit task: {ids:?}"
+    );
+    assert!(
+        ids.contains(&auto_task.as_str()),
+        "task.list names the auto task: {ids:?}"
+    );
     let explicit_row = listed_tasks["tasks"]
         .as_array()
         .expect("tasks")
@@ -884,8 +962,14 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     )
     .await;
     assert_eq!(first["result"]["isError"], json!(false), "{first}");
-    let blocks = first["result"]["content"].as_array().expect("content blocks");
-    assert_eq!(blocks.len(), 2, "the AI page plus its metadata block: {first}");
+    let blocks = first["result"]["content"]
+        .as_array()
+        .expect("content blocks");
+    assert_eq!(
+        blocks.len(),
+        2,
+        "the AI page plus its metadata block: {first}"
+    );
     let page = blocks[0]["text"].as_str().expect("page text");
     assert_eq!(page.len(), 64 * 1024, "the AI default page is 64 KiB");
     let mut metadata: Value =
@@ -894,12 +978,18 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     assert_eq!(metadata["bytes"], 200_000, "{metadata}");
     assert_eq!(metadata["next_cursor"], 65_536, "{metadata}");
     assert_eq!(metadata["next"]["tool"], "files.read", "{metadata}");
-    assert_eq!(metadata["next"]["arguments"]["cursor"], 65_536, "{metadata}");
+    assert_eq!(
+        metadata["next"]["arguments"]["cursor"], 65_536,
+        "{metadata}"
+    );
     let mut collected = page.to_owned();
     let mut pages = 1;
     while let Some(args) = metadata["next"]["arguments"].as_object() {
         pages += 1;
-        assert!(pages <= 10, "the file pages in a small number of steps: {metadata}");
+        assert!(
+            pages <= 10,
+            "the file pages in a small number of steps: {metadata}"
+        );
         let next = call_tool(
             &http,
             &device,
@@ -910,12 +1000,17 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         )
         .await;
         assert_eq!(next["result"]["isError"], json!(false), "{next}");
-        let blocks = next["result"]["content"].as_array().expect("content blocks");
+        let blocks = next["result"]["content"]
+            .as_array()
+            .expect("content blocks");
         collected.push_str(blocks[0]["text"].as_str().expect("page text"));
         metadata = serde_json::from_str(blocks[1]["text"].as_str().expect("metadata JSON"))
             .expect("metadata");
     }
-    assert_eq!(collected, big, "the pages reassemble the file byte for byte");
+    assert_eq!(
+        collected, big,
+        "the pages reassemble the file byte for byte"
+    );
     assert_eq!(metadata["truncated"], false, "{metadata}");
     assert_eq!(metadata["next"], Value::Null, "{metadata}");
 
@@ -929,8 +1024,14 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     )
     .await;
     assert_eq!(whole["result"]["isError"], json!(false), "{whole}");
-    let whole_blocks = whole["result"]["content"].as_array().expect("content blocks");
-    assert_eq!(whole_blocks.len(), 1, "the whole file fits one plain block: {whole}");
+    let whole_blocks = whole["result"]["content"]
+        .as_array()
+        .expect("content blocks");
+    assert_eq!(
+        whole_blocks.len(),
+        1,
+        "the whole file fits one plain block: {whole}"
+    );
     assert_eq!(whole_blocks[0]["text"].as_str().expect("text"), big);
 
     // ── runs.exec: default 64 KiB output cap, explicit max_output_bytes, run session kept ──
@@ -946,7 +1047,11 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     .await;
     let capped = ok_json(&capped, "runs.exec capped");
     assert_eq!(capped["exit_code"], 0, "{capped}");
-    assert_eq!(capped["stdout"].as_str().expect("stdout").len(), 65_536, "{capped}");
+    assert_eq!(
+        capped["stdout"].as_str().expect("stdout").len(),
+        65_536,
+        "{capped}"
+    );
     assert_eq!(capped["stderr"], "", "{capped}");
     assert_eq!(capped["truncated"], true, "{capped}");
     assert_eq!(capped["stdout_bytes"], 200_000, "{capped}");
@@ -955,7 +1060,11 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     assert_eq!(capped["cap_bytes"], 65_536, "{capped}");
     // M1: an over-cap run offers NO re-run hint (`next` is null) — following one would execute
     // the command again; the note redirects to a file read instead.
-    assert_eq!(capped["next"], Value::Null, "a cut run offers no re-run hint: {capped}");
+    assert_eq!(
+        capped["next"],
+        Value::Null,
+        "a cut run offers no re-run hint: {capped}"
+    );
     assert!(
         capped["note"]
             .as_str()
@@ -966,7 +1075,10 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         !capped.to_string().contains("max_output_bytes"),
         "no hint echoes the command arguments: {capped}"
     );
-    assert!(capped["id"].as_str().is_some_and(|id| !id.is_empty()), "{capped}");
+    assert!(
+        capped["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{capped}"
+    );
     assert_eq!(capped["timed_out"], false, "{capped}");
 
     // An explicit larger page is a fresh call (never a `next` replay): 128 KiB returns the next
@@ -982,7 +1094,11 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     .await;
     let half = ok_json(&half, "runs.exec explicit 128 KiB");
     assert_eq!(half["exit_code"], 0, "{half}");
-    assert_eq!(half["stdout"].as_str().expect("stdout").len(), 131_072, "{half}");
+    assert_eq!(
+        half["stdout"].as_str().expect("stdout").len(),
+        131_072,
+        "{half}"
+    );
     assert_eq!(half["truncated"], true, "{half}");
     assert_eq!(half["stdout_bytes"], 200_000, "{half}");
     assert_eq!(half["cap_bytes"], 131_072, "{half}");
@@ -1000,9 +1116,16 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     .await;
     let more = ok_json(&more, "runs.exec explicit");
     assert_eq!(more["exit_code"], 0, "{more}");
-    assert_eq!(more["stdout"].as_str().expect("stdout").len(), 200_000, "{more}");
+    assert_eq!(
+        more["stdout"].as_str().expect("stdout").len(),
+        200_000,
+        "{more}"
+    );
     assert_eq!(more["truncated"], false, "{more}");
-    assert!(more.get("next").is_none(), "no next hint when nothing was cut: {more}");
+    assert!(
+        more.get("next").is_none(),
+        "no next hint when nothing was cut: {more}"
+    );
 
     // A second, still-running run attaches as a task session (one run = one task Session).
     let live = call_tool(
@@ -1111,8 +1234,15 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         );
         tokio::time::sleep(Duration::from_millis(700)).await;
     };
-    assert_eq!(run_kept["id"], json!(live_run), "the run is kept after task.end: {run_kept}");
-    assert_eq!(run_kept["exit_code"], 0, "the kept run completed: {run_kept}");
+    assert_eq!(
+        run_kept["id"],
+        json!(live_run),
+        "the run is kept after task.end: {run_kept}"
+    );
+    assert_eq!(
+        run_kept["exit_code"], 0,
+        "the kept run completed: {run_kept}"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1148,20 +1278,25 @@ async fn page_door_keeps_raw_legacy_shapes() {
         .to_owned();
 
     // The page door keeps the whole registry, internal tools included (profiles filter AI only).
-    let page_list = post_page_raw(
-        &http,
-        &device,
-        &rpc(1, "tools/list", json!({})),
-    )
-    .await;
+    let page_list = post_page_raw(&http, &device, &rpc(1, "tools/list", json!({}))).await;
     let names: Vec<String> = page_list["result"]["tools"]
         .as_array()
         .unwrap_or_else(|| panic!("page tools/list: {page_list}"))
         .iter()
         .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
         .collect();
-    assert!(names.len() >= 40, "the page sees the machine catalogue: {}", names.len());
-    for legacy in ["txn.begin", "txn.commit", "txn.abort", "browser.cast", "files.read"] {
+    assert!(
+        names.len() >= 40,
+        "the page sees the machine catalogue: {}",
+        names.len()
+    );
+    for legacy in [
+        "txn.begin",
+        "txn.commit",
+        "txn.abort",
+        "browser.cast",
+        "files.read",
+    ] {
         assert!(
             names.iter().any(|name| name == legacy),
             "the page catalogue keeps {legacy}: {names:?}"
@@ -1179,7 +1314,9 @@ async fn page_door_keeps_raw_legacy_shapes() {
     )
     .await;
     assert_eq!(read["result"]["isError"], json!(false), "{read}");
-    let blocks = read["result"]["content"].as_array().expect("content blocks");
+    let blocks = read["result"]["content"]
+        .as_array()
+        .expect("content blocks");
     assert_eq!(
         blocks.len(),
         1,
@@ -1202,7 +1339,9 @@ async fn page_door_keeps_raw_legacy_shapes() {
     )
     .await;
     assert_eq!(write["result"]["isError"], json!(false), "{write}");
-    let blocks = write["result"]["content"].as_array().expect("content blocks");
+    let blocks = write["result"]["content"]
+        .as_array()
+        .expect("content blocks");
     assert_eq!(blocks.len(), 1, "one raw JSON block: {write}");
     let written: Value = serde_json::from_str(blocks[0]["text"].as_str().expect("raw JSON"))
         .expect("files.write raw JSON shape");
@@ -1222,14 +1361,7 @@ async fn page_door_keeps_raw_legacy_shapes() {
         "a page write never raises an approval for itself"
     );
 
-    let commit = page_call(
-        &http,
-        &device,
-        4,
-        "txn.commit",
-        json!({ "txn": page_txn }),
-    )
-    .await;
+    let commit = page_call(&http, &device, 4, "txn.commit", json!({ "txn": page_txn })).await;
     let committed: Value = serde_json::from_str(
         commit["result"]["content"][0]["text"]
             .as_str()
@@ -1330,7 +1462,11 @@ async fn approvals_allow_once_deny_and_events_push() {
         .await
         .expect("the approved call finishes")
         .expect("the approved call task joins");
-    assert_eq!(allow_reply["result"]["isError"], json!(false), "{allow_reply}");
+    assert_eq!(
+        allow_reply["result"]["isError"],
+        json!(false),
+        "{allow_reply}"
+    );
     assert_eq!(
         fs::read_to_string(device.workspace().join("approved-once.txt")).expect("approved file"),
         allow_content,
@@ -1353,7 +1489,10 @@ async fn approvals_allow_once_deny_and_events_push() {
         &json!({ "decision": "allow_once" }),
     )
     .await;
-    assert_eq!(status, 409, "a consumed approval cannot be replayed: {replay}");
+    assert_eq!(
+        status, 409,
+        "a consumed approval cannot be replayed: {replay}"
+    );
 
     // ── deny: the second call is refused approval_denied and writes nothing ──
     let deny_content = "APPROVAL_DENIED_CONTENT";
@@ -1405,14 +1544,21 @@ async fn approvals_allow_once_deny_and_events_push() {
     assert_eq!(
         audit
             .iter()
-            .filter(|row| row["event"] == "approval.decided" && row["approval_id"] == approval_id.as_str())
+            .filter(|row| row["event"] == "approval.decided"
+                && row["approval_id"] == approval_id.as_str())
             .count(),
         1,
         "one decision per approval"
     );
     let audit_text = fs::read_to_string(device.data().join("events.jsonl")).unwrap_or_default();
-    assert!(!audit_text.contains(allow_content), "audit rows carry no argument payloads");
-    assert!(!audit_text.contains(deny_content), "audit rows carry no argument payloads");
+    assert!(
+        !audit_text.contains(allow_content),
+        "audit rows carry no argument payloads"
+    );
+    assert!(
+        !audit_text.contains(deny_content),
+        "audit rows carry no argument payloads"
+    );
     let (_, pending) = get_json(&http, &device.url("/api/local/approvals")).await;
     assert_eq!(
         pending["pending"].as_array().map(Vec::len),
@@ -1467,7 +1613,10 @@ async fn pause_takeover_handback_end_page_authority() {
     )
     .await;
     let created = ok_json(&created, "terminal.create");
-    let session = created["id"].as_str().expect("terminal session id").to_owned();
+    let session = created["id"]
+        .as_str()
+        .expect("terminal session id")
+        .to_owned();
     let ai_write = call_tool(
         &http,
         &device,
@@ -1477,7 +1626,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": session, "data": "echo ai-before\n" }),
     )
     .await;
-    assert_eq!(ai_write["result"]["isError"], json!(false), "AI writes before any control: {ai_write}");
+    assert_eq!(
+        ai_write["result"]["isError"],
+        json!(false),
+        "AI writes before any control: {ai_write}"
+    );
 
     // The page creates its own terminal and opens a session-bound transaction on it (the legacy
     // page path: `terminal.create` is a bootstrap call and takes no transaction; a session-bound
@@ -1491,14 +1644,21 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "kind": "pty", "shell": "/bin/sh", "rows": 24, "cols": 80 }),
     )
     .await;
-    assert_eq!(pcreated["result"]["isError"], json!(false), "page terminal.create: {pcreated}");
+    assert_eq!(
+        pcreated["result"]["isError"],
+        json!(false),
+        "page terminal.create: {pcreated}"
+    );
     let pcreated: Value = serde_json::from_str(
         pcreated["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_else(|| panic!("page terminal.create answers text: {pcreated}")),
     )
     .expect("page terminal.create answers JSON");
-    let page_session = pcreated["id"].as_str().expect("page terminal id").to_owned();
+    let page_session = pcreated["id"]
+        .as_str()
+        .expect("page terminal id")
+        .to_owned();
     let ptbegun = page_call(
         &http,
         &device,
@@ -1507,7 +1667,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "session": page_session, "purpose": "final-e2e page terminal" }),
     )
     .await;
-    assert_eq!(ptbegun["result"]["isError"], json!(false), "page session txn.begin: {ptbegun}");
+    assert_eq!(
+        ptbegun["result"]["isError"],
+        json!(false),
+        "page session txn.begin: {ptbegun}"
+    );
     let page_before = page_call(
         &http,
         &device,
@@ -1516,7 +1680,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": page_session, "data": "echo page-before\n" }),
     )
     .await;
-    assert_eq!(page_before["result"]["isError"], json!(false), "page writes its own terminal: {page_before}");
+    assert_eq!(
+        page_before["result"]["isError"],
+        json!(false),
+        "page writes its own terminal: {page_before}"
+    );
 
     // ── global pause: AI refused operator_paused, page door still works ──
     let (status, paused) = post_page(
@@ -1537,7 +1705,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": session, "data": "echo ai-global-paused\n" }),
     )
     .await;
-    assert_refused(&ai_global, "AI call while globally paused", &["operator_paused"]);
+    assert_refused(
+        &ai_global,
+        "AI call while globally paused",
+        &["operator_paused"],
+    );
     let page_global = page_call(
         &http,
         &device,
@@ -1546,7 +1718,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": page_session, "data": "echo page-global-paused\n" }),
     )
     .await;
-    assert_eq!(page_global["result"]["isError"], json!(false), "page call exempt from pause: {page_global}");
+    assert_eq!(
+        page_global["result"]["isError"],
+        json!(false),
+        "page call exempt from pause: {page_global}"
+    );
     let (status, resumed) = post_page(
         &http,
         &device,
@@ -1585,7 +1761,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": session, "data": "echo page-task-paused\n" }),
     )
     .await;
-    assert_eq!(page_paused["result"]["isError"], json!(false), "page call works under task pause: {page_paused}");
+    assert_eq!(
+        page_paused["result"]["isError"],
+        json!(false),
+        "page call works under task pause: {page_paused}"
+    );
     let (status, resumed) = post_page(
         &http,
         &device,
@@ -1604,7 +1784,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": session, "data": "echo ai-after-resume\n" }),
     )
     .await;
-    assert_eq!(ai_resumed["result"]["isError"], json!(false), "AI resumes after resume: {ai_resumed}");
+    assert_eq!(
+        ai_resumed["result"]["isError"],
+        json!(false),
+        "AI resumes after resume: {ai_resumed}"
+    );
 
     // ── terminal-only takeover: AI refused, page operates the handed-over terminal ──
     let (status, takeover) = post_page(
@@ -1628,7 +1812,11 @@ async fn pause_takeover_handback_end_page_authority() {
     assert_refused(
         &ai_taken,
         "AI call on a handed-over terminal",
-        &["task_handed_over", "task_session_mismatch", "session_not_owned"],
+        &[
+            "task_handed_over",
+            "task_session_mismatch",
+            "session_not_owned",
+        ],
     );
     let ai_end_taken = call_tool(
         &http,
@@ -1639,7 +1827,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "task_id": task_id, "outcome": "completed" }),
     )
     .await;
-    assert_refused(&ai_end_taken, "AI task.end on a handed-over task", &["task_handed_over"]);
+    assert_refused(
+        &ai_end_taken,
+        "AI task.end on a handed-over task",
+        &["task_handed_over"],
+    );
     let page_taken = page_call(
         &http,
         &device,
@@ -1648,7 +1840,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": session, "data": "echo page-after-takeover\n" }),
     )
     .await;
-    assert_eq!(page_taken["result"]["isError"], json!(false), "page operates the handed-over terminal: {page_taken}");
+    assert_eq!(
+        page_taken["result"]["isError"],
+        json!(false),
+        "page operates the handed-over terminal: {page_taken}"
+    );
 
     // ── handback: the AI holder operates the terminal again ──
     let (status, handback) = post_page(
@@ -1669,7 +1865,11 @@ async fn pause_takeover_handback_end_page_authority() {
         json!({ "id": session, "data": "echo ai-after-handback\n" }),
     )
     .await;
-    assert_eq!(ai_back["result"]["isError"], json!(false), "AI resumes after handback: {ai_back}");
+    assert_eq!(
+        ai_back["result"]["isError"],
+        json!(false),
+        "AI resumes after handback: {ai_back}"
+    );
 
     // ── end: the operator pauses first, ends the task, keeps the terminal, AI refused ──
     let (status, paused) = post_page(
@@ -1701,17 +1901,19 @@ async fn pause_takeover_handback_end_page_authority() {
     assert_refused(
         &ai_after_end,
         "AI call after operator end",
-        &["task_ended", "task_not_owned", "session_not_owned", "task_handed_over"],
+        &[
+            "task_ended",
+            "task_not_owned",
+            "session_not_owned",
+            "task_handed_over",
+        ],
     );
-    let page_list = page_call(
-        &http,
-        &device,
-        15,
-        "terminal.list",
-        json!({}),
-    )
-    .await;
-    assert_eq!(page_list["result"]["isError"], json!(false), "page terminal.list: {page_list}");
+    let page_list = page_call(&http, &device, 15, "terminal.list", json!({})).await;
+    assert_eq!(
+        page_list["result"]["isError"],
+        json!(false),
+        "page terminal.list: {page_list}"
+    );
     let sessions: Value = serde_json::from_str(
         page_list["result"]["content"][0]["text"]
             .as_str()
@@ -1724,10 +1926,14 @@ async fn pause_takeover_handback_end_page_authority() {
         .iter()
         .find(|row| row["id"] == json!(session))
         .unwrap_or_else(|| panic!("the terminal stays live after operator end: {sessions}"));
-    assert_eq!(kept["holder"]["kind"], "panel", "the kept terminal belongs to the operator: {kept}");
+    assert_eq!(
+        kept["holder"]["kind"], "panel",
+        "the kept terminal belongs to the operator: {kept}"
+    );
     assert_eq!(kept["task_id"], json!(task_id), "{kept}");
     // The ended task is still readable on the page's bounded task read, in its final state.
-    let (status, detail) = get_json(&http, &device.url(&format!("/api/local/tasks/{task_id}"))).await;
+    let (status, detail) =
+        get_json(&http, &device.url(&format!("/api/local/tasks/{task_id}"))).await;
     assert_eq!(status, 200, "ended task detail: {detail}");
     assert_eq!(detail["task"]["state"], "completed", "{detail}");
 
@@ -1753,8 +1959,14 @@ async fn pause_takeover_handback_end_page_authority() {
     }
     for row in &audit {
         if row["by"] == "operator" {
-            assert!(row.get("txn").is_none(), "operator row carries no txn: {row}");
-            assert!(row.get("arguments").is_none(), "operator row carries no arguments: {row}");
+            assert!(
+                row.get("txn").is_none(),
+                "operator row carries no txn: {row}"
+            );
+            assert!(
+                row.get("arguments").is_none(),
+                "operator row carries no arguments: {row}"
+            );
         }
     }
     let ended_row = audit
@@ -1797,7 +2009,10 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
     )
     .await;
     let created = ok_json(&created, "terminal.create");
-    let session = created["id"].as_str().expect("terminal session id").to_owned();
+    let session = created["id"]
+        .as_str()
+        .expect("terminal session id")
+        .to_owned();
     let written = call_tool(
         &http,
         &device,
@@ -1829,7 +2044,10 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "the PTY never rendered hello-observe: {screen}");
+        assert!(
+            Instant::now() < deadline,
+            "the PTY never rendered hello-observe: {screen}"
+        );
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1849,7 +2067,10 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    assert!(content_type.starts_with("text/event-stream"), "observe is SSE: {content_type}");
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "observe is SSE: {content_type}"
+    );
     let mut reader = SseReader {
         response,
         buffer: String::new(),
@@ -1894,7 +2115,8 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
     }
     let ready = ready.unwrap_or_else(|| panic!("observe.ready arrived"));
     assert_eq!(ready["max_frame_bytes"], 524_288, "{ready}");
-    let frame = terminal_frame.unwrap_or_else(|| panic!("a terminal observe.frame with hello-observe arrived"));
+    let frame = terminal_frame
+        .unwrap_or_else(|| panic!("a terminal observe.frame with hello-observe arrived"));
     assert_eq!(frame["task_id"], json!(task_id), "{frame}");
     assert_eq!(frame["frame"]["format"], "text", "{frame}");
     assert!(frame["seq"].as_u64().unwrap_or(0) >= 1, "{frame}");
@@ -1903,11 +2125,15 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
     // observation row is the one `observe.started` lease row.
     let new_rows = &device.audit()[before_len..];
     assert!(
-        new_rows.iter().all(|row| row["event"] != "begin" && row["event"] != "end"),
+        new_rows
+            .iter()
+            .all(|row| row["event"] != "begin" && row["event"] != "end"),
         "observation added no tool call rows: {new_rows:?}"
     );
     assert!(
-        new_rows.iter().any(|row| row["event"] == "observe.started" && row["task_id"] == json!(task_id)),
+        new_rows
+            .iter()
+            .any(|row| row["event"] == "observe.started" && row["task_id"] == json!(task_id)),
         "the lease wrote observe.started: {new_rows:?}"
     );
 
@@ -1967,9 +2193,9 @@ async fn local_observe_streams_terminal_text_ends_on_task_end() {
         "one observe.stopped row per lease"
     );
     assert!(
-        !audit
-            .iter()
-            .any(|row| row["tool"].as_str().is_some_and(|tool| tool.contains("observe"))),
+        !audit.iter().any(|row| row["tool"]
+            .as_str()
+            .is_some_and(|tool| tool.contains("observe"))),
         "observation is not a tool call: {audit:?}"
     );
 }

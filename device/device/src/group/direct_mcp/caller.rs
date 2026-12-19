@@ -2483,5 +2483,4 @@ mod tests {
         assert!(response_frame_over_budget(&big).is_some());
         assert!(response_frame_over_budget(&json!({"result": {"content": []}})).is_none());
     }
-
 }
