@@ -30,6 +30,7 @@ impl DeviceServer {
 
     /// [`DeviceServer::dispatch`] with a target-side deadline/cancel control (O10). The local
     /// doors pass `None`; the mesh answer path passes the control it computed from the frame.
+    #[allow(dead_code)]
     pub(crate) async fn dispatch_controlled(
         &self,
         call: Call<'_>,

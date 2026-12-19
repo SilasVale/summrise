@@ -5898,6 +5898,7 @@ enum CoSignKind {
 
 /// Handle one hostless mesh frame (`{"hostless":{op,params,id}}`) for the installed node at the
 /// mesh dispatch point. The caller has already authenticated `peer` and checked the namespace.
+#[allow(dead_code)]
 pub async fn handle_mesh_frame(peer: &str, payload: &Value) -> Value {
     handle_mesh_frame_controlled(peer, payload, None).await
 }

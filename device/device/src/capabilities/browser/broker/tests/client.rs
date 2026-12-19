@@ -36,7 +36,6 @@ async fn on_path_sends_the_open_capability_and_404_is_reported_when_it_is_wrong(
         args(&[("url", "https://cap.test")]),
     )
     .await
-    .ok()
     .expect("open returns the capability");
     assert_eq!(
         registry
@@ -58,7 +57,6 @@ async fn on_path_sends_the_open_capability_and_404_is_reported_when_it_is_wrong(
         args(&[("target", "s-1"), ("expression", "1 + 1")]),
     )
     .await
-    .ok()
     .expect("the stored capability is sent on the session route");
 
     // Drop it, then present a foreign one: both are 404s, surfaced as typed refusals.

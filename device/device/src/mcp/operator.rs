@@ -659,7 +659,7 @@ impl DeviceServer {
         match outcome {
             WaitOutcome::Allowed => {
                 if let Err((cause, detail)) =
-                    self.revalidate_allowed(audit, resolution, &control)
+                    self.revalidate_allowed(audit, resolution, control)
                 {
                     return Err(self
                         .refuse_gate(
@@ -719,7 +719,7 @@ impl DeviceServer {
     /// cancellation control. Cancellation and expiry transitions are audited before refusing.
     async fn wait_for_approval(
         &self,
-        audit: &CallAudit<'_>,
+        _audit: &CallAudit<'_>,
         handle: &mut approval::ApprovalHandle,
         control: &CallControl,
     ) -> WaitOutcome {
@@ -1184,9 +1184,7 @@ impl DeviceServer {
         let handover_id = format!("hnd_{}", random_hex(16));
 
         // 1. Pause the task: new AI calls refuse `task_paused` while the transfer runs.
-        if let Err(error) = self.pause_for_handover(&task, "takeover", now_ms).await {
-            return Err(error);
-        }
+        self.pause_for_handover(&task, "takeover", now_ms).await?;
         // 2. `handover.started` is on disk before any cancellation side effect.
         let started = EmittedRow::new(
             "handover.started",
@@ -1355,7 +1353,7 @@ impl DeviceServer {
         // 6. Atomic transfer: terminal holder swaps are synchronous, then the task store marks
         //    the task `handed_over` under its lock; no await separates the two steps.
         let mut swapped: Vec<(SessionId, Holder)> = Vec::new();
-        for (sid, from, _) in &transfers {
+        for (sid, _from, _) in &transfers {
             let Some(sid) = sid else { continue };
             let Some(owner) = self.terminal.holder_of(sid) else {
                 for (changed, previous) in swapped.iter().rev() {

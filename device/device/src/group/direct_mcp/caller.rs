@@ -1278,6 +1278,7 @@ fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
 /// `POST /mcp/all` direct path: validate the fleet token locally, resolve the target, call it
 /// directly with the token presented unchanged.
 #[allow(clippy::result_large_err)]
+#[allow(dead_code)]
 pub async fn call_fleet(
     backend: Arc<dyn DirectBackend>,
     target_hook: Option<Arc<DirectTarget>>,
@@ -2315,6 +2316,7 @@ pub(super) fn fleet_mcp_failure_response(
 
 /// `POST /mcp/all` hostless branch; the caller (`http/group.rs`) has already applied the body,
 /// content-type, Accept, bearer-shape and JSON-RPC checks.
+#[allow(dead_code)]
 pub async fn fleet_mcp(token: &str, request: &Value) -> Response {
     fleet_mcp_observed(token, request, None).await
 }

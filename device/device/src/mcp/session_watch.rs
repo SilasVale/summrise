@@ -79,7 +79,7 @@ impl SessionManager for ObservedSessionManager {
         let result = self.inner.close_session(id).await;
         // DELETE, or the session worker exiting (idle/termination): the stateful connection is
         // gone either way.
-        self.gone(&id.to_string());
+        self.gone(id.as_ref());
         result
     }
 
@@ -94,7 +94,7 @@ impl SessionManager for ObservedSessionManager {
         let request = request_identity(&message);
         if let (Some((rid, is_call)), Some(server)) = (&request, self.server.upgrade()) {
             server.operator().calls.request_open(
-                &id.to_string(),
+                id.as_ref(),
                 &server.session_handle(),
                 rid,
                 *is_call,

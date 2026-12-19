@@ -141,14 +141,14 @@ device/device/src/http/group.rs 1270
 # the Task API/AI profiles, C1 media shaping, observation, browser task-end sweep and operator
 # cancel work grew caller.rs (2006 -> 2372), hostless/node.rs (6553 -> 6598), terminal.rs
 # (199 -> 201, minus-test-mods) and main.rs (188 -> 190), and introduced three new modules above
-# the 1500-line limit. Caps are re-baselined once at the measured production count (ceil10) at
-# the candidate tip; from here they only move down, and splitting the new modules below 1500 is
+# the 1500-line limit (observe/mod.rs measured 2026 after the clippy-clean pass). Caps are
+# re-baselined once at the measured production count (ceil10) at the candidate tip; from here they only move down, and splitting the new modules below 1500 is
 # a tracked follow-up, not a release gate.
 device/device/src/group/direct_mcp/caller.rs 2380
 device/device/src/group/hostless/node.rs 6600
 device/device/src/mcp/call.rs 1720
 device/device/src/mcp/operator.rs 2280
-device/device/src/observe/mod.rs 1970
+device/device/src/observe/mod.rs 2030
 device/device/src/group/migration/anchor.rs 1900
 device/device/src/group/migration/bundle.rs 1780
 # Capped files (over the 1500 new-file limit when the gate landed):

@@ -50,6 +50,7 @@ pub(crate) fn fixture_txn(server: &DeviceServer) -> String {
         .as_str()
         .to_owned()
 }
+#[allow(dead_code)]
 pub(crate) async fn fixture_session_txn(server: &DeviceServer) -> String {
     fixture_session_txn_for(server, summrise_core::Holder::install()).await
 }

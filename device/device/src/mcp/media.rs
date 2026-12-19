@@ -552,7 +552,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     match (info.color_type, info.bit_depth) {
         (png::ColorType::Rgba, png::BitDepth::Eight) => rgba.extend_from_slice(raw),
         (png::ColorType::Rgb, png::BitDepth::Eight) => {
-            for pixel in raw.chunks_exact(3) {
+            for pixel in raw.as_chunks::<3>().0 {
                 rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
             }
         }
@@ -562,7 +562,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
             }
         }
         (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => {
-            for pixel in raw.chunks_exact(2) {
+            for pixel in raw.as_chunks::<2>().0 {
                 rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
             }
         }
@@ -591,12 +591,14 @@ fn resize_rgba(
     let mut output = vec![0u8; width as usize * height as usize * 4];
     for y in 0..height {
         let top = (y as u64 * source_height as u64) / height as u64;
-        let bottom = (((y as u64 + 1) * source_height as u64 + height as u64 - 1) / height as u64)
+        let bottom = ((y as u64 + 1) * source_height as u64)
+            .div_ceil(height as u64)
             .max(top + 1)
             .min(source_height as u64);
         for x in 0..width {
             let left = (x as u64 * source_width as u64) / width as u64;
-            let right = (((x as u64 + 1) * source_width as u64 + width as u64 - 1) / width as u64)
+            let right = ((x as u64 + 1) * source_width as u64)
+                .div_ceil(width as u64)
                 .max(left + 1)
                 .min(source_width as u64);
             let mut sums = [0u64; 4];
@@ -622,7 +624,7 @@ fn resize_rgba(
 
 /// Encode 8-bit RGBA as a PNG, dropping the alpha channel when every pixel is opaque.
 fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let opaque = rgba.chunks_exact(4).all(|pixel| pixel[3] == 255);
+    let opaque = rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255);
     let mut output = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut output, width, height);
@@ -639,7 +641,7 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
             .map_err(|error| format!("the PNG header could not be written ({error})"))?;
         if opaque {
             let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-            for pixel in rgba.chunks_exact(4) {
+            for pixel in rgba.as_chunks::<4>().0 {
                 rgb.extend_from_slice(&pixel[..3]);
             }
             writer
@@ -1168,7 +1170,7 @@ mod tests {
         }
     }
 
-    fn shape_with(tool: &str, mut arguments: Map<String, Value>, raw: Value) -> CapabilityAnswer {
+    fn shape_with(tool: &str, arguments: Map<String, Value>, raw: Value) -> CapabilityAnswer {
         shape_with_transport(tool, arguments, raw, Transport::Local)
     }
 

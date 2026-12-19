@@ -612,7 +612,7 @@ impl ApprovalRegistry {
             while inner.recent.len() > MAX_RECENT {
                 inner.recent.pop_front();
             }
-            let _ = wake.send_modify(|value| *value = value.wrapping_add(1));
+            wake.send_modify(|value| *value = value.wrapping_add(1));
             return Err(DecideFailure {
                 state: Some(ApprovalState::Expired),
                 transition: Some(change),
@@ -702,7 +702,7 @@ impl ApprovalRegistry {
         while inner.recent.len() > MAX_RECENT {
             inner.recent.pop_front();
         }
-        let _ = wake.send_modify(|value| *value = value.wrapping_add(1));
+        wake.send_modify(|value| *value = value.wrapping_add(1));
         Ok(change)
     }
 
@@ -733,7 +733,7 @@ impl ApprovalRegistry {
         while inner.recent.len() > MAX_RECENT {
             inner.recent.pop_front();
         }
-        let _ = wake.send_modify(|value| *value = value.wrapping_add(1));
+        wake.send_modify(|value| *value = value.wrapping_add(1));
         Some(change)
     }
 
@@ -760,7 +760,7 @@ impl ApprovalRegistry {
         while inner.recent.len() > MAX_RECENT {
             inner.recent.pop_front();
         }
-        let _ = wake.send_modify(|value| *value = value.wrapping_add(1));
+        wake.send_modify(|value| *value = value.wrapping_add(1));
         Some(change)
     }
 
@@ -918,9 +918,7 @@ pub(crate) fn ttl_expires_at(now_ms: i64, call_deadline_ms: Option<u64>) -> Opti
         }
         None => cap,
     };
-    if expires.saturating_sub(now_ms) < MIN_TTL_MS {
-        None
-    } else if expires <= now_ms {
+    if expires.saturating_sub(now_ms) < MIN_TTL_MS || expires <= now_ms {
         None
     } else {
         Some(expires)
@@ -953,7 +951,7 @@ fn terminate_cancelled(entry: &mut Entry, reason: &'static str, now_ms: i64) -> 
     entry.decided_at_ms = Some(now_ms);
     entry.cancel_pending = false;
     let wake = entry.wake.clone();
-    let _ = wake.send_modify(|value| *value = value.wrapping_add(1));
+    wake.send_modify(|value| *value = value.wrapping_add(1));
     change_of(entry, now_ms)
 }
 

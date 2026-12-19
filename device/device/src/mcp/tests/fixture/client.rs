@@ -1,6 +1,7 @@
 use super::server::*;
 use super::*;
 
+#[allow(dead_code)]
 pub(crate) struct Client {
     pub(crate) http: reqwest::Client,
     pub(crate) url: String,

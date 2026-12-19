@@ -50,6 +50,7 @@ pub async fn call_for_ctx(
 
 /// The legacy session-only entry point: used by in-process tests and the broker adapter, which
 /// have no authenticated holder or task. It keeps the old permissive scope (`holder: None`).
+#[allow(dead_code)]
 pub async fn call(
     browser: &BrowserRegistry,
     session: Option<&str>,

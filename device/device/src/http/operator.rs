@@ -141,7 +141,7 @@ pub(super) async fn post_approval_policy(
     let planned = match app.operator.policy.plan_update(&update) {
         Ok(planned) => planned,
         Err(error) => {
-            let mut refusal = OperatorError::new(error.status as u16, error.code, error.message);
+            let mut refusal = OperatorError::new(error.status, error.code, error.message);
             if let Some(revision) = error.revision {
                 refusal = refusal.with_extra(json!({ "revision": revision }));
             }
@@ -158,7 +158,7 @@ pub(super) async fn post_approval_policy(
     let mut view = match app.operator.policy.commit(planned, now_ms) {
         Ok(view) => view,
         Err(error) => {
-            let mut refusal = OperatorError::new(error.status as u16, error.code, error.message);
+            let mut refusal = OperatorError::new(error.status, error.code, error.message);
             if let Some(revision) = error.revision {
                 refusal = refusal.with_extra(json!({ "revision": revision }));
             }
@@ -274,8 +274,7 @@ pub(super) async fn decide_approval(
                 extra["retry_after_ms"] = json!(retry);
             }
             return operator_error(
-                OperatorError::new(failure.http as u16, failure.code, failure.message)
-                    .with_extra(extra),
+                OperatorError::new(failure.http, failure.code, failure.message).with_extra(extra),
             );
         }
     };
@@ -310,7 +309,7 @@ pub(super) async fn decide_approval(
         Ok(change) => change,
         Err(failure) => {
             return operator_error(OperatorError::new(
-                failure.http as u16,
+                failure.http,
                 failure.code,
                 failure.message,
             ))

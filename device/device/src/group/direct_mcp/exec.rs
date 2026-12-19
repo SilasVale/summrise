@@ -762,8 +762,6 @@ impl DirectTarget {
     }
 
     /// Handle one member-authorized `audit.read` request: only this device's group-scope rows,
-
-    /// Handle one member-authorized `audit.read` request: only this device's group-scope rows,
     /// never local-only rows, bounded to 200.
     pub async fn audit_read(&self, peer: &str, params: &Value) -> Result<Value, DirectError> {
         let started = Instant::now();

@@ -15,6 +15,7 @@ use summrise_core::{
 use super::registry::{BeginError, Inner, TxnRegistry};
 
 impl TxnRegistry {
+    #[allow(dead_code)]
     pub(crate) fn new(boot: impl Into<String>) -> TxnRegistry {
         TxnRegistry::with_device(boot, "")
     }

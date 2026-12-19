@@ -22,7 +22,6 @@ async fn terminal_close_reports_no_aborted_transaction_as_null() {
             .clone(),
     )
     .await
-    .ok()
     .expect("the capability closes the session");
 
     let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
@@ -57,7 +56,6 @@ async fn terminal_close_reports_the_aborted_transaction_id() {
             .clone(),
     )
     .await
-    .ok()
     .expect("the capability closes the session");
     let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
 
@@ -148,7 +146,6 @@ async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() 
             .clone(),
     )
     .await
-    .ok()
     .expect("the session still reads after a cancelled wait");
     let answer: Value = serde_json::from_str(&body).expect("read answer");
     assert_eq!(answer["cursor"], 0, "{answer}");
@@ -180,7 +177,6 @@ async fn terminal_read_wait_without_a_control_keeps_its_wait_and_wait_zero_is_im
         Some(&control),
     )
     .await
-    .ok()
     .expect("wait 0 returns immediately");
     assert!(started.elapsed() < std::time::Duration::from_millis(500));
     assert!(serde_json::from_str::<Value>(&body).is_ok());

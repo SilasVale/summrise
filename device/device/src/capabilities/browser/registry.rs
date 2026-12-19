@@ -128,6 +128,7 @@ pub(crate) struct CastRefs {
     asks: usize,
 }
 
+#[allow(dead_code)]
 impl CastRefs {
     pub(crate) fn new(observer: bool, ask: bool) -> Self {
         Self {
@@ -580,6 +581,7 @@ impl BrowserRegistry {
     }
 
     /// Open a tab at `url` and wait for its document to be parsed; returns the target id.
+    #[allow(dead_code)]
     pub async fn open(&self, url: &str) -> Result<String, BrowserError> {
         self.open_owned(url, None).await
     }
@@ -1156,9 +1158,7 @@ impl BrowserRegistry {
         owner: &TargetOwner,
         scope: &TargetScope<'_>,
     ) -> Option<ShutdownRefusal> {
-        let Some(holder) = scope.holder else {
-            return None;
-        };
+        let holder = scope.holder?;
         if !Self::page_operable_by(owner, holder) {
             return Some(ShutdownRefusal::NotOwned);
         }

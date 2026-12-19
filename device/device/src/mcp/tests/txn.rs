@@ -983,7 +983,7 @@ async fn a_call_under_an_ended_transaction_is_refused() {
 }
 #[tokio::test]
 async fn the_receipt_puts_declaration_beside_observation() {
-    let (server, config, _dir) = console_server("mcp-gate-receipt");
+    let (server, _config, _dir) = console_server("mcp-gate-receipt");
     let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
         ["id"]
         .as_str()
@@ -1375,7 +1375,7 @@ async fn an_abort_reverts_nothing_and_records_its_reason() {
 }
 #[tokio::test]
 async fn a_begin_with_a_goal_writes_the_session_goal_and_snapshots_it() {
-    let (server, config, _dir) = console_server("mcp-gate-begin-goal");
+    let (server, _config, _dir) = console_server("mcp-gate-begin-goal");
     let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
         ["id"]
         .as_str()

@@ -43,12 +43,14 @@ impl DeviceServer {
         };
         // A full capture is up to 8 MiB and cannot ride one 1 MiB group mesh frame. Refuse it
         // before the capture runs (no side effect) instead of returning a `next` that must fail.
-        if ai && owned && transport == Transport::Group {
-            if matches!(&shaping, Shaping::Image { full: true, .. }) {
-                return Err(ToolError::Refused(format!(
+        if ai
+            && owned
+            && transport == Transport::Group
+            && matches!(&shaping, Shaping::Image { full: true, .. })
+        {
+            return Err(ToolError::Refused(format!(
                     "{name}: full:true is not available through /mcp/all because the answer would exceed the 1 MiB group mesh frame; the default 512 KiB / 1280 px capture is available, or use /mcp on the target machine for a full-size image"
                 )));
-            }
         }
         let result = if owned {
             let bus = self.bus();

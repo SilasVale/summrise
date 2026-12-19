@@ -306,10 +306,7 @@ pub(crate) async fn serve_follow(
     loop {
         // Drain what the producer queued (bounded queue: drop-oldest + observe.lagged already
         // applied by the queue when it was full).
-        loop {
-            let Some((event, data)) = queue.pop_item() else {
-                break;
-            };
+        while let Some((event, data)) = queue.pop_item() {
             let frame = Frame {
                 kind: Kind::Stream,
                 id: frame_id,

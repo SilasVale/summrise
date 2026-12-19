@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn the_default_policy_asks_for_exactly_the_five_tools_and_allows_browser_actions() {
-        let store = PolicyStore::load(&*dir("policy-default"));
+        let store = PolicyStore::load(&dir("policy-default"));
         assert_eq!(store.revision(), 1);
         let view = store.view();
         assert_eq!(view["v"], 1);
@@ -631,12 +631,11 @@ mod tests {
         assert_eq!(view["limits"]["max_pending"], 32);
         assert_eq!(view["limits"]["ttl_max_ms"], 60_000);
         for tool in DEFAULT_ASK_TOOLS {
-            assert_eq!(
+            assert!(
                 store
                     .effective("install")
                     .ask_tools
                     .contains(&tool.to_owned()),
-                true,
                 "{tool} is asked by default"
             );
         }
@@ -691,7 +690,7 @@ mod tests {
 
     #[test]
     fn validation_rejects_read_only_unknown_and_oversized_ask_lists() {
-        let store = PolicyStore::load(&*dir("policy-validate"));
+        let store = PolicyStore::load(&dir("policy-validate"));
         let read_only = PolicyUpdate {
             ask_tools: Some(vec!["files.read".to_owned()]),
             ..Default::default()
@@ -878,7 +877,7 @@ mod tests {
 
     #[test]
     fn labels_are_display_only_bounded_and_not_policy_keys() {
-        let store = PolicyStore::load(&*dir("policy-labels"));
+        let store = PolicyStore::load(&dir("policy-labels"));
         store.note_label("install", "DeepSeek Harness 0.4.0");
         let view = store.view();
         assert_eq!(

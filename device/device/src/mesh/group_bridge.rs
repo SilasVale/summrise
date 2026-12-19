@@ -231,6 +231,7 @@ pub(crate) async fn answer_group_frame(peer: &str, payload: &Value) -> Value {
 /// mesh-authenticated channel identity; a device with no installed hostless node answers a
 /// closed `hostless_unavailable` envelope. Never touches streams, `remote::admit`, the MCP
 /// server, the audit log or the legacy group host.
+#[allow(dead_code)]
 pub(crate) async fn answer_hostless_frame(peer: &str, payload: &Value) -> Value {
     crate::group::hostless::handle_mesh_frame(peer, payload).await
 }

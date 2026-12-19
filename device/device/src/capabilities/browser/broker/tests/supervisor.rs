@@ -26,7 +26,6 @@ async fn off_path_keeps_the_legacy_response_shapes() {
     assert_eq!(
         call(&registry, Some("session-1"), "browser.shutdown", Map::new())
             .await
-            .ok()
             .expect("shutdown of a registry with no browser"),
         json!({ "stopped": false }).to_string()
     );

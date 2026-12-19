@@ -10,7 +10,7 @@
 
 use std::fs::{self, File};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -317,17 +317,6 @@ async fn drop_after_headers(http: &reqwest::Client, device: &Device, sid: &str, 
         .expect("the request-wise stream opens");
     assert_eq!(response.status(), 200, "the stream is accepted");
     drop(response);
-}
-
-async fn wait_until(label: &str, mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("timed out waiting for: {label}");
 }
 
 async fn wait_operator(

@@ -384,7 +384,7 @@ pub(crate) fn sse_response(queue: Arc<EventQueue>) -> Response {
             cx: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Option<Self::Item>> {
             let this = self.get_mut();
-            loop {
+            {
                 if let Some(bytes) = this.queue.pop() {
                     return std::task::Poll::Ready(Some(Ok(bytes)));
                 }
@@ -416,7 +416,7 @@ pub(crate) fn sse_response(queue: Arc<EventQueue>) -> Response {
                         b": keep-alive\n\n",
                     ))));
                 }
-                return std::task::Poll::Pending;
+                std::task::Poll::Pending
             }
         }
     }
@@ -1080,7 +1080,7 @@ impl Producer {
     }
 
     async fn maintain(&mut self, sig_tx: &tokio::sync::mpsc::UnboundedSender<Signal>) {
-        for (_target, cast) in self.state.casts.iter() {
+        for cast in self.state.casts.values() {
             cast.keep_alive();
         }
         // Attach watchers to sessions that appeared after the lease opened.
@@ -1156,13 +1156,11 @@ impl Producer {
                     }
                 }
             }
-            "approval.decided" => {
-                if row_task == Some(task_id.as_str()) {
-                    if let Some(call) = payload.get("call").and_then(Value::as_str) {
-                        self.state
-                            .pending_approvals
-                            .insert(call.to_owned(), approval_frame(payload));
-                    }
+            "approval.decided" if row_task == Some(task_id.as_str()) => {
+                if let Some(call) = payload.get("call").and_then(Value::as_str) {
+                    self.state
+                        .pending_approvals
+                        .insert(call.to_owned(), approval_frame(payload));
                 }
             }
             _ => {}
@@ -1461,34 +1459,31 @@ impl Producer {
                     }
                 }
             }
-            "task.session" => {
-                if task_match(&task_id) {
-                    let state_word = payload.get("state").and_then(Value::as_str).unwrap_or("");
-                    if state_word == "closed" {
-                        if let Some(session_id) = payload.get("session_id").and_then(Value::as_str)
-                        {
-                            if self.state.sessions.contains_key(session_id) {
-                                self.end_session(session_id, "closed");
-                                if self.spec.session.as_deref() == Some(session_id) {
-                                    return Some("session_end");
-                                }
+            "task.session" if task_match(&task_id) => {
+                let state_word = payload.get("state").and_then(Value::as_str).unwrap_or("");
+                if state_word == "closed" {
+                    if let Some(session_id) = payload.get("session_id").and_then(Value::as_str) {
+                        if self.state.sessions.contains_key(session_id) {
+                            self.end_session(session_id, "closed");
+                            if self.spec.session.as_deref() == Some(session_id) {
+                                return Some("session_end");
                             }
                         }
-                    } else if state_word == "open" {
-                        // A new session appeared under the observed task: add it (under the cap)
-                        // and let the maintenance/next refresh attach its watcher.
-                        if let Some(task) = self.deps.txns.task(&task_id) {
-                            for session in collect_sessions(&self.deps, &task) {
-                                if self.state.sessions.len() >= MAX_OBSERVED_SESSIONS {
-                                    break;
-                                }
-                                if !self.state.sessions.contains_key(&session.id) {
-                                    if self.spec.session.is_none() {
-                                        let id = session.id.clone();
-                                        self.state.sessions.insert(id.clone(), session);
-                                        dirty.insert(id);
-                                    }
-                                }
+                    }
+                } else if state_word == "open" {
+                    // A new session appeared under the observed task: add it (under the cap)
+                    // and let the maintenance/next refresh attach its watcher.
+                    if let Some(task) = self.deps.txns.task(&task_id) {
+                        for session in collect_sessions(&self.deps, &task) {
+                            if self.state.sessions.len() >= MAX_OBSERVED_SESSIONS {
+                                break;
+                            }
+                            if !self.state.sessions.contains_key(&session.id)
+                                && self.spec.session.is_none()
+                            {
+                                let id = session.id.clone();
+                                self.state.sessions.insert(id.clone(), session);
+                                dirty.insert(id);
                             }
                         }
                     }
@@ -1503,15 +1498,12 @@ impl Producer {
 
     async fn emit_ready(&mut self) {
         let (state_word, paused) = match (&self.spec.task_id, &self.task_snapshot) {
-            (Some(task_id), Some(task)) => {
-                let current = self
-                    .deps
-                    .txns
-                    .task(task_id)
-                    .map(|task| (task.state.as_str().to_owned(), task.paused))
-                    .unwrap_or_else(|| (task.state.as_str().to_owned(), task.paused));
-                current
-            }
+            (Some(task_id), Some(task)) => self
+                .deps
+                .txns
+                .task(task_id)
+                .map(|task| (task.state.as_str().to_owned(), task.paused))
+                .unwrap_or_else(|| (task.state.as_str().to_owned(), task.paused)),
             _ => ("discovering".to_owned(), false),
         };
         let sessions: Vec<Value> = self
@@ -1634,11 +1626,9 @@ impl Producer {
                 pushed = true;
             }
         }
-        if self.spec.task_id.is_none() {
-            if *task_dirty {
-                *task_dirty = false;
-                self.emit_task_discovery(false);
-            }
+        if self.spec.task_id.is_none() && *task_dirty {
+            *task_dirty = false;
+            self.emit_task_discovery(false);
         }
         pushed
     }
@@ -1961,6 +1951,79 @@ pub(crate) fn image_within_caps(bytes: usize, width: u64, height: u64) -> bool {
     bytes <= MAX_IMAGE_BYTES && dims_ok
 }
 
+/// Map an open refusal to the closed JSON answer (never SSE bytes).
+pub(crate) fn open_error_response(error: OpenError) -> Response {
+    let (status, code, message) = match error {
+        OpenError::TaskUnknown => (
+            StatusCode::NOT_FOUND,
+            "task_unknown",
+            "no live task with that id exists on this device",
+        ),
+        OpenError::TaskEnded => (
+            StatusCode::CONFLICT,
+            "task_ended",
+            "the task already ended; observation is closed",
+        ),
+        OpenError::TaskHandedOver => (
+            StatusCode::CONFLICT,
+            "task_handed_over",
+            "the task is handed over to the operator; observation is closed",
+        ),
+        OpenError::UnknownSession => (
+            StatusCode::NOT_FOUND,
+            "observe_unknown_session",
+            "no live observed session with that id belongs to the task",
+        ),
+        OpenError::Limit => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observe_limit",
+            "the observation connection limit is reached; retry shortly",
+        ),
+        OpenError::AuditUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "audit_unavailable",
+            "the observation lease could not be audited; nothing was opened",
+        ),
+    };
+    let mut response = (
+        status,
+        axum::Json(json!({ "error": code, "message": message })),
+    )
+        .into_response();
+    if matches!(error, OpenError::Limit) {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+    }
+    response
+}
+
+/// Open an observation lease for an already-validated request and answer with its SSE body.
+pub(crate) async fn stream_local(
+    deps: &ObserveDeps,
+    task_id: TaskId,
+    filter: Option<String>,
+) -> Response {
+    let (task, mut sessions) = match prepare_local(deps, &task_id, filter.as_deref()) {
+        Ok(found) => found,
+        Err(error) => return open_error_response(error),
+    };
+    if filter.is_some() {
+        sessions.retain(|session| filter.as_deref() == Some(session.id.as_str()));
+    }
+    let spec = LeaseSpec {
+        scope: "local",
+        source: "local",
+        task_id: Some(task_id),
+        session: filter,
+        peer: None,
+    };
+    match open_lease(deps, spec, sessions, Some(task)).await {
+        Ok(queue) => sse_response(queue),
+        Err(error) => open_error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2010,10 +2073,7 @@ mod tests {
             .filter(|(event, _)| event == "observe.frame")
             .filter_map(|(_, data)| data.get("seq").and_then(Value::as_u64))
             .collect();
-        assert!(
-            seqs.contains(&0) == false,
-            "the oldest event was dropped: {seqs:?}"
-        );
+        assert!(!seqs.contains(&0), "the oldest event was dropped: {seqs:?}");
         assert!(
             seqs.contains(&(MAX_QUEUE as u64 + 5)),
             "the newest event is kept: {seqs:?}"
@@ -2122,78 +2182,5 @@ mod tests {
                 "a metadata-only change is a new frame signature"
             );
         }
-    }
-}
-
-/// Map an open refusal to the closed JSON answer (never SSE bytes).
-pub(crate) fn open_error_response(error: OpenError) -> Response {
-    let (status, code, message) = match error {
-        OpenError::TaskUnknown => (
-            StatusCode::NOT_FOUND,
-            "task_unknown",
-            "no live task with that id exists on this device",
-        ),
-        OpenError::TaskEnded => (
-            StatusCode::CONFLICT,
-            "task_ended",
-            "the task already ended; observation is closed",
-        ),
-        OpenError::TaskHandedOver => (
-            StatusCode::CONFLICT,
-            "task_handed_over",
-            "the task is handed over to the operator; observation is closed",
-        ),
-        OpenError::UnknownSession => (
-            StatusCode::NOT_FOUND,
-            "observe_unknown_session",
-            "no live observed session with that id belongs to the task",
-        ),
-        OpenError::Limit => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "observe_limit",
-            "the observation connection limit is reached; retry shortly",
-        ),
-        OpenError::AuditUnavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "audit_unavailable",
-            "the observation lease could not be audited; nothing was opened",
-        ),
-    };
-    let mut response = (
-        status,
-        axum::Json(json!({ "error": code, "message": message })),
-    )
-        .into_response();
-    if matches!(error, OpenError::Limit) {
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
-    }
-    response
-}
-
-/// Open an observation lease for an already-validated request and answer with its SSE body.
-pub(crate) async fn stream_local(
-    deps: &ObserveDeps,
-    task_id: TaskId,
-    filter: Option<String>,
-) -> Response {
-    let (task, mut sessions) = match prepare_local(deps, &task_id, filter.as_deref()) {
-        Ok(found) => found,
-        Err(error) => return open_error_response(error),
-    };
-    if filter.is_some() {
-        sessions.retain(|session| filter.as_deref() == Some(session.id.as_str()));
-    }
-    let spec = LeaseSpec {
-        scope: "local",
-        source: "local",
-        task_id: Some(task_id),
-        session: filter,
-        peer: None,
-    };
-    match open_lease(deps, spec, sessions, Some(task)).await {
-        Ok(queue) => sse_response(queue),
-        Err(error) => open_error_response(error),
     }
 }

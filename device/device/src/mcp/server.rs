@@ -93,6 +93,7 @@ pub(crate) struct CallContext {
 /// The MCP door turns `tools/call` into this, the console channel turns its frame into this, and
 /// the mesh turns its admitted request into this. Everything after is one path: policy, the
 /// journal pair, the capability or plugin, and the answer.
+#[allow(dead_code)]
 pub(crate) struct Call<'a> {
     pub tool: &'a str,
     pub arguments: Map<String, Value>,
@@ -129,6 +130,7 @@ pub(crate) struct TxnResolution {
 }
 
 /// What the dispatch path answered, and the journal row the answer belongs to.
+#[allow(dead_code)]
 pub(crate) struct Answer {
     pub outcome: Result<CallToolResult, CallFailure>,
     pub journal_seq: Option<u64>,

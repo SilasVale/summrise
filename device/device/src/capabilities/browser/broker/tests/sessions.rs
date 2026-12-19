@@ -19,7 +19,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
         args(&[("url", "https://example.test/a")]),
     )
     .await
-    .ok()
     .expect("open through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&opened).unwrap(),
@@ -33,7 +32,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
         args(&[("target", "s-1"), ("url", "https://example.test/b")]),
     )
     .await
-    .ok()
     .expect("navigate through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&navigated).unwrap(),
@@ -51,7 +49,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
         args(&[("target", "s-1"), ("expression", "1 + 41")]),
     )
     .await
-    .ok()
     .expect("eval through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&evaluated).unwrap(),
@@ -69,7 +66,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
         args(&[("target", "s-1")]),
     )
     .await
-    .ok()
     .expect("screenshot through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&screenshot).unwrap(),
@@ -78,7 +74,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
 
     let listed = call(&registry, Some("mcp-session-1"), "browser.list", Map::new())
         .await
-        .ok()
         .expect("list from broker-backed sessions");
     assert_eq!(
         serde_json::from_str::<Value>(&listed).unwrap(),
@@ -92,7 +87,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
         args(&[("target", "s-1")]),
     )
     .await
-    .ok()
     .expect("close through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&closed).unwrap(),
@@ -110,7 +104,6 @@ async fn on_path_maps_every_routed_tool_and_preserves_shapes() {
         Map::new(),
     )
     .await
-    .ok()
     .expect("shutdown through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&stopped).unwrap(),
@@ -133,7 +126,6 @@ async fn on_path_closes_the_previous_session_when_a_new_mcp_session_arrives() {
         args(&[("url", "https://a.test")]),
     )
     .await
-    .ok()
     .expect("first session's open");
     call(
         &registry,
@@ -142,7 +134,6 @@ async fn on_path_closes_the_previous_session_when_a_new_mcp_session_arrives() {
         args(&[("url", "https://b.test")]),
     )
     .await
-    .ok()
     .expect("second session's open");
     assert_eq!(
         state.closed.lock().expect("closed targets").as_slice(),
@@ -166,7 +157,6 @@ async fn session_end_closes_broker_contexts_without_a_following_browser_call() {
         args(&[("url", "https://end.test")]),
     )
     .await
-    .ok()
     .expect("the session opens a broker context");
 
     // This is the helper the real end paths use (txn.commit/abort, the idle reaper and terminal
@@ -209,7 +199,6 @@ async fn on_path_preserves_a_null_eval_value_shape() {
         args(&[("url", "https://null.test")]),
     )
     .await
-    .ok()
     .expect("open before the null eval");
     let evaluated = call(
         &registry,
@@ -218,7 +207,6 @@ async fn on_path_preserves_a_null_eval_value_shape() {
         args(&[("target", "s-1"), ("expression", "null")]),
     )
     .await
-    .ok()
     .expect("eval through the broker");
     assert_eq!(
         serde_json::from_str::<Value>(&evaluated).expect("a JSON answer"),
@@ -259,7 +247,6 @@ async fn on_path_lists_targets_in_a_stable_order() {
     }
     let listed = call(&registry, Some("mcp-list"), "browser.list", Map::new())
         .await
-        .ok()
         .expect("list from the broker-backed targets");
     let rows = serde_json::from_str::<Value>(&listed).expect("a JSON array");
     let ids: Vec<&str> = rows

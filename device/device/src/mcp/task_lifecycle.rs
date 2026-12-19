@@ -413,9 +413,10 @@ impl DeviceServer {
         //    session-bound legacy transaction; or the holder's legacy device-scope slot. Implicit
         //    slot fallbacks never override an explicit `_meta.summrise.task`.
         let legacy_tool = name.starts_with("txn.");
-        if legacy_tool && explicit_task.is_some() {
-            let task = explicit_task.expect("checked above");
-            return Err(ScopeRefusal::mismatch_legacy(name, &task));
+        if legacy_tool {
+            if let Some(task) = explicit_task {
+                return Err(ScopeRefusal::mismatch_legacy(name, &task));
+            }
         }
         let policy = core_registry::txn_policy(name).unwrap_or(TxnPolicy::Required);
         let explicit_legacy = if !legacy_tool {
@@ -536,10 +537,7 @@ impl DeviceServer {
                 // owner and pause rules apply); any other explicit/implicit legacy context keeps
                 // the pre-Task path.
                 if let Some(txn_id) = &explicit_legacy {
-                    match self.txns.get(txn_id).and_then(|txn| txn.task().cloned()) {
-                        Some(id) => Some(id),
-                        None => None,
-                    }
+                    self.txns.get(txn_id).and_then(|txn| txn.task().cloned())
                 } else if legacy_tool || has_implicit_legacy || auto_task_excluded(holder) {
                     None
                 } else {

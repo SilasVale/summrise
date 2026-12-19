@@ -53,13 +53,10 @@ async fn task_scope_visibility_and_task_end_close_need_no_live_browser() {
 
     // No browser is live: the sweep reports the page gone and forgets its row, never launching
     // Chrome (with an intentionally nonexistent executable a launch would fail).
-    assert_eq!(
-        registry
-            .close_for_task_end("page-a")
-            .await
-            .expect("an absent browser is already closed"),
-        false
-    );
+    assert!(!registry
+        .close_for_task_end("page-a")
+        .await
+        .expect("an absent browser is already closed"));
     assert!(
         registry.owner_of("page-a").is_none(),
         "a gone page's ownership row is forgotten"

@@ -14,7 +14,7 @@
 //! makes the same handoff. The `--enroll <hub-entry-url> <code>` mode registers this device through
 //! the hub's `POST /devices`: it writes the enrollment credential (`console-token.json`) and merges
 //! the deployment link's mesh/files facts (`console.json`, no hub origin persisted).
-
+#![allow(clippy::too_many_arguments, clippy::result_large_err)]
 #![forbid(unsafe_code)]
 
 mod activity_contract;

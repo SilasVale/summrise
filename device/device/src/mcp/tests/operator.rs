@@ -492,7 +492,7 @@ async fn pause_takeover_handback_end_matrix_with_real_sessions_and_legacy_txn() 
 
     // Handback: the session goes back to the AI holder and the task resumes.
     let handback = server
-        .operator_handback(&task_id, Some(&[session.clone()]))
+        .operator_handback(&task_id, Some(std::slice::from_ref(&session)))
         .await
         .expect("handback");
     assert_eq!(handback["state"], "running");
@@ -1591,7 +1591,7 @@ async fn shutdown_guard_refuses_terminal_only_takeover_page_and_other_tasks_page
 
     // (c) T1-bound shutdown cannot destroy T2's page; the operator still may.
     let (task_1, task_1_key) = begin_task_for(&server, 6, "Task one").await;
-    let (task_2, task_2_key) = begin_task_for(&server, 7, "Task two").await;
+    let (_task_2, task_2_key) = begin_task_for(&server, 7, "Task two").await;
     server
         .browser
         .test_seed_owner("target-t1", Holder::install(), Some(task_1_key), None);
