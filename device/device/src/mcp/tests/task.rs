@@ -1239,6 +1239,135 @@ async fn semantic_argument_failures_create_no_auto_task_or_orphan_events() {
     }
 }
 
+/// F1: a null `txn` is not a legacy context and is dropped before validation or dispatch on
+/// every tool, including ExemptRead tools that do not advertise it (`host.facts`,
+/// `plugins.list`). A bare call therefore behaves as if it had omitted `txn`: its auto task is
+/// real and running, `task.started`, `call.started`, `call.finished` and both audit halves all
+/// name that one task, and there is no discarded/orphan task, event or audit row.
+#[tokio::test]
+async fn null_txn_on_exempt_reads_is_dropped_before_dispatch_without_orphan_task_state() {
+    for tool in ["host.facts", "plugins.list"] {
+        let label = format!("mcp-f1-null-txn-{}", tool.replace('.', "-"));
+        let (server, config, bus, _dir) = journaled_server(&label);
+        let called = raw_call(&server, tool, json!({ "txn": null }), None, Caller::Owner).await;
+        assert_eq!(called["result"]["isError"], false, "{tool}: {called}");
+
+        let tasks = server.txns().tasks();
+        assert_eq!(
+            tasks.len(),
+            1,
+            "{tool}: exactly its auto task exists: {tasks:?}"
+        );
+        let task_id = tasks[0].id.as_str().to_owned();
+        assert!(
+            tasks[0].title.starts_with(tool),
+            "{tool}: the task is titled from the tool: {:?}",
+            tasks[0].title
+        );
+
+        let events = journal_of(&bus);
+        let task_events: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind.starts_with("task."))
+            .collect();
+        assert_eq!(
+            task_events.len(),
+            1,
+            "{tool}: one task.started and no other task event: {events:?}"
+        );
+        assert_eq!(task_events[0].kind, "task.started", "{tool}");
+        let calls: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind.starts_with("call."))
+            .collect();
+        assert_eq!(
+            calls.len(),
+            2,
+            "{tool}: one call.started/call.finished pair: {events:?}"
+        );
+        assert_eq!(calls[0].kind, "call.started", "{tool}");
+        assert_eq!(calls[1].kind, "call.finished", "{tool}");
+        assert!(
+            events.iter().all(|event| event.kind != "call.denied"),
+            "{tool}: a valid null-txn call is not denied: {events:?}"
+        );
+        for event in task_events.iter().chain(calls.iter()) {
+            assert_eq!(
+                event.payload["task_id"],
+                json!(task_id),
+                "{tool}: {} names the live auto task: {}",
+                event.kind,
+                event.payload
+            );
+            assert!(
+                event.payload.get("txn").is_none(),
+                "{tool}: page-facing {} carries no txn: {}",
+                event.kind,
+                event.payload
+            );
+        }
+        for event in &events {
+            if let Some(id) = event.payload.get("task_id").and_then(Value::as_str) {
+                assert_eq!(
+                    id, task_id,
+                    "{tool}: {} names no other (orphan) task: {}",
+                    event.kind, event.payload
+                );
+            }
+        }
+
+        let lines = audit_lines_of(&config);
+        let begins: Vec<_> = lines
+            .iter()
+            .filter(|line| line["tool"] == tool && line["event"] == "begin")
+            .collect();
+        assert_eq!(begins.len(), 1, "{tool}: one audit begin row: {lines:?}");
+        let begin = begins[0];
+        let ends: Vec<_> = lines
+            .iter()
+            .filter(|line| line["event"] == "end" && line["id"] == begin["id"])
+            .collect();
+        assert_eq!(ends.len(), 1, "{tool}: one audit end row: {lines:?}");
+        let end = ends[0];
+        assert_eq!(
+            begin["task_id"],
+            json!(task_id),
+            "{tool}: audit begin names the task: {begin}"
+        );
+        assert_eq!(
+            end["task_id"],
+            json!(task_id),
+            "{tool}: audit end agrees with begin on the task: {begin} / {end}"
+        );
+        assert_eq!(
+            begin["txn"], end["txn"],
+            "{tool}: both audit halves join on one internal txn: {begin} / {end}"
+        );
+        assert!(
+            begin["txn"]
+                .as_str()
+                .is_some_and(|txn| txn.starts_with("txn-")),
+            "{tool}: the audit row keeps the internal txn join key: {begin}"
+        );
+        assert_eq!(end["ok"], true, "{tool}: the call succeeded: {end}");
+        assert!(
+            end.get("error_kind").is_none(),
+            "{tool}: a successful call has no error kind: {end}"
+        );
+        for line in lines
+            .iter()
+            .filter(|line| line["tool"] == tool && line["event"] == "begin")
+        {
+            if let Some(id) = line.get("task_id").and_then(Value::as_str) {
+                assert_eq!(
+                    id, task_id,
+                    "{tool}: audit begin names no orphan task: {line}"
+                );
+            }
+        }
+    }
+}
+
 /// F1: a plugin tool's advertised `inputSchema` is validated before an auto task is created, just
 /// like a built-in schema. A malformed plugin call therefore answers `-32602` with no task and
 /// never reaches the plugin. A plugin's own rules beyond its advertised schema are not

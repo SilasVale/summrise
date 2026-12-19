@@ -127,6 +127,14 @@ impl DeviceServer {
         context: CallContext,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
         let name = self.resolve_tool_name(name);
+        // A null `txn` is not a legacy transaction context: `resolve_scope` treats it as absent
+        // and the schema view below ignores it. Drop it once here, before validation or
+        // dispatch, so every ExemptRead capability's strict parser sees the same arguments as if
+        // the caller had omitted it; otherwise a schema-tolerated null reaches the capability
+        // after an auto task and its started events/audit begin already named that task.
+        if arguments.get(WORKING_TXN_ARG).is_some_and(Value::is_null) {
+            arguments.remove(WORKING_TXN_ARG);
+        }
         let now_ms = crate::http::now_ms();
         let id = self.next_call_id();
         let arrival = caller.arrival();
@@ -416,11 +424,14 @@ impl DeviceServer {
                     .await;
                 return *denial.into_answer(CallFailure::Arguments(message));
             }
-            // 3b. Semantic argument validation before any approval or task: rules the JSON
-            //     schema cannot express (terminal kind/field combinations and goal sentences,
-            //     journal.day range order/span, browser.type's byte cap). A schema-valid but
-            //     semantically malformed call therefore creates no task, no `task.started`, no
-            //     attached session and no audit row naming a task; the capability never runs.
+            // 3b. Semantic argument validation before any approval or task: a targeted list of
+            //     rules the JSON schema cannot express (terminal kind/field combinations and goal
+            //     sentences, journal.day range order/span, browser.type's byte cap). This is not
+            //     every built-in argument rule; the capability fallback below still has to drop
+            //     an auto task for a future/unmirrored `Arguments`. For the rules listed here a
+            //     schema-valid but semantically malformed call creates no task, no
+            //     `task.started`, no attached session and no audit row naming a task; the
+            //     capability never runs.
             if let Err(failure) = validate_semantic_arguments(name, &arguments) {
                 if !auto_call_started {
                     let _started = self.publish_call_event(
@@ -572,9 +583,9 @@ impl DeviceServer {
             Ok(gated) => gated,
             Err(answer) => return *answer,
         };
-        // The gate's argument is not the tool's: the capability's parser never sees it. Required
-        // calls carry it for the gate; exempt journal reads also strip an old console's stray tag.
-        // `txn.commit`/`txn.abort` are neither, so their own record argument reaches the capability.
+        // Required calls carry the gate's argument for the gate; exempt journal reads also strip
+        // an old console's stray tag. `txn.commit`/`txn.abort` are neither, so their own record
+        // argument reaches the capability. A null `txn` was already dropped at call entry.
         if resolution.policy == TxnPolicy::Required
             || matches!(name, "journal.get" | "journal.read" | "journal.day")
         {
@@ -749,9 +760,12 @@ impl DeviceServer {
             .await
         };
         if let Some(task_id) = auto_created.as_ref() {
-            // Defensive fallback: schema and semantic preflight cover every built-in argument
-            // rule before the task exists; if a future capability still answers `Arguments`
+            // Defensive fallback for a capability rule preflight does not mirror (schema and
+            // semantic preflight cover only the listed built-in rules, not every argument rule
+            // a capability may apply). If a future or unmirrored rule still answers `Arguments`
             // after dispatch, drop the auto task and detach its sessions so no ghost survives.
+            // The `task.started`/`call.started` events and audit begin already published for
+            // this task are not rewritten; only the listed preflight rules avoid that window.
             let rollback = matches!(&result, Err(ToolError::Arguments(_)));
             if rollback {
                 self.txns.discard_auto_task(task_id);
@@ -1393,8 +1407,9 @@ fn validate_tool_arguments(
             None => return Ok(()),
         }
     };
-    // The auto path only runs when no legacy transaction was named; a null `txn` is ignored by
-    // the gate and stripped before capabilities, so it is not a schema error.
+    // The auto path only runs when no legacy transaction was named. A null `txn` was dropped at
+    // call entry and the gate reads any explicit one before capabilities, so the schema view
+    // never includes `txn` and omitting it is not a schema error.
     let mut cleaned = arguments.clone();
     cleaned.remove(WORKING_TXN_ARG);
     // `terminal.create.kind` has a capability-typed refusal for an unknown string (the tool-level
@@ -1443,10 +1458,13 @@ enum SemanticFailure {
     Refused(String),
 }
 
-/// Validate the capability argument rules that JSON Schema cannot express, before an auto task
-/// exists. These are the same rules the capability applies at dispatch (the terminal rules share
-/// their helper; journal.day and browser.type mirror their parse/byte checks), so a bare call that
-/// fails one leaves no task, no task event, no attached session and no audit row naming a task.
+/// Validate the targeted capability argument rules that JSON Schema cannot express, before an
+/// auto task exists. These are the same rules the capability applies at dispatch for the tools
+/// listed below (the terminal rules share their helper; journal.day and browser.type mirror
+/// their parse/byte checks); this is not every built-in argument rule, so the defensive
+/// post-dispatch rollback remains for an unmirrored `Arguments`. A bare call that fails one of
+/// the rules listed here leaves no task, no task event, no attached session and no audit row
+/// naming a task.
 fn validate_semantic_arguments(
     name: &str,
     arguments: &Map<String, Value>,
