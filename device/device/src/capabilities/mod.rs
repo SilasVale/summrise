@@ -143,7 +143,16 @@ pub async fn call(
         return memory::call(ctx.memory, tool, arguments);
     }
     if terminal::owns(tool) {
-        return terminal::call(ctx.terminal, &ctx.holder, ctx.task, tool, arguments).await;
+        return terminal::call_traced(
+            ctx.terminal,
+            &ctx.holder,
+            ctx.task,
+            tool,
+            arguments,
+            ctx.trace,
+            ctx.subject,
+        )
+        .await;
     }
     if txn::owns(tool) {
         return txn::call(tool, arguments, ctx);

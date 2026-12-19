@@ -113,6 +113,10 @@ pub(crate) struct TxnResolution {
     pub(super) plan_step: Option<usize>,
     /// The declared title of that step, when one was resolved.
     pub(super) step_title: Option<String>,
+    /// A bare AI call that will run under a fresh ad-hoc task: the task is created after
+    /// authorization succeeds (never for an unknown tool, denied token, refused audit or
+    /// malformed `_meta`), so no ghost task or task event exists for a refused call.
+    pub(super) auto_task: bool,
 }
 
 /// What the dispatch path answered, and the journal row the answer belongs to.

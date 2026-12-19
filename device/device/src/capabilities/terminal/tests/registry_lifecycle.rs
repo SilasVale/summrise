@@ -1245,3 +1245,133 @@ async fn closing_after_a_natural_shell_exit_closes_its_background_jobs() {
         "the background job {background} survived close after the shell exited"
     );
 }
+
+/// F4: the idle sweeper and the plain `close`/`close_with_txn` paths update the task's session
+/// record and publish `task.session` closed (with the lifecycle source), never leaving a task
+/// session stuck `open` after the terminal registry closed it.
+#[tokio::test]
+async fn sweep_and_plain_close_mark_task_sessions_closed_and_publish_event() {
+    let fixture = Fixture::with_limits(
+        "task-session-close",
+        Limits {
+            idle_timeout_ms: 1,
+            ..Limits::default()
+        },
+    );
+    let fixture = {
+        fixture
+            .registry
+            .attach_txn_cleanup(Arc::clone(&fixture.txns), Arc::clone(&fixture.audit));
+        fixture
+    };
+    let bus =
+        Arc::new(summrise_bus::Bus::open(fixture._dir.join("journal")).expect("the journal opens"));
+    fixture.registry.attach_bus(Arc::clone(&bus));
+    let h = holder();
+    let begun = fixture
+        .txns
+        .begin_task(
+            &h,
+            "Close sweep",
+            None,
+            None,
+            summrise_core::task::TaskOrigin::Api,
+            None,
+            None,
+            1_000,
+        )
+        .expect("the task begins");
+    let swept = fixture
+        .registry
+        .create_in_task(
+            h.clone(),
+            Some(&begun.task.id),
+            None,
+            CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the swept session opens");
+    fixture
+        .txns
+        .attach_session(
+            &begun.task.id,
+            &summrise_core::SessionRef::new(swept.as_str()),
+            "terminal",
+            "terminal.create",
+            &h,
+            1_000,
+        )
+        .expect("the swept session attaches");
+    fixture.advance(10);
+    fixture.registry.sweep_idle().await;
+    let after_sweep = fixture.txns.task(&begun.task.id).expect("the task exists");
+    assert_eq!(
+        after_sweep.sessions[swept.as_str()].state,
+        "closed",
+        "the sweeper closed the task's session record"
+    );
+
+    // A second session closed through the plain registry wrapper (panel/legacy close path).
+    let closed = fixture
+        .registry
+        .create_in_task(
+            h.clone(),
+            Some(&begun.task.id),
+            None,
+            CreateTarget::Pty { shell: None },
+            24,
+            80,
+        )
+        .await
+        .expect("the second session opens");
+    fixture
+        .txns
+        .attach_session(
+            &begun.task.id,
+            &summrise_core::SessionRef::new(closed.as_str()),
+            "terminal",
+            "terminal.create",
+            &h,
+            1_010,
+        )
+        .expect("the second session attaches");
+    fixture
+        .registry
+        .close(&closed)
+        .await
+        .expect("the second session closes");
+    let after_close = fixture.txns.task(&begun.task.id).expect("the task exists");
+    assert_eq!(
+        after_close.sessions[closed.as_str()].state,
+        "closed",
+        "the plain close updated the task's session record"
+    );
+
+    let mut subscription = bus.subscribe(1).expect("the journal replays");
+    let mut events = Vec::new();
+    while let Some(event) = subscription.try_next() {
+        events.push(event);
+    }
+    let sweep_event = events
+        .iter()
+        .find(|event| {
+            event.kind == "task.session"
+                && event.payload["session_id"] == swept.as_str()
+                && event.payload["state"] == "closed"
+        })
+        .expect("the sweeper published task.session closed");
+    assert_eq!(sweep_event.payload["tool"], "terminal.sweep");
+    assert!(sweep_event.payload.get("txn").is_none());
+    let close_event = events
+        .iter()
+        .find(|event| {
+            event.kind == "task.session"
+                && event.payload["session_id"] == closed.as_str()
+                && event.payload["state"] == "closed"
+        })
+        .expect("the plain close published task.session closed");
+    assert_eq!(close_event.payload["tool"], "terminal.close");
+    assert!(close_event.payload.get("txn").is_none());
+}

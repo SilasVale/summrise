@@ -379,19 +379,34 @@ impl DeviceServer {
             session.as_ref().and_then(|s| self.txns.session_task(s))
         };
 
-        // 3. A task-owned session is usable only by its task's effective holder.
+        // 3. A task-owned session is usable only by its task's effective holder. Task ownership
+        //    takes precedence over the legacy session-holder rule: the effective holder (e.g. the
+        //    operator after handover) may operate the task's sessions even though the registry
+        //    session was opened by the AI holder; the former owner is told the task was handed
+        //    over, and everyone else is refused as not owning the session.
+        let mut task_owned_by_caller = false;
         if let Some(task_id) = &inherited_task {
             if let Some(task) = self.txns.task(task_id) {
                 if task.effective_holder() != holder {
+                    if task.handed_to.is_some() && task.by == *holder {
+                        return Err(ScopeRefusal::from_task(
+                            name,
+                            &task,
+                            TaskError::HandedOver,
+                            input.meta,
+                            false,
+                        ));
+                    }
                     return Err(ScopeRefusal::session_not_owned(
                         name,
                         session.as_ref().map(SessionRef::as_str).unwrap_or(""),
                         Some(task_id.clone()),
                     ));
                 }
+                task_owned_by_caller = true;
             }
         }
-        if ownership_checked(name) {
+        if ownership_checked(name) && !task_owned_by_caller {
             if let (Some(session_ref), Some(session_id)) = (&session, &terminal_session_id) {
                 if let Some(owner) = self.terminal.holder_of(session_id) {
                     if !may_operate_session(&owner, holder) {
@@ -539,8 +554,25 @@ impl DeviceServer {
                     match current {
                         Some(id) => Some(id),
                         None => {
-                            let task = self.begin_auto_task(input, now).await?;
-                            Some(task.id)
+                            // A plan step belongs to an existing bound task: without one this
+                            // is `plan_step_invalid`, and the call must not auto-create a fresh
+                            // task per attempt. Auto creation itself is deferred until after
+                            // authorization/audit preflight (see `call.rs`).
+                            if !matches!(input.meta.plan_step, PlanStepMeta::Absent) {
+                                return Err(ScopeRefusal::no_plan_step(name));
+                            }
+                            return Ok(TxnResolution {
+                                policy,
+                                session: session.clone(),
+                                candidate: None,
+                                counted: None,
+                                carried: None,
+                                explicit: false,
+                                task: None,
+                                plan_step: None,
+                                step_title: None,
+                                auto_task: true,
+                            });
                         }
                     }
                 }
@@ -629,7 +661,7 @@ impl DeviceServer {
             if let Some(session_ref) = &session {
                 if let Some(session_id) = &terminal_session_id {
                     if self.terminal.holder_of(session_id).as_ref() == Some(holder)
-                        && task.is_running()
+                        && !task.state.is_ended()
                     {
                         let _ = self.txns.attach_session(
                             &task.id,
@@ -687,12 +719,15 @@ impl DeviceServer {
             task: Some(task),
             plan_step,
             step_title,
+            auto_task: false,
         })
     }
 
-    /// Begin an ad-hoc `origin=auto` task for a bare AI call, publish its `task.started` (and any
-    /// `task.expired` capacity evictions), and answer the task.
-    async fn begin_auto_task(
+    /// Begin an ad-hoc `origin=auto` task for a bare AI call and publish any capacity evictions
+    /// it caused. The new task's `task.started` is published only once the call has passed
+    /// authorization and its audit begin line is on disk (and never on rollback), so a refused
+    /// or malformed call leaves no ghost task or task event.
+    pub(super) async fn begin_auto_task(
         &self,
         input: &ScopeInput<'_>,
         now: i64,
@@ -721,15 +756,6 @@ impl DeviceServer {
                         evicted.ended_event(Some(TASK_CAPACITY_REASON), Some(&trace)),
                     );
                 }
-                let mut payload = begin.task.event_facts(Some(input.trace));
-                payload["txn"] = json!(begin.task.txn.as_str());
-                let _ = publish_task_event(
-                    self.bus.as_deref(),
-                    "task.started",
-                    input.subject,
-                    Some(input.trace),
-                    payload,
-                );
                 Ok(begin.task)
             }
             Err(error) => Err(ScopeRefusal {
@@ -742,6 +768,34 @@ impl DeviceServer {
                 carried: None,
             }),
         }
+    }
+
+    /// Finish adopting a just-created auto task: attach the caller's own named session on its
+    /// first task-bound call (when it has one), renew the task's activity clock, and bind the
+    /// task as the connection's / holder's current task.
+    pub(super) fn adopt_auto_task(&self, input: &ScopeInput<'_>, task: Task) -> Task {
+        if let Some(session_ref) = named_session(input.name, input.arguments) {
+            if let Some(session_id) = SessionId::parse(session_ref.as_str()) {
+                if self.terminal.holder_of(&session_id).as_ref() == Some(input.holder)
+                    && !task.state.is_ended()
+                {
+                    let _ = self.txns.attach_session(
+                        &task.id,
+                        &session_ref,
+                        "terminal",
+                        input.name,
+                        input.holder,
+                        crate::http::now_ms(),
+                    );
+                }
+            }
+        }
+        let task = self
+            .txns
+            .touch_task_step(&task.id, None, crate::http::now_ms())
+            .unwrap_or(task);
+        bind_current(input.session_handle, input.holder, &task.id, &self.txns);
+        task
     }
 }
 
@@ -756,6 +810,7 @@ fn empty_resolution(policy: TxnPolicy, session: Option<SessionRef>) -> TxnResolu
         task: None,
         plan_step: None,
         step_title: None,
+        auto_task: false,
     }
 }
 

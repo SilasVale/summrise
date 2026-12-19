@@ -32,6 +32,29 @@ pub(crate) struct CallMeta {
     pub(crate) client: Option<ClientAttribution>,
 }
 
+/// A bounded, printable rendering of an unrecognised field name for a `-32602` sentence: the
+/// refusal names the field, never echoes an arbitrary string or value, and caps the name at 40
+/// characters so a malformed `_meta` cannot smuggle a payload into the error.
+fn bounded_field(name: &str) -> String {
+    let mut shown = String::new();
+    for character in name.chars() {
+        if shown.len() >= 40 {
+            shown.push_str("...");
+            break;
+        }
+        if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
+            shown.push(character);
+        } else {
+            shown.push('?');
+        }
+    }
+    if shown.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        shown
+    }
+}
+
 /// Parse `params._meta.summrise`. `None` is an absent field, not an error.
 ///
 /// Error messages name the field and never echo its value: a malformed binding cannot smuggle a
@@ -73,8 +96,9 @@ pub(crate) fn parse_call_meta(value: Option<&Value>) -> Result<CallMeta, String>
                 for field in client.keys() {
                     if field != "name" && field != "version" {
                         return Err(format!(
-                            "params._meta.summrise.client.{field} is not a recognised field; \
-                             allowed: name, version"
+                            "params._meta.summrise.client.{} is not a recognised field; \
+                             allowed: name, version",
+                            bounded_field(field)
                         ));
                     }
                 }
@@ -103,8 +127,9 @@ pub(crate) fn parse_call_meta(value: Option<&Value>) -> Result<CallMeta, String>
             }
             other => {
                 return Err(format!(
-                    "params._meta.summrise.{other} is not a recognised field; allowed: task, \
-                     plan_step, client"
+                    "params._meta.summrise.{} is not a recognised field; allowed: task, \
+                     plan_step, client",
+                    bounded_field(other)
                 ));
             }
         }
@@ -177,5 +202,23 @@ mod tests {
             assert!(error.contains(expected), "{error:?} names {expected:?}");
             assert!(!error.contains("SENTINEL"), "{error} echoes a value");
         }
+    }
+
+    #[test]
+    fn an_unknown_field_name_is_bounded_and_made_printable() {
+        let huge = format!("{}SENTINEL", "x".repeat(500));
+        let error = parse_call_meta(Some(&json!({ huge: 1 }))).expect_err("unknown field");
+        assert!(
+            error.len() < 200,
+            "the unknown field name is bounded: {error:?}"
+        );
+        assert!(!error.contains("SENTINEL"), "the tail is cut: {error:?}");
+        let bidi =
+            parse_call_meta(Some(&json!({ "bad\u{202e}name": 1 }))).expect_err("unknown field");
+        assert!(
+            !bidi.contains('\u{202e}'),
+            "the echo is printable: {bidi:?}"
+        );
+        assert!(bidi.contains("bad?name"), "{bidi:?}");
     }
 }

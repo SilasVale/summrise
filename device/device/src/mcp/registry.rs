@@ -86,12 +86,12 @@ impl ServerHandler for DeviceServer {
             Ok(meta) => meta,
             Err(message) => return Err(McpError::invalid_params(message, None)),
         };
-        // Client attribution priority on `/mcp`: captured `initialize.clientInfo`, a
-        // server-stamped `_meta.summrise.client` (already sanitized), this request's own
-        // clientInfo, then the local-AI fallback. Attribution only.
+        // Client attribution priority on `/mcp`: the connection's captured `initialize.clientInfo`,
+        // then this request's own clientInfo, then the local-AI fallback. A caller-supplied
+        // `_meta.summrise.client` is ignored (F5): only the connection handshake may name the
+        // client, and attribution is never an access fact.
         let client = self
             .session_client()
-            .or_else(|| meta.client.clone())
             .or_else(|| {
                 context.client_info().and_then(|info| {
                     ClientAttribution::sanitized(info.name.as_str(), Some(info.version.as_str()))

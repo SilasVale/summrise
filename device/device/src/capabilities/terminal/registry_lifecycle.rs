@@ -5,6 +5,7 @@
 //! the inherent methods keep their `PtyRegistry` paths.
 
 use super::*;
+use serde_json::Value;
 
 impl PtyRegistry {
     /// Start a session for `target`, record it in the state document and return its id.
@@ -177,6 +178,43 @@ impl PtyRegistry {
     /// exactly one ending winner when an author ends concurrently. Audit is best effort and happens
     /// after the registry has already freed the slot.
     pub async fn close_with_txn(&self, id: &SessionId) -> Result<Option<TxnId>, PtyError> {
+        self.close_with_txn_inner(id, "terminal.close", None, None, true)
+            .await
+    }
+
+    /// Close a session on behalf of the MCP `terminal.close` tool: the call path publishes the
+    /// `task.session` closed event with its trace, so the registry only closes and aborts.
+    pub(crate) async fn close_with_txn_quiet(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<TxnId>, PtyError> {
+        self.close_with_txn_inner(id, "terminal.close", None, None, false)
+            .await
+    }
+
+    /// Close a session from a named lifecycle source, announcing `task.session` closed with the
+    /// closing tool and optional call trace/subject (D14). Used by the MCP tool path only; plain
+    /// `close_with_txn`/`close` keep the generic source for panel and legacy callers.
+    #[allow(dead_code)]
+    pub(crate) async fn close_with_txn_from(
+        &self,
+        id: &SessionId,
+        tool: &str,
+        trace: Option<&str>,
+        subject: Option<&Value>,
+    ) -> Result<Option<TxnId>, PtyError> {
+        self.close_with_txn_inner(id, tool, trace, subject, true)
+            .await
+    }
+
+    async fn close_with_txn_inner(
+        &self,
+        id: &SessionId,
+        tool: &str,
+        trace: Option<&str>,
+        subject: Option<&Value>,
+        announce_task: bool,
+    ) -> Result<Option<TxnId>, PtyError> {
         let state_guard = self.state_lock.lock().await;
         let session = lock(&self.sessions).remove(id).ok_or_else(|| unknown(id))?;
         let task_id = session.task_id.clone();
@@ -202,9 +240,47 @@ impl PtyRegistry {
                 closed["task_id"] = serde_json::json!(task_id);
             }
             self.publish("session.closed", closed);
+            if announce_task {
+                self.announce_task_session_closed(id, tool, trace, subject);
+            }
         }
         result?;
         Ok(aborted)
+    }
+
+    /// Record the closed state on the task that owned the session and publish `task.session`
+    /// closed. Covers every close path that does not go through the MCP tool's finish hook:
+    /// panel/legacy `close`, the idle sweeper and explicit `close_with_txn` callers. The task
+    /// record is updated whether or not a bus is attached.
+    fn announce_task_session_closed(
+        &self,
+        id: &SessionId,
+        tool: &str,
+        trace: Option<&str>,
+        subject: Option<&Value>,
+    ) {
+        let Some(cleanup) = self.txn_cleanup.get() else {
+            return;
+        };
+        let Some((task_id, opened)) = cleanup
+            .txns
+            .close_task_session(&SessionRef::new(id.as_str()))
+        else {
+            return;
+        };
+        let mut payload = serde_json::json!({
+            "task_id": task_id.as_str(),
+            "state": "closed",
+            "session_id": id.as_str(),
+            "kind": "terminal",
+            "tool": tool,
+            "started_at_ms": opened.started_at_ms,
+        });
+        if let Some(trace) = trace {
+            payload["call"] = serde_json::json!(trace);
+        }
+        let bus = self.bus.get().map(Arc::as_ref);
+        let _ = crate::mcp::publish_task_event(bus, "task.session", subject, trace, payload);
     }
 
     /// End a closed session's working transaction and best-effort audit the synthetic owner abort.
@@ -277,6 +353,7 @@ impl PtyRegistry {
         drop(expired);
         for id in ids {
             self.abort_closed_session(&id).await;
+            self.announce_task_session_closed(&id, "terminal.sweep", None, None);
         }
     }
 

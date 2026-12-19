@@ -23,7 +23,7 @@ impl DeviceServer {
     pub(super) async fn finish_invocation(
         &self,
         audit: &CallAudit<'_>,
-        result: Result<String, ToolError>,
+        mut result: Result<String, ToolError>,
         session: Option<&str>,
         resolution: &TxnResolution,
         admitted: &Option<TxnId>,
@@ -43,6 +43,42 @@ impl DeviceServer {
         } = *audit;
         let now_ms = crate::http::now_ms();
         let duration_ms = now_ms.saturating_sub(started_ms).max(0) as u64;
+        // F4/F3: a task-attributed terminal session is attached to its task before the call is
+        // reported as a success. If the attach cannot happen (e.g. two concurrent creates raced
+        // the per-task cap), the session is closed again and the call answers the task error;
+        // `task.session` is only published for a session that is really in the task's record.
+        let mut attached_create: Option<String> = None;
+        if name == "terminal.create" {
+            if let (Ok(text), Some(task)) = (&result, resolution.task.as_ref()) {
+                let created = serde_json::from_str::<Value>(text)
+                    .ok()
+                    .and_then(|answer| answer.get("id").and_then(Value::as_str).map(str::to_owned));
+                if let Some(created) = created {
+                    match self.txns.attach_session(
+                        &task.id,
+                        &SessionRef::new(created.as_str()),
+                        "terminal",
+                        "terminal.create",
+                        audit.holder,
+                        now_ms,
+                    ) {
+                        Ok(()) => attached_create = Some(created),
+                        Err(error) => {
+                            if let Some(session_id) =
+                                crate::capabilities::terminal::SessionId::parse(&created)
+                            {
+                                let _ = self.terminal.close_with_txn_quiet(&session_id).await;
+                            }
+                            result = Err(ToolError::Declined {
+                                kind: error.code(),
+                                message: error.message(name),
+                                data: Some(error.data()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
         match result {
             Ok(text) => {
                 let mut end_identity = audit.audit_identity();
@@ -136,16 +172,8 @@ impl DeviceServer {
                     }
                     "terminal.create" => {
                         if let (Some(task), Some(created)) =
-                            (resolution.task.as_ref(), created_session.as_ref())
+                            (resolution.task.as_ref(), attached_create.as_ref())
                         {
-                            let _ = self.txns.attach_session(
-                                &task.id,
-                                &SessionRef::new(created),
-                                "terminal",
-                                "terminal.create",
-                                audit.holder,
-                                now_ms,
-                            );
                             let _ = super::publish_task_event(
                                 self.bus.as_deref(),
                                 "task.session",
@@ -178,7 +206,7 @@ impl DeviceServer {
                                         "state": "closed",
                                         "session_id": session_id,
                                         "kind": "terminal",
-                                        "tool": "terminal.create",
+                                        "tool": "terminal.close",
                                         "started_at_ms": opened.started_at_ms,
                                         "call": trace,
                                     }),
@@ -197,9 +225,12 @@ impl DeviceServer {
                     facts.error_kind,
                     duration_ms,
                     CardFinish {
-                        task_id: answer_task,
-                        session_id: created_session.clone(),
-                        window: created_session.as_ref().map(|id| format!("terminal:{id}")),
+                        task_id: answer_task.or_else(|| audit.task_id.clone()),
+                        session_id: attached_create.clone().or(created_session.clone()),
+                        window: attached_create
+                            .as_ref()
+                            .or(created_session.as_ref())
+                            .map(|id| format!("terminal:{id}")),
                         ..Default::default()
                     },
                 );
@@ -527,7 +558,12 @@ impl DeviceServer {
             payload["purpose"] = json!(purpose);
         }
         if matches!(audit.name, "txn.commit" | "txn.abort") {
-            if let Ok(receipt) = serde_json::from_str::<Value>(text) {
+            if let Ok(mut receipt) = serde_json::from_str::<Value>(text) {
+                // D11: the receipt is page-visible on `call.finished`; the internal transaction
+                // id is not. Audit rows keep the full outcome.
+                if let Some(object) = receipt.as_object_mut() {
+                    object.remove("txn");
+                }
                 payload["receipt"] = receipt;
             }
         }

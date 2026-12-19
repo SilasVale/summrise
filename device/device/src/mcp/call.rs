@@ -13,14 +13,16 @@ use summrise_core::{
 };
 
 use super::action_card::{action_title, window_of, CallCard, CardFinish};
+use super::call_meta::PlanStepMeta;
 #[cfg(test)]
 use super::record_authorize_call;
 use super::refusal::{RefusalCheck, RefusalKey, RefusalRecord};
 use super::session::SessionHandle;
-use super::task_lifecycle::{ScopeInput, TaskCallGuard};
+use super::task_lifecycle::{clear_current, ScopeInput, TaskCallGuard};
 use super::{
     alias_target, rate_limited_data, rate_limited_message, row_kind_name, summarize_args, Arrival,
-    AuditIdentity, CallContext, CallFailure, Caller, DeviceServer, RefusalFacts, TxnResolution,
+    AuditIdentity, CallContext, CallFailure, Caller, DeviceServer, RefusalFacts, ToolError,
+    TxnResolution,
 };
 use crate::remote::CallControl;
 
@@ -74,6 +76,15 @@ impl CallAudit<'_> {
 /// Boxed because [`CallToolResult`] is large: a gate returns this as its error variant, and an
 /// unboxed pair puts that size on every success path's frame too (`clippy::result_large_err`).
 pub(super) type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
+
+/// What the tool-existence and `authorize` decision says about one call, before any denial is
+/// written. The auto-task path evaluates it before creating a task; `authorize_gate` applies it.
+enum AuthDecision {
+    Allow,
+    Unknown,
+    Denied(String),
+    Ask(String),
+}
 
 /// What one pre-dispatch denial produced: an audited pair, or a `rate_limited` answer with no
 /// per-call audit pair (O9 refusal storm control).
@@ -150,6 +161,7 @@ impl DeviceServer {
             _ => format!("call-{id}"),
         };
         let subject = caller.subject();
+        let scope_subject = subject.clone();
         // O9: the audit identity, derived once from the authenticated caller. `token_id` keeps its
         // legacy meaning (the permanent token record id, when one authenticated the call); the
         // holder/caller/credential/session/scope facts are additive and safe to log.
@@ -233,17 +245,33 @@ impl DeviceServer {
                 );
             }
         }
-        // `task.begin` begins a task; it cannot also name the task it rides (`_meta.summrise.task`).
-        if name == "task.begin" && context.meta.task.is_some() {
-            return (
-                Err(CallFailure::Arguments(
+        // Task control tools begin/name/end tasks through their arguments, never through the
+        // call-level binding: `_meta.summrise.task`/`plan_step` on any `task.*` call (including
+        // `task.begin`) is a malformed request, refused before any audit row or side effect.
+        if name.starts_with("task.") {
+            if context.meta.task.is_some() {
+                let message = if name == "task.begin" {
                     "task.begin: _meta.summrise.task is not allowed; task.begin begins a new task, \
                      and later calls bind that task with the task_id it answers or the \
                      connection's current task"
-                        .to_owned(),
-                )),
-                None,
-            );
+                        .to_owned()
+                } else {
+                    format!(
+                        "{name}: _meta.summrise.task is not allowed on task tools; task.* names \
+                         its task with the task_id argument"
+                    )
+                };
+                return (Err(CallFailure::Arguments(message)), None);
+            }
+            if context.meta.plan_step != PlanStepMeta::Absent {
+                return (
+                    Err(CallFailure::Arguments(format!(
+                        "{name}: _meta.summrise.plan_step is not allowed on task tools; plan \
+                         steps belong to work calls bound to a task"
+                    ))),
+                    None,
+                );
+            }
         }
         let window = window_of(name, &arguments, named_session.as_deref());
         let current = match &context.session {
@@ -262,14 +290,14 @@ impl DeviceServer {
             current,
             client: client.as_ref(),
             trace: &trace,
-            subject: subject.as_ref(),
+            subject: scope_subject.as_ref(),
             session_handle: context.session.as_ref(),
         };
         // **RESOLUTION COMES BEFORE `authorize`.** The explicit task, the inherited task (named
         // session / current), the legacy transaction and the auto-task decision are all resolved
         // first, so every refusal below carries the same task/transaction on its audit row and
         // action card.
-        let resolution = match self.resolve_scope(&scope_input).await {
+        let mut resolution = match self.resolve_scope(&scope_input).await {
             Ok(resolution) => resolution,
             Err(refusal) => {
                 call_audit.task_id = refusal.task_id;
@@ -299,32 +327,122 @@ impl DeviceServer {
                 return *denial.into_answer(failure);
             }
         };
+        let auto_task = resolution.auto_task;
         call_audit.task_id = resolution.task.as_ref().map(|task| task.id.clone());
         call_audit.plan_step = resolution.plan_step;
         call_audit.step_title = resolution.step_title.clone();
         // A task-bound call holds its task's in-flight mark for the whole dispatch: capacity
         // eviction skips a task with a call running, and `Drop` clears the mark on every exit.
-        let _task_guard = resolution
-            .task
-            .as_ref()
-            .map(|task| TaskCallGuard::new(&self.txns, &task.txn));
+        // An auto task does not exist yet; its guard is taken once it is created below.
+        let mut task_guard = if auto_task {
+            None
+        } else {
+            resolution
+                .task
+                .as_ref()
+                .map(|task| TaskCallGuard::new(&self.txns, &task.txn))
+        };
         self.record_card_start(&call_audit, args_summary, window.clone(), now_ms);
-        // §4.2: every call is a pair, and the started half is written before anything can have a
-        // side effect. A crash between the halves leaves a started event with no outcome, which is
-        // the honest record of a call whose answer was never written.
-        let _started = self.publish_call_event(
-            "call.started",
-            &trace,
-            subject.clone(),
-            Self::started_payload(&call_audit, resolution.carried.as_ref()),
-        );
 
-        let subject = match self
-            .authorize_gate(&call_audit, caller, &resolution, now_ms, subject)
-            .await
-        {
-            Ok(subject) => subject,
-            Err(answer) => return *answer,
+        // F1 + §4.2: a bare AI call's auto task is created only after the tool exists, the caller
+        // is authorized for it, its arguments pass the declared schema, and the audit log is
+        // writable. For a bare call `task.started` and `call.started` are therefore published
+        // together after the audit begin line is on disk and before dispatch; a refused or
+        // malformed call creates no task and publishes no `task.*` event, while `call.started`
+        // still precedes every side effect and the `call.started`/`call.finished` pair stays
+        // adjacent for the page and the journal.
+        let mut auto_created: Option<TaskId> = None;
+        let subject = if auto_task {
+            let decision = self.evaluate_authorization(caller, name, now_ms);
+            if !matches!(decision, AuthDecision::Allow) {
+                let _started = self.publish_call_event(
+                    "call.started",
+                    &trace,
+                    subject.clone(),
+                    Self::started_payload(&call_audit, None),
+                );
+                return *self
+                    .deny_authorization(&call_audit, caller, &resolution, decision, subject)
+                    .await;
+            }
+            if !self.audit.can_append().await {
+                let _started = self.publish_call_event(
+                    "call.started",
+                    &trace,
+                    subject.clone(),
+                    Self::started_payload(&call_audit, None),
+                );
+                return self
+                    .refuse_unwritable_audit(&call_audit, None, subject, None)
+                    .await;
+            }
+            if let Err(message) = validate_tool_arguments(name, &arguments) {
+                let _started = self.publish_call_event(
+                    "call.started",
+                    &trace,
+                    subject.clone(),
+                    Self::started_payload(&call_audit, None),
+                );
+                let denial = self
+                    .deny(&call_audit, "deny", "arguments", None, None, subject)
+                    .await;
+                return *denial.into_answer(CallFailure::Arguments(message));
+            }
+            let created = match self.begin_auto_task(&scope_input, now_ms).await {
+                Ok(task) => task,
+                Err(refusal) => {
+                    let _started = self.publish_call_event(
+                        "call.started",
+                        &trace,
+                        subject.clone(),
+                        Self::started_payload(&call_audit, None),
+                    );
+                    let denial = self
+                        .deny(
+                            &call_audit,
+                            "deny",
+                            refusal.kind,
+                            refusal.counted.as_ref(),
+                            refusal.carried.as_ref(),
+                            subject,
+                        )
+                        .await;
+                    let failure = match refusal.data {
+                        Some(data) => CallFailure::RefusedNamed(refusal.message, data),
+                        None => CallFailure::Refused(refusal.message),
+                    };
+                    return *denial.into_answer(failure);
+                }
+            };
+            let task = self.adopt_auto_task(&scope_input, created);
+            auto_created = Some(task.id.clone());
+            task_guard = Some(TaskCallGuard::new(&self.txns, &task.txn));
+            resolution.task = Some(task.clone());
+            resolution.auto_task = false;
+            resolution.candidate = Some(task.txn.clone());
+            resolution.counted = Some(task.txn.clone());
+            resolution.carried = Some(task.txn.clone());
+            call_audit.task_id = Some(task.id.clone());
+            call_audit.plan_step = None;
+            call_audit.step_title = None;
+            subject
+        } else {
+            // §4.2: the started half is written before anything can have a side effect. A crash
+            // between the halves leaves a started event with no outcome, which is the honest
+            // record of a call whose answer was never written.
+            let _started = self.publish_call_event(
+                "call.started",
+                &trace,
+                subject.clone(),
+                Self::started_payload(&call_audit, resolution.carried.as_ref()),
+            );
+            match self
+                .authorize_gate(&call_audit, caller, &resolution, now_ms, subject)
+                .await
+            {
+                Ok(subject) => subject,
+                Err(answer) => return *answer,
+            }
         };
 
         // The policy gate: a Required tool needs a working task/transaction of the right scope; a
@@ -364,8 +482,40 @@ impl DeviceServer {
             .await
         {
             Ok(subject) => subject,
-            Err(answer) => return *answer,
+            Err(answer) => {
+                if let Some(task_id) = auto_created.as_ref() {
+                    self.txns.discard_auto_task(task_id);
+                    clear_current(
+                        call_audit.session_handle.as_ref(),
+                        &holder,
+                        task_id,
+                        &self.txns,
+                    );
+                }
+                return *answer;
+            }
         };
+
+        if auto_created.is_some() {
+            if let Some(task) = resolution.task.as_ref() {
+                // `task.started` precedes the call pair: the task exists, its audit begin line is
+                // durable, and the call is about to run under it.
+                let payload = task.event_facts(Some(&trace));
+                let _ = super::publish_task_event(
+                    self.bus.as_deref(),
+                    "task.started",
+                    scope_subject.as_ref(),
+                    Some(&trace),
+                    payload,
+                );
+            }
+            let _started = self.publish_call_event(
+                "call.started",
+                &trace,
+                subject.clone(),
+                Self::started_payload(&call_audit, resolution.carried.as_ref()),
+            );
+        }
 
         let session = admitted
             .as_ref()
@@ -393,6 +543,25 @@ impl DeviceServer {
                 control.as_ref(),
             )
             .await;
+        if let Some(task_id) = auto_created.as_ref() {
+            // Schema validation caught every declared argument shape; a capability can still
+            // reject a semantic argument and answer `ToolError::Arguments`. Drop the auto task on
+            // that fallback so no ghost task remains (the audit pair is already on disk).
+            let rollback = matches!(&result, Err(ToolError::Arguments(_)));
+            if rollback {
+                self.txns.discard_auto_task(task_id);
+                clear_current(
+                    call_audit.session_handle.as_ref(),
+                    &holder,
+                    task_id,
+                    &self.txns,
+                );
+                call_audit.task_id = None;
+                call_audit.plan_step = None;
+                call_audit.step_title = None;
+            }
+        }
+        let _ = task_guard;
         self.finish_invocation(
             &call_audit,
             result,
@@ -441,52 +610,57 @@ impl DeviceServer {
         Ok((admitted, subject))
     }
 
-    /// Decide whether the call may run: resolve the tool's destructive flag, denying a name the
-    /// device does not offer, then run `authorize`, denying or asking approval. Each refusal
-    /// writes its denial pair here and is returned as the answer.
-    async fn authorize_gate(
-        &self,
-        audit: &CallAudit<'_>,
-        caller: Caller<'_>,
-        resolution: &TxnResolution,
-        now_ms: i64,
-        subject: Option<Value>,
-    ) -> Result<Option<Value>, Box<GateAnswer>> {
-        let name = audit.name;
-        let arrival = audit.arrival;
-        // A built-in's flag is the registry's; a plugin tool's is the flag its running plugin
-        // advertises. `None` from both is a name the device does not offer, and a name it does not
-        // offer is denied before any capability runs.
+    /// Decide whether the call may run without writing anything: resolve the tool's destructive
+    /// flag/plugin existence, run `authorize`, and answer Allow / Unknown / Denied / Ask. The
+    /// auto-task path calls this before creating any task; every other call goes through
+    /// `authorize_gate`, which uses the same decision.
+    fn evaluate_authorization(&self, caller: Caller<'_>, name: &str, now_ms: i64) -> AuthDecision {
         let destructive = match registry::is_destructive(name) {
             Some(destructive) => destructive,
             None => match self.plugin_tool_destructive(name) {
                 Some(destructive) => destructive,
-                None => {
-                    let message = format!("unknown tool: {name}");
-                    let denial = self
-                        .deny(
-                            audit,
-                            "deny",
-                            "unknown_tool",
-                            resolution.counted.as_ref(),
-                            resolution.carried.as_ref(),
-                            subject,
-                        )
-                        .await;
-                    return Err(denial.into_answer(CallFailure::Arguments(message)));
-                }
+                None => return AuthDecision::Unknown,
             },
         };
-
         let policy = Self::caller_grant(caller);
-        let context = Self::caller_context(caller, &policy, arrival, now_ms);
+        let context = Self::caller_context(caller, &policy, caller.arrival(), now_ms);
         let call = ToolCall::new(name.to_owned(), destructive);
         #[cfg(test)]
         record_authorize_call();
         match authorize(&context, &call) {
-            Decision::Allow => {}
-            Decision::Deny { reason } => {
-                let detail = reason.to_string();
+            Decision::Allow => AuthDecision::Allow,
+            Decision::Deny { reason } => AuthDecision::Denied(reason.to_string()),
+            Decision::Ask { prompt } => AuthDecision::Ask(prompt),
+        }
+    }
+
+    /// Write the denial pair an `evaluate_authorization` decision calls for. Only called for a
+    /// non-Allow decision; answers the refusal the call returns.
+    async fn deny_authorization(
+        &self,
+        audit: &CallAudit<'_>,
+        caller: Caller<'_>,
+        resolution: &TxnResolution,
+        decision: AuthDecision,
+        subject: Option<Value>,
+    ) -> Box<GateAnswer> {
+        match decision {
+            AuthDecision::Allow => unreachable!("a denial is only built for a non-Allow decision"),
+            AuthDecision::Unknown => {
+                let message = format!("unknown tool: {}", audit.name);
+                let denial = self
+                    .deny(
+                        audit,
+                        "deny",
+                        "unknown_tool",
+                        resolution.counted.as_ref(),
+                        resolution.carried.as_ref(),
+                        subject,
+                    )
+                    .await;
+                denial.into_answer(CallFailure::Arguments(message))
+            }
+            AuthDecision::Denied(detail) => {
                 let denial = self
                     .deny(
                         audit,
@@ -497,9 +671,9 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                return Err(denial.into_answer(CallFailure::Denied(detail)));
+                denial.into_answer(CallFailure::Denied(detail))
             }
-            Decision::Ask { prompt } => {
+            AuthDecision::Ask(prompt) => {
                 let denial = self
                     .deny(
                         audit,
@@ -511,10 +685,30 @@ impl DeviceServer {
                     )
                     .await;
                 let prompt = Self::approval_prompt(caller, prompt);
-                return Err(denial.into_answer(CallFailure::Approval(prompt)));
+                denial.into_answer(CallFailure::Approval(prompt))
             }
         }
-        Ok(subject)
+    }
+
+    /// Decide whether the call may run: resolve the tool's destructive flag, denying a name the
+    /// device does not offer, then run `authorize`, denying or asking approval. Each refusal
+    /// writes its denial pair here and is returned as the answer.
+    async fn authorize_gate(
+        &self,
+        audit: &CallAudit<'_>,
+        caller: Caller<'_>,
+        resolution: &TxnResolution,
+        now_ms: i64,
+        subject: Option<Value>,
+    ) -> Result<Option<Value>, Box<GateAnswer>> {
+        let decision = self.evaluate_authorization(caller, audit.name, now_ms);
+        if matches!(decision, AuthDecision::Allow) {
+            Ok(subject)
+        } else {
+            Err(self
+                .deny_authorization(audit, caller, resolution, decision, subject)
+                .await)
+        }
     }
 
     /// Write the authorization line before the capability runs and refuse the call when the log
@@ -730,8 +924,15 @@ impl DeviceServer {
     }
 
     /// Add the call's task, plan-step, client and session attribution to a journal payload.
-    pub(super) fn add_attribution(payload: &mut Value, audit: &CallAudit<'_>, txn: Option<&TxnId>) {
-        payload["txn"] = json!(txn.map(TxnId::as_str));
+    ///
+    /// D11: `txn` is internal legacy machinery and never appears in page/AI-facing events; the
+    /// audit rows keep the transaction join key. `_txn` is accepted so callers keep passing the
+    /// same facts to audit and event paths from one place.
+    pub(super) fn add_attribution(
+        payload: &mut Value,
+        audit: &CallAudit<'_>,
+        _txn: Option<&TxnId>,
+    ) {
         if let Some(task_id) = &audit.task_id {
             payload["task_id"] = json!(task_id.as_str());
         }
@@ -946,4 +1147,241 @@ impl DeviceServer {
             seq,
         )
     }
+}
+
+/// A bounded, printable rendering of an argument field name for a `-32602` sentence; the value
+/// is never echoed and the name is capped so a malformed argument cannot smuggle a payload.
+fn bounded_arg_field(name: &str) -> String {
+    let mut shown = String::new();
+    for character in name.chars() {
+        if shown.len() >= 40 {
+            shown.push_str("...");
+            break;
+        }
+        if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
+            shown.push(character);
+        } else {
+            shown.push('?');
+        }
+    }
+    if shown.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        shown
+    }
+}
+
+/// Render a numeric schema bound without a trailing `.0` for integral bounds.
+fn display_bound(bound: f64) -> String {
+    if bound.fract() == 0.0 && bound.abs() < 9.0e15 {
+        format!("{}", bound as i64)
+    } else {
+        format!("{bound}")
+    }
+}
+
+/// Validate a bare AI call's arguments against its declared tool schema before an auto task is
+/// created. The schema is the same one `tools/list` advertises, so a missing/mistyped/unknown
+/// argument is refused `-32602` without creating a task; the capability still performs its own
+/// semantic validation on dispatch. Tools without a declared schema (plugins/unmigrated) pass.
+fn validate_tool_arguments(name: &str, arguments: &Map<String, Value>) -> Result<(), String> {
+    let Some(definition) = registry::tool(name) else {
+        return Ok(());
+    };
+    let Some(schema_fn) = definition.schema else {
+        return Ok(());
+    };
+    let schema = super::registry::input_schema(definition);
+    let _ = schema_fn;
+    // The auto path only runs when no legacy transaction was named; a null `txn` is ignored by
+    // the gate and stripped before capabilities, so it is not a schema error.
+    let mut cleaned = arguments.clone();
+    cleaned.remove(WORKING_TXN_ARG);
+    let mut errors = Vec::new();
+    check_schema(&schema, &Value::Object(cleaned), "arguments", &mut errors);
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let message = errors.join("; ");
+    // `journal.day`'s two bounds are the whole argument contract; its own refusal explains the
+    // semantic role of a missing bound (the schema supplies the field check, this keeps the
+    // capability's diagnostic sentence).
+    if name == "journal.day" {
+        if message.contains("missing field `day_start_ms`") {
+            return Err(format!(
+                "{name}: `day_start_ms` is the first moment of the range and is required"
+            ));
+        }
+        if message.contains("missing field `day_end_ms`") {
+            return Err(format!(
+                "{name}: `day_end_ms` is the moment after the range and is required"
+            ));
+        }
+    }
+    Err(format!("{name}: {message}"))
+}
+
+fn check_schema(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(object) = schema.as_object() else {
+        return;
+    };
+    if let Some(one_of) = object.get("oneOf").and_then(Value::as_array) {
+        let matches = one_of
+            .iter()
+            .any(|candidate| check_schema_silent(candidate, value));
+        if !matches {
+            errors.push(format!("{path} does not match any allowed shape"));
+            return;
+        }
+    }
+    if let Some(expected) = object.get("type").and_then(Value::as_str) {
+        let type_ok = match expected {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.is_number(),
+            "boolean" => value.is_boolean(),
+            "null" => value.is_null(),
+            _ => true,
+        };
+        if !type_ok {
+            errors.push(format!("{path} must be a {expected}"));
+            return;
+        }
+    }
+    // `kind` on `terminal.create` is a capability-typed refusal ("not supported"), not a
+    // protocol shape error: let the capability answer that case with its own closed error.
+    if path != "kind" {
+        if let Some(enum_values) = object.get("enum").and_then(Value::as_array) {
+            if !enum_values.iter().any(|allowed| allowed == value) {
+                errors.push(format!("{path} is not one of the allowed values"));
+                return;
+            }
+        }
+    }
+    if let Some(text) = value.as_str() {
+        let length = text.chars().count();
+        if let Some(min) = object.get("minLength").and_then(Value::as_u64) {
+            if (length as u64) < min {
+                errors.push(format!("{path} must be at least {min} character(s)"));
+            }
+        }
+        if let Some(max) = object.get("maxLength").and_then(Value::as_u64) {
+            if (length as u64) > max {
+                errors.push(format!("{path} must be at most {max} character(s)"));
+            }
+        }
+    }
+    if let Some(number) = value.as_f64() {
+        let min = object.get("minimum").and_then(Value::as_f64);
+        let max = object.get("maximum").and_then(Value::as_f64);
+        match (min, max) {
+            (Some(min), Some(max)) if number < min || number > max => {
+                errors.push(format!(
+                    "{path} must be between {} and {}",
+                    display_bound(min),
+                    display_bound(max)
+                ));
+            }
+            (Some(min), _) if number < min => {
+                errors.push(format!("{path} must be at least {}", display_bound(min)));
+            }
+            (_, Some(max)) if number > max => {
+                errors.push(format!("{path} must be at most {}", display_bound(max)));
+            }
+            _ => {}
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if let Some(min) = object.get("minItems").and_then(Value::as_u64) {
+            if (items.len() as u64) < min {
+                errors.push(format!("{path} must have at least {min} item(s)"));
+            }
+        }
+        if let Some(max) = object.get("maxItems").and_then(Value::as_u64) {
+            if (items.len() as u64) > max {
+                errors.push(format!("{path} must have at most {max} item(s)"));
+            }
+        }
+        if let Some(item_schema) = object.get("items") {
+            for (index, item) in items.iter().enumerate() {
+                check_schema(item_schema, item, &format!("{path}[{index}]"), errors);
+            }
+        }
+    }
+    if let Some(map) = value.as_object() {
+        if let Some(required) = object.get("required").and_then(Value::as_array) {
+            for name in required.iter().filter_map(Value::as_str) {
+                if !map.contains_key(name) {
+                    errors.push(format!("missing field `{}`", bounded_arg_field(name)));
+                }
+            }
+        }
+        let properties = object.get("properties").and_then(Value::as_object);
+        for (key, item) in map {
+            let child_path = if path == "arguments" {
+                bounded_arg_field(key)
+            } else {
+                format!("{path}.{}", bounded_arg_field(key))
+            };
+            match properties.and_then(|properties| properties.get(key)) {
+                Some(child_schema) => check_schema(child_schema, item, &child_path, errors),
+                None => match object.get("additionalProperties") {
+                    Some(Value::Bool(false)) => {
+                        // Never echo the unknown field name (it is caller bytes): name the
+                        // declared arguments instead, as the capability's own refusal does.
+                        let required_order = object
+                            .get("required")
+                            .and_then(Value::as_array)
+                            .map(|names| {
+                                names
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let mut accepted_names = required_order;
+                        if let Some(properties) = properties {
+                            let mut rest: Vec<String> = properties
+                                .keys()
+                                .filter(|name| !accepted_names.iter().any(|known| known == *name))
+                                .cloned()
+                                .collect();
+                            rest.sort();
+                            accepted_names.extend(rest);
+                        }
+                        let accepted: Vec<String> = accepted_names
+                            .iter()
+                            .map(|name| format!("`{}`", bounded_arg_field(name)))
+                            .collect();
+                        if accepted.is_empty() {
+                            errors.push("unknown argument".to_owned());
+                        } else if accepted.len() == 1 {
+                            errors.push(format!("unknown argument; it takes {}", accepted[0]));
+                        } else {
+                            let last = accepted.len() - 1;
+                            errors.push(format!(
+                                "unknown argument; it takes {} and {}",
+                                accepted[..last].join(", "),
+                                accepted[last]
+                            ));
+                        }
+                    }
+                    Some(additional) if additional.is_object() => {
+                        check_schema(additional, item, &child_path, errors);
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+}
+
+/// Whether a value matches a schema, without collecting diagnostics (for `oneOf`).
+fn check_schema_silent(schema: &Value, value: &Value) -> bool {
+    let mut errors = Vec::new();
+    check_schema(schema, value, "value", &mut errors);
+    errors.is_empty()
 }

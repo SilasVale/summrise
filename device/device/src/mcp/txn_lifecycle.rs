@@ -245,6 +245,7 @@ impl DeviceServer {
                 task: None,
                 plan_step: None,
                 step_title: None,
+                auto_task: false,
             });
         }
         let explicit = match arguments.get(WORKING_TXN_ARG) {
@@ -280,6 +281,7 @@ impl DeviceServer {
             task: None,
             plan_step: None,
             step_title: None,
+            auto_task: false,
         })
     }
 

@@ -365,6 +365,36 @@ impl Audit {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Whether the journal can be opened for appending right now. Derived from the same path,
+    /// parent-directory creation and append open as [`Self::append_line`], used as a preflight
+    /// before a call creates an auto task: an unwritable audit log must leave no side effect.
+    pub(crate) async fn can_append(&self) -> bool {
+        if let Some(parent) = self.path.parent() {
+            if let Err(error) = tokio::fs::create_dir_all(parent).await {
+                eprintln!(
+                    "summrise-device: could not create the audit directory {}: {error}",
+                    parent.display()
+                );
+                return false;
+            }
+        }
+        match tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!(
+                    "summrise-device: could not open {} for append: {error}",
+                    self.path.display()
+                );
+                false
+            }
+        }
+    }
+
     /// Append one entry ingress row - the entry's only audit line for a relayed call.
     ///
     /// The row's schema lives in [`crate::entry::audit`]; this is the narrow sink because the
@@ -633,6 +663,15 @@ impl Audit {
         &self,
         row: &super::refusal::RefusalAggregateRow,
     ) -> bool {
+        self.append_line(row).await
+    }
+
+    /// Append one local operator row (`approval.requested` / `approval.decided`,
+    /// `operator.paused` / `operator.resumed`, `handover*`, `approval.policy.updated`,
+    /// `task.ended_by_operator`): a closed-set JSON object written under the same append lock and
+    /// rotation as every call row. Answers whether the row is on disk; callers that must not
+    /// change state or answer a decision refuse when it is not.
+    pub(crate) async fn record_operator_row(&self, row: &serde_json::Value) -> bool {
         self.append_line(row).await
     }
 

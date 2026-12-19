@@ -9,7 +9,7 @@
 use rmcp::model::{CallToolResult, ContentBlock, ErrorCode};
 use serde_json::{json, Value};
 use summrise_core::task::{FLEET_TOKEN_CLIENT_NAME, LOCAL_AI_CLIENT_NAME};
-use summrise_core::{ClientAttribution, HolderKind};
+use summrise_core::{ClientAttribution, Holder, HolderKind};
 
 use super::{
     jsonrpc_error, jsonrpc_result, parse_call_meta, Answer, Call, CallContext, CallFailure, Caller,
@@ -35,7 +35,7 @@ impl DeviceServer {
         call: Call<'_>,
         control: Option<CallControl>,
     ) -> Answer {
-        let client = raw_client(call.caller, None);
+        let client = raw_client(call.caller);
         let context = CallContext {
             meta: Default::default(),
             client,
@@ -161,7 +161,11 @@ impl DeviceServer {
                         );
                     }
                 };
-                let client = raw_client(caller, meta.client.as_ref());
+                // F5: a caller-supplied `_meta.summrise.client` is never trusted on a raw door;
+                // attribution comes only from the verified door (see [`raw_client`]). The parsed
+                // claim stays ignored so a raw client cannot label itself `本机 AI` or another
+                // client's name.
+                let client = raw_client(caller);
                 let context = CallContext {
                     meta,
                     client,
@@ -221,25 +225,39 @@ impl DeviceServer {
     }
 }
 
-/// The client attribution a raw (stateless) JSON-RPC door carries, when its caller is an AI
-/// door: the server-stamped `_meta.summrise.client` when present, else the door fallback
-/// (`fleet token` for a fleet-token holder, `本机 AI` otherwise). Page/operator doors (the local
-/// panel page, group pages, the legacy console) carry no AI client attribution at all.
-fn raw_client(
-    caller: Caller<'_>,
-    stamped: Option<&ClientAttribution>,
-) -> Option<ClientAttribution> {
-    let holder = caller.holder();
-    if super::task_lifecycle::is_operator(&holder) {
-        return None;
+/// The client attribution a raw (stateless) JSON-RPC door carries, derived ONLY from the
+/// verified door that admitted the call — never from the request payload:
+///
+/// * the local install token (`Caller::Owner`) is this machine's AI client → `本机 AI`;
+/// * a hostless fleet token (`HolderKind::Token` with an authenticated caller device) →
+///   `fleet token` (the verified credential fallback; no `clientInfo` exists on `/mcp/all`);
+/// * every legacy door (`Granted`, `Principal`, `Console` tokens/operator, direct page grants)
+///   carries no AI client attribution at all — never mislabeled `本机 AI`.
+///
+/// A caller-supplied `_meta.summrise.client` is ignored; the gateway is the only party that
+/// could stamp attribution, and `/mcp/all` stateless calls carry the verified credential's
+/// fallback name instead of trusting anything the AI sent.
+fn raw_client(caller: Caller<'_>) -> Option<ClientAttribution> {
+    let fleet_token =
+        |holder: &Holder| holder.kind == HolderKind::Token && holder.caller_device_id().is_some();
+    match caller {
+        Caller::Owner => Some(ClientAttribution::fallback(LOCAL_AI_CLIENT_NAME)),
+        Caller::Panel => None,
+        Caller::Granted { .. } | Caller::Principal { .. } => None,
+        Caller::Console { .. } => {
+            let holder = caller.holder();
+            if fleet_token(&holder) {
+                Some(ClientAttribution::fallback(FLEET_TOKEN_CLIENT_NAME))
+            } else {
+                None
+            }
+        }
+        Caller::Direct { holder, .. } => {
+            if fleet_token(holder) {
+                Some(ClientAttribution::fallback(FLEET_TOKEN_CLIENT_NAME))
+            } else {
+                None
+            }
+        }
     }
-    if let Some(client) = stamped {
-        return Some(client.clone());
-    }
-    let fallback = if holder.kind == HolderKind::Token && holder.caller_device_id().is_some() {
-        FLEET_TOKEN_CLIENT_NAME
-    } else {
-        LOCAL_AI_CLIENT_NAME
-    };
-    Some(ClientAttribution::fallback(fallback))
 }

@@ -259,11 +259,18 @@ impl TxnRegistry {
             .end_record(&task.txn, by, txn_state, reason, None, at_ms, true)
             .map_err(|error| match error {
                 TxnError::Unknown => TaskError::Unknown,
-                TxnError::Ended => TaskError::Ended { state: task.state },
+                // Another ending (a concurrent `task.end`, the idle reaper, or capacity pressure)
+                // won between the snapshot and the registry lock: answer the state the record
+                // actually has now, never the pre-lock `running` snapshot.
+                TxnError::Ended => TaskError::Ended {
+                    state: inner.tasks.get(id).map_or(task.state, |task| task.state),
+                },
                 _ => TaskError::NotOwned,
             })?;
-        if let Some(task) = inner.tasks.get_mut(id) {
-            task.reason = reason.map(str::to_owned);
+        if reason.is_some() {
+            if let Some(task) = inner.tasks.get_mut(id) {
+                task.reason = reason.map(str::to_owned);
+            }
         }
         Ok(inner
             .tasks
@@ -304,7 +311,9 @@ impl TxnRegistry {
     ) -> Option<Task> {
         let mut inner = self.lock();
         let task = inner.tasks.get_mut(id)?;
-        if task.is_running() {
+        // A handed-over task is still being worked — by its new effective holder (panel) — so a
+        // bound call records its step and renews activity; only an ended task never changes.
+        if !task.state.is_ended() {
             task.last_activity_ms = task.last_activity_ms.max(at_ms);
             if let Some(step) = step {
                 task.current_step = Some(step);
@@ -377,10 +386,13 @@ impl TxnRegistry {
         if task.state.is_ended() {
             return Err(TaskError::Ended { state: task.state });
         }
-        if task.state != TaskState::Running {
-            return Err(TaskError::HandedOver);
-        }
         if task.effective_holder() != holder {
+            // A handed-over task accepts new sessions only from its effective holder (the
+            // operator continuing the work); the former AI owner is told the task was handed
+            // over, and anyone else is not the owner.
+            if task.handed_to.is_some() && task.by == *holder {
+                return Err(TaskError::HandedOver);
+            }
             return Err(TaskError::NotOwned);
         }
         // A session belongs to at most one task: never re-attribute a session another task owns.
@@ -424,6 +436,9 @@ impl TxnRegistry {
         let task_id = inner.task_sessions.get(session)?.clone();
         let task = inner.tasks.get_mut(&task_id)?;
         let entry = task.sessions.get_mut(session.as_str())?;
+        if entry.state == "closed" {
+            return None;
+        }
         entry.state = "closed";
         Some((task_id, entry.clone()))
     }
@@ -509,6 +524,29 @@ impl TxnRegistry {
         task.detached_at_ms = None;
         task.last_activity_ms = task.last_activity_ms.max(at_ms);
         Some(task.clone())
+    }
+
+    /// Discard an auto task created for a call that never ran (authorization/argument/audit
+    /// failure): remove the task and its working transaction from the live registry, clear any
+    /// holder-current binding, and answer whether a task was discarded. Only an `origin=auto`
+    /// task with no attributed sessions is eligible; a task that has done any work stays.
+    pub(crate) fn discard_auto_task(&self, id: &TaskId) -> bool {
+        let mut inner = self.lock();
+        let Some(task) = inner.tasks.get(id) else {
+            return false;
+        };
+        if task.origin != TaskOrigin::Auto || !task.sessions.is_empty() {
+            return false;
+        }
+        let txn_id = task.txn.clone();
+        inner.tasks.remove(id);
+        inner.txns.remove(&txn_id);
+        inner.last_used.remove(&txn_id);
+        inner.task_keys.retain(|_, key| &key.task_id != id);
+        inner.task_sessions.retain(|_, task| task != id);
+        inner.holder_tasks.retain(|_, current| current != id);
+        inner.ended_tasks.retain(|ended| ended != id);
+        true
     }
 
     /// End running tasks whose idle bound has elapsed (paused and `handed_over` are skipped), and
@@ -703,6 +741,20 @@ impl From<TaskTextError> for TaskError {
 /// Normalize a raw plan value for the task operations (the capability parses with `parse_plan_input`).
 pub(crate) fn plan_from_value(value: &serde_json::Value) -> Result<Option<Plan>, TaskTextError> {
     parse_plan_input(value)
+}
+
+#[cfg(test)]
+impl TxnRegistry {
+    /// Test-only handover hook: move a task to `handed_over` for `to`, as the operator takeover
+    /// flow will. Kept here so call-path tests can exercise the handover ownership matrix before
+    /// the operator endpoints land.
+    pub(crate) fn hand_over_task(&self, id: &TaskId, to: &Holder) {
+        let mut inner = self.inner.lock().unwrap();
+        let task = inner.tasks.get_mut(id).expect("the task exists");
+        task.state = TaskState::HandedOver;
+        task.handed_to = Some(to.clone());
+        task.handed_over_at_ms = Some(task.last_activity_ms);
+    }
 }
 
 #[cfg(test)]
@@ -1464,11 +1516,30 @@ mod tests {
             reg.task(&task.id).unwrap().sessions["pty-0"].state,
             "closed"
         );
-        // Handed over: no new session attaches, even by the original holder.
-        hand_over(&reg, &task.id, &Holder::panel());
+        // Closing an already-closed session record is a no-op, not a second event.
+        assert!(
+            reg.close_task_session(&SessionRef::new("pty-0")).is_none(),
+            "an already-closed task session answers no fresh close"
+        );
+        // Handed over: the former AI holder is refused new sessions (`task_handed_over`), while the
+        // effective holder (the operator who took over) may continue and attach its own sessions.
+        // Use a fresh task: the cap test above already filled `task`'s 32 session slots.
+        let handed = begin(
+            &reg,
+            &h,
+            "Handed over",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            2_000,
+        )
+        .unwrap()
+        .task;
+        hand_over(&reg, &handed.id, &Holder::panel());
         assert_eq!(
             reg.attach_session(
-                &task.id,
+                &handed.id,
                 &SessionRef::new("pty-after-handover"),
                 "terminal",
                 "terminal.create",
@@ -1477,6 +1548,21 @@ mod tests {
             )
             .unwrap_err(),
             TaskError::HandedOver
+        );
+        assert_eq!(
+            reg.attach_session(
+                &handed.id,
+                &SessionRef::new("pty-panel"),
+                "terminal",
+                "terminal.create",
+                &Holder::panel(),
+                3_001,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            reg.task(&handed.id).unwrap().sessions["pty-panel"].state,
+            "open"
         );
     }
 }

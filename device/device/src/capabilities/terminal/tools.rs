@@ -36,6 +36,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 /// `holder` is the door the call arrived through. It is derived once by the MCP path and is the
 /// author of everything this capability writes on the caller's behalf: the session's holder at
 /// create, and the goal's author whenever a goal is set.
+#[cfg(test)]
 pub async fn call(
     terminal: &PtyRegistry,
     holder: &Holder,
@@ -43,6 +44,21 @@ pub async fn call(
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<String, ToolError> {
+    call_traced(terminal, holder, task, tool, arguments, "", None).await
+}
+
+/// The call path's entry: the same capability, with the call's trace and journal subject so a
+/// `task.session` close event from the MCP `terminal.close` tool joins its audit/event pair.
+pub(crate) async fn call_traced(
+    terminal: &PtyRegistry,
+    holder: &Holder,
+    task: Option<&summrise_core::TaskId>,
+    tool: &str,
+    arguments: Map<String, Value>,
+    trace: &str,
+    subject: Option<&Value>,
+) -> Result<String, ToolError> {
+    let trace = (!trace.is_empty()).then_some(trace);
     match tool {
         "terminal.create" => {
             let arguments: PtyCreateArgs = parse(arguments, tool)?;
@@ -160,7 +176,8 @@ pub async fn call(
         "terminal.write" => {
             let arguments: PtyWriteArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
-            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
+            require_owner(terminal, &id, holder, task)
+                .map_err(|error| session_refused(tool, error))?;
             let written = terminal
                 .write(&id, arguments.data.as_bytes())
                 .await
@@ -170,7 +187,8 @@ pub async fn call(
         "terminal.read" => {
             let arguments: PtyReadArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
-            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
+            require_owner(terminal, &id, holder, task)
+                .map_err(|error| session_refused(tool, error))?;
             let wait = Duration::from_millis(arguments.wait_ms.unwrap_or(0).min(30_000));
             let limit = match arguments.limit {
                 Some(0) => {
@@ -198,7 +216,8 @@ pub async fn call(
         "terminal.resize" => {
             let arguments: PtyResizeArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
-            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
+            require_owner(terminal, &id, holder, task)
+                .map_err(|error| session_refused(tool, error))?;
             terminal
                 .resize(&id, arguments.rows, arguments.cols)
                 .await
@@ -213,9 +232,11 @@ pub async fn call(
         "terminal.close" => {
             let arguments: PtyIdArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
-            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
+            require_owner(terminal, &id, holder, task)
+                .map_err(|error| session_refused(tool, error))?;
+            let _ = (trace, subject);
             let txn_aborted = terminal
-                .close_with_txn(&id)
+                .close_with_txn_quiet(&id)
                 .await
                 .map_err(|error| session_refused(tool, error))?;
             Ok(json!({
@@ -283,7 +304,8 @@ pub async fn call(
         "terminal.screen" => {
             let arguments: ScreenArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
-            require_owner(terminal, &id, holder).map_err(|error| session_refused(tool, error))?;
+            require_owner(terminal, &id, holder, task)
+                .map_err(|error| session_refused(tool, error))?;
             let lines = arguments
                 .lines
                 .unwrap_or(DEFAULT_SCREEN_LINES)
@@ -313,9 +335,23 @@ fn refused(tool: &str, error: impl std::fmt::Display) -> ToolError {
 /// The gate refuses a foreign session before transaction resolution (`session_not_owned`, not
 /// `txn_required`); this is the same rule for a caller that reaches the capability directly (an
 /// in-process panel path or a unit-level call). An unknown id stays [`PtyError::UnknownSession`].
-fn require_owner(terminal: &PtyRegistry, id: &SessionId, holder: &Holder) -> Result<(), PtyError> {
+fn require_owner(
+    terminal: &PtyRegistry,
+    id: &SessionId,
+    holder: &Holder,
+    task: Option<&summrise_core::TaskId>,
+) -> Result<(), PtyError> {
     match terminal.holder_of(id) {
         Some(owner) if may_operate_session(&owner, holder) => Ok(()),
+        // Task ownership takes precedence over the legacy session-holder rule: a session
+        // attributed to the task this call is bound to is operable by the task's effective
+        // holder (e.g. the operator after handover), which the scope gate already verified.
+        Some(_)
+            if task.is_some()
+                && terminal.task_of(id).as_deref() == task.map(|task| task.as_str()) =>
+        {
+            Ok(())
+        }
         Some(_) => Err(PtyError::NotOwner {
             id: id.as_str().to_owned(),
         }),

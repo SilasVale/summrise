@@ -160,8 +160,11 @@ mod serial_refusals;
 mod tools;
 
 #[cfg(test)]
+pub use tools::call;
+pub(crate) use tools::call_traced;
+#[cfg(test)]
 pub use tools::names;
-pub use tools::{call, owns};
+pub use tools::owns;
 pub(crate) use tools::{goal_json, holder_json};
 
 mod types;
