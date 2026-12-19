@@ -1,0 +1,268 @@
+# Next-step work plan (2026-12-20)
+
+**Status:** active work plan requested by the operator on 2026-12-20. This is a plan and
+working record, not an acceptance record. Acceptance stays **PARTIAL / NOT RELEASABLE**
+until the rows below are rerun and recorded.
+
+Evidence root for this plan:
+`/mnt/build/lanes24/lf-evidence/next-phase-20261220/`
+Hostless cutover evidence (already recorded):
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`
+
+## 1. What is already done (2026-12-20 01:19–01:22 CST)
+
+- The operator-directed hostless cutover was executed on the hub (`vm2`) and both Windows
+  members (`DESKTOP-84T3LIN`, `DESKTOP-9VH92BJ`). The hub import ran at 01:20:17; both
+  Windows agents imported and restarted.
+- The hub first failed to open its hostless group store because the import ran as `root`
+  while the service runs as `summrise`: `/var/lib/summrise-hub/group-hostless` was
+  `root:root 0700`. Fixed with `chown -R summrise:summrise` and a service restart at
+  01:21:01.
+- Verified after the fix: hub `/health` `role:"node"` version `2.2.1`; `/api/group/status`
+  `joined:true`, group `Local` (`36bf5974…`), genesis fence `da217748…`, 3 members / 3
+  admins; `/api/group/fleet` online 3/3, sync `fresh`, `reachable_peers:2` / `total_peers:2`.
+  The group is on the hostless ledger at `/var/lib/summrise-hub/group-hostless/v1/ledger.json`.
+- Rollback material exists under
+  `hostless-cutover-20261220/rollback-backup/` (including the stopped-hub backup) and the
+  bundle/genesis/fence records under `hostless-cutover-20261220/flag-day/`.
+- What is **not** verified yet: the actual three local pages (hub, 84T, 9VH) now that the
+  hub is up; the hostless own-MCP path from our harness; retirement of the old topology and
+  workarounds; cleanup of the cutover agents/jobs; and the plan/migration items below.
+  The 2.2.1 canary itself did not re-verify any acceptance row.
+
+## 2. Operator requirements collected 2026-12-20
+
+1. **Operation display must be a real simulated desktop, not a static mock.** Multiple
+   independent windows; windows can be dragged freely by the title bar, focused/brought to
+   front, closed/minimized/maximized; a working Dock restores/reopens them; window overview
+   (Mission Control) reflects real windows. It must not feel like a pasted screenshot.
+2. **Honest, useful window content.**
+   - Before an AI task/session exists, do not render fake `浏览器会话` or `终端会话 #1`
+     windows, do not render the generic TerminalWorkspace session manager
+     (`Sessions on this machine` / `New session` / `Connect…` / `Refresh`) inside the AI
+     operation display, and do not render empty `暂无画面` placeholders as if sessions existed.
+   - A Terminal window must correspond to a real AI terminal session and show that session's
+     live observation output (or the real interactive view after takeover). Multiple real
+     terminal sessions are separate windows. Browser/Files/Runs/Screen windows appear only
+     when the task actually uses them or has content for them.
+   - The idle desktop states clearly what it is waiting for and how to connect an AI client;
+     local machine tools are explicit, separately labeled (e.g. `本机终端`) and opened only
+     on purpose, never auto-shown as an AI session.
+3. **Test the pages ourselves, with real browsers, and fix what we find.** Do not ask the
+   operator to refresh, screenshot or inspect pages. Drive the pages with Playwright, capture
+   screenshots/logs, and fix display or operation defects found in the same pass.
+4. **Prefer testing through the MCP we designed.** Use the product's own MCP surfaces
+   (local `/mcp`, group `/mcp/all`, task/tool calls, observation and approval flows) to
+   exercise the real machines and pages; repair the hostless MCP path where it is broken
+   instead of bypassing it with ad-hoc requests. Report evidence from MCP calls plus the page.
+5. **Consolidate data under the installation directory.** The operator dislikes scattered
+   data (`C:\ProgramData\Summrise`, `C:\ProgramData\SummriseHelper`,
+   `C:\ProgramData\SummriseBridge`, `C:\ProgramData\Summrise-hold`, plus the install tree).
+   Product data should live under `<install>\data` (Windows; Linux hub evaluated the same
+   way), with installer/update/uninstall/ACL/migration/rollback handled; pages and onboarding
+   must show the real path. Do not hot-patch the live cutover data layout; land it on the
+   next version candidate with a verified migration.
+6. **Design must not depend on manual operations.** Replace per-call `允许一次` clicks with
+   a standing local operator grant ("unattended authorization") scoped by capability/tool/
+   source/TTL, if the operator enables it locally once. The AI can never create, edit or
+   approve its own grant; destructive/ownership actions stay local; the grant is visible,
+   revocable, auditable and pausable. Cutover/upgrade/migration/health-check/rollback steps
+   must also be automated with checks and rollback instead of operator commands/refreshes.
+7. **Finish the hostless closeout honestly.** Update docs/RELEASE/acceptance for the
+   executed cutover, record skipped rows and risks, retire obsolete topology/helpers, and do
+   not claim more than verified evidence supports.
+
+## 3. Workstreams and order
+
+### W0 — Plan, baseline, evidence (this document)
+
+- Create the goal and this plan; create evidence directory.
+- Capture baseline of the current live pages (hub local page and, through the restored MCP/
+  page path, 84T/9VH) and of the current page at the repo HEAD before UI changes.
+- Keep the goal and this document in sync as facts change.
+
+Done when: this document is committed/linked from [docs/README.md](../README.md), the goal
+is active, and baseline evidence is stored.
+
+### W1 — Hostless closeout + MCP-first verification path (do first)
+
+Tasks:
+1. Re-verify hub, 84T and 9VH after the hub restart through our own tooling: group status/
+   sync/presence, direct local pages (real browser), and the device status APIs. No operator
+   action.
+2. Restore a self-service hostless MCP verification path:
+   - Current facts: `mcp.saisi.online` → Cloudflare tunnel → vm2 nginx → old hub entry
+     (7736) is dead after cutover (502); the harness MCP token is not valid for the hostless
+     group, and the old `mcp__summrise__*` tools cannot reach 84T/9VH. The hub hostless
+     `/mcp/all` door is reachable on loopback; member doors are loopback-only by design.
+   - Establish the designed hostless path for tests: migrate/re-mint the harness fleet token
+     on the hostless hub, point the harness at the hub's direct `/mcp/all` door, and use the
+     designed group/page or direct-member path for 84T/9VH (including verifying the work DSH
+     bridge that reaches 84T). Do not resurrect the old hub-entry aggregator.
+   - Verify MCP `initialize`, `tools/list` (core profile), a task created through
+     `task.*`/AI tools, observation frames, and the approval lifecycle; use this path to
+     drive the page checks in W2 and record MCP request/response evidence.
+   - Fix MCP/scope/tool defects found (e.g. stale token scopes, device scope errors, missing
+     hostless routes) and add/refresh a regression test or documented operator-free check.
+3. Record the current topology and retire what is obsolete only after the direct path works:
+   old hub-entry nginx routes, legacy local broker/scheduled tasks, STUN forwarder, unused
+   reverse tunnels, work DSH config, temporary cutover agents/tasks, askpass, coordination
+   server, old MCP sessions/tabs. Keep the rollback backups until the operator signs off.
+4. Update the hostless/cutover record: release/acceptance status rows, executed cutover,
+   skipped S5.2 real-group pilot, rollback plan, residual risks. Keep honest gaps.
+
+Done when: status/fleet and the pages are verified by us; the designed MCP path works and
+has evidence; obsolete topology is removed or explicitly listed with owner/follow-up; docs
+reflect what was verified.
+
+### W2 — Operation desktop redesign (frontend; user-facing priority)
+
+Design decisions (default; adjust only with evidence or operator input):
+
+- **Mode 1 — no AI task: idle desktop.** No pre-created AI windows. The stage shows a calm
+  idle desktop with a short explanation + `查看接入方式`; a dock/entry gives explicit access
+  to local tools if needed (`本机终端` etc.) and never masquerades as an AI session. No fake
+  browser chrome/menu bar or decorative Wi-Fi/time strip; no "Sessions on this machine"
+  unless the operator explicitly opened the local Terminal tool.
+- **Mode 2 — active AI task: AI operation desktop.** Windows are materialized only from
+  actual task calls/sessions/observation. Each window is bound to its real session/tool and
+  labeled honestly; multiple sessions of the same kind (especially terminal) are separate
+  windows. With no calls/sessions yet, show a desktop-level `AI 已接入，等待首个操作`
+  state, not fake windows. Windows remain read-only observation until takeover; after
+  takeover the relevant window becomes interactive (`你已接手`).
+- **Window manager:** open/minimize/close/maximize state; top-most active window with
+  z-order; drag from title bar with pointer capture, clamped inside the desktop, smooth
+  (1:1 pointer tracking), responsive to resize; double-click title bar toggles maximize;
+  Escape/closing behaves predictably; keyboard-accessible window buttons and arrow-key move
+  when title bar is focused. Controls are real buttons with Chinese aria-labels and visible
+  hover/focus states (replace purely decorative traffic lights with working
+  close/minimize/maximize controls). Bring-to-front and switching via title bar, Dock, tabs
+  or Mission Control must stay consistent with `跟随 AI`.
+- **Dock / window overview:** Dock buttons open or focus windows and show open/active state;
+  closed windows remain reachable from the Dock (or an explicit window list). Mission
+  Control shows only real windows (or a clear none state), never invented session cards.
+  Remove the duplicated `更多` window menu or make it use the same controller.
+- **Copy & states:** no `暂无画面`/`终端会话 #1` in idle; honest waiting/error/ended/offline/
+  read-only/takeover labels; no English session-manager copy inside AI windows. Keep local
+  tools' own UI out of the AI stage unless explicitly opened as a local tool.
+- **Code direction:** introduce a focused desktop/window-manager component or hook (state,
+  drag, controls, geometry, focus) used by `DWorkbench`; rework `DStage`, `LocalApp`
+  window focus/follow plumbing, `aiTaskWindows` (derive actual windows instead of
+  unconditional Browser/Terminal/Files), `localAiCopy.ts`, `local.css`/`d.css`; remove or
+  rewrite obsolete Mission Control/more-menu expectations.
+- **Verification:** update vitest/jsdom tests and `gate-local.mjs`; run real-browser tests
+  ourselves: initial idle state has no session windows; MCP task brings real windows;
+  drag changes geometry (and persists while switching); close removes and Dock restores;
+  minimize/maximize; multiple windows focus/z-order; takeover/read-only; narrow viewport;
+  no console errors; attach screenshots under the evidence root. Build the page and verify
+  `scripts/build-web.sh --check` (or refresh the committed bundle per repo rules).
+- **Delivery:** implement and prove in the repo first; then prepare the next version
+  candidate with the page change. Do not mutate the running 2.2.1 binaries in place.
+
+Done when: the real-browser checks above pass with evidence; tests/gates are green; docs
+describe the new stage; no fake pre-created session windows or session-manager UI remain in
+the AI stage.
+
+### W3 — Data consolidation under the installation directory (next-version candidate)
+
+- Define layout: Windows device data under `<install>\data` (state, identity, token, group,
+  workspace, browser profile, record, logs, helper port/token, etc.); the helper's public
+  pointer stays reachable to the desktop shell with the right ACL. Linux hub evaluated for
+  the same rule (e.g. `/opt/summrise-hub/data` + systemd `ReadWritePaths`) or documented
+  OS-specific exception if a safe install-dir layout is not workable.
+- Change installer defaults/build, launcher data default/discovery, desktop helper path,
+  onboarding/access-card path display, settings/backups/update/uninstall behavior, ACL
+  protection, and the update candidate probe. Upgrade must never overwrite/delete data;
+  silent uninstall keeps data; interactive uninstall asks before deleting.
+- Automatic migration from the old `C:\ProgramData\Summrise` + `SummriseHelper` state:
+  stop service, backup, move/copy, verify, update service registration/launcher hints,
+  restart; idempotent; rollback on failure. Session/browser data preserved.
+- Tests: Windows lifecycle/installer tests where available (and Linux-side equivalence),
+  migration/rollback tests, ACL/read-only checks, uninstall/upgrade preservation. Update
+  docs/OPERATIONS and user-facing paths.
+
+Done when: tests prove install under one directory, upgrade and silent uninstall keep data,
+migration is verified with rollback recorded, and no product data remains scattered outside
+the chosen root (except documented OS-required pointers).
+
+### W4 — Unattended authorization (remove per-action manual dependency; next-version)
+
+- Write a short design addendum before coding: local operator "无人值守授权" on the target
+  local page; scope by tool/capability (start with terminal/files/runs/browser read or
+  exec actions as selected), source/client/task, expiry/TTL and optional max calls; default
+  off. AI cannot create/edit/approve/revoke its own grant. The target local page is the
+  only place to grant/revoke; pause/kill switch applies immediately; every auto-approved
+  call is audited and shown distinctly (`按授权自动执行` vs `等待确认`).
+- Enforce in the runtime/policy layer (not only UI): approvals resolved by a valid local
+  grant, decision path, audit records, task events; never let a remote group page or AI
+  door mint/change grants; keep destructive/ownership/token policy actions local.
+- Update page Access/policy UI, approval cards/status, MCP error/policy hints, copy and
+  tests (positive/negative: expired, wrong tool, wrong source, revoked, AI self-grant
+  refused). Run through the designed MCP path in W1.
+- Automate the remaining cutover/upgrade/health checks with preflight, verification and
+  automatic rollback; pages update live through events (no manual refresh).
+
+Done when: with a local grant, routine operations complete without per-call approval
+through MCP+page; without it the existing local-approval behavior is unchanged; negative
+tests and audit evidence pass; docs record the security model.
+
+### W5 — Integration, verification, release candidate, cleanup
+
+- Rebuild affected artifacts (page → embedded, binaries for candidate), run the full
+  relevant gates: Rust workspace tests/clippy, page typecheck/vitest/build-web check,
+  `gate-local` real-browser gate (and the real joined-group browser run where applicable),
+  Windows lifecycle CI-equivalent where boots are available; rerun integration via our MCP.
+- Update docs/RELEASE/acceptance/status with evidence paths and honest residuals; commit in
+  logical units only after each unit's checks pass. Prepare/roll out the next canary only
+  after verification and with rollback; leave 2.2.1 as rollback until then.
+- Clean up: stop the old cutover HTTP server, remove askpass, unregister cutover scheduled
+  tasks, close stale sessions/tabs/processes; keep evidence and rollback archives.
+
+Done when: verification matrix is attached, docs match reality, commits are pushed/landed
+as agreed, and residual risks/blockers are listed.
+
+## 4. Verification matrix (to fill with evidence)
+
+| ID | Check | Method | Status |
+|---|---|---|---|
+| W1-1 | Hub hostless group status + fleet online 3/3 after restart | own API + page | pending |
+| W1-2 | 84T/9VH hostless status + sync after hub up | MCP/device API + page | pending |
+| W1-3 | Hostless MCP harness: initialize/tools/list/task/observe/approval | designed MCP path | pending |
+| W2-1 | Idle desktop has no fake session windows, clear next action | real browser + screenshot | pending |
+| W2-2 | Windows drag freely and stay clamped; focus/z-order | real browser pointer drag + assertions | pending |
+| W2-3 | Close hides, Dock restores; minimize/maximize work | real browser clicks | pending |
+| W2-4 | Real AI task opens only real session windows; terminal shows live output | MCP-driven task + browser | pending |
+| W2-5 | No `Sessions on this machine`/`New session` in AI stage | DOM assertions + screenshot | pending |
+| W2-6 | Page tests/typecheck/build-web/gate-local green | commands + logs | pending |
+| W3-1 | Data under install dir; upgrade/silent uninstall preserve data; ACL | Windows lifecycle/tests | pending |
+| W3-2 | Old ProgramData migration + rollback | migration test/run | pending |
+| W4-1 | Local standing grant allows routine MCP actions without click | MCP + page | pending |
+| W4-2 | AI cannot self-grant/edit; expired/wrong scope revoked refused; audit | negative tests | pending |
+| W5-1 | Gates + docs/acceptance/RELEASE truthful; cleanup done | command logs/evidence | pending |
+
+## 5. Invariants and constraints
+
+- No login, operator token, cookie, public console origin, or old hub-entry route is
+  resurrected. The local page stays loopback + same-origin; group admin is local group state.
+- AI tokens never grant page admin; AI cannot self-approve or self-grant. Approvals and the
+  new unattended grant are decided on the target machine's local page only.
+- Events/connections stay first-class; no polling/heartbeat, no manual refresh requirement.
+- Keep product/brand rules and Chinese Option D page vocabulary; repo docs/commits English;
+  talk to the operator in Chinese.
+- Do not hot-edit the running 2.2.1 cutover state/topology without backups. Product changes
+  (data layout, unattended policy, UI redesign beyond verified emergency fixes) land on the
+  next verified candidate with rollback.
+- Test through the designed MCP surfaces and report MCP + page evidence; do not treat a
+  passing HTTP smoke or a single browser screenshot as proof of the full flow.
+
+## 6. Working artifacts
+
+- Hostless cutover evidence and rollback material:
+  `/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`
+- New evidence: `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`
+- Page source: `device/console-page/web/src/local/`; gates: `device/console-page/web/scripts/gate-local.mjs`;
+  design/contract: `docs/design/2026-12-18-mcp-api.md`, `docs/PRODUCT.md`, `docs/RELEASE.md`,
+  `docs/design/2026-12-19-final-ui-mcp-acceptance.md`.
+- Temporary items from the flag day to remove at cleanup: background cutover HTTP server on
+  port 8765, `/tmp/.askpass-lead`, Windows scheduled task `SummriseHostlessCutover`,
+  cutover agent scripts, old harness MCP sessions/tabs, obsolete topology services.
