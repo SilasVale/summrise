@@ -363,7 +363,7 @@ fn json_of(result: &CallToolResult) -> Value {
 
 /// Every machine call needs working context; the Task API is the AI client's language, so the
 /// client begins a task and the following bare calls ride the connection's current task.
-async fn begin_task(client: &RunningService<RoleClient, ()>) {
+async fn begin_task(client: &RunningService<RoleClient, ()>) -> String {
     let result = call(
         client,
         "task.begin",
@@ -376,6 +376,10 @@ async fn begin_task(client: &RunningService<RoleClient, ()>) {
         "a task begins: {}",
         text_of(&result)
     );
+    json_of(&result)["task_id"]
+        .as_str()
+        .expect("task.begin answers a task id")
+        .to_owned()
 }
 
 /// Accept one long `wait: false` run and return its id. The accepted answer is checked here so
@@ -857,13 +861,30 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
     let fixture = Fixture::new("runs-exit-worker-limit-refusal");
     let mut device = fixture.start("device");
     let mut client = device.connect().await;
-    begin_task(&client).await;
+    let mut task_id = begin_task(&client).await;
 
     // The production registry cap is 64 live `wait: false` workers. Pin every slot with a run
-    // that cannot finish during this test; no test-only knob is added to the device.
-    for _ in 0..MAX_WORKERS {
+    // that cannot finish during this test; no test-only knob is added to the device. A task may
+    // attribute at most 32 sessions, so rotate to a fresh task every 16 runs.
+    for i in 0..MAX_WORKERS {
+        if i > 0 && i % 16 == 0 {
+            let ended = call(
+                &client,
+                "task.end",
+                json!({ "task_id": &task_id, "outcome": "completed" }),
+            )
+            .await;
+            assert_eq!(
+                ended.is_error,
+                Some(false),
+                "a full task ends cleanly: {}",
+                text_of(&ended)
+            );
+            task_id = begin_task(&client).await;
+        }
         accept_long(&client, 300).await;
     }
+    let _ = task_id;
     let before = pending_lines(&fixture.data());
 
     let marker = "SUMMRISE_EXIT_T7_WORKER_LIMIT_4C1D";

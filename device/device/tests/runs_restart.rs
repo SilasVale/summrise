@@ -256,7 +256,7 @@ async fn answer(
 }
 
 /// Begin a task; the following bare calls ride the connection's current task.
-async fn begin_task(client: &RunningService<RoleClient, ()>) {
+async fn begin_task(client: &RunningService<RoleClient, ()>) -> String {
     let begun = call(
         client,
         "task.begin",
@@ -268,6 +268,11 @@ async fn begin_task(client: &RunningService<RoleClient, ()>) {
         Some(false),
         "task.begin answered: {begun:?}"
     );
+    let begun: Value = serde_json::from_str(text_of(&begun)).expect("task.begin answers JSON");
+    begun["task_id"]
+        .as_str()
+        .expect("task.begin answers a task id")
+        .to_owned()
 }
 
 /// `files.read` returns raw bytes as text, not a JSON document.
@@ -501,7 +506,7 @@ async fn an_evicted_key_is_no_longer_replayed() {
     let http = reqwest::Client::new();
     device.wait_healthy(&http).await;
     let client = device.connect().await;
-    begin_task(&client).await;
+    let mut task_id = begin_task(&client).await;
 
     // The first keyed accept is the oldest row, the one a >512 fill will evict.
     let oldest = answer(
@@ -533,8 +538,24 @@ async fn an_evicted_key_is_no_longer_replayed() {
         .expect("a key digest")
         .to_owned();
 
-    // Fill past the 512-row bound with distinct keys.
+    // Fill past the 512-row bound with distinct keys. A task may attribute at most 32
+    // sessions, so rotate to a fresh task every 16 runs.
     for i in 0..512 {
+        if i > 0 && i % 16 == 0 {
+            let ended = call(
+                &client,
+                "task.end",
+                json!({ "task_id": &task_id, "outcome": "completed" }),
+            )
+            .await;
+            assert_eq!(
+                ended.is_error,
+                Some(false),
+                "a full task ends cleanly: {}",
+                text_of(&ended)
+            );
+            task_id = begin_task(&client).await;
+        }
         let key = format!("evict-{i}");
         let accepted = answer(
             &client,
@@ -588,5 +609,6 @@ async fn an_evicted_key_is_no_longer_replayed() {
         "the fresh run has a different id from the evicted one"
     );
 
+    let _ = task_id;
     client.cancel().await.expect("the client closes cleanly");
 }
