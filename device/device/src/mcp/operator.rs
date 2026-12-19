@@ -372,6 +372,70 @@ impl DeviceServer {
                 }
             }
         }
+        // Race guard (takeover/end): a work call can resolve its task scope before the operator
+        // pauses or takes over the task and register only after `cancel_task`/`drain_task` ran.
+        // Re-read the live task here — after registration, before authorization/approval/dispatch
+        // — so such a call is refused instead of running under a paused or handed-over task.
+        if !name.starts_with("task.") {
+            if let Some(task) = audit
+                .task_id
+                .as_ref()
+                .or_else(|| resolution.task.as_ref().map(|task| &task.id))
+                .and_then(|id| self.txns.task(id))
+            {
+                if task.state.is_ended() {
+                    return Err(self
+                        .refuse_gate(
+                            audit,
+                            resolution,
+                            subject,
+                            "deny",
+                            "task_ended",
+                            &format!(
+                                "the task is {}; begin a new task with `task.begin`",
+                                task.state.as_str()
+                            ),
+                            "task_ended",
+                            json!({ "task_id": task.id.as_str(), "state": task.state.as_str(), "retryable": false }),
+                        )
+                        .await);
+                }
+                if task.state == TaskState::HandedOver {
+                    return Err(self
+                        .refuse_gate(
+                            audit,
+                            resolution,
+                            subject,
+                            "deny",
+                            "task_handed_over",
+                            "the operator took this task over; the AI cannot act on it",
+                            "handed_over",
+                            json!({ "task_id": task.id.as_str(), "state": "handed_over", "retryable": false }),
+                        )
+                        .await);
+                }
+                if task.paused {
+                    return Err(self
+                        .refuse_gate(
+                            audit,
+                            resolution,
+                            subject,
+                            "deny",
+                            "task_paused",
+                            "the operator paused this task; it accepts calls again after the operator resumes it",
+                            "task_paused",
+                            json!({
+                                "task_id": task.id.as_str(),
+                                "state": "running",
+                                "scope": "task",
+                                "retryable": true,
+                                "retry_after_ms": 1000,
+                            }),
+                        )
+                        .await);
+                }
+            }
+        }
         if self.operator.control.is_operator_paused() {
             return Err(self
                 .refuse_gate(
