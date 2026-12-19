@@ -9,6 +9,15 @@ fn the_device_is_installed_supervised_repaired_and_updated() {
     let mut fixture = Fixture::new("lifecycle");
     fixture.prepare_baseline();
     let baseline_sha = fixture.baseline_sha.clone();
+    // The lifecycle round trips below exercise the installed app's Task/MCP surfaces with no
+    // operator sitting at the page. Seed the empty confirmation policy so the default ask tools
+    // (`files.write`, `files.mkdir`, `terminal.write`) run without an approval decision; the
+    // policy mechanism itself is exercised by the runtime gates, not by this install lane.
+    fs::write(
+        fixture.data.join("approval-policy.json"),
+        r#"{"v":1,"revision":1,"updated_at_ms":1,"default":{"ask_tools":[],"browser_actions":"allow"},"clients":{}}"#,
+    )
+    .expect("seed the empty confirmation policy");
 
     // 1. A verified install starts from `baseline\current` (F2), and health reports the release
     //    version the supervisor passed on the child's argv (F4/F6), twice in a row.
@@ -48,8 +57,8 @@ fn the_device_is_installed_supervised_repaired_and_updated() {
     );
     assert_eq!(state.service.pid, pid, "the document names the live pid");
 
-    // 3. The MCP surface through the installed app: rmcp's own client lists the registry's tools
-    //    and round-trips one file, and the server's audit file records exactly those two calls.
+    // 3. The MCP surface through the installed app: rmcp's own client lists the default core
+    //    profile and round-trips one file, and the server's audit file records exactly those calls.
     //    Keyed and elevated-free: no service is started for this.
     mcp_files_round_trip(&fixture);
 

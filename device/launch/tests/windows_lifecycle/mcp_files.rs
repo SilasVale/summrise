@@ -3,11 +3,11 @@
 use super::*;
 
 /// Drive the installed app's `/mcp` endpoint the way a product client does: rmcp's streamable-HTTP
-/// client with the install token as its bearer, one `tools/list`, one `files.mkdir` and one
-/// `files.write` + `files.read`.
+/// client with the install token as its bearer, one `tools/list` and one Task-API round trip
+/// (`task.begin`, `files.mkdir`, `files.write`, `files.read`).
 ///
 /// The fixture deletes nothing and creates no files tree: a fresh data directory is the point. The
-/// audit file is asserted from the server's side as six lines — a begin and an end per call, paired
+/// audit file is asserted from the server's side as eight lines — a begin and an end per call, paired
 /// by id — so the write is the record of a call that went through `authorize`, not a test shortcut.
 pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
     let workspace = fixture.data.join("workspace");
@@ -37,41 +37,79 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
             .await
             .expect("rmcp's client completes the MCP handshake with the installed app");
 
+        // `/mcp` with the install token is an AI door: it advertises the default core profile in
+        // registry order, not the whole registry — no internal `txn.*`/`browser.cast`, and no
+        // full-only management tools.
         let tools = client.list_all_tools().await.expect("tools/list answers");
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-        let registry: Vec<&str> = summrise_core::registry::CAPABILITIES
-            .iter()
-            .flat_map(|capability| capability.tools)
-            .map(|tool| tool.name)
-            .collect();
+        let expected: Vec<&str> = vec![
+            "files.read",
+            "files.write",
+            "files.mkdir",
+            "files.list",
+            "memory.append",
+            "memory.update",
+            "memory.delete",
+            "memory.search",
+            "memory.list",
+            "memory.export",
+            "terminal.create",
+            "terminal.write",
+            "terminal.read",
+            "terminal.resize",
+            "terminal.close",
+            "terminal.list",
+            "terminal.goal",
+            "terminal.screen",
+            "browser.list",
+            "browser.open",
+            "browser.navigate",
+            "browser.eval",
+            "browser.click",
+            "browser.type",
+            "browser.screenshot",
+            "browser.close",
+            "runs.exec",
+            "runs.list",
+            "runs.get",
+            "runs.status",
+            "host.facts",
+            "screen.capture",
+            "state.get",
+            "task.begin",
+            "task.update",
+            "task.end",
+            "task.status",
+            "task.list",
+        ];
         assert_eq!(
-            names, registry,
-            "the installed app advertises the registry's tools"
+            names, expected,
+            "the installed app advertises the default core AI profile"
         );
 
-        // Every machine call needs a working transaction. The direct `/mcp` door is `install`,
-        // which has no device-scope slot, so the client begins one and names it on each call.
+        // Every machine call needs working context: the Task API is the AI client's language. The
+        // client begins its task and the following bare calls ride its current task; `txn` is
+        // internal machinery and is never named by an AI caller.
         let begun = client
             .call_tool(
-                CallToolRequestParams::new("txn.begin")
-                    .with_arguments(call_arguments(json!({ "purpose": "the files round trip" }))),
+                CallToolRequestParams::new("task.begin")
+                    .with_arguments(call_arguments(json!({ "title": "the files round trip" }))),
             )
             .await
-            .expect("txn.begin is answered");
-        assert_eq!(begun.is_error, Some(false), "txn.begin opened: {begun:?}");
-        let txn = tool_json(&begun)["txn"]
-            .as_str()
-            .expect("a txn id")
-            .to_owned();
+            .expect("task.begin is answered");
+        assert_eq!(begun.is_error, Some(false), "task.begin opened: {begun:?}");
+        let begun = tool_json(&begun);
+        assert!(
+            begun["task_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("task-")),
+            "task.begin answers a task id: {begun}"
+        );
 
         let made = client
             .call_tool(
-                CallToolRequestParams::new("files.mkdir").with_arguments(
-                    json!({ "path": "notes", "txn": txn })
-                        .as_object()
-                        .expect("the mkdir arguments are an object")
-                        .clone(),
-                ),
+                CallToolRequestParams::new("files.mkdir")
+                    .with_arguments(call_arguments(json!({ "path": "notes" }))),
             )
             .await
             .expect("files.mkdir is answered");
@@ -86,17 +124,13 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
         );
 
         let content = "written through MCP on Windows";
-        let written = client
-            .call_tool(
-                CallToolRequestParams::new("files.write").with_arguments(
-                    json!({ "path": "notes/lane.txt", "content": content, "txn": txn })
-                        .as_object()
-                        .expect("the write arguments are an object")
-                        .clone(),
-                ),
-            )
-            .await
-            .expect("files.write is answered");
+        let written =
+            client
+                .call_tool(CallToolRequestParams::new("files.write").with_arguments(
+                    call_arguments(json!({ "path": "notes/lane.txt", "content": content })),
+                ))
+                .await
+                .expect("files.write is answered");
         assert_eq!(
             written.is_error,
             Some(false),
@@ -105,12 +139,8 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
 
         let read = client
             .call_tool(
-                CallToolRequestParams::new("files.read").with_arguments(
-                    json!({ "path": "notes/lane.txt", "txn": txn })
-                        .as_object()
-                        .expect("the read arguments are an object")
-                        .clone(),
-                ),
+                CallToolRequestParams::new("files.read")
+                    .with_arguments(call_arguments(json!({ "path": "notes/lane.txt" }))),
             )
             .await
             .expect("files.read is answered");
@@ -133,7 +163,7 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
     });
 
     // Two lines per call: the `begin` line is written before the capability runs, the `end` line
-    // after it. Four calls (txn.begin, mkdir, write, read) leave eight lines whose ids pair in call
+    // after it. Four calls (task.begin, mkdir, write, read) leave eight lines whose ids pair in call
     // order.
     let audit = fs::read_to_string(fixture.data.join("events.jsonl"))
         .expect("the MCP calls appended to the audit file");
@@ -145,7 +175,7 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
     for (pair, tool) in
         lines
             .chunks(2)
-            .zip(["txn.begin", "files.mkdir", "files.write", "files.read"])
+            .zip(["task.begin", "files.mkdir", "files.write", "files.read"])
     {
         let (begin, end) = (&pair[0], &pair[1]);
         assert_eq!(begin["event"], "begin", "{lines:?}");

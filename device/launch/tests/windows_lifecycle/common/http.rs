@@ -29,6 +29,40 @@ pub(crate) fn http_get(
         .write_all(request.as_bytes())
         .map_err(|error| format!("write the request: {error}"))?;
 
+    read_response(&mut stream)
+}
+
+/// `POST <path>` with a JSON body on loopback, returning `(status, body)`. `Origin` is the local
+/// page's same-origin proof for its `/api/local/...` routes. `Connection: close` keeps the read
+/// simple like [`http_get`].
+pub(crate) fn http_post_json(
+    port: u16,
+    path: &str,
+    origin: &str,
+    body: &str,
+) -> Result<(u16, String), String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .map_err(|error| format!("connect 127.0.0.1:{port}: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("set the read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("set the write timeout: {error}"))?;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| format!("write the request: {error}"))?;
+    read_response(&mut stream)
+}
+
+/// Read one HTTP/1.1 response whose body is length-delimited or closed at EOF.
+fn read_response(stream: &mut TcpStream) -> Result<(u16, String), String> {
     let mut raw = Vec::new();
     stream
         .read_to_end(&mut raw)

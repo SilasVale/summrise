@@ -118,6 +118,25 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
             .await
             .expect("rmcp's client completes the MCP handshake with the installed app");
 
+        // Every machine call needs working context: the Task API is the AI client's language. The
+        // client begins its task here; the session it creates and every following bare call ride
+        // that current task. `txn` is internal machinery and is never named by an AI caller.
+        let begun = client
+            .call_tool(
+                CallToolRequestParams::new("task.begin")
+                    .with_arguments(call_arguments(json!({ "title": "the ConPTY round trip" }))),
+            )
+            .await
+            .expect("task.begin is answered");
+        assert_eq!(begun.is_error, Some(false), "task.begin opened: {begun:?}");
+        let begun = tool_json(&begun);
+        assert!(
+            begun["task_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("task-")),
+            "task.begin answers a task id: {begun}"
+        );
+
         let created = client
             .call_tool(
                 CallToolRequestParams::new("terminal.create").with_arguments(call_arguments(
@@ -146,22 +165,6 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
             created["shell"].as_str(),
             Some(shell.as_str()),
             "the create reports the program it started: {created}"
-        );
-
-        // A session-bound transaction for the rest of the round trip: write, read, resize and close
-        // inherit it from the id their arguments name.
-        let begun = client
-            .call_tool(
-                CallToolRequestParams::new("txn.begin").with_arguments(call_arguments(
-                    json!({ "session": id, "purpose": "the ConPTY round trip" }),
-                )),
-            )
-            .await
-            .expect("txn.begin is answered");
-        assert_eq!(
-            begun.is_error,
-            Some(false),
-            "the session's transaction opened: {begun:?}"
         );
 
         // `create` writes the row before it returns, so a reader of the state document must see it
@@ -287,10 +290,9 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
             "the closed session is gone from state.sessions: {remaining:?}"
         );
 
-        // The id is not reused. Closing the session aborts its session-bound transaction, so the
-        // machine-call gate refuses this read with `txn_required` before the capability's typed
-        // unknown-session check can run. Either refusal is the tool error that proves the closed,
-        // unusable session cannot be read — never a successful empty read.
+        // The id is not reused. The task is still current, so the capability's typed unknown-session
+        // refusal is the tool error that proves the closed, unusable session cannot be read — never
+        // a successful empty read.
         let refused = client
             .call_tool(
                 CallToolRequestParams::new("terminal.read")
@@ -305,7 +307,7 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
         );
         let refusal = tool_text(&refused);
         assert!(
-            refusal.contains("txn_required")
+            refusal.contains("task_required")
                 || (refusal.contains(&id) && refusal.contains("closed")),
             "the closed session's read is refused by the gate or the capability: {refusal:?}"
         );
@@ -316,7 +318,7 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
             .expect("the MCP client closes cleanly");
     });
 
-    // Two lines per call. The section's own lines must include the create and close pairs (the
+    // Two lines per call. The section's own lines must include the task and create/close pairs (the
     // write and resize pairs too); the refused read is the one end line carrying an error kind.
     let lines = audit_lines(&fixture.data.join("events.jsonl"));
     let added = lines.get(audited_before..).unwrap_or_else(|| {
@@ -326,6 +328,7 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
         )
     });
     for tool in [
+        "task.begin",
         "terminal.create",
         "terminal.write",
         "terminal.resize",
@@ -336,7 +339,7 @@ pub(crate) fn mcp_conpty_round_trip(fixture: &Fixture) {
     assert!(
         added.iter().any(|line| line["event"] == "end"
             && line["ok"] == false
-            && (line["error_kind"] == "txn_required" || line["error_kind"] == "refused")),
+            && (line["error_kind"] == "task_required" || line["error_kind"] == "refused")),
         "the refused read is audited as a gate or capability refusal: {added:?}"
     );
 }

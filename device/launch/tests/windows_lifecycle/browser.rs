@@ -132,7 +132,9 @@ fn listed_pages(targets: &Value) -> Vec<&Value> {
 
 /// Drive the browser capability through the installed app's `/mcp`: start the real Chrome, list its
 /// single page, open a `data:` document, read its title back, navigate it to `about:blank` and read
-/// `location.href`, capture a PNG, close the tab, and shut the browser down.
+/// `location.href`, capture a PNG, close the tab, and shut the browser down. The lane opts the
+/// install credential into the full profile for `browser.shutdown` (full-only management); the
+/// browser verbs themselves ride the Task API.
 ///
 /// The process check is the lane's because no MCP verb exposes the pid (see
 /// [`chrome_processes_naming`]). It runs before `shutdown` to prove it can see the browser, and
@@ -160,26 +162,44 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
             .await
             .expect("rmcp's client completes the MCP handshake with the installed app");
 
-        // Every browser verb except `list` is a `Required` machine call, so the fixture begins one
-        // device-scope transaction and names it on each: `browser.open` creates a page, which is a
-        // side effect the record must be able to answer for. `browser.list` is exempt.
+        // `browser.shutdown` is full-only management and is never advertised on the default core
+        // profile. Opt the install credential into `full` through the local page's same-origin
+        // Access route so this lane can stop the browser it started; `txn.*` and `browser.cast`
+        // stay hidden and refused in both profiles.
+        let origin = format!("http://127.0.0.1:{}", fixture.port);
+        let (status, body) = http_post_json(
+            fixture.port,
+            "/api/local/clients/profile",
+            &origin,
+            &json!({ "client_key": "install", "profile": "full" }).to_string(),
+        )
+        .expect("POST /api/local/clients/profile answers");
+        assert_eq!(status, 200, "opt the install credential into full: {body}");
+        let switched: Value = serde_json::from_str(&body).expect("the profile switch is JSON");
+        assert_eq!(
+            switched,
+            json!({ "client_key": "install", "tools_profile": "full" }),
+            "the profile switch answers the pinned shape"
+        );
+
+        // Every machine call needs working context: the Task API is the AI client's language. The
+        // client begins its task and the following bare calls ride its current task; `txn` is
+        // internal machinery and is never named by an AI caller.
         let begun = client
             .call_tool(
-                CallToolRequestParams::new("txn.begin").with_arguments(call_arguments(
-                    json!({ "purpose": "the browser round trip" }),
-                )),
+                CallToolRequestParams::new("task.begin")
+                    .with_arguments(call_arguments(json!({ "title": "the browser round trip" }))),
             )
             .await
-            .expect("txn.begin is answered");
-        assert_eq!(
-            begun.is_error,
-            Some(false),
-            "the browser txn opened: {begun:?}"
+            .expect("task.begin is answered");
+        assert_eq!(begun.is_error, Some(false), "task.begin opened: {begun:?}");
+        let begun = tool_json(&begun);
+        assert!(
+            begun["task_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("task-")),
+            "task.begin answers a task id: {begun}"
         );
-        let txn = tool_json(&begun)["txn"]
-            .as_str()
-            .expect("a txn id")
-            .to_owned();
 
         // A fresh headless Chrome has one page target. Chrome may also list component background
         // pages; those are not tabs and the tab count ignores them.
@@ -209,7 +229,7 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         let opened = client
             .call_tool(
                 CallToolRequestParams::new("browser.open")
-                    .with_arguments(call_arguments(json!({ "url": url, "txn": txn }))),
+                    .with_arguments(call_arguments(json!({ "url": url }))),
             )
             .await
             .expect("browser.open is answered");
@@ -260,7 +280,6 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
                 CallToolRequestParams::new("browser.eval").with_arguments(call_arguments(json!({
                     "target": target,
                     "expression": "document.title",
-                    "txn": txn,
                 }))),
             )
             .await
@@ -281,7 +300,7 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         let navigated = client
             .call_tool(
                 CallToolRequestParams::new("browser.navigate").with_arguments(call_arguments(
-                    json!({ "target": target, "url": "about:blank", "txn": txn }),
+                    json!({ "target": target, "url": "about:blank" }),
                 )),
             )
             .await
@@ -304,7 +323,6 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
                 CallToolRequestParams::new("browser.eval").with_arguments(call_arguments(json!({
                     "target": target,
                     "expression": "location.href",
-                    "txn": txn,
                 }))),
             )
             .await
@@ -324,7 +342,7 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         let captured = client
             .call_tool(
                 CallToolRequestParams::new("browser.screenshot")
-                    .with_arguments(call_arguments(json!({ "target": target, "txn": txn }))),
+                    .with_arguments(call_arguments(json!({ "target": target }))),
             )
             .await
             .expect("browser.screenshot is answered");
@@ -353,7 +371,7 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         let closed = client
             .call_tool(
                 CallToolRequestParams::new("browser.close")
-                    .with_arguments(call_arguments(json!({ "target": target, "txn": txn }))),
+                    .with_arguments(call_arguments(json!({ "target": target }))),
             )
             .await
             .expect("browser.close is answered");
@@ -406,7 +424,7 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         let stopped = client
             .call_tool(
                 CallToolRequestParams::new("browser.shutdown")
-                    .with_arguments(call_arguments(json!({ "txn": txn }))),
+                    .with_arguments(call_arguments(json!({}))),
             )
             .await
             .expect("browser.shutdown is answered");
@@ -419,20 +437,6 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
             tool_json(&stopped)["stopped"],
             true,
             "shutdown reports it stopped a running browser"
-        );
-
-        // The fixture ends the unit it declared; the commit is the declaration, not a side effect.
-        let committed = client
-            .call_tool(
-                CallToolRequestParams::new("txn.commit")
-                    .with_arguments(call_arguments(json!({ "txn": txn }))),
-            )
-            .await
-            .expect("txn.commit is answered");
-        assert_eq!(
-            committed.is_error,
-            Some(false),
-            "the browser txn committed: {committed:?}"
         );
 
         client
@@ -458,7 +462,7 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         )
     });
     for tool in [
-        "txn.begin",
+        "task.begin",
         "browser.list",
         "browser.open",
         "browser.eval",
@@ -466,7 +470,6 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
         "browser.screenshot",
         "browser.close",
         "browser.shutdown",
-        "txn.commit",
     ] {
         assert_audited(added, tool);
     }
