@@ -842,7 +842,7 @@ export type AiCallView = {
   call: AiCall;
   trace: string;
   state: AiCallState;
-  /** Pure title: server-provided action title when present, else `aiCallTitle(tool, args_summary)`. */
+  /** Pure title: a server title that is already Chinese, else `aiCallTitle(tool, args_summary)`. */
   title: string;
   tool: string;
   meta: string;
@@ -885,7 +885,7 @@ export type AiTaskViewOptions = {
 };
 
 function callViewOf(call: AiCall, state: AiCallState, nowMs: number): AiCallView {
-  const title = call.title !== null && call.title !== "" ? call.title : aiCallTitle(call.tool, call.argsSummary);
+  const title = callViewTitle(call);
   const durationMs = call.ms ?? (state === "done" || state === "failed" || state === "denied" || state === "refused" || state === "cancelled" || state === "expired" ? call.ms : null);
   const elapsedMs = state === "running" && call.startedAtMs !== null ? Math.max(0, nowMs - call.startedAtMs) : null;
   const refusal = state === "refused" && call.reason !== null ? AI_COPY.refusal[call.reason] ?? call.reason : null;
@@ -902,6 +902,16 @@ function callViewOf(call: AiCall, state: AiCallState, nowMs: number): AiCallView
     elapsedMs,
     approvalId: call.approvalId
   };
+}
+
+/** Server action titles are English from the real runtime (`Start task`, `Open local terminal`);
+ * the Option D workbench keeps its Chinese chrome, so only an already-Chinese server title wins. */
+const CJK_TITLE = /[\u3400-\u9fff]/;
+function callViewTitle(call: AiCall): string {
+  const server = call.title ?? "";
+  if (server !== "" && CJK_TITLE.test(server)) return server;
+  const derived = aiCallTitle(call.tool, call.argsSummary);
+  return derived !== "" ? derived : server;
 }
 
 function stepStateOf(calls: readonly AiCallView[]): AiStepState {

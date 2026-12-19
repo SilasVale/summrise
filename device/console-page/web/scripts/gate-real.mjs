@@ -7,17 +7,21 @@
 // waits for a real approval, pauses/resumes, takes over/hands back and ends it. Leg `access`
 // then opens the real Access sheet against `/api/local/clients`, `/api/local/clients/profile`
 // and `/api/local/approvals/policy`, checking the audit rows the device writes to
-// `<data>/events.jsonl`.
+// `<data>/events.jsonl`. Leg `c1` exercises the page's own MCP door (a page transaction, not the
+// AI door): Files reads and saves a file over 64 KiB through the legacy Files page, and the
+// handed-over Browser pane opens a local page and renders its screenshot; the Screen page is
+// checked too and reports honestly when this host has no signed-in desktop helper.
 //
 // Unlike gate-local.mjs there is no in-process fixture: every response and SSE stream comes
 // from the device binary under test. It needs a built binary:
 //
-//   node scripts/gate-real.mjs --device-bin /path/to/summrise-device [--only local,access]
+//   node scripts/gate-real.mjs --device-bin /path/to/summrise-device [--only local,access,c1]
 //        [--evidence DIR] [--keep]
 import { chromium } from '../../../../tools/playwright/node_modules/playwright-core/index.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,6 +48,14 @@ function findChromium() {
     }
   } catch { /* no cache */ }
   return candidates.find((candidate) => existsSync(candidate)) || chromium.executablePath();
+}
+function chromeForDevice() {
+  if (process.env.SUMMRISE_CHROME && existsSync(process.env.SUMMRISE_CHROME)) return process.env.SUMMRISE_CHROME;
+  try {
+    return findChromium();
+  } catch {
+    return null;
+  }
 }
 
 function assert(condition, message) {
@@ -79,7 +91,7 @@ function freePort() {
 }
 
 // ── Real device process ───────────────────────────────────────────────────────────────────────
-async function bootDevice(binary, workRoot) {
+async function bootDevice(binary, workRoot, env = {}) {
   const dir = mkdtempSync(path.join(workRoot, 'device-'));
   const install = path.join(dir, 'install');
   const data = path.join(dir, 'data');
@@ -89,7 +101,7 @@ async function bootDevice(binary, workRoot) {
   const port = await freePort();
   const logPath = path.join(dir, 'device.log');
   const logFd = await import('node:fs').then((m) => m.openSync(logPath, 'w'));
-  const child = spawn(binary, ['--install', install, '--data', data, '--port', String(port)], { stdio: ['ignore', logFd, logFd] });
+  const child = spawn(binary, ['--install', install, '--data', data, '--port', String(port)], { stdio: ['ignore', logFd, logFd], env: { ...process.env, ...env } });
   let exited = null;
   child.once('exit', (code, signal) => { exited = { code, signal }; });
   const base = `http://127.0.0.1:${port}`;
@@ -247,6 +259,10 @@ async function runLocalLeg(browser, device, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-task-chip]').innerText()).includes(TITLE), { label: 'new real task auto-selected on the open page' });
     await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText()).includes('AI 正在操作'), { label: 'live chip AI 正在操作' });
     await waitFor(async () => (await page.locator('[data-lf-ops]').innerText()).includes('打开 checkout 页面'), { label: 'plan steps from task.begin' });
+    // The real runtime titles an unbound call in English (`Start task`); the Chinese workbench
+    // derives the title from its own grammar when the server title has no Chinese.
+    await waitFor(async () => (await page.locator('[data-lf-ops]').innerText()).includes('开始任务'), { label: 'unbound task.begin call shows 开始任务' });
+    assert(!(await page.locator('[data-lf-ops]').innerText()).includes('Start task'), 'real English Start task title is not shown');
 
     // A plan-bound terminal session (plan_step 0) opens the real observation stream.
     const term = await mcp.call('terminal.create', { kind: 'pty', cols: 100, rows: 24, goal: 'real page observation' }, { meta: metaOf(taskId, 0) });
@@ -338,15 +354,42 @@ async function runLocalLeg(browser, device, evidenceDir) {
       await page.waitForTimeout(350);
     }
     await waitFor(async () => (await page.locator('[data-lf-cancel-call]').count()) === 0, { label: 'in-flight page reads settled before end' });
-    // A page-plane terminal.read long-poll (15 s wait) is not always ended by the operator cancel
-    // route even when it answers 200 cancelled; wait for the real operator snapshot to show no
-    // in-flight calls before ending (ending while one is in flight is a real 409 calls_in_flight).
-    const inFlightT0 = Date.now();
-    await waitFor(async () => {
+    // Reconcile against the real operator snapshot: a card the page marked 已取消 can still be a
+    // live read (or a read the page never listed). Cancel every trace the snapshot still names
+    // through the operator cancel route (the same route the page uses), then wait for the
+    // snapshot to drain; the operator's cancel-longpoll fix should end those reads promptly.
+    const listInFlight = async () => {
       const snapshot = await (await fetch(`${device.base}/api/local/operator`)).json();
-      return (snapshot.in_flight ?? []).length === 0;
-    }, { label: 'real in-flight calls drained before end', timeout: 22000 });
+      return (snapshot.in_flight ?? []).filter((entry) => typeof entry.trace === 'string' || typeof entry.call === 'string');
+    };
+    const inFlightT0 = Date.now();
+    const cancelLog = [];
+    let snapshotCanceled = 0;
+    const before = await listInFlight();
+    for (const entry of before) {
+      const trace = entry.trace ?? entry.call;
+      if (cancelLog.some((one) => one.trace === trace)) continue;
+      const answer = await fetch(`${device.base}/api/local/operator/calls/${encodeURIComponent(trace)}/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: device.base, referer: `${device.base}/` },
+        body: '{}'
+      });
+      const body = await answer.json().catch(() => null);
+      if (body?.cancelled === true) snapshotCanceled += 1;
+      cancelLog.push({ trace, tool: entry.tool ?? null, status: answer.status, cancelled: body?.cancelled ?? null });
+    }
+    let drainedMs = null;
+    for (;;) {
+      if ((await listInFlight()).length === 0) {
+        drainedMs = Date.now() - inFlightT0;
+        break;
+      }
+      if (Date.now() - inFlightT0 > 22000) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
     evidence.inFlightDrainedMs = Date.now() - inFlightT0;
+    evidence.operatorCancel = { snapshotBefore: before.length, canceled: snapshotCanceled, calls: cancelLog, drainedMs };
+    assert(drainedMs !== null, 'real in-flight calls drained before end');
 
     // End: the real end dialog completes the task.
     await page.locator('[data-lf-end-task]').first().click();
@@ -563,6 +606,148 @@ async function runAccessLeg(browser, device, evidenceDir) {
   }
 }
 
+// ── C1: the page's own MCP door (media/raw answers through a page transaction) ────────────────
+async function runC1Leg(browser, device, evidenceDir) {
+  const opened = await openPage(browser, device.base);
+  const { context, page, requests, consoleErrors, external } = opened;
+  const evidence = {};
+  const workspace = path.join(device.data, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  // A text file well over 64 KiB: a 64 KiB window or a shaped/MCP-block answer would lose its tail.
+  const bigContent =
+    'C1-HEAD-MARKER\n' +
+    Array.from({ length: 1800 }, (_, index) => `line ${String(index).padStart(5, '0')} ${'x'.repeat(60)}`).join('\n') +
+    '\nC1-TAIL-MARKER\n';
+  const bigBytes = Buffer.byteLength(bigContent, 'utf8');
+  assert(bigBytes > 65536, `C1 big file must exceed 64 KiB: ${bigBytes}`);
+  writeFileSync(path.join(workspace, 'c1-big.txt'), bigContent, 'utf8');
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head><title>C1 Browser Shot</title></head><body style="margin:0;background:#fff;font:28px sans-serif"><h1 style="color:#121214">C1-BROWSER-OK</h1><p>real page screenshot</p></body></html>');
+  });
+  try {
+    await page.goto(device.base + '/', { waitUntil: 'domcontentloaded' });
+    await waitFor(() => page.locator('[data-lf-onboarding]').isVisible(), { label: 'C1 onboarding card' });
+    await page.getByRole('button', { name: /仅使用本机/ }).click();
+    await waitFor(() => page.evaluate(() => document.querySelector('[data-lf-shell]')?.getAttribute('data-onboarding') === 'false'), { label: 'C1 onboarding done' });
+    await waitFor(() => page.evaluate(() => document.querySelector('[data-lf-shell]')?.getAttribute('data-group-state') === 'local'), { label: 'C1 local shell' });
+
+    // ── Files: read a >64 KiB file in full through the page transaction, then save it back ─────
+    await page.locator('[data-lf-window-tab="files"]').click();
+    const files = page.locator('[data-lf-embedded="files"]');
+    await waitFor(() => files.isVisible(), { label: 'real Files page mount' });
+    await waitFor(async () => (await files.innerText()).includes('c1-big.txt'), { label: 'real Files list shows c1-big.txt', timeout: 15000 });
+    await files.locator('button.files-name', { hasText: 'c1-big.txt' }).first().click();
+    await waitFor(() => page.locator('#files-editor').isVisible(), { label: 'real Files editor opens', timeout: 15000 });
+    await waitFor(async () => (await page.locator('#files-editor').inputValue()).length === bigContent.length, { label: 'real Files reads the >64 KiB file in full', timeout: 15000 });
+    const readText = await page.locator('#files-editor').inputValue();
+    assert(readText === bigContent, `editor holds the whole file: got ${readText.length}/${bigContent.length} chars`);
+    assert(!(await files.innerText()).includes('could not be opened'), 'no file-open error sentence on the Files page');
+    evidence.files = { bytes: bigBytes, editorChars: readText.length, readComplete: true, pageMcpPosts: countOf(requests, 'POST', '/api/local/mcp') };
+
+    const edited = bigContent.replace('C1-TAIL-MARKER', 'C1-SAVED-MARKER') + 'C1-APPENDED-BY-PAGE\n';
+    await page.locator('#files-editor').fill(edited);
+    await waitFor(async () => files.getByRole('button', { name: 'Save', exact: true }).isEnabled(), { label: 'Files Save enabled after edit' });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'real-c1-files-1600x896.png') });
+    await files.getByRole('button', { name: 'Save', exact: true }).click();
+    await waitFor(async () => (await files.innerText()).includes('Saved /c1-big.txt'), { label: 'real Files saved note', timeout: 15000 });
+    await waitFor(() => readFileSync(path.join(workspace, 'c1-big.txt'), 'utf8') === edited, { label: 'saved file equals the edited >64 KiB text', timeout: 8000 });
+    const saved = readFileSync(path.join(workspace, 'c1-big.txt'), 'utf8');
+    assertEqual(saved.length, Buffer.byteLength(edited, 'utf8'), 'saved byte length equals the full edited text');
+    assert(saved.startsWith('C1-HEAD-MARKER\n') && saved.includes('C1-SAVED-MARKER') && saved.endsWith('C1-APPENDED-BY-PAGE\n'), 'saved file keeps head, tail and appended marker');
+    evidence.files.savedChars = saved.length;
+    evidence.files.savedComplete = true;
+    evidence.files.pageMcpPostsAfterSave = countOf(requests, 'POST', '/api/local/mcp');
+
+    // ── Browser: takeover, open a real local page in the interactive BrowserPane, screenshot ───
+    const mcp = new McpClient(device.base);
+    await mcp.initialize();
+    const begin = await mcp.call('task.begin', { key: 'c1-page', title: 'C1 真机媒体验证', plan: ['打开本地页面并截图'] });
+    const taskId = JSON.parse(mcp.text(begin)).task_id;
+    evidence.taskId = taskId;
+    await waitFor(async () => (await page.locator('[data-lf-task-chip]').innerText()).includes('C1 真机媒体验证'), { label: 'C1 real task selected' });
+    // Takeover needs an open session to hand over; a pty session gives the real handover something
+    // to attach, and the observation window mounts alongside the interactive Browser pane.
+    const term = await mcp.call('terminal.create', { kind: 'pty', cols: 100, rows: 24, goal: 'C1 page' }, { meta: metaOf(taskId, 0) });
+    evidence.terminal = JSON.parse(mcp.text(term)).id;
+    await waitFor(async () => (await (await fetch(`${device.base}/api/local/tasks/${encodeURIComponent(taskId)}`)).json()).calls?.some((call) => call.tool === 'terminal.create' && call.state === 'completed'), { label: 'C1 terminal session opened' });
+    await page.waitForTimeout(500);
+    await page.locator('[data-lf-takeover]').click();
+    await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText()).includes('你已接手'), { label: 'C1 takeover 你已接手' });
+    await page.locator('[data-lf-window-tab="browser"]').click();
+    const pane = page.locator('[data-lf-interactive="browser"]');
+    await waitFor(() => pane.isVisible(), { label: 'interactive Browser pane mounted after takeover' });
+    await waitFor(() => pane.locator('#browser-address').isVisible(), { label: 'real BrowserPane address field' });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const browserPort = server.address().port;
+    const browserUrl = `http://127.0.0.1:${browserPort}/`;
+    const mcpBeforeBrowser = countOf(requests, 'POST', '/api/local/mcp');
+    await pane.locator('#browser-address').fill(browserUrl);
+    await pane.getByRole('button', { name: 'Open new tab', exact: true }).click();
+    await waitFor(() => pane.locator('img.browser-shot').isVisible(), { label: 'real browser screenshot image', timeout: 30000 });
+    await waitFor(async () => pane.locator('img.browser-shot').evaluate((img) => img.complete && img.naturalWidth > 0), { label: 'real browser screenshot decoded', timeout: 15000 });
+    const shot = await pane.locator('img.browser-shot').evaluate((img) => ({ srcPrefix: img.src.slice(0, 22), srcChars: img.src.length, width: img.naturalWidth, height: img.naturalHeight }));
+    assert(shot.srcPrefix.startsWith('data:image/png;base64,'), `browser screenshot is a data URL: ${shot.srcPrefix}`);
+    assert(shot.width > 0 && shot.height > 0, `browser screenshot decoded: ${shot.width}x${shot.height}`);
+    const paneText = await pane.innerText();
+    assert(!/Open failed|could not be taken|Navigate failed/.test(paneText), `no browser action error: ${paneText.slice(0, 200)}`);
+    evidence.browser = { url: browserUrl, shot, pageMcpPosts: countOf(requests, 'POST', '/api/local/mcp') - mcpBeforeBrowser };
+
+    // Refresh view asks for another real screenshot through the same page door.
+    const beforeRefresh = countOf(requests, 'POST', '/api/local/mcp');
+    await pane.getByRole('button', { name: 'Refresh view', exact: true }).click();
+    await waitFor(async () => countOf(requests, 'POST', '/api/local/mcp') > beforeRefresh, { label: 'Refresh view posts another page txn', timeout: 10000 });
+    await page.waitForTimeout(900);
+    await waitFor(async () => pane.locator('img.browser-shot').evaluate((img) => img.complete && img.naturalWidth > 0), { label: 'refreshed browser screenshot decoded', timeout: 15000 });
+    evidence.browser.refreshPosts = countOf(requests, 'POST', '/api/local/mcp') - beforeRefresh;
+    evidence.browser.refreshOk = true;
+    // Keep the captured remote page in frame for the evidence screenshot.
+    await pane.locator('img.browser-shot').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(evidenceDir, 'real-c1-browser-1600x896.png') });
+
+    // ── Screen: the real Screen page; on a host with no signed-in desktop helper it must state
+    // that honestly and disable the capture (a capture cannot succeed without a display).
+    await page.locator('[data-lf-rail-btn="more"]').click();
+    await waitFor(() => page.locator('[data-lf-more-menu]').isVisible(), { label: 'more menu open' });
+    await page.locator('[data-lf-more-window="screen"]').click();
+    const screen = page.locator('[data-lf-embedded="screen"]');
+    await waitFor(() => screen.isVisible(), { label: 'real Screen page mount' });
+    await waitFor(async () => (await screen.locator('button.screen-capture').count()) > 0, { label: 'Screen capture control present' });
+    await page.waitForTimeout(300);
+    const screenTextBefore = await screen.innerText();
+    const screenDisabled = await screen.locator('button.screen-capture').isDisabled();
+    const screenEvidence = { enabled: !screenDisabled, captured: false, note: screenTextBefore.replace(/\s+/g, ' ').slice(0, 300) };
+    if (!screenDisabled) {
+      await screen.locator('button.screen-capture').click();
+      await page.waitForTimeout(2500);
+      screenEvidence.captured = (await screen.locator('img.screen-shot').count()) > 0;
+      screenEvidence.note = (await screen.innerText()).replace(/\s+/g, ' ').slice(0, 300);
+      assert(screenEvidence.captured || /capture|helper|refus|failed|off/i.test(screenEvidence.note), `Screen page explains its capture state: ${screenEvidence.note}`);
+    } else {
+      assert(/Capture is off|helper/i.test(screenTextBefore), `Screen page states the helper reason when capture is disabled: ${screenTextBefore.slice(0, 200)}`);
+    }
+    evidence.screen = screenEvidence;
+    evidence.pageMcpPosts = countOf(requests, 'POST', '/api/local/mcp');
+    evidence.external = external;
+    evidence.consoleErrors = consoleErrors.filter((entry) => !/favicon|404/i.test(entry));
+    await page.screenshot({ path: path.join(evidenceDir, 'real-c1-screen-1600x896.png') });
+    return evidence;
+  } catch (error) {
+    console.error('REAL C1 DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600).replace(/\n/g, ' | '));
+    console.error('REAL C1 DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
+    console.error('REAL C1 DEBUG reqs:', requests.slice(-30).map((r) => `${r.method} ${r.path}`).join(' | '));
+    console.error('REAL C1 DEBUG responses:', (opened.responses ?? []).slice(-10).map((entry) => `${entry.method} ${entry.path} ${entry.status} ${String(entry.body ?? '').slice(0, 150)}`).join(' || '));
+    console.error('REAL C1 DEBUG device log:', readFileSync(device.logPath, 'utf8').split('\n').slice(-12).join(' | '));
+    await page.screenshot({ path: '/tmp/gate-real-c1-fail.png' }).catch(() => {});
+    throw error;
+  } finally {
+    await new Promise((resolve) => server.close(() => resolve()));
+    await context.close();
+  }
+}
+
 // ── CLI ───────────────────────────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
   const args = { only: null, evidence: null, deviceBin: process.env.SUMMRISE_DEVICE_BIN ?? null, keep: false, help: false };
@@ -577,7 +762,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'access'];
+const LEGS = ['local', 'access', 'c1'];
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -593,10 +778,12 @@ async function main() {
   assert(existsSync(DIST_INDEX), `built page not found at ${DIST_INDEX}; run npm run build first`);
   const workRoot = mkdtempSync(path.join(os.tmpdir(), 'summrise-gate-real-'));
   const report = { startedAt: new Date().toISOString(), deviceBin: binary, deviceBinSha256: createHash('sha256').update(readFileSync(binary)).digest('hex'), pageDistSha256: createHash('sha256').update(readFileSync(DIST_INDEX)).digest('hex'), legs: {}, passed: [], failed: [] };
+  const chrome = chromeForDevice();
+  report.chrome = chrome;
   let device = null;
   let browser = null;
   try {
-    device = await bootDevice(binary, workRoot);
+    device = await bootDevice(binary, workRoot, chrome === null ? {} : { SUMMRISE_CHROME: chrome, SUMMRISE_CHROME_NO_SANDBOX: '1' });
     report.device = { base: device.base.replace(/:\d+$/, ':PORT'), port: device.port, data: device.data };
     browser = await chromium.launch({ executablePath: findChromium(), args: ['--no-sandbox'] });
     let mcp = null;
@@ -608,8 +795,10 @@ async function main() {
           const result = await runLocalLeg(browser, device, evidenceDir);
           evidence = result.evidence;
           mcp = result.mcp;
-        } else {
+        } else if (leg === 'access') {
           evidence = await runAccessLeg(browser, device, evidenceDir);
+        } else {
+          evidence = await runC1Leg(browser, device, evidenceDir);
         }
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);

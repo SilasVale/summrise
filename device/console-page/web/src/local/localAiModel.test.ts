@@ -154,6 +154,23 @@ describe("action-card titles (pure, verb + scrubbed arg only)", () => {
     expect(title.length).toBeLessThanOrEqual(200);
     expect(aiCallTitle("terminal.write", { text: "a\nb\u0007c" })).toBe("终端输入 a");
   });
+
+  it("keeps a Chinese server title, and derives the Chinese title for the runtime's English ones", () => {
+    const view = aiTaskView(
+      task({
+        calls: [
+          call({ trace: "a", tool: "task.begin", title: "Start task", rawState: "completed" }),
+          call({ trace: "b", tool: "terminal.create", title: "Open local terminal", rawState: "completed" }),
+          call({ trace: "c", tool: "browser.click", title: "点击 Pay 按钮", argsSummary: "selector=#pay-btn", rawState: "completed" })
+        ]
+      }),
+      { nowMs: 5_000 }
+    );
+    const byTrace = Object.fromEntries(view.cards.map((entry) => [entry.trace, entry.title]));
+    expect(byTrace.a).toBe("开始任务");
+    expect(byTrace.b).toBe("打开终端");
+    expect(byTrace.c).toBe("点击 Pay 按钮");
+  });
 });
 
 describe("plan and no-plan views", () => {

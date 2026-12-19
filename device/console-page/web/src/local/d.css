@@ -177,7 +177,7 @@
 .app .bbar{height:38px; display:flex; align-items:center; gap:8px; padding:0 10px; background:#fff; border-bottom:1px solid #f0f1f4}
 .app .bn{color:#8e929e; font-size:13px; width:18px; text-align:center; line-height:1}
 .app .bn.dim{color:#c2c5cd}
-.app .urlbar{flex:1; height:27px; background:#f5f6f8; border:1px solid #eceef2; border-radius:8px; display:flex; align-items:center; gap:6px; padding:0 9px; font-size:11px; color:#4a4e5a; font-family:'Inter',sans-serif}
+.app .urlbar{flex:1; height:27px; background:#f5f6f8; border:1px solid #eceef2; border-radius:8px; display:flex; align-items:center; gap:6px; padding:0 9px; font-size:11px; color:#4a4e5a; font-family:'Inter','Noto SC',sans-serif}
 .app .urlbar svg{width:11px; height:11px; color:#5b9e78}
 .app .urlbar .u{font-weight:500}
 .app .urlbar .upath{color:#8a8f9b}
@@ -405,6 +405,11 @@ body { overflow: hidden; }
 
 /* observation windows */
 .app .obs-page{padding:0; margin:0; max-width:none; height:calc(100% - 76px); width:100%; background:#f4f5f8; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; gap:0}
+/* Handed-over Browser window: the legacy BrowserPane is a page-sized workspace (its controls sit
+   below the canvas until the 46rem container breakpoint). Inside the observation window it fills
+   the body and scrolls; centring it as a flex item collapsed it to zero width. */
+.app .obs-page.interactive-page{align-items:stretch; justify-content:flex-start; background:#fff}
+.app .obs-page.interactive-page > .screen-workspace{display:grid; flex:1 1 0%; width:100%; min-width:0; max-width:none; overflow:auto; padding:10px 12px; gap:8px; align-content:start}
 .app .obs-page .obs-frame{width:100%; height:100%; object-fit:cover; object-position:top center; display:block; user-select:none; -webkit-user-drag:none; background:#fff}
 .app .obs-empty{display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; padding:24px; text-align:center; color:#7b7f8b; width:100%; height:100%; background:
   radial-gradient(420px 240px at 50% 36%, #ffffff 0%, rgba(255,255,255,0) 70%), linear-gradient(160deg,#f7f8fa,#eef0f4)}
@@ -439,7 +444,11 @@ body { overflow: hidden; }
 .app .terminal-win .lf-win-body .terminal-page,.app .terminal-win .lf-win-body .panel,.app .terminal-win .lf-win-body .terminal-panel{background:transparent; border:0; padding:0; margin:0; height:100%; box-shadow:none; border-radius:0; max-width:none}
 .app .terminal-win .lf-win-body .page-head,.app .terminal-win .lf-win-body .screen-view-head,.app .terminal-win .lf-win-body h1{display:none !important}
 .app .win .lf-win-body{position:relative; height:calc(100% - 38px); overflow:auto; background:#fff; padding:12px 14px; max-width:none; margin:0; display:block}
-.app .win .lf-win-body .page-head,.app .win .lf-win-body .lf-page-head,.app .win .lf-win-body .screen-view-head,.app .win .lf-win-body .lf-head{display:none !important}
+.app .win .lf-win-body .page-head,.app .win .lf-win-body .lf-page-head,.app .win .lf-win-body .lf-head{display:none !important}
+/* Hide only the Screen page's top "Machine screen / Browser" view switch; the controls column
+   starts with a `.screen-view-head` section too, and hiding every match removed the Capture
+   button from the Screen window. */
+.app .win .lf-win-body > .screen-workspace > .screen-view-head{display:none !important}
 .app .win.files-win,.app .win.runs-win,.app .win.screen-win{left:38px; top:58px; width:744px; height:566px; z-index:9; box-shadow:0 34px 78px rgba(28,38,70,.3), 0 8px 20px rgba(28,38,70,.12)}
 .app .win .lf-win-body .lf-page,.app .win .lf-win-body .page{padding:0; max-width:none; margin:0; display:block; background:#fff}
 .app .win.focus-win{z-index:8}
