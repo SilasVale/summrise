@@ -90,10 +90,10 @@ import {
   aiMergeTaskList,
   aiMergeTaskRead,
   aiMergeTaskReadUnderEvents,
+  aiNextTaskSelection,
   aiPendingApprovals,
   aiRecentTasks,
   aiTaskView,
-  aiTasksNewestFirst,
   aiTaskWindows,
   aiWindowTab,
   type AiApproval,
@@ -528,6 +528,7 @@ export function LocalApp({
   const taskDetailSeq = useRef(0);
   const approvalsSeq = useRef(0);
   const taskFallbackApplied = useRef(false);
+  const seenActiveTaskIds = useRef<string[]>([]);
   const lastRecoveries = useRef(live.recoveries);
 
   const loadTasks = useCallback(async () => {
@@ -622,10 +623,20 @@ export function LocalApp({
   // The first successful task read picks the selected task: the stored id when it is still
   // current, else the newest running/handed-over task, else none. A page opened before any AI
   // client was connected has no selection yet; a task that begins afterwards is picked up the
-  // same way (an already selected task is never stolen by later events).
+  // same way. A *new* active task also takes over from an ended selection (e.g. the stored id
+  // is yesterday's completed task), while a user's explicit visit to an old task is left alone
+  // until the next task begins.
   useEffect(() => {
     if (tasksRead.state !== "ok") return;
-    if (selectedTaskId !== null && ai.tasks[selectedTaskId] !== undefined) return;
+    const next = aiNextTaskSelection({ selectedTaskId, state: ai, seenActiveTaskIds: seenActiveTaskIds.current });
+    seenActiveTaskIds.current = next.seenActiveTaskIds;
+    if (next.changed && next.selectedTaskId !== null) {
+      setSelectedTaskId(next.selectedTaskId);
+      writeSelectedTaskId(next.selectedTaskId);
+      return;
+    }
+    const current = selectedTaskId !== null ? ai.tasks[selectedTaskId] ?? null : null;
+    if (current !== null) return;
     if (!taskFallbackApplied.current) {
       taskFallbackApplied.current = true;
       const stored = readSelectedTaskId();
@@ -635,10 +646,6 @@ export function LocalApp({
         return;
       }
     }
-    const fallback = aiTasksNewestFirst(ai).find((task) => task.state === "running" || task.state === "handed_over") ?? null;
-    if (fallback === null || fallback.id === selectedTaskId) return;
-    setSelectedTaskId(fallback.id);
-    writeSelectedTaskId(fallback.id);
   }, [tasksRead, ai, selectedTaskId]);
 
   // Remote machines are read-only observation: task summaries are pushed over the group stream

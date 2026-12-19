@@ -18,6 +18,7 @@ import {
   aiMergeOperator,
   aiMergeTaskList,
   aiMergeTaskRead,
+  aiNextTaskSelection,
   aiOrderedCalls,
   aiPendingApprovals,
   aiRecentTasks,
@@ -638,5 +639,46 @@ describe("reconnect delay, clocks and copy", () => {
     // Additive read fields parse tolerantly.
     const parsed = parseAiTask({ task_id: "task-d2", ai_detached: true, detached_at_ms: 9, last_activity_ms: 10, idle_expires_at_ms: 11 })!;
     expect(parsed).toMatchObject({ aiDetached: true, detachedAtMs: 9, lastActivityMs: 10, idleExpiresAtMs: 11 });
+  });
+});
+
+describe("AI task auto-follow selection", () => {
+  function stateWith(...tasks: AiTask[]) {
+    const state = emptyAiState();
+    for (const entry of tasks) state.tasks[entry.id] = entry;
+    state.taskOrder = tasks.map((entry) => entry.id);
+    return state;
+  }
+
+  it("moves from an ended selection to a newly active task, including a stored id", () => {
+    const state = stateWith(task({ id: "old", state: "completed", startedAtMs: 1_000 }), task({ id: "new", state: "running", startedAtMs: 2_000 }));
+    expect(aiNextTaskSelection({ selectedTaskId: "old", state, seenActiveTaskIds: [] })).toEqual({
+      selectedTaskId: "new", seenActiveTaskIds: ["new"], changed: true
+    });
+    expect(aiNextTaskSelection({ selectedTaskId: null, state, seenActiveTaskIds: [] })).toEqual({
+      selectedTaskId: "new", seenActiveTaskIds: ["new"], changed: true
+    });
+  });
+
+  it("keeps an active selection when it ends beside a concurrent active task, and leaves a viewed old task alone", () => {
+    const bothActive = stateWith(task({ id: "demo", state: "completed", startedAtMs: 2_000 }), task({ id: "auto", state: "running", startedAtMs: 1_000 }));
+    // demo was selected and just ended; auto was already seen while demo ran → stay on the ended note.
+    expect(aiNextTaskSelection({ selectedTaskId: "demo", state: bothActive, seenActiveTaskIds: ["demo", "auto"] })).toEqual({
+      selectedTaskId: "demo", seenActiveTaskIds: ["auto"], changed: false
+    });
+    // The same active set with a freshly started task takes over from an ended selection.
+    const freshState = stateWith(task({ id: "old", state: "completed", startedAtMs: 1_000 }), task({ id: "auto", state: "running", startedAtMs: 1_500 }), task({ id: "fresh", state: "running", startedAtMs: 2_000 }));
+    expect(aiNextTaskSelection({ selectedTaskId: "old", state: freshState, seenActiveTaskIds: ["auto"] })).toEqual({
+      selectedTaskId: "fresh", seenActiveTaskIds: ["auto", "fresh"], changed: true
+    });
+    // A manually viewed old task is not stolen by an already-seen active task.
+    expect(aiNextTaskSelection({ selectedTaskId: "old", state: bothActive, seenActiveTaskIds: ["demo", "auto"] })).toEqual({
+      selectedTaskId: "old", seenActiveTaskIds: ["auto"], changed: false
+    });
+    // Nothing active: the ended selection stays and the seen set empties.
+    const ended = stateWith(task({ id: "old", state: "completed", startedAtMs: 1_000 }), task({ id: "new", state: "completed", startedAtMs: 2_000 }));
+    expect(aiNextTaskSelection({ selectedTaskId: "new", state: ended, seenActiveTaskIds: ["old", "new"] })).toEqual({
+      selectedTaskId: "new", seenActiveTaskIds: [], changed: false
+    });
   });
 });
