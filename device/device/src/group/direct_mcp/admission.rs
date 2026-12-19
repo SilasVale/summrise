@@ -476,7 +476,11 @@ fn admit_fleet_token(
         // A token that simply lacks `allow_destructive` reaches the target with
         // `allow_destructive = false`: target authorization answers Ask and the target's local
         // page decides (allow once / deny); its Ask is never bypassed by this admission.
-        if summrise_core::registry::is_destructive(requested) == Some(true)
+        // B3/F4: fail closed for plugin tools whose destructiveness the registry cannot classify
+        // (`None`): the group's `allow_member_destructive = false` denies them here, before any
+        // target Ask/pending could run them. Only a registry tool known to be non-destructive
+        // (`Some(false)`) passes this gate.
+        if summrise_core::registry::is_destructive(requested) != Some(false)
             && !view.snapshot.policy.allow_member_destructive
         {
             return Err(DirectError::new(
