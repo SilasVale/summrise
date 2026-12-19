@@ -1,7 +1,8 @@
 # Design records
 
-This directory contains the current local-first design pair, its status/handoff, and one hostless
-design approved for implementation (2026-12-18; Slice 1 in progress, not yet implemented). The earlier dated
+This directory contains the current local-first design pair, its status/handoff, the approved
+hostless design (implemented as a candidate, merged to `main`, not released), the final UI/MCP
+contract and its draft acceptance checklist (implementation in progress on `final-ui-mcp`). The earlier dated
 design records (capability hub, architecture-of-record, console reviews, v1 notes, landing
 explorations, forward/rules notes, program ledger) were removed from the working tree in the
 2026-12-17 docs cleanup; they remain in git history only and are not current instructions.
@@ -16,30 +17,42 @@ explorations, forward/rules notes, program ledger) were removed from the working
 - [2026-12-17-local-first-status.md](2026-12-17-local-first-status.md) — current implementation
   status, paused work, known defects, canary boundaries and handoff.
 
-## Approved for implementation (2026-12-18; Slice 1 in progress)
+## Approved for implementation (2026-12-18; hostless candidate merged to `main`, not released)
 
 - [2026-12-18-hostless-group-architecture.md](2026-12-18-hostless-group-architecture.md) — the
   operator-approved hostless (decentralized) group architecture: signed record replication,
   direct peer MCP, admin quorum/recovery, presence/audit, migration/rollback. Approved on
   2026-12-18 after independent review and two delta re-checks (no approval blockers); operator
   decisions are recorded in §13 (3 admins = hub+9VH+84T, offline anchor, explicit token scopes,
-  pilot-first migration, rollback option b, copy scope, review gates). Not yet implemented or
-  validated; Slice 1 state core is in progress under its security-review gate. It supersedes
+  pilot-first migration, rollback option b, copy scope, review gates). Slices 1–5 plus the M1–M8 /
+  O8/O9/O10 work were implemented, independently reviewed and merged into `main` at `5ef77ce9`
+  (2026-12-19; local merge, not pushed, **not released or deployed**). The real test-group pilot,
+  `Local` cutover, real-browser joined-group run, Windows lifecycle and acceptance sign-off remain
+  open. It supersedes
   fixed-host parts of the approved architecture for the post-2.2.0 candidate; the shipped 2.2.0
   runtime/canary stay unchanged.
 
-## Final UI/MCP contract (2026-12-18; delivery in progress — not released)
+## Final UI/MCP contract (2026-12-18; implementation in progress on `final-ui-mcp` — not merged/released/verified)
 
 - [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) — **final MCP/API contract; delivery in progress
-  on branch `final-ui-mcp`; not released and not a release record.** English translation of the
-  operator's 2026-12-18 Chinese contract with dated repository annotations: operator-approved
-  amendments Q1=C (connection/holder-current task binding + auto ad-hoc task), Q2=B (core/full
-  tool profiles), Q3 (image blocks and lower caps), Q4 (interruption: 30 min idle expiry, no
-  restart resurrection), D6 (no legacy AI-client compatibility), plus operator-layer, page and
-  task-model pins. `v2.2.0` is untouched. The final acceptance checklist
-  `2026-12-19-final-ui-mcp-acceptance.md` is proposed in the plan and not yet in the tree. The
-  contract's page/AI-operations direction amends the page/visual parts of the earlier records;
-  their local-first, no-login and hostless rules remain.
+  on branch `final-ui-mcp`; not released and not a release record.** **rewritten 2026-12-19
+  under operator decision D11 as the final design** (the earlier faithful English translation and
+  annotations A1–A10 are background/superseded). One Task language (Task/Plan/Step/Call/Client/
+  Holder; `txn` never visible to AI or page; no old-client compat), events and connections
+  first-class (no polling; `ai_detached`; `observe.follow`; page presence from `/events` SSE),
+  layered interruption (30-min expiry only last-resort cleanup + capacity eviction), lean AI
+  surface (core ~30 tools, full adds management, `txn.*` never advertised, no `browser.cast` to
+  AI, image blocks/caps), approvals on the target local page, read-only observation,
+  pause/takeover/handover, and the Option D **Chinese AI-operations workbench** matching the D
+  mockups. `v2.2.0` is untouched. The final acceptance checklist
+  [2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) is the draft
+  acceptance checklist (**all rows `NOT RUN — verification pending`**), and
+  [2026-12-18-system-design.md](2026-12-18-system-design.md) records the final direction as `[F]`
+  with traceability to this contract and checklist. The contract's page/AI-operations direction
+  amends the page/visual parts of the earlier records; their local-first, no-login and hostless
+  rules remain. The living docs were reconciled by the docs lane: `PRODUCT.md`, `CONNECT-MCP.md`,
+  `ARCHITECTURE.md`, `mcp-endpoint.md`, `QUICKSTART.md`, `OPERATIONS.md`, `AGENTS.md` and
+  `RELEASE.md` mark the final delivery as in progress, not merged/released/verified.
 
 For the product statement see [../PRODUCT.md](../PRODUCT.md); for the full document index see
 [../README.md](../README.md).

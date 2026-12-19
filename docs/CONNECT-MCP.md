@@ -1,42 +1,40 @@
 # Connecting an AI client
 
-> **Status (2026-12-18).** The local door is current: `POST /mcp` on this machine with the device
-> install token, and the local page's own bridge `POST /api/local/mcp`. The group is being rebuilt
-> hostless under the approved 2026-12-18 architecture: the page reaches a target directly through
-> `POST /api/group/mcp`, and an AI client calls `/mcp/all` with a fleet token that the **target**
-> verifies itself — one direct hop, with no host aggregate or router. The hostless candidate is
-> not released or deployed yet; the 2.2.0 canary still runs the earlier host-based group until the
-> operator-run migration and cutover. **The 2.2.0 canary's remote MCP through the `vm2` hub is
-> currently unreliable (2026-12-18 incident):** do not rely on it; the cutover removes the hub
-> relay and the temporary canary transport workarounds. Current state and the confirmed 2.2.0
-> canary boundaries are in [the status document](design/2026-12-17-local-first-status.md); the
-> short path is [`QUICKSTART.md`](QUICKSTART.md).
+**Status: final client contract; implementation in progress on branch `final-ui-mcp`; not merged to
+`main`, not pushed, not released or verified; `v2.2.0` untouched.** The design home is
+[`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
+D11; earlier annotations are superseded background). Decisions D1–D11 are in
+`/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; acceptance rows are in
+[`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
+(draft, all `NOT RUN — verification pending`). The hostless group candidate merged to `main` at
+`5ef77ce9` (not pushed, not released). The 2.2.0 canary keeps its earlier host-based group until an
+operator-run migration; its remote MCP through the `vm2` hub has been unreliable since the
+2026-12-18 incident and is not a path to rely on. Current state:
+[status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
-The local-first design has no public MCP origin and no operator sign-in. A client on a Summrise
-machine talks to a **localhost** endpoint on that machine, with a token that is always an AI-client
-credential and never a way into the page.
+There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
+a **localhost** endpoint on that machine with an AI-client token. The page and the AI share one
+language: **Task / Plan / Step / Call / Client / Holder**. `txn` is never shown to the AI or the
+page.
 
 ## The doors at a glance
 
-| Door | Where | Credential | Reaches | Status |
+| Door | Where | Credential | Reaches | Role |
 |---|---|---|---|---|
-| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | device install token (`<data>/token`) | this machine | **current** |
-| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin page gate) | this machine, for the page's six Machine tabs | **current** (slice 1, committed) |
-| `POST /mcp/all` | local device gateway → direct mesh call to the target | fleet token (`srm_…`) only; the target verifies caller, token, epoch and scope | the machines the token's explicit list names; target chosen by the tool call's `device` argument | **hostless contract** (slice 2/3); the 2.2.0 canary uses the earlier host-backed group |
-| `POST /api/group/mcp` | local page group proxy → direct mesh call to the target | none from the page (loopback + same-origin gate); the caller device signs a short-lived page caller grant | a group machine, for the page's remote tabs | **hostless contract** (slice 2/3) |
-| per-device route on a host listener | — | — | — | **retired for hostless**: there is no host listener and no device-kind token; re-mint as a fleet token or use local `/mcp` |
+| `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session (SSE + requests + `notifications/cancelled`) |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller, token hash, epoch, scope and list | the machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; `device` chooses the target |
+| `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; not an AI endpoint, never auto-tasked |
+| `POST /api/group/mcp` | local page group proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; not an AI endpoint |
+| `/api/local/*`, `/api/group/*` | local device page surface | loopback + same-origin page gate; group member/epoch checked | page state, approvals, observation, operator controls | **page only**; never MCP tools; AI tokens cannot call them |
 
-Retired with the public console and hub entry: `mcp.saisi.online`,
-`https://console.saisi.online/mcp/...`, the hub entry's per-device MCP route, operator-minted grants
-and hub-entry tokens. `mcp.saisi.online` and `console.saisi.online` remain only as transitional
-legacy until the 2.2.0 canary proves; neither is part of the product. See
-[Legacy and retired](#legacy-and-retired) and [`mcp-endpoint.md`](mcp-endpoint.md).
+Retired and not part of the product: the public console (`console.saisi.online`), the public MCP
+hostname (`mcp.saisi.online`), the hub-entry page/routes and per-device host doors. The 2.2.0 host
+role and its private listener are retained only for 2.2.0 rollback/history.
 
 ## The local door (`POST /mcp`)
 
-`POST http://127.0.0.1:<port>/mcp` is this machine's AI-client door. It serves the device's own
-MCP surface: built-in tools plus every running plugin's tools, behind the same authorization check
-and the same local audit.
+`POST http://127.0.0.1:<port>/mcp` is this machine's AI-client door. It serves the device's own MCP
+surface — built-in tools plus running plugin tools — behind the same authorization and audit.
 
 ```http
 POST http://127.0.0.1:<port>/mcp
@@ -45,251 +43,293 @@ Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-- **Endpoint and port.** `<port>` is the value in `<data>\device.port` (e.g. `18090` on the
-  published 2.0.50 canary builds; the compiled default is `7737`). The listener is loopback-only;
-  the page's **MCP access** card shows this URL, the install-token path and a copyable client
-  configuration.
-- **Install token.** `<data>/token` (default `C:\ProgramData\Summrise\token`), 64 hex characters,
-  the same secret as the local `/api/state` door and protected to the service account and
-  administrators. The device reads it at startup. Treat it as this machine's password: the page
-  never prints it, and it must not go into a URL, a repository, a shell history or a screenshot.
-- **Transport.** MCP `2025-06-18` over streamable HTTP; answers JSON, no SSE; no
-  `Mcp-Session-Id`. Terminal sessions and work transactions are device state, separate from the
-  transport. A `GET` is not an MCP transport on this door. The body cap is 8 MiB; a request without
-  the install token is refused `401` before its body is read.
-- **What the install token authorizes.** It is the machine owner's credential: a call bearing it
-  is authorized, including destructive tools, with no grant and no per-call approval prompt. It
-  does **not** waive transaction requirements: Required tools still need a working transaction
-  (see [Runs and transactions](#runs-and-transactions)).
-- **Tool surface.** `tools/list` is answered by the device, so it is the live list: the built-in
-  tools below plus one entry per running plugin tool (`<namespace>.<tool>`). **Machine → Tools**
-  shows the same catalogue with each tool's schema. `host.facts` is the simple inspection call;
-  see [The built-in catalogue](#the-built-in-catalogue).
+- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18090` on published
+  canary builds; compiled default `7737`). `<data>/token` (default `C:\ProgramData\Summrise\token`)
+  is the install token: 64 hex characters, protected to the service account and administrators,
+  read at startup. Treat it as this machine's password: the page never prints it, and it must not go
+  into a URL, repository, shell history or screenshot.
+- **Transport.** MCP `2025-06-18` over streamable HTTP; JSON answers, no `Mcp-Session-Id` header;
+  requests without the install token are refused `401` before the body is read; body cap 8 MiB.
+  The MCP session is stateful: the server tracks the session/stream, honors
+  `notifications/cancelled`, and treats stream/request close as caller disconnect (§6).
+- **`initialize` captures `clientInfo`.** `clientInfo.name` / `version` are recorded on the
+  session (or on `/mcp/all`, per token record + caller; last `initialize` wins) and appear as
+  `client_name` / `client_version` on audit rows, Call/Task events and the page's AI clients list.
+  They are display attribution only — never identity proof and never a policy key. Fallback: token
+  name or `本机 AI`.
+- **`tools/list` is the advertised AI profile.** The core profile (~30 tools) is advertised by
+  default; a credential switched to the **full** profile on the Access page also sees management
+  tools. The token's `tools` allowlist filters the list too. `txn.*` is never advertised (§4).
+- **What the install token authorizes.** Standing permission for this machine's tools, including
+  destructive ones, and for the core/full profile the credential is assigned. It does **not** waive
+  approval: a Call that hits the confirmation policy still creates a pending approval decided on
+  this machine's local page (§7). It does not grant page access or admin rights.
 
-## The page bridge (`POST /api/local/mcp`)
+## Task API — the way new clients work
 
-The local page's six Machine tabs do not call `/mcp`: they call the page bridge on the same local
-origin.
+New clients use only the Task API. There is no legacy `txn.*` path, no alias mapping and no
+old-client compatibility goal.
 
-- `POST /api/local/mcp` takes **one raw JSON-RPC 2.0 request** — the same body an MCP client sends,
-  not a `{device_id, request}` wrapper — and answers as this machine's owner.
-- It needs **no token, no principal credential and no cookie**. The loopback peer and the
-  same-origin browser gate are the proof: it is mounted under the browser gate, like the rest of
-  the local page API.
-- The same 8 MiB body cap and the same device tool handlers apply. Terminal, Screen, Files, Runs,
-  Tools and Machine all read and act through this one route.
-- It is **not an external client endpoint**: there is no bearer, and an MCP client cannot satisfy
-  the page's same-origin gate. Use `/mcp` for AI clients.
-- Page calls audit on the local device. They are recorded like an install/loopback MCP call, so
-  this machine's record does not yet distinguish the page's own actions from a local install-token
-  client; separating that attribution is a known follow-up (status document). A page remote call
-  audits at the caller and at the target with the page-grant credential; group Activity fans out
-  group-scope rows from reachable members (bounded, partial).
+| Tool | Arguments | Answer / behavior |
+|---|---|---|
+| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | `{task_id, state:"running", started_at_ms, plan}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. |
+| `task.update` | `task_id`, `title?`, `plan?` (at least one; `plan: []` clears) | `{task_id, state, title, plan, current_step}`; holder only, while running; audited. |
+| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms}`. Ends the task and its call permission; closes browser pages, keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
+| `task.status` | `task_id` | State, title, plan, current step, sessions, counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. |
+| `task.list` | `limit?` | The caller's own tasks, newest first; recovery after disconnect or context loss. |
+
+**Target routing on `/mcp/all`.** `task.begin` with explicit `device` resolves within the token's
+explicit machine list; omitted → the gateway's own device if it is in scope, else the token's
+single in-scope machine, else `-32602` ambiguous. `task.update`/`task.end`/`task.status` route by
+the task id's 16-hex device prefix when `device` is omitted; an explicit `device` must resolve to
+that same machine; a prefix matching zero or several in-scope machines is `task_unknown` (never
+guessed). `device` is not a base `task.*` field on `/mcp`.
+
+**Call binding (Q1 = C).** Calls carry task context:
+
+- **Current task.** On `/mcp` the current task is per MCP connection; on stateless `/mcp/all` it is
+  per holder (token record + caller) — the last `task.begin` for that holder wins, with no
+  cross-caller bleed. `task.begin` sets it; calls omit `_meta.summrise.task`.
+- **Explicit `_meta.summrise`.** `{"task": "<task_id>", "plan_step": <0..n-1>}`; explicit `task`
+  always wins over the current binding. `plan_step` maps the Call to a plan step (one step may
+  contain several Calls). Malformed `_meta.summrise` (non-object, unknown key, wrong type) is
+  JSON-RPC `-32602`; a valid task with a bad step is tool-level `plan_step_invalid`.
+- **Session inheritance.** A call naming a Session belonging to a task inherits that task; an
+  explicit task that conflicts with the inherited one → `task_session_mismatch`.
+- **Auto ad-hoc task.** A bare call with no task context creates an ad-hoc task for that
+  connection/holder (`origin: "auto"`; title derived server-side from the first tool + scrubbed
+  argument summary; no plan; default 30-min idle timeout) and binds subsequent calls to it until an
+  explicit `task.begin`/`task.end` or expiry. The page marks auto tasks as auto/no-plan.
+- **Strict mode.** `task_required` exists only in an optional strict mode; it is not the default.
+- **Errors.** Unknown/evicted → `task_unknown`; ended → `task_ended`; foreign holder →
+  `task_not_owned`; paused → `task_paused`/`operator_paused`; handed-over → `task_handed_over`;
+  foreign Session → `session_not_owned`; plan issue → `plan_step_invalid`; capacity → `too_many_tasks`.
+
+**States and limits.** States are exactly `running`, `handed_over`, `completed`, `aborted`,
+`expired`; `paused` and `ai_detached` are flags on `running`. Live tasks share the working
+capacity (20) with a per-holder cap of 8; ended tasks are retained (64, oldest evicted →
+`task_unknown`). Idle expiry 30 min default (optional `idle_timeout_ms` [5 min, 2 h]) is
+last-resort cleanup; paused and handed-over tasks are excluded. A device restart loses live tasks,
+sessions, pending approvals and handover; old ids answer `task_unknown`; no resurrection.
+
+## AI tool profiles and the built-in catalogue
+
+The device registry declares built-in tools in **15 capability groups** (`task`, `browser`,
+`terminal`, `runs`, `files`, `memory`, `monitor`, `system`, `host`, `screen`, `forward`, `state`,
+`journal`, `plugins`, and the internal `txn` group). The **AI surface is lean**:
+
+- **Core profile (default, ~30 tools):** `task.*`; browser actions including `browser.click` /
+  `browser.type` / `browser.screenshot` / `browser.close` / `browser.list` / `browser.open` /
+  `browser.navigate` / `browser.eval`; terminal core; `runs.exec` / `runs.status` / `runs.list` /
+  `runs.get`; files; memory core; `state.get`, `host.facts`, `screen.capture`.
+- **Full profile (optional, per AI credential on the Access page):** adds the management tools —
+  `forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
+  `browser.shutdown` (and `browser.cast` is callable only internally for the page/observation,
+  never advertised to AI).
+- **Never advertised to AI:** `txn.begin/commit/abort`. Internal legacy machinery may keep them
+  callable on internal/legacy paths for the page bridge and old tests; new clients never see or use
+  them, no aliases map them to Tasks, and there is no old-client compatibility.
+- **Profiles filter `tools/list` only**, never authorization; the token's `tools` allowlist also
+  filters the list. Hidden tools are not listed; calls follow existing authorization.
+- **Exact split is a registry constant:** the core/full membership is pinned by the core registry
+  profile table (in progress on `final-ui-mcp`); the areas above are the approved lean direction,
+  not a per-tool count to hard-code in clients.
+- **Names:** canonical dotted names are advertised; flattened spellings may at most be accepted
+  silently for robustness and are never advertised twice. `/mcp/all` does not advertise duplicate
+  flat aliases. Verify the real client's name handling before relying on aliases.
+
+Capability groups and what they do (the Tools tab lists the authoritative schema of every tool the
+machine advertises):
+
+| Group | Tools (names) | AI profile | Notes |
+|---|---|---|---|
+| `task` | `task.begin`, `task.update`, `task.end`, `task.status`, `task.list` | core | Task API; exempt from the legacy working-transaction gate |
+| `browser` | `browser.list`, `browser.open`, `browser.navigate`, `browser.eval`, `browser.click`, `browser.type`, `browser.screenshot`, `browser.close`, `browser.cast`, `browser.shutdown` | core (browser actions/screenshot/close/list/open/navigate/eval/click/type); `browser.shutdown` full; `browser.cast` internal only, never AI | one headless Chrome; first call starts it; screenshot returns an image block; `click {selector, button?}` and `type {selector, text, submit?}` take optional `target` |
+| `terminal` | `terminal.create`, `terminal.write`, `terminal.read`, `terminal.resize`, `terminal.close`, `terminal.list`, `terminal.goal`, `terminal.screen` | core (terminal core subset; exact membership pinned by the registry profile table) | terminal Session = PTY/SSH/serial; `terminal.write`/`runs.exec`/`files.write`/`files.mkdir`/`host.restart` ask by default |
+| `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; default output cap ≈64 KiB with truncation hints |
+| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | reads default ≈64 KiB; writes/mkdir ask by default |
+| `memory` | `memory.append`, `memory.update`, `memory.delete`, `memory.search`, `memory.list`, `memory.export` | core (memory core subset; exact membership pinned) | device-local memory store |
+| `monitor` | `monitor.add`, `monitor.remove`, `monitor.list`, `monitor.probe`, `monitor.status` | full | up to 16 watched targets |
+| `system` | `system.process_list`, `system.process_kill`, `system.net_test` | full | process inspection/kill, TCP test |
+| `host` | `host.facts`, `host.restart` | `host.facts` core; `host.restart` full | host facts; restart through the launcher |
+| `screen` | `screen.capture` | core | device screen capture via the helper; returns an image block |
+| `forward` | `forward.add`, `forward.remove`, `forward.list` | full | local relay rules through SSH |
+| `state` | `state.get` | core | device state document and health |
+| `journal` | `journal.get`, `journal.read`, `journal.day` | full | reads this machine's record |
+| `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | full | plugin host management |
+| `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised to AI** | internal legacy machinery only; page bridge/old tests; no aliases into Tasks; not shown on the page |
+
+**Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
+(base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
+(`mime`, `bytes`, dimensions). Default AI-facing cap is ≤1 MiB per image with bounded dimensions;
+`full: true` opts into a larger capture; `format: "json"` is a fallback for non-vision clients.
+`browser.cast` is not advertised to AI. Default outputs for `files.read`, `runs.exec`,
+`terminal.read` and `browser.eval` are capped at ≈64 KiB with `truncated` / cursor / next hints;
+explicit requests can retrieve more. `browser.click` / `browser.type` with an omitted `target`
+resolve only when exactly one page target exists for the caller's task/holder; otherwise
+`target_required` / `target_unknown`.
+
+## Events, connections and interruption
+
+Events and connections are first-class; nothing is detected by polling or a heartbeat.
+
+- **Immediate disconnect/cancel.** On `/mcp` (stateful session) an MCP `notifications/cancelled`,
+  request abort or stream close cancels the in-flight Call (`CallControl`: `runs.exec`, approval
+  waiter, observation) immediately; pending approvals cancel with no side effect; audit end records
+  `cancelled` where observed; a drop guard ensures an allow-vs-disconnect race never invokes after
+  the caller is gone. The task stays `running` and resumable with additive `ai_detached: true` +
+  `detached_at_ms`, and `task.detached` is published; reconnecting the same holder clears it
+  (`task.attached`). The page shows `AI 已断开` immediately for stateful doors; operator controls
+  remain available.
+- **`/mcp/all` is stateless between calls (documented limit).** In-flight calls are cancelled when
+  their channel closes (hostless channel close = caller disconnect; `CallControl` is plumbed through
+  the hostless executor, cancel then drain to audit end `cancelled`); between calls there is no
+  persistent connection to observe. No false `AI 已断开` is claimed there: `last_activity_ms`,
+  idle TTL and explicit operator end cover it.
+- **Explicit lifecycle.** AI `task.end`; operator page end/pause/takeover/handback; session close;
+  browser pages close on task end; terminals/runs retained. The operator never has to wait for
+  idle expiry to stop or steer a task.
+- **Resume.** Task, session and approval state survive MCP connection loss; the same holder
+  reconnects and continues via `_meta.summrise.task`, `task.list`, `task.status`, `task.begin.key`.
+  No automatic retry is performed by the server or assumed of the client.
+- **Orphan cleanup and capacity.** Default idle expiry 30 min (optional `task.begin
+  {idle_timeout_ms}` in [5 min, 2 h]), renewed by any task-bound call/status; paused and
+  handed-over tasks excluded; emits `task.expired`. When task slots are full, the oldest idle
+  running task (no in-flight call, not paused/handed-over; prefer auto tasks, idle ≥5 min) is
+  evicted with `task.expired` reason `"capacity"` (browser pages closed, terminals/runs kept) and
+  new work admitted; if none is evictable → `too_many_tasks`.
+- **No polling.** Local observation is SSE pushed by source events; group observation is the
+  long-lived `observe.follow` mesh stream; the page has one `/events` SSE and uses bounded reads
+  only on boot/reconnect/after unknown. The page countdown is a local UI timer. There is no
+  `/api/local/presence` heartbeat: local page presence is derived from active `/events` SSE
+  connections.
+
+## Approvals (确认) — target local page only
+
+Authorization and approval are two gates. `Deny` from token scope or group policy can never be
+bypassed by approval. A Call that hits `Ask` or the approval policy creates a pending approval on
+the **target machine** without executing; the Call waits at most `min(call deadline, 60 s)` (TTL
+floor 500 ms).
+
+- **Default policy:** `ask_tools` is exactly `["terminal.write","runs.exec","files.write",
+  "files.mkdir","host.restart"]`; browser actions (`browser.open/navigate/eval/click/type`) default
+  `allow`; read-only tools never ask (closed `READ_ONLY_TOOLS`; adding one is `invalid_policy`).
+  The operator edits the default or a specific verified credential (`install`, `token:<record>`,
+  `principal:<id>`, `grant` — never `clientInfo`) on the Access page: ask tools, browser actions
+  `allow`/`ask`/`inherit`, revision CAS. Changes are audited `approval.policy.updated`; the AI
+  cannot change the policy; a corrupt policy falls back to built-in defaults (more asking, never
+  less).
+- **Flow:** `/events` pushes `approval.requested`; the local page shows the `等待确认` card with the
+  tool, scrubbed argument summary, session and countdown; the operator clicks `允许一次` or `拒绝`.
+  Allow executes **once** with the same exact arguments and returns the result. Deny, expiry,
+  disconnect, task end/pause/handover or an absent page is a structured refusal with no side
+  effect. Pending approvals cancel immediately on caller disconnect (no 30-min wait) and when the
+  last local `/events` page connection closes. There is no always-allow or remembered approval.
+- **Only the target's local page decides.** Group member pages see waiting/result read-only; no
+  remote approve/deny, no remote pause/takeover, no group route for decisions. The `approval_id` is
+  page-only and never sent to the AI.
+- **Limits:** 32 pending process-wide, 4 per holder, 4 per task, 10 decisions/s (`429
+  rate_limited`), recent ring 32. Page endpoints: `GET /api/local/approvals?task_id=`; `POST
+  /api/local/approvals/:id/decision {decision:"allow_once"|"deny"}`; `GET|POST
+  /api/local/approvals/policy`.
+- **Closed errors:** `approval_denied`, `approval_expired`, `approval_cancelled`,
+  `approval_unavailable` (tool-level `isError` + structured payload). Page errors: 404
+  `approval_unknown`; 409 `approval_not_pending` / `approval_expired` / `approval_cancelled`; 409
+  `policy_conflict`; 400 `invalid_policy`; 503 when audit cannot be written (no change).
+  `approval_required` / `-32002` exist only on legacy internal paths, never on new AI flows.
+
+## Observation, pause, takeover and handover — page channels, not AI tools
+
+These are operator channels of the executing machine's local page. Group member pages can observe
+remote Tasks read-only and cannot act on them.
+
+- **Observation (read-only subscription).** Local page `GET /api/local/observe?task=&session=` SSE;
+  group `GET /api/group/observe` bridged from the `observe.follow` mesh stream (one long-lived
+  stream, member + epoch admitted; with no task filter it also pushes read-only task summaries for
+  remote discovery; one-shot reads are reconnect fallback only). Frames are pushed from source
+  events — PTY output notify, browser observation/cast screencast frames from the existing browser
+  (starts on first observer, stops on last; never launches or invokes a side-effect tool), Run
+  output/lifecycle, task/approval/handover events — then coalesced to ≤2 fps. Frames carry task,
+  session, tool, call, client and state; terminal text 80 lines/16 KiB, browser JPEG/PNG ≤512 KiB
+  and ≤1920×1200, run tail 16 KiB. Caps: 8 connections process-wide, 4 per task, 16 observed
+  sessions per connection; bounded queue, drop oldest + `observe.lagged`; subscriber close stops
+  the producer. Strictly read-only: no input/write/resize/close, no holder change, not a tool or
+  Call record, one `observe.started`/`observe.stopped` audit row per lease, no persistence/replay,
+  no per-frame audit. Ends on page close, task end, session end or holder change. Files and Screen
+  are never observed. UI label: `只读观察 · 终端会话 #1` / `浏览器会话`; no editable cursor/input.
+- **Pause.** `POST /api/local/operator/pause {scope:"all"|"task", task_id?, paused, reason?}`.
+  New AI Calls are refused `operator_paused` / `task_paused` with a retry hint; page Calls are
+  exempt; in-flight Calls finish by default (cancel one via `POST
+  /api/local/operator/calls/:trace/cancel {}`); only the operator resumes; no cross-machine pause.
+  Audited; events `operator.paused` / `operator.resumed`.
+- **Takeover.** `POST /api/local/operator/tasks/:task_id/takeover {sessions?}`: pause the task,
+  cancel pending approvals, cancel/wait for in-flight Calls on the selected Sessions (default all
+  active; drain ≤5 s else `409 calls_in_flight` with rollback), atomically transfer those Sessions
+  to the page holder (`panel`), write `handover` + `task.handed_over`, end observation; the page
+  continues in the same Terminal/Browser window (`你已接手`). Handed-over Sessions are exempt from
+  idle sweep and persist across page close/reload/reconnect (not device restart). The AI cannot
+  reclaim or self-restore them.
+- **Handback / end.** `POST /api/local/operator/tasks/:task_id/handback {sessions?}` returns
+  Sessions to the AI holder and resumes the task (`task.handback`); `POST
+  /api/local/operator/tasks/:task_id/end {outcome, reason?}` ends it
+  (`task.ended_by_operator`). Page-only, audited.
+- **Page reads and events.** One live channel: `GET /events` SSE (self-only, loopback). Events:
+  `task.started` (`origin: "api"|"auto"`; internal `legacy_txn` only for old machinery),
+  `task.updated`, `task.ended`, `task.expired`, `task.detached`, `task.attached`, `task.session`,
+  `task.handed_over`, `task.handback`, `task.ended_by_operator`, `call.started`, `call.finished`,
+  `call.denied`, `approval.requested`, `approval.decided`, `approval.policy.updated`,
+  `operator.paused`, `operator.resumed`, `handover`, `handover.started`, `handover.refused`,
+  `observe.started`, `observe.stopped`, `observe.ready`, `observe.frame`, `observe.approval`,
+  `observe.session_end`, `observe.lagged`, `observe.end`. Bounded reads only on boot/reconnect:
+  `GET /api/local/operator`, `GET /api/local/tasks`, `GET /api/local/tasks/:task_id`,
+  `GET /api/local/clients`, `GET /api/group/tasks?device=` (fallback only).
 
 ## Tokens and credentials
 
-- **Install token** — local `/mcp` only. The file is the credential; no signed grant and no
-  `srm_…` token is accepted at local `/mcp`.
-- **Fleet token (`srm_…`)** — the group credential. Minted and revoked by a group admin in
-  **Fleet → Access** (or the group panel), scoped to an **explicit, non-empty list of group
-  machines**, a tool set, destructive consent and an optional expiry. The value is shown once and
-  stored only as a hash; the target verifies the hash and metadata from its merged group state on
-  every call, and audit names the token's record id, never the secret. There is no all-machines
-  scope: an empty selection is refused, and adding a machine does not widen an existing token.
-  `last_used` is not tracked per call — Access says "Not tracked — see Activity". Removing a
-  machine tombstones tokens scoped to it; an admin removal or leave advances the token epoch and
-  all old fleet tokens must be re-minted. The hostless group path is the approved direction; the
-  2.2.0 canary has not had a fleet token minted on a real group yet.
-- **Grants are internal, not operator-facing.** The old hub-entry flow — sign in with an operator
-  token, `POST /grants`, carry a hex grant — retired with the public console. Hostless page calls
-  use a short-lived **page caller grant** signed by the caller device for one caller→target call
-  (bound to group, caller, target, epoch, nonce, and a stable page-holder id that survives grant
-  renewal); it is never an AI-client credential, never opens `/mcp/all`, and is never shown to the
-  operator. `/mcp/all` accepts fleet tokens only: a page grant presented there is refused.
-- **Tokens are not page login.** The local page takes no token and stores no secret; AI tokens
-  never grant page admin rights. Group admin is a per-device role in the group's signed state;
-  promoting a member needs the target machine's local acceptance plus admin quorum, and a pairing
-  code is only delivery/correlation UX.
+- **Install token** — local `/mcp` only; read from `<data>/token`; no `srm_…` token or grant is
+  accepted at local `/mcp`.
+- **Fleet token (`srm_…`)** — the group credential, minted/revoked by a group admin in **Fleet →
+  Access** (or the group panel), scoped to an explicit non-empty list of group machines, a tool
+  set, destructive consent and optional expiry. Shown once; stored only as a hash; the target
+  verifies it from its merged group state on every call. Removing a machine tombstones tokens
+  scoped to it; an admin removal or leave advances the token epoch and all old fleet tokens must be
+  re-minted. `last_used` is not tracked per call: Access says "Not tracked — see Activity".
+- **New tokens include `task.*`** (not in the internal control-plane exclusion; exempt from the
+  legacy working-transaction requirement but still subject to the token's `tools` allowlist). Old
+  tokens without `task.*` need not work; no old-token control-plane bypass exists.
+- **Page caller grant** — internal, short-lived, signed by the caller device for one page
+  caller→target call; never an AI credential, never accepted on `/mcp/all`, never shown to the
+  operator. A page grant presented to `/mcp/all` is refused.
+- **Tokens are not page login.** The page takes no token and stores no secret; AI tokens never
+  grant page admin rights. Group admin is a per-device role in signed group state; partner
+  acceptance for promotion and co-signatures for admin changes apply.
 
-## The group doors (hostless architecture)
+## The group door (`/mcp/all`)
 
-The approved design keeps one stable AI-client endpoint per joined machine (`/mcp/all`) and one
-page door (`POST /api/group/mcp`); every group call is a **direct caller→target hop**. There is
-no fixed host, no host aggregate/router and no host-minted per-call grant. The hostless candidate
-is not released yet; the 2.2.0 canary still uses the earlier host-backed group until the
-operator-run migration and cutover.
+`POST http://127.0.0.1:<port>/mcp/all` on a joined machine with `Authorization: Bearer srm_…`.
+Fleet tokens only. The calling machine resolves the target from the call's `device` argument and
+makes **one mesh hop directly to that target**; the target verifies caller membership, the token
+record and hash from its own merged group state, the token epoch, explicit machine list, tool
+scope, destructive consent and expiry, then audits the call. No intermediate device authorizes,
+aggregates, forwards or mints a grant; a broker or relay forwards opaque bytes only. A removed
+machine cannot forward any token; a partitioned target may accept a stale credential until it
+merges the revocation/removal.
 
-### `/mcp/all` — the AI-client group door
+- `device` is injected into every tool schema on this door and is optional only when the token
+  names exactly one machine; omitted with zero or several machines is `-32602` naming the
+  candidates; a device outside the token's list is refused before a frame is sent; an ambiguous
+  name is refused, never guessed. The target never forwards to a second device.
+- `tools/list` accepts `params.capability` / `params.capabilities`; canonical dotted names are
+  advertised; no duplicate flat aliases. `txn.*` is not advertised.
+- Tasks on `/mcp/all` bind per holder (token + caller) as described in the Task API; pending
+  approvals are decided only on the target's local page; observation of a remote Task is read-only
+  (`observe.follow` → `/api/group/observe`); pause/takeover/handback/end are not available
+  remotely.
 
-- `POST http://127.0.0.1:<port>/mcp/all` on a machine that has joined a group, with
-  `Authorization: Bearer srm_…` (a fleet token). **Fleet tokens only**: a page caller grant, an
-  install token or a legacy host grant is refused here.
-- The calling machine resolves the target from the tool call's `device` argument (a device id or
-  a name unique among the machines the token names), makes **one mesh call directly to that
-  target**, and returns the target's answer. The target verifies **caller membership**, the token
-  record and hash from its own merged group state, the token epoch, the explicit machine list,
-  tool scope, destructive consent and expiry, then audits the call. No intermediate device
-  authorizes, aggregates, forwards or mints a grant; a broker or relay in the path only forwards
-  opaque bytes.
-- `device` is injected into every tool schema and is optional only when the token names exactly
-  one machine; omitted with zero or several machines is `-32602` naming the candidates; a device
-  outside the token's list is refused before a frame is sent, and an ambiguous name is refused,
-  never guessed. `tools/list` accepts `params.capability` / `params.capabilities`; every dotted
-  tool gets a stable flattened alias (`runs_exec` beside `runs.exec`); a bare `runs.exec` rides a
-  one-shot transaction whose answer carries `txn`, `session` and `auto: true`; `txn_ended` and
-  `session_required` refusals carry a machine-readable `next` step. A bare device id or name is
-  unaffected by the capability filter and alias rewriting.
-- The target never forwards to a second device. A removed machine's gateway cannot forward any
-  token, even an unrevoked fleet token; a removed machine keeps its local data and local tabs. A
-  machine in a partition keeps its last merged state and may still accept a stale credential
-  until it syncs — revocation is eventual at a partitioned target.
-- There is no public MCP origin and no per-device host route: `mcp.saisi.online` and the old
-  host-private listener are retired. Device-kind tokens are retired for hostless: re-mint as a
-  fleet token with an explicit machine list, or use local `/mcp`.
-
-### `POST /api/group/mcp` — the page's remote door
-
-- The local page's remote machine tabs call `POST /api/group/mcp` on their own device with
-  `{"device_id":"<target>","request":{…JSON-RPC 2.0…}}`; no bearer, token or grant is sent by the
-  page. The device resolves the target in local canonical state and sends one direct mesh call to
-  that target carrying a fresh page caller grant; the target verifies caller membership, grant
-  signature, group/fence/epoch, replay nonce, expiry, scope (`page` or `tools_list`), tool allow
-  and destructive policy, then answers. One hop only: no aggregate, router or relay authority in
-  between. A former hub or `vm2` that is a member or admin is an ordinary peer with no special
-  route.
-- The grant is short-lived and renewed locally for the same page-holder id, so open sessions and
-  transactions survive renewal; it is never logged or replicated. `/api/group/mcp` refuses
-  unsupported authority in the wrapper (`400 unsupported_authority`, `400 device_in_wrapper`) and
-  never opens AI-client doors.
-- Error map (the page handles each as a named state): `401 stale_epoch` (sync and retry once,
-  never loop), `403 not_a_member` / `legacy_grant_refused`, `404 unknown_device` (unknown, removed
-  and non-member targets collapse to the same answer), `413 payload_too_large`, `429 rate_limited`
-  + `Retry-After`, `503 target_unreachable` + `Retry-After` (or `not_joined` / `not_member`), and
-  `504 timeout` with the structured timeout/cancel payload. O9 session/txn refusals
-  (`session_not_owned`, `txn_required`, `session_required`) arrive in the JSON-RPC error body from
-  the target; the page stops polling, backs off and shows a named state.
-
-### What is not live yet
-
-- The hostless group node/service and direct MCP path are slice-2/slice-3 work on the release
-  branch; the 2.2.0 canary's group gateway is the earlier host-backed path. Do not configure a
-  client against `/mcp/all` on a 2.2.0 canary install until the hostless candidate has passed its
-  slice-3 and acceptance gates and the operator-run migration has cut over. Use local `/mcp` now.
-  The 2.2.0 canary's remote MCP through the `vm2` hub is currently unreliable (2026-12-18
-  incident); the cutover removes that hub relay and the temporary canary transport workarounds.
-
-## The built-in catalogue
-
-The device's built-in surface is 57 tools in 14 capability groups, listed in `tools/list` order. A
-running plugin adds its own `<namespace>.<tool>` entries to the same list; the table is the
-built-in registry (`device/core/src/registry.rs`), and a name outside it is not a built-in.
-
-| Tool | Capability | Required arguments | Transaction |
-|---|---|---|---|
-| `files.read` | files | `path` | required |
-| `files.write` | files | `path`, `content` | required |
-| `files.mkdir` | files | `path` | required |
-| `files.list` | files | `path` | required |
-| `memory.append` | memory | `text` | required |
-| `memory.update` | memory | `id`, `text`, `tags` | required |
-| `memory.delete` | memory | `id` | required |
-| `memory.search` | memory | `query` | required |
-| `memory.list` | memory | — | required |
-| `memory.export` | memory | — | required |
-| `terminal.create` | terminal | `kind` | bootstrap |
-| `terminal.write` | terminal | `id`, `data` | required |
-| `terminal.read` | terminal | `id` | required |
-| `terminal.resize` | terminal | `id`, `rows`, `cols` | required |
-| `terminal.close` | terminal | `id` | required |
-| `terminal.list` | terminal | — | exempt |
-| `terminal.goal` | terminal | `id`, `action` | exempt |
-| `terminal.screen` | terminal | `id` | required |
-| `browser.list` | browser | — | exempt |
-| `browser.open` | browser | `url` | required |
-| `browser.navigate` | browser | `target`, `url` | required |
-| `browser.eval` | browser | `target`, `expression` | required |
-| `browser.screenshot` | browser | `target` | required |
-| `browser.cast` | browser | `target` | required |
-| `browser.close` | browser | `target` | required |
-| `browser.shutdown` | browser | — | required |
-| `monitor.add` | monitor | `kind`, `host`, `port`, `interval_ms` | required |
-| `monitor.remove` | monitor | `id` | required |
-| `monitor.list` | monitor | — | exempt |
-| `monitor.probe` | monitor | `id` | required |
-| `monitor.status` | monitor | `id` | exempt |
-| `runs.exec` | runs | `command` | required |
-| `runs.list` | runs | — | exempt |
-| `runs.get` | runs | `id` | exempt |
-| `runs.status` | runs | `id` | exempt |
-| `system.process_list` | system | — | exempt |
-| `system.process_kill` | system | — | required |
-| `system.net_test` | system | `host`, `port` | required |
-| `host.facts` | host | — | exempt |
-| `host.restart` | host | — | required |
-| `screen.capture` | screen | — | required |
-| `forward.add` | forward | `name`, `listen`, `target`, `via`, `auth` | required |
-| `forward.remove` | forward | `name` | required |
-| `forward.list` | forward | — | exempt |
-| `state.get` | state | — | exempt |
-| `journal.get` | journal | `traces` | exempt |
-| `journal.read` | journal | `limit` | exempt |
-| `journal.day` | journal | `day_start_ms`, `day_end_ms` | exempt |
-| `plugins.list` | plugins | — | exempt |
-| `plugins.inspect` | plugins | `path` | exempt |
-| `plugins.add` | plugins | `path` | required |
-| `plugins.remove` | plugins | `namespace` | required |
-| `plugins.restart` | plugins | `namespace` | required |
-| `plugins.logs` | plugins | `namespace` | required |
-| `txn.begin` | txn | `purpose` | exempt |
-| `txn.commit` | txn | `txn` | exempt |
-| `txn.abort` | txn | `txn` | exempt |
-
-`required` means the call needs a working transaction (the gate refuses `txn_required`
-otherwise); `exempt` means it takes none, which is not a claim that it is read-only; `bootstrap`
-is the one call that creates a session and so cannot require a transaction. `terminal.create` is
-also destructive: it creates a process. `system.process_kill` takes exactly one of `pid` or
-`name`; neither is schema-required, and the device refuses a call naming both or neither.
-
-The 20 exempt tools are `txn.begin`, `txn.commit`, `txn.abort`, `terminal.list`, `terminal.goal`,
-`state.get`, `host.facts`, `browser.list`, `monitor.list`, `monitor.status`, `forward.list`,
-`plugins.list`, `plugins.inspect`, `runs.list`, `runs.get`, `runs.status`,
-`system.process_list`, `journal.get`, `journal.read` and `journal.day`. On local `/mcp` these and
-`terminal.create` take no `txn` argument. On the group `/mcp/all` target contract every entry also
-gains a `device` argument and a flattened alias beside its dotted name, and `txn` is an optional
-schema property on the 36 Required tools.
-
-## Runs and transactions
-
-**Local `/mcp` (install token).** The install owner may begin a device-scope transaction directly:
-
-```json
-{"jsonrpc":"2.0","id":3,"method":"tools/call",
- "params":{"name":"txn.begin","arguments":{"purpose":"Inspect a local file."}}}
-```
-
-Then pass the returned `txn` on a Required call that names no terminal session — for example
-`files.read` with `{"path":"notes.txt","txn":"<txn-id>"}` — or create a terminal first, begin with
-`{"session":"<session-id>","purpose":"..."}`, and let the terminal's calls inherit its transaction.
-Close the terminal while its transaction is working, then commit; on failure close it and abort.
-`txn.begin` returns `txn_already_open` if the caller already holds a working transaction. Commit
-declares the work done; abort declares that the attempt did not achieve its purpose. Neither
-undoes side effects. Exempt reads need no transaction and take no extra `txn` argument. The
-full walkthrough is in [`QUICKSTART.md`](QUICKSTART.md#5-make-the-first-call).
-
-**Group `/mcp/all` (hostless contract; not live on the 2.2.0 canary).** The `/mcp/all` contract
-keeps the AI-client credential rules: a fleet token cannot begin a device-scope transaction
-without a session (`session_required`), a Required tool that names no terminal session must carry
-`txn`, and a bare `runs.exec` (no `session`, no `txn`) rides a one-shot session-bound transaction
-opened and ended under the caller's holder, with `txn`, `session` and `auto: true` beside the
-answer. A refusal carries a `next` step (`txn_ended` names `txn.begin`; `session_required` names
-`terminal.create`). A caller already holding a working transaction gets `txn_already_open` as
-HTTP 502 `transaction_unavailable`. The target enforces the holder rules directly; the slice-3
-tests and the hostless acceptance record cover this path.
-
-## Deadlines, cancellation and retries (hostless contract; not live on the 2.2.0 canary)
+## Deadlines, cancellation and retries
 
 One deadline hierarchy covers a group call. The caller sends the deadline; the target returns a
-result or a structured timeout/cancel before the caller's limit, never a gateway failure while a
+result or a structured timeout/cancel before the caller's limit — never a gateway failure while a
 tool keeps running:
 
 | Class | Gateway deadline | Caller HTTP floor | Target returns by | Tool budget inside target |
@@ -298,74 +338,43 @@ tool keeps running:
 | ordinary `tools/call` | 60 s | 65 s | 55 s | 50 s |
 | `runs.*` (long-running) | 630 s | 640 s | 625 s | 620 s; an explicit async run may return its run id by 625 s and be retrieved later |
 
-- **Client timeout.** The client's own HTTP timeout must sit above the class (35 s / 65 s / 640 s).
-  A client left on a 60 s default cuts a long `runs.*` call; configure the 640 s floor or use an
-  explicit async run. A 43 s `runs.exec` must return its result or a structured timeout/cancel,
-  not a gateway 502 at 31 s.
-- **Target behaviour.** The target kills the process group on its own timeout. `runs.exec`
-  defaults to cancel on caller disconnect; an explicit async run may continue and be retrieved
-  through its run id. Caller disconnect sends a best-effort cancel over the mesh.
+- **Client timeout.** The client's own HTTP timeout must sit above its class (35 / 65 / 640 s). A
+  client left on a 60 s default cuts a long `runs.*` call; configure the 640 s floor or use an
+  explicit async run.
+- **Cancellation.** Caller disconnect sends a best-effort cancel over the mesh; `runs.exec`
+  defaults to cancel on caller disconnect; an explicit async run may continue and be retrieved by
+  run id. On `/mcp`, `notifications/cancelled`, request abort and stream close cancel the in-flight
+  Call and pending approvals immediately; a cancelled call writes audit end `cancelled`.
 - **Failure responses.** Target offline/unreachable → `503 target_unreachable` + `Retry-After`
   (local tabs unaffected); rate limit → `429 rate_limited` + `Retry-After`; timeout → `504` with
-  the structured timeout/cancel payload and a trace; stale epoch → `401 stale_epoch`; unknown,
-  removed or non-member target → `404 unknown_device` (anti-oracle). Every 5xx/timeout carries a
-  trace and cause.
-- **Session and transaction ownership (O9).** A target binds a session/transaction to a **holder**:
-  caller device + stable page-holder id for page workflows, or token id + caller for AI tokens.
-  Only the holder may read, attach to, write or close its session, or use its transaction;
-  `terminal.list` shows owner labels. A foreign read returns `session_not_owned` (not
-  `txn_required`), and the page never auto-attaches to or polls a foreign session: it stops,
-  backs off with jitter and shows a named state. Moving a bearer token to another caller/gateway
-  creates a new holder and loses its sessions. `txn_required`, `session_required` and `txn_ended`
-  reach the page in the JSON-RPC error body and use the same stop/retry UI.
-- **Refusal storms.** Target per-caller/tool refusal rate limits, bounded refusal caching and
-  audit aggregation keep a poller or attacker from storming the audit log; the page backs off
-  with jitter instead of retrying in a loop.
+  structured timeout/cancel payload and trace; stale epoch → `401 stale_epoch`; unknown, removed
+  or non-member target → `404 unknown_device` (anti-oracle). Every 5xx/timeout carries a trace and
+  cause.
+- **Holder ownership (O9 extended).** A target binds a Session/task to a holder: caller device +
+  stable page-holder id for page workflows, or token + caller for AI clients. Only the holder may
+  read, attach to, write or close its Session, or use its Task. Foreign read returns
+  `session_not_owned` / `task_not_owned`, never `txn_required`; the page never auto-attaches or
+  polls. Moving a bearer to another caller creates a new holder and loses its Sessions.
+- **No automatic retry.** Neither the server nor the contract retries a non-idempotent Call.
+  `unavailable`/`bad_gateway` mean no tool ran; an interrupted call may have run — check Activity
+  or the Task's calls before retrying. Reuse `task.begin.key` for idempotent task creation.
 
 ## Backend failures and retries
 
-The caller device relays the target's JSON-RPC answer for a call that reached the target. A
-target resolution or tool refusal is a JSON-RPC error at HTTP 200 where possible, so an MCP client
-shows the sentence instead of a transport error; DSH 0.3.0's streamable-HTTP client, for example,
-reports any non-2xx status except 401 and a 403 scope step-up as `CLIENT_HTTP_NOT_IMPLEMENTED` and
-hides the body. Transport and deadline failures use the HTTP statuses listed below.
-
-- A target resolution refusal (`unknown device`, workspace policy, ambiguity, wrong door) is a
-  JSON-RPC error (`-32602` / `-32001`) with the same `message` and `data`, moved from 400/403/404
-  to 200.
-- A target-answered `tools/call` failure or a structured timeout/cancel result returned inside
-  the target's deadline is relayed as the target's JSON-RPC answer (`isError: true` content where
-  the target raises one); its text names the machine and the tool, says whether the tool could
-  have run, and gives the next action. A `tools/call` parameter error or refusal is a JSON-RPC
-  error as above.
-- A failure that never reaches a served target — no route/target offline (`503 target_unreachable`
-  + `Retry-After`, never a gateway 502 while a tool keeps running), a gateway deadline overrun
-  (`504` with the O10 structured timeout/cancel payload and trace), an oversized frame (`413
-  payload_too_large` before dialing), or a rate limit (`429 rate_limited` + `Retry-After`) — is
-  reported at the HTTP boundary. `tools/list` and `initialize` backend failures are JSON-RPC
-  errors with code `-32000` and `data {code, target, retryable, retry_after_ms}` where the target
-  answers.
-- `unavailable` and `bad_gateway` mean no tool ran; `unreachable` means the call was sent and the
-  answer did not arrive, so the tool may or may not have run — check the machine's Activity
-  before retrying a non-idempotent call.
-- The caller's outbound row and the target's ingress row join by trace and keep the transport
-  outcome the call path measured (`502` for a failed dial or an unusable answer, `413` for an
-  oversized frame), so Activity separates a transport failure from a tool result. A refusal
-  before the dial (no route, resolution denied) writes no ingress row; the caller records the
-  refusal. Activity reads only group-scope rows from reachable members (bounded fan-out, partial
-  when a member does not answer) and merges caller/target rows by trace; it is advisory, not a
-  complete record.
-- HTTP statuses remain at the transport and protocol boundaries: 401 with `WWW-Authenticate` for
-  a missing, stale or unknown bearer, 403 for a non-fleet credential on `/mcp/all` or a
-  non-member caller, 404 for `unknown_device`, 415/406 for content-type/accept, 400 for a
-  malformed JSON-RPC envelope, 413 for a body over 8 MiB or an over-1-MiB mesh frame, 429
-  `rate_limited` + `Retry-After`, 503 `target_unreachable` + `Retry-After` / `not_joined` /
-  `not_member`, and 504 `timeout` with the structured payload and trace. A 503 is a transport
-  answer: the request never reached the target.
+A target resolution or tool refusal is a JSON-RPC error at HTTP 200 where possible (so an MCP
+client shows the sentence, not a transport error); task/approval refusals are tool-level
+`isError: true` with `structuredContent` closed codes. Transport/deadline failures use HTTP statuses:
+`401` with `WWW-Authenticate` for a missing/stale/unknown bearer; `403` for a non-fleet credential
+on `/mcp/all` or a non-member; `404 unknown_device`; `415/406` content-type/accept; `400` malformed
+JSON-RPC envelope; `413` oversized body/frame; `429 rate_limited` + `Retry-After`; `503
+target_unreachable` + `Retry-After` / `not_joined` / `not_member`; `504 timeout` with structured
+payload and trace. A `503` is a transport answer: the request never reached the target. A failure
+that never reached a served target is never reported as a tool result. The caller's outbound row
+and the target's ingress row join by trace and keep the measured transport outcome; refusal rows
+before a dial record at the caller only. Fleet Activity reads only group-scope rows from reachable
+members (bounded, partial) and is advisory, not a complete record.
 
 ## A fixed DeepSeek Harness configuration
-
-### This machine (current; local `/mcp`)
 
 ```yaml
 - id: mcp-summrise-device
@@ -378,69 +387,37 @@ hides the body. Transport and deadline failures use the HTTP statuses listed bel
       Authorization: Bearer <the 64 hex characters in <data>/token>
 ```
 
-Replace `<port>` with the value in `<data>\device.port` and the bearer with the install token
-from `<data>/token` (on a default Windows install, `C:\ProgramData\Summrise\token`). The header
-is the password: keep it out of the repository, or have the deployment inject the literal from a
-secret. The tools appear under `mcp__summrise-device__<tool>`.
+Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a default
+Windows install, `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
+the deployment inject it from a secret. Tools appear under `mcp__summrise-device__<tool>`.
 
-### Whole group (hostless contract; not live on the 2.2.0 canary)
-
-```yaml
-- id: mcp-summrise-group
-  name: '@deepseek-ai/dsh-mcp-client'
-  config:
-    serverName: summrise
-    transport: streamable-http
-    url: http://127.0.0.1:<port>/mcp/all
-    headers:
-      Authorization: Bearer srm_<64 lowercase hex characters>
-```
-
-One endpoint reaches the machines the fleet token names; each tool call names its target in the
-`device` argument unless the token names exactly one machine. The target verifies the caller,
-token, epoch and scope directly. A fleet token is minted in **Fleet → Access** with an explicit,
-non-empty machine list, shown once and revocable there. **Do not use this configuration on a
-2.2.0 canary install:** the hostless candidate is not released yet; the 2.2.0 canary uses the
-earlier host-backed group until the operator-run migration and cutover.
+For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
+(`srm_…`), minted in **Fleet → Access**; every tool call names its target in `device` unless the
+token names exactly one machine. The target verifies the caller, token, epoch and scope directly.
+Not yet verified on a released build: `/mcp/all` for the final Task API is in progress on
+`final-ui-mcp`; the hostless candidate merged to `main` is not released.
 
 ## Security and limits
 
 - **Local only by default.** The page and local `/mcp` are served on this machine's loopback
-  listener; the local OS account is the operator boundary. A client on another machine cannot
-  reach them.
-- **The install token is the local owner credential.** It authorizes this machine's tools,
-  including destructive ones, with no per-call prompt. Treat `<data>/token` as the machine's
-  password; the page, audit and logs never print it. A secret never belongs in a URL, a shell
-  history, a repository or a screenshot.
-- **The page has no secret to steal.** No operator token input, no login route, no session cookie;
-  the page bridge is gated by loopback + same-origin only. AI tokens never grant page admin
-  rights.
-- **The hostless group path is not live on the 2.2.0 canary.** Do not expose any group listener
-  publicly or point a client at `/mcp/all` on a 2.2.0 canary install until the hostless candidate
-  passes its slice-3 and acceptance gates and the operator-run migration has cut over. No public
-  MCP origin is promised or required; `mcp.saisi.online` is retired.
-- **Group credentials are verified at the target.** A fleet token is verified by the target on
-  every call (caller membership, hash, epoch, explicit machine list, tool scope, destructive
-  consent, expiry); page grants are refused on `/mcp/all`; a removed machine's gateway cannot
-  forward any token. A partitioned target may accept a stale credential until it merges the
-  revocation or removal.
-- **Creating a group requires the offline recovery anchor.** Hostless create takes a group name
-  and a required 64-hex recovery-anchor public key generated and kept offline (the slice-5 anchor
-  tooling and runbook); there is no in-page keygen, no create-without-anchor and no
-  `/api/group/anchor/setup`. The private key never lives on a runtime machine; the runtime stores
-  only the public key. Losing the anchor removes break-glass recovery while normal admin quorum
-  continues; anchor compromise is root compromise, and only an anchor-signed change can rotate
-  the anchor. Admin changes are co-signed proposals; a conflicting pair pauses admin changes at
-  the previous fence until an anchor-signed recovery resolves it, and every admin change clears
-  outstanding invite codes, which must then be reissued.
-- **Body and run limits.** The MCP body cap is 8 MiB (the device's own cap); files are base64 and
-  capped at 1 MiB; a plugin call is one at a time per plugin and times out after 120 s with
-  `PLUGIN_TIMEOUT`; `runs.exec` may block for its own timeout, up to ten minutes. Over the mesh,
-  the 1 MiB frame limit applies on the group path.
-- **57 built-in tools** per device: 20 exempt from the transaction gate, 1 bootstrap
-  (`terminal.create`), 36 transaction-required. An older deployed device may advertise fewer.
-- **Plugin tools** are ordinary tools behind the same endpoint, tool scope and audit; installing
-  the plugin is the trust decision.
+  listener; the OS account is the operator boundary. No public MCP origin is promised; the old
+  public hostnames are retired.
+- **The install token is the local AI credential, not a page login.** It authorizes this machine's
+  AI surface, but the approval policy still applies per Call. Treat `<data>/token` as the machine's
+  password; the page, audit and logs never print it.
+- **The page has no secret to steal.** No login route, operator token, session cookie or public
+  origin; the page bridge is gated by loopback + same-origin only. AI tokens never grant page admin
+  rights; approval/pause/takeover/handover/end are page-only.
+- **Group credentials are verified at the target on every call.** No aggregate/router authority;
+  group pages observe remote Tasks read-only and cannot decide approvals or steer a remote machine.
+- **Default policy and limits.** `ask_tools` default as in §Approvals; read-only tools never ask;
+  browser actions allowed by default. MCP body cap 8 MiB; mesh frame 1 MiB; plugin call timeout
+  120 s (`PLUGIN_TIMEOUT`); `runs.exec` up to ten minutes; pending approvals 32 / 4 per holder / 4
+  per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
+  terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; `txn.*` hidden from AI.
+- **Implementation in progress.** The final Task API, profiles, approvals, observation and page
+  are not yet verified; see the acceptance checklist. Do not treat an unverified preview as a
+  released client contract.
 
 ## A quick check
 
@@ -451,56 +428,68 @@ TOKEN="$(cat <data>/token)"    # C:\ProgramData\Summrise\token on a default Wind
 ENDPOINT='http://127.0.0.1:<port>/mcp'
 ```
 
+Initialize, begin a Task, make a call inside it, and end it:
+
 ```bash
+# 1. initialize (captures clientInfo for attribution)
 curl -sS -X POST "$ENDPOINT" \
-  -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+
+# 2. begin a Task — it becomes this connection's current task
+curl -sS -X POST "$ENDPOINT" \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task.begin","arguments":{"title":"Inspect this machine","plan":[{"title":"Read host facts"}]}}}'
+
+# 3. a call inside the current task (task is inherited; _meta.summrise.plan_step maps it to step 0)
+curl -sS -X POST "$ENDPOINT" \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"host.facts","arguments":{},"_meta":{"summrise":{"plan_step":0}}}}'
+
+# 4. end the Task with a receipt
+curl -sS -X POST "$ENDPOINT" \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task.end","arguments":{"task_id":"<task-id from step 2>","outcome":"completed"}}}'
 ```
 
-The result carries `"protocolVersion":"2025-06-18"` and the device's `serverInfo` and
-instructions. Then list the tools and make the standalone read:
+`task.begin` answers `{task_id, state:"running", started_at_ms, plan}`. Step 3 has no `txn`
+argument; the current task supplies the work context. An explicit task uses
+`"_meta":{"summrise":{"task":"<task-id>","plan_step":0}}`. A bare call with no task creates an
+ad-hoc task automatically. A request without the bearer is `401` before the body is read.
+
+`tools/list` returns the core profile (or full, if the credential is set to full), filtered by the
+token's tools:
 
 ```bash
 curl -sS -X POST "$ENDPOINT" \
-  -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-
-curl -sS -X POST "$ENDPOINT" \
-  -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
-  -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"host.facts","arguments":{}}}'
+  -d '{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}}'
 ```
 
-A request without the bearer is `401`; the bearer is required before the body is read. A shell
-call needs a transaction: follow [Runs and transactions](#runs-and-transactions) and
-[`QUICKSTART.md`](QUICKSTART.md#5-make-the-first-call). For the group endpoint, the same check
-runs against `/mcp/all` with a fleet token once the hostless candidate is available; the hostless
-acceptance record and the group review record what must pass first.
+A Call that hits the confirmation policy does not return a result until the local page operator
+chooses `允许一次` or `拒绝` within the bounded wait; without an active page it returns
+`approval_unavailable`. For `/mcp/all`, use a fleet token and add `device` to a call (or rely on
+the single-machine token rule). The full quickstart is in [`QUICKSTART.md`](QUICKSTART.md).
 
 ## Legacy and retired
 
-- **The public MCP door (`mcp.saisi.online`)** — a Cloudflare tunnel to nginx in front of the hub
-  entry's `/mcp*` — is retired. The hostname/vhost remains only as transitional legacy until the
-  2.2.0 canary proves; teardown follows the canary (with the `:443` default-deny guard first). Do
-  not configure clients against it; see [`mcp-endpoint.md`](mcp-endpoint.md).
-- **The hub-entry MCP surface** — the per-device and all-machines routes at
-  `console.saisi.online`, the page's principal-credential `POST /mcp` envelope, operator-session
-  `POST /grants`, `srm_…` tokens minted by the hub entry's control role, the Cloudflare Access
-  application and the operator sign-in — retired with the public console and the hub entry.
-  Historical detail (grant hex, operator-session curl, token sheets, Cloudflare Access) is in git
-  history; do not follow it.
-- **The 2.2.0 host role and its MCP router/listener** are retained only for 2.2.0 rollback and
-  history; hostless group traffic never uses them. Hostless targets refuse legacy
-  console/root/subkey grants, old group routes and control facts (`legacy_grant_refused`); the
-  device-kind token and the per-device route are retired; old `group-client.json`, `control/` and
-  `group.json` files are not authority.
-- **The old Connect sheet and hub-entry token lists** are gone with that page. The current page
-  exposes **MCP access** in the avatar menu (and **Fleet → Access** when joined); the local
-  install token is read from its file, not minted in the page.
-- No public MCP origin is promised or required: the local `/mcp` door and, once the hostless
-  candidate lands and the operator-run migration cuts over, `/mcp/all` are the client path.
+- **`txn.*` / legacy transactions** — internal machinery only; never advertised to AI or shown on
+  the page; no aliases into the Task API; `approval_required` and `txn_*` codes are legacy-internal
+  only. Old clients that expected the legacy model need not work (operator D6/D11).
+- **The public console and hub-entry page** — `console.saisi.online`, the hub-entry operator page,
+  login routes/cookies, operator-minted grants and hub-entry tokens are retired.
+- **The public MCP door (`mcp.saisi.online`)** and the per-device host routes are retired; the
+  2.2.0 host role and its private listener are rollback/history only and never hostless authority.
+  Hostless targets refuse legacy console/root/subkey grants (`legacy_grant_refused`).
+- **The old Connect sheet, hub-entry token lists and five-destination console** are gone with that
+  page; the current page's Access/AI clients/tokens/policy/endpoints replace them.
+- **No old-client compatibility.** No legacy `txn.*` -> Task aliases, no old-token control-plane
+  bypass, no `session_required` / `approval_required` / `-32002` requirements on new AI flows.
+
+See [`mcp-endpoint.md`](mcp-endpoint.md) for the door map and [`ARCHITECTURE.md`](ARCHITECTURE.md)
+for the runtime map.

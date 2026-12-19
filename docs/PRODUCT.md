@@ -4,29 +4,34 @@
 > design records point here instead of restating it, because a product story told in four places is
 > four stories that drift. The approved architecture that makes this statement true is
 > `docs/design/2026-12-18-hostless-group-architecture.md` (operator decisions 2026-12-18); its local
-> page shape builds on `docs/design/2026-12-17-local-first-group-architecture.md`, whose fixed-host
-> parts are superseded and whose local-page and product rules remain the reference. The capability
-> model and plugin contract it builds on were planned in the 2026-11-02 capability-hub record, now
-> superseded and kept only as a historical record in git history.
+> page and product rules build on `docs/design/2026-12-17-local-first-group-architecture.md`. The
+> final MCP/UI design is `docs/design/2026-12-18-mcp-api.md` (rewritten 2026-12-19 under operator
+> decision D11); it amends the page/visual shape of those records while their local-first, no-login
+> and hostless group rules remain.
 >
-> **Where it stands (2026-12-18).** The hostless group is the approved direction for the next
-> candidate; the 2.2.0 canary still runs the earlier host-based group and stays the current canary
-> until the operator-run, one-way migration and cutover. That canary's remote MCP through the
-> `vm2` hub is currently unreliable (2026-12-18 incident) and is not a path to rely on; the
-> hostless candidate is not deployed. The cutover removes the hub relay and the temporary canary
-> transport workarounds, replacing them with direct caller→target calls. Nothing here claims a
-> hostless release is deployed or that the canary works via the hub. The living status is
-> `docs/design/2026-12-17-local-first-status.md`, and `docs/RELEASE.md` carries the release record.
+> **Where it stands (2026-12-19).** The **final UI/MCP direction** — the Task API, lean AI tool
+> profiles, approvals, read-only observation, pause/takeover/handover, the Option D Chinese
+> AI-operations page and Access — is **in progress on branch `final-ui-mcp`**. It is **not merged to
+> `main`, not pushed, not released, not deployed and not verified**; the acceptance checklist
+> `docs/design/2026-12-19-final-ui-mcp-acceptance.md` is a draft whose rows are all `NOT RUN —
+> verification pending`. The hostless (decentralized) group candidate (Slices 1–5 plus the M1–M8 /
+> O8/O9/O10 work) was merged into `main` at `5ef77ce9` on 2026-12-19 (local merge; **not pushed,
+> not released or deployed**). The published `v2.2.0` canary (`b4bf79e1`, mirror and update pointer)
+> and its host-based group are untouched; its remote MCP through the `vm2` hub has been unreliable
+> since the 2026-12-18 incident and is not a path to rely on. The live status is
+> `docs/design/2026-12-17-local-first-status.md`, the final design is
+> `docs/design/2026-12-18-mcp-api.md`, and `docs/RELEASE.md` carries the release record. Nothing
+> here claims a release is deployed or that a final-candidate gate has passed.
 
 ## One sentence
 
-> **Summrise is the local-first capability hub for AI on your own machines: one MCP door with hands
-> that work on install, plugins when one is missing, a local page that shows every call and lets its
-> owner take the keyboard back, and a private group of your own machines when the work spans more
-> than one machine.**
+> **Summrise is the local-first capability hub for AI on your own machines: one MCP endpoint with
+> hands that work on install, plugins when one is missing, a local page that shows the AI's Task as
+> it runs and lets its owner approve one call, pause it or take the keyboard back, and a private
+> group of your own machines when the work spans more than one machine.**
 
 The second half is the product. Every tool in this space can give an agent a shell; what almost none
-do is make handing a real machine over **something a person can watch and reverse**, on the
+do is make handing a real machine over **something a person can watch, approve and reverse**, on the
 operator's own machine and without a public service to log in to. A hub that cannot be watched is a
 remote shell with branding; a page that cannot extend the hub is a monitoring page. Summrise is the
 two halves in one runtime, installed on every machine it operates.
@@ -43,28 +48,44 @@ kept offline; the anchor private key never lives on a runtime machine. No vendor
 console or cloud is required. The free path must stay free.
 
 **Not for:** multi-tenant teams that need policy and compliance evidence, people who want a hosted
-sandbox or a hosted console, or people who want an agent orchestrator with tasks, plans and teams.
-Those are different products.
+sandbox or a hosted console, or people who want an agent-team, chat or cloud orchestrator that
+plans, launches and coordinates agents on their behalf. Those are different products. Summrise does
+not plan the work or organize agents/teams; the AI client brings a **Task** with an optional plan,
+and Summrise is the operator's AI-operations surface around it.
 
 ## The model
 
 ```
-Capability ── declares ──▶ Tool ── called by ──▶ Call ── recorded as ──▶ Record
-     built-in (Rust) or plugin (MCP server)      on a Device, reached through Reachability
+AI client ── Task (plan, steps, state) ──▶ Calls ──▶ Sessions (windows)
+                                              │
+                                              ├─ Record (audit + /events)
+                                              ├─ Approval (target local page only)
+                                              └─ Observation / Pause / Takeover / Handover (target local page only)
 ```
 
 The original four nouns are kept (Device, Session, Record, Reachability); **Capability** is the
-object the hub organizes.
+object the hub organizes; the final design adds the operator-facing AI-operations vocabulary.
 
 | noun | what it is | the failure when it is wrong |
 |---|---|---|
-| **Capability** | a named group of tools with one job: e.g. `terminal`, `files`, `screen`, `browser`, `runs`, `host`, or a plugin's namespace | a catalogue nobody can explain, or a plugin that is a second product |
+| **Capability** | a named group of tools with one job: e.g. `terminal`, `files`, `screen`, `browser`, `runs`, `host`, `task`, or a plugin's namespace | a catalogue nobody can explain, or a plugin that is a second product |
 | **Device** | a real Windows machine: `summrise-launch` supervises `summrise-device`; it serves its own page and may join one group | an update that cannot be recalled, or a machine that cannot repair itself |
-| **Session** | the live object a stateful tool returns: a terminal, an SSH or serial link, a browser page, a run | "it said it ran it" with no evidence |
-| **Record** | the audit row every call leaves, and the token scope that allowed it; local calls audit at the device, group calls audit at the caller and the target device (group-scope rows fan out from reachable members) | an action nobody can attribute, or a permission nobody can revoke |
-| **Reachability** | how the operator gets to the device: the local page the machine serves at `127.0.0.1`, and — when it has joined a group — the other machines in the group on the operator's private network, which extend the same page to the group's machines. Every group call is direct from the caller to the target, one hop; no machine is required to be the host. There is no public origin and no sign-in | a device unreachable exactly when it is wanted, or a page that depends on someone else's server |
+| **Session** | the live object a stateful tool returns and a window shows: a terminal (PTY, SSH, serial), a browser page, or a run | "it said it ran it" with no evidence; or calling a Files/Screen view a Session |
+| **Record** | the audit row every call leaves, the token scope that allowed it and the events the page reads; local calls audit at the device, group calls at the caller and target device | an action nobody can attribute, or a permission nobody can revoke |
+| **Reachability** | how the operator gets to the device: the local page the machine serves at `127.0.0.1`, and — when joined — the other group machines on the operator's private network. Every group call is direct from caller to target, one hop; no machine is required to be the host. No public origin and no sign-in | a device unreachable exactly when it is wanted, or a page that depends on someone else's server |
+| **Task** | one unit of AI work on a machine: `task_id`, title, optional plan, state (`running`, `handed_over`, `completed`, `aborted`, `expired`), holder and AI client. It creates/uses Sessions and contains Calls; approval, observation, pause, takeover and handover revolve around it | work that cannot be watched, approved, paused or handed back; the topbar cannot answer "what is the AI doing here?" |
+| **Plan / Step** | optional ordered steps (at most 12, each title ≤80 characters) declared by the Task; step 1 may map to several Calls via `_meta.summrise.plan_step`. An AI declaration, not a fact | a fabricated `3/5` or a checklist nobody can check; no plan means no fraction |
+| **Call** | one tools/call: one action card and one audit begin/end pair; carries tool, scrubbed argument summary, trace, duration, result, task, session and optional plan step | an action that is invisible until it is too late; or action titles invented by the AI |
+| **Client (AI client)** | an AI client connected over MCP (DeepSeek Harness, Claude Desktop, …), identified by `initialize.clientInfo` + token | attributing an action by a display name that a client can claim freely; `clientInfo` is attribution, never identity proof |
+| **Holder** | owner of a Task, Session or working transaction: an AI client (token + caller), the local page operator (`panel`), the install door or a mesh peer | one caller reading or closing another's work; the page auto-attaching to a foreign session |
+| **Authorization** | standing permission: which tools a token names, which machines it reaches, whether destructive calls are allowed, and policy `Allow / Deny / Ask` | a permission nobody can revoke, or a policy a token can bypass |
+| **Approval** | the local operator's decision on one specific Call — `允许一次` or `拒绝` — decided only on the executing machine's local page; one-time, same arguments, never reusable | an AI approving itself, an approval replayed or repurposed, or a token silently waiving the operator's confirmation |
+| **Observation** | a read-only subscription showing an AI Task's Sessions to the local page (and group members' pages); frames are pushed from source events, never a screen-poll loop; nothing persisted | disguising audit summaries as a live screen, or an observation channel that can type, click or take ownership |
+| **Pause** | the local operator pauses a Task or all local AI; new AI Calls are refused with a named error; only the operator resumes | an AI that resumes itself, or an operator who must wait for idle expiry to stop it |
+| **Takeover / Handover / Handback** | explicit atomic transfer of selected AI Sessions to the local page holder so the operator continues in the same window; handback returns them; the AI cannot reclaim or self-restore | "take the keyboard back" only in theory; or two holders driving one Session |
+| **Transaction (`txn`)** | internal working/authorization machinery only; **never visible to the AI or the page** and never a client concept | a leaked implementation word confusing users, or legacy compatibility constraining the Task API |
 
-A **group** is not a sixth noun; it is a set of machines that share one signed group state
+**A group is not a sixth noun.** A group is a set of machines that share one signed group state
 (members, admins, policy, epoch and token metadata), each stored locally and merged peer-to-peer.
 No host service, port or address is created. Creating a group requires a recovery-anchor public key
 generated and kept offline: the operator generates the key pair with the offline anchor tooling and
@@ -89,49 +110,51 @@ group state, not by a browser session; every target verifies the caller's member
 itself. AI tokens are credentials for clients and never grant page access or admin rights. A shared
 OS account is a shared operator.
 
-A **grant** is an internal wire format between a caller and a target, not a noun the operator
-manages: for a page call the page's own device signs a short-lived page caller grant for that
-caller→target call, and for an AI client the target verifies the fleet token itself. The consent the
-operator gives is the **token**: which tools, which machines — an explicit, non-empty list of the
-machines the token reaches — destructive or not. Tokens are for AI clients — an install token for
-this machine's `/mcp`, a fleet token for the group's `/mcp/all`; a group call names its target
-machine — not an operator sign-in. There is no approval queue and no ninety-second hold; the
-decision happens when the token is minted, and the record shows every call it made. Group token
-metadata does not track per-call use: Access says "Not tracked — see Activity".
+**Tokens are standing authorization; approvals are per Call.** A token names its tools, its
+explicit non-empty list of machines (for a fleet token) and whether destructive calls are allowed;
+it can be revoked in one action. An install token is this machine's local AI credential; a fleet
+token (`srm_…`) is the group credential verified by the target on every call. A Call that hits
+`Ask` or the target's approval policy creates a **pending approval on the target machine** without
+executing; the local page shows a `等待确认` card and the operator chooses `允许一次` or `拒绝` within
+a bounded wait. There is no always-allow or remembered approval, no AI self-approval, and no
+approval on a group peer's page for another machine's Call. Token minting does not decide per-call
+approval; the record shows every call, decision and handover. Group token metadata does not track
+per-call use: Access says "Not tracked — see Activity".
 
 ## The pillars
 
 Six promises, in the order an operator feels them. Each names the code that keeps it.
 
 1. **Hands — the agent operates the real machine.** Terminal, SSH, serial, Chrome on the device's
-   own network and profile, files under a declared root. Not a lookalike. *(device/device
-   capabilities; the tool catalogue the device serves.)*
-2. **One door — the hub is extendable without a fork.** One MCP contract: `/mcp` reaches this
-   machine; `/mcp/all` reaches the machines a fleet token names, directly from the calling machine
-   to the target with no host in the middle. A call that cannot reach its target answers a named
-   error with `Retry-After`; a call that outruns its deadline class returns a structured timeout or
-   cancel before the caller's limit — never a gateway 502 while the tool keeps running — and
-   `runs.*` uses the 640 s caller floor or an explicit async run. The built-ins come first; a
-   missing capability is a plugin away, and its tools appear behind the same doors, under the same
-   token scope, in the same record. *(the MCP surface; the plugin host; `plugins.*`.)*
-3. **Record and brake — handing it over stays reversible.** Every call leaves an audit row; a token
-   names its tools, its explicit list of machines and whether destructive calls are allowed, and is
-   revoked in one action. Removal of an admin advances the token epoch, so old tokens are re-minted.
-   Sessions and transactions belong to the caller's holder (the page holder or the token + caller):
-   the page never attaches to or polls another holder's session, a foreign read stops with
-   `session_not_owned`, and refusals back off with a named state instead of looping. The operator
-   opens the machine's own workspace — Terminal, Screen — and takes the keyboard back; the
-   workspace is the brake, not a queue that asks permission after the fact. *(the audit record;
-   token scope; holder ownership; the Machine workspace.)*
+   own network and profile, files under a declared root, runs, screens. Not a lookalike. *(device
+   capabilities; the built-in registry; the lean AI tool surface the device advertises.)*
+2. **One door — the hub is extendable without a fork.** One MCP contract with a Task-first API:
+   `/mcp` reaches this machine; `/mcp/all` reaches the machines a fleet token names, directly from
+   the calling machine to the target with no host in the middle. A call that cannot reach its target
+   answers a named error with `Retry-After`; a call that outruns its deadline class returns a
+   structured timeout or cancel before the caller's limit — never a gateway 502 while the tool keeps
+   running — and `runs.*` uses the 640 s caller floor or an explicit async run. The built-ins come
+   first; a missing capability is a plugin away, and its tools appear behind the same doors, under
+   the same token scope and approval policy, in the same record. *(the MCP surface; the plugin host;
+   `plugins.*`.)*
+3. **Record, approve and brake — handing it over stays reversible.** Every Call leaves an audit row
+   and an action card; a token names its tools, its machines and destructive consent, and is revoked
+   in one action. A Task belongs to its holder; the local operator can watch it read-only, approve
+   one waiting Call, pause it, take the keyboard over through an explicit handover, hand it back or
+   end it; the AI cannot self-approve, self-resume or reclaim a Session. Disconnects are detected
+   immediately from the connection, not by a heartbeat or a poll; in-flight work and pending
+   approvals cancel at once with no side effect, the Task stays resumable, and idle expiry is only
+   last-resort cleanup. *(the audit record; token scope; holder ownership; approval; observation;
+   the AI-ops page.)*
 4. **Operations — the machine maintains itself.** The launcher owns the app binary: verifies at
    boot, repairs what is missing, swaps only against a signed release document. A bad network is a
    design input. *(summrise-launch; release signatures; the repair path.)*
 5. **Local first — the page is this machine's.** The app opens the page served by this machine at
    `127.0.0.1`, with no sign-in, operator token, session cookie, public console or vendor cloud in
-   the runtime path. The six machine tabs work with no group and no network; a local tab never
-   reads the fleet to draw itself, and a read that does not answer becomes a named error with
-   Retry, never a stuck "Reading the fleet…" skeleton. *(the local entry; the embedded React page;
-   the local same-origin gate.)*
+   the runtime path. Machine's six tabs work with no group and no network; a local tab never reads
+   the fleet to draw itself, and a read that does not answer becomes a named error with Retry,
+   never a stuck "Reading the fleet…" skeleton. *(the local entry; the embedded React page; the
+   local same-origin gate.)*
 6. **One roof — a group is private and stays on your own machines.** A group is the operator's own
    machines sharing signed group state; no machine is the host and no public listener exists. Group
    state and calls travel over the device's mesh session and the operator's private network; no
@@ -139,63 +162,84 @@ Six promises, in the order an operator feels them. Each names the code that keep
    when peers are unreachable or the group is out of sync, the page keeps the last merged group
    facts, says so with a named error and Retry, and every local tab keeps working. Reachability and
    Activity are advisory — as seen by this machine, from reachable machines only — and any target
-   verifies the caller and credential directly. No vendor DNS is required. *(the fenced group state;
-   direct peer MCP; the Fleet layer.)*
+   verifies the caller and credential directly. Group member pages observe remote Tasks read-only
+   and cannot approve, pause or take over a remote machine. No vendor DNS is required. *(the fenced
+   group state; direct peer MCP; the Fleet layer.)*
 
 ## The surfaces
 
 There is one operator surface: the **local page**, served by this machine's device runtime at
-`http://127.0.0.1:<device-port>/` and loaded by the Electron shell in one window. It has one rail
-and two scopes:
+`http://127.0.0.1:<device-port>/` and loaded by the Electron shell in one window. It is the **Option
+D Chinese AI-operations workbench** (mockups: `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/d-monochrome/board-{1,2}.png`;
+the page chrome is coherent Chinese with technical nouns preserved — `Browser`, `Terminal`, `Files`,
+`Runs`, `Local`, `Group`, tool names), laid out around the frozen English IA:
 
-**Machine** — Terminal · Screen · Files · Runs · Tools · Machine (always)
-**Fleet** — Overview · Machines · Activity · Access (only while this machine has joined a group)
+**One rail, one topbar, one workspace.**
 
-- **Machine** is the selected machine's workspace, for this machine or another machine in the group.
-  The six tabs are the same components in both cases; only the transport target differs. The rail
-  labels the section **Machine**, and the sixth tab is also named **Machine** — the machine's own
-  health and operations, not a second workspace. Terminal, Screen, Files and Runs work on the
-  selected machine; Tools is every tool the machine advertises, built-in and plugin, grouped by
-  capability, with the plugin list and memory as sections of the same answer; Machine shows health,
-  update, host facts and recent local operations.
-- **Fleet** is the group layer, present only while joined. **Overview** is what the group is doing:
-  group facts (admins, your role, sync state, recovery state, anchor and token epoch), the machine
-  list with presence as seen by this machine, pending admin changes, recovery state and Invite a
-  machine. **Machines** is the members, their role, presence and reachability as seen by this
-  machine, with promote and remove; admin changes need co-signatures and, for an admin removal or
-  leave in a 1–2 admin group, the recovery anchor. **Activity** is group activity from reachable
-  machines — not a complete record: calls, failures, credentials, machines and traces; local-only
-  history stays on the machine. **Access** (joined only) is the group's AI-client card: this
-  machine's `/mcp` with an install token, the group's `/mcp/all` with a fleet token, copyable client
-  config and token scope, token mint/reveal/revoke with an explicit non-empty machine list, and
-  epoch/anchor/migration facts. Admin changes and Recovery live in the group panel. The same MCP
-  client card is reachable from the local page without a group — MCP access in the avatar menu — so
-  a local-only operator can read this machine's `/mcp` endpoint and install-token file without a
-  sign-in. Tokens are AI-client credentials, never a way to enter the page.
-- **Onboarding** is a single focused card on a first run: Use this machine only · Create a group ·
-  Join a group. Use this machine only enters the Machine workspace with no Fleet; Create a group
-  makes this machine the first admin and asks for the group name plus the 64-hex recovery-anchor
-  public key generated and kept offline; Join a group takes the invite link or one-time code from
-  an admin. Create and join stay reachable from the group chip and the rail footer. A removed
-  machine keeps its local data and local tabs, shows a removed notice, and can re-join only with a
-  fresh invite from an admin.
-- **Group facts live on the page, not in a destination.** The topbar carries the machine/surface
-  breadcrumb, one status pill and the group chip (group name and state — out of sync, pending or
-  recovery needed — or Local only); the rail footer carries the group name, admins, role and member
-  count, or Not in a group — Create or join. The chip opens the group panel: group ID, group name,
-  your role, admins, members, sync state and last merged time, recovery-anchor fingerprint, token
-  epoch, both MCP endpoints, and the actions Invite a machine, Promote member, Admin changes,
+- **The rail** carries the brand, machine selection, **Machine** with six tabs — Terminal · Screen ·
+  Files · Runs · Tools · Machine (always) — then **Fleet** with Overview · Machines · Activity ·
+  Access (only while this machine has joined a group), and a group footer.
+- **The topbar** spans the width: brand and machine breadcrumb, `任务 / <title>` task chip, pending
+  chip (`等待确认 N`), status pill, live chip (`AI 正在操作` + elapsed, `AI 已暂停`, `AI 已断开`,
+  `只读观察`), pause (`暂停` / `恢复`), group chip and avatar menu.
+- **The AI-ops sidebar (320px)** is a workspace pane, not a destination: task picker/recent tasks,
+  plan and steps (`3/5`, `下一步`; no plan shows calls/waiting counts, never `3/5`), Call action
+  cards, approval cards (`等待确认`, argument summary, countdown, `允许一次` / `拒绝`,
+  `仅本次调用 · 参数不可改`), pause, `接手操作`, handback/end, and AI clients. With **no AI Task**
+  it shows `当前没有 AI 任务` plus recent tasks and `查看接入方式`; the stage keeps this machine's
+  normal Terminal/Screen/Files/Runs functionality.
+- **The stage** shows window tabs and windows: **Browser** (a browser page Session), **Terminal**
+  (a terminal Session), **Files** (filesystem view, not a Session), **Runs** (run sessions, not a
+  PTY), **Screen** (device screen, not a Session), with a Dock, Mission Control and `跟随 AI`
+  follow/lock. Observation windows are labelled `只读观察 · 终端会话 #1` / `浏览器会话` and have no
+  editable cursor or input; after takeover, the handed-over Terminal/Browser window becomes
+  interactive (`你已接手`). Window selection is not navigation, and the page has no second nav.
+- **Machine** is the selected machine's workspace, for this machine or another group machine. The
+  six tabs are the same components in both cases; only the transport target differs. Terminal,
+  Screen, Files and Runs work on the selected machine; Tools is every tool the machine advertises,
+  grouped by capability, with the plugin list and memory as sections of the same answer; Machine
+  shows health, update, host facts and recent local operations.
+- **Fleet** is the group layer, present only while joined. **Overview** is what the group is doing
+  (group facts, machine list with presence as observed by this machine, pending changes and
+  recovery state, Invite a machine). **Machines** is the members, their role, presence and
+  reachability with promote and remove (admin changes need co-signatures; a 1–2 admin group needs
+  the recovery anchor for an admin removal or leave). **Activity** is group activity from reachable
+  machines — not a complete record — and local-only history stays on the machine. **Access**
+  (joined; the same panel is reachable from the avatar menu's MCP access sheet when local-only) has
+  four parts: **AI clients** (name/version as display attribution, credential kind, last seen,
+  recent Task, state), **tokens** (install token path; fleet token mint/reveal/revoke with an
+  explicit non-empty machine list, scope, destructive consent, expiry; Access says "Not tracked —
+  see Activity"), **tool profile** (`core` default / `full` per AI credential), **confirmation
+  policy** (ask tools, browser actions allow/ask/inherit, per client or default; audited; the AI
+  cannot change it) and the **four endpoints** (`/mcp`, `/mcp/all`, `/api/local/mcp`,
+  `/api/group/mcp`). Admin changes and Recovery live in the group panel.
+- **Onboarding** is a single focused card on first run: **Use this machine only** · **Create a
+  group** · **Join a group**. Use this machine only enters the Machine workspace with no Fleet;
+  Create a group makes this machine the first admin and asks for the group name plus the 64-hex
+  recovery-anchor public key generated and kept offline; Join a group takes the invite link or
+  one-time code from an admin. Create and join stay reachable from the group chip and rail footer.
+  A removed machine keeps its local data and local tabs, shows a removed notice, and can re-join
+  only with a fresh invite from an admin.
+- **Group facts live on the page, not in a destination.** The topbar group chip opens the group
+  panel: group ID, name, your role, admins, members, sync state and last merged time, recovery-anchor
+  fingerprint, token epoch, both MCP endpoints, and Invite a machine, Promote member, Admin changes,
   Recovery, Rename group and Leave group. The group panel and its sheets are sheets, not
   destinations.
-- **No Fleet when not joined.** Fleet routes are never mounted on a local-only machine; no fleet
-  read leaves the machine to draw a local tab. A capability the AI reaches through MCP does not
-  earn a rail seat. Unknown or invalid routes fall back to this machine's Terminal, and legacy
-  addresses resolve to their canonical route.
-- **The route tree.** `#machine/<machine>/<tab>` addresses the six machine tabs, where `<machine>`
+- **States, narrow screens and offline:** every state has words and a next action — onboarding,
+  local-only, no task, running, waiting for confirmation, paused, AI detached, handed over,
+  ended/expired, read-only remote, in sync, out of sync, pending change, recovery needed, removed,
+  empty error with Retry, token reveal, narrow/offline. At ≤980px the rail becomes a horizontal
+  strip and the ops sidebar an accordion (auto-expanded for a pending approval or running local
+  Task); at ≤640px the topbar wraps to two rows. No horizontal page scroll, no mobile bottom bar,
+  no second navigation rail and no separate Ops tree. Exactly one `aria-current="page"` marks the
+  active navigation item per nav group.
+- **The route tree.** `#machine/<machine>/<tab>` addresses the six Machine tabs, where `<machine>`
   is `this` or the short id of a group machine; `#fleet/<page>` addresses the four Fleet
-  destinations. First run lands on this machine's Terminal; the last valid route and selected
-  machine are remembered locally and restored on launch. The complete route and legacy table is in
-  the design doc.
+  destinations. Task selection and window focus are page state (persisted locally), not addresses;
+  the last valid route and selected machine are remembered and restored on launch. Fleet routes are
+  never mounted on a local-only machine; a local tab never reads the group to draw itself. Unknown
+  or invalid routes fall back to this machine's Terminal; legacy addresses resolve to their
+  canonical route.
 - **The window is the desktop shell's.** The Electron main window loads only this machine's local
   page (or the offline page when it does not answer) and uses the native Windows titlebar; the tray
   is minimal and the brand is one mark (rule 18). There is no public console origin for the shell
@@ -204,8 +248,9 @@ and two scopes:
 ## What the product is not
 
 - **Not a cloud IDE or sandbox.** The work happens on the machine the work belongs to.
-- **Not remote desktop.** A person does not watch a person; an agent works and a person can
-  intervene.
+- **Not remote desktop.** A person does not watch a person; an AI client brings a Task, a person
+  can watch it read-only, approve a Call, pause, and take the keyboard over through an explicit
+  handover when needed.
 - **Not multi-tenant SaaS.** One operator, a handful of machines, each enrolled deliberately.
 - **Not a public service or hosted console.** There is no public operator page, public login,
   public MCP origin or vendor-operated control plane. The landing page is distribution and
@@ -216,7 +261,10 @@ and two scopes:
 - **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts.
   There is no registry, signature or sandbox, and installing is trusting; the product says so
   plainly.
-- **Not an orchestrator.** Tasks, plans, teams and conversation threads belong to the agent client.
+- **Not an agent-team / chat / cloud orchestrator.** Summrise does not plan, launch, schedule or
+  coordinate agents, teams or conversation threads, and has no hosted control plane. The AI client
+  brings the Task and its optional plan; Summrise gives the operator the surface around that Task:
+  watch, approve one call, pause, take over, hand back, end, and a record of what happened.
 - **Not a browser or phone operator page, and not a highly available or multi-group service.** The
   app is the desktop shell; a machine belongs to at most one group. Group state is replicated and
   merged by the members, so no machine is a single point of authority for membership or routing: a
@@ -239,8 +287,8 @@ and two scopes:
 
 ## What is retired
 
-The local-first architecture removes the public console and the two-origin hub console rather than
-hiding them. These are retired, not optional:
+The local-first and hostless designs remove the public console, the two-origin hub console and the
+fixed 2.2.0 host role rather than hiding them. These are retired, not optional:
 
 - **The public console.** `console.saisi.online` and any vendor console origin: its operator page
   (the hub-entry page), DNS/nginx/TLS vhost, login, operator session cookies, `/auth`, `/session`,
@@ -250,17 +298,17 @@ hiding them. These are retired, not optional:
 - **The sign-in wall.** No operator-token entry, password, sign-in page or Account/Sign out flow on
   the page, and no operator session cookie or login link. Tokens shown in the UI are AI-client
   credentials, never a way to enter the page.
-- **The separate console service, second operator page and 2.2.0 host role.** No console
-  crate, binary, service or route, and no operator web page served by any group member. The
-  hostless group has no host service, port or address, no host aggregate/router, no host-minted
-  per-call grant and no host-private MCP listener: group state is replicated peer-to-peer and
-  every group call is a direct caller→target hop. The 2.2.0 host role and its control store remain
-  only for 2.2.0 rollback and history, and are never consulted as hostless authority.
+- **The separate console service, second operator page and 2.2.0 host role.** No console crate,
+  binary, service or route, and no operator web page served by any group member. The hostless group
+  has no host service, port or address, no host aggregate/router, no host-minted per-call grant and
+  no host-private MCP listener: group state is replicated peer-to-peer and every group call is a
+  direct caller→target hop. The 2.2.0 host role and its control store remain only for 2.2.0
+  rollback and history, and are never consulted as hostless authority.
 - **The five-destination hub console and its two origins.** Overview · Machines · Activity ·
   Access · Device as top-level destinations, the separate hub/console page, the Account menu's
   console URL and sign-out actions, and the old local-versus-hub scope split are replaced by one
-  local page with Machine's six tabs and Fleet only while joined. Group facts live on the page, not
-  in a destination of their own.
+  local page with Machine's six tabs and Fleet only while joined, plus the AI-ops workspace pane.
+  Group facts live on the page, not in a destination of their own.
 - **The old desktop chrome.** The hidden-titlebar/frameless window overlay and page-drawn caption
   area, the old tray rows (Open local page, Open hub, Browser, Harness, version/status, diagnostics,
   About, data folder) and the old brand mark on tray, taskbar, executable and installer are replaced
@@ -271,64 +319,66 @@ hiding them. These are retired, not optional:
 The operator asked for the Apple register. These are the rules that register reduces to here — each
 one is a constraint on a change, not a mood.
 
-1. **The product is the subject.** A screen shows the machine, the capability or the call before it
-   explains anything about itself. Chrome recedes; group chrome recedes too.
-2. **One primary action, one accent.** The accent marks the action you want taken. If two things
-   carry the accent, one of them is wrong. Destructive actions are never the accent fill.
+1. **The product is the subject.** A screen shows the machine, the Task, the capability or the call
+   before it explains anything about itself. Chrome recedes; group chrome recedes too.
+2. **One primary action, one accent.** The ink accent marks the action you want taken; confirmation
+   is the one reserved exception (`允许一次` in orange `#c2410c` with white text on a waiting-confirm
+   card). If two things carry the accent, one of them is wrong. Destructive actions are never the
+   accent fill.
 3. **One type scale, one spacing rhythm.** The `--fs-*` scale, 14px body; space comes from a named
    scale, so two screens built at different times still line up.
 4. **Progressive disclosure.** Machine → capability → tool → call, or Fleet → machine → capability
-   → tool → call when joined. A first run shows the onboarding choice and lands on this machine's
-   Terminal; the catalogue appears once a machine is chosen; a tool's form appears when asked for.
-   Disclosure starts from an answer, not a menu: at 1200×800 the first screen already holds the
+   → tool → call when joined; within a Task: Task → plan/step → Call → result. A first run shows the
+   onboarding choice and lands on this machine's Terminal; the catalogue appears once a machine is
+   chosen; a tool's form appears when asked for. At 1200×800 the first screen already holds the
    current state and the one next action, in at most four blocks, without scrolling.
 5. **States are visible without hovering.** Focus, hover, current, disabled, empty, loading,
-   waiting, offline, failed, local-only, in sync, out of sync, pending admin change, recovery
-   needed. Every state has words and a next action; an empty state teaches the first step; a read
-   that does not answer within its bound becomes a named error with Retry, not an unbounded
-   skeleton.
+   waiting, waiting for confirmation, paused, AI detached, handed over, offline, failed,
+   local-only, in sync, out of sync, pending admin change, recovery needed, removed, read-only.
+   Every state has words and a next action; an empty state teaches the first step; a read that does
+   not answer within its bound becomes a named error with Retry, not an unbounded skeleton. The
+   topbar states `AI 正在操作`, `AI 已暂停`, `AI 已断开` and `只读观察` immediately from events,
+   never from a guess or a poll.
 6. **Motion explains change, and nothing else.** 120–180 ms; with `prefers-reduced-motion`, the
    product is still complete.
 7. **Copy is the interface.** Verb-first buttons, sentence case, no jargon before it is defined, no
-   policy language. An error names the next action.
+   policy language. An error names the next action. The final page chrome is coherent Chinese with
+   technical nouns preserved; one copy table owns the AI-operations strings.
 8. **The keyboard is a first-class surface.** Every action is reachable by Tab, focus is visible,
-   and Escape closes a sheet. The page opens keyboard order on **Skip to content** (the first Tab
-   stop on onboarding and on the shell; it focuses the main content and leaves the hash alone) —
-   verified by the local-origin browser gate and the slice-1 a11y audit.
+   and Escape closes a sheet or dialog. The page opens keyboard order on **Skip to content** (the
+   first Tab stop on onboarding and on the shell; it focuses the main content and leaves the hash
+   alone). The window strip is a tablist; mission control is a focus-trapped dialog; a newly arrived
+   pending approval is announced without moving focus.
 9. **Trust is stated, not implied.** "Installing a plugin runs its code with this machine's
-   privileges" appears where the install happens.
+   privileges" appears where the install happens. Approval says `仅本次调用 · 参数不可改`.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer
     to "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test for the shared token contract; the
-    local page's palette is not in that contract yet (the independent a11y audit measures the drawn
-    pairs directly: 0 contrast failures across its 18 states; extending the token contract is a
-    pending follow-up in the status doc). Landing is `scripts/layout-gate.mjs`. The local page's
-    current visual evidence is the fixture capture at 1200×800 and 760 narrow (onboarding, the six
-    Machine tabs, the four Fleet pages, group panel, out-of-sync/Retry) and the local-origin
-    browser gate (`device/console-page/web/scripts/gate-local.mjs`, run by the page's `gate:local`
-    script in CI's `console-web` job; a `--device-bin` real-device leg also runs against a built
-    local-role `summrise-device`). The real-process `group_e2e` covers the group path, and the
-    hostless acceptance record (slice 5) is the group gate before the candidate is accepted; a real
-    joined-group browser run is canary work. The old five-surface screenshot and legacy gate
-    scripts are retired with the hub page and are not current proof; there is no in-repo screenshot
-    tool yet — the capture script is evidence tooling outside the repo. The six Machine tabs and
-    four Fleet pages are pinned by
-    `device/console-page/web/src/local/localRoutes.test.ts` and
-    `device/console-page/web/src/local/LocalApp.test.tsx`. A change that moves a page nobody meant
+    local page's palette is measured by the independent a11y audit and the planned palette test
+    (the earlier audit reported 0 contrast failures across its 18 states; the final D palette audit
+    and the token-contract extension are in progress). Landing is `scripts/layout-gate.mjs`. The
+    local page's real-browser proof is `device/console-page/web/scripts/gate-local.mjs`, run by
+    `npm run gate:local` in CI's `console-web` job; the final AI-operations legs, the 1600×896
+    reference comparison and 20+ refreshed screenshots are in progress. The real-process
+    `device/device/tests/group_e2e.rs` covers the group path, and the hostless acceptance record
+    (slice 5) is the group gate before the candidate is accepted. The old five-surface screenshot
+    and legacy gate scripts are retired with the hub page and are not current proof; the fixture
+    capture and earlier audit are baseline evidence only. A change that moves a page nobody meant
     to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator
     arrived with, and its name is that question: Terminal asks what this machine is executing and
     how to take over, Screen what it is displaying, Files what is on its disk, Runs what it has
     executed, Tools what it can do and how to call it, Machine how it is running and what needs
     fixing; when joined, Overview asks what the group is doing, Machines which machines are in it,
-    Activity what happened in the group, and Access who may connect and how. If a sentence cannot
-    state a destination's task, it is a section of another destination, not a destination. A
-    destination that needs two sentences is two destinations, the count does not grow without a
-    deletion (rule 10), and the number of tabs is a consequence of this rule, not a target. The
-    Machine workspace holds six tabs (Terminal, Screen, Files, Runs, Tools, Machine); Fleet holds
-    four destinations (Overview, Machines, Activity, Access) only while joined. The list and the
-    counts are pinned in `device/console-page/web/src/local/localRoutes.test.ts` and the shell
-    labels in `device/console-page/web/src/local/LocalApp.test.tsx`.
+    Activity what happened in the group, and Access who may connect, with which tools, under which
+    confirmation policy and how. If a sentence cannot state a destination's task, it is a section of
+    another destination, not a destination. The **AI-ops sidebar is a workspace pane, not a
+    destination**: it answers "what is the AI doing right now and what can I do about it?" beside
+    the stage, and it does not take a rail seat. The machine workspace holds six tabs (Terminal,
+    Screen, Files, Runs, Tools, Machine); Fleet holds four destinations (Overview, Machines,
+    Activity, Access) only while joined. The counts and labels are pinned in
+    `device/console-page/web/src/local/localRoutes.test.ts` and the shell labels in
+    `device/console-page/web/src/local/LocalApp.test.tsx`.
 13. **A common task is three steps.** From the destination where a common task starts to the
     result the operator wanted, the count is at most three actions: one to open, one to choose,
     one to confirm. Typing is not a step but submitting is, a sheet is the step that opened it,
@@ -338,9 +388,21 @@ one is a constraint on a change, not a mood.
     that offers a one-click return. A second path to the same task is deleted, not documented; a
     legacy address may resolve to the canonical one, but it is never a second control on screen.
     `device/console-page/web/src/surfaceLinkWasm.test.ts` holds the canonical address round-trip.
-15. **White ground.** The page is white: `#ffffff` ground, ink `#121214`, orange accent `#e8590c`,
-    neutral lines and `#fafafa` surfaces. Structure, hierarchy and components are redesigned on
-    that palette; it is not recoloured. No beige, no new brand tint, no dark mode.
+15. **White ground; ink is the functional accent, orange is brand and confirmation only.**
+    (Operator decision D1, Option D.) The page ground is `#ffffff` with neutral lines and
+    `#fafafa`/`#f3f4f6` surfaces. **Ink `#121214` is the functional accent**: AI running/active/
+    selected/focus, progress, non-confirm primary buttons, active navigation/window/tab, AI cursor
+    and labels, selected step, Mission Control ring. The Summrise **light mark's orange arc
+    `#e8590c` is brand only** (logo); **orange is reserved for confirmation**: the waiting-confirm
+    card's amber/orange tint, the `等待确认` tag, the `允许一次` primary CTA `#c2410c` with white text
+    (AA), pending badges and the approve card. Small semantic colours (online/live green, confirm
+    amber, failure red) appear only where meaning requires and always with text labels; state is
+    never encoded by colour alone. There is **no blue functional accent and no blue-purple stage**:
+    the stage is neutral silver/white glass, the Dock is monochrome ink/grey, and real Browser/
+    Terminal/Files/Runs content keeps its own colours. Focus ring is ink 2px + offset; the active
+    card is an ink border with neutral tint + `进行中`; selected Mission Control is an ink border +
+    ink ring. No beige, no new brand tint, no dark mode, no dark tile. The earlier orange-functional
+    palette and the blue-white C reference are superseded.
 16. **The page is local; there is no sign-in.** The operator page is served on loopback by this
     machine and gated to its own origin; the local OS account is the operator boundary. There is
     no sign-in page, operator token, operator session cookie, public console origin or vendor cloud
@@ -352,7 +414,8 @@ one is a constraint on a change, not a mood.
     the fleet when not joined; a failed group read never blanks a local tab, and a group state that
     is out of sync or does not answer becomes a named state or error with Retry — never an
     unbounded "Reading the fleet…" skeleton. The page calls a target directly; it never opens
-    `/mcp/all` and never uses an AI token.
+    `/mcp/all` and never uses an AI token. Group member pages observe remote Tasks read-only and
+    never approve, pause or take over a remote machine.
 18. **The desktop shell stays the OS's.** The main window uses the native Windows titlebar — drag,
     minimise, maximise, close and resize are the OS's, and page content starts below the caption
     area; no page-drawn caption or hidden-titlebar overlay. The tray is minimal — Open Summrise ·
@@ -360,17 +423,28 @@ one is a constraint on a change, not a mood.
     Check for updates… · Quit Summrise — with `Summrise <version> · <group state> · <health>` in the
     tooltip, where the group state is `Local`, `Group: <name>`, `Group: <name> (out of sync)` or
     `Group: <name> (recovery needed)`; About, version, diagnostics and data folder live in the
-    application menu. The
-    final brand mark ships on tray, taskbar, executable, shortcuts, installer and landing favicon.
+    application menu. The final brand mark ships on tray, taskbar, executable, shortcuts, installer
+    and landing favicon.
 
 ## How we know it works
 
 Numbers read from the world, not from the repository:
 
-- minutes and steps from a clean machine to a first successful MCP call, alone and in a group;
-- share of sessions that end with a recorded call rather than an unattributed action;
+- minutes and steps from a clean machine to a first successful MCP Task `task.begin` → working Call
+  → `task.end`, alone and in a group;
+- share of Calls bound to a Task (explicit or auto ad-hoc) rather than an unattributed action;
+- share of Sessions that end with a recorded Call rather than an unattributed action;
 - plugin installs that reach a healthy `tools/list`, and the time to get there;
-- calls that needed the operator to take over, and whether the takeover worked;
+- calls that needed the operator to take over, and whether the takeover worked (the operator
+  continued in the same window and could hand back or end);
+- approvals: allowed-once, denied, expired, cancelled and unavailable counts; whether an allowed
+  Call ran exactly once with the same arguments, and whether any Call ran after a denial or a
+  disconnect;
+- observation: how often a page watched a Task read-only, frame lag/drop (`observe.lagged`), and
+  whether any frame stream outlived its page, task, session or holder;
+- disconnects: how quickly `AI 已断开` appeared and whether in-flight work and approvals stopped
+  without side effects; how often resume (`task.list` / `_meta.task`) succeeded; how often idle
+  expiry or capacity eviction (not user action) ended a Task;
 - install and upgrade success on a real machine, and incidents within 24 h of an upgrade;
 - how many devices run the current release, and how many can say what they run;
 - audit completeness: calls that left a row, and calls that did not — including group calls that
@@ -389,21 +463,26 @@ public listener.
 ## Where the words live
 
 - **This file** — the product, its model, its pillars, its surfaces and its rules.
+- `docs/design/2026-12-18-mcp-api.md` — the final MCP/UI design and contract home: Task language,
+  Task API, events and connections, lean tool profiles, approvals, observation,
+  pause/takeover/handover, the page direction and the delivery boundary.
+- `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the draft final acceptance checklist
+  (all rows `NOT RUN — verification pending`).
+- `docs/design/2026-12-18-system-design.md` — the system consolidation and traceability.
 - `docs/design/2026-12-18-hostless-group-architecture.md` — the approved hostless architecture
   (operator decisions 2026-12-18): fenced group state, direct peer MCP, anchors and migration.
-- `docs/design/2026-12-17-local-first-group-architecture.md` — the local page shape and product
-  rules; its fixed-host parts are superseded by the 2026-12-18 design and kept as history.
-- `docs/design/2026-12-17-local-first-acceptance.md` — the 44-row A–I operator acceptance checklist
-  for the 2.2.0 canary; its host-shaped rows (GRP, ROL, MCP, OFF, UPG and v1) are superseded by the
-  hostless acceptance record before the hostless candidate is accepted.
-- `docs/design/2026-12-17-local-first-status.md` — the living handoff: what is landed in the
-  working tree, what is in progress, open defects and the confirmed 2.2.0 canary boundaries.
-- `device/console-page/web/src/local/localRoutes.test.ts` and
-  `device/console-page/web/src/local/LocalApp.test.tsx` — the local page's six Machine tabs, four
-  Fleet pages, route table and shell.
-- Historical records — the 2026-11-02 capability-hub design (the capability model, plugin contract
-  and tool catalogue this architecture builds on), earlier designs, loop specs/plans and old
-  release notes — are kept in git history, not as current links.
+- `docs/design/2026-12-17-local-first-group-architecture.md` — the local-first principles; its
+  fixed-host parts are superseded by the 2026-12-18 design and its page/visual shape is amended by
+  the final design.
+- `docs/design/2026-12-17-local-first-status.md` — the living handoff: what is landed, what is in
+  progress, open defects and the confirmed 2.2.0 canary boundaries.
+- `docs/CONNECT-MCP.md`, `docs/ARCHITECTURE.md`, `docs/mcp-endpoint.md`, `docs/QUICKSTART.md` —
+  client contract, engineering map, door map and first-run guide.
+- `docs/RELEASE.md` — release truth: published 2.2.0 canary, hostless candidate merged but not
+  released, final UI/MCP in progress on `final-ui-mcp` (not merged/released).
+- `device/console-page/web/src/local/localRoutes.test.ts`, `device/console-page/web/src/local/LocalApp.test.tsx`
+  and `device/console-page/web/src/local/local.css` — the page's route table, shell labels and
+  visual system (source of truth; this file states the shape, not pixel values).
 - `landing/` — the public page, distribution and marketing only; English in
   `landing/public/index.html`, Chinese in the hashed `assets/lang-zh.js` under
   `landing/public/assets/`, both checked by `landing/check.mjs`.
