@@ -9,7 +9,7 @@
 > the Option D Chinese AI-operations workbench adds the topbar Task/status/pause and the AI-ops
 > sidebar + stage, makes ink the functional accent and reserves orange for brand and confirmation,
 > and keeps the one-page/no-login/local-first rules. The final direction is **in progress on
-> branch `final-ui-mcp`** at final code `211a5973` (candidate `affa17ea`; local fast-forward merged; not pushed/tagged/released, not verified as a release; acceptance rows carry verdicts); history below
+> branch `final-ui-mcp`** at final code `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not pushed/tagged/released, not verified as a release; acceptance rows carry verdicts); history below
 > is not rewritten.
 
 **Status:** operator-approved direction (2026-12-17). Supersedes the earlier hub-entry/public-console

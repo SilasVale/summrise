@@ -29,14 +29,14 @@ detail is historical (git history); [Legacy and retired](#legacy-and-retired) na
 
 | Piece | Binary / tree | Owns |
 |---|---|---|
-| Device runtime | `summrise-device` (`device/device`) | the capabilities and their tools, the local HTTP surface, the local page, `/mcp`, `/mcp/all` and `/api/local/mcp`, `/events` SSE, the mesh transport, plugins, local audit; when this machine belongs to a group, the hostless group node (fenced state, sync, direct peer calls, group-scope audit); **final direction final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release):** in-memory Task store, approval queue/policy, operator control (pause/takeover/handback/end), read-only observation streams and the page-only `/api/local/*` channels (no new database) |
+| Device runtime | `summrise-device` (`device/device`) | the capabilities and their tools, the local HTTP surface, the local page, `/mcp`, `/mcp/all` and `/api/local/mcp`, `/events` SSE, the mesh transport, plugins, local audit; when this machine belongs to a group, the hostless group node (fenced state, sync, direct peer calls, group-scope audit); **final direction final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release):** in-memory Task store, approval queue/policy, operator control (pause/takeover/handback/end), read-only observation streams and the page-only `/api/local/*` channels (no new database) |
 | Supervisor / updater | `summrise-launch` (`device/launch`) | starting, restarting, updating and repairing the app; the only writer of `<install>/summrise-device.exe` and the baseline generations |
 | Hostless group | fenced state core `device/device/src/group/fence/**` plus node `group/hostless/**` inside the device runtime | each member's signed group state (fence chain + operations), anti-entropy/sync, invites/join, admin co-sign/recovery, direct peer MCP; no host service, port or address |
 | 2.2.0 host role (rollback only) | the same device binary with `"role": "hub"` in `<data>/role.json`, plus the mesh broker/relay binaries | the retained 2.2.0 control store and MCP router; loopback/private listeners only; no operator page; never consulted as hostless authority |
 | Mesh broker / relay | `summrise-broker`, `summrise-relay` (`device/mesh`) | rendezvous and relay for the data plane; transport only, no trust root |
 | Desktop shell | `SummriseDesktop.exe` (`device/desktop-electron`) | the local-page window, native Windows titlebar, tray, helper host, browser sessions |
 | Native helper | `summrise-helper.exe` (`device/helper`) | the Electron-owned child: Chrome launch and screen capture |
-| Local page | `device/console-page/web` (React 19), embedded by `summrise-console-page` | the operator UI: **Option D Chinese AI-operations workbench** (final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release)) — rail + topbar Task/status/pause, AI-ops sidebar, stage windows; Machine six tabs and Fleet four pages when joined; Access with AI clients/profile/policy/tokens/endpoints; baseline Machine+Fleet page landed |
+| Local page | `device/console-page/web` (React 19), embedded by `summrise-console-page` | the operator UI: **Option D Chinese AI-operations workbench** (final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release)) — rail + topbar Task/status/pause, AI-ops sidebar, stage windows; Machine six tabs and Fleet four pages when joined; Access with AI clients/profile/policy/tokens/endpoints; baseline Machine+Fleet page landed |
 | Plugins | `device/plugin-host`, `device/plugin-sdk` | one MCP child process per plugin; its tools appear behind the device's own MCP surface |
 
 The one-writer rules still hold: only the serving `device` app writes the state document; only
@@ -52,7 +52,7 @@ hub origin to prefer. That page is the whole operator UI:
 - **No auth gate.** No login route, no operator token entry, no operator session cookie, no
   retired public-console origin load. The loopback listener and the same-origin gate are the local
   proof; the local OS account is the operator boundary.
-- **Final direction (landed at final code `211a5973`; candidate `affa17ea`; local merge complete; not verified as a release):** the **Option D Chinese
+- **Final direction (landed at final code `211a5973`; candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local merge complete; not verified as a release):** the **Option D Chinese
   AI-operations workbench** matching the D mockups (1600×896): coherent Chinese chrome with
   technical nouns preserved (`Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`, tool names);
   white ground `#ffffff`, ink `#121214` as the functional accent, orange `#e8590c` for brand and
@@ -141,7 +141,7 @@ lock. It:
   and `/api/health`, `/api/state`, the local panel and journal reads, `/events` (self-only SSE; the
   page's one live channel), `POST /api/local/mcp`, `POST /mcp` (install-token gate; stateful MCP
   session), `POST /mcp/all` (fleet-token gateway to the target) and `/api/group/*` (the page's
-  local group surface). **Final direction final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release):** page-only channels `GET
+  local group surface). **Final direction final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release):** page-only channels `GET
   /api/local/tasks`, `/api/local/tasks/:id`, `/api/local/operator`, `/api/local/clients`,
   `/api/local/approvals*`, `/api/local/operator/*`, `/api/local/observe`,
   `/api/group/observe` and `/api/group/tasks`, plus the Task API on `/mcp`/`/mcp/all`; in-memory
@@ -184,7 +184,7 @@ and export facts are in [`OPERATIONS.md`](OPERATIONS.md).
 
 **Status (2026-12-19).** The hostless candidate (Slices 1–5 plus M1–M8/O8/O9/O10) was merged
 into `main` at `5ef77ce9` (not pushed, not released or deployed). The final UI/MCP direction sits
-on this base final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not pushed/tagged/released, not verified as a release): approvals, pause,
+on this base final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not pushed/tagged/released, not verified as a release): approvals, pause,
 takeover, handback and end are target-local-page only, group member pages observe remote Tasks
 read-only (`observe.follow` → page SSE), and no group/mesh route exists for decisions. `v2.2.0`
 and its 2.2.0 group role are untouched. The sections below describe the landed group base.
@@ -308,7 +308,7 @@ these boundaries; do not carry them into hostless copy or behavior.
 
 ## MCP doors
 
-The final direction (final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release); not merged/released/verified) makes events and
+The final direction (final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release); not merged/released/verified) makes events and
 connections first-class: Task API first, `txn` never visible to AI or page, one Task language, no
 old-client compatibility. The door map is [`mcp-endpoint.md`](mcp-endpoint.md); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
@@ -363,7 +363,7 @@ trust-root rules above remain the mesh contract. The mesh client-dial fix (`conn
   incident and not a path to rely on). The **hostless candidate** (Slices 1–5 + M1–M8/O8/O9/O10)
   was merged into `main` at `5ef77ce9` on 2026-12-19 (not pushed, not released or deployed); the
   real test-group pilot, `Local` migration/cutover and acceptance remain open. The **final UI/MCP
-  candidate** is final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not pushed/tagged/released, not verified as a release). See
+  candidate** is final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not pushed/tagged/released, not verified as a release). See
   [`RELEASE.md`](RELEASE.md) for release truth and tooling state.
 - **Brand:** one light mark — white rounded tile `#FFFFFF`, ink border and squared S `#121214`,
   orange sun arc `#e8590c` (canonical `device/console-page/web/src/logo.svg`). Device icons,

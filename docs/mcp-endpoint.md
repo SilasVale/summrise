@@ -107,7 +107,7 @@ between calls: in-flight calls are cancelled on channel close, but there is no p
 connection to mark a between-call disconnect; `last_activity_ms`, idle TTL and explicit operator
 end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport
 merged to `main` (`5ef77ce9`) is not released; the final Task API and lean profiles on this door
-are final at code commit `211a5973` (candidate `affa17ea`; local fast-forward merged; not released or verified as a release).
+are final at code commit `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not released or verified as a release).
 
 ## Page-only channels (never AI endpoints or tools)
 
