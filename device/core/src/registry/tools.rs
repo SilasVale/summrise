@@ -52,6 +52,7 @@ pub const CAPABILITIES: &[Capability] = &[
     crate::capabilities::journal::CAPABILITY,
     crate::capabilities::plugins::CAPABILITY,
     crate::capabilities::txn::CAPABILITY,
+    crate::capabilities::task::CAPABILITY,
 ];
 
 /// The manual: every migrated capability's entry, then each of its tools with its sentence.

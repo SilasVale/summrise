@@ -19,6 +19,7 @@ pub mod registry;
 pub mod repair_task;
 pub mod session;
 pub mod state;
+pub mod task;
 pub mod txn;
 mod update;
 
@@ -41,6 +42,15 @@ pub use state::{
     Baseline, Install, LastVerdict, RolledBackArtifact, Service, ServiceState, SessionKind,
     SessionRow, SessionState, State, StateError, Update, UpdateCheck, UpdateCheckTrigger,
     UpdateOutcome, UpdatePhase, VerdictOutcome, MAX_ROLLED_BACK, SCHEMA_VERSION,
+};
+pub use task::{
+    bounded_task_text, device_prefix, parse_plan_input, validate_key, validate_reason,
+    validate_step_title, validate_title, ClientAttribution, Plan, PlanStep, TaskId, TaskOrigin,
+    TaskState, TaskTextError, FLEET_TOKEN_CLIENT_NAME, LOCAL_AI_CLIENT_NAME,
+    MAX_OPEN_TASKS_PER_HOLDER, MAX_RETAINED_TASKS, MAX_TASK_SESSIONS, TASK_CLIENT_NAME_MAX_CHARS,
+    TASK_CLIENT_VERSION_MAX_CHARS, TASK_IDLE_TIMEOUT_MS, TASK_KEY_MAX_CHARS,
+    TASK_LIST_DEFAULT_LIMIT, TASK_LIST_MAX_LIMIT, TASK_PLAN_MAX_STEPS, TASK_REASON_MAX_CHARS,
+    TASK_STEP_TITLE_MAX_CHARS, TASK_TITLE_MAX_CHARS,
 };
 pub use txn::{
     may_begin, may_end, SessionRef, Txn, TxnError, TxnId, TxnState, MAX_OPEN_TXNS,

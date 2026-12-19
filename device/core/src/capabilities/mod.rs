@@ -20,6 +20,7 @@ pub mod runs;
 pub mod screen;
 pub mod state;
 pub mod system;
+pub mod task;
 pub mod terminal;
 pub mod txn;
 
@@ -39,4 +40,5 @@ pub const DECLARED: &[&crate::registry::Capability] = &[
     &journal::CAPABILITY,
     &plugins::CAPABILITY,
     &txn::CAPABILITY,
+    &task::CAPABILITY,
 ];

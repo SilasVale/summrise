@@ -37,6 +37,14 @@ pub enum RowKind {
     TxnCommitted,
     /// The transaction's author declared the attempt not achieved, with a reason.
     TxnAborted,
+    /// A task was begun; its title and plan are the row's claim.
+    TaskStarted,
+    /// A task's title or plan was updated.
+    TaskUpdated,
+    /// A task was ended by its holder (completed or aborted), or handed over.
+    TaskEnded,
+    /// The idle reaper ended a task.
+    TaskExpired,
     /// A tool call: started, or finished.
     Call,
     /// A call refused before it ran; the reason is the row's detail.
@@ -64,7 +72,11 @@ impl RowKind {
             RowKind::GoalSet
             | RowKind::TxnStarted
             | RowKind::TxnCommitted
-            | RowKind::TxnAborted => Family::Claim,
+            | RowKind::TxnAborted
+            | RowKind::TaskStarted
+            | RowKind::TaskUpdated
+            | RowKind::TaskEnded
+            | RowKind::TaskExpired => Family::Claim,
             // What the device saw happen. `GoalCleared` is a fact even though it is about a claim:
             // it records that the sentence is gone, and carries no caller text of its own.
             RowKind::SessionOpened
@@ -106,6 +118,10 @@ impl RowKind {
                 "txn.begin" => RowKind::TxnStarted,
                 "txn.commit" => RowKind::TxnCommitted,
                 "txn.abort" => RowKind::TxnAborted,
+                "task.begin" => RowKind::TaskStarted,
+                "task.update" => RowKind::TaskUpdated,
+                "task.end" => RowKind::TaskEnded,
+                "task.expired" => RowKind::TaskExpired,
                 // A tool this build declares is a call. One it does not is left unknown: the row is
                 // still visible, and its meaning is not invented (decision §3.5).
                 name if crate::registry::tool(name).is_some() => RowKind::Call,
@@ -119,6 +135,7 @@ impl RowKind {
             "session.opened" | "session.created" => RowKind::SessionOpened,
             "session.closed" => RowKind::SessionClosed,
             "call.started" | "call.finished" => RowKind::Call,
+            "task.expired" => RowKind::TaskExpired,
             _ => RowKind::Unknown,
         }
     }
@@ -163,16 +180,20 @@ mod tests {
             RowKind::TxnStarted => 4,
             RowKind::TxnCommitted => 5,
             RowKind::TxnAborted => 6,
-            RowKind::Call => 7,
-            RowKind::CallDenied => 8,
-            RowKind::Unknown => 9,
+            RowKind::TaskStarted => 7,
+            RowKind::TaskUpdated => 8,
+            RowKind::TaskEnded => 9,
+            RowKind::TaskExpired => 10,
+            RowKind::Call => 11,
+            RowKind::CallDenied => 12,
+            RowKind::Unknown => 13,
         }
     }
 
     /// Every class, in index order. The table below must name every entry exactly once, and
     /// `class_index` must agree with this order; the two guards together are what makes a new
     /// variant loud instead of silently unclassified.
-    const CLASSES: [RowKind; 10] = [
+    const CLASSES: [RowKind; 14] = [
         RowKind::SessionOpened,
         RowKind::SessionClosed,
         RowKind::GoalSet,
@@ -180,6 +201,10 @@ mod tests {
         RowKind::TxnStarted,
         RowKind::TxnCommitted,
         RowKind::TxnAborted,
+        RowKind::TaskStarted,
+        RowKind::TaskUpdated,
+        RowKind::TaskEnded,
+        RowKind::TaskExpired,
         RowKind::Call,
         RowKind::CallDenied,
         RowKind::Unknown,
@@ -191,7 +216,7 @@ mod tests {
         // claim is the caller's own sentence or declared end, a fact is what the device observed.
         // The table is written out rather than counted from itself, and `CLASSES` is asserted
         // against it below.
-        let rows: [(&str, Option<&str>, &str, RowKind, Family); 10] = [
+        let rows: [(&str, Option<&str>, &str, RowKind, Family); 14] = [
             (
                 "",
                 None,
@@ -242,6 +267,28 @@ mod tests {
                 Family::Claim,
             ),
             (
+                "task.begin",
+                None,
+                "begin",
+                RowKind::TaskStarted,
+                Family::Claim,
+            ),
+            (
+                "task.update",
+                None,
+                "begin",
+                RowKind::TaskUpdated,
+                Family::Claim,
+            ),
+            ("task.end", None, "begin", RowKind::TaskEnded, Family::Claim),
+            (
+                "",
+                None,
+                "task.expired",
+                RowKind::TaskExpired,
+                Family::Claim,
+            ),
+            (
                 "files.read",
                 None,
                 "call.finished",
@@ -288,6 +335,13 @@ mod tests {
         assert_eq!(
             RowKind::of_row("", None, "session.created"),
             RowKind::SessionOpened
+        );
+        // A task's call rows classify by tool; `task.status` and `task.list` are ordinary calls,
+        // and an expiry row without a tool classifies by its event name.
+        assert_eq!(RowKind::of_row("task.status", None, "begin"), RowKind::Call);
+        assert_eq!(
+            RowKind::of_row("task.expired", None, "end"),
+            RowKind::TaskExpired
         );
     }
 

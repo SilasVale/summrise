@@ -3,6 +3,7 @@
 //! Split from `txn.rs` by cluster.
 
 use crate::session::{Goal, Holder};
+use crate::task::TaskId;
 
 use super::{
     bounded_text, bounded_work_session, may_end, SessionRef, TxnError, TxnId, TxnState,
@@ -28,6 +29,8 @@ pub struct Txn {
     started_at_ms: i64,
     ended_at_ms: Option<i64>,
     goal_at_start: Option<Goal>,
+    /// The task this working transaction belongs to, when it was opened for one.
+    task: Option<TaskId>,
     calls: u64,
     failures: u64,
     refusals: u64,
@@ -60,6 +63,7 @@ impl Txn {
             started_at_ms: at_ms,
             ended_at_ms: None,
             goal_at_start,
+            task: None,
             calls: 0,
             failures: 0,
             refusals: 0,
@@ -90,6 +94,23 @@ impl Txn {
     /// session-bound transaction and for a manual panel control with no transaction.
     pub fn work_session(&self) -> Option<&WorkSessionId> {
         self.work_session.as_ref()
+    }
+
+    /// The task this transaction is the working record of, when it belongs to one.
+    pub fn task(&self) -> Option<&TaskId> {
+        self.task.as_ref()
+    }
+
+    /// Attach a task to a fresh transaction. The registry calls this only while minting the one
+    /// working record a task owns; an existing record never changes its task.
+    pub fn with_task(mut self, task: TaskId) -> Txn {
+        self.task = Some(task);
+        self
+    }
+
+    /// Whether this transaction is a task's working record (never device-scope work).
+    pub fn is_task_scope(&self) -> bool {
+        self.task.is_some()
     }
 
     /// Where it is: `Working` until an author ends it.
@@ -133,9 +154,9 @@ impl Txn {
         self.refusals
     }
 
-    /// Whether this transaction acts on the machine rather than on a session.
+    /// Whether this transaction acts on the machine rather than on a session or a task.
     pub fn is_device_scope(&self) -> bool {
-        self.session.is_none()
+        self.session.is_none() && self.task.is_none()
     }
 
     /// Whether it is still open.

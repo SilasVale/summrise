@@ -33,18 +33,26 @@ pub enum TxnPolicy {
 /// The tools that make a transaction possible: one tool, and it is why the gate can exist.
 pub const BOOTSTRAP_TXNS: &[&str] = &["terminal.create"];
 
-/// The tools that need no transaction: the device's own transaction tools, the goal claim and the
-/// read-only catalogue, twenty over the 57-tool surface.
+/// The tools that need no transaction: the device's own transaction tools, the goal claim, the
+/// read-only catalogue and the Task API, twenty-five over the 62-tool surface.
 ///
 /// **The exemption is not "read-only".** `txn.begin` opens the record, `txn.commit` and
 /// `txn.abort` close it, and `terminal.goal` writes a claim; they are exempt because a transaction
 /// cannot be required to open a transaction, and because a goal belongs to its session rather than
-/// to a unit of work. Everything else — including `browser.open`, `runs.exec` and `plugins.logs` —
-/// needs a working transaction.
+/// to a unit of work. `task.begin`/`task.update`/`task.end` open and write a task, and
+/// `task.status`/`task.list` read them; a task is how a client gets a working context, so the
+/// Task API cannot require one (and stays subject to a token's `tools` list: it is not in
+/// [`CONTROL_PLANE_TXNS`]). Everything else — including `browser.open`, `runs.exec` and
+/// `plugins.logs` — needs a working transaction.
 pub const EXEMPT_READ_TXNS: &[&str] = &[
     "txn.begin",
     "txn.commit",
     "txn.abort",
+    "task.begin",
+    "task.update",
+    "task.end",
+    "task.status",
+    "task.list",
     "terminal.list",
     "terminal.goal",
     "state.get",

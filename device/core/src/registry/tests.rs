@@ -7,7 +7,7 @@
 use super::*;
 
 #[test]
-fn the_registry_declares_the_whole_surface_and_fourteen_capabilities() {
+fn the_registry_declares_the_whole_surface_and_fifteen_capabilities() {
     let tools: Vec<&str> = CAPABILITIES
         .iter()
         .flat_map(|capability| capability.tools)
@@ -16,10 +16,10 @@ fn the_registry_declares_the_whole_surface_and_fourteen_capabilities() {
 
     assert_eq!(
         CAPABILITIES.len(),
-        14,
-        "fourteen capabilities declare the surface"
+        15,
+        "fifteen capabilities declare the surface"
     );
-    assert_eq!(tools.len(), 57, "the surface is 57 tools");
+    assert_eq!(tools.len(), 62, "the surface is 62 tools");
     assert_eq!(
         tools,
         [
@@ -80,6 +80,11 @@ fn the_registry_declares_the_whole_surface_and_fourteen_capabilities() {
             "txn.begin",
             "txn.commit",
             "txn.abort",
+            "task.begin",
+            "task.update",
+            "task.end",
+            "task.status",
+            "task.list",
         ],
         "the registry is the whole surface: no tool exists outside it"
     );
@@ -95,7 +100,7 @@ fn the_destructive_flag_is_the_declared_value() {
     // row at all. **One of those, `system.process_kill`, is destructive** — a kill signal that
     // anyone could send through a token that never consented, with the flag that authorizes it
     // unasserted.
-    let expected: [(&str, bool); 57] = [
+    let expected: [(&str, bool); 62] = [
         ("files.read", false),
         ("files.write", true),
         ("files.mkdir", false),
@@ -153,6 +158,11 @@ fn the_destructive_flag_is_the_declared_value() {
         ("txn.begin", false),
         ("txn.commit", false),
         ("txn.abort", false),
+        ("task.begin", false),
+        ("task.update", false),
+        ("task.end", false),
+        ("task.status", false),
+        ("task.list", false),
     ];
 
     for (name, destructive) in expected {
@@ -364,6 +374,11 @@ fn every_tool_declares_its_transaction_policy() {
         "txn.begin",
         "txn.commit",
         "txn.abort",
+        "task.begin",
+        "task.update",
+        "task.end",
+        "task.status",
+        "task.list",
         "terminal.list",
         "terminal.goal",
         "state.get",
@@ -394,7 +409,7 @@ fn every_tool_declares_its_transaction_policy() {
         .flat_map(|capability| capability.tools)
         .map(|tool| tool.name)
         .collect();
-    assert_eq!(declared.len(), 57, "the surface is 57 tools");
+    assert_eq!(declared.len(), 62, "the surface is 62 tools");
 
     let mut required = 0;
     for name in &declared {
@@ -416,7 +431,7 @@ fn every_tool_declares_its_transaction_policy() {
     );
     assert_eq!(
         required, 36,
-        "1 Bootstrap + 20 ExemptRead + 36 Required = 57"
+        "1 Bootstrap + 25 ExemptRead + 36 Required = 62"
     );
 
     // The other direction: a policy row for a name the registry does not declare is a stale row
