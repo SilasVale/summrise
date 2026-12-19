@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use futures_util::Stream;
-use rmcp::model::{ClientJsonRpcMessage, ServerJsonRpcMessage};
+use rmcp::model::{ClientJsonRpcMessage, NumberOrString, ServerJsonRpcMessage};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::session::{
     EventStore, RestoreOutcome, ServerSseMessage, SessionId, SessionManager,
@@ -88,11 +88,22 @@ impl SessionManager for ObservedSessionManager {
         id: &SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<impl Stream<Item = ServerSseMessage> + Send + Sync + 'static, Self::Error> {
+        // Observation starts here, before rmcp dispatches the message: the request id and method
+        // are registered as the stream is created, so a drop before the handler reaches its call
+        // gate still names this exact request (and a non-tool stream drop names no call at all).
+        let request = request_identity(&message);
+        if let (Some((rid, is_call)), Some(server)) = (&request, self.server.upgrade()) {
+            server
+                .operator()
+                .calls
+                .request_open(&id.to_string(), &server.session_handle(), rid, *is_call);
+        }
         let inner = self.inner.create_stream(id, message).await?;
         Ok(WatchStream {
             inner: Box::pin(inner),
             answered: false,
             sid: id.to_string(),
+            request,
             server: Weak::clone(&self.server),
         })
     }
@@ -133,14 +144,38 @@ impl SessionManager for ObservedSessionManager {
     }
 }
 
+/// The normalized identity of one request-wise stream: its JSON-RPC id and whether it is a
+/// `tools/call` (only calls carry cancellation and detach semantics; `tools/list`/`ping` streams
+/// are not calls).
+pub(crate) fn request_identity(message: &ClientJsonRpcMessage) -> Option<(String, bool)> {
+    let ClientJsonRpcMessage::Request(request) = message else {
+        return None;
+    };
+    let key = match &request.id {
+        NumberOrString::Number(number) => format!("n:{number}"),
+        NumberOrString::String(text) => format!("s:{text}"),
+    };
+    Some((key, request.request.method() == "tools/call"))
+}
+
+/// Normalize one `RequestContext` id to the same request key as [`request_identity`].
+pub(crate) fn request_key(id: &NumberOrString) -> String {
+    match id {
+        NumberOrString::Number(number) => format!("n:{number}"),
+        NumberOrString::String(text) => format!("s:{text}"),
+    }
+}
+
 /// One request-scoped SSE stream. A drop before the answer arrived means the caller abandoned
-/// the request (its connection went away mid-call): the session hook cancels the call, cancels
-/// its pending approval and marks the task detached. A stream that yielded a response/error (or
-/// ended naturally) drops as a normal completion.
+/// that request: the session hook cancels exactly that request's call (and its pending approval),
+/// and detaches the task only when it was the session's last in-flight call. A non-call stream
+/// drop (`tools/list`, `ping`) or a stream that yielded a response/error drops as a normal
+/// completion.
 struct WatchStream<S> {
     inner: Pin<Box<S>>,
     answered: bool,
     sid: String,
+    request: Option<(String, bool)>,
     server: Weak<DeviceServer>,
 }
 
@@ -177,6 +212,14 @@ impl<S> Drop for WatchStream<S> {
         };
         let sid = std::mem::take(&mut self.sid);
         if sid.is_empty() {
+            return;
+        }
+        if let Some((rid, is_call)) = self.request.take() {
+            tokio::spawn(async move {
+                server
+                    .operator_request_stream_gone(&sid, &rid, is_call, DISCONNECT_CAUSE)
+                    .await;
+            });
             return;
         }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

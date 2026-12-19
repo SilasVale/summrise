@@ -1901,11 +1901,48 @@ impl DeviceServer {
                 tasks.push((task, Some(trace.clone())));
             }
         }
-        tasks.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        tasks.dedup_by(|a, b| a.0 == b.0);
-        for (task, trace) in tasks {
-            mark_task_detached(self, &task, trace.as_deref(), cause).await;
+        detach_running_tasks(self, tasks, cause).await;
+    }
+
+    /// R1/R3: one abandoned request-wise stream. Only that request's call is cancelled; a
+    /// sibling call on the same session keeps running, and the task is detached only when this
+    /// was the session's last in-flight call (and the cancel was not already an explicit one).
+    pub(crate) async fn operator_request_stream_gone(
+        &self,
+        sid: &str,
+        rid: &str,
+        is_call: bool,
+        cause: &str,
+    ) {
+        let Some(gone) = self.operator.calls.request_gone(sid, rid, is_call) else {
+            return;
+        };
+        gone.control.cancel(CancelReason::CallerDisconnected);
+        if gone.already_cancelled || !gone.last_call_on_session {
+            return;
         }
+        let mut tasks: Vec<(TaskId, Option<String>)> = Vec::new();
+        if let Some(task) = gone.current_task.as_deref().and_then(TaskId::parse) {
+            tasks.push((task, None));
+        }
+        for (task_id, trace) in &gone.in_flight {
+            if let Some(task) = task_id.as_deref().and_then(TaskId::parse) {
+                tasks.push((task, Some(trace.clone())));
+            }
+        }
+        detach_running_tasks(self, tasks, cause).await;
+    }
+}
+
+async fn detach_running_tasks(
+    server: &DeviceServer,
+    mut tasks: Vec<(TaskId, Option<String>)>,
+    cause: &str,
+) {
+    tasks.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    tasks.dedup_by(|a, b| a.0 == b.0);
+    for (task, trace) in tasks {
+        mark_task_detached(server, &task, trace.as_deref(), cause).await;
     }
 }
 
@@ -1920,6 +1957,16 @@ pub(crate) async fn mark_task_detached(
     cause: &str,
 ) {
     let now_ms = crate::http::now_ms();
+    let Some(prior) = server.txns.task(task_id) else {
+        return;
+    };
+    // R7: idempotent and attributed to the AI holder whose connection went away. A task already
+    // detached (e.g. two streams of one session both reporting) does not emit a second row, and
+    // the row names the holder/caller and `mcp` door rather than the operator's page.
+    if !prior.is_running() || prior.ai_detached {
+        return;
+    }
+    let actor = prior.by.identity();
     let Some(updated) = server.txns.mark_task_detached(task_id, now_ms) else {
         return;
     };
@@ -1941,7 +1988,8 @@ pub(crate) async fn mark_task_detached(
         server.operator.device_id(),
         payload.clone(),
     )
-    .with_trace(trace);
+    .with_trace(trace)
+    .with_actor(&actor, json!({ "door": "mcp" }));
     let _ = events::emit(server.audit.as_ref(), server.bus.as_deref(), row, now_ms).await;
 }
 

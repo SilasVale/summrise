@@ -73,6 +73,54 @@ impl OperatorCalls {
         self.sessions.end(sid, control);
     }
 
+    /// Register a request-wise stream as soon as the transport creates it, before its handler
+    /// runs, so a fast drop reaches the exact request. `is_call` marks a `tools/call` request.
+    pub(crate) fn request_open(
+        &self,
+        sid: &str,
+        handle: &crate::mcp::SessionHandle,
+        rid: &str,
+        is_call: bool,
+    ) {
+        self.sessions
+            .open_request(sid, std::sync::Arc::clone(handle), rid, is_call);
+    }
+
+    /// Take a dispatched `tools/call` request's control. `abandoned` is true when its stream
+    /// dropped before the handler got here: the call must not run.
+    pub(crate) fn request_begin(
+        &self,
+        sid: &str,
+        rid: &str,
+        handle: &crate::mcp::SessionHandle,
+    ) -> (CallControl, bool) {
+        self.sessions
+            .begin_request(sid, rid, std::sync::Arc::clone(handle))
+    }
+
+    /// Forget a finished request's control; the session binding stays until close.
+    pub(crate) fn request_end(&self, sid: &str, rid: &str, control: &CallControl) {
+        self.sessions.end_request(sid, rid, control);
+    }
+
+    /// One abandoned request-wise stream: cancel only that request's call, and look up the
+    /// in-flight call still registered for its control.
+    pub(crate) fn request_gone(
+        &self,
+        sid: &str,
+        rid: &str,
+        is_call: bool,
+    ) -> Option<sessions::GoneRequest> {
+        let mut gone = self.sessions.drop_request(sid, rid, is_call)?;
+        let inner = self.lock();
+        for entry in inner.entries.values() {
+            if entry.control.same_signal(&gone.control) {
+                gone.in_flight.push((entry.task_id.clone(), entry.trace.clone()));
+            }
+        }
+        Some(gone)
+    }
+
     /// Take a closed stateful session's binding plus the in-flight calls still on its controls.
     /// The caller cancels those controls and marks the affected running tasks `ai_detached`.
     pub(crate) fn session_gone(&self, sid: &str) -> Option<sessions::ClosedSession> {

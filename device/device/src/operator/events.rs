@@ -20,6 +20,8 @@ pub(crate) struct EmittedRow {
     pub(crate) payload: Value,
     pub(crate) trace: Option<String>,
     pub(crate) subject: Option<Value>,
+    /// Actor named as `by` in `events.jsonl`; `None` is the operator's own row ("operator").
+    pub(crate) by: Option<String>,
 }
 
 impl EmittedRow {
@@ -36,11 +38,20 @@ impl EmittedRow {
             payload,
             trace: None,
             subject: Some(json!({ "door": "panel" })),
+            by: None,
         }
     }
 
     pub(crate) fn with_trace(mut self, trace: Option<&str>) -> Self {
         self.trace = trace.map(str::to_owned);
+        self
+    }
+
+    /// Attribute the row to the holder/caller that caused it (and its door subject) instead of
+    /// the operator default. Used by `task.detached`: the AI connection went away, not the page.
+    pub(crate) fn with_actor(mut self, by: &str, subject: Value) -> Self {
+        self.by = Some(by.to_owned());
+        self.subject = Some(subject);
         self
     }
 
@@ -54,7 +65,10 @@ impl EmittedRow {
             object.insert("ts_ms".to_owned(), json!(ts_ms));
             object.insert("scope".to_owned(), json!(self.scope));
             object.insert("device_id".to_owned(), json!(self.device_id));
-            object.insert("by".to_owned(), json!("operator"));
+            object.insert(
+                "by".to_owned(),
+                json!(self.by.as_deref().unwrap_or("operator")),
+            );
         }
         row
     }
@@ -70,13 +84,7 @@ pub(crate) fn publish(
 ) -> Option<u64> {
     let bus = bus?;
     let envelope = bus
-        .publish_traced(
-            summrise_bus::Plane::Control,
-            event,
-            subject,
-            trace,
-            payload,
-        )
+        .publish_traced(summrise_bus::Plane::Control, event, subject, trace, payload)
         .ok()?;
     Some(envelope.seq)
 }
@@ -102,7 +110,6 @@ pub(crate) async fn emit(
     );
     true
 }
-
 
 /// Append one operator audit row without publishing a journal event (handover rows are written
 /// before the state changes; their events publish after the transfer commits).

@@ -119,7 +119,25 @@ impl ServerHandler for DeviceServer {
             .and_then(|parts| parts.headers.get("mcp-session-id"))
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let control = crate::remote::CallControl::new(u64::MAX);
+        // R1/R3: the call's control is the one the request-wise stream registered when it was
+        // created, keyed by this exact `(session, request id)`. A stream drop before this point
+        // leaves a tombstone: `abandoned` is true and the call does not run. A sibling call's
+        // stream or a `tools/list` stream drop never touches this control.
+        let request_id = super::session_watch::request_key(&context.id);
+        let (control, abandoned) = match &mcp_session {
+            Some(sid) => self.operator().calls.request_begin(
+                sid,
+                &request_id,
+                &self.session_handle(),
+            ),
+            None => (crate::remote::CallControl::new(u64::MAX), false),
+        };
+        if abandoned {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "caller_disconnected: the request stream closed before the call began; the call did not run",
+            )])
+            .into());
+        }
         let bridge = {
             let control = control.clone();
             let request_ct = context.ct.clone();
@@ -149,7 +167,9 @@ impl ServerHandler for DeviceServer {
             .await;
         bridge.abort();
         if let Some(sid) = &mcp_session {
-            self.operator().calls.session_end(sid, &control);
+            self.operator()
+                .calls
+                .request_end(sid, &request_id, &control);
         }
         match outcome {
             (Ok(result), _) => Ok(result.into()),
