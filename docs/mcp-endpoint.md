@@ -1,16 +1,18 @@
 # MCP doors and page channels
 
-**Status: final direction shipped in the operator-directed `v2.2.1` canary and carried into the
-current `v2.2.3` canary; functional code `211a5973`, candidate HEAD `d4eef5d6`, shipped via
-`339c84de` (tag `v2.2.1`, release `489217009`) and current release `8bb34136` (tag `v2.2.3`,
-release `489790859`, installer `50592567070`).** The design home is
+**Status: final direction shipped in the operator-directed `v2.2.1` canary and carried through
+2.2.3 into the current `v2.2.4` canary; functional code `211a5973`, candidate HEAD `d4eef5d6`;
+current release `956f05fd` (tag `v2.2.4`, release `489899366`, source CI `50605961290`, installer
+`50608250229`; rollback `2.2.3`).** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 [`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group base merged at `5ef77ce9` is included,
 and the hostless migration/cutover (R-2/S5) was executed on 2026-12-20: vm2 runs the hostless hub
-(`role: node`, version `2.2.3`), group `Local` is 3/3 online. `v2.2.2` was withdrawn after the
-pointer-ACL regression; `v2.2.1` is the rollback. Acceptance remains **PARTIAL / NOT RELEASABLE**
-(`R-1`..`R-6` NOT RUN; the canaries did not re-verify any row).
+(`role: node`, version `2.2.4`), group `Local` is 3/3 online; 84T's local broker is retired and
+the vm2 broker/relay + oracle STUN remain residual. F1 is fixed/verified in 2.2.4; F3 is an open
+upgrade follow-up. Acceptance was executed on 2026-12-20 and operator-signed as **accepted
+canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers/known issues in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`).
 Current state: [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 Shipped in the 2.2.1 canary: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
 (`31573057`, `4d7f3639`), profiles (`aa38e2de`, `0f3b2dec`), media/caps and AI-door shaping,

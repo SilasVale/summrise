@@ -1,21 +1,22 @@
 # Connecting an AI client
 
-> **2026-12-20 update (shipped in `v2.2.3`; 2.2.1 is the rollback).** The hostless cutover was executed on
-> 2026-12-20 and the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet
-> token names an explicit machine list; `tools/list` passes `arguments.device`). The next
-> candidate in this tree **automates routine calls by default**: `ask_tools` defaults to empty, so
-> terminal/files/runs/browser calls execute without a per-call approval card; token scope /
-> `allow_destructive` remains the authorization gate, an operator-configured `ask_tools` or
-> `browser_actions=ask` still asks on the target local page, and every call stays audited and
-> visible. The local page now defaults to English with a 中/EN switch. Acceptance remains
-> **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the 2.2.1 record below is history where it
-> says the default asks five tools or that the hostless cutover was not executed. See
-> `docs/design/2026-12-18-mcp-api.md` §6 and `docs/design/2026-12-20-next-step-plan.md`.
-> **Release state:** `v2.2.3` (source `8bb34136`, release `489790859`, installer `50592567070`)
-> is published and installed on hub/9VH/84T; `v2.2.2` was withdrawn after the pointer-ACL
-> finding; `docs/RELEASE.md` has the record. The hostless hub own door is
-> `http://127.0.0.1:7737/mcp/all` with a fleet token and explicit `device` (on `tools/list` pass
-> `arguments.device`; on `tools/call` pass `arguments.device` alongside the tool arguments).
+> **2026-12-20 update (current canary `v2.2.4`; rollback `2.2.3`).** The hostless cutover was
+> executed on 2026-12-20 and the own fleet door is the hostless hub's
+> `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine list; `tools/list`
+> passes `arguments.device`). The current candidate **automates routine calls by default**:
+> `ask_tools` defaults to empty, so terminal/files/runs/browser calls execute without a per-call
+> approval card; token scope / `allow_destructive` remains the authorization gate, an
+> operator-configured `ask_tools` or `browser_actions=ask` still asks on the target local page
+> (`允许一次`/`拒绝`), and every call stays audited and visible. The local page defaults to
+> English with a 中/EN switch. F1 (group/direct call deadline unit mismatch) was fixed in 2.2.4
+> (`c73f1aa6`) and verified on the real 84T gate; F3 (upgrade probe vs running browser profile)
+> is an open follow-up; acceptance was executed on 2026-12-20 and operator-signed as **accepted
+> canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
+> `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. The hostless hub own door is
+> `http://127.0.0.1:7737/mcp/all` with a fleet token and explicit `device` (on `tools/list`
+> pass `arguments.device`; on `tools/call` pass `arguments.device` alongside the tool arguments).
+> The 2.2.1/2.2.3 records below are history where they differ.
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release

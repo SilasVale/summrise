@@ -1,32 +1,24 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-20 canary release + cleanup update (current).** `v2.2.3` is the published release and
-> live canary pointer (`3134f4cb…`, 602 bytes; rollback 2.2.1): source `main` `8bb34136`, tag
-> `v2.2.3`, release `489790859`, 22 assets, source CI `50590405864`, installer run `50592567070`
-> (both green). **2.2.2 was withdrawn and deleted** after its real 9VH Setup upgrade exposed the
-> installer pointer-ACL regression (empty protected DACLs on
-> `ProgramData\SummriseHelper\{device.port,helper.token}`); 2.2.3 carries the same feature set
-> plus the fix (pin the directory without `/T`, delete stale per-boot pointer files after
-> `RuntimeStop`; CI asserts pointer SDDL/port). The hostless cutover remains executed and the hub
-> runs 2.2.3 (`/health`: `version: 2.2.3`, `role: node`; group `Local` 3/3 online; `/mcp/all` 38
-> tools; page hop `POST /api/group/mcp`). 9VH and 84T upgraded through the 2.2.3 Setup leaf:
-> both on `<install>\data`, pointer files fresh and user-readable (`BUILTIN\Users:(I)(RX)`,
-> `device.port=18080`, token 64), data ACL SYSTEM/Administrators, pages English-default with
-> 中/EN. 84T migrated 1,666 files / 2,674,514,116 bytes to `E:\Program Files\Summrise\data`; its
-> canary broker moved from the legacy root to `E:\SummriseBroker` (task `SummriseLocalBroker`,
-> 9443), then the legacy root and duplicate `data\broker` were removed and group 3/3 held.
-> Cleanup done: nginx `console.saisi.online` static-artifacts-only (pointer/installers 200, `/` and
-> `/health` 404); cloudflared `console`/`mcp` ingress removed (`zss-dsh`/`home-dsh` healthy);
-> vm2 legacy broker 8443 stopped/disabled (relay 8444 kept as fallback); oracle forwarder target
-> `100.85.163.159:58456`; Windows rollout tasks/scripts/temp cleaned. The landing renders `2.2.3`
-> (Worker `c9bba40c…`, index `474b2451…`). **Residuals:** vm2 DSH PID 1222 still caches
-> pre-cutover MCP tool names until the operator restarts it (restart ends live sessions); 84T
-> broker/oracle STUN remain canary topology; 9VH keeps pre-existing `SummriseAgent`/
-> `SummriseConsole` tasks; interactive uninstall and `--install-service` rollback were not run on
-> a real desktop. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
-> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.3-release/` (withdrawn 2.2.2:
-> `.../2.2.2-release/`). The 2026-12-19 status below is the 2.2.1 canary record and is retained as
-> history.
+> **2026-12-20 v2.2.4 canary + acceptance closeout (current).** `v2.2.4` is the published
+> release and live canary pointer: source `main` `956f05fd`, tag `v2.2.4`, GitHub release
+> `489899366` (prerelease, 22 assets, unsigned R1/D2), source CI `50605961290` (all 5 jobs,
+> attempt 1; full device 2384 passed/0 failed; Windows lifecycle 5 passed), installer run
+> `50608250229`, pointer `c3dbe561…` (602 B; rollback 2.2.3; `verify-release` 67 PASS/0 FAIL).
+> The hub (vm2) runs 2.2.4 `role: node`; group `Local` is 3/3 online; 9VH and 84T run 2.2.4
+> (`versions\2.2.4`, `<install>\data` preserved; 84T broker retired, vm2 broker/relay + oracle
+> STUN still in the path — **S5.8 not met**). F1 (direct-call deadline unit mismatch) is fixed
+> in 2.2.4 and verified by the real 84T gate (38 tools, files/terminal/runs, 43 s run, joined
+> page); F2 test hardening; **F3 open follow-up**: the upgrade probe cannot copy the
+> `chrome-profile` Cookies while `chrome-headless-shell.exe` runs (2.2.4 upgrades used the
+> stop-browser-engine workaround; `current.txt` untouched on failure). **Acceptance:** operator
+> sign-off 2026-12-20 19:20 CST — **accepted as canary, PARTIAL / WAIVED (not full R-1..R-6
+> PASS)**; R-3 NOT RUN; S5.2 pilot and R-5 scale/cold/load WAIVED; R-1 visual/serial WAIVED;
+> topology and lossy 2.2.3-only rollback residuals accepted; token revoked; tasks/temp cleaned.
+> DSH PID 1222 cached old MCP tool names; a `dsh-final-restart` was scheduled at closeout.
+> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.4-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`. The 2.2.3 and earlier records
+> below are retained as history.
 
 **Prior status (2026-12-19, after the operator-directed `v2.2.1` canary release; retained as history): the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009`
 (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`; 22 assets, unsigned R1/D2; installer run

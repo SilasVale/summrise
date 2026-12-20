@@ -1,6 +1,15 @@
 # Hostless candidate acceptance checklist (2026-12-18)
 
-> **Status note (updated 2026-12-20):** this is a pre-release/candidate-time design record. The hostless cutover (R-2/S5) was executed on 2026-12-20 (vm2 hostless hub `role: node`, group `Local` 3/3 online), and `v2.2.3` (source `8bb34136`, release `489790859`, installer `50592567070`) is the current canary release and installed on hub/9VH/84T (2.2.2 withdrawn; 2.2.1 rollback). The acceptance rows below are still **not signed off**; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary rollouts did not re-verify them). See [RELEASE.md](../RELEASE.md).
+> **Status note (updated 2026-12-20, after v2.2.4 closeout):** this is a pre-release/candidate-time
+> design record. The hostless cutover (R-2/S5) was executed on 2026-12-20; `v2.2.4` (source
+> `956f05fd`, release `489899366`, installer `50608250229`) is the current canary release on
+> hub/9VH/84T, and the acceptance execution for `R-1`..`R-6` is recorded in
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`: operator sign-off 19:20 CST
+> **accepted as canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5
+> scale waived; R-1 visual/serial waived; F3 open follow-up; topology residual + lossy option-b
+> 2.2.3-only rollback accepted). **S5.8 was not met** (oracle STUN + vm2 broker/relay remain;
+> 84T broker retired). The rows below remain the design-time checklist; see
+> [RELEASE.md](../RELEASE.md).
 
 Status: **draft, to be executed on the integrated post-2.2.0 candidate; not executed and not
 signed off.** This checklist supersedes the host-shaped acceptance rows for the hostless

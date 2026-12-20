@@ -1,41 +1,39 @@
 # Release status
 
-> **2026-12-20 canary release and 2.2.2 withdrawal (current).** `v2.2.3` is the published release
-> and the live canary pointer: source `main` `8bb34136d5f189155583e4e939caf4c4f32615b8`, annotated
-> tag `v2.2.3`, GitHub release `489790859`
-> (`https://github.com/SilasVale/summrise/releases/tag/v2.2.3`, published
-> `2026-12-20T07:16:39Z`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50590405864`
-> (all five jobs passed) and installer run `50592567070` (all jobs passed; full Windows `/S`
-> install/reinstall/silent-uninstall with the new pointer SDDL and port assertions). The mirror
-> `/installers/releases/v2.2.3/canary/` is installed and the pointer is `2.2.3`
-> (`3134f4cbe74d21bd48be547d16244383111ccef3dca9f29d3441d0ef332391dc`, 602 bytes; rollback
-> pointer/mirror is 2.2.1; `verify-release` 67 PASS / 0 FAIL). **`v2.2.2` (source `7c19c391`,
-> release `489729152`) was withdrawn and deleted on 2026-12-20:** its real 9VH Setup upgrade exposed
-> the installer pointer-ACL regression (`icacls /T` with `/inheritance:r` left
-> `ProgramData\SummriseHelper\{device.port,helper.token}` with empty protected DACLs, denying even
-> SYSTEM; details below and in data-layout doc §7 item 9). 2.2.3 carries the 2.2.2 feature set plus
-> the installer fix (pin the pointer directory without `/T`; delete stale per-boot pointer files
-> after `StopRuntime` so the restarted device creates fresh inheriting files) and CI assertions on
-> the pointer SDDL and `device.port`. **Rollout/verification:** vm2 hub `2.2.3` (`role: node`,
-> group `Local` 3/3 online, `/mcp/all` 38 tools); 9VH 2.2.3 Setup exit 0 at 15:18:48 CST (PID
-> 13572; data `C:\Program Files\Summrise\data`, legacy absent; per-boot pointer files created fresh
-> and user-readable, `device.port=18080`); 84T 2.2.3 Setup exit 0 at 15:24:13 CST (PID 14764;
-> migrated 1,666 files / 2,674,514,116 bytes to `E:\Program Files\Summrise\data`; legacy root
-> preserved while the broker workaround lived there, then broker relocated to `E:\SummriseBroker`,
-> legacy root and duplicate `data\broker` removed, group 3/3 retained); both pointer files read
-> `BUILTIN\Users:(I)(RX)`, token length 64; data ACL only SYSTEM/Administrators; both pages
-> English-default `AI Operations · Summrise`. **Cleanup:** `console.saisi.online` nginx is
-> static-artifacts-only (`/` and `/health` 404, pointer/installers 200); cloudflared `console`/`mcp`
-> ingress entries removed (`zss-dsh`/`home-dsh` tunnel healthy); vm2 `summrise-broker.service`
-> stopped/disabled (8443 closed; relay 8444 retained as configured fallback); 84T broker on
-> `E:\SummriseBroker` (task `SummriseLocalBroker`, 9443); Windows rollout tasks/scripts/temp
-> cleaned. **Acceptance remains PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the canary is
-> not an acceptance pass. Residuals: old vm2 DSH process PID 1222 still caches pre-cutover MCP
-> names (operator restart required); 84T broker workaround + oracle STUN target updated to
-> `100.85.163.159:58456` remain canary topology; 9VH still has pre-existing legacy tasks
-> (`SummriseAgent`, `SummriseConsole`) not installed by 2.2.3. Evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.3-release/`; withdrawn 2.2.2: `.../2.2.2-release/`.
-> Everything below is the retained 2026-12-18/19/20 record unless dated later.
+> **2026-12-20 canary release — v2.2.4 (current).** `v2.2.4` is the published release and live
+> canary pointer: source `main` `956f05fda716157348da00d598a7d202fe8b846f`, annotated tag `v2.2.4`,
+> GitHub release `489899366` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.4`, published
+> `2026-12-20T10:20Z`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50605961290`
+> (all five jobs success, attempt 1; full device **2384 passed / 0 failed**; Windows lifecycle
+> 5 passed/5 ignored then SCM/installer-seed/one-time-token/unkeyed steps) and installer run
+> `50608250229` (success; Windows install/uninstall/stage-verify; draft 22 assets). The mirror
+> `/installers/releases/v2.2.4/canary/` is installed and the pointer is `2.2.4`
+> (`c3dbe56114c93c14061c1ebc9d0de43de3e488f4ae1c0c8418d7dd086b1456b4`, 602 bytes; rollback
+> pointer/mirror is **2.2.3**; `verify-release` 67 PASS / 0 FAIL). **Fixes:** F1 — group/direct
+> call deadline unit mismatch (relative budget compared as absolute Unix ms; every group
+> `runs.exec` failed and approval-gated calls were refused) fixed in `c73f1aa6` and verified on
+> the real 84T gate; F2 — approval/Windows-lifecycle timing flakes hardened test-only in
+> `956f05fd`. **F3 (new, open follow-up, pre-existing):** Setup's upgrade probe cannot copy
+> `data\chrome-profile\run-<device-pid>\…\Cookies` while the device's browser engine
+> (`chrome-headless-shell.exe`) runs (`os error 32`); `current.txt` is left untouched. The real
+> 2.2.4 upgrades were completed with the documented workaround (close pages, stop the browser
+> engine, Setup `/S`, relaunch the Electron desktop). **Rollout:** vm2 hub 2.2.4 `role: node`
+> (F1 fix, backup `/var/backups/summrise-pre-2.2.4-20261220T102033Z`); oracle forward target moved
+> to `100.85.163.159:49699`; group `Local` 3/3 online; 9VH upgraded 18:45:26 CST (PID 20744) and
+> 84T 18:46:06 CST (PID 19468), both `versions\2.2.4`, data preserved, ACLs intact, desktop
+> relaunched in session 2. **Topology:** 84T's local broker is retired (Step B moved the broker to
+> vm2); vm2 broker 8443/relay 8444 and the oracle STUN forwarders remain required (attempt A
+> rolled back; **S5.8 not met**), accepted as residual. **Acceptance:** operator sign-off
+> 2026-12-20 19:20 CST — **accepted as canary, PARTIAL / WAIVED, not a full R-1..R-6 PASS**:
+> proven items PASS (real 2.2.4 gate 38 tools/files/terminal/runs, 43 s long run, joined page,
+> hostless anchors equal `da217748…`, rollback checks clean, approval card, real upgrades);
+> **R-3 NOT RUN**; S5.2 real pilot and R-5 scale/cold/load **WAIVED**; R-1 native visual/serial
+> **WAIVED**; F3 known issue for follow-up; lossy option-b / 2.2.3-only rollback accepted.
+> Acceptance token revoked; Lead* tasks/temp files cleaned; the vm2 DSH PID 1222 cached old MCP
+> tool names and a `dsh-final-restart` was scheduled at closeout. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.4-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`. Everything below is retained
+> history unless dated later.
 
 > **Prior state (2026-12-19, after the operator-directed `v2.2.1` canary release and its deployment to vm2 and the Windows canary devices; retained as history):** the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`) was published `2026-12-19T16:09:35Z` as a prerelease (22 assets, unsigned R1/D2; installer run `50503721956`); the mirror and canary pointer were advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes; the 2.2.0 mirror/assets remain for rollback); source-SHA CI run `50501261985` and the installer lane are the release gates; the vm2 hub/broker/relay run 2.2.1 in legacy host mode (`https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; hub state 2.2.0→2.2.1) and 9VH/84T were updated to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200); the hostless migration/cutover (R-2/S5) was **not** executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`…`R-6` NOT RUN; the canary publication did not re-verify any acceptance row); functional final code is `211a5973`, candidate HEAD `d4eef5d6` (clippy-clean lint-only; local full gate 2717 passed / 0 failed / 1 ignored, not rerun after `d4eef5d6`); `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history. This page replaces the 1,500-line 2.1.0/M6
 > release manual that lived here; the old manual (and `RELEASE-FINALIZE.md`, the release notes and
@@ -45,12 +43,41 @@
 
 | Stream | State |
 |---|---|
-| **2.2.3 canary** (tag `v2.2.3` = `8bb34136d5f189155583e4e939caf4c4f32615b8`) | **Published 2026-12-20 and current (prerelease, unsigned R1/D2); pointer, hub and both Windows canary devices updated.** Release `489790859`; source CI `50590405864`, installer run `50592567070`; 22 assets; pointer `2.2.3` (`3134f4cb…`, 602 bytes; rollback 2.2.1; `verify-release` 67 PASS / 0 FAIL); vm2 hub 2.2.3 `role: node`, group 3/3; 9VH/84T Setup exit 0 with `<install>\data`, fresh user-readable pointer files, data ACL SYSTEM/Administrators, 84T broker relocated to `E:\SummriseBroker` and legacy root removed. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). |
+| **2.2.4 canary** (tag `v2.2.4` = `956f05fda716157348da00d598a7d202fe8b846f`) | **Published 2026-12-20 and current (prerelease, unsigned R1/D2); pointer, hub and both Windows canary devices updated.** Release `489899366`; source CI `50605961290`, installer run `50608250229`; 22 assets; pointer `2.2.4` (`c3dbe561…`, 602 bytes; rollback 2.2.3; `verify-release` 67 PASS / 0 FAIL); hub 2.2.4 `role: node`, group 3/3; 9VH/84T Setup exit 0 with `versions\2.2.4`, `<install>\data` and ACLs preserved (F3 workaround documented); F1 fixed/verified, F2 hardened, F3 open follow-up; 84T broker retired, vm2 broker/relay + oracle STUN residual. **Accepted as canary 2026-12-20 19:20 CST — PARTIAL / WAIVED, not full R-1..R-6 PASS** (`acceptance-20261220/REPORT.md`). |
+| **2.2.3 canary** (tag `v2.2.3` = `8bb34136d5f189155583e4e939caf4c4f32615b8`) | **Prior release; rollback target for 2.2.4 (published 2026-12-20; superseded by 2.2.4 at 18:20 CST).** Release `489790859`; source CI `50590405864`, installer run `50592567070`; 22 assets; pointer `2.2.3` (`3134f4cb…`, 602 bytes; rollback 2.2.1; `verify-release` 67 PASS / 0 FAIL); vm2 hub 2.2.3 `role: node`, group 3/3; 9VH/84T Setup exit 0 with `<install>\data`, fresh user-readable pointer files, data ACL SYSTEM/Administrators, 84T broker relocated to `E:\SummriseBroker` and legacy root removed. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). |
 | **2.2.2 canary** (tag `v2.2.2` = `7c19c391`) | **Withdrawn and deleted 2026-12-20.** Published earlier on 2026-12-20 (`489729152`, 22 assets, installer `50582571702`; vm2/9VH upgraded), then a real 9VH Setup upgrade exposed the pointer-ACL regression: `icacls /T` + `/inheritance:r` left the two `ProgramData\SummriseHelper` pointer files with empty protected DACLs, unreadable even by SYSTEM. GitHub release and tag deleted at `07:17Z`, mirror removed; superseded by 2.2.3. Evidence kept at `/mnt/build/lanes24/lf-evidence/2.2.2-release/` and in git history. |
 | **2.1.0 canary draft** (`486080015`, tag `v2.1.0`) | **Deleted 2026-12-18.** The unpublished draft and its tag were removed after the operator approved cleanup; the old evidence is obsolete. Do not publish, finalize or deploy 2.1.0. |
 | **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. At the close of the 2.2.0 canary, `main` was ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs; the canary pointer was later advanced to 2.2.1 (D3, 2026-12-19) and the 2.2.0 mirror/assets remain for rollback. |
 | **2.2.1 canary** (tag `v2.2.1` = `339c84de`; release commit; docs closeout follows on `main`) | **Published 2026-12-19 under explicit operator instruction (full release including pointer and devices; prerelease, unsigned R1/D2).** Source release commit `339c84de72b96672b225f8681e265ea492c5650a` (pushed to `main`); annotated tag `v2.2.1` moved to that SHA; GitHub release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`), installer run `50503721956`; **22 assets** staged/verified byte-for-byte; mirror `/installers/releases/v2.2.1/canary/` populated and canary pointer advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes); the 2.2.0 mirror/assets remain for rollback. **Scope:** 152 commits since `v2.2.0` — the hostless-group base merged at `5ef77ce9` (Slices 1–5 + M1–M8/O8/O9/O10; migration/cutover **not executed**) and the final UI/MCP direction (Task API, 38 core / 22 full-only / 4 internal tools, approvals, observation, pause/takeover/handback/end, Option D Chinese AI-operations page), plus CI/test fixes `472d781d`, `f6e2566e`, `1ebaf47a`, `d5324061`, `042cbb7e`, `339c84de` on top of functional final code `211a5973` and docs closeout `4256da66`. **Verification:** source-SHA CI run `50501261985` and the installer lane are the release gates; the local full gate at candidate HEAD `d4eef5d6` was 2717 passed / 0 failed / 1 ignored and was not rerun after it. **Deployment:** vm2 hub/broker/relay upgraded to 2.2.1 in legacy host mode (`https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; legacy group host endpoint serving, member presence `online:false` after 2.2.1 (see residuals); hub state 2.2.0→2.2.1); Windows canary devices 9VH and 84T updated from 2.2.0 to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200). **Acceptance remains PARTIAL / NOT RELEASABLE** (`R-1`…`R-6` NOT RUN; hostless M1–M8/S5 and 2.2.0-era canary acceptance remain release/flag-day gates). See the 2.2.1 canary record below. |
-| **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.3 and the 2.2.1 mirror/assets are the rollback target (2.2.0 and 2.2.2 history as above). |
+| **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.4; only the 2.2.3 mirror/assets/tag remain as the rollback target (2.2.1 and earlier/2.2.2 assets were removed by the 2026-12-20 minimal-keep cleanup; history above). |
+
+### 2.2.4 canary record (2026-12-20)
+
+- **Release:** source `956f05fda716157348da00d598a7d202fe8b846f` (tag `v2.2.4`); release
+  `489899366` published `2026-12-20T10:20Z` (prerelease, unsigned R1/D2, 22 assets); source CI
+  `50605961290` (all 5 jobs, attempt 1; full device 2384 passed/0 failed; Windows lifecycle 5
+  passed/5 ignored in 196.74 s then SCM/installer-seed/one-time-token/unkeyed; new
+  `direct_call_control_deadline_is_absolute_unix_ms` passes); installer run `50608250229`
+  (success attempt 1; Windows job 17:39:52–18:06 CST; fresh install/seeded legacy/pointer
+  SDDL/port/silent uninstall); 22 assets verified against `SHA256SUMS` and the draft's digests.
+- **Mirror/pointer:** `/installers/releases/v2.2.4/canary/` installed keeping 2.2.3; pointer
+  `3134f4cb…` → `c3dbe561…`; `verify-release` **67 PASS / 0 FAIL** (rollback 2.2.3 assets,
+  pointer, tag); evidence `/mnt/build/lanes24/lf-evidence/2.2.4-release/`.
+- **Hub:** `hub-stage.sh` backup `/var/backups/summrise-pre-2.2.4-20261220T102033Z` (27 MB);
+  `hub-switch.sh` installed only `70-group-host-2.2.4.conf`, restarted to 2.2.4 `role: node`,
+  moved the oracle target 42718 → 49699, fleet 3/3; rollback on failure was scripted.
+- **Windows:** first Setup attempts failed on F3 (above); with the browser engine stopped both
+  `Setup /S` runs exited 0 (downloads from published mirror, SHA `5b2fc08d…` matched); data
+  counts 9VH 1043 files/290,277,776 B, 84T 1861 files/2,697,815,227 B; ACLs preserved; desktop
+  restarted; evidence `acceptance-20261220/R-1-windows/`.
+- **Acceptance:** `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; real 84T gate
+  PASS on 2.2.4 (38 tools, real windows, files/terminal/runs, 2 screenshots, token revoked);
+  43 s real run 44.26 s; joined page; anchors equal `da217748…`; rollback checks clean
+  (lossy option b, `hostless_ops_applied` 11→12 after token revoke, minted_lost 0); approval card
+  shown; **operator sign-off 19:20 CST: accepted as canary PARTIAL / WAIVED** (S5.2 pilot and
+  R-5 scale waived, R-1 visual/serial waived, R-3 NOT RUN, F3 known issue, topology/rollback
+  residuals accepted). Token `3782d817…` revoked; Lead* tasks/temp removed; DSH restart
+  scheduled at closeout.
 
 ### 2.2.3 canary record (2026-12-20)
 

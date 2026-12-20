@@ -4,31 +4,33 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-20 (v2.2.3 canary released; hostless cutover executed; 2.2.2 withdrawn).**
-> `v2.2.3` is the published release and live canary pointer (`3134f4cb…`, 602 bytes; rollback
-> 2.2.1; 2.2.2 deleted after its real 9VH upgrade exposed the pointer-ACL regression — see
-> `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.3 as a hostless node: `/health` answers
-> `version: 2.2.3`, `role: node`; group `Local` is 3/3 online; the own MCP path is
-> `http://127.0.0.1:7737/mcp/all` (38-tool core profile per machine with a fleet token and explicit
-> `device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`. 9VH is on
-> `C:\Program Files\Summrise` + `<install>\data` (2.2.3, PID 13572); 84T is on `E:\Program Files\Summrise`
-> + `E:\Program Files\Summrise\data` (2.2.3, PID 14764) with its canary broker relocated to
-> `E:\SummriseBroker` (task `SummriseLocalBroker`, 9443) and its legacy `C:\ProgramData\Summrise`
-> removed. Both Windows pages are English-default with the 中/EN switch; pointer files are
-> `BUILTIN\Users` read+execute; data roots are SYSTEM/Administrators only.
-> `console.saisi.online` is now **static release-artifacts only** (`/installers/...`; `/` and
-> `/health` return 404 — nginx `console-saisi.conf` backed up under
-> `/mnt/build/lanes24/lf-evidence/2.2.3-release/cleanup/`). The `console`/`mcp` cloudflared ingress
-> entries were removed; `zss-dsh`/`home-dsh` stay healthy. The vm2 legacy `summrise-broker` on 8443
-> is stopped/disabled; `summrise-relay` on 8444 is kept as a configured fallback; the oracle
-> forwarder target is `100.85.163.159:58456`. The cutover HTTP server on 8765 and old console
-> upstream 7736 are stopped. **Operator follow-up:** vm2 DSH PID 1222 started before the cutover and
-> caches old underscore MCP tool names; its Cordis config already points at
-> `http://127.0.0.1:7737/mcp/all`, and a DSH restart (which ends its live sessions) is required to
-> refresh them. The landing at `summrise.saisi.online` renders `2.2.3` (Worker `c9bba40c…`, live
-> index `474b2451…`; see `landing/README.md`). Acceptance stays **PARTIAL / NOT RELEASABLE**
-> (`R-1`..`R-6` NOT RUN). Evidence: `/mnt/build/lanes24/lf-evidence/2.2.3-release/`. Sections below
-> dated 2026-12-19 describe the 2.2.1 canary and remain as history.
+> **Current state — 2026-12-20 (v2.2.4 canary released; hostless cutover executed; acceptance
+> executed and operator-signed as canary, PARTIAL / WAIVED).** `v2.2.4` is the published release
+> and live canary pointer (source `956f05fd`, tag `v2.2.4`, release `489899366`, source CI
+> `50605961290`, installer `50608250229`; pointer `c3dbe561…`, 602 bytes; rollback **2.2.3**;
+> `verify-release` 67 PASS / 0 FAIL; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.4 as a
+> hostless node: `/health` answers `version: 2.2.4`, `role: node`; group `Local` is 3/3 online;
+> the static `summrise-hub` binary is 2.2.4 with F1's direct-deadline fix. Own MCP path is
+> `http://127.0.0.1:7737/mcp/all` (38-tool core profile per machine with a fleet token and
+> explicit `device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`.
+> 9VH (`C:\Program Files\Summrise`, data `C:\Program Files\Summrise\data`, PID 20744) and
+> 84T (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`, PID 19468) run
+> 2.2.4; data/ACL/console facts preserved by the upgrade. 84T's local broker is retired (Step B
+> moved the broker to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
+> required (attempt A rolled back; **S5.8 not met**), accepted as residual; oracle target is
+> `100.85.163.159:49699`. `console.saisi.online` is static release-artifacts only
+> (`/installers/...`; `/` and `/health` return 404). **F1** is fixed/verified; F2 test hardening;
+> **F3 open follow-up:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies
+> while the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched);
+> upgrade with the browser engine stopped and relaunch the desktop. Acceptance for `R-1`..`R-6`
+> was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary,
+> PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
+> visual/serial waived; topology and lossy 2.2.3-only rollback residuals accepted). Acceptance
+> token revoked; Lead* tasks/temp cleaned; `dsh-final-restart` scheduled at closeout because vm2
+> DSH PID 1222 cached old MCP tool names (verify the live tool list after it). Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.4-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`. Sections below dated earlier
+> describe the 2.2.1/2.2.3 records and remain as history.
 
 **Next-candidate data layout (W3; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default
@@ -320,18 +322,19 @@ A release carries the installer, the app binary and the signed release document:
 
 Since 2.0.0 the installer name includes the channel; older releases used the unqualified
 `SummriseSetup-<version>.exe`. The 2.1.0 draft/tag is held and obsolete; the published release is
-the 2.2.1 canary (`339c84de`, 22 assets; `v2.2.0` and 2.0.50 mirror assets remain for rollback)
-and the example asset is `SummriseSetup-2.2.1-canary.exe`. Do not treat a version pinned here as
-current: release truth is in `RELEASE.md`, and the old `console.saisi.online` installer pointer
-is retired with the public console.
+the 2.2.4 canary (`956f05fd`, 22 assets; **2.2.3** mirror/assets are the rollback target; earlier
+assets were removed by the 2026-12-20 minimal-keep cleanup) and the example asset is
+`SummriseSetup-2.2.4-canary.exe`. Do not treat a version pinned here as current: release truth is
+in `RELEASE.md`. (`console.saisi.online` is only the static installers host; the public console is
+retired.)
 
 ```bat
 :: interactive, or silent into a chosen directory (/D= must be last and unquoted)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
-:: verify — <port> is the value in <data>\device.port (18090 on published canary builds)
+:: verify — <port> is the value in <data>\device.port (18080 on current 2.2.x canary builds)
 curl http://127.0.0.1:<port>/api/health
-summrise-launch.exe --self-check C:\SummriseInstall --data C:\ProgramData\Summrise
+summrise-launch.exe --self-check C:\SummriseInstall --data C:\SummriseInstall\data
 "C:\SummriseInstall\desktop\SummriseDesktop.exe" --self-check
 ```
 
@@ -341,10 +344,10 @@ start the desktop executable with zero arguments. No Rust shell binary is instal
 Electron `--self-check` outputs one JSON document; see "The Electron desktop host (P2)" above for
 its items and for the session rules of `--check-window`.
 
-Defaults: install `%ProgramFiles%\Summrise`, data `%ProgramData%\Summrise`, service
-`SummriseLaunch`. **Port:** published canary devices listen on `127.0.0.1:18090` — read the live
-value from `<data>\device.port`. `18080` was the pre-1.3/legacy-installer default and is refused on
-those builds, where it would collide with the pre-1.3 agent. Uninstall from Add/Remove Programs or
+Defaults: install `%ProgramFiles%\Summrise` (or chosen `/D=`), data `<install>\data` since 2.2.3
+(earlier data `%ProgramData%\Summrise`; migrated by the installer), service `SummriseLaunch`.
+**Port:** current canary devices listen on `127.0.0.1:18080` — read the live value from
+`<data>\device.port` (`18090` was the 2.0.50 canary default). Uninstall from Add/Remove Programs or
 `uninstall.exe /S`; it removes the service and asks about the data directory only when interactive.
 
 A device updates itself once it is given a source, and never without a verified document:
@@ -371,8 +374,7 @@ Under the approved architecture a machine is usable on its own as soon as it is 
 (**Use this machine only**). To put it in a group, the machine joins the group host over the
 operator's private network with the group address (the host's 64-hex peer id) and a one-time code
 from an admin; the local page is served on loopback `http://127.0.0.1:<port>/` (`<port>` from
-`<data>\device.port`, e.g. `18090` on published 2.0.50 canary builds; `18080` was the legacy
-pre-1.3 default) with no login and no per-boot operator token.
+`<data>\device.port`, e.g. `18080` on current 2.2.x canary builds) with no login and no per-boot operator token.
 
 **Group state (2026-12-18, slice 2 landed).** The group join flow is live in the tree: the page's
 `Join a group` sends `POST /api/group/join {host_peer_id, code}`; the local device dials the host
