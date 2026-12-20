@@ -31,7 +31,8 @@ non-standard `params.arguments.device` left DSH at `server is disconnected`; `/m
 the gateway's own catalogue when in scope, else the first in-scope machine's, while tool calls
 still require `device` (advertised as an enum of in-scope ids). The live DSH token lists 31
 allowlisted core tools through DSH's own `@modelcontextprotocol/client`; the DSH restart is
-scheduled after closeout. F1 fixed in 2.2.4; F2 test hardening; **F3 open follow-up** (Setup's
+scheduled after closeout and has since completed (21:57:18 CST, PID 679654; the new session
+connects and `host.facts` succeeds for vm2 and 84T). F1 fixed in 2.2.4; F2 test hardening; **F3 open follow-up** (Setup's
 upgrade probe cannot copy the running browser's `chrome-profile` Cookies while
 `chrome-headless-shell.exe` runs — upgrade with the browser engine stopped, desktop relaunch; the
 current-version pointer is untouched on failure; 2.2.5 upgrades ran without a browser engine

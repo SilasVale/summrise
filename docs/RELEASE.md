@@ -16,7 +16,8 @@
 > in-scope ids. Source `51f1eff7`/`1a1224a2`/`f91b2778`; `caller.rs` production lines 2374 (cap
 > 2380). On the live DSH token (31 allowlisted core tools; 38 is the unfiltered core profile), raw
 > MCP and DSH's own `@modelcontextprotocol/client` 2.2.0 both list the 31 tools with the
-> three-machine enum; the DSH restart is scheduled after closeout. **F3 remains open** (upgrade
+> three-machine enum; the DSH restart completed 21:57:18 CST (PID 679654) and the new session
+> reaches the tools (`host.facts` on vm2 and 84T). **F3 remains open** (upgrade
 > probe vs running `chrome-headless-shell.exe`); the 2.2.5 upgrades ran first-try with no browser
 > engine running. **Rollout:** vm2 hub 2.2.5 `role: node` (oracle forward target
 > `100.85.163.159:49699` → `59679`); group `Local` 3/3; 9VH upgraded 21:44:10 CST (PID 16616),
@@ -121,9 +122,14 @@
 - **Cleanup:** pre-release old version dirs (keep 2.2.3/2.2.4), 9VH legacy firewall rules, 84T
   `E:\SummriseBroker`, pre-2.2.4 hub backup; after success the pre-2.2.5 hub backup and artifact
   archive were removed; 2.2.4/2.2.3 rollback assets kept.
-- **DSH:** restart scheduled after closeout (`dsh-final-restart-225`; `dsh-restart-225.log`);
-  live tool list to be checked in the new session. The SDK probe is the pre-restart proof that
-  the client path succeeds.
+- **DSH:** the `dsh-final-restart-225` timer fired at 21:57:17–21:57:18 CST (new PID 679654;
+  `dsh-restart-225.log`); the new session connected the `summrise` MCP server and `host.facts`
+  succeeded for vm2 and 84T. The SDK probe remains the pre-restart proof that the client path
+  succeeds.
+- **Docs CI:** the docs push run `50633729514` failed on the pre-existing random-genesis flake
+  `group::hostless::tests::mint_scoped_to_fresh_member_is_order_independent` (the random group id
+  could put `member_add.id` too low to find adversarial token ids); the test now searches member
+  keys for an upper-half add id and token ids (20/20 local passes) and the follow-up CI re-runs it.
 
 ### 2.2.4 canary record (2026-12-20)
 

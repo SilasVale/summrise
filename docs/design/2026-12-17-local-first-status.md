@@ -10,7 +10,8 @@
 > gateway's own catalogue when its device is in scope, else the first in-scope machine's;
 > `tools/call` still requires `device`, now advertised as an enum of in-scope ids. Live DSH-token
 > verification: 31 allowlisted core tools (38 is the unfiltered core profile) via raw MCP and
-> DSH's own `@modelcontextprotocol/client`; the DSH restart is scheduled after closeout. Hub (vm2)
+> DSH's own `@modelcontextprotocol/client`; the DSH restart completed 21:57:18 CST (PID 679654) and
+> the new session connects and reaches the tools (`host.facts` on vm2 and 84T). Hub (vm2)
 > 2.2.5 `role: node`; group `Local` 3/3; oracle target `100.85.163.159:49699` → `59679`; 9VH
 > upgraded 21:44:10 CST (PID 16616) and 84T 21:46:40 CST (PID 37648), both `versions\2.2.5`,
 > `previous=2.2.4`, data preserved (9VH 1042 files/291,239,042 B; 84T 1921 files/2,708,001,915 B),
