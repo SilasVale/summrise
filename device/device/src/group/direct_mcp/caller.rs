@@ -1242,7 +1242,7 @@ fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
     if optional {
         description.push_str(" Optional here: it defaults to the only machine in scope.");
     } else {
-        description.push_str(" Required when this token reaches several machines: choose the target machine for the call.");
+        description.push_str(" Required when this token reaches several machines: choose the target machine for the call. A `tools/list` without it lists the gateway's own catalogue when in scope, otherwise the first in-scope machine's.");
     }
     let Some(tools) = response
         .get_mut("result")
@@ -1266,7 +1266,11 @@ fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
         if let Some(properties) = properties.as_object_mut() {
             properties.insert(
                 "device".to_owned(),
-                json!({ "type": "string", "description": description.clone() }),
+                json!({
+                    "type": "string",
+                    "description": description.clone(),
+                    "enum": scope_devices,
+                }),
             );
         }
         if !optional {

@@ -2644,6 +2644,11 @@ async fn fleet_tools_list_default_and_selector_for_multi_device_tokens() {
         .as_str()
         .unwrap()
         .contains("choose the target machine"));
+    assert_eq!(
+        schema["properties"]["device"]["enum"],
+        json!([peer.clone(), third.clone()]),
+        "the selector enumerates the in-scope machines"
+    );
     assert!(
         schema["required"]
             .as_array()
@@ -2776,6 +2781,11 @@ async fn fleet_tools_list_default_and_selector_for_multi_device_tokens() {
         .as_str()
         .unwrap()
         .contains("Optional here"));
+    assert_eq!(
+        schema["properties"]["device"]["enum"],
+        json!([peer.clone()]),
+        "a one-machine token still enumerates its only scope member"
+    );
 }
 
 #[tokio::test]

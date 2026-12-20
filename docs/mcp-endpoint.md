@@ -108,7 +108,10 @@ tokens only (a page grant, install token or legacy host grant is refused). The c
 resolves the target from the call's `device` argument (optional only when the token names one
 machine) and makes **one direct mesh hop**; the target verifies caller membership, token record
 and hash from its own merged group state, epoch, explicit machine list, tool scope, destructive
-consent and expiry, then audits. No aggregate/router/relay authority sits in between. Stateless
+consent and expiry, then audits. `tools/list` is standard MCP and has no selector argument: a
+multi-machine token's plain `tools/list` lists the gateway's own catalogue when its device is in
+scope, otherwise the first in-scope machine's catalogue (2.2.5, F4); `tools/call` still requires
+`device` for a multi-machine token. No aggregate/router/relay authority sits in between. Stateless
 between calls: in-flight calls are cancelled on channel close, but there is no persistent
 connection to mark a between-call disconnect; `last_activity_ms`, idle TTL and explicit operator
 end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport (merged at `5ef77ce9`) and the final Task API and lean profiles (`211a5973`, candidate HEAD `d4eef5d6`) are in the 2.2.1 canary (release commit `339c84de`); the hostless cutover was not executed and acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).

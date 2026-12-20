@@ -80,7 +80,10 @@ Accept: application/json, text/event-stream
 - **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
   default; a credential switched to the **full** profile on the Access page also sees management
   tools. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
-  refused at call time on AI doors (§4).
+  refused at call time on AI doors (§4). On `/mcp/all`, a multi-machine token's standard
+  `tools/list` (no `arguments.device`) lists the gateway's own catalogue when its device is in
+  scope, otherwise the first in-scope machine's catalogue (2.2.5, F4); pass
+  `params.arguments.device` to list another machine's catalogue.
 - **What the install token authorizes.** Standing permission for this machine's tools, including
   destructive ones, and for the core/full profile the credential is assigned. It does **not** waive
   approval: a Call that hits the confirmation policy still creates a pending approval decided on
@@ -116,7 +119,11 @@ explicit machine list; omitted → the gateway's own device if it is in scope, e
 single in-scope machine, else `-32602` ambiguous. `task.update`/`task.end`/`task.status` route by
 the task id's 16-hex device prefix when `device` is omitted; an explicit `device` must resolve to
 that same machine; a prefix matching zero or several in-scope machines is `task_unknown` (never
-guessed). `device` is not a base `task.*` field on `/mcp`.
+guessed). `device` is not a base `task.*` field on `/mcp`. For `tools/list`, which has no business
+arguments in standard MCP, a multi-machine token without `arguments.device` lists the gateway's
+own catalogue when its device is in scope, otherwise the first in-scope machine's catalogue
+(2.2.5, F4); an explicit `arguments.device` still selects another machine's catalogue. A
+non-list call without `device` on a multi-machine token remains `-32602` ambiguous.
 
 **Call binding (Q1 = C).** Calls carry task context:
 
@@ -436,10 +443,15 @@ aggregates, forwards or mints a grant; a broker or relay forwards opaque bytes o
 machine cannot forward any token; a partitioned target may accept a stale credential until it
 merges the revocation/removal.
 
-- `device` is injected into every tool schema on this door and is optional only when the token
-  names exactly one machine; omitted with zero or several machines is `-32602` naming the
-  candidates; a device outside the token's list is refused before a frame is sent; an ambiguous
-  name is refused, never guessed. The target never forwards to a second device.
+- `device` is injected into every tool schema on this door as an `enum` of the in-scope machine
+  ids and is optional only when the token names exactly one machine. On `tools/call`, omitting it
+  with zero or several machines is `-32602` naming the candidates; a device outside the token's
+  list is refused before a frame is sent; an ambiguous name is refused, never guessed. On
+  `tools/list` there is no standard selector argument: a multi-machine token without
+  `params.arguments.device` receives the gateway's own catalogue when its device is in scope,
+  otherwise the first in-scope machine's catalogue (2.2.5, F4); an explicit
+  `params.arguments.device` selects another machine's catalogue. The target never forwards to a
+  second device.
 - `tools/list` accepts `params.capability` / `params.capabilities`; canonical dotted names are
   advertised; no duplicate flat aliases. `txn.*` and `browser.cast` are not advertised and are
   refused (`-32602`) at call time on this door. A default fleet token minted from the page excludes
