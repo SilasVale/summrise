@@ -398,15 +398,12 @@ fn take_device_argument(request: &mut Value) -> TakenDevice {
 }
 
 /// Resolve a fleet-token target: explicit `device`, the single-device default, or (for
-/// `tools/list` only) the gateway's own catalogue when it is in scope, else the first in scope.
+/// `tools/list` only, which standard MCP cannot give a selector) the gateway's own catalogue
+/// when it is in scope, else the first in scope.
 ///
-/// Anti-oracle (review B1/R6): unknown, removed, non-member and out-of-scope targets all return
-/// the same `Unavailable` refusal, which the caller renders as a byte-identical HTTP 200 JSON-RPC
-/// -32602 with `data.device`; only the local audit row records the real cause (`unknown_device`
-/// or `device_not_permitted`). An absent device on a multi-device `tools/call` is a named
-/// ambiguous refusal (HTTP 200 JSON-RPC -32602); no dial happens on any refusal. A standard MCP
-/// client cannot pass an argument to `tools/list`, so that method defaults to one in-scope
-/// machine's catalogue; the tool-call `device` argument still chooses the target.
+/// Unknown, removed, non-member and out-of-scope targets share the byte-identical `Unavailable`
+/// refusal (anti-oracle B1/R6); only the local audit row records the real cause. An absent
+/// device on a multi-device `tools/call` stays `-32602` ambiguous; no dial happens on a refusal.
 fn resolve_fleet_target(
     taken: TakenDevice,
     record: &fence::TokenRecord,
@@ -1228,11 +1225,9 @@ fn filter_fleet_tools_list(response: &mut Value, patterns: &[String]) {
     }
 }
 
-/// Advertise the gateway's `device` selector on every fleet `tools/list` tool, matching host-mode
-/// `entry::mcp::present::add_device_argument` (optional for a one-machine token, required when
-/// the token reaches several machines). The selector chooses the call target, not the catalogue:
-/// a multi-machine `tools/list` itself defaults to one in-scope machine's catalogue so standard
-/// MCP clients can list tools. Also makes the selector discoverable to AI clients.
+/// Advertise the `device` selector on every fleet `tools/list` tool: optional for a one-machine
+/// token, required (an enum of in-scope ids) when the token reaches several machines. The
+/// selector chooses the call target; a multi-machine `tools/list` itself defaults (2.2.5, F4).
 fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
     let mut description = format!(
         "The device: the target machine id in this token's scope ({}).",
@@ -1266,11 +1261,7 @@ fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
         if let Some(properties) = properties.as_object_mut() {
             properties.insert(
                 "device".to_owned(),
-                json!({
-                    "type": "string",
-                    "description": description.clone(),
-                    "enum": scope_devices,
-                }),
+                json!({ "type": "string", "description": description.clone(), "enum": scope_devices }),
             );
         }
         if !optional {
