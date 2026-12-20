@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Serializes the fixture-based lifecycle tests inside one test process.
+///
+/// Each test starts its own supervisor, app and (in the browser lane) Chrome, and picks its
+/// loopback port by binding and releasing `127.0.0.1:0`. Run together they oversubscribe the small
+/// Windows runner — a `browser.shutdown` doing bounded server work outlasted a client read timeout
+/// on 2026-12-20 — and the bind/release window can hand two parallel tests the same port. They
+/// prove independent temp installs, not concurrent installs, so one holds the fixture slot at a
+/// time; the installer-migration test binds no port and starts no process.
+static LIFECYCLE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) struct Fixture {
     pub(crate) root: PathBuf,
     pub(crate) install: PathBuf,
@@ -12,12 +22,17 @@ pub(crate) struct Fixture {
     pub(crate) launcher: Option<Child>,
     pub(crate) last_stderr: Option<PathBuf>,
     pub(crate) runs: u32,
+    /// Held for the fixture's lifetime: one lifecycle test at a time in this process.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     /// A unique temp root with `install/` and `data/`, a free loopback port, and a token. Nothing is
     /// copied yet; [`Fixture::prepare_baseline`] is the "verified install" step.
     pub(crate) fn new(tag: &str) -> Fixture {
+        let serial = LIFECYCLE_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
@@ -42,6 +57,7 @@ impl Fixture {
             launcher: None,
             last_stderr: None,
             runs: 0,
+            _serial: serial,
         }
     }
 

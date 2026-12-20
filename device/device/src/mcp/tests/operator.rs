@@ -316,6 +316,13 @@ async fn approval_gate_allows_once_denies_expires_cancels_and_never_leaks_argume
         .await
     });
     wait_pending(&server, 1).await;
+    // The pending is inserted before the call audits `approval.requested` and re-checks presence.
+    // Wait for that request row, then give the call task a turn to pass the post-insert re-check
+    // and park on the pending: closing the page earlier takes the documented early-close
+    // `approval_unavailable`/`page_absent` refusal instead of the `page_closed` cancellation.
+    wait_audit_event(&config, "approval.requested", 5).await;
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     drop(guard);
     let reply = call.await.expect("call task joined");
     assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
@@ -1025,6 +1032,17 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
         pending_ready,
         "a pending approval reached the page before close"
     );
+    // The pending reaches the page before the call has audited `approval.requested` (which is
+    // emitted immediately before the post-insert presence re-check). Wait for that request row,
+    // then give the call task a turn to pass the re-check and park on the pending before closing
+    // `/events`: closing while the call is still inside `events::emit` takes the documented
+    // early-close `approval_unavailable`/`page_absent` refusal ("the local page closed before it
+    // could decide this call; nothing ran") instead of the pending `page_closed` cancellation
+    // this step pins. Both refuse with no side effect and audit the cancellation.
+    let requested = wait_audit_event(&device.config, "approval.requested", 2).await;
+    assert_eq!(requested[1]["tool"], "files.write");
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     drop(sse);
     let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
         .await
@@ -1033,6 +1051,10 @@ async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decis
     assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
     assert_eq!(reply["result"]["structuredContent"]["cause"], "page_closed");
     assert!(!device.config.files_root.join("closed-page.txt").exists());
+    let decided_rows = wait_audit_event(&device.config, "approval.decided", 2).await;
+    assert_eq!(decided_rows[1]["state"], "cancelled");
+    assert_eq!(decided_rows[1]["decision"], "cancelled");
+    assert_eq!(decided_rows[1]["reason"], "page_closed");
     let mut cleared = false;
     for _ in 0..200 {
         let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;

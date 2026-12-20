@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Read bound for one local page-door tool call (`POST /api/local/mcp`).
+///
+/// `browser.shutdown` answers only after the device lists the live targets (bounded by 10 s),
+/// drains the page closes (2 s), kills the browser tree and removes its profile directory; under
+/// load that genuinely takes longer than the 5 s a `/api/state` read gets. The docs-only CI run on
+/// 2026-12-20 timed out here (`os error 10060`) while other lifecycle tests were loading the same
+/// runner, and the rerun passed on the identical commit. 60 s matches the device's own Chrome
+/// readiness bound and still fails a real hang inside the step budget.
+const PAGE_DOOR_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// `GET <path>` on loopback, returning `(status, body)`. `Connection: close` keeps the read simple:
 /// every response here carries `Content-Length` (a `Json` body), so no chunked decoder is needed.
 pub(crate) fn http_get(
@@ -45,7 +55,7 @@ pub(crate) fn http_post_json(
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|error| format!("connect 127.0.0.1:{port}: {error}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(PAGE_DOOR_READ_TIMEOUT))
         .map_err(|error| format!("set the read timeout: {error}"))?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
