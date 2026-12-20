@@ -2344,64 +2344,78 @@ async fn mint_to_freshly_joined_member_cites_member_add_parents() {
 
 /// Regression for the same reorder hazard at the fence fold level: a `token_mint` scoped to a
 /// freshly joined member is applied by the core (and survives a compact fence carrying both ops)
-/// regardless of record-id order only when the mint cites the member's `member_add`. The test
-/// searches token ids so that both the parentless and the parented mint id sort before the add id,
-/// then shows the parentless mint is refused `token_scope_not_member` while the parented mint
+/// regardless of record-id order only when the mint cites the member's `member_add`. Because the
+/// group id is random per genesis, the test searches member keys for an add id in the upper half
+/// and then token ids so that both the parentless and the parented mint id sort before the add id;
+/// it then shows the parentless mint is refused `token_scope_not_member` while the parented mint
 /// applies and the compact fence validates in strict fold order.
 #[test]
 fn mint_scoped_to_fresh_member_is_order_independent() {
     let admin_key = device_key(0x8d);
-    let member_key = device_key(0x8e);
-    let member_id = fencebuild::device_id_of(&member_key);
     let anchor = fencebuild::device_id_of(&device_key(0xb2));
     let (genesis, _) = fencebuild::build_genesis(&admin_key, "Alpha", &anchor, NOW).unwrap();
     let group_id = genesis.group_id.clone();
-    let (invite, add) = invite_and_add_ops(
-        &admin_key,
-        &group_id,
-        &genesis.id,
-        &member_key,
-        &"3".repeat(32),
-    );
     let tools = vec!["runs.exec".to_owned()];
     let mut chosen = None;
-    for i in 1u64..=4096 {
-        let token_id = format!("{i:064x}");
-        let token_hash = protocol::sha256_hex_str(format!("mint-order-{i}").as_bytes());
-        let parentless = fencebuild::build_token_mint_op(
+    for seed in 1u8..=250 {
+        if seed == 0x8d || seed == 0xb2 {
+            continue;
+        }
+        let member_key = device_key(seed);
+        let member_id = fencebuild::device_id_of(&member_key);
+        let (invite, add) = invite_and_add_ops(
             &admin_key,
             &group_id,
             &genesis.id,
-            &[],
-            &token_id,
-            &token_hash,
-            "order-test",
-            std::slice::from_ref(&member_id),
-            &tools,
-            false,
-            None,
-        )
-        .unwrap();
-        let parented = fencebuild::build_token_mint_op(
-            &admin_key,
-            &group_id,
-            &genesis.id,
-            std::slice::from_ref(&add.id),
-            &token_id,
-            &token_hash,
-            "order-test",
-            std::slice::from_ref(&member_id),
-            &tools,
-            false,
-            None,
-        )
-        .unwrap();
-        if parentless.id < add.id && parented.id < add.id {
-            chosen = Some((token_id, token_hash, parentless, parented));
+            &member_key,
+            &"3".repeat(32),
+        );
+        // Keep only add ids in the upper half, so each mint has probability at least 1/2 of
+        // sorting before it and a 4096-try miss is negligible.
+        if add.id.as_bytes()[0] < b'8' {
+            continue;
+        }
+        for i in 1u64..=4096 {
+            let token_id = format!("{i:064x}");
+            let token_hash = protocol::sha256_hex_str(format!("mint-order-{i}").as_bytes());
+            let parentless = fencebuild::build_token_mint_op(
+                &admin_key,
+                &group_id,
+                &genesis.id,
+                &[],
+                &token_id,
+                &token_hash,
+                "order-test",
+                std::slice::from_ref(&member_id),
+                &tools,
+                false,
+                None,
+            )
+            .unwrap();
+            let parented = fencebuild::build_token_mint_op(
+                &admin_key,
+                &group_id,
+                &genesis.id,
+                std::slice::from_ref(&add.id),
+                &token_id,
+                &token_hash,
+                "order-test",
+                std::slice::from_ref(&member_id),
+                &tools,
+                false,
+                None,
+            )
+            .unwrap();
+            if parentless.id < add.id && parented.id < add.id {
+                chosen = Some((invite, add, token_id, token_hash, parentless, parented));
+                break;
+            }
+        }
+        if chosen.is_some() {
             break;
         }
     }
-    let (token_id, token_hash, parentless, parented) =
+    let (invite, add, token_id, token_hash, parentless, parented) =
         chosen.expect("no adversarial token id found");
     assert!(
         parentless.id < add.id,
