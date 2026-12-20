@@ -284,10 +284,11 @@ What the Linux tests prove:
 7. **Canary-only broker under the legacy root.** `docs/OPERATIONS.md` ("2.2.0 canary runtime
    notes") records 84T's temporary local mesh broker living at `C:\ProgramData\Summrise\broker`
    with scheduled task `SummriseLocalBroker`. That directory is inside the legacy data root, so
-   the migration copies it to `<install>\data\broker` and the post-health cleanup removes the old
-   path. Before upgrading a machine carrying that workaround, update the broker task/scripts to
-   the new path (or relocate the broker out of the legacy root) — this is a canary-upgrade step,
-   not a product data-layout change.
+   the migration copies it to `<install>\data\broker`. The installer's post-health cleanup now
+   **preserves the legacy root whenever `${LEGACY_DATA_DIR}\broker` exists** (and logs that
+   reason), so a canary upgrade cannot delete the running broker out from under the group mesh.
+   After the upgrade, relocate/update the broker task and remove the legacy root deliberately —
+   this remains a canary-upgrade step, not a product data-layout change.
 8. **Uninstaller program-file cleanup**: pre-existing uninstaller behaviour for `versions/` and
    pointer files is unchanged except pointer files are now removed; data preservation is the W3
    requirement and is tested statically.

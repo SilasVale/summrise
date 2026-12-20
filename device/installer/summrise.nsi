@@ -949,7 +949,14 @@ Section "Summrise runtime" SecRuntime
   ; **THE LEGACY ROOT IS REMOVED ONLY AFTER THE MIGRATED SERVICE IS HEALTHY.** Until this point it
   ; was the rollback copy. A failed removal is logged rather than failing an install whose new data
   ; is already serving; the leftover path is named for the operator.
-  ${If} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
+  ;
+  ; A temporary local mesh broker from the 2026-12-18/20 canary workaround may still run from
+  ; `${LEGACY_DATA_DIR}\broker` (84T's `SummriseLocalBroker` task). Removing the legacy root out
+  ; from under that running broker would break the group mesh, so the root is preserved and named
+  ; for the operator to relocate the broker and remove it deliberately.
+  ${If} ${FileExists} "${LEGACY_DATA_DIR}\broker\*.*"
+    FileWrite $6 "legacy-data: preserving ${LEGACY_DATA_DIR} because a local mesh broker workaround lives there; relocate the broker and remove the legacy root manually$\r$\n"
+  ${ElseIf} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
     RMDir /r "${LEGACY_DATA_DIR}"
     ${If} ${FileExists} "${LEGACY_DATA_DIR}\*.*"
       FileWrite $6 "legacy-data: remove failed; leftover remains at ${LEGACY_DATA_DIR}$\r$\n"

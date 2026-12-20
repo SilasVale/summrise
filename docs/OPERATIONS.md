@@ -45,9 +45,10 @@ root is the narrow per-boot public pointer `C:\ProgramData\SummriseHelper` (`dev
 `helper.token`; SYSTEM/Administrators full, `BUILTIN\Users` read+execute, pinned by `icacls` before
 any stop); the helper/desktop read the public pointer first, then `SUMMRISE_DATA`/`<install>\data`,
 then legacy ProgramData; `SUMMRISE_PORT`/`SUMMRISE_DATA` remain authoritative for tests/custom
-installs. **Before upgrading 84T to the next candidate**, move its temporary local broker
-(`C:\ProgramData\Summrise\broker` + `SummriseLocalBroker` task) out of the legacy root, or update
-the task/scripts to the new path: the migration would copy and then delete that legacy directory.
+installs. If a temporary local broker lives under `C:\ProgramData\Summrise\broker` (84T's
+`SummriseLocalBroker` workaround), the installer preserves that legacy root after health instead
+of deleting it, so the upgrade cannot break the broker path; move/update the broker task and
+remove the legacy root deliberately after the upgrade.
 **Windows verification still pending:** `makensis` build, real `/S` install/upgrade/uninstall, SCM
 migration/rollback, `icacls` read-back and interactive prompts were not run here (Linux tests and
 `cargo xwin check` passed; see the data-layout doc §6–§7). Commands below that still show the 2.2.1

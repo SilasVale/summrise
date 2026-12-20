@@ -511,6 +511,19 @@ fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall()
         NSI[health..legacy_removal].contains("ONLY AFTER THE MIGRATED SERVICE IS HEALTHY"),
         "the removal is documented as the post-health cleanup"
     );
+    let broker_guard = NSI
+        .find("${FileExists} \"${LEGACY_DATA_DIR}\\broker\\*.*\"")
+        .expect("the post-health cleanup guards the temporary local broker workaround");
+    assert!(
+        health < broker_guard && broker_guard < legacy_removal,
+        "a legacy broker under ProgramData\\Summrise\\broker keeps its root alive: health {health}, \
+         guard {broker_guard}, removal {legacy_removal}"
+    );
+    assert!(
+        NSI[broker_guard..legacy_removal].contains("preserving ${LEGACY_DATA_DIR}")
+            && NSI[broker_guard..legacy_removal].contains("local mesh broker workaround"),
+        "the preserved legacy root is logged with its reason"
+    );
 
     let uninstall = &NSI[NSI
         .find("Section \"Uninstall\"")
