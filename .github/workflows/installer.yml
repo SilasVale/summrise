@@ -493,6 +493,17 @@ jobs:
       # is the tree on disk — installed executable, app.asar hash, and the Run value that starts it.
       # A setup that registers a service but serves nothing, or installs the Rust shell where the
       # transcript lives, is the failure this catches — and no unit test can see it.
+      - name: seed a legacy ProgramData marker for the migration check
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'C:\SummriseCI') { throw 'C:\SummriseCI already exists on the runner' }
+          if (Test-Path -LiteralPath 'C:\ProgramData\Summrise') { Remove-Item -LiteralPath 'C:\ProgramData\Summrise' -Recurse -Force }
+          $legacy = 'C:\ProgramData\Summrise'
+          New-Item -ItemType Directory -Path (Join-Path $legacy 'workspace') -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $legacy 'workspace\legacy-marker.txt') -Value 'migrated from ProgramData' -Encoding ASCII
+          Write-Host 'seeded legacy ProgramData\Summrise\workspace\legacy-marker.txt for the data-layout migration check'
+
       - name: install it on the runner
         shell: powershell
         env:
@@ -510,6 +521,21 @@ jobs:
           $health = Invoke-RestMethod "http://127.0.0.1:$env:PORT/api/health" -TimeoutSec 10
           Write-Host "health: $($health | ConvertTo-Json -Compress)"
           if ($health.status -ne 'ok') { throw "health is not ok: $($health | ConvertTo-Json -Compress)" }
+          # W3 data layout: the legacy ProgramData tree is copied, verified and renamed under
+          # `<install>\data`; the installer removes the legacy root only after this health check.
+          $dataRoot = 'C:\SummriseCI\data'
+          foreach ($name in @('state.json', 'data-layout.json', 'workspace\legacy-marker.txt')) {
+            $path = Join-Path $dataRoot $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "the migrated data root is missing $path" }
+          }
+          $migratedMarker = (Get-Content -LiteralPath (Join-Path $dataRoot 'workspace\legacy-marker.txt') -Raw).Trim()
+          if ($migratedMarker -ne 'migrated from ProgramData') { throw "the migrated marker bytes differ: $migratedMarker" }
+          if (Test-Path -LiteralPath 'C:\ProgramData\Summrise') { throw 'the legacy ProgramData root survived the post-health migration cleanup' }
+          $pointerPort = 'C:\ProgramData\SummriseHelper\device.port'
+          if (-not (Test-Path -LiteralPath $pointerPort -PathType Leaf)) { throw "the public helper pointer is missing: $pointerPort" }
+          $dataAcl = (& icacls.exe $dataRoot | Out-String)
+          if ($dataAcl -match 'BUILTIN\\Users|Everyone|Authenticated Users') { throw "the data root ACL still grants non-admin access:`n$dataAcl" }
+          Write-Host "data layout: $dataRoot (state, layout marker, migrated workspace); legacy ProgramData removed; pointer $pointerPort; ACL protected"
           $desktopDir = 'C:\SummriseCI\desktop'
           $desktopExe = Join-Path $desktopDir 'SummriseDesktop.exe'
           $desktopAsar = Join-Path $desktopDir 'resources\app.asar'
@@ -675,6 +701,9 @@ jobs:
           Write-Host "upgrade: legacy SummriseDesktop task removed by the same-root reinstall"
           if (Test-Path -LiteralPath 'C:\SummriseCI\summrise-shell.exe') { throw 'a stale summrise-shell.exe survived the same-root upgrade install' }
           Write-Host 'upgrade: stale summrise-shell.exe removed by the same-root reinstall'
+          if (-not (Test-Path -LiteralPath 'C:\SummriseCI\data\state.json' -PathType Leaf)) { throw 'the same-root reinstall lost the migrated state under C:\SummriseCI\data' }
+          if (Test-Path -LiteralPath 'C:\ProgramData\Summrise') { throw 'the legacy ProgramData root reappeared or survived the same-root reinstall' }
+          Write-Host 'upgrade: the installed data root survived the same-root reinstall'
 
           # **P1: THE ELECTRON SELF-CHECK AND WINDOW SMOKE.** `--self-check` must run headless in
           # session 0 and print one JSON document; the installer never reads `shell.log` to judge
@@ -804,8 +833,9 @@ jobs:
             Write-Host "shortcut is gone: $link"
           }
           # P1 uninstall: the desktop payload directory disappears with the flat runtime binaries;
-          # every task this setup or its predecessors registered is removed. The silent uninstall
-          # deliberately keeps the device data under ProgramData.
+          # every task this setup or its predecessors registered is removed. W3: the silent
+          # uninstall deliberately keeps the device data under `<install>\data` and removes the
+          # per-boot public pointer files.
           if (Test-Path -LiteralPath 'C:\SummriseCI\desktop') { throw 'the desktop payload directory survived uninstall' }
           Write-Host "desktop payload directory is gone"
           foreach ($binary in @('summrise-launch.exe', 'summrise-device.exe', 'summrise-shell.exe', 'summrise-helper.exe', 'start-shell.cmd', 'repair.cmd', 'uninstall.exe')) {
@@ -818,10 +848,16 @@ jobs:
             if ($null -ne $task) { throw "$taskName survived the uninstall" }
           }
           Write-Host "scheduled tasks are gone: SummriseRepair, SummriseShellStart, SummriseShellOnReconnect, SummriseDesktop, SummriseSetupRelay"
-          if (-not (Test-Path -LiteralPath 'C:\ProgramData\Summrise\state.json' -PathType Leaf)) {
-            throw 'the silent uninstall deleted the device data; state.json must be retained'
+          foreach ($name in @('state.json', 'data-layout.json', 'workspace\legacy-marker.txt')) {
+            $path = Join-Path 'C:\SummriseCI\data' $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "the silent uninstall deleted the device data: $path" }
           }
-          Write-Host "device data retained: C:\ProgramData\Summrise\state.json"
+          if (Test-Path -LiteralPath 'C:\ProgramData\Summrise') { throw 'a legacy ProgramData root exists after uninstall' }
+          foreach ($pointerName in @('device.port', 'helper.token')) {
+            $pointer = Join-Path 'C:\ProgramData\SummriseHelper' $pointerName
+            if (Test-Path -LiteralPath $pointer) { throw "the per-boot helper pointer survived uninstall: $pointer" }
+          }
+          Write-Host "device data retained: C:\SummriseCI\data\{state.json,data-layout.json,workspace\legacy-marker.txt}; public pointer files removed"
 
       # A run artifact is a convenience, not the record: the tag release above attaches the same
       # installer to the release, which is where an operator downloads it months later. Keeping the
