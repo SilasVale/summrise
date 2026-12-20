@@ -5,6 +5,16 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
+> **2026-12-20 current state.** `v2.2.3` is the published release and live canary pointer (source
+> `8bb34136`, tag `v2.2.3`, release `489790859`, installer `50592567070`; pointer `3134f4cb…`,
+> rollback 2.2.1). `v2.2.2` was withdrawn and deleted after a real 9VH upgrade exposed the
+> `ProgramData\SummriseHelper` pointer-ACL regression; 2.2.3 carries the fix and is installed on
+> vm2 hub (hostless `role: node`), 9VH and 84T, with Windows data under `<install>\data` (84T
+> broker at `E:\SummriseBroker`). The hostless cutover was executed 2026-12-20. Index rows below
+> that say "2.2.1 canary", "2.2.1 remains installed" or "hostless cutover not executed" describe
+> the 2026-12-19 record; [RELEASE.md](RELEASE.md), the status doc and `OPERATIONS.md` carry the
+> current state. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+
 ## Start here — current truth
 
 | Document | What it answers |

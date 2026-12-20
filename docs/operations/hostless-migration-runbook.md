@@ -1,6 +1,8 @@
 # Hostless migration and flag-day runbook (slice 5)
 
-Status: **draft operator procedure, 2026-12-18; not executed on the live canary and not released.**
+Status: **historical procedure (2026-12-18); the cutover was executed on 2026-12-20 and `v2.2.3`
+is the current canary release (see [RELEASE.md](../RELEASE.md)).** Kept as the operator-facing
+flag-day record and rollback reference.
 It is the operator-facing half of slice 5 (design §10/§11/§12, decisions §13): how to move group
 `Local` from the 2.2.0 host-based topology to the hostless design once a post-2.2.0 candidate is
 approved. The tooling is offline/one-shot (`summrise-device hostless-genesis ...`, wrapper

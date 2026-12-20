@@ -1,25 +1,34 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-20 update (next candidate in tree; hostless cutover executed).** The hostless cutover
-> was executed on 2026-12-20 at 01:20–01:22 CST: vm2 is a hostless hub (`role: node`, version
-> 2.2.1), group `Local` has 3/3 members online and the hostless ledger/fence is live; `/mcp/all`
-> returns the 38-tool core profile per machine and `POST /api/group/mcp` reaches members from the
-> page. The old hub-entry nginx route / legacy broker/relay are no longer the product path
-> (residual ports 8443/8444 and the `console`/`mcp` cloudflared ingress entries remain to be
-> removed with the operator's network access; the cutover HTTP server on 8765 was stopped).
-> The **next candidate** in the working tree adds: routine MCP automation by default (empty
-> `ask_tools`; configured ask policy still honored), a real operation desktop with real windows
-> and Dock/Mission Control, **English default with a 中/EN switch**, the page auto-follow fix for a
-> new task, Windows data under `<install>\data` (see `docs/design/2026-12-20-data-layout.md`), and
-> the redeployed landing (2026-12-20, Worker `c9bba40c…`, index `474b2451…`). Evidence:
-> `docs/design/2026-12-20-next-step-plan.md`, `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`.
-> **No release has been published or rolled out from this tree**: the canary devices remain on
-> 2.2.1, acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN), and the DSH
-> process on vm2 still caches its pre-cutover MCP tool names until restarted (restarting DSH ends
-> its current sessions; use `curl`/MCP harness evidence meanwhile). The 2026-12-19 status below
-> is the 2.2.1 canary record and is retained as history.
+> **2026-12-20 canary release + cleanup update (current).** `v2.2.3` is the published release and
+> live canary pointer (`3134f4cb…`, 602 bytes; rollback 2.2.1): source `main` `8bb34136`, tag
+> `v2.2.3`, release `489790859`, 22 assets, source CI `50590405864`, installer run `50592567070`
+> (both green). **2.2.2 was withdrawn and deleted** after its real 9VH Setup upgrade exposed the
+> installer pointer-ACL regression (empty protected DACLs on
+> `ProgramData\SummriseHelper\{device.port,helper.token}`); 2.2.3 carries the same feature set
+> plus the fix (pin the directory without `/T`, delete stale per-boot pointer files after
+> `RuntimeStop`; CI asserts pointer SDDL/port). The hostless cutover remains executed and the hub
+> runs 2.2.3 (`/health`: `version: 2.2.3`, `role: node`; group `Local` 3/3 online; `/mcp/all` 38
+> tools; page hop `POST /api/group/mcp`). 9VH and 84T upgraded through the 2.2.3 Setup leaf:
+> both on `<install>\data`, pointer files fresh and user-readable (`BUILTIN\Users:(I)(RX)`,
+> `device.port=18080`, token 64), data ACL SYSTEM/Administrators, pages English-default with
+> 中/EN. 84T migrated 1,666 files / 2,674,514,116 bytes to `E:\Program Files\Summrise\data`; its
+> canary broker moved from the legacy root to `E:\SummriseBroker` (task `SummriseLocalBroker`,
+> 9443), then the legacy root and duplicate `data\broker` were removed and group 3/3 held.
+> Cleanup done: nginx `console.saisi.online` static-artifacts-only (pointer/installers 200, `/` and
+> `/health` 404); cloudflared `console`/`mcp` ingress removed (`zss-dsh`/`home-dsh` healthy);
+> vm2 legacy broker 8443 stopped/disabled (relay 8444 kept as fallback); oracle forwarder target
+> `100.85.163.159:58456`; Windows rollout tasks/scripts/temp cleaned. The landing renders `2.2.3`
+> (Worker `c9bba40c…`, index `474b2451…`). **Residuals:** vm2 DSH PID 1222 still caches
+> pre-cutover MCP tool names until the operator restarts it (restart ends live sessions); 84T
+> broker/oracle STUN remain canary topology; 9VH keeps pre-existing `SummriseAgent`/
+> `SummriseConsole` tasks; interactive uninstall and `--install-service` rollback were not run on
+> a real desktop. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.3-release/` (withdrawn 2.2.2:
+> `.../2.2.2-release/`). The 2026-12-19 status below is the 2.2.1 canary record and is retained as
+> history.
 
-**Status as of 2026-12-19, after the operator-directed `v2.2.1` canary release: the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009`
+**Prior status (2026-12-19, after the operator-directed `v2.2.1` canary release; retained as history): the release source is `main` commit `339c84de72b96672b225f8681e265ea492c5650a` (tag `v2.2.1`; the docs closeout commit follows on `main`); GitHub release `489217009`
 (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`; 22 assets, unsigned R1/D2; installer run
 `50503721956`) and the mirror/pointer advance to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`,
 `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes) are recorded below;
@@ -33,7 +42,38 @@ full gate 2717 passed / 0 failed / 1 ignored, not rerun after `d4eef5d6`). Accep
 any acceptance row. `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history; its mirror/assets
 remain for rollback.**
 
-## Final UI/MCP candidate — handoff (2026-12-19 closeout; shipped in the v2.2.1 canary)
+## 2.2.3 canary record (2026-12-20)
+
+**2.2.3 canary record (2026-12-20).** Published: source `8bb34136d5f189155583e4e939caf4c4f32615b8`
+(tag `v2.2.3`), release `489790859` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.3`,
+`2026-12-20T07:16:39Z`, prerelease, 22 assets, unsigned R1/D2), source CI `50590405864` all five
+jobs passed, installer run `50592567070` all jobs passed (fresh install + seeded legacy marker,
+same-root reinstall, silent uninstall retention, pointer SDDL/port assertions); mirror
+`/installers/releases/v2.2.3/canary/` and pointer `2.2.3`
+(`3134f4cbe74d21bd48be547d16244383111ccef3dca9f29d3441d0ef332391dc`, 602 bytes; previous rollback
+2.2.1; `verify-release.json` 67 PASS / 0 FAIL; hostless origin 3/3). **2.2.2 withdrawal:** 2.2.2
+(`7c19c391`, release `489729152`, installer `50582571702`) was deleted after its real 9VH Setup
+upgrade left the `ProgramData\SummriseHelper` pointer files with empty protected DACLs; tag and
+release removed 07:17Z and mirror removed. Fix in 2.2.3: pin the directory without `/T`, delete
+stale per-boot pointer files after `StopRuntime`, so the new device creates fresh inheriting
+files; CI now asserts `BUILTIN\Users` in the pointer SDDL and `device.port` equals the port.
+**Real rollout:** hub `/opt/summrise-hub/summrise-device-2.2.3` + `70-group-host-2.2.3.conf`
+(backup `/var/backups/summrise-pre-2.2.3-20261220T065015Z`), health 2.2.3 role node, group 3/3;
+9VH Setup exit 0 at 15:18:48 CST (PID 13572; existing `<install>\data` marker 782 files /
+256,125,527 bytes; legacy absent; pointer user-readable); 84T Setup exit 0 at 15:24:13 CST
+(PID 14764; 1,666 files / 2,674,514,116 bytes migrated to `E:\Program Files\Summrise\data`;
+legacy preserved because the broker lived under it, then broker moved to `E:\SummriseBroker`
+(pid 6748, port 9443, task `SummriseLocalBroker`), legacy root and `data\broker` removed, group
+3/3); both pages English-default. **Cleanup:** nginx static-only site, cloudflared ingress
+console/mcp removed, vm2 broker 8443 stopped/disabled (relay 8444 kept), oracle target
+`100.85.163.159:58456`, Windows rollout tasks/scripts/temp removed, temporary fleet token
+`lead-222-release` revoked. **Residuals:** vm2 DSH PID 1222 needs operator restart to refresh
+pre-cutover MCP names; 84T broker + oracle STUN stay as canary topology; 9VH pre-existing
+`SummriseAgent`/`SummriseConsole` tasks remain; interactive uninstall and
+`--install-service` rollback not run on a real desktop; `R-1`..`R-6` NOT RUN. Evidence:
+`/mnt/build/lanes24/lf-evidence/2.2.3-release/`.
+
+## Final UI/MCP candidate — handoff (2026-12-19 closeout; shipped in the v2.2.1 canary; carried into 2.2.3)
 
 **Where it is.** Final UI/MCP code `211a5973` (candidate HEAD `d4eef5d6` — workspace clippy-clean,
 lint-only/non-behavioral; includes `d00589e1` monolith baseline and `affa17ea` test-only clippy

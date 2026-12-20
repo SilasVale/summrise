@@ -1,6 +1,6 @@
 # Hostless candidate acceptance checklist (2026-12-18)
 
-> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+> **Status note (updated 2026-12-20):** this is a pre-release/candidate-time design record. The hostless cutover (R-2/S5) was executed on 2026-12-20 (vm2 hostless hub `role: node`, group `Local` 3/3 online), and `v2.2.3` (source `8bb34136`, release `489790859`, installer `50592567070`) is the current canary release and installed on hub/9VH/84T (2.2.2 withdrawn; 2.2.1 rollback). The acceptance rows below are still **not signed off**; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary rollouts did not re-verify them). See [RELEASE.md](../RELEASE.md).
 
 Status: **draft, to be executed on the integrated post-2.2.0 candidate; not executed and not
 signed off.** This checklist supersedes the host-shaped acceptance rows for the hostless

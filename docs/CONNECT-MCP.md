@@ -1,6 +1,6 @@
 # Connecting an AI client
 
-> **2026-12-20 update (next candidate; not yet released).** The hostless cutover was executed on
+> **2026-12-20 update (shipped in `v2.2.3`; 2.2.1 is the rollback).** The hostless cutover was executed on
 > 2026-12-20 and the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet
 > token names an explicit machine list; `tools/list` passes `arguments.device`). The next
 > candidate in this tree **automates routine calls by default**: `ask_tools` defaults to empty, so
@@ -11,6 +11,11 @@
 > **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the 2.2.1 record below is history where it
 > says the default asks five tools or that the hostless cutover was not executed. See
 > `docs/design/2026-12-18-mcp-api.md` §6 and `docs/design/2026-12-20-next-step-plan.md`.
+> **Release state:** `v2.2.3` (source `8bb34136`, release `489790859`, installer `50592567070`)
+> is published and installed on hub/9VH/84T; `v2.2.2` was withdrawn after the pointer-ACL
+> finding; `docs/RELEASE.md` has the record. The hostless hub own door is
+> `http://127.0.0.1:7737/mcp/all` with a fleet token and explicit `device` (on `tools/list` pass
+> `arguments.device`; on `tools/call` pass `arguments.device` alongside the tool arguments).
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release

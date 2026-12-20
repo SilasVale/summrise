@@ -9,7 +9,7 @@
 > decision D11); it amends the page/visual shape of those records while their local-first, no-login
 > and hostless group rules remain.
 >
-> **2026-12-20 next-candidate update (supersedes the 2.2.1 defaults below).** The operator directed
+> **2026-12-20 v2.2.3 update (shipped; supersedes the 2.2.1 defaults below).** The operator directed
 > full automation and a real operation desktop on 2026-12-20. The next candidate therefore:
 > (1) defaults routine MCP calls (terminal, files, runs, browser and other token-authorized tools)
 > to **automatic execution** — `ask_tools` defaults to empty and no per-call `允许一次` click is
@@ -23,7 +23,11 @@
 > a new task takes over from a stale ended selection. The hostless cutover was executed on
 > 2026-12-20 (3/3 online, own `/mcp/all` and `/api/group/mcp` working). Full acceptance remains
 > **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the 2026-12-20 verification is in
-> `docs/design/2026-12-20-next-step-plan.md`. Statements below that say the page chrome is
+> `docs/design/2026-12-20-next-step-plan.md`. **`v2.2.3` is now the published release and live
+> canary pointer** (source `8bb34136`, release `489790859`, installer `50592567070`; 9VH/84T on
+> 2.2.3 with `<install>\data`, 84T broker at `E:\SummriseBroker`; pointer `3134f4cb…`, rollback
+> 2.2.1). `v2.2.2` was withdrawn after its real 9VH upgrade exposed the pointer-ACL bug; 2.2.3
+> carries the same feature set plus the fix. Statements below that say the page chrome is
 > Chinese-only, that approvals are the default for routine calls, or that the hostless cutover was
 > not executed are the 2026-12-19 record.
 >

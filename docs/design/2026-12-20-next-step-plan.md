@@ -1,8 +1,11 @@
 # Next-step work plan (2026-12-20)
 
-**Status:** active work plan requested by the operator on 2026-12-20. This is a plan and
-working record, not an acceptance record. Acceptance stays **PARTIAL / NOT RELEASABLE**
-until the rows below are rerun and recorded.
+**Status (updated 2026-12-20 15:40 CST):** work plan requested by the operator on 2026-12-20;
+the next candidate was released as **`v2.2.3`** (`8bb34136`, release `489790859`, installer run
+`50592567070`) and rolled out to hub/9VH/84T. 2.2.2 was withdrawn after its real 9VH upgrade
+exposed the pointer-ACL regression (fixed and re-verified in 2.2.3; see `docs/RELEASE.md` and
+`/mnt/build/lanes24/lf-evidence/2.2.3-release/`). This remains a working record, not an
+acceptance record; acceptance stays **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
 
 Evidence root for this plan:
 `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`
@@ -205,25 +208,27 @@ Done when: tests prove install under one directory, upgrade and silent uninstall
 migration is verified with rollback recorded, and no product data remains scattered outside
 the chosen root (except documented OS-required pointers).
 
-**Status (2026-12-20 03:00 CST): implemented in the worktree; Linux-side and static verification
-green; Windows execution unverified.** The decision record and exact test matrix are in
+**Status (2026-12-20 15:40 CST): verified on Windows CI and both real canary devices; shipped in
+2.2.3.** The decision record and exact test matrix are in
 [`2026-12-20-data-layout.md`](2026-12-20-data-layout.md): Windows durable data moves to
 `<install>\data` with SYSTEM/Administrators ACLs; the installer passes `--migrate-from` for an
 automatic copy → SHA-256 verify → marker → atomic rename migration, post-health legacy cleanup,
 rollback on failure, data-preserving silent uninstall, and an explicit interactive delete prompt.
-The only outside pointer is `C:\ProgramData\SummriseHelper` (`device.port`, `helper.token`), pinned
-by `icacls` before any stop; helper/desktop discovery reads it first. Linux hub keeps
-`/var/lib/summrise-hub` as a documented OS-specific exception (`ProtectSystem=strict`). Verified
-here: `summrise-launch` 183 lib + 21 installer static + 7 versioninfo, `summrise-helper` 7,
-`summrise-device` config 65 + helper 12, desktop `build:js` + 238 node tests, `cargo xwin check`
-for helper/launch/device, `cargo clippy --all-targets -- -D warnings` for device/launch/helper,
-rustfmt/`git diff --check` (logs under
-`/mnt/build/lanes24/lf-evidence/next-phase-20261220/w3-tests/`). **Not verified yet:**
-`makensis` build, real Windows fresh/upgrade/uninstall, SCM migration/rollback/health, `icacls`
-read-back, interactive prompts and a Windows-only migration lifecycle test — these require a
-Windows runner/canary and are listed in the data-layout doc §7. **Rollout prerequisite:** 84T's
-temporary local broker (`C:\ProgramData\Summrise\broker` + `SummriseLocalBroker` task) sits in the
-legacy root; relocate/update it before upgrading 84T to the next candidate. No rollout was done.
+The only outside pointer is `C:\ProgramData\SummriseHelper` (`device.port`, `helper.token`), whose
+directory is pinned without `/T`; stale per-boot files are deleted after `StopRuntime` so the
+restarted device creates fresh inheriting files (fix for the 2.2.2 `icacls /T` empty-DACL
+regression; CI asserts `BUILTIN\Users` in the SDDL and `device.port` equals the serving port).
+Linux hub keeps `/var/lib/summrise-hub` as a documented OS-specific exception
+(`ProtectSystem=strict`). **Verified:** installer run `50592567070` built `SummriseSetup-2.2.3-canary.exe`
+and passed fresh `/S` install with seeded legacy marker, same-root reinstall, silent-uninstall
+data retention, ACLs and pointer readability (`installer-run-logs/`, `2.2.3-release/`); 9VH
+upgraded through Setup from 2.2.2 to 2.2.3 (782-file marker retained, legacy absent, pointer
+recreated readable); 84T upgraded from 2.2.1 to 2.2.3 (1,666 files / 2,674,514,116 bytes migrated
+from `C:\ProgramData\Summrise` to `E:\Program Files\Summrise\data`; legacy preserved while
+`broker` existed, broker relocated to `E:\SummriseBroker`, legacy root and duplicate `data\broker`
+removed; group 3/3 held). **Not verified:** interactive uninstall dialogs, the `--install-service`
+rollback path on a real desktop, and a dedicated Windows-only migration lifecycle test (tracked
+follow-up); `R-6` visual/a11y sign-off remains unrun.
 
 ### W4 — Full automation; defer manual access control (next-version candidate)
 
@@ -275,11 +280,13 @@ operator-grant design is deferred and not implemented.
 Done when: verification matrix is attached, docs match reality, commits are pushed/landed
 as agreed, and residual risks/blockers are listed.
 
-**Status at 02:55 CST:** cutover HTTP server stopped; old `/tmp` MCP token revoked; old
-nginx/cloudflared/broker/relay cleanup recorded as residual above; evidence and rollback archives
-kept. Next-candidate context is verified in the working tree with the debug binary and real
-MCP gate; no new public release has been cut, so the canary devices remain on 2.2.1 and the
-next candidate stays unshipped until the operator/release flow publishes it.
+**Status at 15:40 CST (after the 2.2.3 release and rollout):** 2.2.3 published and deployed;
+cutover HTTP server stopped; temp MCP fleet token `lead-222-release` revoked; nginx
+`console.saisi.online` static-artifacts-only; cloudflared `console`/`mcp` ingress removed;
+vm2 legacy broker 8443 stopped/disabled (relay 8444 kept); oracle forwarder target updated to
+`100.85.163.159:58456`; Windows rollout tasks/scripts/temp removed and all temporary MCP
+tasks/tabs ended; evidence and rollback archives kept (`2.2.3-release/`, `2.2.1` rollback mirror).
+See `docs/RELEASE.md` §2.2.3 canary record and `docs/OPERATIONS.md` for the live state.
 
 ## 4. Verification matrix (to fill with evidence)
 
@@ -294,12 +301,12 @@ next candidate stays unshipped until the operator/release flow publishes it.
 | W2-4 | Real AI task opens only real session windows; terminal shows live output | MCP-driven task + browser | PASS — `mcp-ui-final/` (windows `browser,terminal,files,runs`, 29 calls, 4 sessions); `ai-1600x896.png` |
 | W2-5 | No `Sessions on this machine`/`New session` in AI stage | DOM assertions + screenshot | PASS — gate-local assertions + screenshots; page tests 4,687 passed / 2 expected fail |
 | W2-6 | Page tests/typecheck/build-web/gate-local green | commands + logs | PASS — `tsc=0`; `npx vitest run` 196 files/4,687 passed; `gate-local` 5/5 legs; `build-web.sh --check` after commit |
-| W3-1 | Data under install dir; upgrade/silent uninstall preserve data; ACL | Windows lifecycle/tests | PARTIAL — implemented + Linux/static tests + xwin check PASS; `makensis`/real Windows install/SCM/ACL NOT RUN (`w3-tests/`, data-layout doc §6–§7) |
-| W3-2 | Old ProgramData migration + rollback | migration test/run | PARTIAL — 12 transaction tests cover copy/verify/idempotency/refusal/rollback; real Windows migration/health/legacy cleanup NOT RUN |
+| W3-1 | Data under install dir; upgrade/silent uninstall preserve data; ACL | Windows CI installer run + real 9VH/84T upgrades | PASS — installer run `50592567070` fresh/reinstall/silent-uninstall + pointer SDDL/port; real 2.2.3 upgrades on 9VH/84T with `<install>\data`, data ACL SYSTEM/Administrators, legacy removed (`2.2.3-release/installer-run-logs/`, `windows/`) |
+| W3-2 | Old ProgramData migration + rollback | migration tests + real Windows migration/health/legacy cleanup | PASS with caveat — 12 transaction tests + 9VH (2.2.2-era migration marker) and 84T real migration (1,666 files / 2,674,514,116 bytes, health-gated, legacy cleanup, broker preserved then relocated); `--install-service` rollback path itself not exercised on a real desktop |
 | W4-1 | Default policy runs routine terminal/files/runs/browser calls without approval/click | MCP-driven task + page/events | PASS — `mcp-ui-final/mcp-ui-gate-report.json`: 29 calls, 0 approvals, 0 approval cards |
 | W4-2 | Audit/events/display correct; configured ask-policy still honored; deferred controls documented | tests + docs | PASS — `operator::` 43 tests, `mcp::tests::operator::` 10 tests, full `summrise-device` 2,383 passed; audit events 10 with 0 approval events; docs updated |
 | W5-2 | MCP page screenshot (existing browser/screen tools or added tool) drives page tests | MCP call returning image | PASS — `gate-mcp-ui.mjs` uses `browser.screenshot`; `mcp-ui-final/page-{before,after}.png` (1280×657) |
-| W5-1 | Gates + docs/acceptance/RELEASE truthful; cleanup done | command logs/evidence | pending |
+| W5-1 | Gates + docs/acceptance/RELEASE truthful; cleanup done | command logs/evidence | PASS for release/cleanup — CI `50590405864`, installer `50592567070`, `verify-release.json` 67/0, hub/9VH/84T rollout evidence, cleanup logs (`2.2.3-release/`); acceptance rows `R-1`..`R-6` remain NOT RUN |
 
 ## 5. Invariants and constraints
 
@@ -321,12 +328,16 @@ next candidate stays unshipped until the operator/release flow publishes it.
 - Hostless cutover evidence and rollback material:
   `/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`
 - New evidence: `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`
+- 2.2.3 release/rollout/cleanup evidence: `/mnt/build/lanes24/lf-evidence/2.2.3-release/`
+  (withdrawn 2.2.2: `/mnt/build/lanes24/lf-evidence/2.2.2-release/`)
 - Page source: `device/console-page/web/src/local/`; gates: `device/console-page/web/scripts/gate-local.mjs`;
   design/contract: `docs/design/2026-12-18-mcp-api.md`, `docs/PRODUCT.md`, `docs/RELEASE.md`,
   `docs/design/2026-12-19-final-ui-mcp-acceptance.md`.
-- Temporary items from the flag day to remove at cleanup: background cutover HTTP server on
-  port 8765, `/tmp/.askpass-lead`, Windows scheduled task `SummriseHostlessCutover`,
-  cutover agent scripts, old harness MCP sessions/tabs, obsolete topology services.
+- Temporary items from the flag day: cutover HTTP server 8765, `/tmp/.askpass-lead`, Windows
+  `SummriseHostlessCutover` tasks/scripts, old harness MCP sessions/tabs, obsolete topology
+  services — **removed 2026-12-20** (nginx/cloudflared/broker cleanup and token revoke recorded in
+  `2.2.3-release/cleanup/`; 84T broker relocated, relay 8444 kept as fallback, vm2 DSH restart
+  still pending as operator follow-up).
 
 ## 7. Expected effort (working estimate, 2026-12-20 01:35 CST)
 

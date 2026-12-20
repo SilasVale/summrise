@@ -7,15 +7,18 @@ operator-directed `v2.2.1` canary (release commit `339c84de`; tag `v2.2.1`; func
 candidate HEAD `d4eef5d6`; hostless cutover R-2/S5 not executed; acceptance PARTIAL / NOT
 RELEASABLE, `R-1`..`R-6` NOT RUN).
 
-> **2026-12-20 update:** the hostless cutover **was executed** on 2026-12-20 — vm2 runs the
-> hostless hub (`role: node`), group `Local` is 3/3 online, and the own MCP paths are `/mcp/all`
-> (38-tool core profile per machine) and `/api/group/mcp` (page hop). The working-tree next
-> candidate adds unattended automation by default, an English-default local page with a 中/EN
-> switch, a real operation desktop, the new-task auto-follow fix, and Windows data under
-> `<install>\data`; it is verified in `docs/design/2026-12-20-next-step-plan.md` but **not
-> released**, so 2.2.1 remains installed and acceptance stays PARTIAL / NOT RELEASABLE
-> (`R-1`..`R-6` NOT RUN). Statements below about the legacy host role, the Chinese-only page or
-> the cutover not executed describe the 2026-12-19 record.
+> **2026-12-20 release update:** the hostless cutover **was executed** on 2026-12-20 — vm2 runs the
+> hostless hub (`role: node`, now version `2.2.3`), group `Local` is 3/3 online, and the own MCP
+> paths are `/mcp/all` (38-tool core profile per machine) and `/api/group/mcp` (page hop). The
+> next candidate was released as **`v2.2.3`** (`8bb34136`, release `489790859`, installer
+> `50592567070`) and rolled out to hub/9VH/84T: unattended automation by default, an
+> English-default local page with a 中/EN switch, a real operation desktop, the new-task
+> auto-follow fix, and Windows data under `<install>\data` (84T broker at `E:\SummriseBroker`;
+> legacy ProgramData removed). `v2.2.2` was withdrawn after its real 9VH upgrade exposed the
+> pointer-ACL regression; 2.2.1 is the rollback. Acceptance stays PARTIAL / NOT RELEASABLE
+> (`R-1`..`R-6` NOT RUN); see `docs/RELEASE.md` and `docs/design/2026-12-20-next-step-plan.md`.
+> Statements below about the legacy host role, the Chinese-only page, 2.2.1 being current, or the
+> cutover not executed describe the 2026-12-19 record.
 
 **Shipped in the 2.2.1 canary:** local source-driven observation (`b92ee814`), group
 `observe.follow` stream + caller bridge + remote task discovery (`4f9ce13d`), run attribution as

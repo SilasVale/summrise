@@ -4,31 +4,31 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-20 (hostless cutover executed; next candidate in tree, not released).**
-> The hub (`vm2`) is hostless: `/health` answers `role: node`, `/api/group/status` shows group
-> `Local` with 3/3 members/admins and fence `da217748…`, and `/api/group/fleet` is 3/3 online.
-> The own MCP path is the hub's loopback `http://127.0.0.1:7737/mcp/all` (38-tool core profile per
-> machine with a fleet token and explicit `device`), the page bridge `POST /api/group/mcp`
-> (`{device_id, request}`, 64-tool page catalogue) and each device's local `/mcp`. The old
-> `console.saisi.online` / `mcp.saisi.online` aggregator path is legacy/broken and must not be
-> used; nginx `console-saisi.conf`, the `console`/`mcp` cloudflared ingress entries, the legacy
-> broker/relay ports 8443/8444 and `/tmp/.askpass-lead` are cleanup residuals (stopping the
-> tunnel would cut off `zss-dsh`; the broker/relay may still carry legacy mesh peers). The cutover
-> HTTP server on 8765 was stopped; rollback archives stay under
-> `/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. The working-tree **next candidate**
-> defaults routine MCP calls to automatic execution (`ask_tools` empty; configured ask still
-> asks), defaults the local page to English with a 中/EN switch, ships the real operation desktop,
-> fixes new-task auto-follow, and moves Windows data under `<install>\data` (see
-> `docs/design/2026-12-20-data-layout.md`; 2.2.1 still uses `ProgramData` until the candidate is
-> released). Verification is in `docs/design/2026-12-20-next-step-plan.md` and
-> `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`; **no new release was published**, so
-> 2.2.1 remains installed on the canary devices and acceptance stays PARTIAL / NOT RELEASABLE
-> (`R-1`..`R-6` NOT RUN). On vm2, DSH PID 1222 started before the cutover and caches old underscore
-> MCP tool names; its Cordis config already points at `http://127.0.0.1:7737/mcp/all`, and a DSH
-> restart (which ends its live sessions) is required to refresh them. The landing at
-> `summrise.saisi.online` was redeployed on 2026-12-20 (Worker `c9bba40c…`, live index
-> `474b2451…`; see `landing/README.md`). Sections below dated 2026-12-19 describe the 2.2.1
-> canary and remain as history.
+> **Current state — 2026-12-20 (v2.2.3 canary released; hostless cutover executed; 2.2.2 withdrawn).**
+> `v2.2.3` is the published release and live canary pointer (`3134f4cb…`, 602 bytes; rollback
+> 2.2.1; 2.2.2 deleted after its real 9VH upgrade exposed the pointer-ACL regression — see
+> `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.3 as a hostless node: `/health` answers
+> `version: 2.2.3`, `role: node`; group `Local` is 3/3 online; the own MCP path is
+> `http://127.0.0.1:7737/mcp/all` (38-tool core profile per machine with a fleet token and explicit
+> `device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`. 9VH is on
+> `C:\Program Files\Summrise` + `<install>\data` (2.2.3, PID 13572); 84T is on `E:\Program Files\Summrise`
+> + `E:\Program Files\Summrise\data` (2.2.3, PID 14764) with its canary broker relocated to
+> `E:\SummriseBroker` (task `SummriseLocalBroker`, 9443) and its legacy `C:\ProgramData\Summrise`
+> removed. Both Windows pages are English-default with the 中/EN switch; pointer files are
+> `BUILTIN\Users` read+execute; data roots are SYSTEM/Administrators only.
+> `console.saisi.online` is now **static release-artifacts only** (`/installers/...`; `/` and
+> `/health` return 404 — nginx `console-saisi.conf` backed up under
+> `/mnt/build/lanes24/lf-evidence/2.2.3-release/cleanup/`). The `console`/`mcp` cloudflared ingress
+> entries were removed; `zss-dsh`/`home-dsh` stay healthy. The vm2 legacy `summrise-broker` on 8443
+> is stopped/disabled; `summrise-relay` on 8444 is kept as a configured fallback; the oracle
+> forwarder target is `100.85.163.159:58456`. The cutover HTTP server on 8765 and old console
+> upstream 7736 are stopped. **Operator follow-up:** vm2 DSH PID 1222 started before the cutover and
+> caches old underscore MCP tool names; its Cordis config already points at
+> `http://127.0.0.1:7737/mcp/all`, and a DSH restart (which ends its live sessions) is required to
+> refresh them. The landing at `summrise.saisi.online` renders `2.2.3` (Worker `c9bba40c…`, live
+> index `474b2451…`; see `landing/README.md`). Acceptance stays **PARTIAL / NOT RELEASABLE**
+> (`R-1`..`R-6` NOT RUN). Evidence: `/mnt/build/lanes24/lf-evidence/2.2.3-release/`. Sections below
+> dated 2026-12-19 describe the 2.2.1 canary and remain as history.
 
 **Next-candidate data layout (W3; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default
@@ -49,12 +49,19 @@ installs. If a temporary local broker lives under `C:\ProgramData\Summrise\broke
 `SummriseLocalBroker` workaround), the installer preserves that legacy root after health instead
 of deleting it, so the upgrade cannot break the broker path; move/update the broker task and
 remove the legacy root deliberately after the upgrade.
-**Windows verification still pending:** `makensis` build, real `/S` install/upgrade/uninstall, SCM
-migration/rollback, `icacls` read-back and interactive prompts were not run here (Linux tests and
-`cargo xwin check` passed; see the data-layout doc §6–§7). Commands below that still show the 2.2.1
-`C:\ProgramData\Summrise` data paths describe the installed 2.2.1 canary, not the next candidate.
+**Windows W3 evidence (2026-12-20):** installer run `50592567070` built `SummriseSetup-2.2.3-canary.exe`
+and passed the real Windows `/S` fresh install (seeded legacy marker), same-root reinstall, silent
+uninstall retention, and pointer SDDL/port assertions. Both canary devices then upgraded through the
+Setup leaf: 9VH migrated to `C:\Program Files\Summrise\data` on 2.2.2 (782 files / 256,125,527
+bytes; marker retained on 2.2.3), and 84T migrated to `E:\Program Files\Summrise\data`
+(1,666 files / 2,674,514,116 bytes) on 2.2.3; legacy roots were removed after health/relocation,
+pointer files were fresh and user-readable on both, and data ACLs read back SYSTEM/Administrators.
+The interactive uninstall dialogs, `--install-service` rollback path on a real desktop, and
+`R-6` visual/a11y sign-off remain unrun (see data-layout doc §7). Commands below that show the old
+`C:\ProgramData\Summrise` data paths describe pre-W3 installs; current installs use
+`<install>\data` (84T additionally keeps its broker at `E:\SummriseBroker`).
 
-**Current state (2026-12-19, after the operator-directed 2.2.1 canary).** The local-first page,
+**Prior state (2026-12-19, after the operator-directed 2.2.1 canary; retained as history).** The local-first page,
 local MCP (`POST /mcp` and the page bridge `POST /api/local/mcp`), the local-first desktop
 shell, the hostless group base (Slices 1–5 plus M1–M8/O8/O9/O10; merged to `main` at `5ef77ce9`)
 and the slice-2 group work are on release commit `339c84de` with annotated tag `v2.2.1` and shipped in

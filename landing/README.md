@@ -3,15 +3,16 @@
 The public face of the product: `public/` is the whole site, deployed as static assets on
 Cloudflare Workers at **https://summrise.saisi.online**.
 
-> **State at the 2026-12-20 next-candidate update.** The landing copy, Chinese dictionary, hero
-> preview and social card now describe the **hostless** product with the next candidate's
+> **State at the 2026-12-20 2.2.3 release.** The landing copy, Chinese dictionary, hero
+> preview and social card describe the **hostless** product with the
 > **AI-operations desktop** and automation default: an English-first page with a 中/EN switch, a
 > real operation desktop whose windows are created only from task calls, routine MCP tool calls
 > that execute without per-call approval, and a live record on the local page. The hostless
-> cutover was executed on 2026-12-20 (vm2 hubless, three devices online); the next candidate's
-> automation and desktop are verified in this tree's gates but not yet rolled out to all devices
-> (2.2.1 remains the installed release; acceptance remains PARTIAL / NOT RELEASABLE, `R-1`..`R-6`
-> NOT RUN). The hero is now a capture from the real MCP-driven automation gate
+> cutover was executed on 2026-12-20 (vm2 hubless, three devices online); **`v2.2.3` is now the
+> published release and installed on hub/9VH/84T** (2.2.2 was withdrawn after the pointer-ACL
+> finding; see `docs/RELEASE.md`), and a headless-Chrome DOM check on 2026-12-20 15:35 CST shows
+> the live landing rendering `2.2.3` (`.../2.2.3-release/landing-dom-after.txt`). Acceptance
+> remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). The hero is a capture from the real MCP-driven automation gate
 > (`local-page-preview.f039848095.png`, 1280×657: English task “Fix the checkout layout”, four real
 > windows, no pending approval cards, test machine label `vm2`), replacing the hand-built hostless
 > design preview (`ded1da9ffa`). See the deploy and images notes below for live hashes.
@@ -265,7 +266,7 @@ wrangler deploy
 DNS record and the certificate are created by the deploy. The `workers.dev` URL also exists; on a
 network that poisons `workers.dev` it is not reachable, which is why the page has its own name.
 
-**Current state (2026-12-20 02:45 CST).** The 2026-12-20 update is **deployed** to
+**Current state (2026-12-20 15:40 CST; deploy of 02:45 CST).** The 2026-12-20 update is **deployed** to
 `summrise.saisi.online` (wrangler 4.147.0, Worker version `c9bba40c-68af-4e0d-9d91-97352b1f6780`)
 following the operator's 2026-12-20 instruction to update the landing page. Live index sha256 is
 `474b24519c3d…` (matches the tree exactly; 23,556 bytes), with `lang-zh.a2ffa69654.js`,
@@ -273,9 +274,10 @@ following the operator's 2026-12-20 instruction to update the landing page. Live
 200 on the custom domain. Evidence: `/mnt/build/lanes24/lf-evidence/next-phase-20261220/landing/`
 (`live-20261220-final.png`, `tree-before-deploy.sha256`, `live-before-20261220.html`; the old live
 tree served index sha256 `c783accc…`). The deploy published the next-candidate **copy and preview**
-(real MCP-driven desktop capture, English default + 中/EN, automation default) while the next
-candidate's installer is not yet rolled out to the test devices; the 2.2.1 canary remains installed
-there and acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). Before any future
+(real MCP-driven desktop capture, English default + 中/EN, automation default). The same copy is
+live while `v2.2.3` is installed on hub/9VH/84T and the landing's dynamic release line renders
+`2.2.3` (DOM check in `/mnt/build/lanes24/lf-evidence/2.2.3-release/landing-dom-after.txt`).
+Acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). Before any future
 deploy, run `node landing/check.mjs`, `node --test landing/check.test.mjs`, the layout gate and
 `node scripts/check-hostless-copy.mjs` on the final tree, re-run `fingerprint.mjs` twice, then
 verify the live index/favicon/OG/preview hashes after deploy. CI's `landing` job and the dry-run

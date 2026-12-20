@@ -1,10 +1,15 @@
 # 2026-12-20 — Windows data layout under the installation directory (W3)
 
-**Status:** implementation landed in the worktree for the next-version candidate (not committed by
-this workstream; the Lead integrates). Linux unit/static tests and the Windows cross-compile check
-pass; **the NSIS build, the real Windows installer/upgrade, SCM migration, ACLs and uninstall
-prompts are NOT RUN here** — see [Verification](#verification) and
-[Windows-only / unverified](#windows-only--unverified).
+**Status (updated 2026-12-20): implemented, verified on Windows CI and both real canary devices,
+and shipped in `v2.2.3`.** Installer run `50592567070` built `SummriseSetup-2.2.3-canary.exe` and
+passed the real Windows `/S` fresh install, same-root reinstall, silent-uninstall retention and
+pointer SDDL/port assertions; 9VH and 84T then upgraded through the Setup leaf (84T migrating
+`C:\ProgramData\Summrise` to `E:\Program Files\Summrise\data`; broker relocated to
+`E:\SummriseBroker`; legacy root removed). The 2.2.2 pointer-ACL regression and its 2.2.3 fix are
+recorded in §7. Still not run: interactive uninstall dialogs and the `--install-service` rollback
+path on a real desktop. See [Verification](#verification) and
+[Windows-only / unverified](#windows-only--unverified). Evidence:
+`/mnt/build/lanes24/lf-evidence/2.2.3-release/` (and withdrawn 2.2.2: `.../2.2.2-release/`).
 
 This document is the decision record for W3 ("Data consolidation under the installation
 directory") of `docs/design/2026-12-20-next-step-plan.md`. It covers the layout, ACL plan,
@@ -145,9 +150,16 @@ Users-readable pointer directory, that is a follow-up decision point (see §7).
      created service instead.
 7. Installer checks the health answer for the new version; **only then** removes the legacy
    `C:\ProgramData\Summrise` and logs whether removal succeeded. If removal fails the new data is
-   already serving; the leftover path is named in the setup log (not fatal).
+   already serving; the leftover path is named in the setup log (not fatal). Exception: when a
+   temporary local mesh broker lives at `<legacy>\broker` (84T canary workaround), the legacy
+   root is preserved and logged instead, so the running broker is not deleted (see §7 item 7).
 8. Existing installs already on `<install>\data` hit `AlreadyMigrated` (marker present) → no
    copy; legacy is absent or cleaned after health.
+9. The public pointer directory is pinned **without `/T`** before the stop; after
+   `StopRuntime` the stale per-boot `device.port`/`helper.token` are deleted, so the restarted
+   device creates fresh files that inherit the pinned `SYSTEM/Administrators` full and
+   `BUILTIN\Users` read+execute ACEs. (`icacls /T` with `/inheritance:r` strips leaf file DACLs;
+   rewriting those files would preserve the broken ACL — see §7 item 9.)
 
 ### Uninstall
 
@@ -243,20 +255,37 @@ What the Linux tests prove:
 
 ## 7. Windows-only / unverified, residual risks, decision points
 
-**Not run here (requires Windows CI / canary machine):**
+**Verified on Windows CI / canary (2026-12-20):**
 
-- building `summrise.nsi` with `makensis` and running `/S` install, upgrade, uninstall;
+- installer workflow run `50582571702` built `SummriseSetup-2.2.2-canary.exe` with `makensis`
+  and ran the full Windows `/S` fresh install (with a seeded legacy marker), same-root reinstall
+  and silent uninstall. The new assertions passed: `<install>\data\{state.json,data-layout.json,
+  workspace\legacy-marker.txt}`, legacy root removed after health, data ACL excludes
+  Users/Everyone, silent uninstall retains `<install>\data` and removes pointer files. The
+  workflow now also asserts both pointer files carry `BUILTIN\Users` in their SDDL and
+  `device.port` names the serving port (added after the 2.2.2 finding below).
+- the first real 9VH 2.2.2 Setup upgrade (2026-12-20 ~14:14 CST) exercised the real SCM
+  migration/restart path: legacy root removed, 782 files / 256,125,527 bytes migrated with a
+  `data-layout.json` marker, service `RUNNING`, health `2.2.2`, pointer files recreated. It also
+  exposed the pointer ACL bug recorded as item 9 below; 2.2.2 was withdrawn and the fix shipped
+  in 2.2.3, whose real 9VH/84T rollout evidence is recorded in `docs/RELEASE.md`.
+- the real 2.2.3 rollout: 9VH Setup exit 0 at 15:18:48 CST (data root marker retained, legacy
+  absent, pointer files created fresh with `BUILTIN\Users:(I)(RX)` and `device.port=18080`); 84T
+  Setup exit 0 at 15:24:13 CST (1,666 files / 2,674,514,116 bytes migrated to
+  `E:\Program Files\Summrise\data`; legacy root preserved because `broker` existed, then broker
+  moved to `E:\SummriseBroker` and the legacy root and duplicate `data\broker` removed; group
+  3/3 held). Both data roots' ACLs read back SYSTEM/Administrators only. Logs:
+  `2.2.3-release/windows/{9vh,84t}/` and `installer-run-logs/`.
 - real `GetDiskFreeSpaceExW`, `summrise_winsec::protect_dir` on the staging directory, `icacls`
-  ACL pinning of `C:\ProgramData\SummriseHelper`;
-- real SCM registration/restart, the `--install-service` rollback path (service restore to legacy
-  data, fresh-install service deletion), and the post-migration health gate
-  (`wait_for_pid_file` + two matching `/api/health` answers);
-- Windows lifecycle tests (`cargo test -p summrise-launch --test windows_lifecycle`): they compile
-  (xwin check) but execute only on Windows; they use explicit temp `--data` paths and do not
-  assert the old ProgramData layout. No new Windows-only lifecycle test was added in this pass
-  (an untested SCM migration test could not be validated from Linux); adding one is the first
-  Windows CI follow-up.
-- interactive uninstall MessageBoxes and directory removal on a real desktop.
+  ACL pinning of `C:\ProgramData\SummriseHelper` (SDDL checked in CI/canary);
+- Windows lifecycle tests (`cargo test -p summrise-launch --test windows_lifecycle`) execute in
+  CI's Windows lifecycle job; they still use explicit temp `--data` paths and do not assert the
+  old ProgramData layout (the installer job owns that assertion). A dedicated Windows-only
+  migration/rollback lifecycle test remains a follow-up.
+
+**Still not run:** the `--install-service` rollback path on a real Windows machine (service
+restore to legacy data; fresh-install service deletion), interactive uninstall MessageBoxes and
+directory removal on a real desktop, and a full operator visual/a11y sign-off (`R-6`).
 
 **Residual risks / decision points:**
 
@@ -292,6 +321,16 @@ What the Linux tests prove:
 8. **Uninstaller program-file cleanup**: pre-existing uninstaller behaviour for `versions/` and
    pointer files is unchanged except pointer files are now removed; data preservation is the W3
    requirement and is tested statically.
+9. **Pointer file ACL regression (found on real 9VH 2.2.2 upgrade; fixed in 2.2.3).** The 2.2.2
+   installer ran `icacls "$APPDATA\SummriseHelper" /inheritance:r … /T /C`. On leaf files,
+   `/inheritance:r` removes inherited ACEs and the `(OI)(CI)` grants do not apply, leaving
+   `device.port` and `helper.token` with an empty protected DACL (`O:BAG:SYD:PAI`): even SYSTEM
+   was denied. The device rewrote those existing files in place and Windows preserved the empty
+   DACL, so a real upgrade left the user helper/desktop unable to read the per-boot pointer. The
+   2.2.3 installer pins the directory only and deletes the stale pointer files after
+   `StopRuntime` so the restarted device creates fresh inheriting files; CI asserts the pointer
+   SDDL contains `BUILTIN\Users` and the port value. 2.2.2 was withdrawn; a manually repaired
+   9VH was upgraded through 2.2.3 to verify the fix end to end.
 
 ## 8. Follow-ups for the Lead
 
