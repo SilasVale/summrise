@@ -346,7 +346,7 @@ fn fleet_initialize_result(devices: &[String]) -> Value {
     let device_argument = if devices.len() == 1 {
         "Every tool takes a `device` argument: the device id. With one machine in scope it may be omitted and defaults to that machine."
     } else {
-        "Every tool takes a required `device` argument: the device id. Because this token reaches more than one machine, pass `params.arguments.device` on `tools/list` to choose which machine's catalogue to list (or mint one token per machine)."
+        "Every tool takes a required `device` argument: the device id. `tools/list` without a selector lists this machine's catalogue when it is in scope, otherwise the first machine in scope; pass `params.arguments.device` on `tools/list` to choose another machine's catalogue. `tools/call` requires `params.arguments.device` to choose the target."
     };
     json!({
         "protocolVersion": "2025-06-18",
@@ -397,17 +397,21 @@ fn take_device_argument(request: &mut Value) -> TakenDevice {
     }
 }
 
-/// Resolve a fleet-token target: explicit `device`, or the single-device default.
+/// Resolve a fleet-token target: explicit `device`, the single-device default, or (for
+/// `tools/list` only) the gateway's own catalogue when it is in scope, else the first in scope.
 ///
 /// Anti-oracle (review B1/R6): unknown, removed, non-member and out-of-scope targets all return
 /// the same `Unavailable` refusal, which the caller renders as a byte-identical HTTP 200 JSON-RPC
 /// -32602 with `data.device`; only the local audit row records the real cause (`unknown_device`
-/// or `device_not_permitted`). An absent device with a multi-device scope is a named ambiguous
-/// refusal (HTTP 200 JSON-RPC -32602); no dial happens on any refusal.
+/// or `device_not_permitted`). An absent device on a multi-device `tools/call` is a named
+/// ambiguous refusal (HTTP 200 JSON-RPC -32602); no dial happens on any refusal. A standard MCP
+/// client cannot pass an argument to `tools/list`, so that method defaults to one in-scope
+/// machine's catalogue; the tool-call `device` argument still chooses the target.
 fn resolve_fleet_target(
     taken: TakenDevice,
     record: &fence::TokenRecord,
     view: &DirectStateView,
+    self_id: &str,
     method: &str,
 ) -> Result<String, FleetTargetRefusal> {
     match taken {
@@ -423,7 +427,11 @@ fn resolve_fleet_target(
                     "invalid params: omitted params.arguments.device, and no machine is in this token's scope"
                         .to_owned(),
                 )),
-                _ if method == "tools/list" => Err(FleetTargetRefusal::AmbiguousList),
+                _ if method == "tools/list" => Ok(if in_scope.iter().any(|id| id == self_id) {
+                    self_id.to_owned()
+                } else {
+                    in_scope[0].clone()
+                }),
                 _ => Err(FleetTargetRefusal::Ambiguous),
             }
         }
@@ -497,7 +505,7 @@ fn resolve_call_target(
             _ => {}
         }
     }
-    match resolve_fleet_target(taken, record, view, method) {
+    match resolve_fleet_target(taken, record, view, self_id, method) {
         Ok(target) => FleetCallRoute::Target(target),
         Err(refusal) => FleetCallRoute::Refusal(refusal),
     }
@@ -625,8 +633,6 @@ enum FleetTargetRefusal {
         cause: &'static str,
     },
     Ambiguous,
-    /// Multi-device `tools/list` without a selector: name the documented extension.
-    AmbiguousList,
     Invalid(String),
 }
 
@@ -636,9 +642,6 @@ impl FleetTargetRefusal {
             FleetTargetRefusal::Ambiguous => {
                 "invalid params: this fleet token reaches more than one machine; pass params.arguments.device on tools/call to choose the target"
             }
-            FleetTargetRefusal::AmbiguousList => {
-                "invalid params: this fleet token reaches more than one machine; pass params.arguments.device on tools/list to choose which machine's catalogue to list (or mint one token per machine)"
-            }
             FleetTargetRefusal::Invalid(message) => message.as_str(),
             FleetTargetRefusal::Unavailable { .. } => "",
         }
@@ -646,7 +649,7 @@ impl FleetTargetRefusal {
 
     fn audit_code(&self) -> &'static str {
         match self {
-            FleetTargetRefusal::Ambiguous | FleetTargetRefusal::AmbiguousList => "ambiguous_device",
+            FleetTargetRefusal::Ambiguous => "ambiguous_device",
             FleetTargetRefusal::Invalid(_) => "invalid_params",
             FleetTargetRefusal::Unavailable { cause, .. } => cause,
         }
@@ -1227,7 +1230,9 @@ fn filter_fleet_tools_list(response: &mut Value, patterns: &[String]) {
 
 /// Advertise the gateway's `device` selector on every fleet `tools/list` tool, matching host-mode
 /// `entry::mcp::present::add_device_argument` (optional for a one-machine token, required when
-/// the token reaches several machines). Also makes the selector discoverable to AI clients.
+/// the token reaches several machines). The selector chooses the call target, not the catalogue:
+/// a multi-machine `tools/list` itself defaults to one in-scope machine's catalogue so standard
+/// MCP clients can list tools. Also makes the selector discoverable to AI clients.
 fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
     let mut description = format!(
         "The device: the target machine id in this token's scope ({}).",
@@ -1237,7 +1242,7 @@ fn present_fleet_tools_list(response: &mut Value, scope_devices: &[String]) {
     if optional {
         description.push_str(" Optional here: it defaults to the only machine in scope.");
     } else {
-        description.push_str(" Required when this token reaches several machines: pass params.arguments.device on tools/list to choose the machine to list.");
+        description.push_str(" Required when this token reaches several machines: choose the target machine for the call.");
     }
     let Some(tools) = response
         .get_mut("result")

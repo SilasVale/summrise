@@ -2579,7 +2579,7 @@ async fn fleet_target_resolution_is_anti_oracle_200_minus_32602_with_real_audit_
 }
 
 #[tokio::test]
-async fn fleet_tools_list_selector_and_schema_for_multi_device_tokens() {
+async fn fleet_tools_list_default_and_selector_for_multi_device_tokens() {
     let net = Net::new();
     let owner = a_id();
     let peer = b_id();
@@ -2604,40 +2604,25 @@ async fn fleet_tools_list_selector_and_schema_for_multi_device_tokens() {
     );
     let _c = net.add_device(0xcc, view_with(&third, &[&owner, &peer, &third], 3, tokens));
 
-    // Multi-device tools/list without a selector: named 200 -32602, no dial.
-    let ambiguous = call_fleet(
+    // Standard MCP `tools/list` carries no machine selector. A multi-device token therefore
+    // defaults to the gateway's own catalogue when the gateway is in scope, else the first
+    // machine in scope. This token's scope is [peer, third] while the gateway is `owner`, so
+    // `peer` wins: one direct dial, never an ambiguous refusal.
+    let listed = call_fleet(
         net.backend(&owner),
         Some(net.target(&owner)),
         &token,
         &tools_list(80),
     )
     .await
-    .expect("named selector refusal");
-    assert_eq!(ambiguous["error"]["code"], -32602);
-    assert!(ambiguous["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("params.arguments.device on tools/list"));
-    assert!(
-        net.frames().is_empty(),
-        "no dial on a missing tools/list selector"
-    );
-
-    // `params.arguments.device` selects which catalogue to list; the device argument is stripped
-    // before the target and the catalogue is filtered to the token's tools plus the device schema.
-    let listed = call_fleet(
-        net.backend(&owner),
-        Some(net.target(&owner)),
-        &token,
-        &json!({"jsonrpc":"2.0","id":81,"method":"tools/list","params":{"arguments":{"device": third}}}),
-    )
-    .await
-    .expect("multi-device tools/list with selector");
+    .expect("multi-device tools/list default");
     assert_eq!(net.frames().len(), 1);
-    assert_eq!(net.frames()[0].to, third);
-    assert_eq!(
-        net.frames()[0].params["request"]["params"].get("arguments"),
-        Some(&json!({}))
+    assert_eq!(net.frames()[0].to, peer);
+    assert!(
+        net.frames()[0].params["request"]["params"]
+            .get("arguments")
+            .is_none(),
+        "no selector is forwarded when the request carried none"
     );
     let tools = listed["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools
@@ -2650,18 +2635,63 @@ async fn fleet_tools_list_selector_and_schema_for_multi_device_tokens() {
         "token allowlist applied (files.* matches both files tools)"
     );
     let schema = &tools[0]["inputSchema"];
-    assert_eq!(schema["type"], "object");
     assert_eq!(schema["properties"]["device"]["type"], "string");
     assert!(schema["properties"]["device"]["description"]
         .as_str()
         .unwrap()
-        .contains(&third));
+        .contains(&peer));
+    assert!(schema["properties"]["device"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("choose the target machine"));
     assert!(
         schema["required"]
             .as_array()
             .unwrap()
             .contains(&json!("device")),
-        "multi-device tools require the selector"
+        "multi-device tool calls still require the selector"
+    );
+
+    // `params.arguments.device` selects which catalogue to list; the device argument is stripped
+    // before the target and the catalogue is filtered to the token's tools plus the device schema.
+    let _listed = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &json!({"jsonrpc":"2.0","id":81,"method":"tools/list","params":{"arguments":{"device": third}}}),
+    )
+    .await
+    .expect("multi-device tools/list with selector");
+    assert_eq!(net.frames().len(), 2);
+    assert_eq!(net.frames()[1].to, third);
+    assert_eq!(
+        net.frames()[1].params["request"]["params"].get("arguments"),
+        Some(&json!({}))
+    );
+    let schema = &tools[0]["inputSchema"];
+    assert!(schema["properties"]["device"]["description"]
+        .as_str()
+        .unwrap()
+        .contains(&third));
+
+    // A multi-device `tools/call` still names its target; only `tools/list` has a default.
+    let ambiguous = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(810, "files.list", json!({})),
+    )
+    .await
+    .expect("named call-target refusal");
+    assert_eq!(ambiguous["error"]["code"], -32602);
+    assert!(ambiguous["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("on tools/call"));
+    assert_eq!(
+        net.frames().len(),
+        2,
+        "no dial on a missing tools/call target"
     );
 
     // `initialize` describes the selector, and a single-device token's schema makes device optional.
@@ -2677,7 +2707,44 @@ async fn fleet_tools_list_selector_and_schema_for_multi_device_tokens() {
         .as_str()
         .unwrap()
         .contains("params.arguments.device"));
-    assert!(net.frames().len() == 1, "initialize is local: no new dial");
+    assert!(init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("tools/list"));
+    assert!(net.frames().len() == 2, "initialize is local: no new dial");
+
+    // When the gateway's own device is in scope, it is the default catalogue: no dial at all.
+    let local_net = Net::new();
+    let local_tokens = vec![token_record(
+        &token,
+        &[&peer, &owner],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _la = local_net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, local_tokens.clone()),
+    );
+    let _lb = local_net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, local_tokens));
+    let listed = call_fleet(
+        local_net.backend(&owner),
+        Some(local_net.target(&owner)),
+        &token,
+        &tools_list(84),
+    )
+    .await
+    .expect("multi-device tools/list local default");
+    assert!(
+        local_net.frames().is_empty(),
+        "the gateway's own catalogue needs no mesh dial"
+    );
+    assert_eq!(
+        listed["result"]["tools"].as_array().unwrap().len(),
+        2,
+        "the local catalogue is filtered by the token allowlist"
+    );
 
     let net2 = Net::new();
     let tokens2 = vec![token_record(
