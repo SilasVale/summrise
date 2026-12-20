@@ -1,6 +1,32 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-20 v2.2.4 canary + acceptance closeout (current).** `v2.2.4` is the published
+> **2026-12-20 v2.2.5 F4 follow-up release (current).** `v2.2.5` is the published release and
+> live canary pointer: source `main` `f91b2778`, tag `v2.2.5`, GitHub release `490045951`
+> (prerelease, 22 assets, unsigned R1/D2), source CI `50625896164` (all 5 jobs, attempt 1; full
+> device 2384 passed/0 failed; monolith-ratchet ok; Windows lifecycle 5 passed/5 ignored then
+> SCM/installer-seed/one-time-token/unkeyed steps), installer run `50627996086` (success, attempt
+> 1), pointer `c18ab34d…` (602 B; rollback 2.2.4, 2.2.3 retained; `verify-release` 67 PASS/0 FAIL).
+> **F4 fixed:** standard MCP multi-machine `tools/list` without `arguments.device` now lists the
+> gateway's own catalogue when its device is in scope, else the first in-scope machine's;
+> `tools/call` still requires `device`, now advertised as an enum of in-scope ids. Live DSH-token
+> verification: 31 allowlisted core tools (38 is the unfiltered core profile) via raw MCP and
+> DSH's own `@modelcontextprotocol/client`; the DSH restart is scheduled after closeout. Hub (vm2)
+> 2.2.5 `role: node`; group `Local` 3/3; oracle target `100.85.163.159:49699` → `59679`; 9VH
+> upgraded 21:44:10 CST (PID 16616) and 84T 21:46:40 CST (PID 37648), both `versions\2.2.5`,
+> `previous=2.2.4`, data preserved (9VH 1042 files/291,239,042 B; 84T 1921 files/2,708,001,915 B),
+> desktop 5 processes in session 2, tasks baseline. F1 fixed in 2.2.4; F2 test hardening; **F3
+> open follow-up** (upgrade probe cannot copy `chrome-profile` Cookies while
+> `chrome-headless-shell.exe` runs; the 2.2.5 upgrades ran first-try with no browser engine
+> running); 84T broker retired, vm2 broker/relay + oracle STUN residual (S5.8 not met).
+> **Acceptance** unchanged from 19:20 CST: **accepted as canary, PARTIAL / WAIVED** (R-3 NOT RUN;
+> S5.2/R-5/R-1 waivers; topology residual); 2.2.5 is a targeted F4 follow-up, not a new acceptance
+> round. Cleanup: old version dirs (keep 2.2.3/2.2.4), 9VH legacy firewall rules, 84T
+> `E:\SummriseBroker`, pre-2.2.4 hub backup, then the pre-2.2.5 hub backup; 2.2.4/2.2.3 rollback
+> assets kept. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.5-release/EVIDENCE.md`
+> (`f4-tools-list.json`, `dsh-sdk-probe.json`, `windows/`, `verify-release.json`). The 2.2.4 and
+> earlier records below are retained as history.
+
+> **Prior state (2026-12-20, v2.2.4; retained as history).** `v2.2.4` is the published
 > release and live canary pointer: source `main` `956f05fd`, tag `v2.2.4`, GitHub release
 > `489899366` (prerelease, 22 assets, unsigned R1/D2), source CI `50605961290` (all 5 jobs,
 > attempt 1; full device 2384 passed/0 failed; Windows lifecycle 5 passed), installer run

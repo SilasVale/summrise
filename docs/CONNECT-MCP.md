@@ -1,9 +1,13 @@
 # Connecting an AI client
 
-> **2026-12-20 update (current canary `v2.2.4`; rollback `2.2.3`).** The hostless cutover was
-> executed on 2026-12-20 and the own fleet door is the hostless hub's
-> `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine list; `tools/list`
-> passes `arguments.device`). The current candidate **automates routine calls by default**:
+> **2026-12-20 update (current canary `v2.2.5`; rollback `2.2.4`; `2.2.3` also retained).** The
+> hostless cutover was executed on 2026-12-20 and the own fleet door is the hostless hub's
+> `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine list). **F4 fixed in
+> 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a multi-machine token
+> without `arguments.device` now lists the gateway's own catalogue when its device is in scope,
+> else the first in-scope machine's; `tools/call` still picks the target with `arguments.device`,
+> now advertised as an `enum` of in-scope machine ids. `params.arguments.device` on `tools/list`
+> still chooses another machine's catalogue. The current candidate **automates routine calls by default**:
 > `ask_tools` defaults to empty, so terminal/files/runs/browser calls execute without a per-call
 > approval card; token scope / `allow_destructive` remains the authorization gate, an
 > operator-configured `ask_tools` or `browser_actions=ask` still asks on the target local page
@@ -13,10 +17,10 @@
 > is an open follow-up; acceptance was executed on 2026-12-20 and operator-signed as **accepted
 > canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
-> `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. The hostless hub own door is
-> `http://127.0.0.1:7737/mcp/all` with a fleet token and explicit `device` (on `tools/list`
-> pass `arguments.device`; on `tools/call` pass `arguments.device` alongside the tool arguments).
-> The 2.2.1/2.2.3 records below are history where they differ.
+> `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
+> `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector.
+> 2.2.5 is a targeted F4 follow-up, not a new acceptance round. The 2.2.4 and earlier records
+> below are retained as history where they differ.
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release

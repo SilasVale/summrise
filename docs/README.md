@@ -5,18 +5,22 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-20 current state (v2.2.4).** `v2.2.4` is the published release and live canary
-> pointer (source `956f05fd`, tag `v2.2.4`, release `489899366`, source CI `50605961290`,
-> installer `50608250229`; pointer `c3dbe561…`, rollback **2.2.3**). The hub runs 2.2.4
-> `role: node`, group `Local` 3/3; 9VH/84T run 2.2.4 with `<install>\data` preserved; 84T's
-> local broker is retired and the vm2 broker/relay + oracle STUN remain residual (S5.8 not met).
-> F1 fixed/verified; F2 test hardening; F3 open follow-up (upgrade probe vs running browser
-> engine). Acceptance for `R-1`..`R-6` was executed and operator-signed at 19:20 CST:
-> **accepted as canary, PARTIAL / WAIVED — not a full PASS** (R-3 NOT RUN; waivers/known issues
-> in `REPORT.md`). Index rows below that say "2.2.1 canary", "2.2.3 current", "2.2.1 rollback"
-> or "hostless cutover not executed" describe earlier records; [RELEASE.md](RELEASE.md), the
-> status doc and `OPERATIONS.md` carry the current state. Acceptance report:
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`.
+> **2026-12-20 current state (v2.2.5).** `v2.2.5` is the published release and live canary
+> pointer (source `f91b2778`, tag `v2.2.5`, release `490045951`, source CI `50625896164`,
+> installer `50627996086`; pointer `c18ab34d…`, rollback **2.2.4**, 2.2.3 also retained). The hub
+> runs 2.2.5 `role: node`, group `Local` 3/3; 9VH/84T run 2.2.5 with `<install>\data` preserved;
+> 84T's local broker is retired and the vm2 broker/relay + oracle STUN remain residual (S5.8 not
+> met). **F4 fixed in 2.2.5:** standard MCP multi-machine `tools/list` without the non-standard
+> selector now returns a usable catalogue (the gateway's own when in scope, else the first
+> in-scope machine's), and `tools/call` keeps `device` as an enum of in-scope ids; the live DSH
+> token lists 31 allowlisted core tools through DSH's own SDK client. F1 fixed in 2.2.4; F2 test
+> hardening; F3 open follow-up (upgrade probe vs running browser engine). Acceptance for
+> `R-1`..`R-6` was executed and operator-signed at 19:20 CST: **accepted as canary, PARTIAL /
+> WAIVED — not a full PASS** (R-3 NOT RUN; waivers/known issues in `REPORT.md`); 2.2.5 is a
+> targeted follow-up, not a new acceptance round. Index rows below that say "2.2.1 canary",
+> "2.2.3 current", "2.2.1 rollback" or "hostless cutover not executed" describe earlier records;
+> [RELEASE.md](RELEASE.md), the status doc and `OPERATIONS.md` carry the current state.
+> Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`.
 
 ## Start here — current truth
 
@@ -58,7 +62,7 @@ with these documents, these documents win.
 | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) | The versioned wire shapes (`device/protocol`). |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |
-| [RELEASE.md](RELEASE.md) | Current release status: 2.2.1 canary published 2026-12-19 (release `489217009` / `https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, tag `v2.2.1` at `339c84de`; 22 assets, unsigned R1/D2, pointer advanced D3; vm2 in legacy host mode + 9VH/84T on 2.2.1; hostless cutover not executed; acceptance still PARTIAL / NOT RELEASABLE, R-1..R-6 NOT RUN) and the retained 2.2.0 canary record (release `487308970`, tag `v2.2.0` = `b4bf79e1`, mirror/pointer superseded); 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
+| [RELEASE.md](RELEASE.md) | Current release status: **2.2.5 canary** (tag `v2.2.5` = `f91b2778`, release `490045951`, pointer `c18ab34d…`, rollback 2.2.4; F4 fixed; 22 assets, unsigned R1/D2; hub/devices 2.2.5, group 3/3; acceptance remains accepted canary PARTIAL / WAIVED) plus the retained 2.2.4, 2.2.3 and earlier records; 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
 | [../examples/plugins/hello/README.md](../examples/plugins/hello/README.md) | The reference plugin. |
 | [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | Optional Kiln plugin example. |
 
