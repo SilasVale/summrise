@@ -532,10 +532,17 @@ jobs:
           if ($migratedMarker -ne 'migrated from ProgramData') { throw "the migrated marker bytes differ: $migratedMarker" }
           if (Test-Path -LiteralPath 'C:\ProgramData\Summrise') { throw 'the legacy ProgramData root survived the post-health migration cleanup' }
           $pointerPort = 'C:\ProgramData\SummriseHelper\device.port'
-          if (-not (Test-Path -LiteralPath $pointerPort -PathType Leaf)) { throw "the public helper pointer is missing: $pointerPort" }
+          $pointerDir = Split-Path -Parent $pointerPort
+          foreach ($pointer in @($pointerPort, (Join-Path $pointerDir 'helper.token'))) {
+            if (-not (Test-Path -LiteralPath $pointer -PathType Leaf)) { throw "the public helper pointer is missing: $pointer" }
+            $pointerSddl = (Get-Acl -LiteralPath $pointer).Sddl
+            if ($pointerSddl -notmatch ';;;BU\)') { throw "the public pointer $pointer is not BUILTIN\Users-readable (SDDL $pointerSddl)" }
+          }
+          $pointerText = (Get-Content -LiteralPath $pointerPort -Raw).Trim()
+          if ($pointerText -ne "$env:PORT") { throw "the public port pointer says $pointerText, expected $env:PORT" }
           $dataAcl = (& icacls.exe $dataRoot | Out-String)
           if ($dataAcl -match 'BUILTIN\\Users|Everyone|Authenticated Users') { throw "the data root ACL still grants non-admin access:`n$dataAcl" }
-          Write-Host "data layout: $dataRoot (state, layout marker, migrated workspace); legacy ProgramData removed; pointer $pointerPort; ACL protected"
+          Write-Host "data layout: $dataRoot (state, layout marker, migrated workspace); legacy ProgramData removed; pointers $pointerPort/helper.token user-readable (BUILTIN\Users in SDDL, port matches); data ACL protected"
           $desktopDir = 'C:\SummriseCI\desktop'
           $desktopExe = Join-Path $desktopDir 'SummriseDesktop.exe'
           $desktopAsar = Join-Path $desktopDir 'resources\app.asar'

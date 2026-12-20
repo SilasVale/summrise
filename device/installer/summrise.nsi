@@ -588,11 +588,18 @@ Section "Summrise runtime" SecRuntime
   ; **THE PUBLIC POINTER DIRECTORY HAS THE ONE NARROW ACL THE HELPER NEEDS.** `helper.token` and
   ; `device.port` are per-boot pointers for the logged-in helper/desktop (the durable data root
   ; `<install>\data` is SYSTEM/Administrators only). Pin the directory to SYSTEM/Administrators
-  ; full and BUILTIN\Users read+execute, removing inherited entries and applying it to existing
-  ; files, so a token is never world-readable or user-writable. This runs before any image is
-  ; replaced or the service is stopped: a failure leaves the running product untouched.
+  ; full and BUILTIN\Users read+execute, removing inherited entries, so a token is never
+  ; world-readable or user-writable. This runs before any image is replaced or the service is
+  ; stopped: a failure leaves the running product untouched.
+  ;
+  ; NEVER pass `/T` here. On files, `icacls /inheritance:r` removes the inherited ACEs and the
+  ; inheritable `(OI)(CI)` grants are not valid on leaf objects, leaving `device.port` and
+  ; `helper.token` with an EMPTY protected DACL (even SYSTEM is denied). The runtime rewrites
+  ; those files in place and Windows preserves the broken DACL. Instead pin the directory only;
+  ; the stale per-boot files are deleted after StopRuntime below, so the restarted device
+  ; creates fresh files that inherit the directory's pinned ACEs.
   CreateDirectory "$APPDATA\SummriseHelper"
-  nsExec::ExecToStack 'icacls.exe "$APPDATA\SummriseHelper" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r *S-1-5-32-545:(OI)(CI)(RX) /T /C'
+  nsExec::ExecToStack 'icacls.exe "$APPDATA\SummriseHelper" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r *S-1-5-32-545:(OI)(CI)(RX)'
   Pop $0
   Pop $1
   FileWrite $6 "pointer-acl: exit $0$\r$\n$1$\r$\n"
@@ -698,6 +705,12 @@ Section "Summrise runtime" SecRuntime
     ${EndIf}
     Abort
   ${EndIf}
+  ; **THE PER-BOOT POINTER FILES ARE RECREATED, NOT TRUNCATED IN PLACE.** Pin the directory above,
+  ; wait for the old runtime to stop, then delete the old `device.port`/`helper.token`; the new
+  ; device writes fresh files that inherit the pinned ACL. Rewriting existing files would keep
+  ; whatever DACL an older installer left on them.
+  Delete "$APPDATA\SummriseHelper\device.port"
+  Delete "$APPDATA\SummriseHelper\helper.token"
 
   ; The flat-layout images, replaced only once the supervisor is down.
   SetOutPath "$INSTDIR"

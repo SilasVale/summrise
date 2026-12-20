@@ -454,13 +454,29 @@ fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall()
         "*S-1-5-18:(OI)(CI)(F)",
         "*S-1-5-32-544:(OI)(CI)(F)",
         "*S-1-5-32-545:(OI)(CI)(RX)",
-        "/T /C",
     ] {
         assert!(
             acl_command.contains(part),
             "the pointer ACL names {part}: {acl_command}"
         );
     }
+    assert!(
+        !acl_command.contains("/T"),
+        "the pointer ACL pins only the directory; /T on files strips their DACL: {acl_command}"
+    );
+    let pointer_delete = NSI
+        .find("Delete \"$APPDATA\\SummriseHelper\\device.port\"")
+        .expect("the installer deletes the stale device pointer after stopping the runtime");
+    assert!(
+        stop < pointer_delete,
+        "the per-boot pointer files are deleted after StopRuntime, not while the old device runs: \
+         stop {stop}, delete {pointer_delete}"
+    );
+    assert!(
+        NSI[stop..pointer_delete].contains("Call StopRuntime")
+            && NSI[pointer_delete..].contains("Delete \"$APPDATA\\SummriseHelper\\helper.token\""),
+        "both per-boot pointer files are recreated from the pinned directory after the stop"
+    );
 
     // The install-service argv is the launcher's contract after NSIS substitution too.
     let install_service_body = install_service_line
