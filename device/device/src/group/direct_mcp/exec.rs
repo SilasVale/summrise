@@ -311,6 +311,16 @@ fn deadline_ms_for(call: &DirectCallParams) -> u64 {
     }
 }
 
+/// The absolute Unix-millisecond deadline a target-side [`CallControl`] observes.
+///
+/// [`deadline_ms_for`] returns the remaining execution budget in milliseconds, while
+/// `CallControl::deadline_passed` compares against absolute wall-clock milliseconds. Passing the
+/// budget itself made every direct call look already expired: `runs.exec` refused before its
+/// command started, and approval-gated calls could not reserve a TTL long enough to ask the page.
+fn call_control(now_ms: u64, budget_ms: u64) -> CallControl {
+    CallControl::new(now_ms.saturating_add(budget_ms))
+}
+
 /// The installed target hook handler: one `mcp.call` frame in, one JSON-RPC body or closed
 /// refusal out. `peer` is the authenticated mesh caller device id.
 /// Leave room for the mesh frame and hostless envelope around a target answer. An answer whose
@@ -597,7 +607,8 @@ impl DirectTarget {
         // close cancels the same call through a linked control (the first reason wins).
         let deadline_ms = deadline_ms_for(&parsed);
         let budget = Duration::from_millis(deadline_ms);
-        let control = CallControl::new(deadline_ms);
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let control = call_control(now_ms, deadline_ms);
         let bridge = external.map(|external| {
             let control = control.clone();
             BridgeGuard(tokio::spawn(async move {
@@ -1082,6 +1093,16 @@ mod tests {
             624_000,
             "a caller cannot extend a runs.* call past the class ceiling"
         );
+    }
+
+    #[test]
+    fn direct_call_control_deadline_is_absolute_unix_ms() {
+        let now_ms = 1_797_756_000_000u64;
+        let control = call_control(now_ms, 624_000);
+        assert_eq!(control.deadline_ms(), now_ms + 624_000);
+        assert!(!control.deadline_passed(now_ms));
+        assert!(!control.deadline_passed(now_ms + 623_999));
+        assert!(control.deadline_passed(now_ms + 624_000));
     }
 
     #[test]
