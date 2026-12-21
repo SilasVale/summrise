@@ -1,6 +1,29 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-21 v2.2.6 bug-fix release (current).** `v2.2.6` is the published release and live
+> **2026-12-21 v2.2.7 task-selection fix release (current).** `v2.2.7` is the published release
+> and live canary pointer: source `main` `0d148a2e` (fix `24a61cce` plus the 2.2.6 docs
+> closeout), tag `v2.2.7`, GitHub release `490839804` (prerelease, 22 assets, unsigned R1/D2),
+> source CI `50746120206` (all 5 jobs success, attempt 1), installer run `50747029030` (success,
+> attempt 1; Linux + Windows jobs; 22 assets), pointer `69beeb40…` (602 B; previous `8ae2b997…`;
+> rollback **2.2.6**, 2.2.5/2.2.4 also retained; `verify-release` 67 PASS/0 FAIL). **Task-selection
+> fix:** a newly started active AI task now takes over an auto-selected running task (the page
+> follows the operator's work-DSH task instead of the release automation's `runs.exec` auto task),
+> while an explicit task-picker pick is pinned in `summrise.local.task.pin` and kept while it
+> runs. Carries 2.2.6's 9 local-page fixes, the P0 follow fix and the P1 free window resize; no
+> MCP protocol/API/group-state/data change; no DSH restart needed. Hub (vm2) 2.2.7 `role: node`;
+> oracle target `100.85.163.159:38844` → `36193`; group `Local` 3/3; 9VH upgraded 2.2.6→2.2.7 at
+> 15:37–15:38 CST (1042 files/291,402,608 B) and 84T at 15:39–15:40 CST (1930 files/2,803,777,007
+> B), both `versions\2.2.7`, `previous=2.2.6`, helper registered, desktop 5 processes in session
+> 2, serving the selection-fix page (contains `summrise.local.task.pin`); 84T `host.facts` reports
+> 2.2.7. **F3 open follow-up** (upgrade probe vs running browser engine; these upgrades ran
+> without one); 84T broker retired, vm2 broker/relay + oracle STUN residual (S5.8 not met).
+> **Acceptance** unchanged from 19:20 CST: **accepted as canary, PARTIAL / WAIVED**; 2.2.7 is a
+> targeted bug-fix follow-up, not a new acceptance round. Pre-2.2.7 hub backup retained at
+> `/var/backups/summrise-pre-2.2.7-20261221T073606Z`. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
+
+> **Prior state (2026-12-21, v2.2.6; retained as history).** `v2.2.6` is the published release and live
 > canary pointer: source `main` `5bdee32a`, tag `v2.2.6`, GitHub release `490777679`
 > (prerelease, 22 assets, unsigned R1/D2), source CI `50737844829` (all 5 jobs success, attempt
 > 1; console-web real-browser gate included), installer run `50737844805` (success, attempt 1;
@@ -18,7 +41,7 @@
 > processes in session 2, serving the 10,725,750-byte page with the `rail-menu`/`ops-collapsed`
 > build. **F3 open follow-up** (upgrade probe vs running browser engine; these upgrades ran
 > without one); 84T broker retired, vm2 broker/relay + oracle STUN residual (S5.8 not met).
-> **Post-rollout selection fix on `main` (`24a61cce`, not in 2.2.6):** with two AI clients active
+> **Post-rollout selection fix (`24a61cce`, on main; shipped in 2.2.7, not in 2.2.6):** with two AI clients active
 > the page could keep the release automation's auto-selected running task instead of a newly
 > started task from the operator's work DSH; the fix follows a newly started task over an
 > auto-selected one and pins an explicit task-picker choice.

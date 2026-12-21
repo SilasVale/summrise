@@ -1,6 +1,34 @@
 # Release status
 
-> **2026-12-21 canary release — v2.2.6 (current).** `v2.2.6` is the published release and live
+> **2026-12-21 canary release — v2.2.7 (current).** `v2.2.7` is the published release and live
+> canary pointer: source `main` `0d148a2e436df0d9a67883bb8db48a34af1a10fa` (the task-selection fix
+> `24a61cce` plus the 2.2.6 docs closeout), annotated tag `v2.2.7`, GitHub release `490839804`
+> (`https://github.com/SilasVale/summrise/releases/tag/v2.2.7`, published `2026-12-21T07:35:38Z`,
+> prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50746120206` (all five jobs success,
+> attempt 1; console web with `gate:local` finished 14:57 CST, Windows lifecycle 15:13 CST) and
+> installer run `50747029030` (success, attempt 1; Linux job 14:56–15:03 CST, Windows job
+> 15:03–15:26 CST). The mirror `/installers/releases/v2.2.7/canary/` is installed and the pointer
+> is `2.2.7` (`69beeb40e1aaaa3c1164edd6fe34fe2c51af1f4db19194291761deb3dc148e7a`, 602 bytes;
+> previous `8ae2b997…`; rollback pointer/mirror **2.2.6**, with 2.2.5 and 2.2.4 also retained;
+> `verify-release` **67 PASS / 0 FAIL**). **Fix (AI-ops task selection):** a newly started task
+> now takes over an auto-selected running task, so a second AI client's task is followed instead
+> of staying on the release/automation auto task; an explicit task-picker choice is pinned
+> (`summrise.local.task.pin`) and kept while it runs. Carries the 9 local-page bug-sweep fixes,
+> the P0 follow fix and the P1 free window resize from 2.2.6. **No MCP protocol, API, group-state
+> or data-layout change** from 2.2.6; no DSH restart was needed. **F3 remains open** (upgrades ran
+> with no browser engine). **Rollout:** vm2 hub 2.2.7 `role: node` (oracle forward target
+> `100.85.163.159:38844` → `36193`); group `Local` 3/3; 9VH upgraded 2.2.6→2.2.7 at 15:37–15:38 CST
+> (data 1042 files/291,402,608 B), 84T at 15:39–15:40 CST (1930 files/2,803,777,007 B); both
+> `versions\2.2.7`, `previous=2.2.6`, helpers registered, desktop 5 processes in session 2, tasks
+> baseline, serving the selection-fix page build (contains `summrise.local.task.pin`).
+> **Acceptance:** unchanged from 19:20 CST — **accepted canary, PARTIAL / WAIVED**, not a full
+> R-1..R-6 PASS; R-3 NOT RUN; S5.2/R-5/R-1 waivers; topology residual; 2.2.7 is a targeted
+> bug-fix follow-up, not a new acceptance round. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`; diagnosis/fix evidence
+> `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`. Everything below is
+> retained history unless dated later.
+
+> **Prior state (2026-12-21, v2.2.6; retained as history).** `v2.2.6` is the published release and live
 > canary pointer: source `main` `5bdee32adcdbecd4ce84d2345b80e2189ed3b6bc`, annotated tag `v2.2.6`,
 > GitHub release `490777679` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.6`, published
 > `2026-12-21T06:25:57Z`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50737844829`
@@ -25,7 +53,7 @@
 > second AI's task started — 84T showed the 8-call `runs.exec: Run powershell.exe` automation
 > task while the operator's AI was driving `terminal.list`/terminal calls in a newer task.
 > `24a61cce` follows a newly started task over an auto-selected running task and pins an explicit
-> task-picker choice; it is not yet deployed to the canary devices. **Rollout:** vm2 hub 2.2.6 `role: node` (oracle forward
+> task-picker choice; it shipped in 2.2.7. **Rollout:** vm2 hub 2.2.6 `role: node` (oracle forward
 > target `100.85.163.159:59679` → `38844`); group `Local` 3/3; 9VH upgraded 2.2.5→2.2.6 on
 > 2026-12-21 at 14:27–14:28 CST (data 1042 files/291,336,201 B), 84T at 14:29–14:30 CST (1926
 > files/2,740,716,986 B); both `versions\2.2.6`, `previous=2.2.5`, helpers registered, desktop 5
@@ -113,8 +141,9 @@
 
 | Stream | State |
 |---|---|
-| **2.2.6 canary** (tag `v2.2.6` = `5bdee32adcdbecd4ce84d2345b80e2189ed3b6bc`) | **Published 2026-12-21 and current (prerelease, unsigned R1/D2); pointer, hub and both Windows canary devices updated.** Release `490777679`; source CI `50737844829`, installer run `50737844805`; 22 assets; pointer `8ae2b997…`; rollback 2.2.5; 9 local-page fixes. |
-| **2.2.5 canary** (tag `v2.2.5` = `f91b2778fde0bbec8e042f06254912da5b6db2bb`) | **Prior release; rollback target for 2.2.6 (published 2026-12-20; superseded by 2.2.6 at 14:25 CST on 2026-12-21).** Release `490045951`; source CI `50625896164`, installer run `50627996086`; 22 assets; pointer `2.2.5` (`c18ab34d…`, 602 bytes; rollback `2.2.4`; `2.2.3` also retained; `verify-release` 67 PASS / 0 FAIL); **F4 fixed** (standard MCP multi-machine `tools/list` default + in-scope `device` enum; live DSH token lists 31 allowlisted core tools through DSH's own SDK client); hub 2.2.5 `role: node`, group 3/3; 9VH `21:44:10`/84T `21:46:40` CST first-try Setup exit 0 with `versions\2.2.5`, `previous=2.2.4`, data preserved, desktop 5 processes session 2; F3 open; 84T broker retired, vm2 broker/relay + oracle STUN residual. Acceptance unchanged from 19:20 CST: **PARTIAL / WAIVED, not full R-1..R-6 PASS** (`acceptance-20261220/REPORT.md`). |
+| **2.2.7 canary** (tag `v2.2.7` = `0d148a2e436df0d9a67883bb8db48a34af1a10fa`) | **Published 2026-12-21 and current (prerelease, unsigned R1/D2); pointer, hub and both Windows canary devices updated.** Release `490839804`; source CI `50746120206`, installer run `50747029030`; 22 assets; pointer `69beeb40…`; rollback 2.2.6; task-selection fix `24a61cce`. |
+| **2.2.6 canary** (tag `v2.2.6` = `5bdee32adcdbecd4ce84d2345b80e2189ed3b6bc`) | **Prior release; rollback target for 2.2.7 (published 2026-12-21; superseded by 2.2.7 at 15:35 CST on 2026-12-21).** Release `490777679`; source CI `50737844829`, installer run `50737844805`; 22 assets; pointer `8ae2b997…`; rollback 2.2.5; 9 local-page fixes. |
+| **2.2.5 canary** (tag `v2.2.5` = `f91b2778fde0bbec8e042f06254912da5b6db2bb`) | **Older rollback retained alongside 2.2.6 (published 2026-12-20; superseded by 2.2.6 at 14:25 CST, then by 2.2.7 at 15:35 CST on 2026-12-21).** Release `490045951`; source CI `50625896164`, installer run `50627996086`; 22 assets; pointer `2.2.5` (`c18ab34d…`, 602 bytes; rollback `2.2.4`; `2.2.3` also retained; `verify-release` 67 PASS / 0 FAIL); **F4 fixed** (standard MCP multi-machine `tools/list` default + in-scope `device` enum; live DSH token lists 31 allowlisted core tools through DSH's own SDK client); hub 2.2.5 `role: node`, group 3/3; 9VH `21:44:10`/84T `21:46:40` CST first-try Setup exit 0 with `versions\2.2.5`, `previous=2.2.4`, data preserved, desktop 5 processes session 2; F3 open; 84T broker retired, vm2 broker/relay + oracle STUN residual. Acceptance unchanged from 19:20 CST: **PARTIAL / WAIVED, not full R-1..R-6 PASS** (`acceptance-20261220/REPORT.md`). |
 | **2.2.4 canary** (tag `v2.2.4` = `956f05fda716157348da00d598a7d202fe8b846f`) | **Older rollback retained alongside 2.2.5 (published 2026-12-20; superseded by 2.2.5 at 21:41 CST, then by 2.2.6 at 14:25 CST on 2026-12-21).** Release `489899366`; source CI `50605961290`, installer run `50608250229`; 22 assets; pointer `2.2.4` (`c3dbe561…`, 602 bytes; rollback 2.2.3; `verify-release` 67 PASS / 0 FAIL); hub 2.2.4 `role: node`, group 3/3; 9VH/84T Setup exit 0 with `versions\2.2.4`, `<install>\data` and ACLs preserved (F3 workaround documented); F1 fixed/verified, F2 hardened, F3 open follow-up; 84T broker retired, vm2 broker/relay + oracle STUN residual. **Accepted as canary 2026-12-20 19:20 CST — PARTIAL / WAIVED, not full R-1..R-6 PASS** (`acceptance-20261220/REPORT.md`). |
 | **2.2.3 canary** (tag `v2.2.3` = `8bb34136d5f189155583e4e939caf4c4f32615b8`) | **Prior release; older rollback retained alongside 2.2.4 (published 2026-12-20; superseded by 2.2.4 at 18:20 CST, then 2.2.5 at 21:41 CST).** Release `489790859`; source CI `50590405864`, installer run `50592567070`; 22 assets; pointer `2.2.3` (`3134f4cb…`, 602 bytes; rollback 2.2.1; `verify-release` 67 PASS / 0 FAIL); vm2 hub 2.2.3 `role: node`, group 3/3; 9VH/84T Setup exit 0 with `<install>\data`, fresh user-readable pointer files, data ACL SYSTEM/Administrators, 84T broker relocated to `E:\SummriseBroker` and legacy root removed. Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). |
 | **2.2.2 canary** (tag `v2.2.2` = `7c19c391`) | **Withdrawn and deleted 2026-12-20.** Published earlier on 2026-12-20 (`489729152`, 22 assets, installer `50582571702`; vm2/9VH upgraded), then a real 9VH Setup upgrade exposed the pointer-ACL regression: `icacls /T` + `/inheritance:r` left the two `ProgramData\SummriseHelper` pointer files with empty protected DACLs, unreadable even by SYSTEM. GitHub release and tag deleted at `07:17Z`, mirror removed; superseded by 2.2.3. Evidence kept at `/mnt/build/lanes24/lf-evidence/2.2.2-release/` and in git history. |
@@ -122,6 +151,53 @@
 | **2.2.0 canary** | **Published 2026-12-18 (prerelease, unsigned R1/D2); canary execution wrapped up ~14:40 CST.** Tag `v2.2.0` = `b4bf79e1`; GitHub release `487308970`; **22 assets** staged/verified byte-for-byte, unsigned by D2; mirror + update pointer advanced to 2.2.0 (D3) and verified. The vm2 hub was migrated to the 2.2.0 group host (CPH rows excluded via the D1/A allowlist), and 9VH/84T were upgraded, joined to group `Local`, and proven with a remote-MCP call on 84T (`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`). The full acceptance checklist is **not signed off**; the open items, 2 s-budget defect, new O8 (local page anti-framing/CSP/no-store headers missing), workarounds and closeout probes are in `docs/design/2026-12-17-local-first-status.md` §2.2.2 and `2.2.0-acceptance/canary-closeout.md`. At the close of the 2.2.0 canary, `main` was ahead of the tag only by the mirror-pointer origin-cap fix (`MAX_ORIGIN_BODY_BYTES = 512 MiB`), its regression test, the publication/canary record and the closeout docs; the canary pointer was later advanced to 2.2.1 (D3, 2026-12-19) and the 2.2.0 mirror/assets remain for rollback. |
 | **2.2.1 canary** (tag `v2.2.1` = `339c84de`; release commit; docs closeout follows on `main`) | **Published 2026-12-19 under explicit operator instruction (full release including pointer and devices; prerelease, unsigned R1/D2).** Source release commit `339c84de72b96672b225f8681e265ea492c5650a` (pushed to `main`); annotated tag `v2.2.1` moved to that SHA; GitHub release `489217009` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.1`, `2026-12-19T16:09:35Z`), installer run `50503721956`; **22 assets** staged/verified byte-for-byte; mirror `/installers/releases/v2.2.1/canary/` populated and canary pointer advanced to 2.2.1 (D3; `e4d354a015039ffaeb121c8293436c68d993af538d3a352f6102db990f65b049`, `602` bytes; previous 2.2.0 pointer `0f4b9231…`, 602 bytes); the 2.2.0 mirror/assets remain for rollback. **Scope:** 152 commits since `v2.2.0` — the hostless-group base merged at `5ef77ce9` (Slices 1–5 + M1–M8/O8/O9/O10; migration/cutover **not executed**) and the final UI/MCP direction (Task API, 38 core / 22 full-only / 4 internal tools, approvals, observation, pause/takeover/handback/end, Option D Chinese AI-operations page), plus CI/test fixes `472d781d`, `f6e2566e`, `1ebaf47a`, `d5324061`, `042cbb7e`, `339c84de` on top of functional final code `211a5973` and docs closeout `4256da66`. **Verification:** source-SHA CI run `50501261985` and the installer lane are the release gates; the local full gate at candidate HEAD `d4eef5d6` was 2717 passed / 0 failed / 1 ignored and was not rerun after it. **Deployment:** vm2 hub/broker/relay upgraded to 2.2.1 in legacy host mode (`https://console.saisi.online/health` reports `status: ok`, `version: 2.2.1`, `role: hub`, `scope: hub`, `devices: 5`; legacy group host endpoint serving, member presence `online:false` after 2.2.1 (see residuals); hub state 2.2.0→2.2.1); Windows canary devices 9VH and 84T updated from 2.2.0 to 2.2.1 (9VH applied 2.2.0→2.2.1 at 2026-12-19T16:11:10Z (baseline sha256 000714b7…, pid 13552); 84T applied at 2026-12-19T16:24:55Z (baseline sha256 000714b7…, pid 25056) after its first probe failed on the locked chrome-profile and the profile was moved aside before a restart; work.saisi.online HTTP 200). **Acceptance remains PARTIAL / NOT RELEASABLE** (`R-1`…`R-6` NOT RUN; hostless M1–M8/S5 and 2.2.0-era canary acceptance remain release/flag-day gates). See the 2.2.1 canary record below. |
 | **2.0.50** | Rollback window retained in the mirror and previous-version checks; the public update pointer now targets 2.2.5; the 2.2.4 and 2.2.3 mirrors/assets/tags remain as rollback (2.2.4 is the immediate rollback; 2.2.1 and earlier/2.2.2 assets were removed by the 2026-12-20 minimal-keep cleanup; history above). |
+
+### 2.2.7 canary record (2026-12-21)
+
+- **Release:** source `main` `0d148a2e436df0d9a67883bb8db48a34af1a10fa` (tag `v2.2.7`, containing
+  the selection fix `24a61cce` and the 2.2.6 docs closeout `0d148a2e`); release `490839804`
+  published `2026-12-21T07:35:38Z` (15:35:38 CST; prerelease, unsigned R1/D2, 22 assets); source CI
+  `50746120206` all five jobs success, attempt 1 (created 14:50 CST; console web 14:57 CST;
+  device core 15:12 CST; Windows lifecycle 15:13:59 CST); installer run `50747029030` success,
+  attempt 1 (Linux 15:03:22 CST; Windows 15:26:18 CST; artifact `17415989374`, 436,346,640 B).
+  The earlier CI run on `24a61cce` (`50745857265`) was cancelled by the docs-closeout push's
+  concurrency; the tagged commit is `0d148a2e` with the successful run above.
+- **Fix:** AI-ops task auto-follow (`24a61cce`): a newly started active task takes over an
+  auto-selected running task; an explicit task-picker pick is pinned in `summrise.local.task.pin`
+  and kept while it runs, then a fresh task takes over. Found after the 2.2.6 rollout: on 84T the
+  page showed the release automation's 8-call `runs.exec: Run powershell.exe` auto task
+  (`local-dsh-mcp`, started 14:30:47 CST) instead of the operator's newer `work-dsh-mcp`
+  `terminal.list` task (started 14:31:09 CST). Diagnosis and before/after task reads:
+  `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`. Tests: 4 files / 94
+  passed targeted; full page suite 196 files / 4696 passed / 2 expected fail; `gate:local` PASS
+  local/ai/access/remote/en; `scripts/build-web.sh --check` exit 0.
+- **Candidate/mirror/pointer/verify:** direct release downloads were not used; the installer
+  artifact `SummriseRelease-2.2.7-canary` id `17415989374` (436,346,640 B) was downloaded,
+  extracted and all 22 files verified against `SHA256SUMS` and the draft's GitHub sha256 digests
+  (`artifact-verified.log`, 22/22; `artifact-download.log`), then `finalize-steps.sh` ran
+  (`finalize.log`): `CANDIDATE_OK 22 assets (8 roles; signatures verified); pointer untouched`;
+  mirror installed 22 files under `/var/lib/summrise/releases/v2.2.7/canary/` (2.2.6/2.2.5/2.2.4
+  leaves retained); pointer `8ae2b997…` → `69beeb40…`; `verify-release` **67 PASS / 0 FAIL,
+  VERDICT=PASS** (mirror, pointer, 2.2.6 rollback assets, git tag, origin).
+- **Hub deploy (vm2):** hub binary SHA `70ff67e3…` (62,934,904 B) staged to
+  `/opt/summrise-hub/summrise-device-2.2.7`; backup `/var/backups/summrise-pre-2.2.7-20261221T073606Z`
+  retained; drop-in `70-group-host-2.2.7.conf`; health `2.2.7`, `role: node`, active; oracle
+  forward target `100.85.163.159:38844` → **`36193`**; fleet 3/3 online (`hub-stage.log`,
+  `hub-switch.log`, `hub-health-after-227.json`, `fleet-after-227.json`). Rollback: run
+  `/opt/summrise-hub/summrise-device-2.2.6` with `70-group-host-2.2.6.conf.before-2.2.7` (old
+  oracle target `38844`).
+- **Windows rollout:** `rollout227.py`; Setup SHA `a8bba66c…` matched on both; first `/S` attempt
+  each, no browser engine running; 9VH 15:37–15:38 CST (data 1042 files/291,402,608 B), 84T
+  15:39–15:40 CST (1930 files/2,803,777,007 B); both current 2.2.7, previous 2.2.6, helper
+  registered, desktop 5 processes in session 2, tasks baseline (`windows/*-227.json`,
+  `windows/rollout227-report.json`, `rollout.log`). Both serve the selection-fix page build
+  (`post-rollout-page-and-facts.json`: HTTP 200, 10,726,118-char content, `rail-menu`,
+  `ops-collapsed` and `summrise.local.task.pin` present; update current 2.2.7 / previous 2.2.6);
+  MCP `host.facts` on 84T returns `2.2.7` after the switch; no DSH restart was required.
+- **Evidence:** `/mnt/build/lanes24/lf-evidence/2.2.7-release/` (release, CI, artifact/draft,
+  mirror/pointer, verify, hub, rollout logs/JSON), `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/`
+  (diagnosis, fix logs, gate), `/mnt/build/lanes24/lf-evidence/2.2.6-release/EVIDENCE.md`
+  (carried-over page fixes).
 
 ### 2.2.6 canary record (2026-12-21)
 

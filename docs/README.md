@@ -5,18 +5,19 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-21 current state (v2.2.6).** `v2.2.6` is the published release and live canary
-> pointer (source `5bdee32a`, tag `v2.2.6`, release `490777679`, source CI `50737844829`,
-> installer `50737844805`; pointer `8ae2b997…`, rollback **2.2.5**, 2.2.4 and 2.2.3 also
-> retained). The hub runs 2.2.6 `role: node`, group `Local` 3/3; 9VH/84T run 2.2.6 with
-> `<install>\data` preserved and serve the new page build. **2.2.6 fixes 9 local-page bugs**
-> (follow race on narrow bursts, window re-clamp, caption overlap, long-title/sidebar wrapping,
-> narrow stage/Dock fit, task/account popover anchoring, `更多页面` menu collision, ops
-> collapse); no MCP protocol/API/data change. F4 fixed in 2.2.5 (standard MCP `tools/list` for
-> multi-machine tokens); F1 fixed in 2.2.4; F2 test hardening; F3 open follow-up (upgrade probe
-> vs running browser engine). Acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL
-> / WAIVED** (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.6 is a targeted bug-fix follow-up, not a
-> new acceptance round. Index rows below that say "2.2.1 canary", "2.2.3 current", "2.2.1
+> **2026-12-21 current state (v2.2.7).** `v2.2.7` is the published release and live canary
+> pointer (source `0d148a2e`, tag `v2.2.7`, release `490839804`, source CI `50746120206`,
+> installer `50747029030`; pointer `69beeb40…`, rollback **2.2.6**, 2.2.5 and 2.2.4 also
+> retained). The hub runs 2.2.7 `role: node`, group `Local` 3/3; 9VH/84T run 2.2.7 with
+> `<install>\data` preserved and serve the selection-fix page. **2.2.7 fixes AI-ops task
+> selection:** a newly started active task takes over an auto-selected running task (so a
+> second AI's task is followed rather than the previous auto task), while an explicit
+> task-picker choice is pinned (`summrise.local.task.pin`). It carries 2.2.6's 9 local-page
+> fixes plus P0 follow and P1 free window resize; no MCP protocol/API/data change. F4 fixed in
+> 2.2.5; F1 fixed in 2.2.4; F2 test hardening; F3 open follow-up (upgrade probe vs running
+> browser engine). Acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED**
+> (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.7 is a targeted bug-fix follow-up, not a new
+> acceptance round. Index rows below that say "2.2.1 canary", "2.2.3 current", "2.2.1
 > rollback" or "hostless cutover not executed" describe earlier records; [RELEASE.md](RELEASE.md),
 > the status doc and `OPERATIONS.md` carry the current state.
 > Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`.
@@ -61,7 +62,7 @@ with these documents, these documents win.
 | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) | The versioned wire shapes (`device/protocol`). |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |
-| [RELEASE.md](RELEASE.md) | Current release status: **2.2.6 canary** (tag `v2.2.6` = `5bdee32a`, release `490777679`, pointer `8ae2b997…`, rollback 2.2.5; 9 local-page fixes; 22 assets, unsigned R1/D2; hub/devices 2.2.6, group 3/3; acceptance remains accepted canary PARTIAL / WAIVED) plus the retained 2.2.4, 2.2.3 and earlier records; 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
+| [RELEASE.md](RELEASE.md) | Current release status: **2.2.7 canary** (tag `v2.2.7` = `0d148a2e`, release `490839804`, pointer `69beeb40…`, rollback 2.2.6; task-selection fix `24a61cce`; 22 assets, unsigned R1/D2; hub/devices 2.2.7, group 3/3; acceptance remains accepted canary PARTIAL / WAIVED) plus the retained 2.2.4, 2.2.3 and earlier records; 2.1.0 draft/tag deleted and the old 2.1.0 finalize/deploy procedures are in git history only. |
 | [../examples/plugins/hello/README.md](../examples/plugins/hello/README.md) | The reference plugin. |
 | [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | Optional Kiln plugin example. |
 

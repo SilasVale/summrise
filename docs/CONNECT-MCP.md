@@ -1,9 +1,10 @@
 # Connecting an AI client
 
-> **2026-12-21 update (current canary `v2.2.6`; rollback `2.2.5`; `2.2.4` and `2.2.3` also
+> **2026-12-21 update (current canary `v2.2.7`; rollback `2.2.6`; `2.2.5` and `2.2.4` also
 > retained).** The hostless cutover was executed on 2026-12-20 and the own fleet door is the
 > hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine list).
-> **2.2.6 changes only the local page; the MCP contract is unchanged from 2.2.5.** **F4 fixed in
+> **2.2.7 changes only the local page (AI-ops task selection); the MCP contract is unchanged
+> from 2.2.5.** **F4 fixed in
 > 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a multi-machine token
 > without `arguments.device` now lists the gateway's own catalogue when its device is in scope,
 > else the first in-scope machine's; `tools/call` still picks the target with `arguments.device`,
@@ -20,7 +21,7 @@
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
 > `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
 > `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector.
-> 2.2.5 fixed F4; 2.2.6 is a local-page bug-fix follow-up; neither is a new acceptance round.
+> 2.2.5 fixed F4; 2.2.6 and 2.2.7 are local-page bug-fix follow-ups; none is a new acceptance round.
 > The 2.2.4 and earlier records below are retained as history where they differ.
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code

@@ -4,32 +4,33 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-21 (v2.2.6 canary released; hostless cutover live; acceptance
-> unchanged).** `v2.2.6` is the published release and live canary pointer (source `5bdee32a`,
-> tag `v2.2.6`, release `490777679`, source CI `50737844829`, installer `50737844805`; pointer
-> `8ae2b997…`, 602 bytes; rollback **2.2.5**, with 2.2.4/2.2.3 retained; `verify-release` 67
-> PASS / 0 FAIL; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.6 as a hostless node:
-> `/health` answers `version: 2.2.6`, `role: node`; group `Local` is 3/3 online; the static
-> `summrise-hub` binary is 2.2.6. Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard
+> **Current state — 2026-12-21 (v2.2.7 task-selection fix canary released; hostless cutover live;
+> acceptance unchanged).** `v2.2.7` is the published release and live canary pointer (source
+> `0d148a2e`, tag `v2.2.7`, release `490839804`, source CI `50746120206`, installer `50747029030`;
+> pointer `69beeb40…`, 602 bytes; rollback **2.2.6**, with 2.2.5/2.2.4 retained; `verify-release`
+> 67 PASS / 0 FAIL; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.7 as a hostless node:
+> `/health` answers `version: 2.2.7`, `role: node`; group `Local` is 3/3 online; the static
+> `summrise-hub` binary is 2.2.7. Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard
 > `tools/list` needs no selector; `tools/call` passes `arguments.device`), the page bridge
 > `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
 > `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.6; data/ACL/console facts preserved and desktops
-> relaunched; both serve the new 10,725,750-byte page. 84T's local broker is retired (moved to
-> vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain required (attempt A
-> rolled back; **S5.8 not met**), accepted as residual; oracle target is
-> `100.85.163.159:38844`. `console.saisi.online` is static release-artifacts only
-> (`/installers/...`; `/` and `/health` return 404). **2.2.6 fixes 9 local-page bugs** (see
-> `docs/RELEASE.md` and `/mnt/build/lanes24/lf-evidence/bug-sweep-20261221/EVIDENCE.md`); no
-> MCP/API/group-state/data migration. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
-> **F3 open follow-up:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies
-> while the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched);
-> upgrade with the browser engine stopped and relaunch the desktop. Acceptance for `R-1`..`R-6`
-> was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary,
-> PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
-> visual/serial waived; topology and lossy rollback residuals accepted); 2.2.6 is a targeted
-> bug-fix follow-up, not a new acceptance round. Evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.6-release/EVIDENCE.md`,
+> `E:\Program Files\Summrise\data`) run 2.2.7; data/ACL/console facts preserved and desktops
+> relaunched; both serve the selection-fix page (`summrise.local.task.pin` present). 84T's local
+> broker is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN
+> forwarder remain required (attempt A rolled back; **S5.8 not met**), accepted as residual;
+> oracle target is `100.85.163.159:36193`. `console.saisi.online` is static release-artifacts only
+> (`/installers/...`; `/` and `/health` return 404). **2.2.7 fixes AI-ops task selection:** a newly
+> started active task takes over an auto-selected running task, while an explicit task-picker
+> choice is pinned in `summrise.local.task.pin`; it carries 2.2.6's 9 local-page fixes plus P0/P1.
+> No MCP/API/group-state/data migration. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
+> **F3 open follow-up:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while
+> the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade
+> with the browser engine stopped and relaunch the desktop. Acceptance for `R-1`..`R-6` was executed
+> on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary, PARTIAL / WAIVED,
+> not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1 visual/serial waived;
+> topology and lossy rollback residuals accepted); 2.2.7 is a targeted bug-fix follow-up, not a
+> new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`. Sections below dated earlier
 > describe prior records and remain as history.
 
