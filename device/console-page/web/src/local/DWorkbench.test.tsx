@@ -28,6 +28,10 @@ function reply(status: number, body: unknown, statusText = ""): Response {
   } as unknown as Response;
 }
 
+function domRect(left: number, top: number, width: number, height: number): DOMRect {
+  return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect;
+}
+
 /** The board-1 fixture: 5-step task, 2 done + 1 running + 1 waiting approval + 1 pending. */
 function demoFixture(now: number) {
   const task = {
@@ -665,6 +669,60 @@ describe("Option D workbench on the local page", () => {
     await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')?.getAttribute("data-lf-win-maximized")).toBe("true"), { timeout: 4_000 });
     fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-max="true"]')!);
     await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')?.getAttribute("data-lf-win-maximized")).toBe("false"), { timeout: 4_000 });
+  });
+
+  it("resizes windows from edges and corners, clamps them, drags the resized box and keeps it across maximize", async () => {
+    seed();
+    mountDemo();
+    await waitForApproval();
+    await live();
+    const browserWin = () => document.querySelector('[data-lf-window="browser"]') as HTMLElement;
+    const stage = document.querySelector("[data-lf-stage-surface]") as HTMLElement;
+    Object.defineProperty(stage, "getBoundingClientRect", { configurable: true, value: () => domRect(0, 0, 1000, 700) });
+    Object.defineProperty(browserWin(), "getBoundingClientRect", { configurable: true, value: () => domRect(200, 100, 600, 400) });
+    const handle = (edge: string) => browserWin().querySelector(`[data-lf-win-resize="${edge}"]`) as HTMLElement;
+    const dragHandle = (edge: string, fromX: number, fromY: number, toX: number, toY: number, pointerId: number) => {
+      const el = handle(edge);
+      fireEvent.pointerDown(el, { button: 0, pointerId, clientX: fromX, clientY: fromY });
+      fireEvent.pointerMove(el, { pointerId, clientX: toX, clientY: toY });
+      fireEvent.pointerUp(el, { pointerId, clientX: toX, clientY: toY });
+    };
+    expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(8);
+    expect(browserWin().getAttribute("data-lf-win-box")).toBeNull();
+
+    // SE grows from the CSS default; the box becomes explicit and the drag offset normalizes.
+    dragHandle("se", 800, 500, 900, 550, 11);
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("200,100,700,450"), { timeout: 4_000 });
+    expect(browserWin().getAttribute("data-lf-win-offset")).toBe("0,0");
+
+    // NW moves the origin and shrinks width/height with the opposite edges fixed.
+    dragHandle("nw", 200, 100, 260, 130, 12);
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("260,130,640,420"), { timeout: 4_000 });
+
+    // SE past the opposite corner stops at the 240x160 minimum.
+    dragHandle("se", 900, 550, 0, 0, 13);
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("260,130,240,160"), { timeout: 4_000 });
+
+    // SE past the stage edge stops at the stage bounds.
+    dragHandle("se", 500, 290, 3000, 3000, 14);
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("260,130,740,570"), { timeout: 4_000 });
+
+    // A resized window drags as a box (no anchored-size snap-back or offset).
+    const bar = browserWin().querySelector('[data-lf-win-drag="true"]') as HTMLElement;
+    fireEvent.pointerDown(bar, { button: 0, pointerId: 15, clientX: 400, clientY: 160 });
+    fireEvent.pointerMove(bar, { pointerId: 15, clientX: 350, clientY: 140 });
+    fireEvent.pointerUp(bar, { pointerId: 15, clientX: 350, clientY: 140 });
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570"), { timeout: 4_000 });
+
+    // Maximize removes the handles and fills the stage; restore keeps the resized box.
+    fireEvent.click(browserWin().querySelector('[data-lf-win-max="true"]')!);
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-maximized")).toBe("true"), { timeout: 4_000 });
+    expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(0);
+    expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570");
+    fireEvent.click(browserWin().querySelector('[data-lf-win-max="true"]')!);
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-maximized")).toBe("false"), { timeout: 4_000 });
+    expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570");
+    expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(8);
   });
 
   it("opens Mission Control with Alt+M and toggles follow/window focus from the stage tabs", async () => {

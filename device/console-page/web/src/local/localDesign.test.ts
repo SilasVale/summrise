@@ -132,10 +132,15 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(dCss).toMatch(/\.app \.winbar\{cursor:grab; user-select:none; touch-action:none/);
     expect(dCss).toMatch(/\.app \.wbtn\{appearance:none/);
     expect(dCss).toMatch(/\.app \.win\.is-maxed\{[^}]*transform:none !important/);
+    expect(dCss).toMatch(/\.app \.win-resize\{position:absolute; z-index:20; background:transparent; touch-action:none\}/);
+    expect(dCss).toMatch(/\.app \.win-resize-se\{right:0; bottom:0; width:14px; height:14px; cursor:nwse-resize\}/);
+    expect(dCss).toMatch(/\.app \.win\.is-resizing\{transition:none; user-select:none\}/);
     expect(component).toContain("data-lf-win-drag");
     expect(component).toContain("data-lf-win-close");
     expect(component).toContain("data-lf-win-min");
     expect(component).toContain("data-lf-win-max");
+    expect(component).toContain("data-lf-win-resize");
+    expect(component).toContain("data-lf-win-box");
     expect(dCss).toMatch(/\.app \.dock\{[^}]*left:50%; bottom:16px/);
     expect(dCss).toMatch(/\.app \.dicon\.browser\{background:linear-gradient\(160deg,#4a4d55,#121318\)\}/);
     // Stage is neutral silver glass (no blue/purple gradient).

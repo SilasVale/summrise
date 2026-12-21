@@ -1334,6 +1334,29 @@ function desktopWindowOfKind(kind: string): AiWindowKind | null {
 }
 
 type DFrameOffset = { x: number; y: number };
+type DFrameBox = { x: number; y: number; w: number; h: number };
+type DResizeEdge = "n" | "e" | "s" | "w" | "ne" | "nw" | "se" | "sw";
+
+const D_WINDOW_MIN_W = 240;
+const D_WINDOW_MIN_H = 160;
+const D_RESIZE_EDGES: readonly DResizeEdge[] = ["n", "e", "s", "w", "ne", "nw", "se", "sw"];
+
+function dClamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/** Stage coordinates are the stage's padding box (absolute children use it as their containing
+ * block). In a real browser clientWidth/Left exclude the 1px frame; jsdom has no layout, so fall
+ * back to the measured rect there. */
+function dStageMetrics(stage: HTMLElement, rect: DOMRect): { left: number; top: number; width: number; height: number } {
+  const measured = stage.clientWidth > 0 && stage.clientHeight > 0;
+  return {
+    left: rect.left + (measured ? stage.clientLeft : 0),
+    top: rect.top + (measured ? stage.clientTop : 0),
+    width: measured ? stage.clientWidth : Math.round(rect.width),
+    height: measured ? stage.clientHeight : Math.round(rect.height)
+  };
+}
 
 type DWindowFrameProps = {
   kind: AiWindowKind;
@@ -1344,19 +1367,24 @@ type DWindowFrameProps = {
   active: boolean;
   maximized: boolean;
   offset: DFrameOffset;
+  box: DFrameBox | null;
   zIndex: number;
   onFocus: (kind: AiWindowKind) => void;
   onClose: (kind: AiWindowKind) => void;
   onMinimize: (kind: AiWindowKind) => void;
   onToggleMaximize: (kind: AiWindowKind) => void;
   onOffset: (kind: AiWindowKind, offset: DFrameOffset) => void;
+  onBox: (kind: AiWindowKind, box: DFrameBox) => void;
   children: ReactNode;
 };
 
 /**
  * One real desktop window: a title bar that moves the window with the pointer (clamped to the
- * stage), working close/minimize/maximize controls, focus and z-order. It is not a static mock:
- * a window appears only when the task or an explicitly opened local tool actually runs it.
+ * stage), 8 edge/corner handles that resize it freely within the stage, close/minimize/maximize
+ * controls, focus and z-order. Unresized windows keep their CSS placement and drag offset; the
+ * first resize or a drag after it uses an explicit stage box so right/bottom-anchored defaults
+ * cannot shift when their size changes. It is not a static mock: a window appears only when the
+ * task or an explicitly opened local tool actually runs it.
  */
 function DWindowFrame(props: DWindowFrameProps) {
   const drag = useRef<{
@@ -1371,8 +1399,24 @@ function DWindowFrame(props: DWindowFrameProps) {
     baseTop: number;
     width: number;
     height: number;
+    box: DFrameBox | null;
+  } | null>(null);
+  const resize = useRef<{
+    pointerId: number;
+    edge: DResizeEdge;
+    startX: number;
+    startY: number;
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    stageW: number;
+    stageH: number;
+    minW: number;
+    minH: number;
   } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [resizing, setResizing] = useState(false);
   const pointerIdOf = (event: ReactPointerEvent<HTMLDivElement>): number => event.pointerId ?? 0;
   const onBarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (props.maximized || event.button !== 0) return;
@@ -1381,21 +1425,40 @@ function DWindowFrame(props: DWindowFrameProps) {
     const win = event.currentTarget.closest(".win") as HTMLElement | null;
     const stage = event.currentTarget.closest(".stage") as HTMLElement | null;
     if (win === null || stage === null) return;
-    const winRect = win.getBoundingClientRect();
     const stageRect = stage.getBoundingClientRect();
-    drag.current = {
-      pointerId: pointerIdOf(event),
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: props.offset.x,
-      originY: props.offset.y,
-      stageW: stageRect.width,
-      stageH: stageRect.height,
-      baseLeft: winRect.left - stageRect.left - props.offset.x,
-      baseTop: winRect.top - stageRect.top - props.offset.y,
-      width: winRect.width,
-      height: winRect.height
-    };
+    if (props.box !== null) {
+      const metrics = dStageMetrics(stage, stageRect);
+      drag.current = {
+        pointerId: pointerIdOf(event),
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: 0,
+        originY: 0,
+        stageW: metrics.width,
+        stageH: metrics.height,
+        baseLeft: 0,
+        baseTop: 0,
+        width: props.box.w,
+        height: props.box.h,
+        box: props.box
+      };
+    } else {
+      const winRect = win.getBoundingClientRect();
+      drag.current = {
+        pointerId: pointerIdOf(event),
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: props.offset.x,
+        originY: props.offset.y,
+        stageW: stageRect.width,
+        stageH: stageRect.height,
+        baseLeft: winRect.left - stageRect.left - props.offset.x,
+        baseTop: winRect.top - stageRect.top - props.offset.y,
+        width: winRect.width,
+        height: winRect.height,
+        box: null
+      };
+    }
     try {
       event.currentTarget.setPointerCapture(pointerIdOf(event));
     } catch {
@@ -1409,6 +1472,14 @@ function DWindowFrame(props: DWindowFrameProps) {
   const onBarPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (current === null || pointerIdOf(event) !== current.pointerId) return;
+    if (current.box !== null) {
+      const dx = Math.round(event.clientX - current.startX);
+      const dy = Math.round(event.clientY - current.startY);
+      const x = current.stageW > 0 ? dClamp(current.box.x + dx, 0, current.stageW - current.box.w) : current.box.x + dx;
+      const y = current.stageH > 0 ? dClamp(current.box.y + dy, 0, current.stageH - current.box.h) : current.box.y + dy;
+      props.onBox(props.kind, { ...current.box, x, y });
+      return;
+    }
     let x = current.originX + (event.clientX - current.startX);
     let y = current.originY + (event.clientY - current.startY);
     if (current.stageW > 0 && current.width > 0) {
@@ -1434,17 +1505,120 @@ function DWindowFrame(props: DWindowFrameProps) {
       /* ignore */
     }
   };
+  const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>, edge: DResizeEdge) => {
+    if (props.maximized || event.button !== 0) return;
+    const win = event.currentTarget.closest(".win") as HTMLElement | null;
+    const stage = event.currentTarget.closest(".stage") as HTMLElement | null;
+    if (win === null || stage === null) return;
+    const stageRect = stage.getBoundingClientRect();
+    const metrics = dStageMetrics(stage, stageRect);
+    const stageW = metrics.width;
+    const stageH = metrics.height;
+    const minW = Math.min(D_WINDOW_MIN_W, stageW);
+    const minH = Math.min(D_WINDOW_MIN_H, stageH);
+    let left: number;
+    let top: number;
+    let right: number;
+    let bottom: number;
+    if (props.box !== null) {
+      left = props.box.x;
+      top = props.box.y;
+      right = props.box.x + props.box.w;
+      bottom = props.box.y + props.box.h;
+    } else {
+      const winRect = win.getBoundingClientRect();
+      left = Math.round(winRect.left - metrics.left);
+      top = Math.round(winRect.top - metrics.top);
+      right = left + Math.round(winRect.width);
+      bottom = top + Math.round(winRect.height);
+    }
+    if (stageW > 0) {
+      left = dClamp(left, 0, Math.max(0, stageW - minW));
+      right = dClamp(right, left + minW, stageW);
+    }
+    if (stageH > 0) {
+      top = dClamp(top, 0, Math.max(0, stageH - minH));
+      bottom = dClamp(bottom, top + minH, stageH);
+    }
+    resize.current = {
+      pointerId: pointerIdOf(event),
+      edge,
+      startX: event.clientX,
+      startY: event.clientY,
+      left,
+      top,
+      right,
+      bottom,
+      stageW,
+      stageH,
+      minW,
+      minH
+    };
+    try {
+      event.currentTarget.setPointerCapture(pointerIdOf(event));
+    } catch {
+      /* jsdom/older browsers may not implement pointer capture */
+    }
+    // Promote the window to an explicit stage box before moving it, so its anchored default
+    // (terminal: right/bottom) cannot make the opposite edge jump as the size changes.
+    props.onBox(props.kind, { x: left, y: top, w: right - left, h: bottom - top });
+    setResizing(true);
+    event.stopPropagation();
+    props.onFocus(props.kind);
+    event.preventDefault();
+  };
+  const onResizePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = resize.current;
+    if (current === null || pointerIdOf(event) !== current.pointerId) return;
+    const dx = Math.round(event.clientX - current.startX);
+    const dy = Math.round(event.clientY - current.startY);
+    let { left, top, right, bottom } = current;
+    if (current.edge.includes("w")) left = dClamp(current.left + dx, 0, current.right - current.minW);
+    if (current.edge.includes("e")) right = dClamp(current.right + dx, current.left + current.minW, current.stageW);
+    if (current.edge.includes("n")) top = dClamp(current.top + dy, 0, current.bottom - current.minH);
+    if (current.edge.includes("s")) bottom = dClamp(current.bottom + dy, current.top + current.minH, current.stageH);
+    props.onBox(props.kind, { x: left, y: top, w: right - left, h: bottom - top });
+  };
+  const endResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = resize.current;
+    if (current === null || pointerIdOf(event) !== current.pointerId) return;
+    resize.current = null;
+    setResizing(false);
+    try {
+      event.currentTarget.releasePointerCapture(pointerIdOf(event));
+    } catch {
+      /* ignore */
+    }
+  };
+  const boxStyle = props.box !== null
+    ? {
+        left: props.box.x,
+        top: props.box.y,
+        width: props.box.w,
+        height: props.box.h,
+        right: "auto",
+        bottom: "auto",
+        minWidth: 0,
+        minHeight: 0,
+        maxWidth: "none",
+        maxHeight: "none",
+        transform: "none"
+      }
+    : null;
   return (
     <div
-      className={`win ${props.kind}-win${props.active ? " focus-win is-active" : ""}${props.maximized ? " is-maxed" : ""}${dragging ? " is-dragging" : ""}`}
+      className={`win ${props.kind}-win${props.active ? " focus-win is-active" : ""}${props.maximized ? " is-maxed" : ""}${dragging ? " is-dragging" : ""}${resizing ? " is-resizing" : ""}`}
       data-lf-window={props.kind}
       data-lf-win-active={props.active ? "true" : "false"}
       data-lf-win-maximized={props.maximized ? "true" : "false"}
       data-lf-win-offset={`${props.offset.x},${props.offset.y}`}
+      data-lf-win-box={props.box !== null ? `${props.box.x},${props.box.y},${props.box.w},${props.box.h}` : undefined}
       data-lf-readonly={props.readOnly ? "true" : "false"}
       role="group"
       aria-label={props.ariaLabel}
-      style={{ transform: `translate(${props.offset.x}px, ${props.offset.y}px)`, zIndex: props.zIndex }}
+      style={props.box !== null && boxStyle !== null
+        ? { ...boxStyle, zIndex: props.zIndex }
+        : { transform: `translate(${props.offset.x}px, ${props.offset.y}px)`, zIndex: props.zIndex }}
       onPointerDown={() => {
         if (!props.active) props.onFocus(props.kind);
       }}
@@ -1509,6 +1683,18 @@ function DWindowFrame(props: DWindowFrameProps) {
         </div>
       </div>
       {props.children}
+      {!props.maximized && D_RESIZE_EDGES.map((edge) => (
+        <div
+          key={edge}
+          className={`win-resize win-resize-${edge}`}
+          data-lf-win-resize={edge}
+          aria-hidden="true"
+          onPointerDown={(event) => onResizePointerDown(event, edge)}
+          onPointerMove={onResizePointerMove}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+        />
+      ))}
     </div>
   );
 }
@@ -1579,6 +1765,7 @@ function DStage(props: DWorkbenchProps) {
 
   const taskId = task?.id ?? null;
   const [offsets, setOffsets] = useState<Record<string, DFrameOffset>>({});
+  const [boxes, setBoxes] = useState<Record<string, DFrameBox>>({});
   const [zOrder, setZOrder] = useState<AiWindowKind[]>([]);
   const [closedAi, setClosedAi] = useState<Set<AiWindowKind>>(() => new Set());
   const [minimizedAi, setMinimizedAi] = useState<Set<AiWindowKind>>(() => new Set());
@@ -1592,6 +1779,7 @@ function DStage(props: DWorkbenchProps) {
     if (lastTaskId.current === taskId) return;
     lastTaskId.current = taskId;
     setOffsets({});
+    setBoxes({});
     setZOrder([]);
     setClosedAi(new Set());
     setMinimizedAi(new Set());
@@ -1727,12 +1915,17 @@ function DStage(props: DWorkbenchProps) {
   const setWindowOffset = (kind: AiWindowKind, offset: DFrameOffset) => {
     setOffsets((previous) => ({ ...previous, [kind]: offset }));
   };
+  const setWindowBox = (kind: AiWindowKind, box: DFrameBox) => {
+    setBoxes((previous) => ({ ...previous, [kind]: box }));
+    setOffsets((previous) => (previous[kind]?.x === 0 && previous[kind]?.y === 0 ? previous : { ...previous, [kind]: { x: 0, y: 0 } }));
+  };
   const zIndexFor = (kind: AiWindowKind): number => {
     if (active === kind) return 30;
     const rank = orderedVisible.indexOf(kind);
     return 10 + (rank < 0 ? 0 : rank);
   };
   const offsetFor = (kind: AiWindowKind): DFrameOffset => offsets[kind] ?? { x: 0, y: 0 };
+  const boxFor = (kind: AiWindowKind): DFrameBox | null => boxes[kind] ?? null;
   const isMaximized = (kind: AiWindowKind): boolean => maximized === kind;
 
   const pendingApprovals = props.pendingApprovals;
@@ -2001,12 +2194,14 @@ function DStage(props: DWorkbenchProps) {
         active={active === kind}
         maximized={isMaximized(kind)}
         offset={offsetFor(kind)}
+        box={boxFor(kind)}
         zIndex={zIndexFor(kind)}
         onFocus={activate}
         onClose={closeWindow}
         onMinimize={minimizeWindow}
         onToggleMaximize={toggleMaximize}
         onOffset={setWindowOffset}
+        onBox={setWindowBox}
       >
         {children}
       </DWindowFrame>

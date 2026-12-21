@@ -1317,6 +1317,82 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     });
     await waitFor(pinnedToLatest, { label: 'desktop bottom restored' });
 
+    // 13) Free window resize: 8 edge/corner handles resize inside the stage/minimum, the box
+    // drags without snapping back, maximize removes the handles and restore keeps the box.
+    const resizeStage = await boxOf('[data-lf-stage-surface]');
+    const resizeRight = resizeStage.x + resizeStage.width;
+    const resizeBottom = resizeStage.y + resizeStage.height;
+    const readTerminalBox = async () => {
+      const loc = page.locator(terminalSel);
+      const attr = await loc.getAttribute('data-lf-win-box');
+      const box = await loc.boundingBox();
+      assert(box !== null, 'terminal window bounding box');
+      return { attr, box };
+    };
+    const handleCenter = async (edge) => {
+      const box = await page.locator(`${terminalSel} [data-lf-win-resize="${edge}"]`).boundingBox();
+      assert(box !== null, `terminal ${edge} resize handle`);
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const dragHandle = async (edge, toX, toY) => {
+      const from = await handleCenter(edge);
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(toX, toY, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(180);
+    };
+    const termBefore = await readTerminalBox();
+    assert(termBefore.attr === null, 'task-auto terminal starts on its CSS placement');
+    assertEqual(await page.locator(`${terminalSel} [data-lf-win-resize]`).count(), 8, 'eight resize handles');
+    const seStart = await handleCenter('se');
+    await dragHandle('se', seStart.x + 20, seStart.y + 60);
+    const termGrown = await readTerminalBox();
+    assert(termGrown.attr !== null, 'resizing promotes the terminal to an explicit stage box');
+    assert(Math.abs(termGrown.box.x - termBefore.box.x) <= 2 && Math.abs(termGrown.box.y - termBefore.box.y) <= 2, `SE resize keeps origin: ${JSON.stringify({ termBefore, termGrown })}`);
+    assert(Math.abs(termGrown.box.width - termBefore.box.width - 20) <= 3 && Math.abs(termGrown.box.height - termBefore.box.height - 60) <= 3, `SE resize changes size: ${JSON.stringify({ termBefore, termGrown })}`);
+    assertEqual(await page.locator(terminalSel).getAttribute('data-lf-win-offset'), '0,0', 'explicit box clears the drag offset');
+    // SE shrunk past the NW corner stops at 240x160.
+    await dragHandle('se', resizeStage.x + 40, resizeStage.y + 40);
+    const termMin = await readTerminalBox();
+    assert(Math.abs(termMin.box.width - 240) <= 2 && Math.abs(termMin.box.height - 160) <= 2, `minimum 240x160: ${JSON.stringify(termMin.box)}`);
+    assert(Math.abs(termMin.box.x - termGrown.box.x) <= 2 && Math.abs(termMin.box.y - termGrown.box.y) <= 2, 'SE minimum keeps the origin');
+    // SE grown past the stage edge stops inside the stage.
+    await dragHandle('se', resizeRight - 2, resizeBottom - 2);
+    const termMax = await readTerminalBox();
+    assert(termMax.box.x + termMax.box.width <= resizeRight + 1 && termMax.box.y + termMax.box.height <= resizeBottom + 1, `stage clamps SE growth: ${JSON.stringify({ termMax, resizeStage })}`);
+    assert(termMax.box.width > 300 && termMax.box.height > 400, `SE growth actually grows to the edge: ${JSON.stringify(termMax.box)}`);
+    // A resized window drags as an explicit box and keeps its size.
+    const barBox = await page.locator(`${terminalSel} [data-lf-win-drag="true"]`).boundingBox();
+    assert(barBox !== null, 'terminal titlebar');
+    await page.mouse.move(barBox.x + barBox.width / 2, barBox.y + barBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(barBox.x + barBox.width / 2 - 80, barBox.y + barBox.height / 2 - 40, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+    const termMoved = await readTerminalBox();
+    assert(Math.abs(termMoved.box.x - (termMax.box.x - 80)) <= 3 && Math.abs(termMoved.box.y - (termMax.box.y - 40)) <= 3, `resized box drags: ${JSON.stringify({ termMax, termMoved })}`);
+    assert(Math.abs(termMoved.box.width - termMax.box.width) <= 2 && Math.abs(termMoved.box.height - termMax.box.height) <= 2, 'dragging the resized box does not change its size');
+    // Maximize fills the stage and removes the handles; restore returns the resized box.
+    await page.locator(`${terminalSel} [data-lf-win-max="true"]`).click();
+    await waitFor(() => page.evaluate((selector) => document.querySelector(selector)?.getAttribute('data-lf-win-maximized') === 'true', terminalSel), { label: 'resized terminal maximizes' });
+    const maxedBox = await boxOf(terminalSel);
+    assert(Math.abs(maxedBox.x - resizeStage.x) <= 2 && Math.abs(maxedBox.y - resizeStage.y) <= 2 && Math.abs(maxedBox.width - resizeStage.width) <= 2 && Math.abs(maxedBox.height - resizeStage.height) <= 2, `maximized terminal fills the stage: ${JSON.stringify({ maxedBox, resizeStage })}`);
+    assertEqual(await page.locator(`${terminalSel} [data-lf-win-resize]`).count(), 0, 'maximized window has no resize handles');
+    await page.mouse.move(4, 4);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'desktop-resized-maximized-1600x896.png') });
+    await page.locator(`${terminalSel} [data-lf-win-max="true"]`).click();
+    await waitFor(() => page.evaluate((selector) => document.querySelector(selector)?.getAttribute('data-lf-win-maximized') === 'false', terminalSel), { label: 'resized terminal restores' });
+    const termRestored = await readTerminalBox();
+    assertEqual(termRestored.attr, termMoved.attr, 'restore keeps the resized box');
+    assert(Math.abs(termRestored.box.x - termMoved.box.x) <= 2 && Math.abs(termRestored.box.y - termMoved.box.y) <= 2 && Math.abs(termRestored.box.width - termMoved.box.width) <= 2 && Math.abs(termRestored.box.height - termMoved.box.height) <= 2, `restored terminal matches resized box: ${JSON.stringify({ termMoved, termRestored })}`);
+    assertEqual(await page.locator(`${terminalSel} [data-lf-win-resize]`).count(), 8, 'restored window gets its handles back');
+    await page.mouse.move(4, 4);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'desktop-resized-terminal-1600x896.png') });
+    evidence.resize = { before: termBefore.box, grown: termGrown.box, min: termMin.box, max: termMax.box, moved: termMoved.box, maxed: maxedBox, restored: termRestored.box };
+
     // final invariants
     assertEqual(await count(state, 'GET', '/events'), 1, 'still one /events SSE at the end');
     assert(state.cookies.length === 0, 'no cookies at the end');
