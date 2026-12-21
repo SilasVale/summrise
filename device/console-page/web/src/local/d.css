@@ -30,14 +30,17 @@
 }
 .app .topbar{
   height:52px; flex:0 0 52px; display:flex; align-items:center; justify-content:space-between;
-  padding:0 18px 0 16px; border-bottom:1px solid var(--line2); background:#fff;
+  padding:0 18px 0 16px; border-bottom:1px solid var(--line2); background:#fff; position:relative; z-index:20;
 }
+.app .topbar.menu-open{z-index:260}
 .app .tl{display:flex; align-items:center; gap:10px; min-width:0}
 .app .tmark{width:26px; height:26px; border-radius:8px; background:#121318; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; font-size:14px}
 .app .tl .ds{font-size:15px}
 .app .tl .hchip{font-size:8.5px; padding:2.5px 5px}
 .app .tl .vsep{width:1px; height:16px; background:var(--line); margin:0 4px}
-.app .crumb{font-size:12.5px; color:var(--muted); display:flex; align-items:center; gap:6px; white-space:nowrap}
+.app .crumb{font-size:12.5px; color:var(--muted); display:flex; align-items:center; gap:6px; white-space:nowrap; min-width:0; max-width:100%; overflow:hidden}
+.app .crumb > svg{flex:0 0 auto}
+.app .crumb > span:not(.crumb-machine){flex:0 0 auto}
 .app .crumb b{color:var(--ink); font-weight:600}
 .app .crumb .csvg{opacity:.55}
 .app .tmode{display:inline-flex; align-items:center; gap:5px; font-size:11px; font-weight:600; color:var(--blue); background:var(--blue-soft); border:1px solid #d9d9de; padding:3px 8px; border-radius:999px; margin-left:4px}
@@ -55,11 +58,17 @@
 .app .rail .grow{flex:1}
 .app .ricon .badge{position:absolute; width:6px; height:6px; border-radius:50%; background:var(--amber); margin:-14px 0 0 15px}
 .app .ops{border-right:1px solid var(--line); background:#fff; padding:16px 14px 14px; display:flex; flex-direction:column; min-height:0}
+.app .body.ops-collapsed{grid-template-columns:56px 40px minmax(0,1fr)}
+.app .ops.ops-closed{padding:14px 0; align-items:center; overflow:hidden}
+.app .ops.ops-closed > :not(.ops-head){display:none}
+.app .ops.ops-closed .ops-head{padding:0; justify-content:center; width:100%}
+.app .ops.ops-closed .ops-title{display:none}
+.app .ops.ops-closed .otoggle{width:28px; height:28px; border-radius:8px}
 .app .ops-head{display:flex; align-items:center; justify-content:space-between; padding:0 4px}
 .app .ops-title{display:flex; align-items:center; gap:8px; font-size:15px; font-weight:700; letter-spacing:-.2px}
 .app .live-dot{display:inline-flex; align-items:center; gap:4px; font-size:10px; font-weight:600; color:#0f7a4c; background:var(--green-soft); border:1px solid #cdecdd; padding:2px 7px; border-radius:999px}
 .app .live-dot i{width:5px; height:5px; border-radius:50%; background:#18a05f}
-.app .ops-sub{padding:0 4px; margin:5px 0 11px; font-size:11.5px; color:var(--muted)}
+.app .ops-sub{padding:0 4px; margin:5px 0 11px; font-size:11.5px; color:var(--muted); overflow-wrap:anywhere}
 .app .chips{display:flex; gap:6px; padding:0 2px 11px}
 .app .chip{font-size:11px; font-weight:500; color:var(--muted); border:1px solid var(--line); background:#fff; border-radius:999px; padding:4px 9px; white-space:nowrap}
 .app .chip.on{background:#121318; color:#fff; border-color:#121318; font-weight:600}
@@ -335,8 +344,8 @@ body { overflow: hidden; }
 /* topbar */
 .app .crumb .slash{color:#b0b4bf}
 .app .crumb .cd{width:3px; height:3px; border-radius:50%; background:#c5c8d0; display:inline-block; margin:0 3px}
-.app .crumb-machine{position:relative; display:inline-flex; align-items:center; font-weight:600; color:var(--ink)}
-.app .crumb-machine-text{display:inline-block}
+.app .crumb-machine{position:relative; display:inline-flex; align-items:center; font-weight:600; color:var(--ink); flex:0 0 auto; max-width:180px; min-width:0; overflow:hidden}
+.app .crumb-machine-text{display:block; flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .app select.crumb-select{appearance:none; -webkit-appearance:none; position:absolute; inset:0; width:100%; height:100%; opacity:0; border:0; background:transparent; font:inherit; padding:0; margin:0; cursor:pointer}
 .app .crumb-machine:focus-within{outline:2px solid #121318; outline-offset:2px; border-radius:4px}
 .app .livechip{appearance:none; cursor:default}
@@ -383,7 +392,7 @@ body { overflow: hidden; }
 .app .approval-d .cmd{white-space:normal}
 .app .approval-d .cmd span{white-space:nowrap}
 .app .plan .plan-note{overflow-wrap:anywhere}
-.app .ops-notice{margin:0 2px 10px; padding:8px 9px; border:1px solid #f2d6a8; background:#fff8ec; color:#7a4a00; border-radius:8px; font-size:10px; line-height:1.55}
+.app .ops-notice{margin:0 2px 10px; padding:8px 9px; border:1px solid #f2d6a8; background:#fff8ec; color:#7a4a00; border-radius:8px; font-size:10px; line-height:1.55; overflow-wrap:anywhere}
 .app .ops-notice.error{border-color:#f0c9c5; background:#fff3f2; color:#8f2a20}
 .app .ops-notice b{font-weight:600}
 .app .ops-notice button:not(.mini){appearance:none; border:0; background:transparent; padding:0; margin-left:5px; font:inherit; font-weight:600; color:inherit; text-decoration:underline; text-underline-offset:2px; cursor:pointer}
@@ -405,6 +414,7 @@ body { overflow: hidden; }
 .app .hist{margin:12px 2px 0; border-top:1px solid var(--line2); padding-top:10px}
 .app .hist-title{font-size:10.5px; font-weight:600; color:#454a56; margin-bottom:5px}
 .app .hist-row{display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10px; color:#5d6270; padding:3px 0; line-height:1.5}
+.app .hist-row > span:first-child{min-width:0; overflow-wrap:anywhere}
 .app .hist-row .h-tool{font-family:var(--mono); font-size:9px; color:#454a56; background:#f4f5f6; border:1px solid #eceef2; border-radius:4px; padding:0 4px; margin-right:4px}
 .app .hist-row .h-state{font-weight:600; color:#2c303a; white-space:nowrap; font-size:9.5px}
 .app .hist-row .h-state.denied,.app .hist-row .h-state.expired,.app .hist-row .h-state.cancelled{color:#8f5400}
@@ -439,6 +449,7 @@ body { overflow: hidden; }
 .app .term-body .obs-placeholder span{font-size:9.5px; color:#6e7789; line-height:1.55; max-width:250px}
 .app .term-body .obs-placeholder button{appearance:none; border:1px solid rgba(255,255,255,.18); background:rgba(255,255,255,.06); color:#d7dce8; border-radius:7px; padding:4px 10px; font:inherit; font-size:10px; cursor:pointer; margin-top:3px}
 .app .terminal-win .obs-caption{position:absolute; left:0; right:0; top:34px; z-index:5; display:flex; justify-content:space-between; align-items:center; padding:3px 12px; font-family:'Inter','Noto SC',system-ui,sans-serif; font-size:8.5px; color:#7d8698; background:linear-gradient(180deg,rgba(14,17,23,.9),rgba(14,17,23,0)); pointer-events:none}
+.app .terminal-win .obs-caption ~ .term-body{padding-top:28px}
 .app .terminal-win .obs-caption b{font-weight:600; color:#aeb6c7}
 .app .obs-badges,.app .obs-status,.app .terminal-win .obs-caption{opacity:0; transition:opacity .15s ease}
 .app .win:hover .obs-badges,.app .win:hover .obs-status,.app .win:hover .obs-caption,.app .win:focus-within .obs-badges,.app .win:focus-within .obs-status,.app .win:focus-within .obs-caption{opacity:1}
@@ -514,14 +525,15 @@ body { overflow: hidden; }
 .d-fleet-nav .chip{font-size:10.5px; padding:4px 9px}
 .d-banners{position:fixed; top:58px; left:50%; transform:translateX(-50%); z-index:250; width:min(760px,calc(100vw - 32px)); display:flex; flex-direction:column; gap:6px; font-family:'Inter','Noto SC',system-ui,sans-serif}
 .d-banners .lf-stack{gap:6px}
-.d-pop-backdrop{position:fixed; inset:0; z-index:240; background:transparent}
+.d-pop-backdrop{position:fixed; inset:0; z-index:250; background:transparent}
 .d-pop{position:fixed; z-index:260; width:264px; background:#fff; border:1px solid rgba(18,19,24,.1); border-radius:12px; box-shadow:0 20px 52px rgba(18,24,42,.24), 0 4px 12px rgba(18,24,42,.1); padding:6px; font-family:'Inter','Noto SC',system-ui,sans-serif}
-.d-pop.right{right:14px; top:50px}
-.d-pop.rail{left:54px; bottom:76px}
+.d-pop.right{position:absolute; right:12px; top:calc(100% + 6px)}
+.d-pop.rail-menu{left:54px; bottom:76px}
 .d-pop h4{margin:5px 8px 4px; font-size:9px; font-weight:700; letter-spacing:.7px; text-transform:uppercase; color:#9a9eaa}
 .d-pop button{appearance:none; border:0; background:transparent; width:100%; text-align:left; display:flex; align-items:center; justify-content:space-between; gap:8px; font:inherit; font-size:11.5px; color:#2c303a; padding:6px 8px; border-radius:7px; cursor:pointer}
 .d-pop button:hover{background:#f4f5f6}
-.d-pop button .sub{color:#9a9eaa; font-size:10px}
+.d-pop button > span:first-child{min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.d-pop button .sub{color:#9a9eaa; font-size:10px; flex:0 0 auto; white-space:nowrap}
 .d-pop hr{border:0; border-top:1px solid #f0f1f5; margin:5px 4px}
 
 /* onboarding sits on the D ground, one card */
@@ -570,14 +582,17 @@ body { overflow: hidden; }
 }
 @media (max-width: 860px){
   .app .body{grid-template-columns:48px 1fr; grid-template-rows:auto minmax(0,1fr)}
+  .app .body.ops-collapsed{grid-template-columns:48px minmax(0,1fr)}
   .app .rail{grid-row:1 / span 2; padding-top:10px}
   .app .ops{grid-column:2; grid-row:1; display:block; border-right:0; border-bottom:1px solid var(--line); max-height:42vh; overflow-y:auto; padding:10px 12px}
+  .app .ops.ops-closed{display:flex; flex-direction:row; align-items:center; max-height:none; overflow:visible; padding:8px 12px}
+  .app .ops.ops-closed .ops-head{justify-content:flex-end}
   .app .ops .steps{flex:none; min-height:0; overflow:visible}
   .app .ops .ops-foot{margin-top:12px; padding-top:8px}
-  .app .stagewrap{grid-column:2; grid-row:2; padding:0 8px 8px; min-height:360px}
+  .app .stagewrap{grid-column:2; grid-row:2; padding:0 8px 8px; min-height:0}
   .app .stagebar{padding:8px 0}
   .app .stagebar .sb-sub{display:none}
-  .app .stage{min-height:300px}
+  .app .stage{min-height:0}
   .app .browser-win{left:10px; top:40px; width:calc(100% - 20px); height:calc(100% - 92px); min-width:0}
   .app .terminal-win{left:10px; right:10px; top:auto; bottom:44px; width:auto; height:190px}
   .app .win.files-win,.app .win.runs-win,.app .win.screen-win{left:10px; top:40px; width:calc(100% - 20px); height:calc(100% - 92px)}
@@ -598,9 +613,11 @@ body { overflow: hidden; }
   .app .tl{flex:1 1 100%; flex-wrap:wrap; row-gap:4px}
   .app .tr{flex:1 1 100%; justify-content:flex-start; flex-wrap:wrap; row-gap:4px}
   .app .body{grid-template-columns:44px 1fr}
+  .app .body.ops-collapsed{grid-template-columns:44px minmax(0,1fr)}
   .app .rail{width:44px}
   .app .stagewrap{padding:0 6px 6px}
   .app .win-tabs{display:none}
+  .app .d-pop.task-menu{left:12px; right:12px; width:auto; max-width:none}
 }
 @media (prefers-reduced-motion: reduce){
   .app *{animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important}
@@ -612,9 +629,9 @@ body { overflow: hidden; }
 .app .approval-d .cmd.cmd-plain:before{content:'args'; color:#8f95a3; font-weight:500; font-size:9px; letter-spacing:.2px}
 .app .approval-d .cmd.cmd-plain{flex-wrap:wrap; row-gap:1px}
 
-.app button.crumb-task{appearance:none; border:0; background:transparent; padding:0; margin:0; font:inherit; font-weight:600; color:var(--ink); cursor:pointer; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.app button.crumb-task{appearance:none; border:0; background:transparent; padding:0; margin:0; font:inherit; font-weight:600; color:var(--ink); cursor:pointer; max-width:260px; min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .app button.crumb-task:hover{text-decoration:underline; text-underline-offset:2px; text-decoration-color:#c9ccd4}
-.d-pop.task-menu{left:208px; top:46px; width:284px}
+.d-pop.task-menu{position:absolute; left:208px; top:calc(100% + 6px); width:284px; max-width:calc(100vw - 24px)}
 
 /* ── Access (D Chinese): fleet sheet + local MCP sheet ─────────────────────────────────────── */
 .d-access{display:flex; flex-direction:column; gap:14px; color:#121318; font-family:'Inter','Noto SC',system-ui,sans-serif; font-size:12.5px; line-height:1.5}

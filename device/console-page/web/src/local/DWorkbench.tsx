@@ -351,7 +351,7 @@ function DTopbar(props: DWorkbenchProps) {
   const canPause = showPause && !props.remote && !(task?.aiDetached === true);
   return (
     <>
-      <header className="topbar" data-lf-topbar="true" data-lf-group-state={props.groupState}>
+      <header className={"topbar" + (taskMenuOpen || accountOpen ? " menu-open" : "")} data-lf-topbar="true" data-lf-group-state={props.groupState}>
         <div className="tl">
           <button
             type="button"
@@ -413,7 +413,10 @@ function DTopbar(props: DWorkbenchProps) {
                   aria-haspopup="menu"
                   aria-expanded={taskMenuOpen}
                   title={`${C.task} / ${task.title || C.untitledTask} · ${C.switchTaskLabel}`}
-                  onClick={() => setTaskMenuOpen((open) => !open)}
+                  onClick={() => {
+                    setAccountOpen(false);
+                    setTaskMenuOpen((open) => !open);
+                  }}
                 >
                   {task.title || C.untitledTask}
                 </button>
@@ -503,15 +506,24 @@ function DTopbar(props: DWorkbenchProps) {
             aria-label={C.accountMenuLabel}
             aria-haspopup="menu"
             aria-expanded={accountOpen}
-            onClick={() => setAccountOpen((open) => !open)}
+            onClick={() => {
+              setTaskMenuOpen(false);
+              setAccountOpen((open) => !open);
+            }}
           >
             S
           </button>
         </div>
-      </header>
-      {taskMenuOpen && (
-        <>
-          <div className="d-pop-backdrop" onClick={() => setTaskMenuOpen(false)} />
+        {(taskMenuOpen || accountOpen) && (
+          <div
+            className="d-pop-backdrop"
+            onClick={() => {
+              setTaskMenuOpen(false);
+              setAccountOpen(false);
+            }}
+          />
+        )}
+        {taskMenuOpen && (
           <div className="d-pop task-menu" role="menu" aria-label={C.switchTaskLabel} data-lf-task-menu="true">
             <h4>{C.aiTasks}</h4>
             {taskChoices.length === 0 && <div className="d-menu-note">{C.noTasksYet}</div>}
@@ -532,11 +544,8 @@ function DTopbar(props: DWorkbenchProps) {
               </button>
             ))}
           </div>
-        </>
-      )}
-      {accountOpen && (
-        <>
-          <div className="d-pop-backdrop" onClick={() => setAccountOpen(false)} />
+        )}
+        {accountOpen && (
           <div className="d-pop right" role="menu" aria-label={C.accountMenuLabel} data-lf-account-menu="true">
             <h4>{C.localAndGroup}</h4>
             <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); props.onOpenMCP(); }}>
@@ -561,8 +570,8 @@ function DTopbar(props: DWorkbenchProps) {
               <span>{C.reloadAiTasks}</span>
             </button>
           </div>
-        </>
-      )}
+        )}
+      </header>
     </>
   );
 }
@@ -618,7 +627,7 @@ function DRail(props: DWorkbenchProps) {
       {moreOpen && (
         <>
           <div className="d-pop-backdrop" onClick={close} />
-          <div className="d-pop rail" role="menu" aria-label={C.morePages} data-lf-more-menu="true">
+          <div className="d-pop rail-menu" role="menu" aria-label={C.morePages} data-lf-more-menu="true">
             <h4>{C.localPages}</h4>
             <button type="button" role="menuitem" data-lf-open-mcp="true" onClick={() => { close(); props.onOpenMCP(); }}>
               <span>{C.mcpAccess}</span>
@@ -942,6 +951,7 @@ function DOps(props: DWorkbenchProps) {
   const stepsRef = useRef<HTMLDivElement>(null);
   const opsRef = useRef<HTMLElement>(null);
   const followingLatestRef = useRef(true);
+  const lastTopsRef = useRef(new Map<HTMLElement, number>());
   const [followingLatest, setFollowingLatest] = useState(true);
   // The steps are the scroll host on a desktop; the whole sidebar is the host on the narrow
   // stacked layout (and as the short-viewport fallback). Follow whichever actually scrolls.
@@ -952,27 +962,49 @@ function DOps(props: DWorkbenchProps) {
     }
     return hosts;
   };
+  const pinToLatest = (hosts: HTMLElement[]) => {
+    for (const el of hosts) {
+      el.scrollTop = el.scrollHeight;
+      lastTopsRef.current.set(el, el.scrollTop);
+    }
+  };
   useEffect(() => {
     setFilter("all");
   }, [task?.id]);
   // A new task or filter starts at the newest operation.
   useEffect(() => {
     followingLatestRef.current = true;
+    lastTopsRef.current.clear();
     setFollowingLatest(true);
   }, [task?.id, filter]);
   // Stick to the newest card after every render while following. A new call, an approval card
   // opening or a call changing state all re-render DOps, so this also covers cards whose height
   // grows without changing the call count. A manual scroll away turns following off and a
-  // return to the bottom turns it back on.
+  // return to the bottom turns it back on. The scroll event caused by this pin (or by cards
+  // growing while a burst of calls lands) can arrive after the content has grown again, when
+  // the old bottom is no longer the latest; only an upward move from the last known position
+  // is the operator scrolling away, so a stale bottom position must not pause following.
   useEffect(() => {
     if (!followingLatestRef.current) return;
-    for (const el of scrollHosts()) el.scrollTop = el.scrollHeight;
+    pinToLatest(scrollHosts());
   });
   const onFollowScroll = () => {
-    const atLatest = scrollHosts().every((el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 24);
-    if (atLatest !== followingLatestRef.current) {
-      followingLatestRef.current = atLatest;
-      setFollowingLatest(atLatest);
+    const hosts = scrollHosts();
+    if (hosts.length === 0) return;
+    const last = lastTopsRef.current;
+    const movedUp = hosts.some((el) => {
+      const previous = last.get(el);
+      return previous !== undefined && el.scrollTop < previous - 1;
+    });
+    const atLatest = hosts.every((el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 24);
+    let next = followingLatestRef.current;
+    if (atLatest) next = true;
+    else if (movedUp) next = false;
+    if (next && !atLatest) pinToLatest(hosts);
+    else for (const el of hosts) last.set(el, el.scrollTop);
+    if (next !== followingLatestRef.current) {
+      followingLatestRef.current = next;
+      setFollowingLatest(next);
     }
   };
   if (task === null || view === null) {
@@ -982,7 +1014,7 @@ function DOps(props: DWorkbenchProps) {
           <div className="ops-title">
             {C.ops} <span className={"live-dot off"}><i />{props.tasksState === "failed" ? C.offline : C.live}</span>
           </div>
-          <button type="button" className="otoggle" aria-label={C.collapse} title={C.collapse} onClick={props.onToggleOps}>
+          <button type="button" className="otoggle" aria-label={props.opsOpen ? C.collapse : C.expand} title={props.opsOpen ? C.collapse : C.expand} aria-expanded={props.opsOpen} onClick={props.onToggleOps}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" strokeLinecap="round" /></svg>
           </button>
         </div>
@@ -1077,7 +1109,7 @@ function DOps(props: DWorkbenchProps) {
             {liveText}
           </span>
         </div>
-        <button type="button" className="otoggle" aria-label={C.collapse} title={C.collapse} onClick={props.onToggleOps} data-lf-ops-toggle="true">
+        <button type="button" className="otoggle" aria-label={props.opsOpen ? C.collapse : C.expand} title={props.opsOpen ? C.collapse : C.expand} aria-expanded={props.opsOpen} onClick={props.onToggleOps} data-lf-ops-toggle="true">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" strokeLinecap="round" /></svg>
         </button>
       </div>
@@ -1343,6 +1375,24 @@ const D_RESIZE_EDGES: readonly DResizeEdge[] = ["n", "e", "s", "w", "ne", "nw", 
 
 function dClamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/** Keep an explicit window box inside a stage of this size; the minimum yields to a smaller stage. */
+function dClampBox(box: DFrameBox, stageW: number, stageH: number): DFrameBox {
+  const minW = Math.min(D_WINDOW_MIN_W, stageW);
+  const minH = Math.min(D_WINDOW_MIN_H, stageH);
+  const w = dClamp(Math.round(box.w), minW, stageW);
+  const h = dClamp(Math.round(box.h), minH, stageH);
+  return {
+    x: dClamp(Math.round(box.x), 0, stageW - w),
+    y: dClamp(Math.round(box.y), 0, stageH - h),
+    w,
+    h
+  };
+}
+
+function dBoxEquals(a: DFrameBox, b: DFrameBox): boolean {
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 }
 
 /** Stage coordinates are the stage's padding box (absolute children use it as their containing
@@ -1774,6 +1824,76 @@ function DStage(props: DWorkbenchProps) {
   const [minimizedLocal, setMinimizedLocal] = useState<Set<AiWindowKind>>(() => new Set());
   const [localActive, setLocalActive] = useState<AiWindowKind | null>(null);
   const lastTaskId = useRef<string | null | undefined>(undefined);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const boxesRef = useRef(boxes);
+  boxesRef.current = boxes;
+  const offsetsRef = useRef(offsets);
+  offsetsRef.current = offsets;
+
+  // The viewport, the ops toggle and topbar wrapping all change the stage without touching a
+  // window's state. Re-clamp every explicit box and pull dragged windows back inside when that
+  // happens; otherwise a box that fit a wide stage (or a window dragged to its right edge) is
+  // clipped off the smaller stage and its titlebar controls become unreachable. Windows that
+  // are currently hidden lose their drag offset so reopening them lands on their CSS placement.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (stage === null) return;
+    const keepInStage = () => {
+      const metrics = dStageMetrics(stage, stage.getBoundingClientRect());
+      if (metrics.width < 1 || metrics.height < 1) return;
+      const stageW = Math.round(metrics.width);
+      const stageH = Math.round(metrics.height);
+      const currentBoxes = boxesRef.current;
+      const currentOffsets = offsetsRef.current;
+      const nextBoxes: Record<string, DFrameBox> = { ...currentBoxes };
+      const visibleKinds = new Set<AiWindowKind>();
+      let boxesChanged = false;
+      for (const el of Array.from(stage.querySelectorAll<HTMLElement>("[data-lf-window]"))) {
+        const kind = desktopWindowOfKind(el.getAttribute("data-lf-window") ?? "");
+        if (kind === null || nextBoxes[kind] !== undefined) continue;
+        visibleKinds.add(kind);
+        const win = el.getBoundingClientRect();
+        if (win.width <= 0 || win.height <= 0) continue;
+        const x = Math.round(win.left - metrics.left);
+        const y = Math.round(win.top - metrics.top);
+        const w = Math.round(win.width);
+        const h = Math.round(win.height);
+        if (x >= -1 && y >= -1 && x + w <= stageW + 1 && y + h <= stageH + 1) continue;
+        nextBoxes[kind] = dClampBox({ x, y, w, h }, stageW, stageH);
+        boxesChanged = true;
+      }
+      for (const [key, box] of Object.entries(currentBoxes)) {
+        const clamped = dClampBox(box, stageW, stageH);
+        if (!dBoxEquals(box, clamped)) {
+          nextBoxes[key] = clamped;
+          boxesChanged = true;
+        }
+      }
+      let nextOffsets: Record<string, DFrameOffset> | null = null;
+      for (const [key, offset] of Object.entries(currentOffsets)) {
+        const settled = nextBoxes[key] !== undefined || !visibleKinds.has(key as AiWindowKind);
+        if (settled && (offset.x !== 0 || offset.y !== 0)) {
+          nextOffsets = nextOffsets ?? { ...currentOffsets };
+          nextOffsets[key] = { x: 0, y: 0 };
+        }
+      }
+      if (boxesChanged) {
+        boxesRef.current = nextBoxes;
+        setBoxes(nextBoxes);
+      }
+      if (nextOffsets !== null) {
+        offsetsRef.current = nextOffsets;
+        setOffsets(nextOffsets);
+      }
+    };
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(keepInStage) : null;
+    observer?.observe(stage);
+    window.addEventListener("resize", keepInStage);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", keepInStage);
+    };
+  }, []);
 
   useEffect(() => {
     if (lastTaskId.current === taskId) return;
@@ -2371,7 +2491,7 @@ function DStage(props: DWorkbenchProps) {
         </div>
       </div>
 
-      <div className={"stage" + (props.missionOpen ? " mission-open" : "")} data-lf-stage-surface="true">
+      <div className={"stage" + (props.missionOpen ? " mission-open" : "")} data-lf-stage-surface="true" ref={stageRef}>
         {idle}
         {visible.map((kind) => windowNode(kind))}
         {missionCard}

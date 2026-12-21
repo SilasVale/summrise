@@ -158,6 +158,46 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(dCss).toMatch(/\.app \.ops \.steps\{flex:none; min-height:0; overflow:visible\}/);
     expect(component).toContain("data-lf-ops-following");
     expect(component).toContain("onFollowScroll");
+    expect(component).toContain("lastTopsRef");
+    expect(component).toContain("pinToLatest");
+  });
+
+  it("keeps long task titles, terminal captions and shrunken stages from clipping or overlapping", () => {
+    // Long task titles truncate inside the crumb instead of pushing the topbar past the viewport.
+    expect(dCss).toMatch(/\.app \.crumb\{[^}]*min-width:0; max-width:100%; overflow:hidden\}/);
+    expect(dCss).toMatch(/\.app \.crumb-machine\{[^}]*flex:0 0 auto; max-width:180px; min-width:0; overflow:hidden\}/);
+    expect(dCss).toMatch(/\.app \.crumb-machine-text\{[^}]*text-overflow:ellipsis; white-space:nowrap\}/);
+    expect(dCss).toMatch(/\.app button\.crumb-task\{[^}]*min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis/);
+    // The observation caption owns its own strip; the text below it starts after the caption.
+    expect(dCss).toMatch(/\.app \.terminal-win \.obs-caption ~ \.term-body\{padding-top:28px\}/);
+    // Narrow stack: the stage may shrink to the remaining height instead of overflowing the app.
+    expect(dCss).toMatch(/\.app \.stagewrap\{grid-column:2; grid-row:2; padding:0 8px 8px; min-height:0\}/);
+    expect(dCss).toMatch(/\.app \.stage\{min-height:0\}/);
+    // A stage resize clamps explicit boxes and pulls dragged windows back inside.
+    expect(component).toContain("dClampBox");
+    expect(component).toContain("ResizeObserver");
+    expect(component).toContain("keepInStage");
+    // The task menu anchors to the wrapped topbar and fits the phone width instead of hanging
+    // off the right edge; unbroken task-title tokens wrap inside the ops subtitle.
+    expect(dCss).toMatch(/\.app \.topbar\{[^}]*position:relative; z-index:20/);
+    expect(dCss).toMatch(/\.app \.topbar\.menu-open\{z-index:260\}/);
+    expect(dCss).toMatch(/\.d-pop\.task-menu\{position:absolute; left:208px; top:calc\(100% \+ 6px\)/);
+    expect(dCss).toMatch(/\.d-pop\.right\{position:absolute; right:12px; top:calc\(100% \+ 6px\)\}/);
+    expect(dCss).toMatch(/\.app \.d-pop\.task-menu\{left:12px; right:12px; width:auto; max-width:none\}/);
+    // The "more pages" popover must not share the left nav rail's class: `.app .rail` would
+    // narrow it to 44px on a phone and clip every label.
+    expect(dCss).toMatch(/\.d-pop\.rail-menu\{left:54px; bottom:76px\}/);
+    expect(component).not.toContain('className="d-pop rail"');
+    expect(component).toContain('className="d-pop rail-menu"');
+    expect(dCss).toMatch(/\.app \.ops-sub\{[^}]*overflow-wrap:anywhere\}/);
+    expect(dCss).toMatch(/\.app \.hist-row > span:first-child\{min-width:0; overflow-wrap:anywhere\}/);
+    expect(dCss).toMatch(/\.app \.ops-notice\{[^}]*overflow-wrap:anywhere\}/);
+    expect(component).toContain('className={"topbar" + (taskMenuOpen || accountOpen ? " menu-open" : "")}');
+    // Collapsing the AI-ops pane leaves a slim strip with its expand toggle, not a dead button.
+    expect(dCss).toMatch(/\.app \.body\.ops-collapsed\{grid-template-columns:56px 40px minmax\(0,1fr\)\}/);
+    expect(dCss).toMatch(/\.app \.ops\.ops-closed\{[^}]*align-items:center/);
+    expect(dCss).toContain(".app .ops.ops-closed{display:flex; flex-direction:row");
+    expect(component).toContain("props.opsOpen ? C.collapse : C.expand");
   });
 
   it("ships the D workbench, not the retired P1 sidebar/stage or ai.css", () => {

@@ -1393,14 +1393,198 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     await page.screenshot({ path: path.join(evidenceDir, 'desktop-resized-terminal-1600x896.png') });
     evidence.resize = { before: termBefore.box, grown: termGrown.box, min: termMin.box, max: termMax.box, moved: termMoved.box, maxed: maxedBox, restored: termRestored.box };
 
+    // 13b) The terminal observation caption owns its own strip above the first terminal line.
+    await page.locator(terminalSel).hover();
+    await page.waitForTimeout(200);
+    const captionBox = await page.locator(`${terminalSel} .obs-caption`).boundingBox();
+    const firstLineBox = await page.locator(`${terminalSel} .term-body .tline`).first().boundingBox();
+    assert(captionBox !== null && firstLineBox !== null, 'terminal observation caption and first line measured');
+    assert(captionBox.y + captionBox.height <= firstLineBox.y + 1, `caption strip never covers terminal text: ${JSON.stringify({ captionBox, firstLineBox })}`);
+    evidence.caption = { caption: captionBox, firstLine: firstLineBox };
+
+    // 13b2) Collapsing the AI-ops pane widens the stage; a window resized to that wider edge
+    // re-clamps when the pane expands again, and the slim strip keeps its expand toggle.
+    const opsToggle = page.locator('[data-lf-ops-toggle]');
+    const stageBeforeCollapse = await boxOf('[data-lf-stage-surface]');
+    await opsToggle.click();
+    await waitFor(async () => (await opsToggle.getAttribute('aria-expanded')) === 'false', { label: 'ops collapses' });
+    await page.waitForTimeout(450);
+    const stageWide = await boxOf('[data-lf-stage-surface]');
+    const opsClosed = await boxOf('[data-lf-ops]');
+    const toggleCollapsed = await opsToggle.boundingBox();
+    assert(stageWide.width > stageBeforeCollapse.width + 100, `collapsing ops widens the stage: ${JSON.stringify({ stageBeforeCollapse, stageWide })}`);
+    assert(opsClosed.width <= 48, `collapsed ops is a slim strip: ${JSON.stringify(opsClosed)}`);
+    assert(toggleCollapsed !== null && toggleCollapsed.width > 0 && toggleCollapsed.height > 0, `collapsed strip keeps its expand toggle: ${JSON.stringify(toggleCollapsed)}`);
+    await dragHandle('se', stageWide.x + stageWide.width - 2, stageWide.y + stageWide.height - 2);
+    const termWide = await readTerminalBox();
+    assert(termWide.attr !== null && termWide.box.width > termRestored.box.width + 100, `terminal resizes into the widened stage: ${JSON.stringify({ restored: termRestored.box, wide: termWide.box })}`);
+    await opsToggle.click();
+    await waitFor(async () => (await opsToggle.getAttribute('aria-expanded')) === 'true', { label: 'ops expands' });
+    await page.waitForTimeout(550);
+    const stageBack = await boxOf('[data-lf-stage-surface]');
+    const opsBack = await boxOf('[data-lf-ops]');
+    const termAfterExpand = await readTerminalBox();
+    assert(Math.abs(stageBack.width - stageBeforeCollapse.width) <= 2, `expanding ops restores the stage width: ${JSON.stringify({ stageBeforeCollapse, stageBack })}`);
+    assert(opsBack.width >= 200, `expanded ops restores its width: ${JSON.stringify(opsBack)}`);
+    assert(termAfterExpand.attr !== termWide.attr, `expanding ops re-clamps the resized box: ${JSON.stringify({ wide: termWide.attr, after: termAfterExpand.attr })}`);
+    assert(termAfterExpand.box.x >= stageBack.x - 2 && termAfterExpand.box.y >= stageBack.y - 2 && termAfterExpand.box.x + termAfterExpand.box.width <= stageBack.x + stageBack.width + 2 && termAfterExpand.box.y + termAfterExpand.box.height <= stageBack.y + stageBack.height + 2, `terminal fits the restored stage after ops expansion: ${JSON.stringify({ stageBack, box: termAfterExpand.box })}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'desktop-ops-collapse-clamp-1600x896.png') });
+    evidence.opsCollapse = { stageBeforeCollapse, stageWide, opsClosed, termWide: termWide.box, stageBack, termAfterExpand: termAfterExpand.box };
+
+    // 13c) Shrinking the viewport re-clamps the resized box into the smaller stage and keeps the
+    // titlebar controls reachable. The narrow stack keeps the stage and Dock inside the viewport.
+    const readStageTerminal = async () => {
+      const stage = await boxOf('[data-lf-stage-surface]');
+      const win = await boxOf(terminalSel);
+      const attr = await page.locator(terminalSel).getAttribute('data-lf-win-box');
+      const close = await page.locator(`${terminalSel} [data-lf-win-close="true"]`).boundingBox();
+      const maximize = await page.locator(`${terminalSel} [data-lf-win-max="true"]`).boundingBox();
+      const vp = await page.evaluate(() => ({ iw: innerWidth, ih: innerHeight, sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight }));
+      return { stage, win, attr, close, maximize, vp };
+    };
+    const assertStageTerminal = (label, r) => {
+      assert(r.win.x >= r.stage.x - 2 && r.win.y >= r.stage.y - 2 && r.win.x + r.win.width <= r.stage.x + r.stage.width + 2 && r.win.y + r.win.height <= r.stage.y + r.stage.height + 2, `${label}: terminal stays inside the stage: ${JSON.stringify(r)}`);
+      assert(r.close !== null && r.close.x >= 0 && r.close.y >= 0 && r.close.x + r.close.width <= r.vp.iw && r.close.y + r.close.height <= r.vp.ih, `${label}: close control stays reachable: ${JSON.stringify(r.close)}`);
+      assert(r.maximize !== null && r.maximize.x >= 0 && r.maximize.y >= 0 && r.maximize.x + r.maximize.width <= r.vp.iw && r.maximize.y + r.maximize.height <= r.vp.ih, `${label}: maximize control stays reachable: ${JSON.stringify(r.maximize)}`);
+      assert(r.vp.sw <= r.vp.iw, `${label}: no horizontal page scroll: ${JSON.stringify(r.vp)}`);
+      assert(r.stage.x + r.stage.width <= r.vp.iw + 1 && r.stage.y + r.stage.height <= r.vp.ih + 1, `${label}: stage fits the viewport: ${JSON.stringify(r.stage)}`);
+    };
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.waitForTimeout(500);
+    const shrunk900 = await readStageTerminal();
+    assertStageTerminal('900x800', shrunk900);
+    assert(shrunk900.attr !== null && shrunk900.attr !== termRestored.attr, `900x800 re-clamps the resized box: ${JSON.stringify({ before: termRestored.attr, after: shrunk900.attr })}`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(500);
+    const shrunk390 = await readStageTerminal();
+    assertStageTerminal('390x844', shrunk390);
+    await page.screenshot({ path: path.join(evidenceDir, 'window-clamped-390x844.png') });
+    evidence.shrinkClamp = { at900: shrunk900, at390: shrunk390 };
+
+    // 13d) Narrow stacked layout: the task menu stays inside and below the wrapped topbar; a task
+    // switch followed by a burst of calls keeps the newest call pinned (the scroll event from the
+    // first pin must not pause following); a long unbroken task title truncates and wraps without
+    // overflowing the topbar or the ops pane.
+    const assertPopoverAt390 = async (selector, label, minWidth) => {
+      const box = await page.locator(selector).boundingBox();
+      const bar = await boxOf('[data-lf-topbar]');
+      assert(box !== null && box.width >= minWidth, `${label} keeps its readable width: ${JSON.stringify(box)}`);
+      assert(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, `${label} fits the 390 viewport: ${JSON.stringify(box)}`);
+      assert(box.y >= bar.y + bar.height - 1, `${label} sits below the wrapped topbar: ${JSON.stringify({ box, bar })}`);
+    };
+    await page.locator('[data-lf-avatar]').click();
+    await waitFor(async () => (await page.locator('[data-lf-account-menu]').count()) === 1, { label: 'account menu opens at 390' });
+    await assertPopoverAt390('[data-lf-account-menu]', 'account menu', 240);
+    await page.locator('.d-pop-backdrop').click({ position: { x: 5, y: 500 } });
+    await waitFor(async () => (await page.locator('[data-lf-account-menu]').count()) === 0, { label: 'account menu closes at 390' });
+    await page.locator('[data-lf-rail-btn="more"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-more-menu]').count()) === 1, { label: 'more-pages menu opens at 390' });
+    await assertPopoverAt390('[data-lf-more-menu]', 'more-pages menu', 240);
+    const moreRow = await page.locator('[data-lf-more-menu] [data-lf-open-tools="true"]').boundingBox();
+    assert(moreRow !== null && moreRow.width >= 220, `more-pages rows are not collapsed to a rail icon width: ${JSON.stringify(moreRow)}`);
+    await page.locator('.d-pop-backdrop').click({ position: { x: 5, y: 500 } });
+    await waitFor(async () => (await page.locator('[data-lf-more-menu]').count()) === 0, { label: 'more-pages menu closes at 390' });
+    const pickTaskAt390 = async (id) => {
+      await page.locator('[data-lf-task-picker]').click();
+      await waitFor(async () => (await page.locator('[data-lf-task-menu]').count()) === 1, { label: `task menu for ${id}` });
+      const menuBox = await page.locator('[data-lf-task-menu]').boundingBox();
+      const barBox = await boxOf('[data-lf-topbar]');
+      assert(menuBox !== null && menuBox.x >= 0 && menuBox.x + menuBox.width <= 390, `task menu fits the 390 viewport: ${JSON.stringify(menuBox)}`);
+      assert(menuBox !== null && menuBox.y >= barBox.y + barBox.height - 1, `task menu sits below the wrapped topbar: ${JSON.stringify({ menuBox, barBox })}`);
+      await page.locator(`[data-lf-task-pick="${id}"]`).click();
+      await waitFor(async () => (await page.locator('[data-lf-ops-sub]').innerText()).includes(id === 'task-auto' ? '自动巡检测试' : '修复 checkout'), { label: `task ${id} selected at 390` });
+      await page.waitForTimeout(250);
+    };
+    await pickTaskAt390('task-demo');
+    await pickTaskAt390('task-auto');
+    for (let i = 1; i <= 24; i += 1) {
+      emit(state, 'call.started', {
+        trace: `tr-mob-${i}`,
+        task_id: 'task-auto',
+        tool: 'terminal.write',
+        title: `移动端操作 ${i}`,
+        args_summary: `echo mob-${i}`,
+        started_at_ms: Date.now()
+      });
+    }
+    const mobileLatest = '[data-lf-call="tr-mob-24"]';
+    await waitFor(async () => (await page.locator(mobileLatest).count()) === 1, { timeout: 10_000, label: 'mobile burst newest call' });
+    await page.waitForFunction(() => {
+      const ops = document.querySelector('[data-lf-ops]');
+      const latest = document.querySelector('[data-lf-call="tr-mob-24"]');
+      if (ops === null || latest === null) return false;
+      const o = ops.getBoundingClientRect();
+      const l = latest.getBoundingClientRect();
+      return ops.scrollHeight - ops.scrollTop - ops.clientHeight <= 2 && l.top >= o.top - 1 && l.bottom <= o.bottom + 1;
+    }, null, { timeout: 8_000 });
+    assertEqual(await page.locator('[data-lf-ops] .steps').getAttribute('data-lf-ops-following'), 'true', 'mobile burst keeps following the newest call');
+    const mobileOpsBox = await boxOf('[data-lf-ops]');
+    const mobileLatestBox = await page.locator(mobileLatest).boundingBox();
+    assert(mobileLatestBox !== null && mobileLatestBox.y >= mobileOpsBox.y - 1 && mobileLatestBox.y + mobileLatestBox.height <= mobileOpsBox.y + mobileOpsBox.height + 1, `mobile newest call stays inside the ops pane: ${JSON.stringify({ mobileOpsBox, mobileLatestBox })}`);
+    const longTitle = '自动巡检测试：检查所有本地终端输出并验证协议级模拟 https://example.invalid/very/long/unbroken/task/path';
+    emit(state, 'task.updated', { task_id: 'task-auto', title: longTitle, updated_at_ms: Date.now() });
+    await waitFor(async () => (await page.locator('[data-lf-task-chip]').innerText()).includes('检查所有本地终端输出'), { label: 'long mobile task title' });
+    await page.waitForTimeout(300);
+    const narrowOverflow = await page.evaluate(() => {
+      const r = (selector) => {
+        const el = document.querySelector(selector);
+        if (el === null) return null;
+        const b = el.getBoundingClientRect();
+        return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, sw: el.scrollWidth, cw: el.clientWidth };
+      };
+      return {
+        iw: innerWidth, ih: innerHeight, sw: document.documentElement.scrollWidth,
+        crumb: r('[data-lf-task-chip]'), topbar: r('[data-lf-topbar]'), ops: r('[data-lf-ops]'), sub: r('[data-lf-ops-sub]'),
+        stage: r('[data-lf-stage-surface]'), dock: r('[data-lf-dock]')
+      };
+    });
+    assert(narrowOverflow.sw <= narrowOverflow.iw, `no horizontal scroll at 390 with a long title: ${JSON.stringify(narrowOverflow)}`);
+    assert(narrowOverflow.crumb !== null && narrowOverflow.crumb.x >= 0 && narrowOverflow.crumb.right <= narrowOverflow.iw + 1, `long task title stays inside the viewport: ${JSON.stringify(narrowOverflow.crumb)}`);
+    assert(narrowOverflow.topbar !== null && narrowOverflow.topbar.sw <= narrowOverflow.topbar.cw + 1, `wrapped topbar does not overflow horizontally: ${JSON.stringify(narrowOverflow.topbar)}`);
+    assert(narrowOverflow.sub !== null && narrowOverflow.sub.sw <= narrowOverflow.sub.cw + 1, `long unbroken title wraps inside the ops sub: ${JSON.stringify(narrowOverflow.sub)}`);
+    assert(narrowOverflow.ops !== null && narrowOverflow.ops.sw <= narrowOverflow.ops.cw + 1, `long title does not widen the ops pane: ${JSON.stringify(narrowOverflow.ops)}`);
+    assert(narrowOverflow.stage !== null && narrowOverflow.stage.bottom <= narrowOverflow.ih + 1, `stage fits the mobile viewport under a long title: ${JSON.stringify(narrowOverflow.stage)}`);
+    assert(narrowOverflow.dock !== null && narrowOverflow.dock.bottom <= narrowOverflow.ih + 1, `Dock stays inside the mobile viewport: ${JSON.stringify(narrowOverflow.dock)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'ops-mobile-long-390x844.png') });
+    const readMobileShell = () => page.evaluate(() => {
+      const r = (selector) => {
+        const el = document.querySelector(selector);
+        if (el === null) return null;
+        const b = el.getBoundingClientRect();
+        return { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom };
+      };
+      return { ops: r('[data-lf-ops]'), stage: r('[data-lf-stage-surface]'), toggle: r('[data-lf-ops-toggle]'), iw: innerWidth, ih: innerHeight };
+    });
+    await page.locator('[data-lf-ops-toggle]').click();
+    await waitFor(async () => (await page.locator('[data-lf-ops-toggle]').getAttribute('aria-expanded')) === 'false', { label: 'mobile ops collapses' });
+    await page.waitForTimeout(350);
+    const mobileCollapsed = await readMobileShell();
+    assert(mobileCollapsed.ops !== null && mobileCollapsed.ops.h <= 70, `mobile collapsed ops is a slim strip: ${JSON.stringify(mobileCollapsed)}`);
+    assert(mobileCollapsed.toggle !== null && mobileCollapsed.toggle.w > 0 && mobileCollapsed.toggle.h > 0, `mobile collapsed strip keeps its expand toggle: ${JSON.stringify(mobileCollapsed.toggle)}`);
+    assert(mobileCollapsed.stage !== null && mobileCollapsed.stage.bottom <= mobileCollapsed.ih + 1, `stage still fits after collapsing ops on mobile: ${JSON.stringify(mobileCollapsed)}`);
+    await page.locator('[data-lf-ops-toggle]').click();
+    await waitFor(async () => (await page.locator('[data-lf-ops-toggle]').getAttribute('aria-expanded')) === 'true', { label: 'mobile ops expands' });
+    await page.waitForTimeout(350);
+    const mobileExpanded = await readMobileShell();
+    assert(mobileExpanded.ops !== null && mobileExpanded.ops.h > 100, `mobile expanded ops returns: ${JSON.stringify(mobileExpanded)}`);
+    assert(mobileExpanded.stage !== null && mobileExpanded.stage.bottom <= mobileExpanded.ih + 1, `stage still fits after expanding ops on mobile: ${JSON.stringify(mobileExpanded)}`);
+    evidence.mobile = { ops: mobileOpsBox, latest: mobileLatestBox, overflow: narrowOverflow, collapsed: mobileCollapsed, expanded: mobileExpanded };
+
     // final invariants
     assertEqual(await count(state, 'GET', '/events'), 1, 'still one /events SSE at the end');
     assert(state.cookies.length === 0, 'no cookies at the end');
     assert(external.length === 0, `no external requests at the end: ${external.join(',')}`);
     assertEqual(state.requests.filter((r) => r.path.startsWith('/api/group/fleet')).length >= 1, true, 'joined fixture reads Fleet once (not the local leg)');
-    const idleAfter = state.requests.length;
+    await page.waitForTimeout(300);
+    const idleStart = state.requests.length;
     await page.waitForTimeout(900);
-    assertEqual(state.requests.length, idleAfter, 'no requests while idle at the end');
+    // The local shell refreshes group membership every 20 s (GROUP_STATUS_REFRESH_MS); that one
+    // legitimate read may land here once the leg is longer than 20 s. AI/task/approval/event
+    // traffic must stay silent while idle.
+    const lateRequests = state.requests.slice(idleStart);
+    const unexpected = lateRequests.filter((r) => !(r.method === 'GET' && r.path === '/api/group/status'));
+    const unexpectedText = unexpected.map((r) => `${r.method} ${r.path} ${r.status}`);
+    assertEqual(unexpectedText.length, 0, `no AI/task requests while idle at the end: ${JSON.stringify(unexpectedText)}`);
     assert(consoleErrors.filter((e) => !/favicon|404|409/i.test(e)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
     evidence.consoleErrors = consoleErrors;
     evidence.requests = state.requests.length;

@@ -566,6 +566,67 @@ describe("Option D workbench on the local page", () => {
     await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
   });
 
+  it("keeps following when a scroll event from the old bottom lands after more calls grew the history", async () => {
+    const now = Date.now();
+    const auto = autoFixture(now);
+    auto.calls.push(...Array.from({ length: 20 }, (_, index) => ({
+      trace: `tr-race-${index}`,
+      task_id: "task-auto",
+      tool: "terminal.write",
+      title: `竞态操作 ${index + 1}`,
+      args_summary: `echo ${index + 1}`,
+      state: "done" as const,
+      started_at_ms: now - 3_000 + index,
+      ended_at_ms: now - 2_900 + index,
+      ms: 100,
+      session_id: "sess-auto-term"
+    })));
+    seed("task-auto");
+    makeWorkbench({ tasks: [auto.task], details: { "task-auto": { task: auto.task, calls: auto.calls } }, pending: [] });
+    vi.stubGlobal("EventSource", FakeSource);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
+    await live();
+
+    const steps = () => document.querySelector("[data-lf-ops] .steps") as HTMLElement;
+    let height = 6_000;
+    Object.defineProperty(steps(), "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(steps(), "clientHeight", { configurable: true, get: () => 600 });
+    let seq = 0;
+    const emitCall = (trace: string) => {
+      eventsSource()!.emit("device", {
+        device_event: {
+          device: "dev-this-0001",
+          event: {
+            v: 1,
+            plane: "task",
+            seq: ++seq,
+            ts: new Date().toISOString(),
+            type: "call.started",
+            payload: { trace, task_id: "task-auto", tool: "terminal.write", title: `新操作 ${trace}`, args_summary: `echo ${trace}`, started_at_ms: Date.now() }
+          }
+        }
+      });
+    };
+    act(() => emitCall("tr-race-live-1"));
+    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-race-live-1"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+
+    // The card list grows before the scroll event from the previous pin is delivered: the old
+    // bottom is now 400px behind the newest card. That stale event is not the operator scrolling
+    // up, so following must stay on and re-pin to the new bottom.
+    height = 7_000;
+    fireEvent.scroll(steps());
+    await waitFor(() => expect(steps().scrollTop).toBe(7_000), { timeout: 4_000 });
+    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
+
+    // A real upward move still pauses following and is not yanked back.
+    steps().scrollTop = 100;
+    fireEvent.scroll(steps());
+    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
+    expect(steps().scrollTop).toBe(100);
+  });
+
   it("switches tasks from the topbar task picker", async () => {
     const now = Date.now();
     const demo = demoFixture(now);
@@ -585,6 +646,26 @@ describe("Option D workbench on the local page", () => {
     fireEvent.click(document.querySelector('[data-lf-task-pick="task-auto"]')!);
     await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
     expect(document.querySelector("[data-lf-task-chip]")?.textContent).toContain("自动巡检测试");
+  });
+
+  it("collapses the AI-ops pane to a slim strip whose toggle expands it again", async () => {
+    seed();
+    mountDemo();
+    await waitForApproval();
+    await live();
+    const toggle = () => document.querySelector("[data-lf-ops-toggle]") as HTMLButtonElement;
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(toggle().getAttribute("aria-label")).toBe("收起");
+    fireEvent.click(toggle());
+    await waitFor(() => expect(document.querySelector("[data-lf-body]")?.classList.contains("ops-collapsed")).toBe(true), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-ops]")?.classList.contains("ops-closed")).toBe(true);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().getAttribute("aria-label")).toBe("展开");
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute("aria-expanded")).toBe("true"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-body]")?.classList.contains("ops-collapsed")).toBe(false);
+    expect(document.querySelector("[data-lf-ops]")?.classList.contains("ops-closed")).toBe(false);
+    expect(toggle().getAttribute("aria-label")).toBe("收起");
   });
 
   it("shows the empty no-task state with access entry and an honest idle desktop (no fabricated sessions)", async () => {
@@ -723,6 +804,40 @@ describe("Option D workbench on the local page", () => {
     await waitFor(() => expect(browserWin().getAttribute("data-lf-win-maximized")).toBe("false"), { timeout: 4_000 });
     expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570");
     expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(8);
+  });
+
+  it("clamps resized boxes and dragged windows back into the stage when the stage shrinks", async () => {
+    seed();
+    mountDemo();
+    await waitForApproval();
+    await live();
+    const stage = document.querySelector("[data-lf-stage-surface]") as HTMLElement;
+    const browserWin = () => document.querySelector('[data-lf-window="browser"]') as HTMLElement;
+    const terminalWin = () => document.querySelector('[data-lf-window="terminal"]') as HTMLElement;
+    let stageRect = domRect(0, 0, 1000, 700);
+    let terminalRect = domRect(0, 0, 0, 0);
+    Object.defineProperty(stage, "getBoundingClientRect", { configurable: true, value: () => stageRect });
+    Object.defineProperty(browserWin(), "getBoundingClientRect", { configurable: true, value: () => domRect(200, 100, 600, 400) });
+    Object.defineProperty(terminalWin(), "getBoundingClientRect", { configurable: true, value: () => terminalRect });
+    const handle = browserWin().querySelector('[data-lf-win-resize="se"]') as HTMLElement;
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 21, clientX: 800, clientY: 500 });
+    fireEvent.pointerMove(handle, { pointerId: 21, clientX: 900, clientY: 550 });
+    fireEvent.pointerUp(handle, { pointerId: 21, clientX: 900, clientY: 550 });
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("200,100,700,450"), { timeout: 4_000 });
+
+    // The viewport shrinks: the explicit box is clamped inside the smaller stage.
+    stageRect = domRect(0, 0, 500, 400);
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("0,0,500,400"), { timeout: 4_000 });
+
+    // A dragged (offset) window left beyond the wide stage's right edge is pulled inside as a box.
+    stageRect = domRect(0, 0, 1000, 700);
+    terminalRect = domRect(700, 100, 600, 400);
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(terminalWin().getAttribute("data-lf-win-box")).toBe("400,100,600,400"), { timeout: 4_000 });
+    expect(terminalWin().getAttribute("data-lf-win-offset")).toBe("0,0");
+    // A box already inside the stage is left where it is.
+    expect(browserWin().getAttribute("data-lf-win-box")).toBe("0,0,500,400");
   });
 
   it("opens Mission Control with Alt+M and toggles follow/window focus from the stage tabs", async () => {
