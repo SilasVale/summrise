@@ -485,6 +485,83 @@ describe("Option D workbench on the local page", () => {
     expect(document.querySelector("[data-lf-stage-sub]")?.textContent).toContain("已执行 2 次调用");
   });
 
+  it("follows the newest operation while at the bottom, stops after a manual scroll and resumes at the bottom", async () => {
+    const now = Date.now();
+    const auto = autoFixture(now);
+    const longCalls = Array.from({ length: 40 }, (_, index) => ({
+      trace: `tr-long-${index}`,
+      task_id: "task-auto",
+      tool: "terminal.write",
+      title: `长操作 ${index + 1}`,
+      args_summary: `echo ${index + 1}`,
+      state: "done",
+      started_at_ms: now - 3_000 + index,
+      ended_at_ms: now - 2_900 + index,
+      ms: 100,
+      session_id: "sess-auto-term"
+    }));
+    auto.calls.push(...longCalls);
+    seed("task-auto");
+    makeWorkbench({ tasks: [auto.task], details: { "task-auto": { task: auto.task, calls: auto.calls } }, pending: [] });
+    vi.stubGlobal("EventSource", FakeSource);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
+    await live();
+
+    const steps = () => document.querySelector("[data-lf-ops] .steps") as HTMLElement;
+    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
+    Object.defineProperty(steps(), "scrollHeight", { configurable: true, get: () => 6_000 });
+    Object.defineProperty(steps(), "clientHeight", { configurable: true, get: () => 600 });
+
+    let seq = 0;
+    const emitCall = (trace: string) => {
+      eventsSource()!.emit("device", {
+        device_event: {
+          device: "dev-this-0001",
+          event: {
+            v: 1,
+            plane: "task",
+            seq: ++seq,
+            ts: new Date().toISOString(),
+            type: "call.started",
+            payload: { trace, task_id: "task-auto", tool: "terminal.write", title: `新操作 ${trace}`, args_summary: `echo ${trace}`, started_at_ms: Date.now() }
+          }
+        }
+      });
+    };
+
+    // New calls while at the bottom keep the newest card in view.
+    act(() => emitCall("tr-live-1"));
+    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-1"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
+
+    // Reading older history must not be yanked back by a new call.
+    steps().scrollTop = 120;
+    fireEvent.scroll(steps());
+    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
+    act(() => emitCall("tr-live-2"));
+    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-2"]')).toBeTruthy(), { timeout: 4_000 });
+    expect(steps().scrollTop).toBe(120);
+    expect(steps().getAttribute("data-lf-ops-following")).toBe("false");
+
+    // Returning to the bottom resumes following the newest call.
+    steps().scrollTop = 5_400;
+    fireEvent.scroll(steps());
+    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("true"), { timeout: 4_000 });
+    act(() => emitCall("tr-live-3"));
+    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-3"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+
+    // Changing the filter starts again at the newest card.
+    steps().scrollTop = 100;
+    fireEvent.scroll(steps());
+    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-ops-filter="terminal"]')!);
+    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("true"), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+  });
+
   it("switches tasks from the topbar task picker", async () => {
     const now = Date.now();
     const demo = demoFixture(now);

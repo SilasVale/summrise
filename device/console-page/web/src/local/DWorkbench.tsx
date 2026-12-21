@@ -939,9 +939,42 @@ function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps }) {
 function DOps(props: DWorkbenchProps) {
   const { task, view, history } = props;
   const [filter, setFilter] = useState<DOpsFilter>("all");
+  const stepsRef = useRef<HTMLDivElement>(null);
+  const opsRef = useRef<HTMLElement>(null);
+  const followingLatestRef = useRef(true);
+  const [followingLatest, setFollowingLatest] = useState(true);
+  // The steps are the scroll host on a desktop; the whole sidebar is the host on the narrow
+  // stacked layout (and as the short-viewport fallback). Follow whichever actually scrolls.
+  const scrollHosts = () => {
+    const hosts: HTMLElement[] = [];
+    for (const el of [stepsRef.current, opsRef.current]) {
+      if (el !== null && el.scrollHeight > el.clientHeight + 1) hosts.push(el);
+    }
+    return hosts;
+  };
   useEffect(() => {
     setFilter("all");
   }, [task?.id]);
+  // A new task or filter starts at the newest operation.
+  useEffect(() => {
+    followingLatestRef.current = true;
+    setFollowingLatest(true);
+  }, [task?.id, filter]);
+  // Stick to the newest card after every render while following. A new call, an approval card
+  // opening or a call changing state all re-render DOps, so this also covers cards whose height
+  // grows without changing the call count. A manual scroll away turns following off and a
+  // return to the bottom turns it back on.
+  useEffect(() => {
+    if (!followingLatestRef.current) return;
+    for (const el of scrollHosts()) el.scrollTop = el.scrollHeight;
+  });
+  const onFollowScroll = () => {
+    const atLatest = scrollHosts().every((el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 24);
+    if (atLatest !== followingLatestRef.current) {
+      followingLatestRef.current = atLatest;
+      setFollowingLatest(atLatest);
+    }
+  };
   if (task === null || view === null) {
     return (
       <aside className="ops" data-lf-ops="true" aria-label={C.ops}>
@@ -1029,7 +1062,13 @@ function DOps(props: DWorkbenchProps) {
   const filteredCards = dFilteredCards(view, filter);
   const historyRows = history.slice(0, 4);
   return (
-    <aside className={"ops" + (props.opsOpen ? "" : " ops-closed")} data-lf-ops="true" aria-label={C.ops}>
+    <aside
+      className={"ops" + (props.opsOpen ? "" : " ops-closed")}
+      ref={opsRef}
+      onScroll={onFollowScroll}
+      data-lf-ops="true"
+      aria-label={C.ops}
+    >
       <div className="ops-head">
         <div className="ops-title">
           {C.ops}{" "}
@@ -1108,7 +1147,12 @@ function DOps(props: DWorkbenchProps) {
         </div>
       )}
 
-      <div className="steps">
+      <div
+        className="steps"
+        ref={stepsRef}
+        onScroll={onFollowScroll}
+        data-lf-ops-following={followingLatest ? "true" : "false"}
+      >
         {view.hasPlan ? (
           filteredSteps.length === 0 ? (
             <div className="ops-notice" data-lf-ops-filter-empty="true">{C.filterEmpty}</div>

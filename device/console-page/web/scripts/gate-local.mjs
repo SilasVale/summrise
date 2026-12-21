@@ -1159,6 +1159,164 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     await page.screenshot({ path: path.join(evidenceDir, 'ai-auto-no-plan-1600x896.png') });
     evidence.auto = { sub: autoText.split('\n').slice(0, 4).join(' | ') };
 
+    // 12) Long AI-ops history: the steps panel is the scroll region; chips keep their full
+    // height and labels, the newest call is visible, new calls follow while at the bottom, a
+    // manual scroll up is not yanked back, and scrolling to the bottom resumes following.
+    const longTrace = (index) => `tr-long-${index}`;
+    for (let index = 1; index <= 60; index += 1) {
+      emit(state, 'call.started', {
+        trace: longTrace(index),
+        task_id: 'task-auto',
+        tool: 'terminal.write',
+        title: `长操作 ${index}`,
+        args_summary: `echo long-${index}`,
+        started_at_ms: Date.now()
+      });
+    }
+    const latestSel = `[data-lf-ops] .steps [data-lf-call="${longTrace(60)}"]`;
+    await waitFor(async () => (await page.locator(latestSel).count()) === 1, { timeout: 12_000, label: 'long history newest card' });
+    const readSteps = () => page.evaluate(() => {
+      const el = document.querySelector('[data-lf-ops] .steps');
+      if (el === null) return null;
+      return {
+        following: el.getAttribute('data-lf-ops-following'),
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight
+      };
+    });
+    const pinnedToLatest = async () => {
+      const value = await readSteps();
+      return value !== null && value.following === 'true' && value.scrollHeight - value.scrollTop - value.clientHeight <= 2;
+    };
+    await waitFor(pinnedToLatest, { label: 'long history pinned to newest call' });
+    const readChips = () => page.evaluate(() => {
+      const wrap = document.querySelector('[data-lf-ops] .chips');
+      if (wrap === null) return null;
+      return {
+        wrap: { height: wrap.getBoundingClientRect().height, scrollHeight: wrap.scrollHeight, clientHeight: wrap.clientHeight },
+        items: [...wrap.querySelectorAll('.chip')].map((item) => ({
+          text: item.textContent,
+          height: item.getBoundingClientRect().height,
+          scrollHeight: item.scrollHeight,
+          clientHeight: item.clientHeight
+        }))
+      };
+    });
+    const assertChipsIntact = (chips, where) => {
+      assert(chips !== null, `${where}: chips present`);
+      assert(chips.items.length === 4, `${where}: four screen filters: ${JSON.stringify(chips.items.map((item) => item.text))}`);
+      assert(chips.wrap.scrollHeight <= chips.wrap.clientHeight + 1, `${where}: chips row not clipped: ${JSON.stringify(chips.wrap)}`);
+      for (const item of chips.items) {
+        assert(item.height >= 20, `${where}: chip ${JSON.stringify(item.text)} keeps its height: ${JSON.stringify(item)}`);
+        assert(item.scrollHeight <= item.clientHeight + 1, `${where}: chip ${JSON.stringify(item.text)} label fits inside the pill: ${JSON.stringify(item)}`);
+      }
+    };
+    const chips1600 = await readChips();
+    assertChipsIntact(chips1600, '1600');
+    const stepsBox = await page.locator('[data-lf-ops] .steps').boundingBox();
+    const latestBox = await page.locator(latestSel).boundingBox();
+    const footBox = await page.locator('[data-lf-ops] .ops-foot').boundingBox();
+    assert(stepsBox !== null && latestBox !== null && footBox !== null, 'long history boxes');
+    assert(latestBox.y >= stepsBox.y - 1 && latestBox.y + latestBox.height <= stepsBox.y + stepsBox.height + 1, `newest card is inside the steps viewport: ${JSON.stringify({ stepsBox, latestBox })}`);
+    assert(latestBox.y + latestBox.height <= footBox.y + 1, `steps never overlap the fixed footer: ${JSON.stringify({ latestBox, footBox })}`);
+    const autoAfter = await page.locator('[data-lf-ops-sub]').innerText();
+    assert(autoAfter.includes('62'), `long history count updates: ${autoAfter}`);
+
+    // A manual scroll up pauses following; a new call must not move the history under the reader.
+    await page.locator('[data-lf-ops] .steps').hover();
+    await page.mouse.wheel(0, -6000);
+    await waitFor(async () => (await readSteps())?.following === 'false', { label: 'manual scroll pauses follow' });
+    const scrolledUp = await readSteps();
+    assert(scrolledUp !== null && scrolledUp.scrollTop < scrolledUp.scrollHeight - scrolledUp.clientHeight - 100, `manual scroll moves away from bottom: ${JSON.stringify(scrolledUp)}`);
+    emit(state, 'call.started', {
+      trace: longTrace(61),
+      task_id: 'task-auto',
+      tool: 'terminal.write',
+      title: '长操作 61',
+      args_summary: 'echo long-61',
+      started_at_ms: Date.now()
+    });
+    await waitFor(async () => (await page.locator(`[data-lf-ops] .steps [data-lf-call="${longTrace(61)}"]`).count()) === 1, { timeout: 8_000, label: 'new call while scrolled up' });
+    await page.waitForTimeout(200);
+    const afterNewWhileUp = await readSteps();
+    assert(afterNewWhileUp !== null && Math.abs(afterNewWhileUp.scrollTop - scrolledUp.scrollTop) <= 2, `new call does not yank a scrolled-up history: ${JSON.stringify({ scrolledUp, afterNewWhileUp })}`);
+    assert(afterNewWhileUp.following === 'false', 'follow stays paused while scrolled up');
+
+    // Scrolling back to the bottom resumes following; the next call is pinned and visible.
+    await page.locator('[data-lf-ops] .steps').hover();
+    await page.mouse.wheel(0, 12000);
+    await waitFor(async () => (await readSteps())?.following === 'true', { label: 'returning to bottom resumes follow' });
+    emit(state, 'call.started', {
+      trace: longTrace(62),
+      task_id: 'task-auto',
+      tool: 'terminal.write',
+      title: '长操作 62',
+      args_summary: 'echo long-62',
+      started_at_ms: Date.now()
+    });
+    const latest62 = `[data-lf-ops] .steps [data-lf-call="${longTrace(62)}"]`;
+    await waitFor(async () => (await page.locator(latest62).count()) === 1, { timeout: 8_000, label: 'resumed follow call' });
+    await waitFor(pinnedToLatest, { label: 'resumed follow pins newest call' });
+    const resumedBox = await page.locator(latest62).boundingBox();
+    const resumedStepsBox = await page.locator('[data-lf-ops] .steps').boundingBox();
+    assert(resumedBox !== null && resumedStepsBox !== null && resumedBox.y >= resumedStepsBox.y - 1 && resumedBox.y + resumedBox.height <= resumedStepsBox.y + resumedStepsBox.height + 1, `resumed newest card is visible: ${JSON.stringify({ resumedBox, resumedStepsBox })}`);
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(evidenceDir, 'ops-long-follow-1600x896.png') });
+    const longHistory = { autoAfter, beforeScroll: await readSteps(), scrolledUp, afterNewWhileUp, resumed: await readSteps(), chips1600 };
+    evidence.longHistory = longHistory;
+
+    // Narrower desktop: chips may wrap, but must not clip; the page keeps no horizontal scroll.
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForTimeout(300);
+    const chips1200 = await readChips();
+    assertChipsIntact(chips1200, '1200');
+    const narrowLong = await page.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      iw: innerWidth,
+      following: document.querySelector('[data-lf-ops] .steps')?.getAttribute('data-lf-ops-following') ?? null
+    }));
+    assert(narrowLong.sw <= narrowLong.iw, `no horizontal scroll with long history at 1200: ${JSON.stringify(narrowLong)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'ops-long-follow-1200x800.png') });
+    evidence.longHistory.chips1200 = chips1200;
+
+    // Stacked narrow layout (≤860): the whole ops pane is the scroll host; following still pins
+    // the newest call and the chips stay intact.
+    await page.setViewportSize({ width: 760, height: 900 });
+    await page.waitForTimeout(300);
+    const chips760 = await readChips();
+    assertChipsIntact(chips760, '760');
+    await page.locator('[data-lf-ops]').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await waitFor(async () => (await readSteps())?.following === 'true', { label: 'narrow ops follow resumes at bottom' });
+    emit(state, 'call.started', {
+      trace: longTrace(63),
+      task_id: 'task-auto',
+      tool: 'terminal.write',
+      title: '长操作 63',
+      args_summary: 'echo long-63',
+      started_at_ms: Date.now()
+    });
+    const narrowLatest = `[data-lf-ops] .steps [data-lf-call="${longTrace(63)}"]`;
+    await waitFor(async () => (await page.locator(narrowLatest).count()) === 1, { timeout: 8_000, label: 'narrow follow call' });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-lf-ops]');
+      return el !== null && el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+    }, null, { timeout: 8000 });
+    const narrowLatestBox = await page.locator(narrowLatest).boundingBox();
+    const narrowOpsBox = await page.locator('[data-lf-ops]').boundingBox();
+    assert(narrowLatestBox !== null && narrowOpsBox !== null && narrowLatestBox.y >= narrowOpsBox.y - 1 && narrowLatestBox.y + narrowLatestBox.height <= narrowOpsBox.y + narrowOpsBox.height + 1, `narrow newest card is inside the ops pane: ${JSON.stringify({ narrowLatestBox, narrowOpsBox })}`);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'ops-long-follow-760x900.png') });
+    evidence.longHistory.chips760 = chips760;
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.waitForTimeout(300);
+    await page.locator('[data-lf-ops] .steps').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await waitFor(pinnedToLatest, { label: 'desktop bottom restored' });
+
     // final invariants
     assertEqual(await count(state, 'GET', '/events'), 1, 'still one /events SSE at the end');
     assert(state.cookies.length === 0, 'no cookies at the end');

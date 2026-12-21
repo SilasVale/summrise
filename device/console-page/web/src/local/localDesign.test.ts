@@ -146,6 +146,15 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(dCss).toMatch(/\.app \.cmd span\{margin-left:0; flex-basis:100%; white-space:nowrap\}/);
   });
 
+  it("gives the AI-ops steps their own scroll so a long task cannot squash the chips or clip the newest calls", () => {
+    expect(dCss).toMatch(/\.app \.ops > \*\{flex-shrink:0\}/);
+    expect(dCss).toMatch(/\.app \.ops > \.steps\{flex:1 1 auto; min-height:160px; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain/);
+    expect(dCss).toMatch(/\.app \.chips\{flex-wrap:wrap; overflow:visible; row-gap:6px/);
+    expect(dCss).toMatch(/\.app \.ops \.steps\{flex:none; min-height:0; overflow:visible\}/);
+    expect(component).toContain("data-lf-ops-following");
+    expect(component).toContain("onFollowScroll");
+  });
+
   it("ships the D workbench, not the retired P1 sidebar/stage or ai.css", () => {
     for (const retired of ["AiOpsSidebar", "ActionCard", "ApprovalCard", "WindowStage", "MissionControl", "aiIcons", "ai.css"]) {
       expect(localApp).not.toContain(retired);
