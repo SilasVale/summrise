@@ -23,7 +23,14 @@
 > baseline, serving the selection-fix page build (contains `summrise.local.task.pin`).
 > **Acceptance:** unchanged from 19:20 CST — **accepted canary, PARTIAL / WAIVED**, not a full
 > R-1..R-6 PASS; R-3 NOT RUN; S5.2/R-5/R-1 waivers; topology residual; 2.2.7 is a targeted
-> bug-fix follow-up, not a new acceptance round. Evidence:
+> bug-fix follow-up, not a new acceptance round. **Post-release note (16:06 CST):** the release
+> token's verification calls left auto tasks on 84T (`task-…-ebe1a9-1`, 15:40:25) and 9VH
+> (`task-…-5eb6a7-1`, 15:37:52); both were ended via the local operator pause/end routes at
+> 16:06 CST (84T `completed`, 9VH `completed`, no running task left). 84T's operator Terminal
+> task had last called 14:39:34 and already idle-expired 15:10:42; the 15:40 upgrade restart
+> cleared it, and `work-dsh-mcp` made no call after that. Future rollouts must end their
+> release-caused auto tasks after verification (or verify post-restart through a device-local
+> callback); the release token does not expose `task.*`. Evidence:
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`; diagnosis/fix evidence
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`. Everything below is
 > retained history unless dated later.
@@ -194,10 +201,26 @@
   (`post-rollout-page-and-facts.json`: HTTP 200, 10,726,118-char content, `rail-menu`,
   `ops-collapsed` and `summrise.local.task.pin` present; update current 2.2.7 / previous 2.2.6);
   MCP `host.facts` on 84T returns `2.2.7` after the switch; no DSH restart was required.
+- **Post-release follow-up (16:05–16:10 CST):** seeing 84T's page on the release automation's
+  `runs.exec` task again, queried 84T's journal/tasks/clients and the work-DSH host. The only 84T
+  task at 15:49 was ours (`task-fe209fc2c119e368-ebe1a9-1`, 7 calls = 5 `runs.exec` + 2
+  `host.facts`, 15:40:25–15:41:52), and the only 9VH task was ours
+  (`task-4c718d6e44c83388-5eb6a7-1`, 15:37:52). The operator's `work-dsh-mcp` Terminal task
+  (`task-…-1f427d-2`) had last called 14:39:34 and idle-expired at 15:10:42; `work-dsh-mcp` had
+  no calls after 14:39:34 and is not connected; no recent work-DSH session made a Summrise tool
+  call after that. The 15:40 upgrade restart cleared old in-memory tasks. Both release tasks were
+  paused and ended by the local operator routes at 16:06:12 (84T) / 16:06:16 (9VH), both
+  `completed`; `/api/local/tasks` then showed no running task (84T `task-…-ebe1a9-1` completed;
+  9VH `task-…-5eb6a7-1` completed). Evidence: `investigate2/` (journal/task/client snapshots,
+  `cleanup-result-84t.json`, `cleanup-result-9vh.json`, `84t-after-cleanup-desktop.png`, receiver
+  log). **Rule for future releases:** do not leave release-token MCP tasks on canary devices —
+  either end auto tasks after verification via the local operator pause/end routes while the
+  page is paused, or perform post-restart checks through a device-local callback so no
+  release MCP task is created; the release token's tool set has no `task.*` tools.
 - **Evidence:** `/mnt/build/lanes24/lf-evidence/2.2.7-release/` (release, CI, artifact/draft,
-  mirror/pointer, verify, hub, rollout logs/JSON), `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/`
-  (diagnosis, fix logs, gate), `/mnt/build/lanes24/lf-evidence/2.2.6-release/EVIDENCE.md`
-  (carried-over page fixes).
+  mirror/pointer, verify, hub, rollout logs/JSON, post-release `investigate2/`),
+  `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/` (diagnosis, fix logs, gate),
+  `/mnt/build/lanes24/lf-evidence/2.2.6-release/EVIDENCE.md` (carried-over page fixes).
 
 ### 2.2.6 canary record (2026-12-21)
 
