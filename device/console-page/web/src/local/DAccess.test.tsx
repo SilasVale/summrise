@@ -4,6 +4,7 @@ import type { FetchLike } from "../localApi";
 import type { HostlessStatus } from "./localGroupModel";
 import type { AiApproval, AiApprovalPolicy } from "./localAiModel";
 import { DAccess } from "./DAccess";
+import { resetLocaleForTest } from "./locale";
 
 const DEFAULT_ASK = ["terminal.write", "runs.exec", "files.write", "files.mkdir", "host.restart"];
 
@@ -148,6 +149,47 @@ function renderAccess(overrides: Partial<Parameters<typeof DAccess>[0]> = {}) {
 }
 
 const policyOk = (status = 200, body: unknown = policyDoc()) => ({ handler: () => ({ status, body }) });
+
+function baseRoutes(options: { tokens?: boolean } = {}): Route[] {
+  const routes: Route[] = [
+    { method: "GET", match: "/api/local/approvals/policy", ...policyOk() },
+    { method: "GET", match: "/api/local/clients", handler: () => ({ status: 200, body: clientsDoc() }) },
+    {
+      method: "GET",
+      match: "/api/local/approvals",
+      handler: () => ({ status: 200, body: { pending: [], recent: [], limits: {}, revision: 1 } })
+    }
+  ];
+  if (options.tokens !== false) {
+    routes.push({ method: "GET", match: "/api/group/tokens", handler: () => ({ status: 200, body: tokenDoc }) });
+  }
+  return routes;
+}
+
+/** Install a clipboard stub that either succeeds (recording texts) or rejects like a denied browser. */
+function stubClipboard(mode: "ok" | "fail" = "ok"): { written: string[]; restore: () => void } {
+  const written: string[] = [];
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        if (mode === "fail") throw new Error("clipboard permission denied");
+        written.push(text);
+      }
+    }
+  });
+  return {
+    written,
+    restore: () => {
+      if (descriptor === undefined) {
+        delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+      } else {
+        Object.defineProperty(navigator, "clipboard", descriptor);
+      }
+    }
+  };
+}
 
 afterEach(() => {
   cleanup();
@@ -474,5 +516,400 @@ describe("DAccess policy model surface", () => {
       fallback: null
     };
     expect(parsed.default.askTools).toHaveLength(5);
+  });
+});
+
+describe("DAccess page mode: header refresh, status strip, endpoint copy and reading order", () => {
+  it("draws the page-mode status strip with the current page, group, role, pending count and local-only note", async () => {
+    const { fetchFn } = mockFetch(baseRoutes());
+    const pending = [approval({ approvalId: "apr_live" })];
+    renderAccess({ fetchFn, pageMode: true, pendingApprovals: pending });
+    await waitFor(() => expect(document.querySelector('[data-lf-access-strip] [data-lf-access-pending-count="1"]')).toBeTruthy());
+    const strip = document.querySelector("[data-lf-access-strip]") as HTMLElement;
+    expect(strip.textContent ?? "").toContain("接入与策略");
+    expect(strip.textContent ?? "").toContain("Local");
+    expect(strip.textContent ?? "").toContain("Group: home");
+    expect(strip.querySelector('[data-lf-access-role="true"]')?.textContent ?? "").toContain("本机角色：管理员");
+    expect(strip.textContent ?? "").toContain("等待确认 1");
+    expect(strip.textContent ?? "").toContain("仅本机页面可修改 · AI 客户端不能读取或更改策略");
+  });
+
+  it("marks a local-only page as not in a group and hides the zero pending pill", async () => {
+    const { fetchFn } = mockFetch(baseRoutes({ tokens: false }));
+    renderAccess({ fetchFn, pageMode: true, joined: false, groupName: null, status: null });
+    await waitFor(() => expect(document.querySelector("[data-lf-access-strip]")).toBeTruthy());
+    const strip = document.querySelector("[data-lf-access-strip]") as HTMLElement;
+    expect(strip.textContent ?? "").toContain("未加入群组");
+    expect(strip.textContent ?? "").not.toContain("Group:");
+    expect(strip.textContent ?? "").not.toContain("本机角色：");
+    expect(strip.querySelector('[data-lf-access-pending-count="0"]')).toBeTruthy();
+    expect(strip.textContent ?? "").not.toContain("等待确认 0");
+  });
+
+  it("shows the member role honestly when joined as a member", async () => {
+    const { fetchFn } = mockFetch(baseRoutes({ tokens: false }));
+    renderAccess({ fetchFn, pageMode: true, status: statusDoc("member") });
+    await waitFor(() => expect(document.querySelector("[data-lf-access-strip]")).toBeTruthy());
+    const strip = document.querySelector("[data-lf-access-strip]") as HTMLElement;
+    expect(strip.querySelector('[data-lf-access-role="true"]')?.textContent ?? "").toContain("本机角色：成员");
+    expect(strip.textContent ?? "").toContain("Group: home");
+  });
+
+  it("keeps the reading order endpoints, clients, policy, install token, approvals and group tokens last", async () => {
+    const { fetchFn } = mockFetch(baseRoutes());
+    renderAccess({ fetchFn, pageMode: true });
+    await waitFor(() => expect(document.querySelector('[data-lf-token-row="tok1"]')).toBeTruthy());
+    const order = [...document.querySelectorAll("[data-lf-access] > [data-lf-access-section]")].map((node) =>
+      node.getAttribute("data-lf-access-section")
+    );
+    expect(order).toEqual(["endpoints", "clients", "policy", "install-token", "approvals", "tokens"]);
+  });
+
+  it("shows endpoints ①③ for a local-only page and marks ②④ unavailable without fake copy buttons", async () => {
+    const { fetchFn } = mockFetch(baseRoutes({ tokens: false }));
+    renderAccess({ fetchFn, pageMode: true, joined: false, groupName: null, status: null });
+    await waitFor(() => expect(document.querySelector("[data-lf-mcp-local]")).toBeTruthy());
+    expect(document.querySelector("[data-lf-mcp-local]")?.textContent ?? "").toContain("http://127.0.0.1:7777/mcp");
+    expect(document.querySelector("[data-lf-mcp-page]")?.textContent ?? "").toContain("/api/local/mcp");
+    expect(document.querySelector("[data-lf-mcp-group]")?.textContent ?? "").toContain("加入群组后可用");
+    expect(document.querySelector("[data-lf-mcp-remote]")?.textContent ?? "").toContain("加入群组后可用");
+    expect(document.querySelector('[data-lf-mcp-local] [data-lf-copy="mcp-local"]')).toBeTruthy();
+    expect(document.querySelector('[data-lf-mcp-page] [data-lf-copy="mcp-page"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-mcp-group] [data-lf-copy]")).toBeNull();
+    expect(document.querySelector("[data-lf-mcp-remote] [data-lf-copy]")).toBeNull();
+    const clipboard = stubClipboard("ok");
+    try {
+      fireEvent.click(document.querySelector("[data-lf-access-copy-all]")!);
+      await waitFor(() => expect(clipboard.written).toHaveLength(1));
+      expect(clipboard.written[0]).toContain("http://127.0.0.1:7777/mcp");
+      expect(clipboard.written[0]).toContain("/api/local/mcp");
+      expect(clipboard.written[0]).not.toContain("/mcp/all");
+      expect(clipboard.written[0]).not.toContain("POST /api/group/mcp");
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("copies all available endpoints and each bridge card with feedback, and reports a copy failure honestly", async () => {
+    const clipboard = stubClipboard("ok");
+    try {
+      const { fetchFn } = mockFetch(baseRoutes());
+      renderAccess({ fetchFn, pageMode: true });
+      await waitFor(() => expect(document.querySelector('[data-lf-mcp-group] [data-lf-copy="mcp-group"]')).toBeTruthy());
+      const copyAll = document.querySelector("[data-lf-access-copy-all]") as HTMLButtonElement;
+      expect(copyAll).toBeTruthy();
+      fireEvent.click(copyAll);
+      await waitFor(() => expect(clipboard.written).toHaveLength(1));
+      expect(clipboard.written[0]).toContain("http://127.0.0.1:7777/mcp");
+      expect(clipboard.written[0]).toContain("http://127.0.0.1:7777/mcp/all");
+      expect(clipboard.written[0]).toContain("/api/local/mcp");
+      expect(clipboard.written[0]).toContain("POST /api/group/mcp");
+      await waitFor(() => expect(copyAll.textContent ?? "").toContain("已复制"));
+      await waitFor(() => expect(document.querySelector("[data-lf-copy-live]")?.textContent ?? "").toContain("已复制"));
+      fireEvent.click(document.querySelector('[data-lf-copy="mcp-page"]')!);
+      await waitFor(() => expect(clipboard.written[1]).toBe("/api/local/mcp"));
+      fireEvent.click(document.querySelector('[data-lf-copy="mcp-remote"]')!);
+      await waitFor(() => expect(clipboard.written[2]).toBe("POST /api/group/mcp"));
+      cleanup();
+    } finally {
+      clipboard.restore();
+    }
+
+    const failing = stubClipboard("fail");
+    try {
+      const { fetchFn } = mockFetch(baseRoutes());
+      renderAccess({ fetchFn, pageMode: true });
+      await waitFor(() => expect(document.querySelector("[data-lf-access-copy-all]")).toBeTruthy());
+      fireEvent.click(document.querySelector("[data-lf-access-copy-all]")!);
+      await waitFor(() => expect(document.querySelector("[data-lf-copy-error]")).toBeTruthy());
+      expect(document.querySelector("[data-lf-copy-error]")?.textContent ?? "").toContain("手动");
+      expect(document.querySelector("[data-lf-access-copy-all]")?.textContent ?? "").not.toContain("已复制");
+      expect(document.querySelector("[data-lf-copy-live]")?.textContent ?? "").toContain("复制失败");
+    } finally {
+      failing.restore();
+    }
+  });
+
+  it("re-fetches policy, clients, approvals and group tokens only when refreshSignal advances", async () => {
+    let phase = 0;
+    const routes: Route[] = [
+      {
+        method: "GET",
+        match: "/api/local/approvals/policy",
+        handler: () => ({
+          status: 200,
+          body: policyDoc({
+            revision: phase === 0 ? 2 : 3,
+            default: { ask_tools: phase === 0 ? [...DEFAULT_ASK] : ["terminal.write"], browser_actions: phase === 0 ? "allow" : "ask" }
+          })
+        })
+      },
+      {
+        method: "GET",
+        match: "/api/local/clients",
+        handler: () => {
+          const doc = clientsDoc();
+          if (phase === 0) return { status: 200, body: doc };
+          return {
+            status: 200,
+            body: {
+              ...doc,
+              clients: [
+                { ...doc.clients[0], label: "DeepSeek Harness 0.4.1", tools_profile: "full" },
+                doc.clients[1]
+              ]
+            }
+          };
+        }
+      },
+      {
+        method: "GET",
+        match: "/api/local/approvals",
+        handler: () => ({
+          status: 200,
+          body: {
+            pending:
+              phase === 0
+                ? []
+                : [
+                    {
+                      approval_id: "apr_refresh",
+                      task_id: "task-demo",
+                      call: "tr-7",
+                      tool: "runs.exec",
+                      args_summary: "npm test",
+                      state: "pending",
+                      created_at_ms: Date.now(),
+                      expires_at_ms: Date.now() + 50_000
+                    }
+                  ],
+            recent: [],
+            limits: {},
+            revision: 1
+          }
+        })
+      },
+      {
+        method: "GET",
+        match: "/api/group/tokens",
+        handler: () => ({
+          status: 200,
+          body: {
+            ...tokenDoc,
+            tokens:
+              phase === 0
+                ? tokenDoc.tokens
+                : [...tokenDoc.tokens, { id: "tok2", name: "release-bot", kind: "fleet", device_ids: ["dev-1"], allow_destructive: false, created_ms: 1_700_000_000_000, expires_ms: null, revoked: false }]
+          }
+        })
+      }
+    ];
+    const { fetchFn, calls } = mockFetch(routes);
+    const view = renderAccess({ fetchFn, pageMode: true, refreshSignal: 3 });
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-revision="2"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-lf-token-row="tok1"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-lf-client-row="install"]')?.textContent ?? "").toContain("DeepSeek Harness 0.4.0"));
+    const reads = (path: string) => calls.filter((call) => call.method === "GET" && call.url === path).length;
+    const snapshotReads = () => [
+      reads("/api/local/approvals/policy"),
+      reads("/api/local/clients"),
+      reads("/api/local/approvals"),
+      reads("/api/group/tokens")
+    ];
+    // The initial value is the baseline: mounting does not read twice, and a lower value is ignored.
+    expect(snapshotReads()).toEqual([1, 1, 1, 1]);
+    view.rerender(<DAccess {...view.props} refreshSignal={2} />);
+    await Promise.resolve();
+    expect(snapshotReads()).toEqual([1, 1, 1, 1]);
+    expect(document.querySelector('[data-lf-policy-revision="2"]')).toBeTruthy();
+
+    phase = 1;
+    view.rerender(<DAccess {...view.props} refreshSignal={4} />);
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-revision="3"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-lf-access-pending="apr_refresh"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-lf-client-row="install"]')?.getAttribute("data-lf-client-profile")).toBe("full"));
+    await waitFor(() => expect(document.querySelector('[data-lf-token-row="tok2"]')).toBeTruthy());
+    expect(document.querySelector('[data-lf-client-row="install"]')?.textContent ?? "").toContain("DeepSeek Harness 0.4.1");
+    expect(snapshotReads()).toEqual([2, 2, 2, 2]);
+  });
+
+  it("keeps valid data and surfaces every error when a manual refresh fails transiently", async () => {
+    let fail = false;
+    const routes: Route[] = [
+      {
+        method: "GET",
+        match: "/api/local/approvals/policy",
+        handler: () => (fail ? { status: 503, body: { error: "unavailable" } } : { status: 200, body: policyDoc() })
+      },
+      {
+        method: "GET",
+        match: "/api/local/clients",
+        handler: () => (fail ? { status: 500, body: { error: "boom" } } : { status: 200, body: clientsDoc() })
+      },
+      {
+        method: "GET",
+        match: "/api/local/approvals",
+        handler: () => (fail ? { status: 503, body: { error: "unavailable" } } : { status: 200, body: { pending: [], recent: [], limits: {}, revision: 1 } })
+      },
+      {
+        method: "GET",
+        match: "/api/group/tokens",
+        handler: () => (fail ? { status: 503, body: { error: "unavailable" } } : { status: 200, body: tokenDoc })
+      }
+    ];
+    const { fetchFn } = mockFetch(routes);
+    const view = renderAccess({ fetchFn, pageMode: true, refreshSignal: 0 });
+    await waitFor(() => expect(document.querySelector('[data-lf-token-row="tok1"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-lf-client-row="install"]')?.textContent ?? "").toContain("DeepSeek Harness 0.4.0"));
+    expect(document.querySelector('[data-lf-policy-tool="terminal.write"] input')).toBeTruthy();
+
+    fail = true;
+    view.rerender(<DAccess {...view.props} refreshSignal={1} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-policy-error]")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-lf-clients-error]")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-lf-approvals-error]")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-lf-tokens-error]")).toBeTruthy());
+    // Old valid data stays on screen while the errors are shown; nothing is silently cleared.
+    expect(document.querySelector('[data-lf-policy-tool="terminal.write"] input')).toBeTruthy();
+    expect(document.querySelector('[data-lf-client-row="install"]')?.textContent ?? "").toContain("DeepSeek Harness 0.4.0");
+    expect(document.querySelector('[data-lf-token-row="tok1"]')).toBeTruthy();
+  });
+
+  it("re-reads only AI clients from the AI clients refresh button", async () => {
+    const routes = baseRoutes();
+    const { fetchFn, calls } = mockFetch(routes);
+    renderAccess({ fetchFn, pageMode: true });
+    await waitFor(() => expect(document.querySelector('[data-lf-client-row="install"]')).toBeTruthy());
+    const reads = (path: string) => calls.filter((call) => call.method === "GET" && call.url === path).length;
+    expect(document.querySelectorAll("[data-lf-clients-refresh]")).toHaveLength(1);
+    fireEvent.click(document.querySelector("[data-lf-clients-refresh]")!);
+    await waitFor(() => expect(reads("/api/local/clients")).toBe(2));
+    expect(reads("/api/local/approvals/policy")).toBe(1);
+    expect(reads("/api/local/approvals")).toBe(1);
+    expect(reads("/api/group/tokens")).toBe(1);
+  });
+
+  it("refreshes policy, clients and approvals for a member without ever reading group tokens", async () => {
+    const { fetchFn, calls } = mockFetch(baseRoutes({ tokens: false }));
+    const view = renderAccess({ fetchFn, pageMode: true, status: statusDoc("member"), refreshSignal: 0 });
+    await waitFor(() => expect(document.querySelector('[data-lf-access-admin-gate="member"]')).toBeTruthy());
+    const reads = (path: string) => calls.filter((call) => call.method === "GET" && call.url === path).length;
+    expect([reads("/api/local/approvals/policy"), reads("/api/local/clients"), reads("/api/local/approvals")]).toEqual([1, 1, 1]);
+    view.rerender(<DAccess {...view.props} refreshSignal={1} />);
+    await waitFor(() => expect(reads("/api/local/clients")).toBe(2));
+    await waitFor(() => expect(reads("/api/local/approvals/policy")).toBe(2));
+    await waitFor(() => expect(reads("/api/local/approvals")).toBe(2));
+    expect(reads("/api/group/tokens")).toBe(0);
+    expect(document.querySelector('[data-lf-access-admin-gate="member"]')).toBeTruthy();
+  });
+
+  it("copies the install token path, read command and setup snippet, and shows an honest missing state", async () => {
+    const clipboard = stubClipboard("ok");
+    try {
+      const { fetchFn } = mockFetch(baseRoutes());
+      renderAccess({ fetchFn, pageMode: true });
+      await waitFor(() => expect(document.querySelector('[data-lf-copy="token-file"]')).toBeTruthy());
+      fireEvent.click(document.querySelector('[data-lf-copy="token-file"]')!);
+      await waitFor(() => expect(clipboard.written[0]).toBe("/data/token"));
+      await waitFor(() => expect(document.querySelector('[data-lf-copy="token-file"]')?.textContent ?? "").toContain("已复制"));
+      fireEvent.click(document.querySelector('[data-lf-copy="token-command"]')!);
+      await waitFor(() => expect(clipboard.written[1]).toBe("cat /data/token"));
+      fireEvent.click(document.querySelector('[data-lf-copy="mcp-snippet"]')!);
+      await waitFor(() => expect(clipboard.written[2]).toContain("claude mcp add summrise --transport http"));
+      await waitFor(() => expect(clipboard.written[2]).toContain("http://127.0.0.1:7777/mcp"));
+      cleanup();
+
+      renderAccess({ fetchFn, pageMode: true, tokenFile: null, tokenCommand: null });
+      await waitFor(() => expect(document.querySelector("[data-lf-token-missing]")).toBeTruthy());
+      expect(document.querySelector("[data-lf-token-missing]")?.textContent ?? "").toContain("尚未生成安装令牌");
+      expect(document.querySelector("[data-lf-token-file]")).toBeNull();
+      expect(document.querySelector('[data-lf-copy="token-command"]')).toBeNull();
+      expect(document.querySelector("[data-lf-access-snippet]")).toBeNull();
+      expect(document.querySelector("[data-lf-token-recovery]")).toBeTruthy();
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("renders the page-mode Access chrome in English with no Chinese leak", async () => {
+    resetLocaleForTest("en");
+    try {
+      const routes: Route[] = [
+        { method: "GET", match: "/api/local/approvals/policy", ...policyOk() },
+        {
+          method: "GET",
+          match: "/api/local/clients",
+          handler: () => ({ status: 200, body: { ...clientsDoc(), clients: [] } })
+        },
+        { method: "GET", match: "/api/local/approvals", handler: () => ({ status: 200, body: { pending: [], recent: [], limits: {}, revision: 1 } }) },
+        { method: "GET", match: "/api/group/tokens", handler: () => ({ status: 200, body: tokenDoc }) }
+      ];
+      const { fetchFn } = mockFetch(routes);
+      renderAccess({ fetchFn, pageMode: true });
+      await waitFor(() => expect(document.querySelector("[data-lf-mcp-local]")).toBeTruthy());
+      const text = document.querySelector("[data-lf-access]")?.textContent ?? "";
+      for (const needle of ["Access & policy", "Access endpoints", "Copy all endpoints", "Local install token", "Approvals & history", "Group tokens"]) {
+        expect(text, needle).toContain(needle);
+      }
+      const copyAll = document.querySelector("[data-lf-access-copy-all]") as HTMLElement | null;
+      expect(copyAll?.getAttribute("aria-label") ?? "").toMatch(/Copy all endpoints/i);
+      expect(text).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      resetLocaleForTest("zh");
+    }
+  });
+});
+
+describe("DAccess policy controls: add-tool picker and keyboard scope tabs", () => {
+  it("adds a non-default tool from the + Add tool picker and saves it in ask_tools", async () => {
+    let saved: unknown = null;
+    const routes: Route[] = [
+      { method: "GET", match: "/api/local/approvals/policy", ...policyOk() },
+      { method: "GET", match: "/api/local/clients", handler: () => ({ status: 200, body: clientsDoc() }) },
+      { method: "GET", match: "/api/local/approvals", handler: () => ({ status: 200, body: { pending: [], recent: [], limits: {}, revision: 1 } }) },
+      { method: "GET", match: "/api/group/tokens", handler: () => ({ status: 200, body: tokenDoc }) },
+      {
+        method: "POST",
+        match: "/api/local/approvals/policy",
+        handler: (body) => {
+          saved = body;
+          return {
+            status: 200,
+            body: policyDoc({
+              revision: 3,
+              default: { ask_tools: [...DEFAULT_ASK, "forward.add"], browser_actions: "allow" }
+            })
+          };
+        }
+      }
+    ];
+    const { fetchFn } = mockFetch(routes);
+    renderAccess({ fetchFn, pageMode: true });
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-tool="host.restart"] input')).toBeTruthy());
+    const addSelect = document.querySelector("[data-lf-policy-add-tool]") as HTMLSelectElement;
+    expect(addSelect).toBeTruthy();
+    expect([...addSelect.options].some((option) => option.value === "forward.add")).toBe(true);
+    fireEvent.change(addSelect, { target: { value: "forward.add" } });
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-tool-extra="forward.add"] input')).toBeTruthy());
+    expect((document.querySelector('[data-lf-policy-tool-extra="forward.add"] input') as HTMLInputElement).checked).toBe(true);
+    const save = document.querySelector("[data-lf-policy-save]") as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(saved).not.toBeNull());
+    expect((saved as { ask_tools: string[] }).ask_tools).toEqual([...DEFAULT_ASK, "forward.add"]);
+    await waitFor(() => expect(document.querySelector("[data-lf-policy-revision]")?.textContent ?? "").toContain("修订 3"));
+  });
+
+  it("moves across policy scope tabs with ArrowRight and keeps roving focus", async () => {
+    const { fetchFn } = mockFetch(baseRoutes());
+    renderAccess({ fetchFn, pageMode: true });
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-scope="default"]')).toBeTruthy());
+    const defaultTab = document.querySelector('[data-lf-policy-scope="default"]') as HTMLButtonElement;
+    defaultTab.focus();
+    fireEvent.keyDown(defaultTab, { key: "ArrowRight" });
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-scope="token:tok1"]')?.getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(document.querySelector('[data-lf-policy-scope="token:tok1"]'));
+    expect(document.querySelector('[data-lf-policy-scope="default"]')?.getAttribute("tabindex")).toBe("-1");
+    expect(document.querySelector('[data-lf-policy-scope="token:tok1"]')?.getAttribute("tabindex")).toBe("0");
   });
 });

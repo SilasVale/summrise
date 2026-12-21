@@ -10,13 +10,22 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
-> **2026-12-21 navigation redesign (unreleased on `main`, feature `95336984`).** The page now has
+> **2026-12-21 navigation redesign; page design completed in v2.2.8 (2026-12-22).** The page has
 > four labelled rail destinations — **AI 工作台**, **本机**, **群组** (only while joined) and
 > **接入与策略** — with 本机, 群组 and 接入与策略 rendered as inline pages in the main shell, not
 > page-like overlays. The brand and machine selector stay in the topbar; the old `…` menu, Fleet
-> sheet, Access sheet and Tools/Machine auxiliary sheet are gone. The approved IA, route table,
-> page scope and implementation deviations (read-only memory, remote read-only notice, the subset
-> of machine facts that is real) are in
+> sheet, Access sheet and Tools/Machine auxiliary sheet are gone. 本机 · 工具 lists the real tool
+> catalogue with search and counts, installs/inspects/reads logs for plugins, and searches, adds,
+> edits and deletes long-term memory through the real `memory.*` tools; 本机 · 机器 shows service/
+> update/host/group status, update checks and restart, real host facts with data directory and
+> page address, network & reachability, recent operations with a bounded log, protected processes
+> and confirmed kill; 群组 · 总览/机器/活动 are read-only pages over the real group reads (invite
+> link only from the raw code + hints; audit rows only from the real `/api/group/audit` call
+> feed); 接入与策略 is the full page-mode Access surface with status strip, copy-all endpoints,
+> header refresh and real install-token section; the local-tools drawer has its own chrome, focus
+> trap and handed-over behaviour. The approved IA, route table, page scope and implementation
+> deviations (editable memory, remote read-only notice, real-data-only machine cards, the audit
+> source limit for 群组/接入 activity) are in
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md); release
 > state remains in `docs/RELEASE.md` and the status doc, not here.
 >

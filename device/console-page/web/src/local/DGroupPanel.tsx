@@ -6,7 +6,7 @@
  * default with Chinese via the page locale store (`useTr`/`tr`). Every read is bounded on open
  * and every write names what it changes; nothing polls.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { FetchLike, HostlessRead } from "../localApi";
 import {
   acceptProposal,
@@ -170,6 +170,47 @@ export function DGroupPanel(props: DGroupPanelProps) {
   const [copied, setCopied] = useState<string | null>(null);
   const alive = useRef(true);
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  // Modal focus contract: opening moves focus into the panel, Tab stays inside, Escape closes
+  // the topmost sheet (never reaching the global shortcut that pauses the AI task), and closing
+  // returns focus to the trigger that opened it.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    return () => {
+      if (opener !== null && document.contains(opener)) opener.focus();
+    };
+  }, []);
+  const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onClose();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const root = dialogRef.current;
+    if (root === null) return;
+    const focusables = Array.from(
+      root.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+    ).filter((element) => element.getClientRects().length > 0 && element.getAttribute("aria-hidden") !== "true");
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || !(active instanceof Node) || !root.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !(active instanceof Node) || !root.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   const joined = status !== null && status.joined && !status.removed && !status.left;
   const removed = status?.removed === true;
@@ -1546,10 +1587,12 @@ export function DGroupPanel(props: DGroupPanelProps) {
       }}
     >
       <div
+        ref={dialogRef}
         className="d-sheet d-group-sheet"
         role="dialog"
         aria-modal="true"
         aria-label={groupName !== null && sub === "group" ? tr(`群组 “${groupName}”`, `Group “${groupName}”`) : titles[sub]}
+        onKeyDown={onDialogKeyDown}
       >
         <div className="d-sheet-head">
           <div className="d-sheet-title">

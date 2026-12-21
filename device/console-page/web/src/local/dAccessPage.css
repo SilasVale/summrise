@@ -1,0 +1,1084 @@
+/*
+ * Access & policy page (接入与策略) — scoped overrides on top of the D access sheet.
+ *
+ * Loaded from DAccess.tsx, so it may land before d.css / dNavPages.css in the built single-file
+ * bundle. Every rule below therefore carries `.app .d-access` (plus the page root where layout is
+ * concerned) so it keeps winning regardless of import order. Palette stays Option D: ink
+ * functional accent, amber for waiting, green online, red errors; all normal text pairs in this
+ * file are WCAG AA (≥4.5:1) against the background they actually sit on. Layout: a 12-column grid
+ * on the page (`8/4` cards) and single-column reading order below 1000px.
+ */
+
+/* ── accessible hidden helper & shell ───────────────────────────────────────────────────── */
+.app .d-access .d-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.app .d-access {
+  color: #121318;
+  font-size: 12px;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+/* Page mode: endpoints full width, then clients (8) + install token (4), policy (8) + approvals
+   (4), group tokens (8) left, last. DOM order is endpoints → clients → policy → install token →
+   approvals → group tokens; dense auto-placement keeps that reading order while filling the
+   8/4 pairs on desktop. Below 1000px the grid is one column in DOM order. */
+.app .d-access.d-access-page {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.app .d-access.d-access-page > * {
+  min-width: 0;
+}
+
+.app .d-access.d-access-page > [data-lf-access-section="endpoints"],
+.app .d-access.d-access-page > .d-access-strip,
+.app .d-access.d-access-page > .d-access-copy-error {
+  grid-column: 1 / -1;
+}
+
+.app .d-access.d-access-page > [data-lf-access-section="clients"],
+.app .d-access.d-access-page > [data-lf-access-section="policy"],
+.app .d-access.d-access-page > [data-lf-access-section="tokens"] {
+  grid-column: 1 / span 8;
+}
+
+.app .d-access.d-access-page > [data-lf-access-section="install-token"],
+.app .d-access.d-access-page > [data-lf-access-section="approvals"] {
+  grid-column: 9 / span 4;
+}
+
+/* ── cards, headings, muted copy ────────────────────────────────────────────────────────── */
+.app .d-access .d-access-card {
+  min-width: 0;
+  overflow-wrap: break-word;
+  padding: 14px 16px;
+  border-color: #e7e8ee;
+  background: #fff;
+}
+
+.app .d-access .d-access-card-head {
+  align-items: flex-start;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.app .d-access .d-access-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+
+.app .d-access .d-access-title-text {
+  min-width: 0;
+}
+
+.app .d-access .d-access-card-head h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 14.5px;
+  line-height: 1.35;
+  color: #121318;
+}
+
+.app .d-access .d-access-sec-ico {
+  width: 30px;
+  height: 30px;
+  border: 1px solid #e7e8ee;
+  border-radius: 9px;
+  background: #fafafb;
+  color: #4a4e5a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+
+.app .d-access .d-access-desc {
+  margin: 3px 0 0;
+  color: #5f636e;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.app .d-access .d-access-subdesc {
+  margin: 4px 0 0;
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-muted {
+  color: #5f636e;
+  font-size: 11.5px;
+}
+
+/* Non-page (legacy surface) header copy stays AA on white; page mode uses the page shell's h1. */
+.app .d-access .d-access-head p {
+  color: #5f636e;
+  font-size: 12px;
+}
+
+.app .d-access .d-access-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.app .d-access .d-access-busy {
+  display: inline-flex;
+  align-items: center;
+  color: #5f636e;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* ── status strip + pills ───────────────────────────────────────────────────────────────── */
+.app .d-access .tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #e4e6ea;
+  background: #f3f4f6;
+  color: #4a4e5a;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.app .d-access .tag.ink {
+  background: #121318;
+  border-color: #121318;
+  color: #fff;
+}
+
+.app .d-access .tag.amber {
+  background: #ffefd2;
+  border-color: #f2d6a8;
+  color: #7a4500;
+}
+
+.app .d-access .tag.green {
+  background: #eaf8f0;
+  border-color: #c6edd9;
+  color: #0c6b40;
+}
+
+.app .d-access .tag.red {
+  background: #fff0ef;
+  border-color: #f0c9c5;
+  color: #a3211a;
+}
+
+.app .d-access.d-access-page > .d-access-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid #e7e8ee;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(18, 19, 24, 0.03);
+  min-width: 0;
+}
+
+.app .d-access .d-access-strip-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.app .d-access .d-access-strip-chips .tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.app .d-access .d-access-strip-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.app .d-access .d-access-lock {
+  flex: none;
+  color: #5f636e;
+}
+
+/* ── endpoints ──────────────────────────────────────────────────────────────────────────── */
+.app .d-access .d-endpoint-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.app .d-access .d-endpoint {
+  min-width: 0;
+  padding: 11px 12px;
+  gap: 6px;
+  border: 1px solid #eef0f3;
+  border-radius: 12px;
+  background: #fcfcfd;
+}
+
+.app .d-access .d-endpoint.is-unavailable {
+  background: #fafafb;
+}
+
+.app .d-access .d-endpoint-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.app .d-access .d-endpoint-title b {
+  color: #121318;
+}
+
+.app .d-access .d-endpoint .d-endpoint-route {
+  padding: 1px 5px;
+  border: 1px solid #e4e6ea;
+  border-radius: 5px;
+  background: #f3f4f6;
+  color: #4a4e5a;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  word-break: normal;
+}
+
+.app .d-access .d-endpoint .d-endpoint-value {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  word-break: normal;
+  padding: 5px 8px;
+  border: 1px solid #e7e8ee;
+  border-radius: 7px;
+  background: #fff;
+  color: #2c303a;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-endpoint .d-endpoint-value.d-endpoint-placeholder {
+  font-family: "Inter", "Noto SC", system-ui, sans-serif;
+  color: #5f636e;
+  white-space: normal;
+  overflow-x: visible;
+}
+
+.app .d-access .d-endpoint p {
+  margin: 0;
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-endpoint-value-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.app .d-access .d-endpoint-value-row .d-endpoint-value {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.app .d-access .d-endpoint-value-row .d-mini {
+  flex: none;
+}
+
+/* ── controls: buttons, segments, focus and AA-safe disabled states ─────────────────────── */
+.app .d-access button:focus-visible,
+.app .d-access input:focus-visible,
+.app .d-access select:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 2px;
+}
+
+.app .d-access .d-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-color: #dfe1e6;
+  color: #343742;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.app .d-access .d-mini {
+  height: 28px;
+  padding: 0 10px;
+  border-color: #dfe1e6;
+  color: #343742;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app .d-access .d-btn.primary {
+  border-color: #121318;
+  background: #121318;
+  color: #fff;
+}
+
+.app .d-access .d-btn.danger {
+  border-color: #f0c9c5;
+  background: #fff;
+  color: #a3211a;
+}
+
+/* Disabled controls are still readable content: keep AA contrast instead of opacity. */
+.app .d-access .d-btn:disabled,
+.app .d-access .d-mini:disabled {
+  opacity: 1;
+  border-color: #e4e6ea;
+  background: #f3f4f6;
+  color: #5c606b;
+  cursor: not-allowed;
+}
+
+.app .d-access .d-btn.primary:disabled {
+  border-color: #dfe1e6;
+  background: #e9eaee;
+  color: #4a4e5a;
+}
+
+.app .d-access .d-seg {
+  height: 28px;
+  padding: 0 10px;
+  border-color: #dfe1e6;
+  color: #4a4e5a;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app .d-access .d-seg.on {
+  border-color: #121318;
+  background: #121318;
+  color: #fff;
+}
+
+.app .d-access .d-seg:disabled {
+  opacity: 1;
+  border-color: #e4e6ea;
+  background: #f3f4f6;
+  color: #5c606b;
+  cursor: not-allowed;
+}
+
+.app .d-access .d-seg.on:disabled {
+  border-color: #121318;
+  background: #121318;
+  color: #fff;
+}
+
+.app .d-access .d-scope {
+  height: 30px;
+  padding: 0 11px;
+  border-color: #dfe1e6;
+  color: #4a4e5a;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app .d-access .d-scope.on {
+  border-color: #121318;
+  background: #121318;
+  color: #fff;
+}
+
+/* ── AI clients ─────────────────────────────────────────────────────────────────────────── */
+.app .d-access .d-client-list {
+  gap: 8px;
+}
+
+.app .d-access .d-client-row {
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border-color: #eef0f3;
+  background: #fcfcfd;
+}
+
+.app .d-access .d-client-main {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.app .d-access .d-client-title {
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.app .d-access .d-client-title b {
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.app .d-access .d-client-meta {
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-client-meta code {
+  color: #343742;
+}
+
+.app .d-access .d-profile-switch {
+  gap: 6px;
+}
+
+.app .d-access .d-profile-card {
+  padding: 10px 12px;
+  border-color: #eef0f3;
+  background: #fff;
+}
+
+.app .d-access .d-profile-card p {
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-tool-chips code {
+  border-color: #e7e8ee;
+  background: #f7f8fa;
+  color: #4a4e5a;
+}
+
+.app .d-access .d-profile-note {
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/* ── confirmation policy ────────────────────────────────────────────────────────────────── */
+.app .d-access .d-policy-scopes {
+  gap: 6px;
+}
+
+.app .d-access .d-override-toggle {
+  min-height: 30px;
+  color: #343742;
+  font-size: 11.5px;
+}
+
+.app .d-access .d-override-toggle input {
+  accent-color: #121318;
+}
+
+.app .d-access .d-policy-block {
+  min-width: 0;
+  padding: 10px 12px;
+  border-color: #eef0f3;
+  background: #fcfcfd;
+}
+
+.app .d-access .d-policy-block-head b {
+  color: #121318;
+  font-size: 12px;
+}
+
+.app .d-access .d-policy-block-head .d-muted {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.app .d-access .d-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.app .d-access .d-ask-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid #dfe1e6;
+  border-radius: 999px;
+  background: #fff;
+  color: #2c303a;
+  cursor: pointer;
+}
+
+.app .d-access .d-ask-chip:hover {
+  border-color: #b9bcc5;
+}
+
+.app .d-access .d-ask-chip input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex: none;
+  accent-color: #121318;
+}
+
+.app .d-access .d-ask-chip > span {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.app .d-access .d-ask-chip code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #2c303a;
+  font-size: 10.5px;
+}
+
+.app .d-access .d-ask-chip em {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.app .d-access .d-ask-x {
+  color: #5f636e;
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1;
+}
+
+.app .d-access .d-ask-add {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+}
+
+.app .d-access .d-ask-add-select {
+  height: 30px;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 1px dashed #b9bcc5;
+  border-radius: 999px;
+  background: #fff;
+  color: #343742;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.app .d-access .d-ask-add-select:disabled {
+  border-color: #e4e6ea;
+  background: #f3f4f6;
+  color: #5c606b;
+  cursor: not-allowed;
+}
+
+.app .d-access .d-ask-empty {
+  margin: 6px 0 0;
+}
+
+.app .d-access .d-radio-row {
+  gap: 8px;
+}
+
+.app .d-access .d-radio {
+  min-height: 46px;
+  padding: 7px 9px;
+  border-color: #dfe1e6;
+  background: #fff;
+}
+
+.app .d-access .d-radio.on {
+  border-color: #121318;
+  background: #fafafb;
+  box-shadow: inset 0 0 0 1px #121318;
+}
+
+.app .d-access .d-radio input {
+  accent-color: #121318;
+}
+
+.app .d-access .d-radio b {
+  color: #121318;
+  font-size: 11.5px;
+}
+
+.app .d-access .d-radio em {
+  color: #5f636e;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.app .d-access .d-policy-foot {
+  gap: 10px;
+  align-items: center;
+}
+
+.app .d-access .d-policy-limits {
+  gap: 4px 12px;
+  color: #5f636e;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-policy-footnote {
+  margin: 8px 0 0;
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/* ── install token ──────────────────────────────────────────────────────────────────────── */
+.app .d-access .d-kv {
+  align-items: center;
+  gap: 7px;
+  margin: 6px 0;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.app .d-access .d-kv > span {
+  color: #5f636e;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.app .d-access .d-kv code {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  word-break: normal;
+  padding: 4px 7px;
+  border: 1px solid #e7e8ee;
+  border-radius: 6px;
+  background: #f7f8fa;
+  color: #2c303a;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+.app .d-access .d-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.app .d-access .d-kv-label {
+  color: #343742;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.app .d-access .d-snippet {
+  max-width: 100%;
+  margin: 6px 0 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: #141821;
+  color: #e9ecf2;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.app .d-access .d-install-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.app .d-access .d-install-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.app .d-access .d-install-missing p {
+  margin: 0;
+}
+
+/* ── approvals & history ────────────────────────────────────────────────────────────────── */
+.app .d-access .d-approval-row {
+  padding: 9px 11px;
+  border-color: #f2d6a8;
+  background: #fffbf3;
+}
+
+.app .d-access .d-approval-row.pending {
+  border-left: 3px solid #a45f00;
+}
+
+.app .d-access .d-approval-title code {
+  color: #2c303a;
+}
+
+.app .d-access .d-approval-args {
+  border-color: #f0dfc4;
+  background: #fff;
+  color: #2c303a;
+  word-break: break-word;
+}
+
+.app .d-access .d-history-title {
+  color: #4a4e5a;
+  font-size: 11px;
+}
+
+.app .d-access .d-history-row {
+  color: #4a4e5a;
+  font-size: 11px;
+}
+
+.app .d-access .d-history-args {
+  color: #4a4e5a;
+}
+
+.app .d-access .d-approval-note {
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.app .d-access .d-link {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: #121318;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.app .d-access .d-link:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 2px;
+}
+
+/* ── group tokens ───────────────────────────────────────────────────────────────────────── */
+.app .d-access .d-token-form {
+  gap: 8px;
+  padding: 10px 12px;
+  border-color: #eef0f3;
+  background: #fcfcfd;
+}
+
+.app .d-access .d-token-fields {
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: 8px;
+}
+
+.app .d-access .d-token-fields label {
+  min-width: 0;
+  color: #5f636e;
+  font-size: 11px;
+}
+
+.app .d-access .d-token-fields input,
+.app .d-access .d-token-fields select {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  border-color: #dfe1e6;
+  background: #fff;
+  color: #121318;
+  font-size: 12px;
+}
+
+.app .d-access .d-token-fields input::placeholder {
+  color: #5f636e;
+  opacity: 1;
+}
+
+.app .d-access .d-token-devices {
+  border-color: #eef0f3;
+}
+
+.app .d-access .d-token-devices legend {
+  color: #5f636e;
+}
+
+.app .d-access .d-token-devices .d-check {
+  min-height: 28px;
+  align-items: center;
+  color: #2c303a;
+}
+
+.app .d-access .d-token-destructive {
+  align-items: flex-start;
+  min-height: 28px;
+  padding: 2px 0;
+}
+
+.app .d-access .d-token-destructive em {
+  color: #5f636e;
+}
+
+.app .d-access .d-token-row {
+  padding: 9px 11px;
+  border-color: #eef0f3;
+  background: #fff;
+}
+
+.app .d-access .d-token-title {
+  font-size: 12px;
+}
+
+.app .d-access .d-token-title b {
+  overflow-wrap: anywhere;
+}
+
+.app .d-access .d-token-meta {
+  color: #5f636e;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.app .d-access .d-token-rotate p {
+  color: #5f636e;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.app .d-access .d-token-reveal {
+  border-color: #cdecdd;
+  background: #f3fbf7;
+}
+
+.app .d-access .d-token-reveal .d-muted {
+  color: #3f5a4d;
+}
+
+.app .d-access .d-token-list .d-history-title {
+  color: #4a4e5a;
+}
+
+.app .d-access .d-access-gate {
+  padding: 10px 12px;
+  border-color: #d9dce3;
+  background: #f7f8fa;
+  color: #4a4e5a;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* ── notices: AA text on their own tints ────────────────────────────────────────────────── */
+.app .d-access .d-access-warn {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-color: #f2d6a8;
+  background: #fff9ee;
+  color: #6b4a12;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.app .d-access .d-access-error {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-color: #fecdca;
+  background: #fef3f2;
+  color: #912018;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.app .d-access .d-access-note {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-color: #cdecdd;
+  background: #ecf8f2;
+  color: #0f5a38;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.app .d-access .d-access-warn code,
+.app .d-access .d-access-error code {
+  border-color: #e7d3b0;
+  background: #fff;
+  color: #2c303a;
+}
+
+.app .d-access .d-access-copy-error {
+  margin-bottom: 0;
+}
+
+/* ── responsive ─────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 1000px) {
+  .app .d-access.d-access-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-flow: row;
+  }
+
+  .app .d-access.d-access-page > [data-lf-access-section],
+  .app .d-access.d-access-page > .d-access-strip,
+  .app .d-access.d-access-page > .d-access-copy-error {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .app .d-access .d-endpoint-grid,
+  .app .d-access .d-profile-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .app .d-access .d-access-card {
+    padding: 12px;
+  }
+
+  .app .d-access .d-access-title-group {
+    flex-basis: 100%;
+  }
+
+  .app .d-access .d-access-head-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  /* Every Access button/chip/tab/row action/input is a 40px+ touch target on a phone. */
+  .app .d-access .d-mini,
+  .app .d-access .d-btn,
+  .app .d-access .d-seg,
+  .app .d-access .d-scope {
+    height: auto;
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .app .d-access .d-ask-chip {
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+
+  .app .d-access .d-ask-chip input {
+    width: 16px;
+    height: 16px;
+  }
+
+  .app .d-access .d-ask-add-select {
+    height: 40px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .app .d-access .d-radio {
+    flex-basis: 100%;
+    min-height: 48px;
+    padding: 9px 10px;
+  }
+
+  .app .d-access .d-override-toggle {
+    min-height: 40px;
+  }
+
+  .app .d-access .d-token-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .app .d-access .d-token-fields input,
+  .app .d-access .d-token-fields select {
+    height: 40px;
+    font-size: 12px;
+  }
+
+  .app .d-access .d-token-devices .d-check {
+    min-height: 40px;
+  }
+
+  .app .d-access .d-token-destructive {
+    min-height: 40px;
+  }
+
+  .app .d-access .d-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+  }
+
+  .app .d-access .d-client-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .app .d-access .d-profile-switch {
+    justify-content: flex-start;
+  }
+
+  .app .d-access .d-history-args {
+    flex-basis: 100%;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .app .d-access .d-token-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .app .d-access .d-access-strip-note {
+    font-size: 10.5px;
+  }
+}

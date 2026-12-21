@@ -15,7 +15,7 @@
  * card; no fake Browser/Terminal windows or session-manager copy is rendered before a task uses
  * them. UI copy is bilingual: English by default and Chinese via the topbar 中/EN switch.
  */
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import logoUrl from "../logo.svg";
 import { AI_COPY_ZH, useAiCopy } from "./localAiCopy";
 import { dTileWindows, type DesktopBox } from "./localDesktopLayout";
@@ -336,6 +336,10 @@ function DTopbar(props: DWorkbenchProps) {
   const { task, liveStatus, operatorPaused, pausedForTask, nowMs } = props;
   const [accountOpen, setAccountOpen] = useState(false);
   const [taskMenuOpen, setTaskMenuOpen] = useState(false);
+  const taskMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const taskTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const taskChoices: AiTask[] = [];
   if (task !== null) taskChoices.push(task);
   for (const entry of props.recentTasks) {
@@ -344,6 +348,52 @@ function DTopbar(props: DWorkbenchProps) {
   useEffect(() => {
     setTaskMenuOpen(false);
   }, [task?.id]);
+  // A menu button opens onto its first item; Escape closes the menu before it can reach the
+  // window-level shortcut (which would pause a running task), and focus goes back to the trigger.
+  useEffect(() => {
+    if (taskMenuOpen) taskMenuRef.current?.querySelector<HTMLButtonElement>('[role^="menuitem"]')?.focus();
+  }, [taskMenuOpen]);
+  useEffect(() => {
+    if (accountOpen) accountMenuRef.current?.querySelector<HTMLButtonElement>('[role^="menuitem"]')?.focus();
+  }, [accountOpen]);
+  const closeMenus = (restoreFocus: boolean) => {
+    const onTask = taskMenuOpen;
+    const onAccount = accountOpen;
+    setTaskMenuOpen(false);
+    setAccountOpen(false);
+    if (!restoreFocus) return;
+    window.setTimeout(() => {
+      if (onTask) taskTriggerRef.current?.focus();
+      else if (onAccount) accountTriggerRef.current?.focus();
+    }, 0);
+  };
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!taskMenuOpen && !accountOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenus(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      // Tabbing out of a menu dismisses it and lets focus continue naturally.
+      setTaskMenuOpen(false);
+      setAccountOpen(false);
+      return;
+    }
+    const menu = taskMenuOpen ? taskMenuRef.current : accountMenuRef.current;
+    if (menu === null) return;
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')).filter((item) => !item.disabled);
+    if (items.length === 0) return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const active = document.activeElement instanceof HTMLButtonElement ? items.indexOf(document.activeElement) : -1;
+    let next = 0;
+    if (event.key === "ArrowDown") next = active < 0 ? 0 : (active + 1) % items.length;
+    else if (event.key === "ArrowUp") next = active < 0 ? items.length - 1 : (active - 1 + items.length) % items.length;
+    else if (event.key === "End") next = items.length - 1;
+    items[next]?.focus();
+  };
   const live = dLiveChip({
     task,
     liveStatus,
@@ -356,7 +406,7 @@ function DTopbar(props: DWorkbenchProps) {
   const canPause = showPause && !props.remote && !(task?.aiDetached === true);
   return (
     <>
-      <header className={"topbar" + (taskMenuOpen || accountOpen ? " menu-open" : "")} data-lf-topbar="true" data-lf-group-state={props.groupState}>
+      <header className={"topbar" + (taskMenuOpen || accountOpen ? " menu-open" : "")} data-lf-topbar="true" data-lf-group-state={props.groupState} onKeyDown={onMenuKeyDown}>
         <div className="tl">
           <button
             type="button"
@@ -408,6 +458,7 @@ function DTopbar(props: DWorkbenchProps) {
                 <span>{C.task}</span>
                 <span className="slash" aria-hidden="true">/</span>
                 <button
+                  ref={taskTriggerRef}
                   type="button"
                   className="crumb-task"
                   data-lf-task-chip="true"
@@ -502,6 +553,7 @@ function DTopbar(props: DWorkbenchProps) {
             </button>
           )}
           <button
+            ref={accountTriggerRef}
             type="button"
             className="avatar"
             data-lf-avatar="true"
@@ -520,13 +572,12 @@ function DTopbar(props: DWorkbenchProps) {
           <div
             className="d-pop-backdrop"
             onClick={() => {
-              setTaskMenuOpen(false);
-              setAccountOpen(false);
+              closeMenus(false);
             }}
           />
         )}
         {taskMenuOpen && (
-          <div className="d-pop task-menu" role="menu" aria-label={C.switchTaskLabel} data-lf-task-menu="true">
+          <div ref={taskMenuRef} className="d-pop task-menu" role="menu" aria-label={C.switchTaskLabel} data-lf-task-menu="true">
             <h4>{C.aiTasks}</h4>
             {taskChoices.length === 0 && <div className="d-menu-note">{C.noTasksYet}</div>}
             {taskChoices.map((entry) => (
@@ -548,7 +599,7 @@ function DTopbar(props: DWorkbenchProps) {
           </div>
         )}
         {accountOpen && (
-          <div className="d-pop right" role="menu" aria-label={C.accountMenuLabel} data-lf-account-menu="true">
+          <div ref={accountMenuRef} className="d-pop right" role="menu" aria-label={C.accountMenuLabel} data-lf-account-menu="true">
             <h4>{C.localAndGroup}</h4>
             <button type="button" role="menuitem" data-lf-open-access="true" onClick={() => { setAccountOpen(false); (props.onNavAccess ?? props.onOpenMCP)(); }}>
               <span>{C.aiAccessAndTokens}</span>
@@ -2642,7 +2693,7 @@ function DStage(props: DWorkbenchProps) {
   const showLocalTools = task !== null && !props.remote;
 
   return (
-    <main className="stagewrap" data-lf-stage="true">
+    <main className="stagewrap" id="main" tabIndex={-1} data-lf-main="true" data-lf-stage="true">
       <div className="stagebar">
         <div className="sb-left">
           <span className="sb-title">{C.operationDisplay}</span>
@@ -2802,17 +2853,52 @@ function DEndDialog(props: DWorkbenchProps) {
   const [outcome, setOutcome] = useState<"completed" | "aborted">("completed");
   const [reason, setReason] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (props.endDialogOpen) {
-      setOutcome("completed");
-      setReason("");
-      inputRef.current?.focus();
-    }
+    if (!props.endDialogOpen) return;
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOutcome("completed");
+    setReason("");
+    inputRef.current?.focus();
+    return () => {
+      if (openerRef.current !== null && document.contains(openerRef.current)) openerRef.current.focus();
+    };
   }, [props.endDialogOpen]);
   if (!props.endDialogOpen) return null;
+  const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!props.endBusy) props.onCloseEnd();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const root = dialogRef.current;
+    if (root === null) return;
+    const focusables = Array.from(
+      root.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+    ).filter((element) => element.getClientRects().length > 0);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || !(active instanceof Node) || !root.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !(active instanceof Node) || !root.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
   return (
     <div className="d-dialog-backdrop" data-lf-end-dialog="true" role="presentation" onClick={(event) => { if (event.target === event.currentTarget && !props.endBusy) props.onCloseEnd(); }}>
-      <div className="d-dialog" role="dialog" aria-modal="true" aria-labelledby="d-end-title">
+      <div ref={dialogRef} className="d-dialog" role="dialog" aria-modal="true" aria-labelledby="d-end-title" onKeyDown={onDialogKeyDown}>
         <div className="d-dialog-head">
           <h2 id="d-end-title">{C.endDialogTitle}</h2>
           <p>{C.endDialogNote}</p>
@@ -2871,7 +2957,7 @@ export function DWorkbench(props: DWorkbenchProps) {
         <DTopbar {...props} />
         <div className="body page-mode" data-lf-body="true" data-lf-page-mode="true">
           <DRail {...props} />
-          <main className="d-page-main" id="main" data-lf-page-main="true">
+          <main className="d-page-main" id="main" tabIndex={-1} data-lf-main="true" data-lf-page-main="true">
             {props.pageContent}
           </main>
         </div>

@@ -1,0 +1,422 @@
+/*
+ * Local tools drawer (navigation redesign §3.8): the workbench's right-side overlay for manual
+ * Terminal / Files / Runs / Screen work. Loaded after d.css and dNavPages.css, so every rule is
+ * scoped to the drawer root and wins over the old centred sheet and the base `.d-local-*` rules.
+ * Palette stays Option D (white ground, ink functional, neutral greys); muted text is darker than
+ * the old sheet greys so every label in the drawer clears WCAG AA on its own surface.
+ */
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] {
+  /* Re-point the shared muted tokens for the embedded Files / Runs / screen surfaces as well:
+     the old workbench greys (#7b7f8b / #a3a7b2) measure 4.0:1 / 2.4:1 on white. */
+  --muted: #5f6066;
+  --muted2: #5f6066;
+  --faint: #64646a;
+  --ink-muted: #5f6066;
+  --ink-faint: #64646a;
+  --s5-muted: #5f6066;
+  --s5-faint: #64646a;
+  box-sizing: border-box;
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 12px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(18, 19, 24, 0.3);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  font-family: "Inter", "Noto SC", system-ui, -apple-system, sans-serif;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-drawer.d-local-tools-sheet {
+  width: min(900px, 100%);
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  border: 1px solid #e5e6eb;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 28px 80px rgba(18, 24, 42, 0.3), 0 6px 18px rgba(18, 24, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  animation: d-local-tools-in 160ms ease-out;
+}
+
+@keyframes d-local-tools-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* ── header: eyebrow + title, close button, underline tabs with the live note on the right ── */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 14px 18px 0;
+  border-bottom: 1px solid #ececf0;
+  background: #fff;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-heading {
+  min-width: 0;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-eyebrow {
+  margin: 0 0 2px;
+  color: #5c606b;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.45;
+  text-transform: uppercase;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-title {
+  margin: 0;
+  color: #121318;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  line-height: 1.3;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-close {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #d9dce3;
+  border-radius: 9px;
+  background: #fff;
+  color: #3c404b;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-close:hover {
+  border-color: #b9bcc6;
+  background: #fafafb;
+  color: #121318;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-close:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 2px;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  min-width: 0;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 18px;
+  order: 0;
+  flex: 0 1 auto;
+  width: auto;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab {
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  min-height: 38px;
+  height: auto;
+  margin: 0;
+  padding: 9px 1px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #4f535e;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 19px;
+  white-space: nowrap;
+  cursor: pointer;
+  vertical-align: top;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab:hover {
+  color: #121318;
+  background: transparent;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab.on {
+  color: #121318;
+  background: transparent;
+  box-shadow: none;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab.on:hover {
+  background: transparent;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab.on::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: #121318;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tab-icon {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-right: 5px;
+  vertical-align: -2px;
+  color: currentColor;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tab-label {
+  display: inline;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tab-count {
+  display: inline-block;
+  min-width: 17px;
+  height: 16px;
+  margin-left: 1px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f0f1f4;
+  color: #4a4e59;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab.on .d-local-tools-tab-count {
+  background: #e9eaee;
+  color: #2c2f38;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-note {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0 0 0 auto;
+  padding: 7px 0 8px;
+  border: 0;
+  background: transparent;
+  color: #555965;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-align: right;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-note svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: #5c606b;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── body: the embedded Files/Runs pages keep their height-filling columns; other tabs can scroll ── */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  background: #fff;
+}
+
+/* Files and Runs own their internal workarea scroll (records.css), and Terminal has its own dark
+   scroll surface in d.css; every other body (Screen or a caller's custom node) can scroll here. */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body:not([data-lf-local-tools-body="terminal"]):not([data-lf-local-tools-body="files"]):not([data-lf-local-tools-body="runs"]) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The embedded toolbar's "Machine directory" label used the old low-contrast grey. */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body .files-root {
+  color: #565a65;
+}
+
+/* ── footer: the boundary note and the shortcut hint stay pinned; the body is what scrolls ── */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 16px;
+  padding: 8px 18px 9px;
+  border-top: 1px solid #ececf0;
+  background: #fafafb;
+  color: #4f535e;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-foot-note {
+  flex: 1 1 300px;
+  min-width: 0;
+  margin: 0;
+  color: #4f535e;
+  overflow-wrap: anywhere;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-foot-keys {
+  flex: 0 1 auto;
+  margin: 0;
+  color: #4f535e;
+  font-variant-numeric: tabular-nums;
+}
+
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-foot kbd {
+  display: inline-block;
+  min-width: 22px;
+  height: 18px;
+  margin-right: 2px;
+  padding: 0 5px;
+  border: 1px solid #d9dce3;
+  border-radius: 5px;
+  background: #fff;
+  color: #3c404b;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: 1px;
+}
+
+/* ── responsive: 900px inset drawer → full-width with an 8px inset → phone layout ── */
+@media (max-width: 1000px) {
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] {
+    padding: 10px;
+  }
+}
+
+@media (max-width: 860px) {
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] {
+    padding: 8px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-drawer.d-local-tools-sheet {
+    width: 100%;
+    height: 100%;
+    border-radius: 14px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-head {
+    padding: 12px 14px 0;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-foot {
+    padding: 8px 14px 9px;
+  }
+}
+
+@media (max-width: 620px) {
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] {
+    padding: 8px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-drawer.d-local-tools-sheet {
+    border-radius: 12px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-head {
+    padding: 12px 12px 0;
+    gap: 8px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-title {
+    font-size: 16px;
+  }
+
+  /* Phone touch targets: close and tabs are at least 40px tall. */
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-close {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs {
+    gap: 0 16px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-tabs .d-local-tool-tab {
+    min-height: 42px;
+    padding: 11px 1px 12px;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-note {
+    flex-basis: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+    padding: 0 0 9px;
+    text-align: left;
+  }
+
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-foot {
+    padding: 8px 12px 9px;
+    font-size: 10.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-drawer.d-local-tools-sheet {
+    animation: none;
+  }
+}

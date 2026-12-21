@@ -78,7 +78,8 @@ import type { PanelView } from "./LocalGroup";
 import { DAccess } from "./DAccess";
 import { DGroupPanel } from "./DGroupPanel";
 import { DOnboarding } from "./DOnboarding";
-import { DFleetActivity, DFleetCommonProps, DFleetMachines, DFleetOverview } from "./DFleet";
+import type { DFleetCommonProps } from "./DFleet";
+import { DGroupActivity, DGroupMachines, DGroupOverview } from "./DGroupPages";
 import { D_ROLE, dBannerText } from "./dGroupCopy";
 import { aiErrorSentence, useAiCopy } from "./localAiCopy";
 import { useLocale, useTr } from "./locale";
@@ -106,6 +107,7 @@ import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
 import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
 import { DWorkbench, type DDecisionError, type DLocalTool, type DWorkbenchProps } from "./DWorkbench";
+import { DLocalToolsDrawer } from "./DLocalToolsDrawer";
 import { DMachineSystemPage, DMachineToolsPage } from "./DMachinePages";
 import { DPageShell, type DPageTabRow } from "./DNavPages";
 import "./local.css";
@@ -181,6 +183,13 @@ export function LocalApp({
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<LocalSnapshot | null>(null);
+  // The page header's 刷新 bumps this; DAccess re-reads clients/policy/approvals/tokens on the
+  // change. It starts at 0 so mounting the page keeps its one bounded initial read.
+  const [accessRefresh, setAccessRefresh] = useState(0);
+  // The 工具 tab count comes from the catalogue the tools page actually loaded; the tools page
+  // reports it through onToolCount. Cleared when the tab/machine changes so a remote or unloaded
+  // page never shows a stale number.
+  const [machineToolCount, setMachineToolCount] = useState<number | null>(null);
   const [onboarded, setOnboarded] = useState<boolean>(() => readOnboarded());
   const [panel, setPanel] = useState<PanelView | null>(null);
   const [hash, setHash] = useState<string>(() => initialHash());
@@ -1476,7 +1485,8 @@ export function LocalApp({
       href="#main"
       onClick={(event) => {
         event.preventDefault();
-        mainRef.current?.focus();
+        const target = mainRef.current ?? document.getElementById("main");
+        target?.focus();
       }}
     >
       {C.skipToContent}
@@ -1558,6 +1568,7 @@ export function LocalApp({
   const accessNode = (
     <DAccess
       pageMode
+      refreshSignal={accessRefresh}
       joined={routeJoined}
       groupName={groupName}
       thisId={thisId}
@@ -1576,6 +1587,21 @@ export function LocalApp({
       onOpenActivity={() => goFleet("activity")}
     />
   );
+  // The Access page-header 刷新 also re-reads the small local snapshot (token path / endpoint
+  // facts) the shell passes down, then asks DAccess to re-read everything it owns.
+  const refreshAccess = () => {
+    setAccessRefresh((count) => count + 1);
+    void readLocalSnapshot(fetchFn).then((read) => {
+      if (read !== null) setSnapshot(read);
+    });
+  };
+  // The 工具 tab count is cleared when the tab/machine changes. This effect must run before the
+  // onboarding early return so the hook order is identical on every render of LocalApp.
+  const machineToolsVisible = route.kind === "machine" && route.tab === "tools" && !effectiveMachine.remote;
+  useEffect(() => {
+    setMachineToolCount(null);
+  }, [machineToolsVisible, effectiveMachine.key]);
+
   // ── Onboarding (first run, not joined): one card, three choices, D ground ──────────────────
   if (onboarding) {
     return (
@@ -1639,7 +1665,7 @@ export function LocalApp({
     label: tr("本机页面", "This machine pages"),
     active: route.kind === "machine" ? route.tab : "tools",
     items: [
-      { key: "tools", label: tr("工具", "Tools") },
+      { key: "tools", label: tr("工具", "Tools"), count: machineToolsVisible ? machineToolCount ?? undefined : undefined },
       { key: "machine", label: tr("机器", "Machine") }
     ],
     onSelect: (key) => goMachine(key === "machine" ? "machine" : "tools", effectiveMachine.key)
@@ -1660,7 +1686,8 @@ export function LocalApp({
     grant,
     remote: effectiveMachine.remote,
     onBack: goWorkbench,
-    onAccess: goAccess
+    onAccess: goAccess,
+    fetchFn
   };
   const machinePage =
     route.kind === "machine" && (route.tab === "tools" || route.tab === "machine") ? (
@@ -1678,7 +1705,7 @@ export function LocalApp({
         tabs={machineTabs}
       >
         {route.tab === "tools" ? (
-          <DMachineToolsPage {...machinePageCommon} />
+          <DMachineToolsPage {...machinePageCommon} onToolCount={setMachineToolCount} />
         ) : (
           <DMachineSystemPage
             {...machinePageCommon}
@@ -1714,21 +1741,34 @@ export function LocalApp({
         onPending={goWorkbench}
         onBack={goWorkbench}
         actions={
-          <button type="button" className="d-page-ghost" data-lf-page-group-manage="true" onClick={() => openPanel("group")}>
-            {tr("群组管理", "Group management")}
-          </button>
+          route.page === "overview" ? (
+            <button type="button" className="d-page-ghost" data-lf-page-group-manage="true" onClick={() => openPanel("group")}>
+              {tr("群组管理", "Group management")}
+            </button>
+          ) : route.page === "machines" ? (
+            <button type="button" className="d-page-ghost" data-lf-page-invite="true" onClick={() => openPanel("add")}>
+              {tr("邀请机器", "Invite machine")}
+            </button>
+          ) : undefined
         }
         tabs={groupTabs}
       >
-        <div className="d-group-page" data-lf-fleet="true" data-lf-fleet-page={route.page}>
+        <div
+          className="d-group-page"
+          data-lf-fleet="true"
+          data-lf-fleet-page={route.page}
+          data-lf-fleet-overview={route.page === "overview" ? "true" : undefined}
+          data-lf-fleet-machines={route.page === "machines" ? "true" : undefined}
+          data-lf-fleet-activity={route.page === "activity" ? "true" : undefined}
+        >
           {status === null ? (
             <p className="d-muted" role="status">{C.readingGroup}</p>
           ) : route.page === "overview" ? (
-            <DFleetOverview {...fleetProps} />
+            <DGroupOverview {...fleetProps} onOpenMachines={() => goFleet("machines")} />
           ) : route.page === "machines" ? (
-            <DFleetMachines {...fleetProps} />
+            <DGroupMachines {...fleetProps} onOpenMachines={() => goFleet("machines")} />
           ) : (
-            <DFleetActivity {...fleetProps} />
+            <DGroupActivity {...fleetProps} onOpenMachines={() => goFleet("machines")} />
           )}
         </div>
       </DPageShell>
@@ -1747,6 +1787,16 @@ export function LocalApp({
         pendingCount={pendingLocal}
         onPending={goWorkbench}
         onBack={goWorkbench}
+        actions={
+          <button
+            type="button"
+            className="d-page-ghost"
+            data-lf-page-refresh="true"
+            onClick={refreshAccess}
+          >
+            {tr("刷新", "Refresh")}
+          </button>
+        }
       >
         {accessNode}
       </DPageShell>
@@ -1867,64 +1917,20 @@ export function LocalApp({
       <DWorkbench {...wbProps} />
       {bannerNodes}
 
-      {localTools !== null && (() => {
-        const handedOver = taskForPage?.state === "handed_over";
-        const tabs: DLocalTool[] = handedOver
-          ? ["files", "runs", "screen"]
-          : ["terminal", "files", "runs", "screen"];
-        return (
-          <div
-            className="d-sheet-backdrop"
-            data-lf-local-tools="true"
-            role="presentation"
-            onClick={(event) => {
-              if (event.target === event.currentTarget) closeLocalTools();
-            }}
-          >
-            <div className="d-sheet d-local-tools-sheet" role="dialog" aria-modal="true" aria-label={C.localToolHint}>
-              <div className="d-sheet-head d-local-tools-head">
-                <div className="d-sheet-title">
-                  <span>{C.localToolHint}</span>
-                  <span className="tag">{C.localToolsTag}</span>
-                </div>
-                <div className="d-local-tools-tabs" role="tablist" aria-label={C.localToolsTablist}>
-                  {tabs.map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={localTools.tab === tab}
-                      className={"d-local-tool-tab" + (localTools.tab === tab ? " on" : "")}
-                      data-lf-local-tools-tab={tab}
-                      onClick={() => selectLocalTool(tab)}
-                    >
-                      {C.windowTabs[tab]}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="d-sheet-close"
-                  data-lf-local-tools-close="true"
-                  aria-label={C.closeLabel}
-                  onClick={closeLocalTools}
-                >
-                  ×
-                </button>
-              </div>
-              <p className="d-local-tools-note" data-lf-local-tools-note="true">
-                {handedOver ? C.localToolsHandedOverNote : C.localToolsNote}
-              </p>
-              <div className="d-sheet-body d-local-tools-body" data-lf-local-tools-body={localTools.tab}>
-                {localTools.tab === "terminal" && !handedOver && interactiveTerminal}
-                {localTools.tab === "files" && embeddedFiles}
-                {localTools.tab === "runs" && embeddedRuns}
-                {localTools.tab === "screen" && embeddedScreen}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {localTools !== null && (
+        <DLocalToolsDrawer
+          handedOver={taskForPage?.state === "handed_over"}
+          activeTab={localTools.tab}
+          onSelectTab={selectLocalTool}
+          onClose={closeLocalTools}
+          runsCount={null}
+        >
+          {localTools.tab === "terminal" && taskForPage?.state !== "handed_over" && interactiveTerminal}
+          {localTools.tab === "files" && embeddedFiles}
+          {localTools.tab === "runs" && embeddedRuns}
+          {localTools.tab === "screen" && embeddedScreen}
+        </DLocalToolsDrawer>
+      )}
 
       {refreshing && (
         <p className="sr-only" role="status">{C.checkingGroup}</p>

@@ -23,30 +23,48 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
 
-> **Unreleased on main (2026-12-21, navigation redesign; feature `95336984`).** The page now has
-> four labelled rail destinations — **AI 工作台**, **本机**, **群组** (only while joined) and
-> **接入与策略** — with 本机 (工具/机器: tool catalogue, plugins, read-only memory; status, app
-> restart, live host facts, protected/confirmed processes), 群组 (总览/机器/活动 over the existing
-> read-only `DFleet` components) and 接入与策略 (always available; `DAccess` in page mode) rendered
-> as inline pages in the main shell. The old Fleet sheet, Access sheet and Tools/Machine auxiliary
-> sheet are deleted; the brand and machine selector stay in the topbar; the local-tools sheet is a
-> right-side 900px drawer; a remote machine's 本机 page is a read-only notice that makes no API
-> call. Routes: `#machine/<m>/{terminal,screen,files,runs}` still address workbench windows,
+> **2026-12-22 page-design completion (v2.2.8; release/rollout IDs are recorded in
+> `docs/RELEASE.md` and `EVIDENCE.md`).** The operator approved finishing the page design in one
+> pass and releasing it. The page bodies the 2026-12-21 navigation redesign had only reused were
+> rebuilt: **本机 · 工具** (real catalogue with search/group/count and policy tags; plugin
+> inspect/logs; editable long-term memory through `memory.append/update/delete` with confirmation
+> and real re-reads), **本机 · 机器** (four real status cards; update check with the 5 s settle
+> rule; restart; facts with data directory and page address; network & reachability with measured
+> local read only; recent operations + bounded read-only log; process search/kill; 40px phone
+> targets), **群组 · 总览/机器/活动** (four stats, member table, pending change, group info and
+> recent activity; invite link built only from raw code+hints; co-sign/recovery; filters 全部/任务/
+> 群组/接入, search, date-grouped timeline, unreachable notice, explainer/availability; read-only),
+> **接入与策略** (status strip, 2×2 endpoints with copy-all, clients + install token, policy +
+> approvals, group tokens; header refresh), and the **本机工具抽屉** (own chrome, tab keyboard,
+> focus trap/Escape/return, handed-over terminal handling). The independent design/a11y audit
+> (`AUDIT.md`, baseline `fe7e1b4d`) found 54 contrast lows, 390px touch/overflow gaps, missing
+> page cards and modal keyboard gaps; the final tree fixes the P0/P1 items, and `EVIDENCE.md`
+> records the disposition of each. **Verification on the 2.2.8 source:** `npm run typecheck` exit
+> 0; `TZ=UTC npm test` **204 files / 4844 passed, 2 expected fail**, exit 0; `npm run build` exit
+> 0; `gate:local` all six legs PASS with new 1200/760/390 screenshots and assertions (本机 tools/
+> machine + memory/plugin/update/network/log interactions, 群组 overview/machines/activity,
+> Access copy/refresh, drawer, EN pages, 40px touch at 390, topbar/panel/log-dialog Escape never
+> pauses); contrast scan no real low pairs; `check-no-console` / `check-brand-assets` exit 0;
+> `build-web.sh --check` exit 0. **Honest limits:** `/api/group/audit` carries direct-MCP call rows
+> only, so 群组/接入 activity buckets can be empty (gate counts 6/5/0/1 from real-shape rows);
+> memory timestamps depend on the device record shape; invite link/code only when the raw invite
+> carries them; drawer `runsCount` unwired; operator visual sign-off remains a separate item.
+> Evidence: `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` (`PLAN.md`,
+> `AUDIT.md`, `EVIDENCE.md`, `gate-full/`).
+
+> **2026-12-21 navigation redesign (feature `95336984`, released in v2.2.8).** Four labelled rail
+> destinations — **AI 工作台**, **本机**, **群组** (only while joined) and **接入与策略** — with
+> 本机, 群组 and 接入与策略 as inline pages in the main shell, not page-like overlays. The brand
+> and machine selector stay in the topbar; the old Fleet sheet, Access sheet and Tools/Machine
+> auxiliary sheet are gone; the local-tools sheet became a right-side 900px drawer; a remote
+> machine's 本机 page is a read-only notice that makes no API call. Routes:
+> `#machine/<m>/{terminal,screen,files,runs}` still address workbench windows,
 > `#machine/<m>/{tools,machine}` address 本机 tabs, `#fleet/{overview,machines,activity}` address
 > 群组 tabs, `#access` is always available and `#fleet/access` redirects to it. Approved design:
 > `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/DESIGN.md`; in-repo record:
 > [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md) (routes, page scope,
-> deviations: read-only memory, no invented machine cards, no plugin enable/disable, topbar wraps
-> at 860 not 1000, English rail labels Workbench/Machine/Group/Access). Verified at feature
-> `95336984`: `npm run typecheck` exit 0; `TZ=UTC npm test` **199 files / 4723 passed, 2 expected
-> fail**, exit 0; `npm run build`; `node scripts/gate-local.mjs` all six legs (`local, ai, layout,
-> access, remote, en`) PASS with new 本机/群组/remote-machine coverage, right-drawer screenshots and
-> 390 rail assertions; `./scripts/build-web.sh --check` exit 0 after commit; `check-no-console`
-> and `check-brand-assets` exit 0. Evidence:
-> `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/` (`EVIDENCE.md`, `gate-full/`,
-> `EVIDENCE.png`). **Not released/upgraded**; no live-machine MCP calls; operator visual/a11y
-> sign-off for the new pages is still open. The rest of this unreleased section describes the
-> preceding 9d07198f/1837cb23 work and remains as history.
+> deviations, final verification). The 2026-12-22 completion above rebuilt the page bodies and
+> supersedes the first slice's read-only memory / reused-Fleet / deferred-card notes.
 
 > **Unreleased on main (2026-12-21, after v2.2.7).** `main` carries the multi-window desktop fix
 > `9d07198f` (Files/Runs default boxes no longer stack; multi-window AI tasks auto-tile beside a

@@ -128,6 +128,8 @@ function localMcpReply(body: { id?: number; method?: string; params?: { name?: s
   if (name === "files.list") text = JSON.stringify({ entries: [] });
   if (name === "runs.list") text = "[]";
   if (name === "system.process_list") text = "[]";
+  if (name === "memory.list") text = JSON.stringify({ ok: true, results: [] });
+  if (name === "plugins.list") text = "[]";
   return reply(200, {
     jsonrpc: "2.0",
     id: body.id ?? 1,
@@ -322,6 +324,17 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
         observed_ms: Date.now()
       });
     }
+    if (url === "/api/group/invites") {
+      return reply(200, {
+        invites: [],
+        live: 0,
+        cap: 16,
+        cleared: null,
+        reissue_required: false,
+        epoch: 2,
+        hints: null
+      });
+    }
     if (url === "/api/group/join") {
       mode = "joined";
       role = "member";
@@ -351,7 +364,23 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
     }
     if (url === "/api/panel") {
       return reply(200, {
-        version: "2.2.1",
+        version: "2.2.8",
+        channel: "gate",
+        pid: 4242,
+        state: {
+          service: { state: "running", pid: 4242, startedAt: new Date(Date.now() - 3_600_000).toISOString() },
+          install: { dir: "/tmp/gate", version: "2.2.8", channel: "gate" },
+          update: {
+            phase: "idle",
+            to: "2.2.8",
+            outcome: "applied",
+            lastResultAtMs: Date.now() - 3_600_000,
+            lastCheck: { atMs: Date.now() - 120_000, trigger: "schedule" }
+          }
+        },
+        events: [],
+        updateEvents: [],
+        forwardEvents: [],
         mcp_endpoint: GROUP_MCP.local,
         token_file: "/home/op/.summrise/install-token",
         token_command: "cat /home/op/.summrise/install-token",
@@ -541,14 +570,16 @@ describe("the Option D hostless page shell", () => {
     expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
     expect(document.querySelector("[data-lf-page-tab='overview']")?.getAttribute("aria-selected")).toBe("true");
     await waitFor(() => expect(document.querySelector("[data-lf-overview-machine]")).toBeTruthy());
-    expect(server.auditCalls()).toBe(0);
+    // The overview's 最近活动 card reads the bounded audit once; machines must not read it again.
+    await waitFor(() => expect(server.auditCalls()).toBeGreaterThanOrEqual(1));
+    const auditAfterOverview = server.auditCalls();
     expect(server.tokenCalls()).toBe(0);
     fireEvent.click(document.querySelector('[data-lf-page-tab="machines"]')!);
     await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="machines"]')).toBeTruthy());
-    expect(server.auditCalls()).toBe(0);
+    expect(server.auditCalls()).toBe(auditAfterOverview);
     expect(server.tokenCalls()).toBe(0);
     fireEvent.click(document.querySelector('[data-lf-page-tab="activity"]')!);
-    await waitFor(() => expect(server.auditCalls()).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(server.auditCalls()).toBeGreaterThan(auditAfterOverview));
     await waitFor(() => expect(document.querySelector("[data-lf-activity-row]")).toBeTruthy());
     expect(document.querySelector('[data-lf-fleet-page="activity"]')).toBeTruthy();
     expect(server.tokenCalls()).toBe(0);

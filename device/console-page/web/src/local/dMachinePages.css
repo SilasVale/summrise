@@ -2,7 +2,7 @@
  * Machine pages for the local navigation redesign (本机 · 工具 / 本机 · 机器).
  *
  * Option D palette only: white ground, ink #121318 functional, orange #c2410c for explicit
- * confirmation, amber #a45f00 / #fff8ec for waiting and offline, green #178a57 for success.
+ * confirmation, amber #a45f00 / #fff8ec for waiting and offline, green #0e7a49 for success.
  * The page shell (DNavPages) owns the header and tabs; anything here is the page body:
  * cards, rows, inline confirmations and empty/loading/error states.
  *
@@ -84,7 +84,7 @@
 .d-machine-sub {
   margin: 2px 0 0;
   font-size: 10.5px;
-  color: #858995;
+  color: #676b77;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -128,7 +128,9 @@
 }
 
 .d-machine-btn:disabled {
-  opacity: 0.5;
+  background: #f5f6f8;
+  border-color: #e7e8ee;
+  color: #5f6370;
   cursor: default;
 }
 
@@ -157,11 +159,25 @@
   color: #fff;
 }
 
+.d-machine-btn.primary:disabled {
+  background: #6b6f7b;
+  border-color: #6b6f7b;
+  color: #fff;
+}
+
+.d-machine-btn.confirm:disabled {
+  background: #f3d9ca;
+  border-color: #eec4b0;
+  color: #5c2f1a;
+}
+
 .d-machine-btn:focus-visible,
 .d-machine-group-head:focus-visible,
-.d-machine-search-input:focus-visible {
+.d-machine-search-input:focus-visible,
+.d-machine-textarea:focus-visible,
+.d-machine-linkbtn:focus-visible {
   outline: 2px solid #121318;
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .d-machine-tag {
@@ -185,7 +201,7 @@
 }
 
 .d-machine-tag.is-green {
-  color: #178a57;
+  color: #0e7a49;
   background: #ecf8f2;
   border-color: #cdecdd;
 }
@@ -277,7 +293,7 @@
 
 .d-machine-state {
   margin: 6px 0 0;
-  color: #7b7f8b;
+  color: #5f6370;
   font-size: 11.5px;
   line-height: 1.5;
   display: flex;
@@ -287,7 +303,7 @@
 
 .d-machine-empty {
   margin: 6px 0 0;
-  color: #7b7f8b;
+  color: #5f6370;
   font-size: 11.5px;
   line-height: 1.5;
   display: flex;
@@ -302,7 +318,7 @@
 
 .d-machine-hint {
   margin: 8px 0 0;
-  color: #858995;
+  color: #676b77;
   font-size: 10.5px;
   line-height: 1.55;
 }
@@ -311,7 +327,7 @@
   margin: 10px 0 0;
   padding-top: 9px;
   border-top: 1px dashed #ececf0;
-  color: #858995;
+  color: #676b77;
   font-size: 10.5px;
   line-height: 1.55;
 }
@@ -370,7 +386,7 @@
 }
 
 .d-machine-search-input::placeholder {
-  color: #9a9ea9;
+  color: #6b6f7b;
   opacity: 1;
 }
 
@@ -441,7 +457,7 @@
 .d-machine-group-en {
   font-size: 9.5px;
   font-weight: 500;
-  color: #9a9ea9;
+  color: #6b6f7b;
   letter-spacing: 0.02em;
 }
 
@@ -449,7 +465,7 @@
   margin-left: auto;
   font-size: 9.5px;
   font-weight: 600;
-  color: #6c707c;
+  color: #5e626e;
   background: #f5f6f8;
   border-radius: 999px;
   padding: 1px 7px;
@@ -461,7 +477,7 @@
   width: 12px;
   flex: none;
   text-align: center;
-  color: #9a9ea9;
+  color: #6b6f7b;
   font-size: 10px;
   line-height: 1;
 }
@@ -498,7 +514,7 @@
 }
 
 .d-machine-tool-desc {
-  color: #747885;
+  color: #626672;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -532,12 +548,12 @@
 
 .d-machine-ttag.is-read {
   background: #f4f5f7;
-  color: #6c707c;
+  color: #5e626e;
 }
 
 .d-machine-ttag.is-unknown {
   background: #fff;
-  color: #7b7f8b;
+  color: #5f6370;
   border-color: #e7e8ee;
 }
 
@@ -627,7 +643,7 @@
 
 .d-machine-plugin-ns {
   font-size: 9.5px;
-  color: #7b7f8b;
+  color: #5f6370;
   background: #f7f8fa;
   border-radius: 5px;
   padding: 0 5px;
@@ -635,7 +651,7 @@
 
 .d-machine-plugin-meta {
   margin-top: 2px;
-  color: #737784;
+  color: #626672;
   font-size: 10.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -646,7 +662,7 @@
 }
 
 .d-machine-plugin-state.is-green {
-  color: #178a57;
+  color: #0e7a49;
 }
 
 .d-machine-plugin-state.is-amber {
@@ -765,7 +781,7 @@
 
 .d-machine-memory-date {
   font-size: 10px;
-  color: #8b8f9b;
+  color: #676b77;
   white-space: nowrap;
 }
 
@@ -795,7 +811,7 @@
 .d-machine-stat-label {
   font-size: 10px;
   font-weight: 600;
-  color: #858995;
+  color: #676b77;
   letter-spacing: 0.02em;
 }
 
@@ -820,14 +836,14 @@
 .d-machine-stat-ver {
   font-size: 10.5px;
   font-weight: 600;
-  color: #737784;
+  color: #626672;
   letter-spacing: 0;
 }
 
 .d-machine-stat-note {
   margin-top: 3px;
   font-size: 10px;
-  color: #858995;
+  color: #676b77;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -848,7 +864,7 @@
 .d-machine-meta-grid dt {
   margin: 0;
   font-size: 9.5px;
-  color: #858995;
+  color: #676b77;
 }
 
 .d-machine-meta-grid dd {
@@ -879,7 +895,7 @@
 .d-machine-fact dt {
   width: 84px;
   flex: none;
-  color: #858995;
+  color: #676b77;
 }
 
 .d-machine-fact dd {
@@ -912,7 +928,7 @@
   border-bottom: 1px solid #f0f1f4;
   font-size: 9.5px;
   font-weight: 600;
-  color: #9296a2;
+  color: #676b77;
   letter-spacing: 0.04em;
 }
 
@@ -938,14 +954,31 @@
 }
 
 .d-machine-process-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
   font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10.5px;
   font-weight: 600;
   color: #2b2e37;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.d-machine-process-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
+}
+
+.d-machine-process-sub {
+  font-family: "Inter", "Noto SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: #5f6370;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .d-machine-process-pid,
@@ -1002,6 +1035,464 @@
   line-height: 1.6;
   max-width: 640px;
   overflow-wrap: anywhere;
+}
+
+
+/* ── Link buttons, fields and inline editing ────────────────────────────────────────────────── */
+
+.d-machine-linkbtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #121318;
+  font: inherit;
+  font-size: inherit;
+  font-weight: 600;
+  line-height: 1.3;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.d-machine-linkbtn:hover {
+  color: #000;
+}
+
+.d-machine-linkbtn:disabled {
+  color: #5f6370;
+  cursor: default;
+}
+
+.d-machine-field-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  color: #5f6370;
+  line-height: 1.5;
+}
+
+.d-machine-textarea {
+  width: 100%;
+  min-height: 76px;
+  border: 1px solid #e3e5ea;
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: #fff;
+  color: #121318;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.d-machine-textarea::placeholder {
+  color: #6b6f7b;
+  opacity: 1;
+}
+
+.d-machine-textarea:disabled {
+  background: #fafafb;
+  border-color: #e7e8ee;
+  color: #5f6370;
+}
+
+.d-machine-memory-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.d-machine-memory-head .d-machine-memory-title {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.d-machine-memory-form {
+  margin: 7px 0 2px;
+  padding: 10px;
+  border: 1px solid #eef0f3;
+  border-radius: 11px;
+  background: #fcfcfd;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.d-machine-memory-form.is-add {
+  margin: 0 0 10px;
+}
+
+.d-machine-memory-form .d-machine-search-input {
+  width: 100%;
+}
+
+.d-machine-memory-form .d-machine-actions {
+  margin-top: 2px;
+}
+
+/* ── Plugin inline inspect / logs panels ────────────────────────────────────────────────────── */
+
+.d-machine-plugin-detail {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 1px solid #eef0f3;
+  border-radius: 10px;
+  background: #fcfcfd;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.d-machine-plugin-detail .d-machine-state,
+.d-machine-plugin-detail .d-machine-empty {
+  margin: 0;
+}
+
+.d-machine-plugin-detail .d-machine-error {
+  margin: 0;
+}
+
+.d-machine-plugin-manifest {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 5px 12px;
+  margin: 0;
+}
+
+.d-machine-plugin-manifest dt {
+  margin: 0;
+  font-size: 9.5px;
+  color: #5f6370;
+}
+
+.d-machine-plugin-manifest dd {
+  margin: 1px 0 0;
+  font-size: 10.5px;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-plugin-log {
+  margin: 0;
+  padding: 8px;
+  max-height: 200px;
+  overflow: auto;
+  background: #f7f8fa;
+  border: 1px solid #eef0f3;
+  border-radius: 8px;
+  font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.55;
+  color: #2b2e37;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-hintcard .d-machine-actions {
+  margin-top: 8px;
+}
+
+/* ── System: network & reachability ─────────────────────────────────────────────────────────── */
+
+.d-machine-net-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.d-machine-net-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding: 9px 0;
+  border-top: 1px solid #f2f3f5;
+  min-width: 0;
+}
+
+.d-machine-net-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.d-machine-net-main {
+  min-width: 0;
+  flex: 1 1 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.d-machine-net-name {
+  font-size: 11px;
+  font-weight: 700;
+  color: #121318;
+  line-height: 1.4;
+}
+
+.d-machine-net-value {
+  font-size: 10px;
+  line-height: 1.6;
+  color: #2b2e37;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.d-machine-net-group {
+  font-family: "Inter", "Noto SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  color: #121318;
+}
+
+.d-machine-net-meta {
+  font-size: 10px;
+  line-height: 1.5;
+  color: #5f6370;
+  overflow-wrap: anywhere;
+}
+
+/* ── System: recent operations ──────────────────────────────────────────────────────────────── */
+
+.d-machine-recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.d-machine-recent-item {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 8px;
+  padding: 8px 0;
+  border-top: 1px solid #f2f3f5;
+  min-width: 0;
+}
+
+.d-machine-recent-item:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.d-machine-recent-dot {
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: #c9ccd4;
+}
+
+.d-machine-recent-item[data-lf-recent-op^="update-"] .d-machine-recent-dot {
+  background: #a45f00;
+}
+
+.d-machine-recent-item[data-lf-recent-op^="approval-"] .d-machine-recent-dot,
+.d-machine-recent-item[data-lf-recent-op="call-refused"] .d-machine-recent-dot {
+  background: #c2410c;
+}
+
+.d-machine-recent-item[data-lf-recent-op^="operator-"] .d-machine-recent-dot,
+.d-machine-recent-item[data-lf-recent-op="takeover"] .d-machine-recent-dot,
+.d-machine-recent-item[data-lf-recent-op="handback"] .d-machine-recent-dot,
+.d-machine-recent-item[data-lf-recent-op="task-ended"] .d-machine-recent-dot {
+  background: #121318;
+}
+
+.d-machine-recent-main {
+  min-width: 0;
+}
+
+.d-machine-recent-sentence {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-recent-meta {
+  margin: 2px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #5f6370;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-recent-time {
+  font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 1.5;
+  color: #5f6370;
+  white-space: nowrap;
+}
+
+.d-machine-recent-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed #ececf0;
+}
+
+.d-machine-recent-foot .d-machine-hint {
+  margin: 0;
+}
+
+/* ── Local log dialog ───────────────────────────────────────────────────────────────────────── */
+
+.d-machine-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 340;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(18, 19, 24, 0.42);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.d-machine-dialog {
+  width: min(720px, 100%);
+  max-height: min(82vh, 700px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #e7e8ee;
+  border-radius: 16px;
+  box-shadow: 0 30px 80px rgba(18, 24, 42, 0.34), 0 6px 18px rgba(18, 24, 42, 0.12);
+}
+
+.d-machine-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid #f0f1f4;
+}
+
+.d-machine-dialog-heading {
+  min-width: 0;
+}
+
+.d-machine-dialog-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: #121318;
+}
+
+.d-machine-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.d-machine-dialog-body .d-machine-error,
+.d-machine-dialog-body .d-machine-empty,
+.d-machine-dialog-body .d-machine-state {
+  margin: 0;
+}
+
+.d-machine-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.d-machine-log-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid #f2f3f5;
+  min-width: 0;
+}
+
+.d-machine-log-row:first-child {
+  border-top: 0;
+}
+
+.d-machine-log-time {
+  flex: 0 0 128px;
+  font-size: 9.5px;
+  line-height: 1.6;
+  color: #5f6370;
+  white-space: nowrap;
+}
+
+.d-machine-log-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.d-machine-log-sentence {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-log-meta {
+  margin: 1px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #5f6370;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-log-raw {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.55;
+  color: #2b2e37;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.d-machine-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-top: 1px solid #f0f1f4;
+}
+
+.d-machine-dialog-foot .d-machine-hint {
+  margin: 0;
+  flex: 1 1 160px;
 }
 
 /* ── Responsive: two columns stack at 1000px; stat cards 4 → 2 → 1 ──────────────────────────── */
@@ -1091,5 +1582,113 @@
 
   .d-machine-remote-card {
     padding: 14px;
+  }
+
+  /* Every interactive control reaches a 40px touch target at <= 620px. */
+  .d-machine-page button,
+  .d-machine-page .d-machine-search-input,
+  .d-machine-page .d-machine-textarea {
+    min-height: 40px;
+  }
+
+  .d-machine-memory-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .d-machine-recent-foot .d-machine-btn,
+  .d-machine-dialog-foot .d-machine-btn {
+    flex: 1 1 auto;
+  }
+
+  .d-machine-dialog-backdrop {
+    padding: 8px;
+  }
+
+  .d-machine-dialog {
+    max-height: 90vh;
+  }
+
+  .d-machine-dialog-head,
+  .d-machine-dialog-body,
+  .d-machine-dialog-foot {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .d-machine-log-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .d-machine-log-time {
+    flex: none;
+  }
+
+  .d-machine-net-row {
+    flex-wrap: wrap;
+  }
+
+  .d-machine-net-main {
+    flex: 1 1 100%;
+  }
+
+  .d-machine-plugin-manifest {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .d-machine-add-row .d-machine-search-input,
+  .d-machine-search-row .d-machine-search-input {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}
+
+/* ── Button geometry under the D reset ──────────────────────────────────────────────────────
+ * `d.css` resets every `.app button` (padding: 0, min-height: 0, line-height: normal) at a
+ * higher specificity than a bare component class. Restate the button geometry under `.app`
+ * so the machine-page buttons keep their padding, line-height and 40px phone targets. */
+.app .d-machine-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-family: inherit;
+  line-height: 1;
+}
+
+.app .d-machine-row-actions .d-machine-btn {
+  height: 26px;
+  padding: 0 9px;
+}
+
+.app .d-machine-linkbtn {
+  min-height: 24px;
+  padding: 0 2px;
+  line-height: 1.3;
+}
+
+.app .d-machine-group-head {
+  padding: 7px 6px;
+}
+
+@media (max-width: 620px) {
+  .app .d-machine-page button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+
+  .app .d-machine-row-actions .d-machine-btn,
+  .app .d-machine-process-action .d-machine-btn {
+    height: auto;
+    padding: 0 10px;
+  }
+
+  .app .d-machine-linkbtn {
+    min-height: 40px;
+    padding: 0 8px;
+  }
+
+  .app .d-machine-group-head {
+    min-height: 40px;
+    padding: 7px 8px;
   }
 }

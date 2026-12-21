@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { useTr } from "./locale";
 
 /**
@@ -43,6 +43,28 @@ export function DPageShell(props: {
 }) {
   const tr = useTr();
   const pending = props.pendingCount ?? 0;
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const tabs = props.tabs;
+  const panelId = tabs ? `d-page-panel-${props.page}` : undefined;
+  const tabId = (key: string) => `d-page-tab-${props.page}-${key}`;
+  const selectTab = (key: string) => {
+    // Keep the roving tab focus on the tab the operator just moved to. `onSelect` owns the route
+    // change; the buttons themselves stay mounted, so focusing here survives the re-render.
+    tabs?.onSelect(key);
+    tabRefs.current[key]?.focus();
+  };
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (!tabs || tabs.items.length === 0) return;
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % tabs.items.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + tabs.items.length) % tabs.items.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.items.length - 1;
+    else return;
+    event.preventDefault();
+    const target = tabs.items[next];
+    if (target !== undefined) selectTab(target.key);
+  };
   return (
     <div className="d-page" data-lf-page={props.page}>
       <header className="d-page-head">
@@ -68,19 +90,26 @@ export function DPageShell(props: {
           </button>
         </div>
       </header>
-      {props.tabs && (
-        <div className="d-page-tabs" role="tablist" aria-label={props.tabs.label} data-lf-page-tabs="true">
-          {props.tabs.items.map((item) => {
-            const on = props.tabs!.active === item.key;
+      {tabs && (
+        <div className="d-page-tabs" role="tablist" aria-label={tabs.label} data-lf-page-tabs="true">
+          {tabs.items.map((item, index) => {
+            const on = tabs.active === item.key;
             return (
               <button
                 key={item.key}
+                ref={(node) => {
+                  tabRefs.current[item.key] = node;
+                }}
+                id={tabId(item.key)}
                 type="button"
                 role="tab"
                 aria-selected={on}
+                aria-controls={panelId}
+                tabIndex={on ? 0 : -1}
                 className={"d-page-tab" + (on ? " on" : "")}
                 data-lf-page-tab={item.key}
-                onClick={() => props.tabs!.onSelect(item.key)}
+                onClick={() => tabs.onSelect(item.key)}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
               >
                 {item.label}
                 {item.count !== undefined && <span className="n">{item.count}</span>}
@@ -89,7 +118,14 @@ export function DPageShell(props: {
           })}
         </div>
       )}
-      <div className="d-page-body" data-lf-page-body={props.page}>
+      <div
+        className="d-page-body"
+        data-lf-page-body={props.page}
+        id={panelId}
+        role={tabs ? "tabpanel" : undefined}
+        aria-labelledby={tabs ? tabId(tabs.active) : undefined}
+        tabIndex={tabs ? 0 : undefined}
+      >
         {props.children}
       </div>
     </div>

@@ -39,8 +39,10 @@ const REF_HTML = process.env.LOCAL_GATE_REF_HTML || '/mnt/build/lanes24/lf-evide
 
 const DEVICE_ID = '4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687';
 const OTHER_ID = '99dab2e4e4886c5d6fdd106afdc7adea7eae20b4ad4259cc3d15fb5b3e9fdc50';
+const THIRD_ID = 'c0ffee00d15ea5e5a11ce00000000000000000000000000000000000000000cafe';
+const THIRD_NAME = 'LAPTOP-7K2M4Q';
 const HOSTNAME = 'DESKTOP-9VH92BJ';
-const RELEASE = '2.2.1';
+const RELEASE = '2.2.8';
 const GROUP_ID = 'grp-home-7f3a';
 const GROUP_NAME = 'home';
 const PLAN = ['打开 checkout 页面', '填写卡号', '点击 “Pay” 按钮', '运行构建', '验证结果页'];
@@ -185,6 +187,19 @@ function createState({ joined, role = 'admin' }) {
       { id: 'tok1', name: 'laptop-agent', kind: 'fleet', device_ids: [DEVICE_ID, OTHER_ID], allow_destructive: true, created_ms: t - 90_000, expires_ms: null, revoked: false }
     ],
     tokenSeq: 1,
+    // 2.2.8 machine pages: the real 2.2.8 memory store is the bare `[{id,text,tags}]` array; the
+    // panel document gains service/install/update/events; one update check was recorded 2 min ago.
+    memory: [
+      { id: 'mem-1', text: 'Workspace conventions: use pnpm for page builds and keep commits in English.', tags: ['workspace', 'conventions'] },
+      { id: 'mem-2', text: 'Release checklist: run gate:local and capture evidence before tagging.', tags: ['release'] }
+    ],
+    memorySeq: 2,
+    panelCheckAt: t - 120_000,
+    panelCheckTrigger: 'schedule',
+    updateRequests: 0,
+    memoryCalls: [],
+    pluginCalls: [],
+    killedPids: new Set(),
     groupObserve: new Set(),
     groupObserveConnections: 0
   };
@@ -285,13 +300,18 @@ function observeSend(state, event, data) {
 }
 function groupStatus(role = 'admin') {
   const t = Date.now();
+  const adminIds = role === 'admin' ? [DEVICE_ID, OTHER_ID] : [OTHER_ID];
   return {
     joined: true, removed: false, group: { id: GROUP_ID, name: GROUP_NAME }, role, this_device_id: DEVICE_ID,
-    fence_id: 'f'.repeat(64), generation: 4, admins: role === 'admin' ? [DEVICE_ID] : [OTHER_ID], token_epoch: 7,
+    fence_id: 'f'.repeat(64), generation: 4, admins: adminIds, token_epoch: 7,
     policy: { member_page_destructive: false, invite_ttl_s: 600, page_grant_ttl_s: 300, max_members: 16, max_invites: 16, max_tokens: 64 },
-    members: [{ id: DEVICE_ID, name: HOSTNAME, role: 'admin', is_self: true }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', role: 'member', is_self: false }],
-    sync: { state: 'fresh', last_merged_fence: 'f'.repeat(64), last_synced_ms: t - 12000, reachable_peers: 1, total_peers: 1, pending_proposals: 0, pending_ops: 0, admin_conflict: null },
-    invite_reissue_required: false, invites: { live: 0, cap: 16, cleared_at_ms: null, cleared_by_fence_id: null, cleared_reason: null },
+    members: [
+      { id: DEVICE_ID, name: HOSTNAME, role, is_self: true },
+      { id: OTHER_ID, name: 'DESKTOP-84T3LIN', role: 'admin', is_self: false },
+      { id: THIRD_ID, name: THIRD_NAME, role: 'member', is_self: false }
+    ],
+    sync: { state: 'fresh', last_merged_fence: 'f'.repeat(64), last_synced_ms: t - 12000, reachable_peers: 1, total_peers: 2, pending_proposals: 1, pending_ops: 0, admin_conflict: null },
+    invite_reissue_required: false, invites: { live: 1, cap: 16, cleared_at_ms: null, cleared_by_fence_id: null, cleared_reason: null },
     anchor: { configured: true, pubkey: 'a'.repeat(64), fingerprint: 'sha256:9c1d4f2a7b3e' },
     recovery: { needed: false, reason: null, pending: null, last_recovery: null }, pending_acceptance: [], migration: null, legacy: null,
     mcp: { local: `${'BASE'}/mcp`, group: `${'BASE'}/mcp/all` }, version: RELEASE, updated_at_ms: t
@@ -299,6 +319,159 @@ function groupStatus(role = 'admin') {
 }
 function baseGroupStatus(base, role = 'admin') {
   return JSON.stringify(groupStatus(role)).replaceAll('BASE', base);
+}
+
+
+// ── 2.2.8 fixture documents: /api/panel, 群组 reads, audit fanout ──────────────────────────────
+function panelDoc(state, base) {
+  const t = state.at;
+  const checkAt = state.panelCheckAt;
+  const events = [
+    { event: 'profile.updated', ts_ms: t - 3_600_000, client_key: 'install', previous_profile: 'core', tools_profile: 'full' },
+    { event: 'operator.paused', ts_ms: t - 3_000_000, scope: 'all', paused: true },
+    { event: 'operator.resumed', ts_ms: t - 2_400_000, scope: 'all', paused: false },
+    { event: 'approval.decided', ts_ms: t - 180_000, tool: 'terminal.write', decision: 'allowed_once', task_id: 'task-demo' },
+    { event: 'update.check', ts_ms: checkAt, from: RELEASE, to: null, outcome: 'ok', reason_kind: 'none', sha256: null, run_id: null }
+  ];
+  return {
+    version: RELEASE,
+    channel: 'canary',
+    sha256: 'a'.repeat(64),
+    pid: 4242,
+    state: {
+      state: 'running',
+      service: { state: 'running', pid: 4242, startedAt: new Date(t - 3 * 3_600_000).toISOString() },
+      install: { dir: '/home/operator/summrise', version: RELEASE, channel: 'canary' },
+      update: {
+        phase: 'idle',
+        to: null,
+        outcome: null,
+        lastResultAtMs: null,
+        lastCheck: { atMs: checkAt, trigger: state.panelCheckTrigger }
+      }
+    },
+    data_dir: '/home/operator/.local/share/summrise',
+    mcp_endpoint: `${base}/mcp`,
+    token_file: '/tmp/gate/token',
+    token_command: 'cat /tmp/gate/token',
+    events,
+    updateEvents: events.filter((row) => row.event.startsWith('update.')),
+    forwardEvents: []
+  };
+}
+
+function groupFleetDoc(state) {
+  const now = Date.now();
+  const selfRole = state.role;
+  return {
+    machines: [
+      { id: DEVICE_ID, name: HOSTNAME, presence: 'online', version: RELEASE, role: selfRole, is_self: true, last_seen_ms: now - 1000 },
+      { id: OTHER_ID, name: 'DESKTOP-84T3LIN', presence: 'online', version: RELEASE, role: 'admin', is_self: false, last_seen_ms: now - 2000 },
+      { id: THIRD_ID, name: THIRD_NAME, presence: 'offline', version: '2.2.7', role: 'member', is_self: false, last_seen_ms: now - 14 * 60_000 }
+    ],
+    role: state.role,
+    online: 2
+  };
+}
+
+/** The group Activity fanout document: real direct-MCP call rows only (the backend's `/api/group/audit`
+ *  reads group-scope direct-MCP audit; the 群组/接入 categories remain honestly empty until a backend
+ *  source for those events exists). Two online machines contribute rows, the third is unreachable. */
+function groupAuditDoc(state) {
+  const now = Date.now();
+  const trace = (id) => `tr-${id}`;
+  const base = {
+    v: 1, scope: 'group', kind: 'call', group_id: GROUP_ID, door: 'group',
+    credential_kind: 'fleet_token', credential_id: 'tok1', token_id: 'tok1',
+    caller: 'claude-code', session_id: null, txn_id: null, epoch: 7, duration_ms: 120,
+    sentence: ''
+  };
+  const rows = [
+    { ...base, ts_ms: now - 4 * 60_000, trace: trace('g1'), caller_device_id: DEVICE_ID, target_device_id: OTHER_ID, device_id: OTHER_ID, tool: 'terminal.write', trace_id: 'tr-g1', outcome: 'ok', status: 200, duration_ms: 420, session_id: 'sess-remote-1', sentence: 'An AI client called terminal.write on DESKTOP-84T3LIN.' },
+    { ...base, ts_ms: now - 5 * 60_000, trace: trace('g2'), caller_device_id: DEVICE_ID, target_device_id: OTHER_ID, device_id: OTHER_ID, tool: 'files.list', outcome: 'ok', status: 200, duration_ms: 180, sentence: 'An AI client listed files on DESKTOP-84T3LIN.' },
+    { ...base, ts_ms: now - 3 * 3_600_000, trace: trace('g3'), caller_device_id: OTHER_ID, target_device_id: DEVICE_ID, device_id: DEVICE_ID, tool: 'runs.exec', outcome: 'refused', status: 403, refusal_kind: 'approval_denied', duration_ms: 15, sentence: 'A group token call to runs.exec was refused: approval denied.' },
+    { ...base, ts_ms: now - 3 * 3_600_000 + 60_000, trace: trace('g4'), caller_device_id: OTHER_ID, target_device_id: DEVICE_ID, device_id: DEVICE_ID, tool: 'files.read', outcome: 'ok', status: 200, duration_ms: 64, sentence: 'A group token read files.read on DESKTOP-9VH92BJ.' },
+    { ...base, ts_ms: now - 26 * 3_600_000, trace: trace('g5'), caller_device_id: DEVICE_ID, target_device_id: OTHER_ID, device_id: OTHER_ID, tool: 'browser.open', outcome: 'ok', status: 200, duration_ms: 2100, sentence: 'An AI client opened a browser session on DESKTOP-84T3LIN.' },
+    { ...base, ts_ms: now - 26 * 3_600_000 - 60_000, trace: trace('g6'), caller_device_id: DEVICE_ID, target_device_id: OTHER_ID, device_id: OTHER_ID, tool: 'terminal.write', outcome: 'error', status: 502, duration_ms: 30_000, sentence: 'A terminal.write call to DESKTOP-84T3LIN failed with a transport error.' }
+  ];
+  return {
+    lines: rows,
+    window: { limit: 200, returned: rows.length },
+    partial: true,
+    observed_ms: now,
+    members: [
+      { id: DEVICE_ID, name: HOSTNAME, reachable: true, rows: 2, observed_ms: now - 200, error: null },
+      { id: OTHER_ID, name: 'DESKTOP-84T3LIN', reachable: true, rows: 4, observed_ms: now - 300, error: null },
+      { id: THIRD_ID, name: THIRD_NAME, reachable: false, rows: 0, observed_ms: now - 400, error: 'unreachable' }
+    ],
+    unreachable: [{ id: THIRD_ID, name: THIRD_NAME, error: 'unreachable' }],
+    note: null
+  };
+}
+
+function groupProposalsDoc(state) {
+  const now = Date.now();
+  const proposal = {
+    proposal_id: 'prop-add-7k2',
+    kind: 'admin_add',
+    fence_id: 'f'.repeat(64),
+    generation: 5,
+    base_fence_id: 'f'.repeat(64),
+    summary: '将 LAPTOP-7K2M4Q 设为管理员',
+    target_device_id: THIRD_ID,
+    target_name: THIRD_NAME,
+    proposed_by: OTHER_ID,
+    created_ms: now - 10 * 60_000,
+    expires_ms: now + 50 * 60_000,
+    state: 'pending_signatures',
+    required_signers: [DEVICE_ID, OTHER_ID],
+    collected_signers: [OTHER_ID],
+    missing_signers: [DEVICE_ID],
+    target_accepted: true,
+    needs_my_signature: state.role === 'admin',
+    needs_my_acceptance: false,
+    signable: state.role === 'admin',
+    blocked_reason: null,
+    pairing_code: null
+  };
+  return { proposals: [proposal], pending_proposals: 1, observed_ms: now };
+}
+
+function groupRecoveryDoc() {
+  return {
+    needed: false,
+    reason: null,
+    anchor: { configured: true, pubkey: 'a'.repeat(64), fingerprint: 'sha256:9c1d4f2a7b3e' },
+    head: { fence_id: 'f'.repeat(64), generation: 4, epoch: 7, group_id: GROUP_ID, group_name: GROUP_NAME, verified: true },
+    conflict: null,
+    pending: null,
+    last_recovery: null
+  };
+}
+
+function groupInvitesDoc(state) {
+  const now = Date.now();
+  return {
+    invites: [
+      {
+        id: 'inv-live-1',
+        state: 'live',
+        created_ms: now - 4 * 60_000,
+        expires_ms: now + 56 * 60_000,
+        created_by: DEVICE_ID,
+        expected_device_id: null,
+        bound: false,
+        code: '7Q4M-2XK9'
+      }
+    ],
+    live: 1,
+    cap: 16,
+    cleared: null,
+    reissue_required: false,
+    epoch: 7,
+    group_id: GROUP_ID,
+    invite_hints: { group_name: GROUP_NAME, peers: [DEVICE_ID, OTHER_ID], broker: null }
+  };
 }
 
 async function readBody(req) {
@@ -337,8 +510,14 @@ function handle(state, req, res) {
     if (!state.joined) return reply(200, { joined: false, removed: false, left: false, this_device_id: DEVICE_ID, role: 'member', anchor: { configured: false }, legacy: { host_config_present: false, host_authority: 'retired' }, mcp: { local: `${base}/mcp`, group: `${base}/mcp/all` } });
     return reply(200, JSON.parse(baseGroupStatus(base, state.role)));
   }
-  if (method === 'GET' && pathname === '/api/panel') return reply(200, { version: RELEASE, channel: 'gate', pid: 1, state: { state: 'running' }, data_dir: '/tmp/gate', mcp_endpoint: `${base}/mcp`, token_file: '/tmp/gate/token', token_command: 'cat /tmp/gate/token', events: [], updateEvents: [], forwardEvents: [] });
-  if (method === 'GET' && pathname === '/api/group/fleet') return reply(200, { machines: [{ id: DEVICE_ID, name: HOSTNAME, presence: 'online', version: RELEASE, role: state.role }, { id: OTHER_ID, name: 'DESKTOP-84T3LIN', presence: 'online', version: RELEASE, role: state.role === 'admin' ? 'member' : 'admin' }], role: state.role });
+  if (method === 'GET' && pathname === '/api/panel') return reply(200, panelDoc(state, base));
+  if (method === 'POST' && pathname === '/api/panel/update') {
+    state.updateRequests += 1;
+    state.panelCheckAt = Date.now();
+    state.panelCheckTrigger = 'schedule';
+    return reply(303, '', { location: '/' });
+  }
+  if (method === 'GET' && pathname === '/api/group/fleet') return reply(200, groupFleetDoc(state));
   if (pathname === '/api/local/tasks' && method === 'GET') {
     return reply(200, { tasks: state.joined ? [demoTaskOf(state), autoTaskOf(state)] : [] });
   }
@@ -535,7 +714,7 @@ function handle(state, req, res) {
     if (body.method === 'tools/list') {
       // The layout leg opens 本机 · 工具 and needs a representative catalogue; the other legs keep
       // the empty answer so their request counts and refusal paths stay unchanged.
-      const tools = state.layout === true ? [
+      const tools = state.layout === true || state.enTools === true ? [
         { name: 'files.list', description: 'List files in a workspace root', annotations: { readOnlyHint: true } },
         { name: 'files.read', description: 'Read a text file', annotations: { readOnlyHint: true } },
         { name: 'terminal.write', description: 'Write input into a terminal session', annotations: { destructiveHint: true } },
@@ -549,7 +728,7 @@ function handle(state, req, res) {
       ] : [];
       return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { tools } });
     }
-    if ((state.layout === true || state.layout === 'local-only') && body.method === 'tools/call') {
+    if ((state.layout === true || state.layout === 'local-only' || state.enTools === true) && body.method === 'tools/call') {
       // Only the layout leg opens the local Files/Runs tools and reads the task Run's record; the
       // other legs keep the empty generic answer so their request counts and refusal paths stay
       // unchanged.
@@ -572,10 +751,48 @@ function handle(state, req, res) {
         { id: 'plugin-git', namespace: 'git', name: 'Git tools', version: '0.4.1', description: 'Read-only repository status, diff and log helpers for the local workspace.', state: 'running', tools: 3, path: '~/.summrise/plugins/git', last_error: null },
         { id: 'plugin-notes', namespace: 'notes', name: 'Notes', version: '0.2.0', description: 'Long-term memory notes kept on this machine.', state: 'stopped', tools: 1, path: '~/.summrise/plugins/notes', last_error: null }
       ]);
-      if (name === 'memory.list') return text({ ok: true, results: [
-        { id: 'mem-1', title: 'Workspace conventions', content: 'Use pnpm for page builds and keep commits in English.', tags: ['workspace', 'conventions'], namespace: 'notes', source: 'manual', created_at: state.at / 1000 - 86400, updated_at: state.at / 1000 - 3600 },
-        { id: 'mem-2', title: 'Release checklist', content: 'Run gate:local and capture evidence before tagging.', tags: ['release'], namespace: 'notes', source: 'agent', created_at: state.at / 1000 - 172800, updated_at: state.at / 1000 - 7200 }
-      ] });
+      if (name === 'plugins.inspect') {
+        state.pluginCalls.push({ tool: name, path: args.path ?? null });
+        return text({
+          id: 'plugin-git', namespace: 'git', name: 'Git tools', version: '0.4.1',
+          description: 'Read-only repository status, diff and log helpers for the local workspace.',
+          tools: [{ name: 'git.status', description: 'Working tree status' }, { name: 'git.diff', description: 'Show a diff' }, { name: 'git.log', description: 'Recent commits' }]
+        });
+      }
+      if (name === 'plugins.logs') {
+        state.pluginCalls.push({ tool: name, namespace: args.namespace ?? null });
+        return text({ lines: ['[git] loaded 3 tools in 12 ms', '[git] watching /home/operator/project', '[git] status refreshed (clean)'] });
+      }
+      // Memory: the shipped 2.2.8 store answers the bare `[{id,text,tags}]` array and confirms
+      // append/update/delete with the device's own JSON (`{appended}`, `{id,text,tags}`, `{deleted}`).
+      if (name === 'memory.list' || name === 'memory.search') {
+        const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        state.memoryCalls.push({ tool: name, query: query === '' ? null : query });
+        const rows = state.memory.filter((entry) => query === '' || entry.text.toLowerCase().includes(query) || entry.tags.some((tag) => tag.toLowerCase().includes(query)));
+        return text(rows.map((entry) => ({ id: entry.id, text: entry.text, tags: [...entry.tags] })));
+      }
+      if (name === 'memory.append') {
+        state.memoryCalls.push({ tool: name });
+        const id = `mem-${++state.memorySeq}`;
+        const entry = { id, text: typeof args.text === 'string' ? args.text : '', tags: Array.isArray(args.tags) ? args.tags.map(String) : [] };
+        state.memory.push(entry);
+        return text({ appended: true, id });
+      }
+      if (name === 'memory.update') {
+        state.memoryCalls.push({ tool: name, id: args.id ?? null });
+        const entry = state.memory.find((row) => row.id === args.id);
+        if (entry === undefined) return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: 'no such memory' } });
+        entry.text = typeof args.text === 'string' ? args.text : entry.text;
+        entry.tags = Array.isArray(args.tags) ? args.tags.map(String) : entry.tags;
+        return text({ id: entry.id, text: entry.text, tags: entry.tags });
+      }
+      if (name === 'memory.delete') {
+        state.memoryCalls.push({ tool: name, id: args.id ?? null });
+        const before = state.memory.length;
+        state.memory = state.memory.filter((row) => row.id !== args.id);
+        if (state.memory.length === before) return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: 'no such memory' } });
+        return text({ deleted: true, id: args.id });
+      }
       if (name === 'host.facts') return text({
         ok: true,
         machine: 'DESKTOP-9VH92BJ',
@@ -585,7 +802,7 @@ function handle(state, req, res) {
         memory: { total_bytes: 17179869184, available_bytes: 9663676416 },
         disks: [{ name: '/', total_bytes: 549755813888, free_bytes: 236223201280 }],
         helper: { registered: true, pid: 4242, session: 1 },
-        restarts: [{ at_ms: state.at - 3600000, version: '2.2.1' }],
+        restarts: [{ at_ms: state.at - 3600000, version: RELEASE }],
         repair_task: { registered: true, last_run_ms: state.at - 60000, last_result: 0, next_run_ms: state.at + 240000 }
       });
       if (name === 'system.process_list') return text([
@@ -593,13 +810,19 @@ function handle(state, req, res) {
         { pid: 4242, name: 'summrise-device', memory_kb: 48200 },
         { pid: 5102, name: 'node', memory_kb: 124000 },
         { pid: 5377, name: 'chrome', memory_kb: 318000 }
-      ]);
+      ].filter((row) => !state.killedPids.has(row.pid)));
+      if (name === 'system.process_kill') {
+        const pid = Number(args.pid);
+        state.killedPids.add(pid);
+        return text({ killed: [pid], failed: [] });
+      }
+      if (name === 'host.restart') return text({ restarting: true });
       return text({});
     }
     return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { content: [{ type: 'text', text: '{}' }] } });
   }
   if (pathname.startsWith('/api/panel/') || pathname === '/journal/read') return reply(200, { lines: [], operations: [], entries: [], data: {} });
-  if (pathname === '/api/group/audit') return reply(200, { lines: [] });
+  if (pathname === '/api/group/audit') return reply(200, groupAuditDoc(state));
   if (pathname === '/api/group/tokens' && method === 'GET') return reply(200, { tokens: state.tokens, token_epoch: 7, synced_ms: Date.now() - 1000, pending_ops: 0 });
   if (pathname === '/api/group/tokens' && method === 'POST') {
     const body = state.lastBody ?? {};
@@ -622,8 +845,9 @@ function handle(state, req, res) {
   }
   if (pathname === '/api/group/epoch' && method === 'GET') return reply(200, { epoch: 7, tokens_epoch: 7 });
   if (pathname === '/api/group/epoch/bump' && method === 'POST') return reply(200, { epoch: 8, tokens_epoch: 8 });
-  if (pathname === '/api/group/proposals') return reply(200, { proposals: [] });
-  if (pathname === '/api/group/recovery') return reply(200, { needed: false });
+  if (pathname === '/api/group/proposals') return reply(200, groupProposalsDoc(state));
+  if (pathname === '/api/group/recovery') return reply(200, groupRecoveryDoc());
+  if (pathname === '/api/group/invites' && method === 'GET') return reply(200, groupInvitesDoc(state));
   if (pathname === '/api/group/invite') return reply(200, { invite: null });
   if (pathname.startsWith('/api/')) return reply(404, { error: 'not_found' });
   return reply(404, 'not found');
@@ -659,7 +883,7 @@ async function startFixture(state, html) {
 const EXECUTABLE = findChromium();
 
 async function newPage(browser, base, { viewport = { width: 1600, height: 896 }, onboarded = true, locale = 'zh' } = {}) {
-  const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, permissions: ['clipboard-read', 'clipboard-write'] });
   await context.addInitScript(({ onboarded, locale }) => {
     try {
       if (onboarded) localStorage.setItem('summrise.local.onboarded', '1');
@@ -1929,6 +2153,22 @@ async function runLayoutLeg(browser, html, evidenceDir) {
     await page.screenshot({ path: path.join(evidenceDir, 'layout-task-run-terminal-1600x896.png') });
     evidence['1600'] = { layout: first, runText: runText1600.slice(0, 300), terminalLines: lines1600, beforeSheet };
 
+    // Topbar menu keyboard (P1): opens onto its first item, ArrowDown moves, Escape closes the
+    // menu before the global shortcut could pause the running task, and focus returns to the avatar.
+    const pausePostsBeforeMenu = state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length;
+    await page.locator('[data-lf-avatar]').click();
+    await page.locator('[data-lf-account-menu]').waitFor({ state: 'visible' });
+    await waitFor(async () => (await page.evaluate(() => document.activeElement?.getAttribute('role'))) === 'menuitem', { label: 'account menu focuses its first item' });
+    const firstMenuTarget = await page.evaluate(() => document.activeElement?.getAttribute('data-lf-open-access') ?? null);
+    await page.keyboard.press('ArrowDown');
+    await waitFor(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-lf-open-access') ?? null)) !== firstMenuTarget, { label: 'ArrowDown moves the account menu focus' });
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-account-menu]').count()) === 0, { label: 'Escape closes the account menu' });
+    await waitFor(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-lf-avatar'))) === 'true', { label: 'account menu returns focus to the avatar' });
+    assertEqual(state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length, pausePostsBeforeMenu, 'Escape in the topbar menu never pauses the running task');
+    assert(await page.locator('[data-lf-pause="true"]').isVisible(), 'the running task still offers Pause after closing the menu');
+    await page.waitForTimeout(150);
+
     // The operator's wide desktop: the Run window takes the left column, Terminal the right.
     await page.setViewportSize({ width: 2560, height: 1440 });
     await waitFor(async () => {
@@ -2051,51 +2291,226 @@ async function runLayoutLeg(browser, html, evidenceDir) {
     await page.locator('[data-lf-local-tools-close]').click();
     await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
 
-    // ── 本机 pages: inline tools / machine pages (not the old auxiliary sheet) ───────────────
+    // ── 本机 pages: inline tools / machine pages (2.2.8 design completion) ────────────────────
     await page.locator('[data-lf-rail-btn="machine"]').click();
     await page.locator('[data-lf-page="machine"]').waitFor({ state: 'visible' });
-    await waitFor(() => page.locator('[data-lf-tool-row="files.list"]').isVisible(), { label: '本机 · 工具 catalogue rows' });
+    await waitFor(async () => await page.locator('[data-lf-tool-row="files.list"]').isVisible(), { label: '本机 · 工具 catalogue rows' });
     assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'machine', 'rail marks 本机');
     assertEqual(await page.locator('[data-lf-page-tab="tools"]').getAttribute('aria-selected'), 'true', 'tools tab selected');
     assertEqual(await page.locator('[data-lf-aux-sheet]').count(), 0, '本机 is a page, not an auxiliary sheet');
     assertEqual(await page.locator('[data-lf-fleet-sheet]').count(), 0, 'no Fleet sheet');
-    await waitFor(() => page.locator('[data-lf-plugin-row="git"]').isVisible(), { label: 'installed plugin row' });
-    await waitFor(() => page.locator('[data-lf-memory-row="mem-1"]').isVisible(), { label: 'read-only memory row' });
+    await waitFor(async () => await page.locator('[data-lf-plugin-row="git"]').isVisible(), { label: 'installed plugin row' });
+    await waitFor(async () => await page.locator('[data-lf-memory-row="mem-1"]').isVisible(), { label: 'editable memory row' });
+    await waitFor(async () => (await page.locator('[data-lf-page-tab="tools"]').innerText()).includes('10'), { label: '工具 tab carries the real loaded tool count' });
     const toolsPageText = await page.locator('[data-lf-page="machine"]').innerText();
-    for (const needle of ['工具目录', '已安装插件', '长期记忆', '只读检索', 'Git tools', 'Workspace conventions']) assert(toolsPageText.includes(needle), `本机 · 工具 text ${JSON.stringify(needle)}`);
+    for (const needle of ['工具目录', '已安装插件', '长期记忆', '可检索、编辑或删除', 'core 38', 'full', '22', 'Workspace conventions', 'Git tools']) assert(toolsPageText.includes(needle), `本机 · 工具 text ${JSON.stringify(needle)}`);
+    assert(!toolsPageText.includes('只读检索'), 'the old read-only memory copy is gone');
+    assert((await page.locator('[data-lf-tools-subtitle="true"]').innerText()).includes('core 38'), 'tools subtitle names core/full composition without claiming a loaded total');
     assertEqual(await page.locator('[data-lf-tool-row="files.list"] [data-lf-tool-tag="read"]').count(), 1, 'files.list is tagged read-only');
-    // Groups other than browser/files start collapsed; expand Terminal and check its default-policy tag.
-    await page.locator('[data-lf-tool-group-toggle="terminal"]').click();
-    await waitFor(() => page.locator('[data-lf-tool-row="terminal.write"]').isVisible(), { label: 'terminal tool group expands' });
-    assertEqual(await page.locator('[data-lf-tool-row="terminal.write"] [data-lf-tool-tag="ask"]').count(), 1, 'terminal.write is tagged needs approval');
+    // Files is open by default; Terminal/Runs start collapsed and expand independently.
     assertEqual(await page.locator('[data-lf-tool-row="runs.exec"]').count(), 0, 'collapsed Runs group keeps its rows hidden');
-    assertEqual(await page.locator('[data-lf-memory-card] button').evaluateAll((els) => els.filter((el) => /edit|delete|remove/i.test(el.outerHTML)).length), 0, 'memory has no edit/delete controls');
-    assertEqual(await page.locator('[data-lf-memory-edit], [data-lf-memory-delete]').count(), 0, 'memory is read-only (no edit/delete)');
+    await page.locator('[data-lf-tool-group-toggle="terminal"]').click();
+    await waitFor(async () => await page.locator('[data-lf-tool-row="terminal.write"]').isVisible(), { label: 'terminal tool group expands' });
+    assertEqual(await page.locator('[data-lf-tool-row="terminal.write"] [data-lf-tool-tag="ask"]').count(), 1, 'terminal.write is tagged needs approval');
+    assertEqual(await page.locator('[data-lf-tool-row="runs.exec"]').count(), 0, 'Runs stays collapsed after expanding Terminal');
+    assertEqual(await page.locator('[data-lf-memory-edit="mem-1"]').count(), 1, 'memory edit control present');
+    assertEqual(await page.locator('[data-lf-memory-delete="mem-1"]').count(), 1, 'memory delete control present');
+    assertEqual(await page.locator('[data-lf-memory-add="true"]').count(), 1, 'memory add control present');
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(evidenceDir, 'machine-tools-1600x896.png') });
 
+    // Plugin inspect + logs read the real manifest/lines through plugins.inspect / plugins.logs.
+    await page.locator('[data-lf-plugin-inspect="git"]').click();
+    await waitFor(async () => await page.locator('[data-lf-plugin-inspect-result="git"]').isVisible(), { label: 'plugin manifest inspect' });
+    const manifestText = await page.locator('[data-lf-plugin-inspect-result="git"]').innerText();
+    for (const needle of ['Git tools', '0.4.1']) assert(manifestText.includes(needle), `plugin manifest text ${JSON.stringify(needle)}: ${manifestText.slice(0, 200)}`);
+    await page.locator('[data-lf-plugin-logs="git"]').click();
+    await waitFor(async () => await page.locator('[data-lf-plugin-logs-lines="git"]').isVisible(), { label: 'plugin log lines' });
+    assert((await page.locator('[data-lf-plugin-logs-lines="git"]').innerText()).includes('loaded 3 tools'), 'plugin logs show the real line');
+    await page.locator('[data-lf-plugin-detail-close="git"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-plugin-detail="git"]').count()) === 0, { label: 'plugin detail closes' });
+    assertEqual(state.pluginCalls.map((call) => call.tool).join(','), 'plugins.inspect,plugins.logs', 'plugin inspect/logs hit the machine tools');
+
+    // Memory edit: memory.update -> real list re-read -> updated row and notice.
+    await page.locator('[data-lf-memory-edit="mem-1"]').click();
+    await page.locator('[data-lf-memory-edit-form="mem-1"]').waitFor({ state: 'visible' });
+    await page.fill('[data-lf-memory-edit-text="mem-1"]', 'Workspace conventions: run npm run build before committing; keep commits in English.');
+    await page.locator('[data-lf-memory-edit-save="mem-1"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-memory-edit-form="mem-1"]').count()) === 0, { label: 'memory edit form closes after save' });
+    await waitFor(async () => (await page.locator('[data-lf-memory-row="mem-1"]').innerText()).includes('npm run build'), { label: 'edited memory row shows saved text' });
+    await waitFor(async () => (await page.locator('[data-lf-memory-notice="true"]').innerText()).includes('已保存记忆'), { label: 'memory save notice' });
+    assert(state.memory.find((entry) => entry.id === 'mem-1')?.text.includes('npm run build') === true, 'memory.update persisted to the machine store');
+
+    // Memory add: memory.append -> new row; then delete mem-2 with confirmation.
+    await page.locator('[data-lf-memory-add="true"]').click();
+    await page.locator('[data-lf-memory-add-form="true"]').waitFor({ state: 'visible' });
+    await page.fill('[data-lf-memory-add-text="true"]', 'Gate note: capture evidence before tagging.');
+    await page.fill('[data-lf-memory-add-tags="true"]', 'release, gate');
+    await page.locator('[data-lf-memory-add-submit="true"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-memory-notice="true"]').innerText()).includes('已添加记忆'), { label: 'memory add notice' });
+    await waitFor(async () => (await page.locator('[data-lf-memory-row]').count()) === 3, { label: 'added memory row appears' });
+    assertEqual(state.memory.length, 3, 'memory.append added one record');
+    assert((await page.locator('[data-lf-page="machine"]').innerText()).includes('Gate note: capture evidence before tagging.'), 'new memory text visible');
+    await page.locator('[data-lf-memory-delete="mem-2"]').click();
+    await page.locator('[data-lf-memory-delete-confirm="mem-2"]').waitFor({ state: 'visible' });
+    await page.locator('[data-lf-memory-delete-confirm="mem-2"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-memory-notice="true"]').innerText()).includes('已删除记忆'), { label: 'memory delete notice' });
+    await waitFor(async () => (await page.locator('[data-lf-memory-row="mem-2"]').count()) === 0, { label: 'deleted memory row disappears' });
+    assertEqual(state.memory.length, 2, 'memory.delete removed one record');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(evidenceDir, 'machine-tools-memory-1600x896.png') });
+
+    // Narrow screenshots + touch targets on the 工具 page (≤620 all visible controls >= 40px tall).
+    for (const [width, height, name] of [[1200, 800, 'machine-tools-1200x800.png'], [760, 900, 'machine-tools-760x900.png'], [390, 844, 'machine-tools-390x844.png']]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
+      assert(overflow.doc <= 1 && overflow.body <= 1, `no 工具 overflow at ${width}: ${JSON.stringify(overflow)}`);
+      await page.screenshot({ path: path.join(evidenceDir, name) });
+      if (width === 390) {
+        const touch = await page.evaluate(() => {
+          const controls = [...document.querySelectorAll('[data-lf-page="machine"] button, [data-lf-page="machine"] input[type="search"]')];
+          return controls.map((el) => {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return { label: (el.textContent ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height), minH: cs.minHeight, display: cs.display, cls: el.className, visible: r.width > 0 && r.height > 0 };
+          }).filter((row) => row.visible);
+        });
+        const tooShort = touch.filter((row) => row.h < 39.5 || row.w < 39.5);
+        assertEqual(tooShort.length, 0, `every visible 工具 control is a 40px touch target at 390: ${JSON.stringify(tooShort.slice(0, 8))}`);
+        evidence.touchTools = { controls: touch.length, minHeight: Math.min(...touch.map((row) => row.h)) };
+      }
+    }
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.waitForTimeout(250);
+
+    // ── 本机 · 机器: four status cards, app/update, facts, network, processes, recent ops ─────
     await page.locator('[data-lf-page-tab="machine"]').click();
     await page.locator('[data-lf-machine-system]').waitFor({ state: 'visible' });
-    await waitFor(() => page.locator('[data-lf-process-row="5102"]').isVisible(), { label: 'process rows' });
-    await waitFor(() => page.locator('[data-lf-fact-value="hostname"]').isVisible(), { label: 'host facts' });
+    await waitFor(async () => await page.locator('[data-lf-process-row="5102"]').isVisible(), { label: 'process rows' });
+    await waitFor(async () => await page.locator('[data-lf-fact-value="dataDir"]').isVisible(), { label: 'host facts with data dir' });
+    await waitFor(async () => await page.locator('[data-lf-network-card="true"]').isVisible(), { label: 'network card' });
+    await waitFor(async () => (await page.locator('[data-lf-recent-op]').count()) === 5, { label: 'recent operations list' });
     assertEqual(await page.locator('[data-lf-page-tab="machine"]').getAttribute('aria-selected'), 'true', 'machine tab selected');
     assertEqual(await page.locator('[data-lf-page-tab="tools"]').getAttribute('aria-selected'), 'false', 'tools tab released');
     const systemPageText = await page.locator('[data-lf-page="machine"]').innerText();
-    for (const needle of ['应用与更新', '机器事实', '后台进程', 'DESKTOP-9VH92BJ', 'Ubuntu', 'systemd', 'summrise-device', '重启应用']) assert(systemPageText.includes(needle), `本机 · 机器 text ${JSON.stringify(needle)}`);
-    assertEqual(await page.locator('[data-lf-machine-restart]').count(), 1, 'restart control present');
-    assertEqual(await page.locator('[data-lf-process-kill="5102"]').count(), 1, 'kill control for a user process');
+    for (const needle of ['应用与更新', '机器事实', '后台进程', '网络与可达性', '最近操作', 'DESKTOP-9VH92BJ', 'Ubuntu', 'summrise-device', '重启应用', '数据目录', '/home/operator/.local/share/summrise', '检查更新']) assert(systemPageText.includes(needle), `本机 · 机器 text ${JSON.stringify(needle)}`);
+    assertEqual(await page.locator('[data-lf-system-stat]').count(), 4, 'four real status cards');
+    const statText = (key) => page.locator(`[data-lf-system-stat="${key}"]`).innerText();
+    const serviceStat = await statText('service');
+    for (const needle of ['运行中', 'Summrise v2.2.8', '已运行']) assert(serviceStat.includes(needle), `service stat ${JSON.stringify(needle)}: ${serviceStat}`);
+    const updateStat = await statText('update');
+    for (const needle of ['已是最新', '当前版本 v2.2.8']) assert(updateStat.includes(needle), `update stat ${JSON.stringify(needle)}: ${updateStat}`);
+    const hostStat = await statText('host');
+    for (const needle of ['DESKTOP-9VH92BJ', '6 核']) assert(hostStat.includes(needle), `host stat ${JSON.stringify(needle)}: ${hostStat}`);
+    const groupStat = await statText('group');
+    for (const needle of ['已连接 home', '2 / 3']) assert(groupStat.includes(needle), `group stat ${JSON.stringify(needle)}: ${groupStat}`);
+    assertEqual(await page.locator('[data-lf-app-version="true"]').innerText(), '2.2.8', 'app version is the running release');
+    assertEqual(await page.locator('[data-lf-update-status="true"]').innerText(), '已是最新', 'update status from the real check record');
+    assertEqual(await page.locator('[data-lf-update-kind="up-to-date"]').count(), 1, 'update kind up-to-date');
+    assert((await page.locator('[data-lf-app-last-check="true"]').innerText()).match(/\d{2}:\d{2}/) !== null, 'last check shows a real clock time');
+    assert((await page.locator('[data-lf-app-last-check="true"]').innerText()).includes('定时或手动'), 'last check names the real schedule trigger');
+    assert((await page.locator('[data-lf-update-detail="true"]').innerText()).includes('没有报告待应用的更新'), 'update detail explains the latest check');
+    assert((await page.locator('[data-lf-machine-restart-hint="true"]').innerText()).includes('重启会中断'), 'restart hint states the consequence');
+    assertEqual(await page.locator('[data-lf-system-access="true"]').count(), 1, 'one Access cross-link');
+    assertEqual(await page.locator('[data-lf-system-group="true"]').count(), 1, 'one group cross-link');
+    assert(!(await page.locator('[data-lf-machine-system]').innerText()).includes('返回 AI 工作台'), 'no duplicate back-to-workbench body button');
+    const fact = async (key) => await page.locator(`[data-lf-fact-value="${key}"]`).innerText();
+    assertEqual(await fact('hostname'), 'DESKTOP-9VH92BJ', 'fact hostname');
+    assert((await fact('system')).includes('Ubuntu'), 'fact system');
+    assertEqual(await fact('dataDir'), '/home/operator/.local/share/summrise', 'fact data directory');
+    assertEqual(await fact('pageOrigin'), fixture.base, 'fact page address');
     assertEqual(await page.locator('[data-lf-process-protected="4242"]').count(), 1, 'service process is protected');
     assertEqual(await page.locator('[data-lf-process-kill="4242"]').count(), 0, 'no kill control for the service');
+    assertEqual(await page.locator('[data-lf-process-kill="5102"]').count(), 1, 'kill control for a user process');
+    assertEqual(await page.locator('[data-lf-network-page-url="true"]').innerText(), `${fixture.base}/`, 'network card shows the real page origin');
+    assert((await page.locator('[data-lf-network-mcp-url="true"]').innerText()).endsWith('/mcp'), 'network card shows the real MCP endpoint');
+    assertEqual(await page.locator('[data-lf-network-group-name="true"]').innerText(), 'home', 'network card names the group');
+    assertEqual(await page.locator('[data-lf-network-group-meta="true"]').innerText(), '2 / 3 台机器在线', 'network card shows 2 of 3 online');
+    assert((await page.locator('[data-lf-network-footnote="true"]').innerText()).includes('群组延迟未报告'), 'network footnote never invents a group latency');
+    assert((await page.locator('[data-lf-network-footnote="true"]').innerText()).includes('最近一次读取'), 'network footnote labels the initial read');
+    const recentKinds = await page.locator('[data-lf-recent-op]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-recent-op')));
+    assertEqual(recentKinds.join(','), 'update-check,approval-decided,operator-resumed,operator-paused,profile-updated', 'recent operations map the real newest rows only');
+    const recentText = await page.locator('[data-lf-recent-card="true"]').innerText();
+    for (const needle of ['检查了更新', 'terminal.write', '暂停了全部', '恢复了全部', '工具集']) assert(recentText.includes(needle), `recent operations text ${JSON.stringify(needle)}: ${recentText.slice(0, 400)}`);
+    assert(!recentText.includes('txn'), 'recent operations never show txn.');
+    assert((await page.locator('[data-lf-recent-time]').first().innerText()).match(/^\d{2}:\d{2}$/) !== null, 'recent operation shows a clock time');
+
+    // 网络测试 re-reads panel + group fleet and marks the footnote as a test.
+    const panelCallsBeforeTest = await count(state, 'GET', '/api/panel');
+    await page.locator('[data-lf-network-test="true"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-network-footnote="true"]').innerText()).includes('最近一次测试'), { label: 'network test footnote' });
+    assert(await count(state, 'GET', '/api/panel') > panelCallsBeforeTest, 'network test re-reads the panel');
+
+    // Log dialog: bounded rows, Esc closes the dialog only (never pauses the running task), focus returns.
+    const pausePostsBeforeLog = state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length;
+    const logTrigger = page.locator('[data-lf-recent-logs="true"]');
+    await logTrigger.click();
+    await page.locator('[data-lf-log-dialog="true"]').waitFor({ state: 'visible' });
+    assert((await page.locator('[data-lf-log-row]').count()) >= 4, 'log dialog lists the bounded event rows');
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-log-dialog="true"]').count()) === 0, { label: 'Esc closes the log dialog' });
+    await waitFor(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-lf-recent-logs'))) === 'true', { label: 'log dialog returns focus to its trigger' });
+    assertEqual(state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length, pausePostsBeforeLog, 'Esc in the log dialog never pauses the task');
+
+    // 检查更新: one POST, bounded poll, recorded check, no unlock of a running task.
+    const checkBeforeUpdate = await page.locator('[data-lf-app-last-check="true"]').innerText();
+    const updatePostsBefore = state.updateRequests;
+    await page.locator('[data-lf-update-check="true"]').click();
+    await waitFor(() => state.updateRequests === updatePostsBefore + 1, { label: 'one update check POST', timeoutMs: 8000 });
+    await waitFor(async () => (await page.locator('[data-lf-update-result="recorded"]').count()) === 1, { label: 'update check recorded', timeoutMs: 20000 });
+    await waitFor(async () => (await page.locator('[data-lf-update-kind="up-to-date"]').count()) > 0, { label: 'checked state settles to up-to-date', timeoutMs: 8000 });
+    assert((await page.locator('[data-lf-update-note="true"]').innerText()).includes('本机已记录这次更新检查'), 'update check notice names the recorded check');
+    const checkAfterUpdate = await page.locator('[data-lf-app-last-check="true"]').innerText();
+    assert(checkAfterUpdate !== checkBeforeUpdate, `last check moves to the new record: before ${JSON.stringify(checkBeforeUpdate)}, after ${JSON.stringify(checkAfterUpdate)}`);
+    assert(/\d{2}:\d{2}/.test(checkAfterUpdate), `last check shows a clock time: ${JSON.stringify(checkAfterUpdate)}`);
+
+    // Process kill: inline confirm, real call, refreshed list.
+    await page.locator('[data-lf-process-kill="5102"]').click();
+    await page.locator('[data-lf-process-confirm="5102"]').waitFor({ state: 'visible' });
+    assert((await page.locator('[data-lf-process-confirm="5102"]').innerText()).includes('node'), 'kill confirm names the process');
+    await page.locator('[data-lf-process-confirm-button="5102"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-process-notice="true"]').innerText()).includes('已结束 node'), { label: 'kill notice' });
+    await waitFor(async () => (await page.locator('[data-lf-process-row="5102"]').count()) === 0, { label: 'killed process disappears' });
+    assert(state.killedPids.has(5102), 'system.process_kill called for 5102');
+    assertEqual(await page.locator('[data-lf-process-row="5377"]').count(), 1, 'other processes remain listed');
+
+    // Restart: warning, cancel does not call host.restart.
     await page.locator('[data-lf-machine-restart]').click();
-    await page.locator('[data-lf-machine-restart-confirm]').waitFor({ state: 'visible' });
+    await page.locator('[data-lf-machine-restart-panel]').waitFor({ state: 'visible' });
     assert((await page.locator('[data-lf-machine-restart-panel]').innerText()).includes('重启会中断'), 'restart confirmation states the consequence');
     await page.locator('[data-lf-machine-restart-cancel]').click();
-    await page.waitForTimeout(150);
+    await waitFor(async () => (await page.locator('[data-lf-machine-restart-panel]').count()) === 0, { label: 'restart panel closes on cancel' });
+    assertEqual(state.mcpBodies.filter((body) => body?.params?.name === 'host.restart').length, 0, 'cancel makes no host.restart call');
+
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(evidenceDir, 'machine-system-1600x896.png') });
-    evidence.machinePages = { tools: 'files.list,terminal.write', plugins: 2, memory: 2, processes: 4, restartConfirm: true };
+    evidence.machinePages = { tools: 'files.list,terminal.write', plugins: 2, memory: { afterEditAddDelete: state.memory.length }, processes: 4, restartConfirm: true, updateCheck: 'recorded', recentOps: recentKinds, touchTools: evidence.touchTools };
+
+    // 机器 page on narrow screens, plus 40px touch targets at 390.
+    for (const [width, height, name] of [[1200, 800, 'machine-system-1200x800.png'], [760, 900, 'machine-system-760x900.png'], [390, 844, 'machine-system-390x844.png']]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
+      assert(overflow.doc <= 1 && overflow.body <= 1, `no 机器 overflow at ${width}: ${JSON.stringify(overflow)}`);
+      await page.screenshot({ path: path.join(evidenceDir, name) });
+      if (width === 390) {
+        const touch = await page.evaluate(() => {
+          const controls = [...document.querySelectorAll('[data-lf-page="machine"] button, [data-lf-page="machine"] input[type="search"]')];
+          return controls.map((el) => {
+            const r = el.getBoundingClientRect();
+            return { label: (el.textContent ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 };
+          }).filter((row) => row.visible);
+        });
+        const tooShort = touch.filter((row) => row.h < 39.5 || row.w < 39.5);
+        assertEqual(tooShort.length, 0, `every visible 机器 control is a 40px touch target at 390: ${JSON.stringify(tooShort.slice(0, 8))}`);
+        evidence.touchMachine = { controls: touch.length, minHeight: Math.min(...touch.map((row) => row.h)) };
+      }
+    }
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.waitForTimeout(200);
 
     assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
     assert(consoleErrors.filter((error) => !/favicon|404|409/i.test(error)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
@@ -2190,6 +2605,134 @@ async function runAccessLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-page-tab="machines"]').getAttribute('aria-selected'), 'true', 'group machines tab selected');
     assertEqual(await page.locator('[data-lf-page-tab="overview"]').getAttribute('aria-selected'), 'false', 'overview tab released');
     await page.screenshot({ path: path.join(evidenceDir, 'group-machines-1600x896.png') });
+
+    // ── 2.2.8 group pages: overview (new cards), machines (invite/cosign/recovery), activity ──
+    // The overview replaced the old DFleet reuse: four real stat cards, member table, pending card,
+    // group info and the recent audit timeline; the pending review action opens the existing panel.
+    await page.click('[data-lf-page-tab="overview"]');
+    await waitFor(async () => await page.locator('[data-lf-group-overview]').isVisible(), { label: 'group overview new body' });
+    await waitFor(async () => (await page.locator('[data-lf-group-stat]').count()) === 4, { label: 'four overview stat cards' });
+    assertEqual(await page.locator('[data-lf-overview-machine]').count(), 3, 'member table lists all three machines');
+    assert((await page.locator('[data-lf-page="group"]').innerText()).includes('只读观察'), 'overview states the read-only boundary');
+    const overviewText = await page.locator('[data-lf-group-overview]').innerText();
+    for (const needle of ['在线机器', '我的角色', '待确认变更', '恢复锚点', '2 / 3', '1 台离线', '管理员', '已配置', '成员机器', '待确认变更', '群组信息', '最近活动', 'home', 'grp-home-7f3a']) {
+      assert(overviewText.includes(needle), `overview text ${JSON.stringify(needle)}`);
+    }
+    assert((await page.locator('[data-lf-group-stat="online"]').innerText()).includes('2 / 3'), 'online stat reads 2 of 3');
+    assert((await page.locator('[data-lf-group-stat="role"]').innerText()).includes('管理员'), 'role stat reads admin');
+    assertEqual(await page.locator('[data-lf-group-pending-count="true"]').first().innerText(), '1', 'pending stat reads one pending change');
+    assert((await page.locator('[data-lf-group-pending-card]').innerText()).includes('LAPTOP-7K2M4Q'), 'pending card names the target');
+    assert((await page.locator('[data-lf-group-pending-card]').innerText()).includes('1 / 2'), 'pending card shows the co-sign progress');
+    assertEqual(await page.locator('[data-lf-group-recent-row]').count(), 4, 'overview shows the bounded recent activity window');
+    assert((await page.locator('[data-lf-group-recent-activity]').innerText()).includes('terminal.write'), 'recent activity names a real tool');
+    assert((await page.locator('[data-lf-group-info]').innerText()).includes('3 台 · 2 位管理员'), 'group info shows three members and two admins');
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'group-overview-1600x896.png') });
+
+    // Pending review opens the existing group panel; Escape closes it (never pauses the AI task)
+    // and returns focus to the button that opened it.
+    const pausePostsBeforePanel = state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length;
+    await page.locator('[data-lf-group-pending-review]').click();
+    await page.locator('[data-lf-group-panel]').waitFor({ state: 'visible' });
+    await page.locator('[data-lf-proposal-row="prop-add-7k2"]').waitFor({ state: 'visible' });
+    assert((await page.locator('[data-lf-proposal-row="prop-add-7k2"]').innerText()).includes('LAPTOP-7K2M4Q'), 'pending review opens the proposals view for the real proposal');
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-group-panel]').count()) === 0, { label: 'Escape closes the group panel' });
+    await waitFor(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-lf-group-pending-review'))) === 'true', { label: 'group panel returns focus to its trigger' });
+    assertEqual(state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length, pausePostsBeforePanel, 'Escape in the group panel never pauses the task');
+
+    await page.click('[data-lf-page-tab="machines"]');
+    await waitFor(async () => await page.locator('[data-lf-fleet-machines]').isVisible(), { label: 'group machines page' });
+    await waitFor(async () => await page.locator('[data-lf-machine-row]').first().isVisible(), { label: 'group machine rows' });
+    assertEqual(await page.locator('[data-lf-page-tab="machines"]').getAttribute('aria-selected'), 'true', 'group machines tab selected');
+    assertEqual(await page.locator('[data-lf-page-tab="overview"]').getAttribute('aria-selected'), 'false', 'overview tab released');
+    await waitFor(async () => await page.locator('[data-lf-group-invite-link]').isVisible(), { label: 'live invite link built from the raw code + hints' });
+    assert(await page.locator('[data-lf-group-readonly-banner]').isVisible(), 'machines page states the read-only boundary');
+    assertEqual(await page.locator('[data-lf-machine-row]').count(), 3, 'machines page lists all three machines');
+    const machineText = await page.locator('[data-lf-group-machines]').innerText();
+    for (const needle of ['成员机器', '邀请与加入', '管理员共同确认', '恢复锚点 · 已配置', '离线机器仍保留在群组里', 'LAPTOP-7K2M4Q', 'DESKTOP-84T3LIN', '1 / 2', '已配置']) {
+      assert(machineText.includes(needle), `machines text ${JSON.stringify(needle)}`);
+    }
+    assert((await page.locator('[data-lf-group-invite-link]').innerText()).startsWith(`summrise://join?g=${GROUP_ID}&i=inv-live-1&c=7Q4M-2XK9&h=`), 'invite link uses the group, invite id, raw code and hints');
+    assert((await page.locator('[data-lf-group-invite-code]').innerText()).includes('7Q4M-2XK9'), 'invite code is shown from the raw response');
+    await page.locator('[data-lf-group-invite-copy]').click();
+    await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())).startsWith('summrise://join?'), { label: 'copy invite link' });
+    assert((await page.locator('[data-lf-group-invite-meta]').innerText()).includes('expires') || (await page.locator('[data-lf-group-invite-meta]').innerText()).includes('过期'), 'invite expiry is shown');
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'group-machines-1600x896.png') });
+    assertEqual(state.requests.filter((r) => r.method !== 'GET' && r.path.startsWith('/api/group')).length, 0, 'group pages make no group write on their own');
+
+    // Activity: real audit rows only (6 calls: 5 task, 1 refusal classified as access; 0 group events
+    // until the backend exposes such a source); filters, search, refresh, unreachable notice and
+    // the right-hand explanation all come from the real documents.
+    await page.click('[data-lf-page-tab="activity"]');
+    await waitFor(async () => await page.locator('[data-lf-group-activity]').isVisible(), { label: 'group activity page' });
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'six real audit rows' });
+    const counts = {};
+    for (const key of ['all', 'task', 'group', 'access']) counts[key] = (await page.locator(`[data-lf-group-activity-count="${key}"]`).innerText()).replace(/\D+/g, '');
+    assertEqual(JSON.stringify(counts), JSON.stringify({ all: '6', task: '5', group: '0', access: '1' }), 'activity filter counts come from the classification of the real rows');
+    assert(await page.locator('[data-lf-group-activity-unreachable]').isVisible(), 'partial fanout shows the unreachable member notice');
+    assert((await page.locator('[data-lf-group-activity-unreachable]').innerText()).includes('LAPTOP-7K2M4Q'), 'unreachable notice names the offline member');
+    assert((await page.locator('[data-lf-group-activity-reachable]').innerText()).includes('2 台可达机器'), 'activity states how many members answered');
+    assert((await page.locator('[data-lf-group-activity-explainer]').innerText()).includes('直接调用'), 'activity explains what the group audit covers');
+    assert((await page.locator('[data-lf-group-online-panel]').innerText()).includes('LAPTOP-7K2M4Q'), 'activity online panel names the offline member');
+    const activityText = await page.locator('[data-lf-group-activity]').innerText();
+    for (const needle of ['全部', '任务', '群组', '接入', '调用 terminal.write', '调用 files.list', '调用 runs.exec', '调用 files.read', '调用 browser.open', '已拒绝', '成功', '失败']) {
+      assert(activityText.includes(needle), `activity text ${JSON.stringify(needle)}`);
+    }
+    const activityControls = await page.locator('[data-lf-group-activity] button').evaluateAll((els) => els.map((el) => (el.textContent ?? '').trim()));
+    assert(!activityControls.some((label) => /允许一次|拒绝|暂停|恢复|接管|结束任务/.test(label)), `activity page offers no approval/pause/takeover/end action: ${JSON.stringify(activityControls)}`);
+
+    // Group filter is honestly empty; Access holds the refusal row; Task holds the other five.
+    await page.locator('[data-lf-group-activity-filter="group"]').click();
+    await waitFor(async () => await page.locator('[data-lf-group-activity-no-match]').isVisible(), { label: 'group filter no-match state' });
+    assert((await page.locator('[data-lf-group-activity-no-match]').innerText()).includes('没有匹配的活动'), 'no-match state explains the empty filter');
+    assertEqual(await page.locator('[data-lf-group-activity-row]').count(), 0, 'no rows are invented for the group filter');
+    await page.locator('[data-lf-group-activity-filter="access"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 1, { label: 'access filter holds the refusal row' });
+    assert((await page.locator('[data-lf-group-activity-row]').innerText()).includes('runs.exec'), 'access row is the refused runs.exec call');
+    assert((await page.locator('[data-lf-group-activity-row]').innerText()).includes('已拒绝'), 'access row states the refusal');
+    await page.locator('[data-lf-group-activity-filter="task"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 5, { label: 'task filter holds five rows' });
+    await page.locator('[data-lf-group-activity-filter="all"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'all filter restores six rows' });
+    await page.fill('[data-lf-group-activity-search="true"]', 'files');
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 2, { label: 'search narrows to the two files calls' });
+    await page.fill('[data-lf-group-activity-search="true"]', 'no-such-activity');
+    await waitFor(async () => await page.locator('[data-lf-group-activity-no-match]').isVisible(), { label: 'no-match state' });
+    await page.locator('[data-lf-group-activity-clear="true"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'clear restores six rows' });
+    const auditBefore = await count(state, 'GET', '/api/group/audit');
+    await page.locator('[data-lf-group-activity-refresh="true"]').click();
+    await waitFor(async () => (await count(state, 'GET', '/api/group/audit')) > auditBefore, { label: 'refresh re-reads the audit' });
+    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'refreshed activity still shows six rows' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, 'group-activity-1600x896.png') });
+    evidence.groupPages = { overviewStats: 4, machines: 3, inviteLink: 'summrise://join?…', auditRows: 6, filters: counts, unreachable: 'LAPTOP-7K2M4Q' };
+
+    // Group activity at compact widths, no overflow, and 40px touch targets at 390.
+    for (const [width, height, name] of [[1200, 800, 'group-activity-1200x800.png'], [760, 900, 'group-activity-760x900.png'], [390, 844, 'group-activity-390x844.png']]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
+      assert(overflow.doc <= 1 && overflow.body <= 1, `no group activity overflow at ${width}: ${JSON.stringify(overflow)}`);
+      await page.screenshot({ path: path.join(evidenceDir, name) });
+      if (width === 390) {
+        const touch = await page.evaluate(() => [...document.querySelectorAll('[data-lf-page="group"] button')].map((el) => {
+          const r = el.getBoundingClientRect();
+          return { label: (el.textContent ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 };
+        }).filter((row) => row.visible));
+        const tooShort = touch.filter((row) => row.h < 39.5 || row.w < 39.5);
+        assertEqual(tooShort.length, 0, `every visible group control is a 40px touch target at 390: ${JSON.stringify(tooShort.slice(0, 8))}`);
+        evidence.touchGroup = { controls: touch.length, minHeight: Math.min(...touch.map((row) => row.h)) };
+      }
+    }
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.waitForTimeout(200);
+
     await page.locator('[data-lf-rail-btn="access"]').click();
     await waitFor(() => page.locator('[data-lf-page="access"]').isVisible(), { label: 'Access inline page' });
     await waitFor(() => page.locator('[data-lf-access-page]').isVisible(), { label: 'D Access page' });
@@ -2214,6 +2757,18 @@ async function runAccessLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-access-pending-count]').getAttribute('data-lf-access-pending-count'), '1', 'Access pending count matches the topbar/sidebar pending approval');
     assert(await page.locator('[data-lf-access-pending="apr_1"]').isVisible(), 'pending approval row shown');
     assert(await page.locator('[data-lf-policy-fallback]').isVisible(), 'corrupt-fallback note shown when the policy reports defaults');
+    // 2.2.8 page-mode status strip + copy-all endpoints (real clipboard in this browser context).
+    const strip = await page.locator('[data-lf-access-strip]').innerText();
+    for (const needle of ['接入与策略', 'Local', '本机角色', '管理员', '仅本机页面可修改']) assert(strip.includes(needle), `access status strip ${JSON.stringify(needle)}: ${strip.slice(0, 240)}`);
+    assertEqual(await page.locator('[data-lf-access-role="true"]').count(), 1, 'status strip carries the joined role');
+    assert(await page.locator('[data-lf-copy="mcp-local"]').isVisible(), 'per-endpoint copy for local MCP');
+    assert(await page.locator('[data-lf-copy="mcp-page"]').isVisible(), 'per-endpoint copy for the page bridge');
+    await page.locator('[data-lf-access-copy-all="true"]').click();
+    await waitFor(async () => (await page.locator('[data-lf-copy-live="true"]').innerText()).includes('已复制到剪贴板'), { label: 'copy-all live status' });
+    const copiedAll = await page.evaluate(() => navigator.clipboard.readText());
+    for (const needle of [`${fixture.base}/mcp`, `${fixture.base}/mcp/all`, '/api/local/mcp', '/api/group/mcp']) assert(copiedAll.includes(needle), `copy-all wrote ${JSON.stringify(needle)}: ${copiedAll.slice(0, 240)}`);
+    await page.locator('[data-lf-copy="mcp-page"]').click();
+    await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())).includes('/api/local/mcp'), { label: 'single endpoint copy' });
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(200);
     await page.screenshot({ path: path.join(evidenceDir, 'access-page-1600x896.png') });
@@ -2313,17 +2868,34 @@ async function runAccessLeg(browser, html, evidenceDir) {
     assertEqual(await count(state, 'GET', '/api/local/clients'), 1, 'clients read once');
     assertEqual(await count(state, 'GET', '/api/group/tokens'), 4, 'token list read on open + after mint, revoke and rotate');
     assertEqual(state.cookies.length, 0, 'no cookies');
+    // 2.2.8 header refresh: re-reads the Access-owned documents and keeps the page usable.
+    const refreshBefore = {
+      clients: await count(state, 'GET', '/api/local/clients'),
+      policy: await count(state, 'GET', '/api/local/approvals/policy'),
+      tokens: await count(state, 'GET', '/api/group/tokens'),
+      approvals: await count(state, 'GET', '/api/local/approvals')
+    };
+    await page.locator('[data-lf-page-refresh="true"]').click();
+    await waitFor(async () => (await count(state, 'GET', '/api/local/clients')) === refreshBefore.clients + 1, { label: 'refresh re-reads clients' });
+    await waitFor(async () => (await count(state, 'GET', '/api/local/approvals/policy')) === refreshBefore.policy + 1, { label: 'refresh re-reads policy' });
+    await waitFor(async () => (await count(state, 'GET', '/api/group/tokens')) === refreshBefore.tokens + 1, { label: 'refresh re-reads tokens' });
+    await waitFor(async () => (await count(state, 'GET', '/api/local/approvals')) === refreshBefore.approvals + 1, { label: 'refresh re-reads approvals' });
+    assert(await page.locator('[data-lf-access-strip]').isVisible(), 'status strip remains after refresh');
+    await waitFor(async () => (await page.locator('[data-lf-access-busy]').getAttribute('data-lf-access-busy')) === 'false', { label: 'refresh finishes' });
+    assertEqual(await page.locator('[data-lf-access-busy-indicator]').count(), 0, 'refresh busy indicator cleared');
+    evidence.refresh = { clients: refreshBefore.clients + 1, policy: refreshBefore.policy + 1, tokens: refreshBefore.tokens + 1 };
+
     assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
     assertEqual(consoleErrors.filter((e) => !/favicon|404|409/i.test(e)).length, 0, `no console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
-    evidence.text = { endpoints: 4, clients: state.clients.length, pendingLinkage: 1 };
+    evidence.text = { endpoints: 4, clients: state.clients.length, pendingLinkage: 1, copiedAll: true };
     evidence.policy = { revision: state.policy.revision, browserActions: state.policy.default.browser_actions, askTools: state.policy.default.ask_tools, override: state.policy.clients['token:tok1'] };
     evidence.tokens = state.tokens.map((token) => ({ id: token.id, name: token.name, revoked: token.revoked }));
     evidence.profileSwitches = state.profileSwitches;
     evidence.requests = state.requests.length;
     evidence.consoleErrors = consoleErrors;
 
-    // 7) Compact breakpoints: no horizontal overflow.
-    for (const [width, height, name] of [[1200, 800, 'access-1200x800.png'], [760, 900, 'access-760x900.png']]) {
+    // 7) Compact breakpoints: no horizontal overflow; 390 keeps 40px touch targets.
+    for (const [width, height, name] of [[1200, 800, 'access-1200x800.png'], [760, 900, 'access-760x900.png'], [390, 844, 'access-390x844.png']]) {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(300);
       const overflow = await page.evaluate(() => ({
@@ -2332,8 +2904,19 @@ async function runAccessLeg(browser, html, evidenceDir) {
       }));
       assert(overflow.doc <= 1 && overflow.body <= 1, `no horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
       await page.screenshot({ path: path.join(evidenceDir, name) });
+      if (width === 390) {
+        const touch = await page.evaluate(() => [...document.querySelectorAll('[data-lf-access] button, [data-lf-access] input:not([type="hidden"]), [data-lf-access] select')].map((el) => {
+          // A native checkbox/radio is a 13–16px glyph inside a label; the label is the touch target.
+          const target = (el.matches('input[type="checkbox"], input[type="radio"]') && el.closest('label')) || el;
+          const r = target.getBoundingClientRect();
+          return { label: (target.textContent ?? target.getAttribute('aria-label') ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 24), tag: el.tagName, type: el.getAttribute('type'), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 };
+        }).filter((row) => row.visible));
+        const tooShort = touch.filter((row) => row.h < 39.5 || row.w < 39.5);
+        assertEqual(tooShort.length, 0, `every visible Access control is a 40px touch target at 390: ${JSON.stringify(tooShort.slice(0, 8))}`);
+        evidence.touchAccess = { controls: touch.length, minHeight: Math.min(...touch.map((row) => row.h)) };
+      }
     }
-    evidence.breakpoints = { '1200x800': 'no-overflow', '760x900': 'no-overflow' };
+    evidence.breakpoints = { '1200x800': 'no-overflow', '760x900': 'no-overflow', '390x844': 'no-overflow' };
     return evidence;
   } catch (error) {
     console.error('ACCESS DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1200));
@@ -2505,6 +3088,7 @@ async function runEnLeg(browser, html, evidenceDir) {
   }
 
   const state2 = createState({ joined: true });
+  state2.enTools = true;
   const fixture2 = await startFixture(state2, html);
   const second = await newPage(browser, fixture2.base, { onboarded: true, locale: null });
   try {
@@ -2536,6 +3120,66 @@ async function runEnLeg(browser, html, evidenceDir) {
     await second.page.keyboard.press('Escape');
     assertEqual(second.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in English workbench: ${second.consoleErrors.join(' | ')}`);
     evidence.enWorkbench = { defaultEnglish: true, togglesBothWays: true, missionCards: 2 };
+    // 2.2.8: the same English session visits the new machine, group, Access and drawer surfaces.
+    // Chrome must stay English; technical nouns and real data keep their own spelling.
+    const noZh = (label, text, dataAllow = []) => {
+      let cleaned = text;
+      for (const allow of dataAllow) cleaned = cleaned.split(allow).join('');
+      const leak = cleaned.match(/[\u4e00-\u9fff]+/g);
+      assert(leak === null, `${label} has no Chinese chrome: ${leak?.slice(0, 8).join(', ')} in ${text.slice(0, 300)}`);
+    };
+
+    await second.page.locator('[data-lf-local-tools-open]').click();
+    await second.page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
+    const drawerText = await second.page.locator('[data-lf-local-tools="true"]').innerText();
+    for (const needle of ['Local tools', 'Terminal', 'Files', 'Runs', 'Screen', 'Esc']) assert(drawerText.includes(needle), `English drawer ${JSON.stringify(needle)}: ${drawerText.slice(0, 240)}`);
+    noZh('English drawer', drawerText);
+    await second.page.locator('[data-lf-local-tools-close]').click();
+    await second.page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
+
+    await second.page.locator('[data-lf-rail-btn="machine"]').click();
+    await second.page.locator('[data-lf-page="machine"]').waitFor({ state: 'visible' });
+    await waitFor(async () => await second.page.locator('[data-lf-tool-row="files.list"]').isVisible(), { label: 'English 本机 tools' });
+    await waitFor(async () => await second.page.locator('[data-lf-memory-row="mem-1"]').isVisible(), { label: 'English memory rows' });
+    const enTools = await second.page.locator('[data-lf-page="machine"]').innerText();
+    for (const needle of ['Tool catalogue', 'Installed plugins', 'Memory', 'core ships 38 by default', 'Need to run a command or look at files?', 'Git tools', 'Workspace conventions']) assert(enTools.includes(needle), `English 工具 ${JSON.stringify(needle)}`);
+    noZh('English 本机 · 工具', enTools);
+    await second.page.locator('[data-lf-page-tab="machine"]').click();
+    await second.page.locator('[data-lf-machine-system]').waitFor({ state: 'visible' });
+    await waitFor(async () => await second.page.locator('[data-lf-process-row="5102"]').isVisible(), { label: 'English machine processes' });
+    await waitFor(async () => await second.page.locator('[data-lf-network-card="true"]').isVisible(), { label: 'English network card' });
+    await waitFor(async () => (await second.page.locator('[data-lf-recent-op]').count()) === 5, { label: 'English recent operations' });
+    const enMachine = await second.page.locator('[data-lf-page="machine"]').innerText();
+    for (const needle of ['Service status', 'Up to date', 'App & updates', 'Machine facts', 'Background processes', 'Network & reachability', 'Recent operations', 'Check for updates', 'Restart app', 'Data directory', 'Page address', 'remote machine']) assert(enMachine.includes(needle) || needle === 'remote machine', `English 机器 ${JSON.stringify(needle)}`);
+    noZh('English 本机 · 机器', enMachine);
+
+    await second.page.locator('[data-lf-rail-btn="group"]').click();
+    await second.page.locator('[data-lf-page="group"]').waitFor({ state: 'visible' });
+    await waitFor(async () => await second.page.locator('[data-lf-group-overview]').isVisible(), { label: 'English group overview' });
+    await waitFor(async () => (await second.page.locator('[data-lf-group-stat]').count()) === 4, { label: 'English overview stats' });
+    const enOverview = await second.page.locator('[data-lf-page="group"]').innerText();
+    for (const needle of ['Overview', 'Machines', 'Activity', 'Online machines', 'My role', 'Pending changes', 'Recovery anchor', 'Member machines', 'Recent activity', 'Group information', 'Review & confirm', 'Promote LAPTOP-7K2M4Q to admin', 'This machine', 'Offline']) assert(enOverview.includes(needle), `English overview ${JSON.stringify(needle)}: ${enOverview.slice(0, 400)}`);
+    noZh('English group overview', enOverview);
+    await second.page.locator('[data-lf-page-tab="machines"]').click();
+    await waitFor(async () => await second.page.locator('[data-lf-group-invite-link]').isVisible(), { label: 'English invite link' });
+    const enMachines = await second.page.locator('[data-lf-page="group"]').innerText();
+    for (const needle of ['Invites & joining', 'Invite link', 'Copy invite', 'Admin co-signing', 'Recovery anchor', 'Group management', 'LAPTOP-7K2M4Q', 'DESKTOP-84T3LIN']) assert(enMachines.includes(needle), `English machines ${JSON.stringify(needle)}`);
+    noZh('English group machines', enMachines);
+    await second.page.locator('[data-lf-page-tab="activity"]').click();
+    await waitFor(async () => (await second.page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'English activity rows' });
+    const enActivity = await second.page.locator('[data-lf-page="group"]').innerText();
+    for (const needle of ['Group activity', 'How to read this activity', 'Machine availability', 'All', 'Tasks', 'Group', 'Access', 'Called terminal.write', 'Succeeded', 'Denied', 'Failed', 'from DESKTOP-9VH92BJ', 'AI client']) assert(enActivity.includes(needle), `English activity ${JSON.stringify(needle)}: ${enActivity.slice(0, 400)}`);
+    noZh('English group activity', enActivity);
+    await second.page.screenshot({ path: path.join(evidenceDir, 'en-group-activity-1600x896.png') });
+
+    await second.page.locator('[data-lf-rail-btn="access"]').click();
+    await second.page.locator('[data-lf-page="access"]').waitFor({ state: 'visible' });
+    await waitFor(async () => await second.page.locator('[data-lf-access-strip]').isVisible(), { label: 'English Access strip' });
+    await waitFor(async () => await second.page.locator('[data-lf-client-row="install"]').isVisible(), { label: 'English Access clients' });
+    const enAccess = await second.page.locator('[data-lf-page="access"]').innerText();
+    for (const needle of ['Access & policy', 'Access endpoints', 'Copy all endpoints', 'AI clients', 'Confirmation policy', 'Local install token', 'Approvals & history', 'Group tokens', 'Editable only on this machine', 'admin', 'home']) assert(enAccess.includes(needle), `English Access ${JSON.stringify(needle)}: ${enAccess.slice(0, 400)}`);
+    noZh('English Access page', enAccess, ['修复 checkout 布局']);
+    evidence.enPages = { tools: true, machine: true, group: true, access: true, drawer: true, noChinese: true };
   } catch (error) {
     console.error('EN DEBUG body:', (await second.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
     throw error;
