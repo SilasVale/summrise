@@ -1642,14 +1642,18 @@ export function aiRecentTasks(state: AiState, limit: number = AI_RECENT_LIMIT): 
 
 /**
  * Auto-follow decision for the AI-ops selection. A *newly* active task takes over from an ended
- * (or absent) selection; an already-selected active task is kept, an already-seen concurrent
- * task never steals the ended note, and a manually viewed old task is left alone until the next
- * task begins. `seenActiveTaskIds` is the active set from the previous decision.
+ * (or absent) selection, and from an auto-selected running task: two AI clients can operate at
+ * once (for example a release/automation token and the operator's own AI), and the page must
+ * follow the task that just started instead of staying on an older automatic one. An explicitly
+ * pinned active selection is kept (`pinned`), an already-seen concurrent task never steals an
+ * ended note, and a manually viewed old task is left alone until the next task begins.
+ * `seenActiveTaskIds` is the active set from the previous decision.
  */
 export function aiNextTaskSelection(args: {
   selectedTaskId: string | null;
   state: AiState;
   seenActiveTaskIds: readonly string[];
+  pinned?: boolean;
 }): { selectedTaskId: string | null; seenActiveTaskIds: string[]; changed: boolean } {
   const { selectedTaskId, state } = args;
   const active = aiTasksNewestFirst(state).filter((task) => task.state === "running" || task.state === "handed_over");
@@ -1658,7 +1662,7 @@ export function aiNextTaskSelection(args: {
   const nextSeen = active.map((task) => task.id).sort();
   const current = selectedTaskId !== null ? state.tasks[selectedTaskId] ?? null : null;
   const currentActive = current !== null && (current.state === "running" || current.state === "handed_over");
-  if (fresh !== null && !currentActive && fresh.id !== selectedTaskId) {
+  if (fresh !== null && fresh.id !== selectedTaskId && (!currentActive || args.pinned !== true)) {
     return { selectedTaskId: fresh.id, seenActiveTaskIds: nextSeen, changed: true };
   }
   return { selectedTaskId, seenActiveTaskIds: nextSeen, changed: false };

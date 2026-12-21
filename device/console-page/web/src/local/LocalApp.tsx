@@ -27,11 +27,13 @@ import { enterLocalDoor, leaveLocalDoor } from "../localDoor";
 import {
   readRememberedRoute,
   readSelectedTaskId,
+  readSelectedTaskPin,
   resolveHash,
   routeHash,
   writeOnboarded,
   writeRememberedRoute,
   writeSelectedTaskId,
+  writeSelectedTaskPin,
   DEFAULT_LOCAL_HASH,
   machineKey,
   readCachedHostlessStatus,
@@ -529,6 +531,8 @@ export function LocalApp({
   const approvalsSeq = useRef(0);
   const taskFallbackApplied = useRef(false);
   const seenActiveTaskIds = useRef<string[]>([]);
+  // A task picked explicitly in the task picker is pinned; an auto-selected task is not.
+  const selectionPinnedTaskId = useRef<string | null>(readSelectedTaskPin());
   const lastRecoveries = useRef(live.recoveries);
 
   const loadTasks = useCallback(async () => {
@@ -628,9 +632,16 @@ export function LocalApp({
   // until the next task begins.
   useEffect(() => {
     if (tasksRead.state !== "ok") return;
-    const next = aiNextTaskSelection({ selectedTaskId, state: ai, seenActiveTaskIds: seenActiveTaskIds.current });
+    const next = aiNextTaskSelection({
+      selectedTaskId,
+      state: ai,
+      seenActiveTaskIds: seenActiveTaskIds.current,
+      pinned: selectionPinnedTaskId.current !== null && selectionPinnedTaskId.current === selectedTaskId
+    });
     seenActiveTaskIds.current = next.seenActiveTaskIds;
     if (next.changed && next.selectedTaskId !== null) {
+      selectionPinnedTaskId.current = null;
+      writeSelectedTaskPin(null);
       setSelectedTaskId(next.selectedTaskId);
       writeSelectedTaskId(next.selectedTaskId);
       return;
@@ -679,6 +690,8 @@ export function LocalApp({
       }
       setSelectedTaskId(taskId);
       writeSelectedTaskId(taskId);
+      selectionPinnedTaskId.current = taskId;
+      writeSelectedTaskPin(taskId);
       setFollow(true);
       setLockedWindow(null);
     },

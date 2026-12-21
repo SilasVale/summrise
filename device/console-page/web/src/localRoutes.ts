@@ -61,6 +61,8 @@ export const CACHED_GROUP_KEY = "summrise.local.group";
  * boot. No task deep link — the address still records a position only.
  */
 export const SELECTED_TASK_KEY = "summrise.local.task";
+/** The task the operator picked explicitly; a new active task does not steal that view. */
+export const SELECTED_TASK_PIN_KEY = "summrise.local.task.pin";
 /**
  * The hostless status cache (slice 4 §1.5), under its own key: a 2.2.0 host-shaped cache entry
  * must never be replayed as a hostless state, and the two shapes do not share a parser.
@@ -232,6 +234,21 @@ export function readSelectedTaskId(): string | null {
 export function writeSelectedTaskId(id: string | null): void {
   const clean = id === null ? "" : id.trim();
   writeStorage(SELECTED_TASK_KEY, clean === "" || clean.length > 128 ? null : clean);
+}
+
+/** Read the explicitly pinned task id, or null when absent/corrupt. */
+export function readSelectedTaskPin(): string | null {
+  const raw = readStorage(SELECTED_TASK_PIN_KEY);
+  if (raw === null) return null;
+  const id = raw.trim();
+  if (id === "" || id.length > 128 || /[\u0000-\u001f\u007f]/.test(id)) return null;
+  return id;
+}
+
+/** Persist (or clear) the explicitly pinned task id. */
+export function writeSelectedTaskPin(id: string | null): void {
+  const clean = id === null ? "" : id.trim();
+  writeStorage(SELECTED_TASK_PIN_KEY, clean === "" || clean.length > 128 ? null : clean);
 }
 
 export function readCachedGroup(): unknown | null {

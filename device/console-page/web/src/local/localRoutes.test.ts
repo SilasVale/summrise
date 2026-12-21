@@ -8,6 +8,7 @@ import {
   ONBOARDED_KEY,
   REMEMBERED_ROUTE_KEY,
   SELECTED_TASK_KEY,
+  SELECTED_TASK_PIN_KEY,
   bootHash,
   machineKey,
   readCachedGroup,
@@ -15,10 +16,12 @@ import {
   readOnboarded,
   readRememberedRoute,
   readSelectedTaskId,
+  readSelectedTaskPin,
   resolveHash,
   routeHash,
   writeCachedGroup,
   writeSelectedTaskId,
+  writeSelectedTaskPin,
   writeCachedHostlessStatus,
   writeOnboarded,
   writeRememberedRoute
@@ -213,5 +216,15 @@ describe("bootHash and the remembered route", () => {
     expect(readSelectedTaskId()).toBeNull();
     writeSelectedTaskId("  task-1  ");
     expect(readSelectedTaskId()).toBe("task-1");
+    // The explicit-pick pin is a separate bounded page-state key.
+    expect(SELECTED_TASK_PIN_KEY).toBe("summrise.local.task.pin");
+    expect(readSelectedTaskPin()).toBeNull();
+    writeSelectedTaskPin("task-1");
+    expect(localStorage.getItem(SELECTED_TASK_PIN_KEY)).toBe("task-1");
+    expect(readSelectedTaskPin()).toBe("task-1");
+    writeSelectedTaskPin(null);
+    expect(localStorage.getItem(SELECTED_TASK_PIN_KEY)).toBeNull();
+    localStorage.setItem(SELECTED_TASK_PIN_KEY, "bad\u0007id");
+    expect(readSelectedTaskPin()).toBeNull();
   });
 });

@@ -648,6 +648,62 @@ describe("Option D workbench on the local page", () => {
     expect(document.querySelector("[data-lf-task-chip]")?.textContent).toContain("自动巡检测试");
   });
 
+  it("follows a newly started AI task over an auto-selected running task, but keeps a manually picked one", async () => {
+    const now = Date.now();
+    const old = autoFixture(now);
+    const oldTask = { ...old.task, task_id: "task-old", title: "发布自动化巡检", started_at_ms: now - 10_000 };
+    const newTask = {
+      task_id: "task-new",
+      title: "COM3 串口验证",
+      state: "running",
+      origin: "auto",
+      plan: null,
+      started_at_ms: now - 1_000,
+      updated_at_ms: now - 500,
+      last_activity_ms: now - 500,
+      client: { name: "work-dsh-mcp" }
+    };
+    const thirdTask = { ...newTask, task_id: "task-third", title: "新的 AI 任务", started_at_ms: now - 100 };
+    seed("task-old");
+    makeWorkbench({
+      tasks: [oldTask],
+      details: {
+        "task-old": { task: oldTask, calls: old.calls },
+        "task-new": { task: newTask, calls: [] },
+        "task-third": { task: thirdTask, calls: [] }
+      },
+      pending: []
+    });
+    vi.stubGlobal("EventSource", FakeSource);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("发布自动化巡检"), { timeout: 4_000 });
+    await live();
+
+    let seq = 0;
+    const emitStarted = (entry: { task_id: string; title: string; state: string; origin: string; started_at_ms: number; last_activity_ms: number; client: { name: string } }) => {
+      eventsSource()!.emit("device", {
+        device_event: {
+          device: "dev-this-0001",
+          event: { v: 1, plane: "task", seq: ++seq, ts: new Date().toISOString(), type: "task.started", payload: entry }
+        }
+      });
+    };
+
+    // A second AI's task starts while the auto-selected task is still running: follow the new task.
+    act(() => emitStarted(newTask));
+    await waitFor(() => expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("COM3 串口验证"), { timeout: 4_000 });
+
+    // Explicitly picking the old task pins it; a third task starting must not steal the view.
+    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-task-menu]")).toBeTruthy(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-task-pick="task-old"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("发布自动化巡检"), { timeout: 4_000 });
+    act(() => emitStarted(thirdTask));
+    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-task-pick="task-third"]')).toBeTruthy(), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("发布自动化巡检");
+  });
+
   it("collapses the AI-ops pane to a slim strip whose toggle expands it again", async () => {
     seed();
     mountDemo();

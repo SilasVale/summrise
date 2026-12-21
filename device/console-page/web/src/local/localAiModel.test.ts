@@ -681,4 +681,27 @@ describe("AI task auto-follow selection", () => {
       selectedTaskId: "new", seenActiveTaskIds: [], changed: false
     });
   });
+
+  it("moves to a newly active task over an auto-selected running task, but keeps an explicitly pinned one", () => {
+    const bothActive = stateWith(
+      task({ id: "old", state: "running", startedAtMs: 1_000 }),
+      task({ id: "fresh", state: "running", startedAtMs: 2_000 })
+    );
+    // The page booted onto an automatic task and another AI's task starts while it still runs.
+    expect(aiNextTaskSelection({ selectedTaskId: "old", state: bothActive, seenActiveTaskIds: ["old"] })).toEqual({
+      selectedTaskId: "fresh", seenActiveTaskIds: ["fresh", "old"], changed: true
+    });
+    // An explicit task-picker choice pins the running task until it ends.
+    expect(aiNextTaskSelection({ selectedTaskId: "old", state: bothActive, seenActiveTaskIds: ["old"], pinned: true })).toEqual({
+      selectedTaskId: "old", seenActiveTaskIds: ["fresh", "old"], changed: false
+    });
+    // Once the pinned task has ended, a fresh task still takes over.
+    const pinnedEnded = stateWith(
+      task({ id: "old", state: "completed", startedAtMs: 1_000 }),
+      task({ id: "fresh", state: "running", startedAtMs: 2_000 })
+    );
+    expect(aiNextTaskSelection({ selectedTaskId: "old", state: pinnedEnded, seenActiveTaskIds: ["old"], pinned: true })).toEqual({
+      selectedTaskId: "fresh", seenActiveTaskIds: ["fresh"], changed: true
+    });
+  });
 });
