@@ -7,7 +7,18 @@
 > page and product rules build on `docs/design/2026-12-17-local-first-group-architecture.md`. The
 > final MCP/UI design is `docs/design/2026-12-18-mcp-api.md` (rewritten 2026-12-19 under operator
 > decision D11); it amends the page/visual shape of those records while their local-first, no-login
-> and hostless group rules remain.
+> and hostless group rules remain. The navigation shape is amended by
+> [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
+>
+> **2026-12-21 navigation redesign (unreleased on `main`, feature `95336984`).** The page now has
+> four labelled rail destinations — **AI 工作台**, **本机**, **群组** (only while joined) and
+> **接入与策略** — with 本机, 群组 and 接入与策略 rendered as inline pages in the main shell, not
+> page-like overlays. The brand and machine selector stay in the topbar; the old `…` menu, Fleet
+> sheet, Access sheet and Tools/Machine auxiliary sheet are gone. The approved IA, route table,
+> page scope and implementation deviations (read-only memory, remote read-only notice, the subset
+> of machine facts that is real) are in
+> [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md); release
+> state remains in `docs/RELEASE.md` and the status doc, not here.
 >
 > **2026-12-20 v2.2.3 update (shipped; supersedes the 2.2.1 defaults below).** The operator directed
 > full automation and a real operation desktop on 2026-12-20. The next candidate therefore:
@@ -173,18 +184,18 @@ Six promises, in the order an operator feels them. Each names the code that keep
    design input. *(summrise-launch; release signatures; the repair path.)*
 5. **Local first — the page is this machine's.** The app opens the page served by this machine at
    `127.0.0.1`, with no sign-in, operator token, session cookie, public console or vendor cloud in
-   the runtime path. Machine's six tabs work with no group and no network; a local tab never reads
-   the fleet to draw itself, and a read that does not answer becomes a named error with Retry,
-   never a stuck "Reading the fleet…" skeleton. *(the local entry; the embedded React page; the
-   local same-origin gate.)*
+   the runtime path. AI 工作台, 本机 and 接入与策略 work with no group and no network; a local
+   page or tab never reads the group to draw itself, and a read that does not answer becomes a
+   named error with Retry, never a stuck "Reading the fleet…" skeleton. *(the local entry; the
+   embedded React page; the local same-origin gate.)*
 6. **One roof — a group is private and stays on your own machines.** A group is the operator's own
    machines sharing signed group state; no machine is the host and no public listener exists. Group
    state and calls travel over the device's mesh session and the operator's private network; no
-   browser session, public origin or AI token is involved. The page gains Fleet only while joined;
-   when peers are unreachable or the group is out of sync, the page keeps the last merged group
-   facts, says so with a named error and Retry, and every local tab keeps working. Reachability and
-   Activity are advisory — as seen by this machine, from reachable machines only — and any target
-   verifies the caller and credential directly. Group member pages observe remote Tasks read-only
+   browser session, public origin or AI token is involved. The page gains the 群组 destination only
+   while joined; when peers are unreachable or the group is out of sync, the page keeps the last
+   merged group facts, says so with a named error and Retry, and every local page keeps working.
+   Reachability and Activity are advisory — as seen by this machine, from reachable machines only
+   — and any target verifies the caller and credential directly. Group member pages observe remote Tasks read-only
    and cannot approve, pause or take over a remote machine. No vendor DNS is required. *(the fenced
    group state; direct peer MCP; the Fleet layer.)*
 
@@ -192,30 +203,40 @@ Six promises, in the order an operator feels them. Each names the code that keep
 
 There is one operator surface: the **local page**, served by this machine's device runtime at
 `http://127.0.0.1:<device-port>/` and loaded by the Electron shell in one window. It is the **Option
-D Chinese AI-operations workbench** (mockups: `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/d-monochrome/board-{1,2}.png`;
-the page chrome is coherent Chinese with technical nouns preserved — `Browser`, `Terminal`, `Files`,
-`Runs`, `Local`, `Group`, tool names), laid out around the frozen English IA:
+D AI-operations workbench** (English default with a 中/EN switch since 2.2.3; the Chinese chrome is
+coherent with technical nouns preserved — `Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`,
+tool names). Mockups: `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/d-monochrome/board-{1,2}.png`
+and the 2026-12-21 navigation redesign under
+`/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/`; the navigation shape below is owned by
+[design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 
-**One rail, one topbar, one workspace.**
+**One labelled rail, one topbar, one workspace.** The navigation redesign (2026-12-21) is
+recorded in [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md);
+the page shape is:
 
-- **The rail** carries the brand, machine selection, **Machine** with six tabs — Terminal · Screen ·
-  Files · Runs · Tools · Machine (always) — then **Fleet** with Overview · Machines · Activity ·
-  Access (only while this machine has joined a group), and a group footer.
+- **The rail** carries four labelled destinations: **AI 工作台** (the workbench), **本机** (this
+  machine's tools and system pages), **群组** (the group pages, only while this machine has joined
+  a group) and **接入与策略** (access and policy, always). It is 68px at desktop with icon and
+  label, icon-only at ≤1000px (56px), 48px at ≤860px and 44px at ≤620px. It carries no brand, no
+  machine selector, no gear, no Mission Control entry, no `…` menu and no shortcut hint; there is
+  no horizontal rail or mobile bottom bar. Exactly one `aria-current="page"` marks the active
+  destination; the workbench's window strip is a tablist and never uses it.
 - **The topbar** spans the width: brand and machine breadcrumb, `任务 / <title>` task chip, pending
   chip (`等待确认 N`), status pill, live chip (`AI 正在操作` + elapsed, `AI 已暂停`, `AI 已断开`,
   `只读观察`), pause (`暂停` / `恢复`), group chip and avatar menu.
-- **The AI-ops sidebar (320px)** is a workspace pane, not a destination: task picker/recent tasks,
-  plan and steps (`3/5`, `下一步`; no plan shows calls/waiting counts, never `3/5`), Call action
-  cards, approval cards (`等待确认`, argument summary, countdown, `允许一次` / `拒绝`,
-  `仅本次调用 · 参数不可改`), pause, `接手操作`, handback/end, and AI clients. With **no AI Task**
-  it shows `当前没有 AI 任务` plus recent tasks and `查看接入方式`; the stage keeps this machine's
-  normal Terminal/Screen/Files/Runs functionality.
+- **AI 工作台** is the workbench. The **AI-ops sidebar (320px)** is a workspace pane, not a
+  destination: task picker/recent tasks, plan and steps (`3/5`, `下一步`; no plan shows
+  calls/waiting counts, never `3/5`), Call action cards, approval cards (`等待确认`, argument
+  summary, countdown, `允许一次` / `拒绝`, `仅本次调用 · 参数不可改`), pause, `接手操作`,
+  handback/end, and AI clients. With **no AI Task** it shows `当前没有 AI 任务` plus recent tasks
+  and `查看接入方式`; the Dock is the way into local Terminal/Screen/Files/Runs. With a local AI
+  task, `本机工具` opens the local-tools drawer beside the stage.
 - **The stage is task-scoped.** For the current AI Task it shows only that task's observable
   objects: **Browser** (a browser page Session), **Terminal** (a terminal Session) and **Run**
   (the task's own `runs.exec` execution), as tabs/windows with a Dock, Mission Control and
   `跟随 AI` follow/lock. Files and Screen are local tools, not task windows: calls such as
   `files.*`, other `runs.*` reads and `screen.*` stay on their call cards, and the stagebar's
-  `本机工具` opens a local-tools sheet (Terminal · Files · Runs · Screen; Terminal hidden after
+  `本机工具` opens the local-tools drawer (Terminal · Files · Runs · Screen; Terminal hidden after
   handover) to operate them beside the task. A task with no observable object keeps an honest
   empty stage and highlights its current call. Observation windows are labelled
   `只读观察 · 终端会话 #1` / `浏览器会话` and have no editable cursor or input; after takeover, the
@@ -225,57 +246,67 @@ the page chrome is coherent Chinese with technical nouns preserved — `Browser`
   stacked page. The task **Run** window shows the task's observed output tail; the local **Runs**
   page/window is the machine's run history and keeps metadata only (it never claims output
   bodies). Window selection is not navigation, and the page has no second nav.
-- **Machine** is the selected machine's workspace, for this machine or another group machine. The
-  six tabs are the same components in both cases; only the transport target differs. Terminal,
-  Screen, Files and Runs work on the selected machine; Tools is every tool the machine advertises,
-  grouped by capability, with the plugin list and memory as sections of the same answer; Machine
-  shows health, update, host facts and recent local operations.
-- **Files and Runs fill their host.** Embedded in a window or the local-tools sheet they are
+- **本机** is an inline page on the same shell, with two tabs. **工具** is the tool catalogue (grouped
+  by capability, searchable, tagged by default-policy action `需确认` / `修改` / `只读` /
+  `未标注`), the installed plugins (list, add, remove, restart) and long-term memory (search and
+  list, **read-only**: memory is written by AI tools, not from this page). **机器** is the service
+  and app status, the app restart behind an explicit consequence confirmation, live `host.facts`,
+  and the background process list with protected rows and a confirmed kill. A remote group machine
+  shows one read-only notice and makes no API call; its settings and system actions belong to its
+  own local page. Manually operating Terminal/Screen/Files/Runs is not a 本机 tab: those are
+  workbench windows/local tools.
+- **群组** is an inline page only while joined, with **总览**, **机器** and **活动** tabs. It reuses
+  the read-only group components: what the group is doing (group facts, machine list with presence
+  as observed by this machine, pending changes, recovery state, invite), the members with role,
+  presence and reachability, and group activity from reachable machines — not a complete record;
+  local-only history stays on the machine. `群组管理` opens the group panel (invites, promote,
+  recovery, rename, leave). Group pages never approve, pause, take over or end a remote Task:
+  those happen only on the task machine's local page.
+- **接入与策略** is an inline page available whether or not this machine is joined. It has four
+  parts: **AI clients** (name/version as display attribution, credential kind, last seen, recent
+  Task, state), **tokens** (install token path; fleet token mint/reveal/revoke with an explicit
+  non-empty machine list, scope, destructive consent, expiry; Access says "Not tracked — see
+  Activity"), **tool profile** (`core` default / `full` per AI credential), **confirmation
+  policy** (ask tools, browser actions allow/ask/inherit, per client or default; audited; the AI
+  cannot change it) and the **four endpoints** (`/mcp`, `/mcp/all`, `/api/local/mcp`,
+  `/api/group/mcp`), plus pending approvals where this machine is the target and their history.
+  Admin-only token changes stay gated; on a local-only machine the group-token card says why it is
+  empty. The avatar menu's `AI 接入与令牌` opens this page. `#fleet/access` redirects to `#access`.
+- **Files and Runs fill their host.** Embedded in a window or the local-tools drawer they are
   height-filling flex panes with independently scrolling columns — a compact Files list and
   workspace (the Add-to-folder controls stay reachable at the bottom), and compact Runs history
   rows (command on one ellipsised line, facts as complete label/value pairs) beside a scrollable
   record detail. Narrow viewports and short windows fall back without horizontal overflow.
-- **Fleet** is the group layer, present only while joined. **Overview** is what the group is doing
-  (group facts, machine list with presence as observed by this machine, pending changes and
-  recovery state, Invite a machine). **Machines** is the members, their role, presence and
-  reachability with promote and remove (admin changes need co-signatures; a 1–2 admin group needs
-  the recovery anchor for an admin removal or leave). **Activity** is group activity from reachable
-  machines — not a complete record — and local-only history stays on the machine. **Access**
-  (joined; the same panel is reachable from the avatar menu's MCP access sheet when local-only) has
-  four parts: **AI clients** (name/version as display attribution, credential kind, last seen,
-  recent Task, state), **tokens** (install token path; fleet token mint/reveal/revoke with an
-  explicit non-empty machine list, scope, destructive consent, expiry; Access says "Not tracked —
-  see Activity"), **tool profile** (`core` default / `full` per AI credential), **confirmation
-  policy** (ask tools, browser actions allow/ask/inherit, per client or default; audited; the AI
-  cannot change it) and the **four endpoints** (`/mcp`, `/mcp/all`, `/api/local/mcp`,
-  `/api/group/mcp`). Admin changes and Recovery live in the group panel.
 - **Onboarding** is a single focused card on first run: **Use this machine only** · **Create a
-  group** · **Join a group**. Use this machine only enters the Machine workspace with no Fleet;
+  group** · **Join a group**. Use this machine only enters AI 工作台 with no 群组 rail entry;
   Create a group makes this machine the first admin and asks for the group name plus the 64-hex
   recovery-anchor public key generated and kept offline; Join a group takes the invite link or
-  one-time code from an admin. Create and join stay reachable from the group chip and rail footer.
-  A removed machine keeps its local data and local tabs, shows a removed notice, and can re-join
-  only with a fresh invite from an admin.
-- **Group facts live on the page, not in a destination.** The topbar group chip opens the group
-  panel: group ID, name, your role, admins, members, sync state and last merged time, recovery-anchor
-  fingerprint, token epoch, both MCP endpoints, and Invite a machine, Promote member, Admin changes,
-  Recovery, Rename group and Leave group. The group panel and its sheets are sheets, not
-  destinations.
+  one-time code from an admin. Create and join stay reachable from the group panel (account menu
+  → 群组面板) and the onboarding card. A removed machine keeps its local data and local pages,
+  shows a removed notice, and can re-join only with a fresh invite from an admin.
+- **Group facts live on the page, not in a separate destination.** The topbar group chip opens the
+  群组 page; `群组管理` and the account menu open the group panel as a sheet: group ID, name, your
+  role, admins, members, sync state and last merged time, recovery-anchor fingerprint, token
+  epoch, both MCP endpoints, and Invite a machine, Promote member, Admin changes, Recovery, Rename
+  group and Leave group. The group panel and its sheets are sheets, not destinations.
 - **States, narrow screens and offline:** every state has words and a next action — onboarding,
   local-only, no task, running, waiting for confirmation, paused, AI detached, handed over,
   ended/expired, read-only remote, in sync, out of sync, pending change, recovery needed, removed,
-  empty error with Retry, token reveal, narrow/offline. At ≤980px the rail becomes a horizontal
-  strip and the ops sidebar an accordion (auto-expanded for a pending approval or running local
-  Task); at ≤640px the topbar wraps to two rows. No horizontal page scroll, no mobile bottom bar,
-  no second navigation rail and no separate Ops tree. Exactly one `aria-current="page"` marks the
-  active navigation item per nav group.
-- **The route tree.** `#machine/<machine>/<tab>` addresses the six Machine tabs, where `<machine>`
-  is `this` or the short id of a group machine; `#fleet/<page>` addresses the four Fleet
-  destinations. Task selection and window focus are page state (persisted locally), not addresses;
-  the last valid route and selected machine are remembered and restored on launch. Fleet routes are
-  never mounted on a local-only machine; a local tab never reads the group to draw itself. Unknown
-  or invalid routes fall back to this machine's Terminal; legacy addresses resolve to their
-  canonical route.
+  empty error with Retry, token reveal, narrow/offline. At ≤1000px the rail drops its labels and
+  narrows to 56px; at ≤860px the rail is 48px and the topbar wraps while the ops column stacks
+  above the stage; at ≤620px the rail is 44px. 本机, 群组 and 接入与策略 scroll inside the shell
+  beside the rail. No horizontal page scroll, no mobile bottom bar, no second navigation rail and
+  no separate Ops tree. Exactly one `aria-current="page"` marks the active navigation item.
+- **The route tree.** `#machine/<machine>/<tab>`: `terminal|screen|files|runs` address the
+  workbench for that machine (the legacy window deep links); `tools|machine` address the 本机
+  page tabs, where `<machine>` is `this` or the short id of a group machine.
+  `#fleet/overview|machines|activity` address the 群组 page tabs; `#access` addresses 接入与策略 on
+  any machine; `#fleet/access` redirects to `#access`. Task selection and window focus are page
+  state (persisted locally), not addresses; the last valid route and selected machine are
+  remembered and restored on launch. Group routes are never mounted on a local-only machine; a
+  local page or tab never reads the group to draw itself. Unknown or invalid routes fall back to
+  this machine's Terminal; legacy addresses resolve to their canonical route (`device/overview` →
+  `#machine/this/machine`, `device/memory` → `#machine/this/tools`, `access` → `#access`).
 - **The window is the desktop shell's.** The Electron main window loads only this machine's local
   page (or the offline page when it does not answer) and uses the native Windows titlebar; the tray
   is minimal and the brand is one mark (rule 18). There is no public console origin for the shell
@@ -343,8 +374,9 @@ fixed 2.2.0 host role rather than hiding them. These are retired, not optional:
 - **The five-destination hub console and its two origins.** Overview · Machines · Activity ·
   Access · Device as top-level destinations, the separate hub/console page, the Account menu's
   console URL and sign-out actions, and the old local-versus-hub scope split are replaced by one
-  local page with Machine's six tabs and Fleet only while joined, plus the AI-ops workspace pane.
-  Group facts live on the page, not in a destination of their own.
+  local page with the labelled rail (AI 工作台 · 本机 · 群组 while joined · 接入与策略), the AI-ops
+  workspace pane and the inline group/access pages. Group management lives in the group panel, not
+  in a destination of its own.
 - **The old desktop chrome.** The hidden-titlebar/frameless window overlay and page-drawn caption
   area, the old tray rows (Open local page, Open hub, Browser, Harness, version/status, diagnostics,
   About, data folder) and the old brand mark on tray, taskbar, executable and installer are replaced
@@ -363,11 +395,11 @@ one is a constraint on a change, not a mood.
    accent fill.
 3. **One type scale, one spacing rhythm.** The `--fs-*` scale, 14px body; space comes from a named
    scale, so two screens built at different times still line up.
-4. **Progressive disclosure.** Machine → capability → tool → call, or Fleet → machine → capability
-   → tool → call when joined; within a Task: Task → plan/step → Call → result. A first run shows the
-   onboarding choice and lands on this machine's Terminal; the catalogue appears once a machine is
-   chosen; a tool's form appears when asked for. At 1200×800 the first screen already holds the
-   current state and the one next action, in at most four blocks, without scrolling.
+4. **Progressive disclosure.** 本机 → capability → tool → call, or 群组 → machine → capability →
+   tool → call when joined; within a Task: Task → plan/step → Call → result. A first run shows the
+   onboarding choice and lands on this machine's workbench; the tool catalogue is on 本机 · 工具,
+   and a tool's form appears when asked for. At 1200×800 the first screen already holds the current
+   state and the one next action, in at most four blocks, without scrolling.
 5. **States are visible without hovering.** Focus, hover, current, disabled, empty, loading,
    waiting, waiting for confirmation, paused, AI detached, handed over, offline, failed,
    local-only, in sync, out of sync, pending admin change, recovery needed, removed, read-only.
@@ -402,19 +434,19 @@ one is a constraint on a change, not a mood.
     capture and earlier audit are baseline evidence only. A change that moves a page nobody meant
     to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator
-    arrived with, and its name is that question: Terminal asks what this machine is executing and
-    how to take over, Screen what it is displaying, Files what is on its disk, Runs what it has
-    executed, Tools what it can do and how to call it, Machine how it is running and what needs
-    fixing; when joined, Overview asks what the group is doing, Machines which machines are in it,
-    Activity what happened in the group, and Access who may connect, with which tools, under which
-    confirmation policy and how. If a sentence cannot state a destination's task, it is a section of
-    another destination, not a destination. The **AI-ops sidebar is a workspace pane, not a
-    destination**: it answers "what is the AI doing right now and what can I do about it?" beside
-    the stage, and it does not take a rail seat. The machine workspace holds six tabs (Terminal,
-    Screen, Files, Runs, Tools, Machine); Fleet holds four destinations (Overview, Machines,
-    Activity, Access) only while joined. The counts and labels are pinned in
-    `device/console-page/web/src/local/localRoutes.test.ts` and the shell labels in
-    `device/console-page/web/src/local/LocalApp.test.tsx`.
+    arrived with, and its name is that question: **AI 工作台** asks what the AI is doing right now
+    and what the operator can do about it (the 320px AI-ops sidebar beside the stage — a workspace
+    pane, not a destination — with Terminal/Screen/Files/Runs as its windows and local tools);
+    **本机** asks what this machine offers AI and how it is running (tabs **工具** and **机器**);
+    when joined, **群组** asks what the group is doing (tabs **总览**, **机器** and **活动**); and
+    **接入与策略** asks who may connect, with which tools, under which confirmation policy and
+    how. The rail holds exactly these four labelled destinations (群组 only while joined), and
+    page-like overlays are not destinations: 本机, 群组 and 接入与策略 render inline beside the
+    rail. The AI-ops sidebar and the stage windows never take a rail seat. The counts and labels
+    are pinned in `device/console-page/web/src/local/localRoutes.test.ts`, the page shell/tab
+    tests in `device/console-page/web/src/local/LocalApp.test.tsx` and
+    `device/console-page/web/src/local/DMachinePages.test.tsx`, and the shape in
+    `docs/design/2026-12-21-navigation-redesign.md`.
 13. **A common task is three steps.** From the destination where a common task starts to the
     result the operator wanted, the count is at most three actions: one to open, one to choose,
     one to confirm. Typing is not a step but submitting is, a sheet is the step that opened it,
@@ -444,14 +476,15 @@ one is a constraint on a change, not a mood.
     no sign-in page, operator token, operator session cookie, public console origin or vendor cloud
     in the runtime path. Tokens shown on the page are AI-client credentials, never an operator
     login.
-17. **The group is a layer, not a second product.** One page and one rail: Machine's six tabs
-    always; Fleet's four destinations only while joined. Group facts live on the page (chip,
-    footer, panel, Overview, Access), not in a destination of their own. The local page never reads
-    the fleet when not joined; a failed group read never blanks a local tab, and a group state that
-    is out of sync or does not answer becomes a named state or error with Retry — never an
-    unbounded "Reading the fleet…" skeleton. The page calls a target directly; it never opens
-    `/mcp/all` and never uses an AI token. Group member pages observe remote Tasks read-only and
-    never approve, pause or take over a remote machine.
+17. **The group is a layer, not a second product.** One page and one rail: AI 工作台, 本机 and
+    接入与策略 always; 群组 only while joined. Group facts live on the page or in the group panel
+    (topbar chip, panel, 群组 总览/机器/活动, 接入与策略), and the group panel is the only place
+    for group management. The local page never reads the group when not joined; a failed group
+    read never blanks a local page or tab, and a group state that is out of sync or does not answer
+    becomes a named state or error with Retry — never an unbounded "Reading the fleet…" skeleton.
+    The page calls a target directly; it never opens `/mcp/all` and never uses an AI token. Group
+    member pages observe remote Tasks read-only and never approve, pause, take over or end a
+    remote machine; a remote machine's 本机 page is a read-only notice.
 18. **The desktop shell stays the OS's.** The main window uses the native Windows titlebar — drag,
     minimise, maximise, close and resize are the OS's, and page content starts below the caption
     area; no page-drawn caption or hidden-titlebar overlay. The tray is minimal — Open Summrise ·

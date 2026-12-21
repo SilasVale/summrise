@@ -23,6 +23,31 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
 
+> **Unreleased on main (2026-12-21, navigation redesign; feature `95336984`).** The page now has
+> four labelled rail destinations — **AI 工作台**, **本机**, **群组** (only while joined) and
+> **接入与策略** — with 本机 (工具/机器: tool catalogue, plugins, read-only memory; status, app
+> restart, live host facts, protected/confirmed processes), 群组 (总览/机器/活动 over the existing
+> read-only `DFleet` components) and 接入与策略 (always available; `DAccess` in page mode) rendered
+> as inline pages in the main shell. The old Fleet sheet, Access sheet and Tools/Machine auxiliary
+> sheet are deleted; the brand and machine selector stay in the topbar; the local-tools sheet is a
+> right-side 900px drawer; a remote machine's 本机 page is a read-only notice that makes no API
+> call. Routes: `#machine/<m>/{terminal,screen,files,runs}` still address workbench windows,
+> `#machine/<m>/{tools,machine}` address 本机 tabs, `#fleet/{overview,machines,activity}` address
+> 群组 tabs, `#access` is always available and `#fleet/access` redirects to it. Approved design:
+> `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/DESIGN.md`; in-repo record:
+> [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md) (routes, page scope,
+> deviations: read-only memory, no invented machine cards, no plugin enable/disable, topbar wraps
+> at 860 not 1000, English rail labels Workbench/Machine/Group/Access). Verified at feature
+> `95336984`: `npm run typecheck` exit 0; `TZ=UTC npm test` **199 files / 4723 passed, 2 expected
+> fail**, exit 0; `npm run build`; `node scripts/gate-local.mjs` all six legs (`local, ai, layout,
+> access, remote, en`) PASS with new 本机/群组/remote-machine coverage, right-drawer screenshots and
+> 390 rail assertions; `./scripts/build-web.sh --check` exit 0 after commit; `check-no-console`
+> and `check-brand-assets` exit 0. Evidence:
+> `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/` (`EVIDENCE.md`, `gate-full/`,
+> `EVIDENCE.png`). **Not released/upgraded**; no live-machine MCP calls; operator visual/a11y
+> sign-off for the new pages is still open. The rest of this unreleased section describes the
+> preceding 9d07198f/1837cb23 work and remains as history.
+
 > **Unreleased on main (2026-12-21, after v2.2.7).** `main` carries the multi-window desktop fix
 > `9d07198f` (Files/Runs default boxes no longer stack; multi-window AI tasks auto-tile beside a
 > full-height Terminal, 12px terminal observation fills its measured height, and a root-listing
@@ -304,6 +329,9 @@ records. Old designs, the 2.1.0 release notes and the M6 deploy runbooks are **r
 instructions**.
 
 ## 1. What the operator decided (2026-12-17)
+
+> The 2026-12-17 page shape below is a dated record; the navigation was amended on 2026-12-21 — see
+> the top blockquote and [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md).
 
 - The product is local-first: one **local page** on each machine's loopback origin, with **Machine**
   (six tabs) and **Fleet** only when the machine belongs to a group. No login, no operator token, no
