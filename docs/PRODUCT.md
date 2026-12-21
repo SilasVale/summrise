@@ -210,17 +210,31 @@ the page chrome is coherent Chinese with technical nouns preserved — `Browser`
   `仅本次调用 · 参数不可改`), pause, `接手操作`, handback/end, and AI clients. With **no AI Task**
   it shows `当前没有 AI 任务` plus recent tasks and `查看接入方式`; the stage keeps this machine's
   normal Terminal/Screen/Files/Runs functionality.
-- **The stage** shows window tabs and windows: **Browser** (a browser page Session), **Terminal**
-  (a terminal Session), **Files** (filesystem view, not a Session), **Runs** (run sessions, not a
-  PTY), **Screen** (device screen, not a Session), with a Dock, Mission Control and `跟随 AI`
-  follow/lock. Observation windows are labelled `只读观察 · 终端会话 #1` / `浏览器会话` and have no
-  editable cursor or input; after takeover, the handed-over Terminal/Browser window becomes
-  interactive (`你已接手`). Window selection is not navigation, and the page has no second nav.
+- **The stage is task-scoped.** For the current AI Task it shows only that task's observable
+  objects: **Browser** (a browser page Session), **Terminal** (a terminal Session) and **Run**
+  (the task's own `runs.exec` execution), as tabs/windows with a Dock, Mission Control and
+  `跟随 AI` follow/lock. Files and Screen are local tools, not task windows: calls such as
+  `files.*`, other `runs.*` reads and `screen.*` stay on their call cards, and the stagebar's
+  `本机工具` opens a local-tools sheet (Terminal · Files · Runs · Screen; Terminal hidden after
+  handover) to operate them beside the task. A task with no observable object keeps an honest
+  empty stage and highlights its current call. Observation windows are labelled
+  `只读观察 · 终端会话 #1` / `浏览器会话` and have no editable cursor or input; after takeover, the
+  handed-over Terminal/Browser window becomes interactive (`你已接手`). A solo task window fills
+  the stage; the accepted Browser + Terminal pair keeps its 1600×896 composition, stacks Browser
+  over Terminal on a medium-width stage, and becomes a Terminal-above-Browser deck on the narrow
+  stacked page. The task **Run** window shows the task's observed output tail; the local **Runs**
+  page/window is the machine's run history and keeps metadata only (it never claims output
+  bodies). Window selection is not navigation, and the page has no second nav.
 - **Machine** is the selected machine's workspace, for this machine or another group machine. The
   six tabs are the same components in both cases; only the transport target differs. Terminal,
   Screen, Files and Runs work on the selected machine; Tools is every tool the machine advertises,
   grouped by capability, with the plugin list and memory as sections of the same answer; Machine
   shows health, update, host facts and recent local operations.
+- **Files and Runs fill their host.** Embedded in a window or the local-tools sheet they are
+  height-filling flex panes with independently scrolling columns — a compact Files list and
+  workspace (the Add-to-folder controls stay reachable at the bottom), and compact Runs history
+  rows (command on one ellipsised line, facts as complete label/value pairs) beside a scrollable
+  record detail. Narrow viewports and short windows fall back without horizontal overflow.
 - **Fleet** is the group layer, present only while joined. **Overview** is what the group is doing
   (group facts, machine list with presence as observed by this machine, pending changes and
   recovery state, Invite a machine). **Machines** is the members, their role, presence and

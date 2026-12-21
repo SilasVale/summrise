@@ -23,22 +23,38 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
 
-> **Unreleased on main (2026-12-21, after v2.2.7).** `main` carries `9d07198f`, a local-page
-> multi-window desktop fix prompted by an operator screenshot of a live task: Files and Runs used
-> near-identical default boxes (one covered the other), the Terminal stayed a small 368×336 box
-> with only its last 12 lines, and a root-listing failure could hide the Files Refresh control
-> under the Runs window. A local AI task with a multi-window set now auto-tiles within the stage:
-> Files/Runs stack beside a full-height Terminal at normal widths, three full-height columns on
-> very wide stages; Browser + Terminal keeps its accepted geometry, remote/CSS layouts are
-> unchanged, and drag offsets or resize/maximize boxes still win. Terminal observation is 12px
-> and shows as many newest lines as its measured height fits (up to the device's 80-line frame);
-> the default window keeps 12 lines and the approval strip reserves its space. Verified: page
-> `typecheck`; `TZ=UTC npm test` 197 files / 4705 passed, 2 expected fail; all six `gate:local`
-> legs including the new real-browser `layout` leg at 1600×896 and 2560×1440 (evidence
-> `/mnt/build/lanes24/lf-evidence/window-layout-20261221/full/`, gates report there and
-> screenshots `layout-files-runs-terminal-1600x896.png` and `-2560x1440.png`). **Not released**:
-> upgrading 84T/9VH restarts the local app and would interrupt the operator's running task, so
-> the 2.2.8 release decision/window is with the operator.
+> **Unreleased on main (2026-12-21, after v2.2.7).** `main` carries the multi-window desktop fix
+> `9d07198f` (Files/Runs default boxes no longer stack; multi-window AI tasks auto-tile beside a
+> full-height Terminal, 12px terminal observation fills its measured height, and a root-listing
+> failure no longer hides the Files Refresh control), followed by `1837cb23`, the operator-requested
+> task-scoped stage, Files/Runs layout and page-wide design audit.
+>
+> **`1837cb23` — task-scoped stage + records layout + design audit.** The task stage derives only
+> the current task's observable objects: Browser, Terminal and a read-only Run window showing the
+> task's own `runs.exec` observed tail. Files/Screen/other local tools are not task windows: their
+> call cards name them and open local tools, the stagebar's `本机工具` sheet hosts Terminal/Files/
+> Runs/Screen, and a task with no observable window keeps an honest empty stage with its current
+> call highlighted. A task Run window shows the task's observed output tail (≤16 KiB) and local run
+> metadata; the local Runs page/window stays the machine's metadata-only history and no longer
+> implies it retains output bodies. Files and Runs fill window/sheet hosts with independently
+> scrolling columns — compact Files rows and workspace with Add-to-folder pinned, compact Runs
+> history rows and a scrollable record detail. The rendered-page audit also fixed: onboarding
+> choice cards (`.app button` padding reset had collapsed them; all three are full bordered cards,
+> and the white `main` band behind the card is gone), raw JSON `args_summary` in wait lines and
+> handling history, English approval-note squeezing beside the buttons, observation screenshots
+> cover-cropping the observed page (`contain` now shows the whole shot), medium-width Browser +
+> Terminal stacking Browser over a full-width Terminal, the narrow Terminal deck sitting above the
+> Browser with the newest lines kept, and five filter chips wrapping instead of clipping with
+> two-digit counts. Verified: page `typecheck`; `TZ=UTC npm test` 198 files / 4710 passed, 2 expected
+> fail; `npm run build`; all six `gate:local` legs (`local, ai, layout, access, remote, en`) PASS at
+> 1600/1200/760/390 with new onboarding, solo-window, contain-fit, medium-stack and narrow-deck
+> assertions; `./scripts/build-web.sh --check` after commit. Evidence:
+> `/mnt/build/lanes24/lf-evidence/window-layout-20261221-final/` (`EVIDENCE.md`,
+> `gate-report.json`, screenshots); the earlier multi-window fix's evidence remains at
+> `/mnt/build/lanes24/lf-evidence/window-layout-20261221/full/`. **Not released**: upgrading
+> 84T/9VH restarts the local app and would interrupt the operator's running task, so the 2.2.8
+> release decision/window is with the operator. No MCP protocol/API/group-state/data change and no
+> live-machine calls were made for this work.
 
 > **Prior state (2026-12-21, v2.2.6; retained as history).** `v2.2.6` is the published release and live
 > canary pointer: source `main` `5bdee32a`, tag `v2.2.6`, GitHub release `490777679`
