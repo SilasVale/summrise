@@ -38,6 +38,9 @@ const PATH_ALIASES = new Map([
   ["AGENTS.md\0ci.yml", { target: ".github/workflows/ci.yml" }],
   ["AGENTS.md\0build-web.sh", { target: "scripts/build-web.sh" }],
   ["AGENTS.md\0Rail.tsx", { target: "device/console-page/web/src/Rail.tsx" }],
+  ["AGENTS.md\0d.css", { target: "device/console-page/web/src/local/d.css" }],
+  ["AGENTS.md\0dNavPages.css", { target: "device/console-page/web/src/local/dNavPages.css" }],
+  ["AGENTS.md\0dMachinePages.css", { target: "device/console-page/web/src/local/dMachinePages.css" }],
   ["AGENTS.md\0dist/index.html", { target: "device/console-page/web/dist/index.html" }],
   ["AGENTS.md\0LOGIC_SOURCE.sha256", { target: "device/console-logic/LOGIC_SOURCE.sha256" }],
   ["AGENTS.md\0check-architecture", { target: "scripts/check-architecture.mjs" }]

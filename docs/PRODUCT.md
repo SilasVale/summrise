@@ -314,8 +314,8 @@ the page shape is:
   state (persisted locally), not addresses; the last valid route and selected machine are
   remembered and restored on launch. Group routes are never mounted on a local-only machine; a
   local page or tab never reads the group to draw itself. Unknown or invalid routes fall back to
-  this machine's Terminal; legacy addresses resolve to their canonical route (`device/overview` →
-  `#machine/this/machine`, `device/memory` → `#machine/this/tools`, `access` → `#access`).
+  this machine's Terminal; legacy addresses resolve to their canonical route (device/overview →
+  `#machine/this/machine`, device/memory → `#machine/this/tools`, `access` → `#access`).
 - **The window is the desktop shell's.** The Electron main window loads only this machine's local
   page (or the offline page when it does not answer) and uses the native Windows titlebar; the tray
   is minimal and the brand is one mark (rule 18). There is no public console origin for the shell
