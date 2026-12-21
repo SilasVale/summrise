@@ -3,7 +3,8 @@
  *
  * One local origin, one hash tree:
  *   #machine/<machine>/<tab>   tab ∈ terminal|screen|files|runs|tools|machine
- *   #fleet/<page>              page ∈ overview|machines|activity|access (only while joined)
+ *   #fleet/<page>              page ∈ overview|machines|activity (only while joined)
+ *   #access                    (always available, local page settings)
  *
  * `<machine>` is `this` for this machine or the short (first 12 characters) id of a group
  * machine. Legacy hashes keep working as named redirects, and the last valid route is remembered
@@ -16,7 +17,7 @@
 import { parseHostlessStatus, type HostlessStatus } from "./local/localGroupModel";
 
 export type LocalTab = "terminal" | "screen" | "files" | "runs" | "tools" | "machine";
-export type FleetPage = "overview" | "machines" | "activity" | "access";
+export type FleetPage = "overview" | "machines" | "activity";
 
 export const LOCAL_TABS: readonly LocalTab[] = [
   "terminal",
@@ -36,20 +37,23 @@ export const LOCAL_TAB_LABELS: Record<LocalTab, string> = {
   machine: "Machine"
 };
 
-export const FLEET_PAGES: readonly FleetPage[] = ["overview", "machines", "activity", "access"];
+export const FLEET_PAGES: readonly FleetPage[] = ["overview", "machines", "activity"];
 
 export const FLEET_PAGE_LABELS: Record<FleetPage, string> = {
   overview: "Overview",
   machines: "Machines",
-  activity: "Activity",
-  access: "Access"
+  activity: "Activity"
 };
 
 export type LocalRoute =
   | { kind: "machine"; machine: string; tab: LocalTab }
-  | { kind: "fleet"; page: FleetPage };
+  | { kind: "fleet"; page: FleetPage }
+  | { kind: "access" };
 
-/** The first-run landing and the fallback for every unknown or not-joined address. */
+/** Access is a local page setting, always available whether or not this machine is joined. */
+export const ACCESS_HASH = "#access";
+
+/** The first-run landing and the fallback for every unknown or not-joined Fleet address. */
 export const DEFAULT_LOCAL_HASH = "#machine/this/terminal";
 
 export const ONBOARDED_KEY = "summrise.local.onboarded";
@@ -76,6 +80,7 @@ export function machineKey(id: string): string {
 
 /** The route's canonical hash. */
 export function routeHash(route: LocalRoute): string {
+  if (route.kind === "access") return ACCESS_HASH;
   return route.kind === "fleet"
     ? `#fleet/${route.page}`
     : `#machine/${route.machine}/${route.tab}`;
@@ -105,10 +110,12 @@ export type ResolvedHash = {
 /**
  * Read a fragment against the current membership.
  *
- * Fleet addresses while not joined are known legacy/bookmark addresses, not invalid ones: they
- * resolve to this machine's Terminal (Fleet is never mounted when not joined). An unknown
- * fragment is `known: false` so a scroll anchor such as `#updates` does not pull the page off
- * the surface it is showing.
+ * Access is a local page setting and is never gated on group membership: `#access`, the old
+ * `#fleet/access` address and the legacy `access` alias all resolve to it whether or not this
+ * machine is joined. The remaining Fleet addresses while not joined are known legacy/bookmark
+ * addresses, not invalid ones: they resolve to this machine's Terminal (Fleet is never mounted
+ * when not joined). An unknown fragment is `known: false` so a scroll anchor such as `#updates`
+ * does not pull the page off the surface it is showing.
  */
 export function resolveHash(hash: string, { joined }: { joined: boolean }): ResolvedHash {
   const raw = splitHash(hash).trim();
@@ -117,7 +124,15 @@ export function resolveHash(hash: string, { joined }: { joined: boolean }): Reso
     route: { kind: "machine", machine: "this", tab: "terminal" },
     canonical: DEFAULT_LOCAL_HASH
   };
+  const access: ResolvedHash = {
+    known: true,
+    route: { kind: "access" },
+    canonical: ACCESS_HASH
+  };
   if (raw === "") return { known: false, route: null, canonical: null };
+
+  // Access is a local page setting, not a Fleet page: always available, even when not joined.
+  if (raw === "access") return access;
 
   // Canonical machine addressing: #machine/<machine>[/<tab>]
   if (raw === "machine" || raw.startsWith("machine/")) {
@@ -131,6 +146,8 @@ export function resolveHash(hash: string, { joined }: { joined: boolean }): Reso
   // Canonical fleet addressing: #fleet/<page>
   if (raw.startsWith("fleet/")) {
     const page = raw.slice("fleet/".length);
+    // The old Fleet Access address redirects to the always-available Access route.
+    if (page === "access") return access;
     if (!isFleetPage(page)) return { known: false, route: null, canonical: null };
     if (!joined) return fallback;
     const route: LocalRoute = { kind: "fleet", page };
@@ -151,10 +168,10 @@ export function resolveHash(hash: string, { joined }: { joined: boolean }): Reso
     if (joined) return { known: true, route: { kind: "fleet", page: "overview" }, canonical: "#fleet/overview" };
     return fallback;
   }
-  if (raw === "machines" || raw === "activity" || raw === "access") {
+  if (raw === "machines" || raw === "activity") {
     if (joined) {
-      const path = `#fleet/${raw}`;
-      return { known: true, route: { kind: "fleet", page: raw as FleetPage }, canonical: path };
+      const route: LocalRoute = { kind: "fleet", page: raw };
+      return { known: true, route, canonical: routeHash(route) };
     }
     return fallback;
   }

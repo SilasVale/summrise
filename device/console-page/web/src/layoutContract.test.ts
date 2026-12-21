@@ -1008,7 +1008,11 @@ describe("the page draws through tokens", () => {
     // d.css is the Option D mockup-exact sheet (design/d-monochrome): its literal palette and
     // geometry values are the approved visual contract, scoped under `.app`, so it joins the
     // allowance with local.css until the D tokens move into the generated sheet.
-    const allowed = new Set(["terminalWorkspaceHelpers.ts", "local.css", "d.css"]);
+    // dNavPages.css (labelled rail, inline page shell, local-tools drawer) and dMachinePages.css
+    // (本机 tools/machine pages) belong to the same operator-approved navigation redesign
+    // (2026-12-21) and carry the same Option D palette scoped under `.app` / `.d-machine-*`; they
+    // join that allowance for the same reason: the generator does not carry the D values yet.
+    const allowed = new Set(["terminalWorkspaceHelpers.ts", "local.css", "d.css", "dNavPages.css", "dMachinePages.css"]);
     const offenders: string[] = [];
     for (const file of walk(here)) {
       const ext = path.extname(file);

@@ -63,6 +63,8 @@ type PolicyDraft = { askTools: string[]; browserActions: AiBrowserPolicy };
 type PolicyConflict = { revision: number | null; error: ErrorInfo };
 
 export type DAccessProps = {
+  /** Inline page mode: the page shell owns the h1/description; only the status strip stays here. */
+  pageMode?: boolean;
   joined: boolean;
   groupName: string | null;
   thisId: string | null;
@@ -660,17 +662,25 @@ export function DAccess(props: DAccessProps) {
   const pageOnline = policy?.pagePresent ?? null;
 
   return (
-    <div className="d-access" data-lf-access="true" data-lf-access-mode="fleet" data-lf-fleet-page="access">
+    <div
+      className={"d-access" + (props.pageMode ? " d-access-page" : "")}
+      data-lf-access="true"
+      data-lf-access-mode={props.pageMode ? "page" : "fleet"}
+      data-lf-fleet-page={props.pageMode ? undefined : "access"}
+      data-lf-access-page={props.pageMode ? "true" : undefined}
+    >
       <div className="d-access-head">
-        <div>
-          <h2>{tr("接入与策略", "Access & policy")}</h2>
-          <p>
-            {tr(
-              "本机 AI 客户端的接入端点、工具集档案、确认策略与令牌；所有操作仅在本机页面生效，AI 客户端不能读取或修改策略，也不能自行批准。",
-              "Endpoints, tools profiles, confirmation policy and tokens for AI clients on this machine. All actions take effect only on this machine's local page; AI clients cannot read or change the policy or approve their own calls."
-            )}
-          </p>
-        </div>
+        {!props.pageMode && (
+          <div>
+            <h2>{tr("接入与策略", "Access & policy")}</h2>
+            <p>
+              {tr(
+                "本机 AI 客户端的接入端点、工具集档案、确认策略与令牌；所有操作仅在本机页面生效，AI 客户端不能读取或修改策略，也不能自行批准。",
+                "Endpoints, tools profiles, confirmation policy and tokens for AI clients on this machine. All actions take effect only on this machine's local page; AI clients cannot read or change the policy or approve their own calls."
+              )}
+            </p>
+          </div>
+        )}
         <div className="d-access-status">
           <span className="tag ink">Local</span>
           {props.joined ? <span className="tag">Group: {props.groupName ?? "group"}</span> : <span className="tag">{tr("未加入群组", "Not in a group")}</span>}

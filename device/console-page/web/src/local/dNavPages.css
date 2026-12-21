@@ -1,0 +1,168 @@
+/*
+ * Navigation redesign shell: the four-entry labelled rail, inline management pages (machine,
+ * group, access) and the right-side local-tools drawer. Loaded after d.css so its rules own the
+ * upgraded geometry; palette stays within Option D (ink functional, orange brand/confirmation,
+ * amber waiting, green online, neutral silver — no blue/purple functional hue).
+ */
+
+/* ── rail: four labelled destinations ─────────────────────────────────────────────────── */
+.app .body{grid-template-columns:68px 320px 1fr}
+.app .body.ops-collapsed{grid-template-columns:68px 40px minmax(0,1fr)}
+.app .rail{width:68px; padding:14px 0 12px; gap:5px; align-items:stretch; justify-content:flex-start}
+.app button.rnav{
+  appearance:none; border:0; background:transparent; cursor:pointer; position:relative;
+  width:52px; margin:0 auto; min-height:0; padding:8px 2px 7px; border-radius:13px;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;
+  color:#666b78; font-family:inherit; line-height:normal; transition:none;
+}
+.app button.rnav:hover{background:#f5f6f8; color:#121318}
+.app button.rnav.on{background:#121318; color:#fff; box-shadow:0 5px 14px rgba(18,19,24,.16)}
+.app button.rnav.on:hover{background:#121318}
+.app button.rnav:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.rnav-ico{width:20px; height:20px; display:grid; place-items:center; flex:none}
+.rnav-ico svg{width:19px; height:19px; display:block}
+.rnav-label{font-size:9.5px; font-weight:600; letter-spacing:-.05px; line-height:1.2; white-space:nowrap; max-width:56px; text-align:center}
+.rail-sep{width:26px; height:1px; background:#ececf0; margin:5px auto; flex:none}
+
+/* ── inline page mode ─────────────────────────────────────────────────────────────────── */
+.app .body.page-mode{
+  grid-template-columns:68px minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);
+  overflow:hidden; background:#fff;
+}
+.app .body.page-mode .rail{grid-row:1; grid-column:1}
+.d-page-main{
+  grid-column:2; grid-row:1; min-width:0; min-height:0; height:100%;
+  overflow-y:auto; overflow-x:hidden; background:#fff;
+  scrollbar-width:thin; scrollbar-color:#dfe1e6 transparent;
+}
+.d-page-main::-webkit-scrollbar{width:9px}
+.d-page-main::-webkit-scrollbar-thumb{background:#dfe1e6; border-radius:9px; border:2px solid #fff}
+.d-page{max-width:1240px; margin:0 auto; padding:26px 28px 44px; font-family:'Inter','Noto SC',system-ui,sans-serif; color:#121318}
+.d-page-head{display:flex; align-items:flex-start; justify-content:space-between; gap:20px; flex-wrap:wrap}
+.d-page-head-main{min-width:0; flex:1 1 520px}
+.d-page-eyebrow{display:flex; align-items:center; gap:6px; font-size:10px; font-weight:700; letter-spacing:.1em; color:#8b8f9b; margin-bottom:8px}
+.d-page-eyebrow i{width:5px; height:5px; border-radius:50%; background:#c6c9d1; display:inline-block}
+.d-page-head h1{margin:0 0 8px; font-size:27px; line-height:1.25; font-weight:700; letter-spacing:-.6px; color:#121318}
+.d-page-desc{margin:0; font-size:12px; line-height:1.7; color:#6f7380; max-width:760px}
+.d-page-actions{display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:none; padding-top:20px}
+.d-page-actions button{font-family:inherit; cursor:pointer}
+.app button.d-page-pending{
+  appearance:none; min-height:0; height:30px; padding:0 11px; border-radius:999px; cursor:pointer;
+  display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:600; line-height:1;
+  color:#a45f00; background:#fff8ec; border:1px solid #f2d6a8; white-space:nowrap;
+}
+.app button.d-page-pending:hover{background:#fff3e0; border-color:#e9c68c}
+.app button.d-page-pending i{width:5px; height:5px; border-radius:50%; background:#e9a23b; flex:none}
+.app button.d-page-back{
+  appearance:none; min-height:0; height:30px; padding:0 11px; border-radius:9px; cursor:pointer;
+  display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:600; line-height:1;
+  color:#33363f; background:#fff; border:1px solid #dfe0e5; white-space:nowrap;
+}
+.app button.d-page-back:hover{border-color:#c4c6ce; color:#121318}
+.app button.d-page-neutral{
+  appearance:none; min-height:0; height:30px; padding:0 11px; border-radius:9px; cursor:pointer;
+  display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:600; line-height:1;
+  color:#fff; background:#121318; border:1px solid #121318; white-space:nowrap;
+}
+.app button.d-page-neutral:hover{background:#23252d}
+.app button.d-page-ghost{
+  appearance:none; min-height:0; height:30px; padding:0 11px; border-radius:9px; cursor:pointer;
+  display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:600; line-height:1;
+  color:#33363f; background:#fff; border:1px solid #dfe0e5; white-space:nowrap;
+}
+.app button.d-page-ghost:hover{border-color:#c4c6ce; color:#121318}
+.d-page-tabs{display:flex; align-items:center; gap:24px; margin-top:18px; border-bottom:1px solid #ececf0; overflow-x:auto; scrollbar-width:none}
+.d-page-tabs::-webkit-scrollbar{display:none}
+.app button.d-page-tab{
+  appearance:none; min-height:0; border:0; background:transparent; cursor:pointer; position:relative;
+  padding:9px 1px 11px; font-family:inherit; font-size:12px; font-weight:600; line-height:1.3;
+  color:#7b7f8b; white-space:nowrap; display:inline-flex; align-items:center; gap:5px;
+}
+.app button.d-page-tab:hover{color:#121318}
+.app button.d-page-tab.on{color:#121318}
+.app button.d-page-tab.on:after{content:''; position:absolute; left:0; right:0; bottom:-1px; height:2px; border-radius:2px; background:#121318}
+.app button.d-page-tab:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.d-page-tab .n{font-size:10px; font-weight:600; color:#8b8f9b; background:#f3f4f6; border:1px solid #eceef2; border-radius:999px; padding:1px 6px; line-height:1.35}
+.d-page-tab.on .n{color:#121318; background:#f3f4f6; border-color:#e4e5e9}
+.d-page-body{margin-top:16px; min-width:0}
+
+/* Access inside the page: the page header owns the h1/description and back/pending actions, so
+   DAccess draws only its status strip (Local / Group / pending / role) and the cards. */
+.d-page .d-access{font-size:12px}
+.d-access-page .d-access-head{justify-content:flex-end; margin-bottom:0}
+.d-access-page .d-access-head > div:first-child{display:none}
+.d-access-page .d-access-status{padding:5px 0 0}
+.d-access-page .d-access-card{padding:14px 16px}
+.d-page .d-fleet{font-size:12px}
+.d-page .d-fleet-grid{gap:14px}
+.d-page .d-access-card{padding:14px 16px}
+
+/* Machine tool / machine pages live in DMachinePages.tsx + dMachinePages.css; give their root a
+   stable min width and keep group cards from stretching past the page rhythm. */
+.d-page .d-machine-page{min-width:0}
+
+/* ── local tools: right-side drawer instead of a centred sheet ─────────────────────────── */
+.d-sheet-backdrop[data-lf-local-tools="true"]{
+  align-items:flex-start; justify-content:flex-end; padding:12px; overflow:hidden;
+}
+.d-sheet-backdrop[data-lf-local-tools="true"] .d-local-tools-sheet{
+  width:min(900px,100%); height:100%; max-height:none; border-radius:16px;
+  box-shadow:0 28px 80px rgba(18,24,42,.3), 0 6px 18px rgba(18,24,42,.12);
+}
+.d-sheet-backdrop[data-lf-local-tools="true"] .d-local-tools-note{background:#fafafb}
+@media (prefers-reduced-motion: reduce){
+  .d-page-main{scroll-behavior:auto}
+}
+
+/* ── responsive: 68 labelled → 56 icon-only → 48 → 44 ─────────────────────────────────── */
+@media (max-width: 1360px){
+  .app .body{grid-template-columns:68px 288px 1fr}
+  .app .body.ops-collapsed{grid-template-columns:68px 40px minmax(0,1fr)}
+  .app .body.page-mode{grid-template-columns:68px minmax(0,1fr)}
+}
+@media (max-width: 1100px){
+  .app .body{grid-template-columns:68px 252px 1fr}
+  .app .body.ops-collapsed{grid-template-columns:68px 40px minmax(0,1fr)}
+  .app .body.page-mode{grid-template-columns:68px minmax(0,1fr)}
+  .d-page{padding:24px 24px 40px}
+}
+@media (max-width: 1000px){
+  .app .body{grid-template-columns:56px 252px 1fr}
+  .app .body.ops-collapsed{grid-template-columns:56px 40px minmax(0,1fr)}
+  .app .body.page-mode{grid-template-columns:56px minmax(0,1fr)}
+  .app .rail{width:56px; padding:12px 0 10px; gap:4px}
+  .app button.rnav{width:44px; height:44px; padding:0; gap:0; border-radius:13px}
+  .rnav-label{display:none}
+  .rail-sep{width:20px; margin:4px auto}
+  .d-page{padding:20px 20px 34px}
+  .d-page-head h1{font-size:24px}
+  .d-page-actions{padding-top:16px}
+}
+@media (max-width: 860px){
+  .app .body{grid-template-columns:48px 1fr; grid-template-rows:auto minmax(0,1fr)}
+  .app .body.ops-collapsed{grid-template-columns:48px minmax(0,1fr)}
+  .app .body.page-mode{grid-template-columns:48px minmax(0,1fr); grid-template-rows:minmax(0,1fr)}
+  .app .body.page-mode .rail{grid-row:1; grid-column:1}
+  .d-page-main{grid-column:2; grid-row:1}
+  .app .rail{width:48px; padding:10px 0 8px}
+  .app button.rnav{width:40px; height:42px; padding:0}
+  .rnav-ico svg{width:18px; height:18px}
+  .d-page{padding:18px 16px 30px}
+  .d-sheet-backdrop[data-lf-local-tools="true"]{padding:8px}
+  .d-sheet-backdrop[data-lf-local-tools="true"] .d-local-tools-sheet{width:100%; height:100%; border-radius:14px}
+}
+@media (max-width: 620px){
+  .app .body.page-mode{grid-template-columns:44px minmax(0,1fr)}
+  .app .rail{width:44px}
+  .app button.rnav{width:40px; height:44px; padding:0}
+  .d-page{padding:16px 12px 26px}
+  .d-page-head{gap:10px}
+  .d-page-head h1{font-size:22px}
+  .d-page-desc{font-size:11.5px}
+  .d-page-actions{padding-top:0; width:100%}
+  .d-page-tabs{gap:18px; margin-top:14px}
+  .d-page .d-access-head{justify-content:flex-start}
+  .d-sheet-backdrop[data-lf-local-tools="true"]{padding:6px}
+  .d-sheet-backdrop[data-lf-local-tools="true"] .d-local-tools-sheet{height:100%; border-radius:12px}
+}

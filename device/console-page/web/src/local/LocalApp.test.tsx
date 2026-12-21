@@ -448,6 +448,11 @@ describe("the Option D hostless page shell", () => {
     expect(document.querySelectorAll("[data-lf-workspace-tab]").length).toBe(0);
     const current = [...document.querySelectorAll("[data-lf-rail] [aria-current='page']")];
     expect(current.map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["workbench"]);
+    // The labelled rail has four destinations: workbench, machine, access; group appears only when joined.
+    expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["workbench", "machine", "access"]);
+    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").toContain("AI 工作台");
+    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").toContain("本机");
+    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").toContain("接入与策略");
     expect(document.querySelectorAll("[data-lf-window-tab][aria-current]").length).toBe(0);
     // Brand lives in the topbar; the rail no longer paints it.
     expect(document.querySelector("[data-lf-topbar] [data-lf-brand]")?.textContent ?? "").toContain("Summrise");
@@ -461,16 +466,35 @@ describe("the Option D hostless page shell", () => {
     expect(document.querySelector("[data-lf-window]")).toBeNull();
     expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作");
     expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
-    // The rail `…` menu carries local/group destinations (no Fleet while local); window state lives
-    // in the real desktop Dock/tabs, not a duplicated fake window menu.
-    fireEvent.click(document.querySelector('[data-lf-rail-btn="more"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-more-menu]")).toBeTruthy());
-    expect(document.querySelector("[data-lf-more-window]")).toBeNull();
-    expect(document.querySelector("[data-lf-more-menu] [data-lf-open-tools]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-rail-menu] [data-lf-open-fleet]")).toBeNull();
-    // One bounded boot read of the task list; no AI action posts, no approvals read with no task.
+    // One bounded boot read of the task list; no approvals read and no AI action before Access opens.
+    const bootPaths = server.paths();
+    expect(bootPaths.filter((path) => path === "/api/local/tasks").length).toBe(1);
+    expect(bootPaths).not.toContain("/api/local/approvals");
+    expect(bootPaths).not.toContain("/api/local/operator/pause");
+    expect(server.fleetCalls()).toBe(0);
+    // Rail destinations are inline pages, not page-like overlays: 本机 opens the tools page,
+    // 接入与策略 opens the standalone access page (even local-only), and Back returns to the workbench.
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="machine"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="machine"]')).toBeTruthy());
+    expect(document.querySelector("[data-lf-page-mode]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-machine-tools]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("machine");
+    expect(document.querySelector('[data-lf-page-tab="tools"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-lf-aux-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-ops]")).toBeNull();
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="access"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
+    expect(document.querySelector("[data-lf-access-page]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-access-mode='page']")).toBeTruthy();
+    expect(document.querySelector("[data-lf-access-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("access");
+    fireEvent.click(document.querySelector("[data-lf-page-back]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-stage]")).toBeTruthy());
+    expect(document.querySelector("[data-lf-page]")).toBeNull();
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("workbench");
+    // The Access page read approvals/clients/policy (local only); no Fleet reads and no AI action posts.
     expect(server.paths().filter((path) => path === "/api/local/tasks").length).toBe(1);
-    expect(server.paths()).not.toContain("/api/local/approvals");
     expect(server.paths()).not.toContain("/api/local/operator/pause");
     expect(server.fleetCalls()).toBe(0);
     expect(server.paths()).not.toContain("/fleet");
@@ -507,19 +531,29 @@ describe("the Option D hostless page shell", () => {
     fireEvent.click(body.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // The Fleet sheet opens from the account menu; Activity reads audit only, Access reads tokens only.
+    // Group pages are inline (not the old Fleet sheet): the account menu opens 群组 · 总览 and the
+    // page tabs switch inside the shell; Activity reads audit only, Access is a separate page that
+    // reads tokens only.
     fireEvent.click(document.querySelector("[data-lf-avatar]")!);
     fireEvent.click(document.querySelector("[data-lf-open-fleet]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="group"]')).toBeTruthy());
     await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-page-tab='overview']")?.getAttribute("aria-selected")).toBe("true");
     await waitFor(() => expect(document.querySelector("[data-lf-overview-machine]")).toBeTruthy());
     expect(server.auditCalls()).toBe(0);
     expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-fleet-nav="activity"]')!);
+    fireEvent.click(document.querySelector('[data-lf-page-tab="machines"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="machines"]')).toBeTruthy());
+    expect(server.auditCalls()).toBe(0);
+    expect(server.tokenCalls()).toBe(0);
+    fireEvent.click(document.querySelector('[data-lf-page-tab="activity"]')!);
     await waitFor(() => expect(server.auditCalls()).toBeGreaterThanOrEqual(1));
     await waitFor(() => expect(document.querySelector("[data-lf-activity-row]")).toBeTruthy());
+    expect(document.querySelector('[data-lf-fleet-page="activity"]')).toBeTruthy();
     expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-fleet-nav="access"]')!);
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="access"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
     await waitFor(() => expect(server.tokenCalls()).toBeGreaterThanOrEqual(1));
     await waitFor(() => expect(document.querySelector("[data-lf-token-row]")).toBeTruthy());
     expect(server.paths()).not.toContain("/fleet");
@@ -543,8 +577,10 @@ describe("the Option D hostless page shell", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     fireEvent.click(document.querySelector("[data-lf-group-chip]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="group"]')).toBeTruthy());
     await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
-    fireEvent.click(document.querySelector('[data-lf-fleet-nav="access"]')!);
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="access"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
     await waitFor(() => expect(document.querySelector("[data-lf-access-admin-gate]")).toBeTruthy());
     expect(document.querySelector("[data-lf-access-admin-gate]")?.getAttribute("data-lf-access-admin-gate")).toBe("member");
     expect(server.tokenCalls()).toBe(0);
@@ -665,17 +701,18 @@ describe("the Option D hostless page shell", () => {
     expect(server.fleetCalls()).toBe(fleetBefore);
   });
 
-  it("opens the MCP access panel from the avatar menu even when local only", async () => {
+  it("opens Access & policy as an inline page from the avatar menu even when local only", async () => {
     seedOnboarded();
     makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitFor(() => expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local"));
     fireEvent.click(document.querySelector("[data-lf-avatar]")!);
     fireEvent.click(screen.getByRole("menuitem", { name: /AI 接入与令牌/ }));
-    const panel = await screen.findByRole("dialog");
-    await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="mcp"]')).toBeTruthy());
-    expect(panel.querySelector("[data-lf-mcp-page]")?.textContent ?? "").toContain("/mcp");
-    expect(panel.querySelector("[data-lf-mcp-group]")?.textContent ?? "").toContain("/mcp/all");
+    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
+    expect(document.querySelector("[data-lf-access-sheet]")).toBeNull();
+    expect(document.querySelector("[data-lf-access-page]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-mcp-page]")?.textContent ?? "").toContain("/mcp");
+    await waitFor(() => expect(document.querySelector("[data-lf-mcp-group]")?.textContent ?? "").toContain("/mcp/all"));
   });
 });
 

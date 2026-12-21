@@ -1,0 +1,1095 @@
+/*
+ * Machine pages for the local navigation redesign (本机 · 工具 / 本机 · 机器).
+ *
+ * Option D palette only: white ground, ink #121318 functional, orange #c2410c for explicit
+ * confirmation, amber #a45f00 / #fff8ec for waiting and offline, green #178a57 for success.
+ * The page shell (DNavPages) owns the header and tabs; anything here is the page body:
+ * cards, rows, inline confirmations and empty/loading/error states.
+ *
+ * Every rule is namespaced under .d-machine-page / .d-machine- so nothing leaks into the
+ * Access, Fleet or workbench surfaces. No external fonts are imported; Inter / Noto SC /
+ * JetBrains Mono are the families the local page already ships in local.css / d.css.
+ */
+
+.d-machine-page {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: #121318;
+  font-family: "Inter", "Noto SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.d-machine-page *,
+.d-machine-page *::before,
+.d-machine-page *::after {
+  box-sizing: border-box;
+}
+
+.d-machine-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.d-machine-col-main,
+.d-machine-col-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ── Cards and headings ─────────────────────────────────────────────────────────────────────── */
+
+.d-machine-card {
+  background: #fff;
+  border: 1px solid #e7e8ee;
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 1px 2px rgba(18, 19, 24, 0.03);
+  min-width: 0;
+}
+
+.d-machine-card > h2,
+.d-machine-card-head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  line-height: 1.35;
+  color: #121318;
+}
+
+.d-machine-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.d-machine-card-heading {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.d-machine-sub {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+  color: #858995;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.d-machine-mono {
+  font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ── Buttons, tags, notes ───────────────────────────────────────────────────────────────────── */
+
+.d-machine-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid #e7e8ee;
+  background: #fff;
+  color: #343742;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.d-machine-btn:hover:not(:disabled) {
+  border-color: #c9ccd4;
+  color: #121318;
+}
+
+.d-machine-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.d-machine-btn.primary {
+  background: #121318;
+  border-color: #121318;
+  color: #fff;
+}
+
+.d-machine-btn.primary:hover:not(:disabled) {
+  background: #26282f;
+  border-color: #26282f;
+  color: #fff;
+}
+
+/* Explicit confirmations are the one place the brand orange fills a control (Option D). */
+.d-machine-btn.confirm {
+  background: #c2410c;
+  border-color: #c2410c;
+  color: #fff;
+}
+
+.d-machine-btn.confirm:hover:not(:disabled) {
+  background: #a8380a;
+  border-color: #a8380a;
+  color: #fff;
+}
+
+.d-machine-btn:focus-visible,
+.d-machine-group-head:focus-visible,
+.d-machine-search-input:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 1px;
+}
+
+.d-machine-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #e7e8ee;
+  background: #f7f8fa;
+  color: #5d6270;
+  white-space: nowrap;
+}
+
+.d-machine-tag.is-amber {
+  color: #a45f00;
+  background: #fff8ec;
+  border-color: #f3d7a9;
+}
+
+.d-machine-tag.is-green {
+  color: #178a57;
+  background: #ecf8f2;
+  border-color: #cdecdd;
+}
+
+.d-machine-tag.is-neutral {
+  color: #5d6270;
+  background: #f7f8fa;
+  border-color: #e7e8ee;
+}
+
+.d-machine-tag.is-ink {
+  color: #fff;
+  background: #121318;
+  border-color: #121318;
+}
+
+.d-machine-note {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #eff0f3;
+  background: #fafafb;
+  color: #5d6270;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-note.is-amber {
+  background: #fff8ec;
+  border-color: #f2d6a8;
+  color: #6b4a12;
+}
+
+.d-machine-note.is-green {
+  background: #ecf8f2;
+  border-color: #cdecdd;
+  color: #0f5a38;
+}
+
+.d-machine-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #f2d6a8;
+  background: #fff8ec;
+  color: #6b4a12;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #f2c9b4;
+  background: #fff4ee;
+  color: #8f320e;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-error > span {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.d-machine-inline-error {
+  margin: 4px 0 0;
+  color: #8f320e;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-row-error {
+  margin: 4px 0 0;
+  color: #8f320e;
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-state {
+  margin: 6px 0 0;
+  color: #7b7f8b;
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.d-machine-empty {
+  margin: 6px 0 0;
+  color: #7b7f8b;
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.d-machine-empty > p {
+  margin: 0;
+}
+
+.d-machine-hint {
+  margin: 8px 0 0;
+  color: #858995;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.d-machine-footnote {
+  margin: 10px 0 0;
+  padding-top: 9px;
+  border-top: 1px dashed #ececf0;
+  color: #858995;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.d-machine-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.d-machine-app-actions {
+  margin-top: 10px;
+}
+
+.d-machine-link-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.d-machine-confirm {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #f2d6a8;
+  background: #fffaf2;
+  color: #5c4315;
+  font-size: 11px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.d-machine-confirm > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── Search fields ──────────────────────────────────────────────────────────────────────────── */
+
+.d-machine-search-input {
+  height: 30px;
+  min-width: 0;
+  border: 1px solid #e3e5ea;
+  border-radius: 8px;
+  padding: 0 9px;
+  background: #fff;
+  color: #121318;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+.d-machine-search-input::placeholder {
+  color: #9a9ea9;
+  opacity: 1;
+}
+
+.d-machine-search-input:disabled {
+  background: #fafafb;
+  opacity: 0.7;
+}
+
+.d-machine-tools-search {
+  width: 190px;
+  flex: 0 1 190px;
+}
+
+.d-machine-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+}
+
+.d-machine-search-row .d-machine-search-input {
+  flex: 1 1 180px;
+  width: auto;
+}
+
+/* ── Tool catalogue ─────────────────────────────────────────────────────────────────────────── */
+
+.d-machine-tool-groups {
+  display: flex;
+  flex-direction: column;
+}
+
+.d-machine-group {
+  border-top: 1px solid #f0f1f5;
+  padding: 2px 0;
+}
+
+.d-machine-group:first-child {
+  border-top: 0;
+}
+
+.d-machine-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #1f2127;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.d-machine-group-head:hover {
+  background: #fafafb;
+}
+
+.d-machine-group-name {
+  color: #1f2127;
+}
+
+.d-machine-group-en {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: #9a9ea9;
+  letter-spacing: 0.02em;
+}
+
+.d-machine-group-count {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #6c707c;
+  background: #f5f6f8;
+  border-radius: 999px;
+  padding: 1px 7px;
+  min-width: 20px;
+  text-align: center;
+}
+
+.d-machine-group-chev {
+  width: 12px;
+  flex: none;
+  text-align: center;
+  color: #9a9ea9;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.d-machine-tool-rows {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 4px 26px;
+}
+
+.d-machine-tool-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 172px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.d-machine-tool-row:hover {
+  background: #fafafb;
+}
+
+.d-machine-tool-name {
+  font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: #2b2e37;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.d-machine-tool-desc {
+  color: #747885;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.d-machine-ttag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  justify-self: end;
+}
+
+.d-machine-ttag.is-ask {
+  background: #fff8ec;
+  color: #a45f00;
+  border-color: #f3d7a9;
+}
+
+.d-machine-ttag.is-write {
+  background: #f1f2f5;
+  color: #3c404b;
+}
+
+.d-machine-ttag.is-read {
+  background: #f4f5f7;
+  color: #6c707c;
+}
+
+.d-machine-ttag.is-unknown {
+  background: #fff;
+  color: #7b7f8b;
+  border-color: #e7e8ee;
+}
+
+/* Loading skeleton (tools catalogue): kept quiet and motion-safe. */
+.d-machine-skeleton-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.d-machine-skeleton-wrap .d-machine-state {
+  margin: 0;
+}
+
+.d-machine-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 6px;
+}
+
+.d-machine-skeleton-row {
+  height: 18px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #f4f5f7 0%, #eceef2 50%, #f4f5f7 100%);
+  background-size: 200% 100%;
+  animation: d-machine-shimmer 1.2s linear infinite;
+}
+
+@keyframes d-machine-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .d-machine-skeleton-row {
+    animation: none;
+    background: #f4f5f7;
+  }
+}
+
+/* ── Plugins ────────────────────────────────────────────────────────────────────────────────── */
+
+.d-machine-plugin-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.d-machine-plugin-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding: 9px 0;
+  border-top: 1px solid #f2f3f5;
+  min-width: 0;
+}
+
+.d-machine-plugin-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.d-machine-plugin-main {
+  min-width: 0;
+  flex: 1 1 190px;
+}
+
+.d-machine-plugin-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-plugin-title b {
+  font-weight: 700;
+}
+
+.d-machine-plugin-ns {
+  font-size: 9.5px;
+  color: #7b7f8b;
+  background: #f7f8fa;
+  border-radius: 5px;
+  padding: 0 5px;
+}
+
+.d-machine-plugin-meta {
+  margin-top: 2px;
+  color: #737784;
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-plugin-state {
+  font-weight: 600;
+}
+
+.d-machine-plugin-state.is-green {
+  color: #178a57;
+}
+
+.d-machine-plugin-state.is-amber {
+  color: #a45f00;
+}
+
+.d-machine-plugin-state.is-neutral {
+  color: #5d6270;
+}
+
+.d-machine-plugin-desc {
+  margin: 3px 0 0;
+  color: #666b78;
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-plugin-row .d-machine-confirm {
+  flex: 1 1 100%;
+  margin-top: 2px;
+}
+
+.d-machine-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.d-machine-row-actions .d-machine-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.d-machine-add-form {
+  margin: 0 0 10px;
+  padding: 10px;
+  border: 1px solid #eef0f3;
+  border-radius: 11px;
+  background: #fcfcfd;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.d-machine-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.d-machine-add-row .d-machine-search-input {
+  flex: 1 1 180px;
+  width: auto;
+}
+
+/* ── Long-term memory ───────────────────────────────────────────────────────────────────────── */
+
+.d-machine-memory-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.d-machine-memory-row {
+  padding: 9px 0;
+  border-top: 1px solid #f2f3f5;
+  min-width: 0;
+}
+
+.d-machine-memory-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.d-machine-memory-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1f2127;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-memory-content {
+  margin: 3px 0 0;
+  color: #5d6270;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.d-machine-memory-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+
+.d-machine-memory-tag {
+  font-size: 9.5px;
+  color: #5d6270;
+  background: #f4f5f7;
+  border-radius: 999px;
+  padding: 1px 7px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-memory-date {
+  font-size: 10px;
+  color: #8b8f9b;
+  white-space: nowrap;
+}
+
+/* ── System: status row ─────────────────────────────────────────────────────────────────────── */
+
+.d-machine-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.d-machine-stat {
+  background: #fff;
+  border: 1px solid #e7e8ee;
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: 0 1px 2px rgba(18, 19, 24, 0.03);
+  min-width: 0;
+}
+
+.d-machine-stat.is-offline {
+  background: #fffaf2;
+  border-color: #f2d6a8;
+}
+
+.d-machine-stat-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: #858995;
+  letter-spacing: 0.02em;
+}
+
+.d-machine-stat-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 3px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  line-height: 1.3;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-stat-value.is-amber {
+  color: #a45f00;
+}
+
+.d-machine-stat-ver {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #737784;
+  letter-spacing: 0;
+}
+
+.d-machine-stat-note {
+  margin-top: 3px;
+  font-size: 10px;
+  color: #858995;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ── System: app facts and update/restart ───────────────────────────────────────────────────── */
+
+.d-machine-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px 12px;
+  margin: 0 0 10px;
+}
+
+.d-machine-meta-grid > div {
+  min-width: 0;
+}
+
+.d-machine-meta-grid dt {
+  margin: 0;
+  font-size: 9.5px;
+  color: #858995;
+}
+
+.d-machine-meta-grid dd {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+/* ── System: machine facts grid ─────────────────────────────────────────────────────────────── */
+
+.d-machine-fact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 24px;
+  margin: 0;
+}
+
+.d-machine-fact {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.d-machine-fact dt {
+  width: 84px;
+  flex: none;
+  color: #858995;
+}
+
+.d-machine-fact dd {
+  margin: 0;
+  min-width: 0;
+  color: #2b2e37;
+  overflow-wrap: anywhere;
+}
+
+.d-machine-fact dd.d-machine-mono {
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+/* ── System: background processes ───────────────────────────────────────────────────────────── */
+
+.d-machine-process-scroll {
+  overflow-x: auto;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+
+.d-machine-process-head {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.6fr) 72px 84px 92px;
+  align-items: center;
+  gap: 10px;
+  min-width: 440px;
+  padding: 0 0 6px;
+  border-bottom: 1px solid #f0f1f4;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #9296a2;
+  letter-spacing: 0.04em;
+}
+
+.d-machine-process-head > span:last-child {
+  text-align: right;
+}
+
+.d-machine-process-item {
+  min-width: 440px;
+}
+
+.d-machine-process-item + .d-machine-process-item {
+  border-top: 1px solid #f2f3f5;
+}
+
+.d-machine-process-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.6fr) 72px 84px 92px;
+  align-items: center;
+  gap: 10px;
+  min-width: 440px;
+  padding: 7px 0;
+}
+
+.d-machine-process-name {
+  font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #2b2e37;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.d-machine-process-pid,
+.d-machine-process-mem {
+  font-family: "JetBrains Mono", "Noto SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: #4a4e5a;
+  white-space: nowrap;
+}
+
+.d-machine-process-action {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.d-machine-process-action .d-machine-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.d-machine-process-item .d-machine-confirm {
+  margin: 0 0 8px;
+  min-width: 0;
+}
+
+/* ── Remote read-only notice ────────────────────────────────────────────────────────────────── */
+
+.d-machine-remote {
+  width: 100%;
+  min-width: 0;
+}
+
+.d-machine-remote-card {
+  padding: 18px 20px;
+  max-width: 760px;
+}
+
+.d-machine-remote-card h2 {
+  margin: 9px 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  line-height: 1.35;
+}
+
+.d-machine-remote-card p {
+  margin: 0 0 12px;
+  color: #5d6270;
+  font-size: 12px;
+  line-height: 1.6;
+  max-width: 640px;
+  overflow-wrap: anywhere;
+}
+
+/* ── Responsive: two columns stack at 1000px; stat cards 4 → 2 → 1 ──────────────────────────── */
+
+@media (max-width: 1000px) {
+  .d-machine-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .d-machine-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .d-machine-page {
+    gap: 12px;
+  }
+
+  .d-machine-grid,
+  .d-machine-col-main,
+  .d-machine-col-side {
+    gap: 12px;
+  }
+
+  .d-machine-card {
+    padding: 12px;
+  }
+
+  .d-machine-stats {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .d-machine-tools-search {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .d-machine-tool-rows {
+    padding-left: 6px;
+  }
+
+  .d-machine-tool-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+    padding: 6px;
+  }
+
+  .d-machine-tool-name {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .d-machine-ttag {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .d-machine-tool-desc {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: normal;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .d-machine-fact-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+
+  .d-machine-plugin-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .d-machine-row-actions {
+    justify-content: flex-start;
+  }
+
+  .d-machine-process-head,
+  .d-machine-process-row,
+  .d-machine-process-item {
+    min-width: 420px;
+  }
+
+  .d-machine-remote-card {
+    padding: 14px;
+  }
+}

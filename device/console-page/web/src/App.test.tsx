@@ -4620,7 +4620,7 @@ describe("Access is hub-only", () => {
     }
   });
 
-  it("redirects a direct #access bookmark to the local Terminal and never mounts the hub Access page", async () => {
+  it("opens a direct #access bookmark as the local Access page and never mounts the hub Access page", async () => {
     window.history.replaceState(null, "", "#access");
     localStorage.setItem("summrise.local.onboarded", "1");
     stubLocalFetch();
@@ -4628,11 +4628,15 @@ describe("Access is hub-only", () => {
     render(<App />);
 
     await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
-    await waitFor(() => expect(window.location.hash).toBe("#machine/this/terminal"));
-    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
+    // Access is a local page setting now: the bookmark stays on #access and renders the inline page.
+    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
+    expect(window.location.hash).toBe("#access");
+    expect(document.querySelector("[data-lf-access-page]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-access-mode='page']")).toBeTruthy();
+    expect(document.querySelector("[data-lf-stage]")).toBeNull();
     expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Access is on the hub", level: 1 })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Access", level: 1 })).toBeNull();
+    expect(screen.getByRole("heading", { name: /接入与策略|Access & policy/, level: 1 })).toBeInTheDocument();
     expect(document.querySelector(".access-page")).toBeNull();
     expect(screen.queryByRole("link", { name: "Open Access on the hub" })).toBeNull();
     for (const read of [mocks.workspace, mocks.tokens, mocks.installer, mocks.devices, mocks.audit]) {

@@ -1,8 +1,11 @@
 /**
  * Option D workbench (design/d-monochrome board-1 default; board-2 Mission Control).
  *
- * The app frame keeps the D chrome: 52px topbar, 56px icon rail, 320px AI-ops sidebar and the
- * silver-glass stage. The stage is a real simulated desktop, not a pasted mockup: windows exist
+ * The app frame keeps the D chrome: 52px topbar, a 68px labelled rail (56/48 icon-only on narrow
+ * screens), the 320px AI-ops sidebar and the silver-glass stage. Four rail destinations are real
+ * inline pages: AI 工作台, 本机 (工具/机器), 群组 (总览/机器/活动, when joined) and 接入与策略; the
+ * workbench is the AI-ops column + stage. Overlays are reserved for transient actions (本机工具
+ * drawer, Mission Control, approvals, menus, group management). The stage is a real simulated desktop, not a pasted mockup: windows exist
  * only for what the task actually referenced (plus explicit local tools opened from the Dock),
  * and each can be freely dragged, focused, minimized, maximized, closed and reopened. Mission
  * Control shows those same real windows. Everything is driven by the task/event state passed
@@ -98,9 +101,17 @@ export type DWorkbenchProps = {
   onOpenMCP: () => void;
   onOpenTools: () => void;
   onOpenSystem: () => void;
-  onOpenFleet: (page: "overview" | "machines" | "activity" | "access") => void;
+  onOpenFleet: (page: "overview" | "machines" | "activity") => void;
   onRefresh: () => void;
   onReloadTasks: () => void;
+  /** Navigation redesign: the active rail destination and direct page navigation. */
+  navActive?: "workbench" | "machine" | "group" | "access";
+  onNavWorkbench?: () => void;
+  onNavMachine?: () => void;
+  onNavGroup?: () => void;
+  onNavAccess?: () => void;
+  /** When present, DWorkbench renders this inline page beside the rail instead of ops + stage. */
+  pageContent?: ReactNode;
 
   // task + AI ops state
   task: AiTask | null;
@@ -237,53 +248,36 @@ function approvalStateWord(state: AiApprovalState): string {
 
 /* ── icons (mockup geometry) ─────────────────────────────────────────────────────────────── */
 
-function IconSparkle() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-      <path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3z" strokeLinejoin="round" />
-    </svg>
-  );
-}
-function IconChat() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-      <path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L4 20l1-4.2A8.5 8.5 0 1 1 21 12z" strokeLinejoin="round" />
-    </svg>
-  );
-}
-function IconTerminal() {
+function IconMonitor() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
       <rect x="3" y="4" width="18" height="13" rx="2.2" />
       <path d="M8 21h8M12 17v4" strokeLinecap="round" />
-      <path d="M9.5 9.5l2 2-2 2M13.5 13.5h2.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
-function IconGrid() {
+function IconCpu() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-      <rect x="3.5" y="3.5" width="7" height="7" rx="1.8" />
-      <rect x="13.5" y="3.5" width="7" height="7" rx="1.8" />
-      <rect x="3.5" y="13.5" width="7" height="7" rx="1.8" />
-      <rect x="13.5" y="13.5" width="7" height="7" rx="1.8" />
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" strokeLinecap="round" />
     </svg>
   );
 }
-function IconGear() {
+function IconUsers() {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.3 9c.13.62.68 1.03 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z" strokeLinecap="round" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" strokeLinecap="round" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" strokeLinecap="round" />
     </svg>
   );
 }
-function IconMore() {
+function IconShield() {
   return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <circle cx="5" cy="12" r="1.5" />
-      <circle cx="12" cy="12" r="1.5" />
-      <circle cx="19" cy="12" r="1.5" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z" strokeLinejoin="round" />
+      <path d="M9 12l2 2 4-4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -370,10 +364,7 @@ function DTopbar(props: DWorkbenchProps) {
             data-lf-brand="true"
             aria-label="Summrise"
             title="Summrise"
-            onClick={() => {
-              if (props.hasGroup) props.onOpenFleet("overview");
-              else props.onRailHome();
-            }}
+            onClick={props.onNavWorkbench ?? props.onRailHome}
           >
             <span className="tmark smarktile">
               <img className="smark" src={logoUrl} alt="" width={26} height={26} />
@@ -559,7 +550,7 @@ function DTopbar(props: DWorkbenchProps) {
         {accountOpen && (
           <div className="d-pop right" role="menu" aria-label={C.accountMenuLabel} data-lf-account-menu="true">
             <h4>{C.localAndGroup}</h4>
-            <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); props.onOpenMCP(); }}>
+            <button type="button" role="menuitem" data-lf-open-access="true" onClick={() => { setAccountOpen(false); (props.onNavAccess ?? props.onOpenMCP)(); }}>
               <span>{C.aiAccessAndTokens}</span>
               <span className="sub">MCP</span>
             </button>
@@ -568,7 +559,7 @@ function DTopbar(props: DWorkbenchProps) {
               <span className="sub">{props.hasGroup ? C.membersInvites : C.joinOrCreate}</span>
             </button>
             {props.hasGroup && (
-              <button type="button" role="menuitem" data-lf-open-fleet="true" onClick={() => { setAccountOpen(false); props.onOpenFleet("overview"); }}>
+              <button type="button" role="menuitem" data-lf-open-fleet="true" onClick={() => { setAccountOpen(false); (props.onNavGroup ?? (() => props.onOpenFleet("overview")))(); }}>
                 <span>{C.fleetOverview}</span>
                 <span className="sub">{C.readOnlyShort}</span>
               </button>
@@ -590,92 +581,50 @@ function DTopbar(props: DWorkbenchProps) {
 /* ── Rail + More menu ────────────────────────────────────────────────────────────────────── */
 
 function DRail(props: DWorkbenchProps) {
-  const [moreOpen, setMoreOpen] = useState(false);
-  const { task, hasGroup } = props;
-  const close = () => setMoreOpen(false);
+  const [locale] = useLocale();
+  const active = props.navActive ?? "workbench";
+  const goWorkbench = props.onNavWorkbench ?? props.onRailHome;
+  const goMachine = props.onNavMachine ?? props.onOpenTools;
+  const goGroup = props.onNavGroup ?? props.onOpenGroup;
+  const goAccess = props.onNavAccess ?? props.onOpenMCP;
+  // English rail labels are short on purpose: the labelled rail is 68px (52px button), so the
+  // full page names ("AI workbench", "Access & policy") live in the topbar/page h1 instead.
+  const labels =
+    locale === "en"
+      ? { workbench: "Workbench", machine: "Machine", group: "Group", access: "Access" }
+      : { workbench: C.aiWorkbench, machine: C.localLabel, group: C.groupNav, access: C.accessAndPolicy };
+  const item = (
+    key: "workbench" | "machine" | "group" | "access",
+    label: string,
+    icon: ReactNode,
+    onClick: () => void
+  ) => {
+    const on = active === key;
+    return (
+      <button
+        key={key}
+        type="button"
+        className={"rnav" + (on ? " on" : "")}
+        data-lf-rail-btn={key}
+        aria-current={on ? "page" : undefined}
+        title={label}
+        aria-label={label}
+        onClick={onClick}
+      >
+        <span className="rnav-ico">{icon}</span>
+        <span className="rnav-label">{label}</span>
+      </button>
+    );
+  };
   return (
-    <>
-      <nav className="rail" data-lf-rail="true" aria-label={C.mainNav}>
-        <button type="button" className="ricon" data-lf-rail-btn="ai" title={C.aiAccess} aria-label={C.aiAccess} onClick={props.onOpenMCP}>
-          <IconSparkle />
-        </button>
-        <button type="button" className="ricon" data-lf-rail-btn="group" title={hasGroup ? C.groupAndFleet : C.groupNav} aria-label={C.groupNav} onClick={props.onOpenGroup}>
-          <IconChat />
-        </button>
-        <button type="button" className="ricon on" data-lf-rail-btn="workbench" aria-current="page" title={C.aiWorkbench} aria-label={C.aiWorkbench} onClick={props.onRailHome}>
-          <IconTerminal />
-        </button>
-        <button
-          type="button"
-          className="ricon"
-          data-lf-rail-btn="mission"
-          title={task !== null ? C.windowOverview : C.machineTools}
-          aria-label={task !== null ? C.windowOverview : C.machineTools}
-          onClick={() => {
-            if (task !== null) props.onOpenMission();
-            else props.onOpenTools();
-          }}
-        >
-          <IconGrid />
-        </button>
-        <button type="button" className="ricon" data-lf-rail-btn="settings" title={C.accessAndPolicy} aria-label={C.accessAndPolicy} onClick={props.onOpenMCP}>
-          <IconGear />
-        </button>
-        <span className="grow" />
-        <button
-          type="button"
-          className="ricon"
-          data-lf-rail-btn="more"
-          title={C.morePages}
-          aria-label={C.morePages}
-          aria-haspopup="menu"
-          aria-expanded={moreOpen}
-          onClick={() => setMoreOpen((open) => !open)}
-        >
-          <IconMore />
-        </button>
-      </nav>
-      {moreOpen && (
-        <>
-          <div className="d-pop-backdrop" onClick={close} />
-          <div className="d-pop rail-menu" role="menu" aria-label={C.morePages} data-lf-more-menu="true">
-            <h4>{C.localPages}</h4>
-            <button type="button" role="menuitem" data-lf-open-mcp="true" onClick={() => { close(); props.onOpenMCP(); }}>
-              <span>{C.mcpAccess}</span>
-              <span className="sub">{C.tokensEndpoints}</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-open-group-panel="true" onClick={() => { close(); props.onOpenGroupPanel(); }}>
-              <span>{C.groupPanel}</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-open-tools="true" onClick={() => { close(); props.onOpenTools(); }}>
-              <span>{C.toolsLabel}</span>
-            </button>
-            <button type="button" role="menuitem" data-lf-open-system="true" onClick={() => { close(); props.onOpenSystem(); }}>
-              <span>{C.machineLabel}</span>
-              <span className="sub">{C.systemHealth}</span>
-            </button>
-            {hasGroup && (
-              <>
-                <hr />
-                <h4>{C.fleetReadOnly}</h4>
-                <button type="button" role="menuitem" data-lf-open-fleet="overview" onClick={() => { close(); props.onOpenFleet("overview"); }}>
-                  <span>{C.overviewLabel}</span>
-                </button>
-                <button type="button" role="menuitem" data-lf-open-fleet="machines" onClick={() => { close(); props.onOpenFleet("machines"); }}>
-                  <span>{C.machinesLabel}</span>
-                </button>
-                <button type="button" role="menuitem" data-lf-open-fleet="activity" onClick={() => { close(); props.onOpenFleet("activity"); }}>
-                  <span>{C.activityLabel}</span>
-                </button>
-                <button type="button" role="menuitem" data-lf-open-fleet="access" onClick={() => { close(); props.onOpenFleet("access"); }}>
-                  <span>{C.accessTokensLabel}</span>
-                </button>
-              </>
-            )}
-          </div>
-        </>
-      )}
-    </>
+    <nav className="rail" data-lf-rail="true" aria-label={C.mainNav}>
+      {item("workbench", labels.workbench, <IconMonitor />, goWorkbench)}
+      <span className="rail-sep" aria-hidden="true" />
+      {item("machine", labels.machine, <IconCpu />, goMachine)}
+      {props.hasGroup && item("group", labels.group, <IconUsers />, goGroup)}
+      <span className="rail-sep" aria-hidden="true" />
+      {item("access", labels.access, <IconShield />, goAccess)}
+    </nav>
   );
 }
 
@@ -2916,6 +2865,20 @@ function DEndDialog(props: DWorkbenchProps) {
 
 export function DWorkbench(props: DWorkbenchProps) {
   C = useAiCopy();
+  if (props.pageContent != null) {
+    return (
+      <>
+        <DTopbar {...props} />
+        <div className="body page-mode" data-lf-body="true" data-lf-page-mode="true">
+          <DRail {...props} />
+          <main className="d-page-main" id="main" data-lf-page-main="true">
+            {props.pageContent}
+          </main>
+        </div>
+        <DEndDialog {...props} />
+      </>
+    );
+  }
   return (
     <>
       <DTopbar {...props} />

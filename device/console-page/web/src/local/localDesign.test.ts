@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dCss = readFileSync(path.join(here, "d.css"), "utf8");
+const navCss = readFileSync(path.join(here, "dNavPages.css"), "utf8");
 const component = readFileSync(path.join(here, "DWorkbench.tsx"), "utf8");
 const model = readFileSync(path.join(here, "dModel.ts"), "utf8");
 const localApp = readFileSync(path.join(here, "LocalApp.tsx"), "utf8");
@@ -121,11 +122,13 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(vite).toMatch(/assetsInlineLimit:\s*10\s*\*\s*1024\s*\*\s*1024/);
   });
 
-  it("keeps the D chrome and the real desktop geometry: 52 topbar / 56 rail / 320 ops / default windows / monochrome Dock", () => {
+  it("keeps the D chrome and the real desktop geometry: 52 topbar / 68 labelled rail / 320 ops / default windows / monochrome Dock", () => {
     expect(dCss).toMatch(/\.app \.topbar\{\s*height:52px; flex:0 0 52px;/);
-    expect(dCss).toMatch(/\.app \.body\{[^}]*display:grid; grid-template-columns:56px 320px 1fr/);
-    expect(dCss).toMatch(/\.app \.rail\{[^}]*padding:13px 0 12px/);
-    expect(dCss).toMatch(/\.app \.ricon\{width:38px; height:38px; border-radius:11px/);
+    expect(navCss).toMatch(/\.app \.body\{grid-template-columns:68px 320px 1fr\}/);
+    expect(navCss).toMatch(/\.app \.body\.page-mode\{[\s\S]*?grid-template-columns:68px minmax\(0,1fr\)/);
+    expect(navCss).toMatch(/\.app \.rail\{width:68px;/);
+    expect(navCss).toContain(".app button.rnav{");
+    expect(navCss).toMatch(/\.rnav-label\{[^}]*font-size:9\.5px/);
     expect(dCss).toMatch(/\.app \.browser-win\{left:28px; top:24px; width:744px; height:566px/);
     expect(dCss).toMatch(/\.app \.terminal-win\{left:auto; right:28px; top:70px; width:368px; height:336px/);
     // The stage is a real window manager, not a static mock: drag cursor, working controls, maximize.
@@ -184,17 +187,20 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(dCss).toMatch(/\.d-pop\.task-menu\{position:absolute; left:208px; top:calc\(100% \+ 6px\)/);
     expect(dCss).toMatch(/\.d-pop\.right\{position:absolute; right:12px; top:calc\(100% \+ 6px\)\}/);
     expect(dCss).toMatch(/\.app \.d-pop\.task-menu\{left:12px; right:12px; width:auto; max-width:none\}/);
-    // The "more pages" popover must not share the left nav rail's class: `.app .rail` would
-    // narrow it to 44px on a phone and clip every label.
-    expect(dCss).toMatch(/\.d-pop\.rail-menu\{left:54px; bottom:76px\}/);
-    expect(component).not.toContain('className="d-pop rail"');
-    expect(component).toContain('className="d-pop rail-menu"');
+    // The four rail destinations are the only navigation entries; the old sparkle/gear/mission/more
+    // controls and their page-like overlays are gone.
+    expect(component).toContain("data-lf-rail-btn={key}");
+    for (const removed of ['data-lf-rail-btn="ai"', 'data-lf-rail-btn="settings"', 'data-lf-rail-btn="mission"', 'data-lf-rail-btn="more"', 'data-lf-more-menu']) {
+      expect(component, `removed rail control ${removed}`).not.toContain(removed);
+    }
+    expect(component).toContain("pageContent");
+    expect(navCss).toMatch(/\.d-page-main\{/);
     expect(dCss).toMatch(/\.app \.ops-sub\{[^}]*overflow-wrap:anywhere\}/);
     expect(dCss).toMatch(/\.app \.hist-row > span:first-child\{min-width:0; overflow-wrap:anywhere\}/);
     expect(dCss).toMatch(/\.app \.ops-notice\{[^}]*overflow-wrap:anywhere\}/);
     expect(component).toContain('className={"topbar" + (taskMenuOpen || accountOpen ? " menu-open" : "")}');
     // Collapsing the AI-ops pane leaves a slim strip with its expand toggle, not a dead button.
-    expect(dCss).toMatch(/\.app \.body\.ops-collapsed\{grid-template-columns:56px 40px minmax\(0,1fr\)\}/);
+    expect(navCss).toMatch(/\.app \.body\.ops-collapsed\{grid-template-columns:68px 40px minmax\(0,1fr\)\}/);
     expect(dCss).toMatch(/\.app \.ops\.ops-closed\{[^}]*align-items:center/);
     expect(dCss).toContain(".app .ops.ops-closed{display:flex; flex-direction:row");
     expect(component).toContain("props.opsOpen ? C.collapse : C.expand");

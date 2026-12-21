@@ -40,7 +40,7 @@ import {
   readOnboarded,
   writeCachedHostlessStatus
 } from "../localRoutes";
-import type { LocalRoute, LocalTab } from "../localRoutes";
+import type { FleetPage, LocalRoute, LocalTab } from "../localRoutes";
 import {
   deriveGroupView,
   emptyHostlessStatus,
@@ -70,9 +70,7 @@ import type { HostlessRead } from "../localApi";
 import { navigate } from "../navigation";
 import { RunsPage } from "../RunsPage";
 import { ScreenPage } from "../ScreenPage";
-import { SystemPage } from "../SystemPage";
 import { TerminalWorkspace } from "../TerminalWorkspace";
-import { ToolsTab } from "../ToolsTab";
 import { callTool, type Grant } from "../terminal";
 import type { RunRecord } from "../runFormat";
 import { cancelCall, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
@@ -83,7 +81,7 @@ import { DOnboarding } from "./DOnboarding";
 import { DFleetActivity, DFleetCommonProps, DFleetMachines, DFleetOverview } from "./DFleet";
 import { D_ROLE, dBannerText } from "./dGroupCopy";
 import { aiErrorSentence, useAiCopy } from "./localAiCopy";
-import { useLocale } from "./locale";
+import { useLocale, useTr } from "./locale";
 import {
   aiDefaultWindow,
   aiFollowTarget,
@@ -108,8 +106,11 @@ import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
 import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
 import { DWorkbench, type DDecisionError, type DLocalTool, type DWorkbenchProps } from "./DWorkbench";
+import { DMachineSystemPage, DMachineToolsPage } from "./DMachinePages";
+import { DPageShell, type DPageTabRow } from "./DNavPages";
 import "./local.css";
 import "./d.css";
+import "./dNavPages.css";
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
@@ -151,6 +152,7 @@ export function LocalApp({
 }) {
   const C = useAiCopy();
   const [locale] = useLocale();
+  const tr = useTr();
   const fetchFn = useMemo(() => fetchProp ?? defaultFetch, [fetchProp]);
   const refreshMs =
     typeof statusRefreshMs === "number" && Number.isFinite(statusRefreshMs) && statusRefreshMs > 0
@@ -184,7 +186,6 @@ export function LocalApp({
   const [hash, setHash] = useState<string>(() => initialHash());
   const [selectedKey, setSelectedKey] = useState<string>("this");
   const [screenView, setScreenView] = useState<"desktop" | "browser">("desktop");
-  const [openTool, setOpenTool] = useState<string | null>(null);
   const [fleetRead, setFleetRead] = useState<HostlessRead<HostlessFleet> | null>(null);
   const [pendingFleetNavigation, setPendingFleetNavigation] = useState(false);
   const statusFlight = useRef<Promise<GroupStatusModelRead> | null>(null);
@@ -775,18 +776,21 @@ export function LocalApp({
   );
 
   // ── Onboarding / group / address helpers ──────────────────────────────────────────────────
-  const fleetPageZh: Record<"overview" | "machines" | "activity" | "access", string> = {
+  const fleetPageZh: Record<FleetPage, string> = {
     overview: C.fleetPageOverview,
     machines: C.fleetPageMachines,
-    activity: C.fleetPageActivity,
-    access: C.fleetPageAccess
+    activity: C.fleetPageActivity
   };
   useEffect(() => {
     document.title = onboarding
       ? C.titleSetup
       : route.kind === "fleet"
         ? `${fleetPageZh[route.page]} · Summrise`
-        : C.titleWorkbench;
+        : route.kind === "access"
+          ? `${C.accessAndPolicy} · Summrise`
+          : route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")
+            ? `${C.localLabel} · Summrise`
+            : C.titleWorkbench;
   }, [onboarding, route, locale, C]);
 
   const localEndpoint = status?.mcp.local ?? snapshot?.mcpEndpoint ?? `${window.location.origin}/mcp`;
@@ -1227,7 +1231,6 @@ export function LocalApp({
   }, []);
 
   const goTab = (tab: LocalTab) => {
-    setOpenTool(null);
     setMissionOpen(false);
     go({ kind: "machine", machine: activeMachineKey, tab }, "switch");
   };
@@ -1246,8 +1249,6 @@ export function LocalApp({
       setMissionOpen(false);
       if (route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")) {
         goTab("terminal");
-      } else {
-        setOpenTool(null);
       }
       setLocalTools({ tab: resolved, runId: resolved === "runs" ? (options?.runId ?? null) : null });
     },
@@ -1281,7 +1282,7 @@ export function LocalApp({
       setLocalTools((previous) => (previous !== null && previous.tab === "terminal" ? { ...previous, tab: "files" } : previous));
     }
   }, [taskForPage?.id, taskForPage?.state, selected.remote]);
-  const goFleet = (page: "overview" | "machines" | "activity" | "access", mode: "switch" | "enter" = "switch") => {
+  const goFleet = (page: FleetPage, mode: "switch" | "enter" = "switch") => {
     if (!routeJoined) return;
     setMissionOpen(false);
     setEndDialogOpen(false);
@@ -1337,11 +1338,6 @@ export function LocalApp({
           setPanel(null);
           return;
         }
-        if (route.kind === "fleet" && hasGroup) {
-          event.preventDefault();
-          go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch");
-          return;
-        }
         if (taskForPage !== null && taskForPage.state === "running" && !pausedForTask && !pauseBusy && !selected.remote) {
           event.preventDefault();
           void runPause("all", null, true);
@@ -1350,30 +1346,54 @@ export function LocalApp({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [taskForPage, taskWindows, endDialogOpen, endBusy, missionOpen, localTools, panel, route, hasGroup, activeMachineKey, go, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
+  }, [taskForPage, taskWindows, endDialogOpen, endBusy, missionOpen, localTools, panel, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
 
-  const onRailHome = useCallback(() => {
+  // Navigation redesign: rail destinations are inline pages. The workbench keeps its task/window
+  // state; 本机/群组/接入与策略 switch the page inside the same shell and never open a page-like
+  // overlay. Only transient actions (local tools, Mission Control, menus, group panel) remain
+  // sheets/drawers.
+  const goWorkbench = useCallback(() => {
     setMissionOpen(false);
     setEndDialogOpen(false);
     setOpsOpen(true);
     if (route.kind !== "machine" || route.tab === "tools" || route.tab === "machine") {
-      go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch");
+      go({ kind: "machine", machine: contextMachine.key, tab: "terminal" }, "switch");
     }
     if (taskForPage !== null) {
       setFollow(true);
       setLockedWindow(null);
     }
-  }, [route, activeMachineKey, go, taskForPage]);
+  }, [route, contextMachine.key, go, taskForPage]);
+
+  const goMachine = useCallback(
+    (tab: "tools" | "machine", machine = contextMachine.key) => {
+      setMissionOpen(false);
+      setEndDialogOpen(false);
+      go({ kind: "machine", machine, tab }, "switch");
+    },
+    [contextMachine.key, go]
+  );
+
+  const onNavMachine = useCallback(() => {
+    if (route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")) return;
+    goMachine("tools");
+  }, [route, goMachine]);
 
   const onOpenGroup = useCallback(() => {
     if (hasGroup) goFleet("overview");
     else setPanel("group");
   }, [hasGroup, goFleet]);
 
-  const onOpenGroupPanel = useCallback(() => setPanel(hasGroup ? "group" : "group"), [hasGroup]);
-  const onOpenMCP = useCallback(() => setPanel("mcp"), []);
-  const onOpenTools = useCallback(() => goTab("tools"), [activeMachineKey]);
-  const onOpenSystem = useCallback(() => goTab("machine"), [activeMachineKey]);
+  const goAccess = useCallback(() => {
+    setMissionOpen(false);
+    setEndDialogOpen(false);
+    go({ kind: "access" }, "switch");
+  }, [go]);
+
+  const onOpenGroupPanel = useCallback(() => setPanel("group"), []);
+  const onOpenMCP = goAccess;
+  const onOpenTools = useCallback(() => goMachine("tools"), [goMachine]);
+  const onOpenSystem = useCallback(() => goMachine("machine"), [goMachine]);
   const onReloadTasks = useCallback(() => {
     if (selected.remote) {
       remote.retryTasks();
@@ -1530,13 +1550,14 @@ export function LocalApp({
     onOpenRecovery: () => openPanel("recovery"),
     onOpenGroupPanel: () => openPanel("group"),
     onOpenActivity: () => goFleet("activity"),
-    onOpenAccess: () => goFleet("access"),
+    onOpenAccess: goAccess,
     onChanged: refreshAfterChange
   };
 
-  // The D Access surface (Fleet → Access and the local MCP access sheet share one component).
+  // The D Access surface: now a full inline page (no longer a Fleet tab or a sheet).
   const accessNode = (
     <DAccess
+      pageMode
       joined={routeJoined}
       groupName={groupName}
       thisId={thisId}
@@ -1555,32 +1576,6 @@ export function LocalApp({
       onOpenActivity={() => goFleet("activity")}
     />
   );
-  const accessSheet = panel === "mcp" ? (
-    <div
-      className="d-sheet-backdrop"
-      data-lf-access-sheet="true"
-      role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) setPanel(null);
-      }}
-    >
-      <div className="d-sheet d-access-sheet" data-lf-panel-view="mcp" role="dialog" aria-modal="true" aria-label={C.accessPolicyTitle}>
-        <div className="d-sheet-head">
-          <div className="d-sheet-title">
-            <span>{C.accessPolicyTitle}</span>
-            <span className="tag">MCP</span>
-          </div>
-          <button type="button" className="d-sheet-close" data-lf-access-close="true" aria-label={C.closeAccess} onClick={() => setPanel(null)}>
-            ×
-          </button>
-        </div>
-        <div className="d-sheet-body" data-lf-access-sheet-body="true" data-lf-panel-view="mcp">
-          {accessNode}
-        </div>
-      </div>
-    </div>
-  ) : null;
-
   // ── Onboarding (first run, not joined): one card, three choices, D ground ──────────────────
   if (onboarding) {
     return (
@@ -1593,7 +1588,6 @@ export function LocalApp({
             onJoin={() => setPanel("join")}
           />
         </main>
-        {accessSheet}
         {panel !== null && panel !== "mcp" && (
           <DGroupPanel
             view={panel}
@@ -1639,7 +1633,135 @@ export function LocalApp({
             : C.groupUnavailable
           : C.groupPending(groupName);
 
-  const auxTab = route.kind === "machine" && (route.tab === "tools" || route.tab === "machine") ? route.tab : null;
+  // ── Inline pages (AI 工作台 stays the ops + stage composition) ─────────────────────────────
+  const pendingLocal = selected.remote ? 0 : pendingApprovals.length;
+  const machineTabs: DPageTabRow = {
+    label: tr("本机页面", "This machine pages"),
+    active: route.kind === "machine" ? route.tab : "tools",
+    items: [
+      { key: "tools", label: tr("工具", "Tools") },
+      { key: "machine", label: tr("机器", "Machine") }
+    ],
+    onSelect: (key) => goMachine(key === "machine" ? "machine" : "tools", effectiveMachine.key)
+  };
+  const groupTabs: DPageTabRow = {
+    label: tr("群组页面", "Group pages"),
+    active: route.kind === "fleet" ? route.page : "overview",
+    items: [
+      { key: "overview", label: tr("总览", "Overview") },
+      { key: "machines", label: tr("机器", "Machines"), count: status?.members.length },
+      { key: "activity", label: tr("活动", "Activity") }
+    ],
+    onSelect: (key) => goFleet(key === "machines" ? "machines" : key === "activity" ? "activity" : "overview")
+  };
+  const machinePageCommon = {
+    device,
+    deviceOnline: selected.online,
+    grant,
+    remote: effectiveMachine.remote,
+    onBack: goWorkbench,
+    onAccess: goAccess
+  };
+  const machinePage =
+    route.kind === "machine" && (route.tab === "tools" || route.tab === "machine") ? (
+      <DPageShell
+        page="machine"
+        eyebrow={`${tr("本机", "This machine")} · ${effectiveMachine.name}`}
+        title={tr("本机", "This machine")}
+        description={tr(
+          "管理这台机器向 AI 提供的工具、插件与长期记忆。手动操作请回工作台：无任务用本机会话，有任务用「本机工具」。",
+          "Manage the tools, plugins and long-term memory this machine offers to AI. For manual work, go back to the workbench: local sessions without a task, Local tools with one."
+        )}
+        pendingCount={pendingLocal}
+        onPending={goWorkbench}
+        onBack={goWorkbench}
+        tabs={machineTabs}
+      >
+        {route.tab === "tools" ? (
+          <DMachineToolsPage {...machinePageCommon} />
+        ) : (
+          <DMachineSystemPage
+            {...machinePageCommon}
+            version={effectiveMachine.version}
+            snapshotVersion={snapshot?.version ?? null}
+            joined={hasGroup}
+            groupName={groupName}
+            onGroup={hasGroup ? () => goFleet("overview") : undefined}
+          />
+        )}
+      </DPageShell>
+    ) : null;
+
+  const groupMemberCount = status?.members.length ?? null;
+  const groupDesc =
+    groupMemberCount !== null
+      ? tr(
+          `${groupMemberCount} 台机器通过你的私有网络直连。群组页面只读观察；暂停、接管、确认与结束任务只在任务所在机器的本机页面操作。`,
+          `${groupMemberCount} machine${groupMemberCount === 1 ? "" : "s"} connected directly over your private network. Group pages are read-only: pause, takeover, approval and ending a task happen only on the task machine's local page.`
+        )
+      : tr(
+          "群组页面只读观察；暂停、接管、确认与结束任务只在任务所在机器的本机页面操作。",
+          "Group pages are read-only: pause, takeover, approval and ending a task happen only on the task machine's local page."
+        );
+  const groupPage =
+    route.kind === "fleet" && hasGroup ? (
+      <DPageShell
+        page="group"
+        eyebrow={`${tr("群组", "Group")} · ${groupName ?? "group"}`}
+        title={tr("群组", "Group")}
+        description={groupDesc}
+        pendingCount={pendingLocal}
+        onPending={goWorkbench}
+        onBack={goWorkbench}
+        actions={
+          <button type="button" className="d-page-ghost" data-lf-page-group-manage="true" onClick={() => openPanel("group")}>
+            {tr("群组管理", "Group management")}
+          </button>
+        }
+        tabs={groupTabs}
+      >
+        <div className="d-group-page" data-lf-fleet="true" data-lf-fleet-page={route.page}>
+          {status === null ? (
+            <p className="d-muted" role="status">{C.readingGroup}</p>
+          ) : route.page === "overview" ? (
+            <DFleetOverview {...fleetProps} />
+          ) : route.page === "machines" ? (
+            <DFleetMachines {...fleetProps} />
+          ) : (
+            <DFleetActivity {...fleetProps} />
+          )}
+        </div>
+      </DPageShell>
+    ) : null;
+
+  const accessPage =
+    route.kind === "access" ? (
+      <DPageShell
+        page="access"
+        eyebrow={tr("本机 · 页面设置", "This machine · page settings")}
+        title={tr("接入与策略", "Access & policy")}
+        description={tr(
+          "AI 客户端如何连接这台机器，以及哪些操作需要你确认。这些设置只在本机页面生效；AI 无法读取或更改。",
+          "How AI clients connect to this machine and which actions need your confirmation. These settings apply only on this machine's local page; AI cannot read or change them."
+        )}
+        pendingCount={pendingLocal}
+        onPending={goWorkbench}
+        onBack={goWorkbench}
+      >
+        {accessNode}
+      </DPageShell>
+    ) : null;
+
+  const navActive: "workbench" | "machine" | "group" | "access" =
+    route.kind === "access"
+      ? "access"
+      : route.kind === "fleet" && hasGroup
+        ? "group"
+        : route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")
+          ? "machine"
+          : "workbench";
+  const pageContent = machinePage ?? groupPage ?? accessPage ?? undefined;
+
   const wbProps: DWorkbenchProps = {
     machineName: contextMachine.name,
     machineOptions: machineOptions.map((option) => ({
@@ -1722,7 +1844,13 @@ export function LocalApp({
     loadRunRecord: selected.remote ? null : loadRunRecord,
     opsOpen,
     onToggleOps: () => setOpsOpen((open) => !open),
-    onRailHome
+    onRailHome: goWorkbench,
+    navActive,
+    onNavWorkbench: goWorkbench,
+    onNavMachine,
+    onNavGroup: onOpenGroup,
+    onNavAccess: goAccess,
+    pageContent
   };
 
   return (
@@ -1798,111 +1926,10 @@ export function LocalApp({
         );
       })()}
 
-      {auxTab !== null && (
-        <div className="d-sheet-backdrop" data-lf-aux-sheet={auxTab} role="presentation" onClick={(event) => { if (event.target === event.currentTarget) goTab("terminal"); }}>
-          <div className="d-sheet" role="dialog" aria-modal="true" aria-label={auxTab === "tools" ? C.toolsLabel : C.machineLabel}>
-            <div className="d-sheet-head">
-              <div className="d-sheet-title">
-                <span>{auxTab === "tools" ? C.toolsLabel : C.machineLabel}</span>
-                <span className="tag">{auxTab === "tools" ? "MCP" : C.localLabel}</span>
-              </div>
-              <button type="button" className="d-sheet-close" data-lf-aux-close="true" aria-label={C.closeLabel} onClick={() => goTab("terminal")}>×</button>
-            </div>
-            <div className="d-sheet-body legacy-embed">
-              {auxTab === "tools" ? (
-                <ToolsTab
-                  device={device}
-                  deviceOnline={selected.online}
-                  grant={grant}
-                  tool={openTool}
-                  onTool={setOpenTool}
-                  onMachine={() => goTab("machine")}
-                  onBrowser={() => {
-                    setScreenView("browser");
-                    if (taskForPage !== null) {
-                      setFollow(false);
-                      setLockedWindow("browser");
-                    }
-                    goTab("screen");
-                  }}
-                />
-              ) : (
-                <SystemPage
-                  grant={grant}
-                  device={device}
-                  deviceOnline={selected.online}
-                  consoleStartedAt={null}
-                  consoleHealth={null}
-                  fleet={machineOptions.map((option) => ({ version: option.version }))}
-                  vitals={[]}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {route.kind === "fleet" && hasGroup && (
-        <div
-          className="d-sheet-backdrop"
-          data-lf-fleet-sheet="true"
-          role="presentation"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch");
-          }}
-        >
-          <div className="d-sheet d-fleet-sheet" role="dialog" aria-modal="true" aria-label={`Fleet · ${fleetPageZh[route.page]}`}>
-            <div className="d-sheet-head">
-              <div className="d-sheet-title">
-                <span>Fleet · {fleetPageZh[route.page]}</span>
-                <span className="tag">{route.page === "access" ? C.localEditable : C.readOnlyShort}</span>
-              </div>
-              <div className="d-fleet-nav">
-                {(["overview", "machines", "activity", "access"] as const).map((page) => (
-                  <button
-                    key={page}
-                    type="button"
-                    className={"chip" + (route.page === page ? " on" : "")}
-                    data-lf-fleet-nav={page}
-                    aria-current={route.page === page ? "page" : undefined}
-                    onClick={() => goFleet(page)}
-                  >
-                    {fleetPageZh[page]}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="d-sheet-close"
-                data-lf-fleet-close="true"
-                aria-label={C.closeFleet}
-                onClick={() => go({ kind: "machine", machine: activeMachineKey, tab: "terminal" }, "switch")}
-              >
-                ×
-              </button>
-            </div>
-            <div className="d-sheet-body" data-lf-fleet="true" data-lf-fleet-page={route.page}>
-              {status === null ? (
-                <p className="d-muted" role="status">{C.readingGroup}</p>
-              ) : route.page === "access" ? (
-                accessNode
-              ) : route.page === "overview" ? (
-                <DFleetOverview {...fleetProps} />
-              ) : route.page === "machines" ? (
-                <DFleetMachines {...fleetProps} />
-              ) : (
-                <DFleetActivity {...fleetProps} />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       {refreshing && (
         <p className="sr-only" role="status">{C.checkingGroup}</p>
       )}
 
-      {accessSheet}
       {panel !== null && panel !== "mcp" && (
         <DGroupPanel
           view={panel}
