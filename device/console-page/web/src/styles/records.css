@@ -17,6 +17,29 @@
   font-weight: var(--fw-medium);
 }
 
+/* Records pages are vertical work planes. A host that gives them a height (the desktop window
+   `.lf-win-body`, the local tools sheet `.d-local-tools-body`, the D app shell) gets a page that
+   fills it: the heading and toolbar stay in place, the workarea takes the remaining height and each
+   pane owns its scroll. A host without a height (legacy panel or tab, auto-height content) resolves
+   `height: 100%` to auto, so the page grows with its content exactly as before. */
+.files-page.records-workspace,
+.runs-page.records-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  flex: 1 1 auto;
+  container-type: inline-size;
+}
+
+.files-page.records-workspace > .page-head,
+.runs-page.records-workspace > .page-head {
+  flex: none;
+  margin: 0;
+}
+
 .files-page .files-workarea,
 .runs-page .runs-workarea,
 .memory-panel .memory-workarea {
@@ -30,29 +53,51 @@
   border-radius: var(--radius);
 }
 
-.files-page .files-workarea {
-  grid-template-columns: minmax(15rem, 0.85fr) minmax(0, 1.65fr);
+.files-page .files-workarea,
+.runs-page .runs-workarea {
+  flex: 1 1 auto;
+  min-height: 30rem;
+  grid-template-rows: minmax(0, 1fr);
 }
 
+.files-page .files-workarea {
+  grid-template-columns: minmax(17rem, 0.8fr) minmax(0, 1.6fr);
+}
+
+.runs-page .runs-workarea {
+  grid-template-columns: minmax(17rem, 0.9fr) minmax(0, 1.5fr);
+}
+
+/* ---- Files: folder list + workspace ------------------------------------------------ */
+
 .files-page .files-browser {
-  display: grid;
-  align-content: start;
-  gap: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
   min-width: 0;
-  padding: var(--sp-4);
+  min-height: 0;
+  padding: var(--sp-3);
+  overflow: auto;
   border: 0;
   border-right: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .files-page .files-list-head,
 .files-page .files-file-heading,
 .files-page .files-add {
   display: grid;
-  gap: var(--sp-2);
+  gap: var(--sp-1-5);
   min-width: 0;
   margin: 0;
+}
+
+.files-page .files-list-head,
+.files-page .files-add {
+  flex: none;
 }
 
 .files-page .files-list-head h3,
@@ -71,43 +116,117 @@
 
 .files-page .files-filter input {
   width: 100%;
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
 }
 
 .files-page .files-summary {
-  gap: var(--sp-2);
+  flex: none;
+  gap: var(--sp-1);
+}
+
+.files-page .files-summary .hint,
+.files-page .files-browser > .hint,
+.files-page .files-viewer .hint,
+.files-page .files-diff .hint,
+.files-page .files-filter-empty .hint {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
 }
 
 .files-page .files-list {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 30rem;
-  margin: 0 calc(-1 * var(--sp-4));
+  margin: 0 calc(-1 * var(--sp-3));
+  padding: 0;
   overflow: auto;
-  border-inline: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .files-page .files-list .files-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4);
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--sp-2);
+  row-gap: var(--sp-0-5);
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: var(--sp-1-5) var(--sp-3);
+  background: transparent;
+  transition: background var(--dur-interaction) var(--ease);
+}
+
+.files-page .files-list .files-row.files-other {
+  grid-template-columns: 1rem minmax(0, 1fr) auto auto;
+}
+
+.files-page .files-list .files-row:hover {
+  background: var(--row-hover);
+}
+
+.files-page .files-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 1rem;
+  height: 1.25rem;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 1;
+  user-select: none;
+}
+
+.files-page .files-directory .files-glyph,
+.files-page .files-up .files-glyph {
+  color: var(--ink-muted);
 }
 
 .files-page .files-list .files-name {
-  min-height: 32px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: 0;
+  color: var(--ink);
   font-size: var(--fs-md);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-body);
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
-.files-page .files-row:has([aria-pressed="true"]) {
+.files-page .files-list .files-directory .files-name,
+.files-page .files-list .files-up .files-name {
+  font-weight: var(--fw-medium);
+}
+
+.files-page .files-list .files-up .files-name,
+.files-page .files-list .files-other .files-name {
+  color: var(--ink-muted);
+}
+
+.files-page .files-list button.files-name:hover {
+  color: var(--accent);
+}
+
+.files-page .files-list .files-row:has([aria-pressed="true"]) {
   background: var(--accent-soft);
   box-shadow: inset 3px 0 var(--accent);
 }
 
-.files-page .files-row:has([aria-pressed="true"]) .files-name:hover {
+.files-page .files-list .files-row:has([aria-pressed="true"]) .files-name:hover {
   color: var(--accent-on-soft);
 }
 
-.files-page .files-row:has([aria-pressed="true"]) :is(.files-kind, .files-size) {
+.files-page .files-row:has([aria-pressed="true"]) :is(.files-kind, .files-size, .files-glyph) {
   color: var(--ink-faint);
 }
 
@@ -124,22 +243,56 @@
   font-weight: var(--fw-regular);
 }
 
+/* The glyph and the folder slash already say folder or file; the kind stays in the DOM for
+   assistive technology but stops repeating "directory"/"file" in a 17–22rem pane. `other` keeps
+   its visible kind because nothing else says the console cannot open it. */
+.files-page .files-row:is(.files-directory, .files-file, .files-up) .files-kind {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 .files-page .files-size {
   color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.files-page .files-filter-empty {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
 }
 
 .files-page .files-add {
+  margin-top: auto;
   padding-top: var(--sp-3);
   border-top: 1px solid var(--line);
+  gap: var(--sp-2);
 }
 
 .files-page .files-add h3 {
-  font-size: var(--fs-md);
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
 }
 
 .files-page .files-tools {
   display: grid;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
 }
 
 .files-page .files-new,
@@ -150,15 +303,101 @@
   max-width: 100%;
 }
 
+.files-page .files-new {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.files-page .files-new > label {
+  padding-left: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+}
+
+.files-page .files-new-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .files-page .files-new-row input {
-  flex: 1;
+  flex: 1 1 auto;
   width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.files-page .files-new-row button {
+  flex: none;
+}
+
+.files-page .files-upload {
+  display: grid;
+  gap: var(--sp-1);
+  justify-items: stretch;
+}
+
+.files-page .files-new-row button.mini,
+.files-page .files-viewer .actions button.mini,
+.files-page .files-filter-empty button,
+.files-page .files-actions button {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+}
+
+/* Fallback sizing only: the embedded hosts' toolbar rules in local/d.css are more specific or
+   later in the cascade and own the compact 28px action bar in a window or the tools sheet. */
+.files-page .page-actions button,
+.runs-page .page-actions button {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+}
+
+.files-page .page-actions select,
+.runs-page .page-actions select {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.files-page .files-actions {
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.files-page .files-actions .files-root {
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+
+.files-page .files-actions select {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.files-page .upload-control {
+  width: 100%;
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2-5);
+  font-size: var(--fs-sm);
 }
 
 .files-page .files-bar {
+  flex: none;
   margin: 0;
-  padding: 0 0 var(--sp-2);
+  padding: 0 0 var(--sp-1-5);
   border: 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .files-page .files-bar .files-crumbs,
@@ -168,17 +407,46 @@
   overflow-wrap: anywhere;
 }
 
+.files-page .files-bar .files-crumbs {
+  flex: 1;
+  min-width: 0;
+  gap: var(--sp-1);
+  padding: 0;
+  border: 0;
+}
+
+.files-page .files-crumb {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-sm);
+}
+
+.files-page .files-crumb-current {
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-sm);
+}
+
 .files-page .files-editor-area {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: var(--sp-3);
   min-width: 0;
-  padding: var(--sp-5);
+  min-height: 0;
+  padding: var(--sp-4);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .files-page .files-viewer {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
   min-width: 0;
-  gap: var(--sp-3);
+  min-height: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -186,34 +454,67 @@
 }
 
 .files-page .files-viewer > header {
+  flex: none;
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: var(--sp-3);
-  padding-bottom: var(--sp-3);
+  gap: var(--sp-2) var(--sp-3);
+  padding-bottom: var(--sp-2);
   border-bottom: 1px solid var(--line);
 }
 
 .files-page .files-file-heading {
   flex: 1 1 12rem;
+  gap: var(--sp-1);
+}
+
+.files-page .files-file-heading .mono {
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semi);
 }
 
 .files-page .files-file-heading .hint {
   margin: 0;
 }
 
+.files-page .files-viewer .actions {
+  flex: none;
+  gap: var(--sp-2);
+}
+
+.files-page .files-viewer > label {
+  flex: none;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
 .files-page .files-editor {
-  min-height: 26rem;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 18rem;
   max-width: 100%;
   margin: 0;
+  padding: var(--sp-2-5) var(--sp-3);
   border-radius: var(--radius-xs);
+  font-size: var(--fs-sm);
   line-height: 1.6;
+  resize: vertical;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.files-page .files-viewer > .hint {
+  flex: none;
+  margin: 0;
 }
 
 .files-page .files-diff {
   display: grid;
   align-content: start;
-  gap: var(--sp-3);
+  flex: none;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
@@ -229,7 +530,7 @@
 .files-page .files-diff-status {
   margin: 0;
   color: var(--muted);
-  font-size: var(--fs-base);
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 
@@ -243,7 +544,7 @@
   display: block;
   min-width: 0;
   max-width: 100%;
-  max-height: 24rem;
+  max-height: 20rem;
   margin: 0;
   padding: var(--sp-3);
   overflow: auto;
@@ -251,7 +552,7 @@
   background: var(--term-canvas);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: var(--fs-base);
+  font-size: var(--fs-sm);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -260,7 +561,33 @@
 }
 
 .files-page .files-unselected,
-.runs-page .runs-unselected,
+.runs-page .runs-unselected {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: 26rem;
+  padding: var(--sp-4);
+  color: var(--ink);
+  text-align: center;
+}
+
+.files-page .files-unselected .hint,
+.runs-page .runs-unselected .hint {
+  max-width: 40ch;
+  margin: 0;
+}
+
+.files-page .files-unselected .records-empty-mark,
+.runs-page .runs-unselected .records-empty-mark,
+.runs-history-empty .records-empty-mark {
+  flex: none;
+  margin-bottom: var(--sp-1);
+}
+
 .memory-panel .memory-unselected {
   display: grid;
   align-content: center;
@@ -272,12 +599,6 @@
   color: var(--ink);
 }
 
-.files-page .files-unselected {
-  padding: 0;
-}
-
-.files-page .files-unselected .hint,
-.runs-page .runs-unselected .hint,
 .memory-panel .memory-unselected .hint {
   max-width: 40ch;
   margin: 0;
@@ -295,27 +616,60 @@
   font-size: var(--fs-lg);
 }
 
-.runs-page .runs-workarea {
-  grid-template-columns: minmax(16rem, 0.95fr) minmax(0, 1.4fr);
-}
+/* ---- Runs: compact history scanner + record detail --------------------------------- */
 
 .runs-page .runs-history-pane {
-  display: grid;
-  align-content: start;
-  gap: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
   min-width: 0;
-  padding: var(--sp-4);
+  min-height: 0;
+  padding: var(--sp-3) var(--sp-4);
+  overflow: auto;
   border-right: 1px solid var(--line);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.runs-page .runs-history-pane > h3 {
+  flex: none;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semi);
+}
+
+.runs-page .runs-history-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: 16rem;
+  padding: var(--sp-4);
+  text-align: center;
+}
+
+.runs-page .runs-history-empty .hint {
+  max-width: 40ch;
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
 }
 
 .runs-page .runs-history {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 42rem;
-  overflow: auto;
   margin-inline: calc(-1 * var(--sp-4));
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 0;
   border-top: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .runs-page .runs-history table,
@@ -329,52 +683,26 @@
   display: none;
 }
 
+/* One compact row: the command is one ellipsised mono line; Exit, Duration, Started and the stream
+   bytes follow as label + value pairs that wrap as whole facts. The five cells and every
+   `.runs-fact-label` stay in the DOM (tests and screen readers count them); only the geometry
+   changes. A row measures roughly 75–93 px at a 300–420 px pane instead of the old ~175 px stack. */
 .runs-page .runs-history tr {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-2) var(--sp-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-0-5) var(--sp-3);
   min-width: 0;
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-0-5) var(--sp-4);
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
+  transition: background var(--dur-interaction) var(--ease);
 }
 
-.runs-page .runs-history td {
-  display: grid;
-  align-content: start;
-  gap: 0;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.runs-page .runs-history .runs-command-cell,
-.runs-page .runs-history td:nth-child(4),
-.runs-page .runs-history td:nth-child(5) {
-  grid-column: 1 / -1;
-}
-
-.runs-page .runs-history .runs-command-cell {
-  padding: 0 0 var(--sp-1);
-  border: 0;
-}
-
-.runs-page .runs-history .runs-open {
-  display: block;
-  width: 100%;
-  min-height: 32px;
-  padding: 0;
-  color: var(--ink);
-  font-size: var(--fs-md);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-body);
-}
-
-.runs-page .runs-history .runs-open:hover {
-  color: var(--accent);
+.runs-page .runs-history tr:hover {
+  background: var(--row-hover);
 }
 
 .runs-page .runs-history .runs-row-active {
@@ -382,45 +710,158 @@
   box-shadow: inset 3px 0 var(--accent);
 }
 
+.runs-page .runs-history td {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.runs-page .runs-history .runs-command-cell {
+  flex: 1 0 100%;
+  padding: 0;
+  border: 0;
+}
+
+.runs-page .runs-history .runs-open {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  line-height: var(--control-h);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-page .runs-history .runs-open:hover {
+  color: var(--accent);
+}
+
 .runs-page .runs-history .runs-row-active .runs-open:hover {
   color: var(--accent-on-soft);
 }
 
+.runs-page .runs-history td.runs-fact {
+  display: inline-flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-1);
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.runs-page .runs-history td.runs-fact > :last-child {
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
 .runs-page .runs-fact-label {
-  display: block;
-  margin-bottom: var(--sp-0-5);
+  display: inline;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.runs-page .runs-history td .chip {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.runs-page .runs-history td .chip-ok {
+  color: var(--ok);
+}
+
+.runs-page .runs-history td .chip-bad {
+  color: var(--error);
+}
+
+.runs-page .runs-history td .chip-warn {
+  color: var(--warn);
+}
+
+.runs-page .runs-history .runs-started {
+  white-space: nowrap;
+}
+
+.runs-page .runs-history .runs-started .timeline-time {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-page .runs-history .runs-started .hint {
   color: var(--ink-muted);
   font-size: var(--fs-sm);
 }
 
-.runs-page .runs-history td > :last-child,
-.runs-page .runs-started {
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.runs-page .runs-history .runs-duration {
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-page .runs-row-active .runs-fact-label,
+.runs-page .runs-row-active .runs-started .hint {
+  color: var(--ink-faint);
 }
 
 .runs-page .runs-detail {
-  display: grid;
-  align-content: start;
-  gap: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
   min-width: 0;
-  padding: var(--sp-5);
+  min-height: 0;
+  padding: var(--sp-4);
+  overflow: auto;
+  container-type: inline-size;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
-.runs-page .runs-detail > header,
-.runs-page .runs-record-heading,
-.runs-page .runs-retention {
+.runs-page .runs-detail > header {
+  flex: none;
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: var(--sp-2) var(--sp-3);
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--line);
 }
 
 .runs-page .runs-record-heading {
   display: grid;
-  flex: 1 1 12rem;
+  flex: 1 1 10rem;
+  gap: var(--sp-1);
   min-width: 0;
+}
+
+.runs-page .runs-record-heading h3 {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semi);
+  line-height: var(--lh-section);
 }
 
 .runs-page .runs-record-heading .mono {
@@ -429,47 +870,230 @@
   font-weight: var(--fw-regular);
 }
 
+.runs-page .runs-detail > header .actions {
+  flex: none;
+  gap: var(--sp-2);
+}
+
+.runs-page .runs-detail > header .actions button {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2-5);
+  font-size: var(--fs-sm);
+}
+
 .runs-page .runs-detail .facts {
   display: grid;
+  flex: none;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-4);
+  gap: var(--sp-3) var(--sp-4);
   margin: 0;
+}
+
+/* Narrower than the two-column measure, the six facts read as one column. This is the detail
+   pane's own width, so it holds in a narrow window as well as a phone-width page. */
+@container (max-width: 360px) {
+  .runs-page .runs-detail .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .runs-page .runs-detail .facts > div {
   display: grid;
   align-content: start;
-  gap: var(--sp-1);
+  gap: var(--sp-0-5);
   min-width: 0;
-  padding: 0 0 var(--sp-3);
+  padding: 0 0 var(--sp-2);
   border-bottom: 1px solid var(--line);
 }
 
-.runs-page .runs-detail .facts dd {
-  text-align: left;
+.runs-page .runs-detail .facts dt {
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
 }
 
-.runs-page .runs-detail .facts dd,
-.runs-page .runs-record-heading .mono,
-.runs-page .runs-detail-command p,
-.runs-page .runs-detail .facts time {
+.runs-page .runs-detail .facts dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-body);
+  text-align: left;
   overflow-wrap: anywhere;
 }
 
-.runs-page .runs-retention {
+.runs-page .runs-detail .facts dd .hint {
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+}
+
+.runs-page .runs-detail .facts > div:nth-child(n+4) dd {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-page .runs-detail .facts dd.chip {
+  display: inline-flex;
+  align-self: start;
+  justify-self: start;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semi);
+  line-height: var(--lh-body);
+  white-space: normal;
+}
+
+.runs-page .runs-detail .facts dd.chip-ok {
+  color: var(--ok);
+}
+
+.runs-page .runs-detail .facts dd.chip-bad {
+  color: var(--error);
+}
+
+.runs-page .runs-detail .facts dd.chip-warn {
+  color: var(--warn);
+}
+
+.runs-page .runs-detail .facts time {
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-page .runs-status {
+  flex: none;
   display: grid;
-  padding-top: var(--sp-4);
+  justify-items: start;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+
+.runs-page .runs-status h3 {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semi);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.runs-page .runs-status p {
+  margin: 0;
+  max-width: none;
+}
+
+.runs-page .runs-status .chip {
+  min-height: 0;
+  padding: var(--sp-0-5) var(--sp-2);
+  font-size: var(--fs-sm);
+  white-space: normal;
+}
+
+.runs-page .runs-status .chip-ok {
+  color: var(--ok);
+}
+
+.runs-page .runs-status .chip-bad {
+  color: var(--error);
+}
+
+.runs-page .runs-status .chip-warn {
+  color: var(--warn);
+}
+
+.runs-page .runs-status-exit {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-page .runs-detail-command {
+  flex: none;
+  display: grid;
+  gap: var(--sp-1-5);
+  min-width: 0;
+}
+
+.runs-page .runs-detail-command h3 {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semi);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.runs-page .runs-detail-command p {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  max-width: 100%;
+  background: var(--surface-recessed);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.runs-page .runs-detail-command-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.runs-page .runs-detail-command-more .hint {
+  margin: 0;
+  max-width: none;
+  font-size: var(--fs-sm);
+}
+
+.runs-page .runs-detail-command-more button {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2-5);
+  font-size: var(--fs-sm);
+}
+
+.runs-page .runs-retention {
+  flex: none;
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
   border-top: 1px solid var(--line);
 }
 
 .runs-page .runs-retention h3 {
   margin: 0;
   font-size: var(--fs-md);
+  font-weight: var(--fw-semi);
 }
 
 .runs-page .runs-retention .hint {
   margin: 0;
+  max-width: var(--measure);
+  font-size: var(--fs-sm);
 }
+
+.runs-page .runs-retention .btn {
+  justify-self: start;
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-sm);
+}
+
+/* ---- Memory (unchanged); its own columns and list caps live below ------------------ */
 
 .memory-panel .memory-search {
   align-items: flex-end;
@@ -644,6 +1268,8 @@
   margin: 0;
 }
 
+/* ---- Tools: Run a command (the exec form lives outside the history page) ----------- */
+
 .runs-exec .runs-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(9rem, 0.35fr);
@@ -696,11 +1322,43 @@
   outline-offset: -2px;
 }
 
+/* Height-constrained hosts: the D app shell, a window body and the local tools sheet give the
+   records page a definite height. Lift the legacy list caps so the folder list / run history
+   fills the pane, let the panes shrink to whatever height is available, and let the empty states
+   fill their pane instead of keeping the legacy 26rem floor. */
+:is(.app, .lf-win-body, .d-local-tools-body) .files-page .files-workarea,
+:is(.app, .lf-win-body, .d-local-tools-body) .runs-page .runs-workarea {
+  min-height: 0;
+}
+
+:is(.app, .lf-win-body, .d-local-tools-body) .files-page .files-list,
+:is(.app, .lf-win-body, .d-local-tools-body) .runs-page .runs-history {
+  max-height: none;
+}
+
+:is(.app, .lf-win-body, .d-local-tools-body) .files-page .files-unselected,
+:is(.app, .lf-win-body, .d-local-tools-body) .runs-page .runs-unselected {
+  min-height: 0;
+}
+
+/* A narrow host — a free-resized desktop window or a narrow sheet — stacks the two panes and
+   splits the available height between them, so each pane keeps its own scroll and nothing is
+   squeezed below its minimum column width. Viewport media rules below still take over for a
+   narrow viewport (there the page itself scrolls as one column). */
+@container (max-width: 620px) {
+  .files-page .files-workarea,
+  .runs-page .runs-workarea {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 899px) {
   .files-page .files-workarea,
   .runs-page .runs-workarea,
   .memory-panel .memory-workarea {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
     min-height: 0;
   }
 
@@ -716,6 +1374,35 @@
   .memory-panel .memory-list {
     max-height: 24rem;
   }
+
+  /* Narrow host: the panes stack in one flow and the records page scrolls as one column inside
+     its own box (the same reading order as the legacy narrow page), rather than squeezing both
+     panes into halves of the available height. The lists keep their 24rem cap and the page is
+     the scroller; the host never has to scroll for it. */
+  :is(.app, .lf-win-body, .d-local-tools-body) .files-page.records-workspace,
+  :is(.app, .lf-win-body, .d-local-tools-body) .runs-page.records-workspace {
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  :is(.app, .lf-win-body, .d-local-tools-body) .files-page .files-workarea,
+  :is(.app, .lf-win-body, .d-local-tools-body) .runs-page .runs-workarea {
+    flex: none;
+    grid-template-rows: none;
+    min-height: 0;
+  }
+
+  :is(.app, .lf-win-body, .d-local-tools-body) .files-page .files-list,
+  :is(.app, .lf-win-body, .d-local-tools-body) .runs-page .runs-history {
+    max-height: 24rem;
+  }
+
+  :is(.app, .lf-win-body, .d-local-tools-body) .files-page .files-unselected,
+  :is(.app, .lf-win-body, .d-local-tools-body) .runs-page .runs-unselected {
+    min-height: 16rem;
+  }
 }
 
 @media (max-width: 639px) {
@@ -725,26 +1412,18 @@
   }
 
   .files-page .files-list .files-row {
-    grid-template-columns: minmax(0, 1fr) auto;
     column-gap: var(--sp-2);
-    row-gap: 0;
-  }
-
-  .files-page .files-row .files-name {
-    grid-column: 1;
-    grid-row: 1 / 3;
-  }
-
-  .files-page .files-row .files-kind,
-  .files-page .files-row .files-size {
-    grid-column: 2;
-    text-align: right;
+    padding: var(--sp-2) var(--sp-3);
   }
 
   .files-page .files-list .files-name,
   .runs-page .runs-history .runs-open,
   .memory-panel .memory-open {
     min-height: 40px;
+  }
+
+  .runs-page .runs-history .runs-open {
+    line-height: 40px;
   }
 
   .files-page .files-editor-area,
@@ -763,13 +1442,27 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .runs-page .runs-history tr {
-    gap: var(--sp-2) var(--sp-3);
+  /* Phone tap targets: the same 40px floor app.css gives `main` controls, applied to the records
+     panes when they are embedded outside `main` (a desktop window or the local tools sheet). The
+     page-action toolbar belongs to the host's local/d.css rules and keeps its own compact size. */
+  .files-page .files-add button,
+  .files-page .files-filter-empty button,
+  .files-page .files-viewer .actions button,
+  .files-page .files-diff .actions button,
+  .runs-page .runs-detail button,
+  .runs-page .runs-retention .btn {
+    min-height: 40px;
   }
 
-  .runs-page .runs-row-active .runs-fact-label,
-  .runs-page .runs-row-active .runs-started .hint {
-    color: var(--ink-faint);
+  .files-page .files-new-row input,
+  .files-page .files-filter input,
+  .files-page .upload-control,
+  .files-page .files-bar .files-crumb {
+    min-height: 40px;
+  }
+
+  .runs-page .runs-history tr {
+    gap: var(--sp-0-5) var(--sp-2-5);
   }
 
   .runs-exec .runs-field input {

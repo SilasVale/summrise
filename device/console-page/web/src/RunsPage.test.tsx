@@ -217,6 +217,11 @@ describe("RunsPage", () => {
     render(<RunsPage grant={GRANT} />);
 
     expect(await screen.findByText(EMPTY_NOTE)).toBeInTheDocument();
+    // The empty state lives in the history pane, not only in the page description, so a compact
+    // embedded toolbar that hides the heading copy still leaves the reason on screen.
+    expect(
+      within(screen.getByRole("region", { name: "Recent runs" })).getByText(EMPTY_NOTE)
+    ).toBeInTheDocument();
     expect(EMPTY_NOTE).toContain("Tools → Run a command");
     // The empty state names the page that now makes a run, not a form this page no longer has.
     expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
@@ -592,9 +597,12 @@ describe("RunsPage", () => {
     expect(within(detail as HTMLElement).getByText("exit 0")).toBeInTheDocument();
     expect(within(detail as HTMLElement).getByText("1.5 s")).toBeInTheDocument();
     expect(within(detail as HTMLElement).getByText("docs")).toBeInTheDocument();
-    expect(
-      within(detail as HTMLElement).getByText(/^This is the record the history kept\./)
-    ).toBeInTheDocument();
+    const retained = within(detail as HTMLElement).getByText(/^This is the record the history kept\./);
+    expect(retained).toBeInTheDocument();
+    // Runs keeps metadata only; the live task Run window owns observed output, so the history
+    // must not claim that only a just-finished Tools run can show output.
+    expect(retained).toHaveTextContent("Runs keeps metadata only");
+    expect(retained).not.toHaveTextContent(/only for a run that has just finished/);
 
     fireEvent.click(within(detail as HTMLElement).getByRole("button", { name: "Close" }));
 

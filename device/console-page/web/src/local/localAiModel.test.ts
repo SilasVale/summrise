@@ -15,6 +15,7 @@ import {
   aiElapsedMs,
   aiFollowTarget,
   aiLiveStatus,
+  aiLocalToolOf,
   aiMergeOperator,
   aiMergeTaskList,
   aiMergeTaskRead,
@@ -326,13 +327,24 @@ describe("window mapping and follow/lock target", () => {
     expect(aiWindowOfTool("browser.click")).toBe("browser");
     expect(aiWindowOfTool("terminal.write")).toBe("terminal");
     expect(aiWindowOfTool("runs.exec")).toBe("runs");
-    expect(aiWindowOfTool("files.read")).toBe("files");
+    // Files, Screen and Runs history reads are local tools, never task windows.
+    expect(aiWindowOfTool("files.read")).toBeNull();
+    expect(aiWindowOfTool("screen.capture")).toBeNull();
+    expect(aiWindowOfTool("runs.list")).toBeNull();
+    expect(aiWindowOfTool("runs.get")).toBeNull();
     expect(aiWindowOfTool("host.restart")).toBeNull();
+    expect(aiLocalToolOf("files.write")).toBe("files");
+    expect(aiLocalToolOf("runs.get")).toBe("runs");
+    expect(aiLocalToolOf("screen.capture")).toBe("screen");
+    expect(aiLocalToolOf("terminal.write")).toBeNull();
     // No window is invented for a task that has not used one yet; only referenced windows open.
     expect(aiTaskWindows(task())).toEqual([]);
-    expect(aiTaskWindows(task({ calls: [call({ tool: "browser.open" }), call({ tool: "terminal.write" }), call({ tool: "files.read" })] }))).toEqual(["browser", "terminal", "files"]);
+    expect(aiTaskWindows(task({ calls: [call({ tool: "browser.open" }), call({ tool: "terminal.write" }), call({ tool: "files.read" }), call({ tool: "screen.capture" })] }))).toEqual(["browser", "terminal"]);
     expect(aiTaskWindows(task({ calls: [call({ tool: "runs.exec" })] }))).toEqual(["runs"]);
+    expect(aiTaskWindows(task({ calls: [call({ tool: "runs.list" }), call({ tool: "runs.get" })] }))).toEqual([]);
     expect(aiTaskWindows(task({ sessions: [{ sessionId: "s-term", kind: "terminal", tool: "terminal.write", state: "running", startedAtMs: 1_000 }] }))).toEqual(["terminal"]);
+    expect(aiTaskWindows(task({ sessions: [{ sessionId: "run:r-1", kind: "run", tool: "runs.exec", state: "open", startedAtMs: 1_000, target: "r-1" }] }))).toEqual(["runs"]);
+    expect(aiTaskWindows(task({ sessions: [{ sessionId: "files", kind: "files", tool: "files.read", state: "open", startedAtMs: 1_000 }] }))).toEqual([]);
   });
 
   it("follows the newest running/waiting call's window, falls back to the latest call, and locks", () => {
@@ -348,6 +360,10 @@ describe("window mapping and follow/lock target", () => {
     // No active call: the task's latest call decides.
     const done = task({ calls: [call({ trace: "a", tool: "files.read", rawState: "completed", startedAtMs: 1_000 }), call({ trace: "b", tool: "browser.open", rawState: "completed", startedAtMs: 2_000 })] });
     expect(aiFollowTarget(done)).toEqual({ window: "browser", trace: "b", locked: false });
+    // A Files call has no observable window: follow keeps the latest observable one, never a Files window.
+    const localLast = task({ calls: [call({ trace: "a", tool: "browser.open", rawState: "completed", startedAtMs: 1_000 }), call({ trace: "b", tool: "files.read", rawState: "running", startedAtMs: 2_000 })] });
+    expect(aiFollowTarget(localLast)).toEqual({ window: "browser", trace: "a", locked: false });
+    expect(aiFollowTarget(task({ calls: [call({ trace: "f", tool: "files.read", rawState: "running", startedAtMs: 1_000 })] }))).toBeNull();
     expect(aiFollowTarget(task({ calls: [] }))).toBeNull();
     expect(aiFollowTarget(null)).toBeNull();
   });

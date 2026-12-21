@@ -611,6 +611,7 @@ export function FilesPage({
             <ul className="files-list" aria-label="Folder entries">
               {up !== null && (
                 <li className="files-row files-up">
+                  <span className="files-glyph" aria-hidden="true">↑</span>
                   <button
                     type="button"
                     className="files-name"
@@ -626,6 +627,7 @@ export function FilesPage({
               )}
               {shown.map((entry) => (
                 <li className={"files-row files-" + entry.kind} key={entry.name}>
+                  <span className="files-glyph" aria-hidden="true">{KIND_GLYPH[entry.kind]}</span>
                   {entry.kind === "other" ? (
                     <span
                       className="files-name"
@@ -964,6 +966,10 @@ function displayFile(path: string): string {
 
 /// The order a directory is read in: folders, then files, then the entries with no opener.
 const KIND_ORDER: Record<Kind, number> = { directory: 0, file: 1, other: 2 };
+
+/// One monochrome marker per entry kind, before the name. The glyph is decorative (`aria-hidden`)
+/// so the row button's accessible name stays exactly the entry name, slash included for folders.
+const KIND_GLYPH: Record<Kind, string> = { directory: "▸", file: "▤", other: "·" };
 
 function entryOrder(left: Entry, right: Entry): number {
   return KIND_ORDER[left.kind] - KIND_ORDER[right.kind] || left.name.localeCompare(right.name);

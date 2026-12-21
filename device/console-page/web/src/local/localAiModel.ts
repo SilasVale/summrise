@@ -162,6 +162,8 @@ export type AiTaskSession = {
   tool: string;
   state: string;
   startedAtMs: number | null;
+  /** The object's own id (a browser target or run id) when the task projection carries it. */
+  target?: string | null;
 };
 
 export type AiCall = {
@@ -344,7 +346,8 @@ export function parseAiTask(value: unknown): AiTask | null {
         kind: aiClampText(entry.kind, 20),
         tool: aiClampText(entry.tool, 80),
         state: aiClampText(entry.state, 20),
-        startedAtMs: num(entry.started_at_ms)
+        startedAtMs: num(entry.started_at_ms),
+        target: aiClampText(entry.target, 160) || null
       });
     }
   }
@@ -701,18 +704,31 @@ export function aiCallTitle(tool: string, argsSummary?: unknown): string {
 
 // ── Window / destination mapping and follow target ───────────────────────────────────────────
 
-/** The window a tool acts in, when no explicit window was stamped. */
+/**
+ * The observable task window a tool acts in: Browser and Terminal sessions and a task-scoped Run
+ * execution. Files, Screen and Runs history reads are local tools and never create a task window.
+ */
 export function aiWindowOfTool(tool: string): AiWindowKind | null {
   const name = aiClampText(tool, 80);
   if (name.startsWith("browser.")) return "browser";
   if (name.startsWith("terminal.")) return "terminal";
+  if (name === "runs.exec" || name.startsWith("runs.exec.")) return "runs";
+  return null;
+}
+
+/** The local tool a call opens outside the task stage, if any. */
+export function aiLocalToolOf(tool: string): "files" | "runs" | "screen" | null {
+  const name = aiClampText(tool, 80);
   if (name.startsWith("files.")) return "files";
   if (name.startsWith("runs.")) return "runs";
   if (name.startsWith("screen.")) return "screen";
   return null;
 }
 
-/** Destination tab for a window kind (page.md §1.2). Files/Runs are destinations, not sessions. */
+/**
+ * Destination tab for a window kind (page.md §1.2). Browser maps to Screen; Files/Runs are local
+ * destinations, not task windows; a task Run is the task-scoped `runs` window.
+ */
 export function aiWindowTab(window: AiWindowKind): "screen" | "terminal" | "files" | "runs" {
   return window === "browser" || window === "screen" ? "screen" : window;
 }
@@ -731,27 +747,27 @@ export function aiWindowForTab(tab: string, screenView: "desktop" | "browser" = 
   return "browser";
 }
 
-const STEP_WINDOW_ORDER: readonly AiWindowKind[] = ["browser", "terminal", "files", "runs", "screen"];
+/** Task windows only; local Files, Runs history and Screen are never part of the task stage. */
+const TASK_WINDOW_ORDER: readonly AiWindowKind[] = ["browser", "terminal", "runs"];
 
 /**
- * The windows a task has actually referenced: only the windows named by its calls or sessions.
- * No window is invented for a task that has not used it yet; observation can add sessions later.
+ * The observable windows a task has actually referenced: its Browser/Terminal calls and sessions,
+ * and its own Run executions. Files, Screen and machine-level Runs history never appear here, and
+ * a runs.exec call is an execution the task asked for even before its run id is attributed.
  */
 export function aiTaskWindows(task: AiTask | null): AiWindowKind[] {
   if (task === null) return [];
   const found = new Set<AiWindowKind>();
   for (const call of aiOrderedCalls(task)) {
-    const window = call.window ?? aiWindowOfTool(call.tool);
+    const window = aiCallWindowOf(call);
     if (window !== null) found.add(window);
   }
   for (const session of task.sessions) {
-    if (session.kind === "browser" || session.kind === "terminal" || session.kind === "files" || session.kind === "screen") {
-      found.add(session.kind);
-    } else if (session.kind === "run" || session.kind === "runs") {
-      found.add("runs");
-    }
+    if (session.kind === "browser") found.add("browser");
+    else if (session.kind === "terminal") found.add("terminal");
+    else if (session.kind === "run" || session.kind === "runs") found.add("runs");
   }
-  return STEP_WINDOW_ORDER.filter((window) => found.has(window));
+  return TASK_WINDOW_ORDER.filter((window) => found.has(window));
 }
 
 /** Order a task's calls deterministically: started order, then arrival order. */
@@ -794,7 +810,9 @@ export function aiFollowTarget(task: AiTask | null, calls: readonly AiCall[] = t
 }
 
 export function aiCallWindowOf(call: AiCall): AiWindowKind | null {
-  return call.window ?? aiWindowOfTool(call.tool);
+  // The tool decides: a server-stamped `files`/`screen`/`runs` window on a read tool is a
+  // destination, not a task window, and runs.exec is the only run call that opens a task Run.
+  return aiWindowOfTool(call.tool);
 }
 
 /** The first window a task references (used when nothing is focused yet). */
@@ -803,7 +821,7 @@ export function aiDefaultWindow(task: AiTask | null): AiWindowKind {
   const calls = aiOrderedCalls(task);
   for (const call of calls) {
     const window = aiCallWindowOf(call);
-    if (window !== null && STEP_WINDOW_ORDER.includes(window)) return window;
+    if (window !== null && TASK_WINDOW_ORDER.includes(window)) return window;
   }
   return "browser";
 }
@@ -887,6 +905,17 @@ export type AiTaskView = {
   state: AiTaskState;
   paused: boolean;
 };
+
+/** The call the stage caption and follow treat as current: running, else waiting, else the last. */
+export function aiCurrentCallView(view: AiTaskView | null): AiCallView | null {
+  if (view === null) return null;
+  return (
+    view.cards.find((call) => call.state === "running") ??
+    view.cards.find((call) => call.state === "waiting") ??
+    view.cards[view.cards.length - 1] ??
+    null
+  );
+}
 
 export type AiTaskViewOptions = {
   nowMs?: number;
@@ -1410,7 +1439,8 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         kind: aiClampText(eventField(payload, raw, "kind"), 20),
         tool: aiClampText(eventField(payload, raw, "tool"), 80),
         state: sessionState === "closed" || sessionState === "ended" ? "closed" : "open",
-        startedAtMs: num(eventField(payload, raw, "started_at_ms")) ?? base.sessions.find((entry) => entry.sessionId === sessionId)?.startedAtMs ?? at
+        startedAtMs: num(eventField(payload, raw, "started_at_ms")) ?? base.sessions.find((entry) => entry.sessionId === sessionId)?.startedAtMs ?? at,
+        target: aiClampText(eventField(payload, raw, "target"), 160) || null
       };
       const sessions = base.sessions.some((entry) => entry.sessionId === sessionId)
         ? base.sessions.map((entry) => (entry.sessionId === sessionId ? session : entry))
@@ -1674,7 +1704,7 @@ export function aiPendingApprovals(state: AiState, taskId: string | null = null)
     .filter((approval): approval is AiApproval => approval !== undefined && approval.state === "pending" && (taskId === null || approval.taskId === null || approval.taskId === taskId));
 }
 
-/** The runtime window tab list for the stage (task mode): Browser/Terminal/Files (+Runs). */
+/** The task window tab list for the stage: Browser, Terminal and the task Run. */
 export function aiTaskWindowTabs(task: AiTask | null): { window: AiWindowKind; label: string; tab: string }[] {
   return aiTaskWindows(task).map((window) => ({
     window,
@@ -1683,11 +1713,7 @@ export function aiTaskWindowTabs(task: AiTask | null): { window: AiWindowKind; l
         ? AI_COPY.browserSession
         : window === "terminal"
           ? AI_COPY.terminalSession(1)
-          : window === "files"
-            ? AI_COPY.filesWindow
-            : window === "runs"
-              ? AI_COPY.runsWindow
-              : AI_COPY.screenWindow,
+          : AI_COPY.taskRunWindow,
     tab: aiWindowTab(window)
   }));
 }

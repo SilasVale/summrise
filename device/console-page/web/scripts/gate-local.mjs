@@ -66,6 +66,17 @@ const LAYOUT_TERM_TEXT = [
   '✓ built in 4.20s',
   '➜ ~/summrise-product '
 ].join('\n');
+// The task-scoped Run tail: observed for this task's own run, shown in the Run window; the Runs
+// page still keeps metadata only and says so.
+const LAYOUT_RUN_TAIL = [
+  '$ npm run build',
+  '> summrise@0.1.0 build',
+  '> vite build',
+  'vite v7.3.7 building for production...',
+  '✓ 42 modules transformed.',
+  'dist/index.html 1,731.63 kB │ gzip: 560.35 kB',
+  '✓ built in 4.20s'
+].join('\n');
 const AUTO_TEXT = ['$ echo ready', 'ready', '$ npm test', 'running 3 suites…'].join('\n');
 const REMOTE_TERM_TEXT = ['$ ssh workshop@10.0.0.12', '$ git status', 'On branch main', 'nothing to commit, working tree clean', '$ npm test'].join('\n');
 const PAGE_IMAGE = readFileSync(FIXTURE_PAGE);
@@ -498,9 +509,14 @@ function handle(state, req, res) {
     if (taskId === 'task-demo') {
       const now = Date.now();
       if (state.layout === true) {
-        // Multi-window layout leg: only the terminal observed; Files and Runs come from their
-        // local pages through the MCP door below.
+        // Layout leg: the task owns a Terminal session and one Run execution. The Run tail comes
+        // only from this task's observation stream; Files/Runs history come from the local tool
+        // sheet through the MCP door below, never from the task stage.
         res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-l3', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: LAYOUT_TERM_TEXT, lines: LAYOUT_TERM_TEXT.split('\n').length, bytes: LAYOUT_TERM_TEXT.length } })}\n\n`);
+        res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'run:run-layout-1', kind: 'run', tool: 'runs.exec', call: 'tr-l2', state: 'succeeded', seq: ++state.seq, at_ms: now, frame: { format: 'run', run_id: 'run-layout-1', run_state: 'succeeded', tail: LAYOUT_RUN_TAIL, lines: LAYOUT_RUN_TAIL.split('\n').length, bytes: LAYOUT_RUN_TAIL.length, truncated: false } })}\n\n`);
+      } else if (state.layout === 'local-only') {
+        // Local-only task: no observable session frames at all; the stage must stay honest and
+        // empty while the sidebar carries the Files/Runs calls.
       } else {
         res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', call: 'tr-1', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'image', mime: 'image/png', data: PAGE_B64, bytes: PAGE_IMAGE.length, width: 742, height: 488 } })}\n\n`);
         res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-4', state: 'waiting_approval', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: TERM_TEXT, lines: 9, bytes: TERM_TEXT.length } })}\n\n`);
@@ -517,16 +533,17 @@ function handle(state, req, res) {
     const body = state.lastBody ?? {};
     if (body.method === 'initialize') return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'summrise-device', version: RELEASE } } });
     if (body.method === 'tools/list') return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { tools: [] } });
-    if (state.layout === true && body.method === 'tools/call') {
-      // Only the multi-window layout leg opens the embedded Files/Runs pages; the other legs keep
-      // the empty generic answer so their request counts and refusal paths stay unchanged.
+    if ((state.layout === true || state.layout === 'local-only') && body.method === 'tools/call') {
+      // Only the layout leg opens the local Files/Runs tools and reads the task Run's record; the
+      // other legs keep the empty generic answer so their request counts and refusal paths stay
+      // unchanged.
       const name = body.params?.name;
       const args = body.params?.arguments ?? {};
       const text = (value) => reply(200, {
         jsonrpc: '2.0', id: body.id ?? null,
         result: { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] }
       });
-      const run = { id: 'run-layout-1', command: 'echo', args: ['layout-proof'], cwd: '.', exit_code: 0, timed_out: false, duration_ms: 42, started_at_ms: Date.now() - 60_000, stdout_bytes: 13, stderr_bytes: 0 };
+      const run = { id: 'run-layout-1', command: 'npm', args: ['run', 'build'], cwd: '/home/operator/project', exit_code: 0, timed_out: false, duration_ms: 42, started_at_ms: state.at - 6000, stdout_bytes: LAYOUT_RUN_TAIL.length, stderr_bytes: 0 };
       if (name === 'txn.begin') return text({ txn: 'txn-layout-1' });
       if (name === 'files.list') return text(args.root === 'shared' ? [] : [
         { name: 'notes.txt', kind: 'file', len: 12 },
@@ -855,6 +872,42 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assert(!/\/(login|auth|logout)(\b|\/)/.test(page.url()), 'no login route');
     const onboardingBox = await page.locator('[data-lf-onboarding]').boundingBox();
     assert(onboardingBox !== null && onboardingBox.width > 300, 'onboarding card is laid out');
+    const onboardGeometry = await page.evaluate(() => {
+      const main = document.querySelector('.d-onboarding-main');
+      const choices = [...document.querySelectorAll('.d-onboard-choice')].map((el) => {
+        const r = el.getBoundingClientRect();
+        const title = el.querySelector('.d-onboard-choice-title')?.getBoundingClientRect();
+        const note = el.querySelector('.d-onboard-choice-note')?.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return {
+          x: r.x, y: r.y, w: r.width, h: r.height,
+          titleTop: title?.top ?? 0, titleBottom: title?.bottom ?? 0,
+          noteTop: note?.top ?? 0, noteBottom: note?.bottom ?? 0, noteRight: note?.right ?? 0,
+          paddingTop: parseFloat(cs.paddingTop), paddingLeft: parseFloat(cs.paddingLeft),
+          borderTop: parseFloat(cs.borderTopWidth)
+        };
+      });
+      return {
+        mainBg: main ? getComputedStyle(main).backgroundColor : '',
+        choices,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: innerWidth
+      };
+    });
+    assertEqual(onboardGeometry.mainBg, 'rgba(0, 0, 0, 0)', 'onboarding main does not paint a white band');
+    assertEqual(onboardGeometry.choices.length, 3, 'three onboarding choice cards');
+    assert(onboardGeometry.scrollWidth <= onboardGeometry.innerWidth, `onboarding has no horizontal overflow: ${JSON.stringify(onboardGeometry)}`);
+    for (const [index, choice] of onboardGeometry.choices.entries()) {
+      assert(choice.paddingTop >= 12 && choice.paddingLeft >= 14, `onboarding choice ${index} keeps its card padding: ${JSON.stringify(choice)}`);
+      assert(choice.borderTop >= 1, `onboarding choice ${index} keeps its card border: ${JSON.stringify(choice)}`);
+      assert(choice.h >= 50, `onboarding choice ${index} is a full card, not a collapsed row: ${JSON.stringify(choice)}`);
+      assert(choice.titleBottom <= choice.noteTop + 0.5 && choice.noteBottom <= choice.y + choice.h - 10, `onboarding choice ${index} contains title and note inside its padding: ${JSON.stringify(choice)}`);
+      assert(choice.noteRight <= choice.x + choice.w - 10, `onboarding choice ${index} note stays inside the card: ${JSON.stringify(choice)}`);
+      const previous = onboardGeometry.choices[index - 1];
+      if (previous !== undefined) {
+        assert(choice.y >= previous.y + previous.h + 4, `onboarding choices ${index - 1}/${index} do not overlap: ${JSON.stringify(onboardGeometry.choices)}`);
+      }
+    }
     mkdirSync(evidenceDir, { recursive: true });
     await page.screenshot({ path: path.join(evidenceDir, 'local-onboarding-1600x896.png') });
     await page.getByRole('button', { name: /仅使用本机/ }).click();
@@ -961,6 +1014,7 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     assert(/预计 \d+s · 只读构建/.test(bodyText), 'approval countdown + read-only build note');
     assert(/AI 正在操作\s*\d\d:\d\d/.test(bodyText.replace(/\n/g, ' ')), 'live elapsed chip');
     const imgBox = geo.img; assert(imgBox !== null && imgBox[2] === 742 && imgBox[3] === 488, `observation frame fills the page viewport: ${JSON.stringify(imgBox)}`);
+    assertEqual(await page.evaluate(() => getComputedStyle(document.querySelector('.obs-frame')).objectFit), 'contain', 'observed page is shown whole (contain), never cover-cropped');
     assertEqual(await count(state, 'GET', '/events'), 1, 'one /events SSE');
     assertEqual(await count(state, 'GET', '/api/local/observe'), 1, 'one observation SSE');
     assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one tasks list read');
@@ -998,11 +1052,42 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     await page.waitForTimeout(250);
     const narrow1200 = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight }));
     assert(narrow1200.sw <= narrow1200.iw, `no horizontal scroll at 1200: ${JSON.stringify(narrow1200)}`);
+    const medium = await page.evaluate(() => {
+      const stage = document.querySelector('[data-lf-stage-surface]')?.getBoundingClientRect();
+      const read = (kind) => {
+        const el = document.querySelector(`[data-lf-window="${kind}"]`);
+        if (el === null) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, z: Number(getComputedStyle(el).zIndex) || 0, tile: el.getAttribute('data-lf-win-tile') };
+      };
+      return { stage: stage ? { x: stage.x, y: stage.y, w: stage.width, h: stage.height } : null, browser: read('browser'), terminal: read('terminal') };
+    });
+    assert(medium.stage !== null && medium.browser !== null && medium.terminal !== null, `medium windows present: ${JSON.stringify(medium)}`);
+    assert(medium.browser.tile !== null && medium.terminal.tile !== null, `medium pair uses the stacked tile: ${JSON.stringify(medium)}`);
+    assert(medium.browser.w >= 600 && Math.abs(medium.browser.w - medium.terminal.w) <= 2, `medium Browser and Terminal share the full row: ${JSON.stringify(medium)}`);
+    assert(medium.browser.y + medium.browser.h + 10 <= medium.terminal.y, `medium Browser sits above Terminal without overlap: ${JSON.stringify(medium)}`);
+    assert(medium.terminal.y + medium.terminal.h <= medium.stage.y + medium.stage.h - 60, `medium Terminal stays above the Dock margin: ${JSON.stringify(medium)}`);
     await page.screenshot({ path: path.join(evidenceDir, 'ai-1200x800.png') });
     await page.setViewportSize({ width: 760, height: 900 });
     await page.waitForTimeout(250);
     const narrow760 = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight }));
     assert(narrow760.sw <= narrow760.iw, `no horizontal scroll at 760: ${JSON.stringify(narrow760)}`);
+    const narrowDeck = await page.evaluate(() => {
+      const read = (kind) => {
+        const el = document.querySelector(`[data-lf-window="${kind}"]`);
+        if (el === null) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, z: Number(getComputedStyle(el).zIndex) || 0 };
+      };
+      return { browser: read('browser'), terminal: read('terminal'), dock: document.querySelector('[data-lf-dock]')?.getBoundingClientRect() };
+    });
+    assert(narrowDeck.browser !== null && narrowDeck.terminal !== null, `narrow pair present: ${JSON.stringify(narrowDeck)}`);
+    assert(narrowDeck.browser.w >= 600 && narrowDeck.terminal.h >= 160, `narrow Browser fills the row and Terminal keeps a readable deck: ${JSON.stringify(narrowDeck)}`);
+    assert(narrowDeck.terminal.z > narrowDeck.browser.z, `narrow Terminal is an above-Browser deck, not hidden behind it: ${JSON.stringify(narrowDeck)}`);
+    assert(narrowDeck.dock !== null && narrowDeck.terminal.y + narrowDeck.terminal.h <= narrowDeck.dock.y + 1, `narrow Terminal deck rests above the Dock: ${JSON.stringify(narrowDeck)}`);
+    const narrowTail = await page.locator('.win.terminal-win .tline').allInnerTexts();
+    assert(narrowTail.length >= 2 && narrowTail.length <= 5, `narrow Terminal shows only the lines its deck holds: ${JSON.stringify(narrowTail)}`);
+    assert(narrowTail.some((line) => line.includes('built in 4.20s')), `narrow Terminal deck shows the newest tail, not clipped early lines: ${JSON.stringify(narrowTail)}`);
     await page.screenshot({ path: path.join(evidenceDir, 'ai-760x900.png') });
     evidence.narrow = { narrow1200, narrow760 };
     await page.setViewportSize({ width: 1600, height: 896 });
@@ -1196,6 +1281,10 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     const stageSub = await page.locator('[data-lf-stage-sub]').innerText();
     assert(/已执行 2 次调用/.test(stageSub), `auto stage sub: ${stageSub}`);
     await page.waitForTimeout(250);
+    const autoStage = await boxOf('[data-lf-stage-surface]');
+    const autoTerm = await boxOf('.win.terminal-win');
+    assertEqual(await page.locator('.win.terminal-win').getAttribute('data-lf-win-box'), null, 'solo task Terminal keeps its automatic placement');
+    assert(Math.abs(autoTerm.x - (autoStage.x + 20)) <= 2 && Math.abs(autoTerm.y - (autoStage.y + 20)) <= 2 && Math.abs(autoTerm.width - (autoStage.width - 40)) <= 2 && Math.abs(autoTerm.height - (autoStage.height - 104)) <= 2, `solo task Terminal fills the stage: ${JSON.stringify({ autoStage, autoTerm })}`);
     await page.screenshot({ path: path.join(evidenceDir, 'ai-auto-no-plan-1600x896.png') });
     evidence.auto = { sub: autoText.split('\n').slice(0, 4).join(' | ') };
 
@@ -1245,7 +1334,8 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     });
     const assertChipsIntact = (chips, where) => {
       assert(chips !== null, `${where}: chips present`);
-      assert(chips.items.length === 4, `${where}: four screen filters: ${JSON.stringify(chips.items.map((item) => item.text))}`);
+      assert(chips.items.length === 5, `${where}: five screen filters (All/Browser/Terminal/Files/Runs): ${JSON.stringify(chips.items.map((item) => item.text))}`);
+      assert(chips.items[4].text.replace(/\s+/g, ' ').trim().startsWith('运行'), `${where}: the Runs filter is present: ${JSON.stringify(chips.items[4].text)}`);
       assert(chips.wrap.scrollHeight <= chips.wrap.clientHeight + 1, `${where}: chips row not clipped: ${JSON.stringify(chips.wrap)}`);
       for (const item of chips.items) {
         assert(item.height >= 20, `${where}: chip ${JSON.stringify(item.text)} keeps its height: ${JSON.stringify(item)}`);
@@ -1407,11 +1497,12 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     assert(barBox !== null, 'terminal titlebar');
     await page.mouse.move(barBox.x + barBox.width / 2, barBox.y + barBox.height / 2);
     await page.mouse.down();
-    await page.mouse.move(barBox.x + barBox.width / 2 - 80, barBox.y + barBox.height / 2 - 40, { steps: 8 });
+    await page.mouse.move(barBox.x + barBox.width / 2 - 12, barBox.y + barBox.height / 2 - 8, { steps: 8 });
     await page.mouse.up();
     await page.waitForTimeout(180);
     const termMoved = await readTerminalBox();
-    assert(Math.abs(termMoved.box.x - (termMax.box.x - 80)) <= 3 && Math.abs(termMoved.box.y - (termMax.box.y - 40)) <= 3, `resized box drags: ${JSON.stringify({ termMax, termMoved })}`);
+    assert(Math.abs(termMoved.box.x - (termMax.box.x - 12)) <= 3 && Math.abs(termMoved.box.y - (termMax.box.y - 8)) <= 3, `resized box drags: ${JSON.stringify({ termMax, termMoved })}`);
+    assert(Math.abs(termMoved.box.width - termMax.box.width) <= 1 && Math.abs(termMoved.box.height - termMax.box.height) <= 1, `dragging keeps the resized size: ${JSON.stringify({ termMax, termMoved })}`);
     assert(Math.abs(termMoved.box.width - termMax.box.width) <= 2 && Math.abs(termMoved.box.height - termMax.box.height) <= 2, 'dragging the resized box does not change its size');
     // Maximize fills the stage and removes the handles; restore returns the resized box.
     await page.locator(`${terminalSel} [data-lf-win-max="true"]`).click();
@@ -1641,21 +1732,25 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
   }
 }
 
-// ── Multi-window layout leg: Files + Runs + Terminal auto-tile without overlap ────────────────
+// ── Task-window + local-tools layout leg ─────────────────────────────────────────────────────
+// A task owns a Terminal session and one Run execution; its Files call and the local Runs history
+// are local tools. The task stage shows only the task windows (no auto Files/Runs-history/Screen),
+// the Run window is read-only and task-scoped, and the local tools sheet opens Files/Runs/Screen/
+// Terminal explicitly. A second, local-only task proves an honest empty stage and call actions.
 async function runLayoutLeg(browser, html, evidenceDir) {
   const state = createState({ joined: true });
   state.layout = true;
   const t = state.at;
   state.demo.title = '检查构建与日志';
-  state.demo.plan = ['读取工作区文件', '查看最近运行', '观察终端构建'];
+  state.demo.plan = ['读取工作区文件', '运行构建命令', '观察终端构建'];
   state.demo.sessions = [
-    { session_id: 'sess-files-1', kind: 'files', tool: 'files.list', state: 'running', started_at_ms: t - 9000 },
-    { session_id: 'sess-runs-1', kind: 'runs', tool: 'runs.exec', state: 'running', started_at_ms: t - 6000 },
+    { session_id: 'sess-files-1', kind: 'files', tool: 'files.list', state: 'open', started_at_ms: t - 9000 },
+    { session_id: 'run:run-layout-1', kind: 'run', tool: 'runs.exec', state: 'open', target: 'run-layout-1', started_at_ms: t - 6000 },
     { session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', state: 'running', started_at_ms: t - 3000 }
   ];
   state.demo.calls = [
     { trace: 'tr-l1', task_id: 'task-demo', tool: 'files.list', plan_step: 0, title: '读取工作区文件', args_summary: 'workspace root', state: 'done', started_at_ms: t - 9000, ended_at_ms: t - 8200, ms: 800, session_id: 'sess-files-1' },
-    { trace: 'tr-l2', task_id: 'task-demo', tool: 'runs.exec', plan_step: 1, title: '查看最近运行', args_summary: 'echo layout-proof', state: 'done', started_at_ms: t - 6000, ended_at_ms: t - 5500, ms: 500, session_id: 'sess-runs-1' },
+    { trace: 'tr-l2', task_id: 'task-demo', tool: 'runs.exec', plan_step: 1, title: '运行构建命令', args_summary: 'npm run build', state: 'done', started_at_ms: t - 6000, ended_at_ms: t - 5500, ms: 500, session_id: 'run:run-layout-1' },
     { trace: 'tr-l3', task_id: 'task-demo', tool: 'terminal.write', plan_step: 2, title: '观察终端构建', args_summary: 'npm run build', state: 'running', started_at_ms: t - 3000, session_id: 'sess-term-1' }
   ];
   // No pending approval in this leg: the terminal height calculation then uses the full window.
@@ -1683,14 +1778,17 @@ async function runLayoutLeg(browser, html, evidenceDir) {
       browser: one('[data-lf-window="browser"]'),
       files: win('files'),
       runs: win('runs'),
-      terminal: win('terminal')
+      terminal: win('terminal'),
+      screen: win('screen'),
+      tabs: [...document.querySelectorAll('[data-lf-window-tab]')].map((el) => el.getAttribute('data-lf-window-tab')),
+      dock: [...document.querySelectorAll('[data-lf-dock-btn]')].map((el) => el.getAttribute('data-lf-dock-btn')),
+      localToolsOpen: document.querySelector('[data-lf-local-tools-open]') !== null
     };
   });
-  const assertTiled = (layout, mode, where) => {
-    const { stage } = layout;
+  const assertTaskTiled = (layout, where, wide) => {
+    const { stage, runs, terminal } = layout;
     assert(stage !== null, `${where}: stage measured`);
-    for (const kind of ['files', 'runs', 'terminal']) {
-      const entry = layout[kind];
+    for (const [kind, entry] of [['runs', runs], ['terminal', terminal]]) {
       const box = entry.box;
       assert(box !== null, `${where}: ${kind} window present`);
       assert(entry.tile !== null, `${where}: ${kind} carries an automatic tile: ${JSON.stringify(entry)}`);
@@ -1700,127 +1798,262 @@ async function runLayoutLeg(browser, html, evidenceDir) {
       assert(box.right <= stage.right + 2 && box.bottom <= stage.bottom + 2, `${where}: ${kind} inside stage bottom-right: ${JSON.stringify({ stage, box })}`);
     }
     assertEqual(layout.browser, null, `${where}: no Browser window is invented`);
-    const boxes = [layout.files.box, layout.runs.box, layout.terminal.box];
-    for (let a = 0; a < boxes.length; a += 1) {
-      for (let b = a + 1; b < boxes.length; b += 1) {
-        const overlapX = Math.min(boxes[a].right, boxes[b].right) - Math.max(boxes[a].x, boxes[b].x);
-        const overlapY = Math.min(boxes[a].bottom, boxes[b].bottom) - Math.max(boxes[a].y, boxes[b].y);
-        assert(!(overlapX > 0.5 && overlapY > 0.5), `${where}: windows ${a} and ${b} overlap: ${JSON.stringify(boxes)}`);
-      }
-    }
-    const { files, runs, terminal } = layout;
-    if (mode === 'stacked') {
-      assert(Math.abs(files.box.x - runs.box.x) <= 2, `${where}: Files and Runs share the left column`);
-      assert(files.box.bottom + 8 <= runs.box.y, `${where}: Runs sits below Files: ${JSON.stringify({ files: files.box, runs: runs.box })}`);
-      assert(terminal.box.x >= files.box.right + 8, `${where}: Terminal sits right of the left column`);
-      assert(Math.abs(terminal.box.y - files.box.y) <= 2, `${where}: Terminal top aligns with Files`);
-      assert(Math.abs(terminal.box.bottom - runs.box.bottom) <= 2, `${where}: Terminal spans Files + Runs height`);
-      assert(files.box.w >= 650, `${where}: Files has a readable width: ${files.box.w}`);
-      assert(runs.box.w >= 650, `${where}: Runs has a readable width: ${runs.box.w}`);
-      assert(terminal.box.w >= 380 && terminal.box.w <= 480, `${where}: Terminal column width: ${terminal.box.w}`);
-      assert(terminal.box.h >= 600, `${where}: Terminal uses the stage height: ${terminal.box.h}`);
-    } else {
-      assert(Math.abs(files.box.y - runs.box.y) <= 2 && Math.abs(runs.box.y - terminal.box.y) <= 2, `${where}: three full-height columns share the top`);
-      assert(runs.box.x >= files.box.right + 8, `${where}: Runs is right of Files`);
-      assert(terminal.box.x >= runs.box.right + 8, `${where}: Terminal is right of Runs`);
-      assert(Math.abs(files.box.h - terminal.box.h) <= 2 && Math.abs(runs.box.h - terminal.box.h) <= 2, `${where}: columns share the full height`);
-      assert(files.box.w >= 700 && runs.box.w >= 700, `${where}: Files/Runs columns are wide: ${JSON.stringify({ files: files.box.w, runs: runs.box.w })}`);
-      assert(terminal.box.w >= 450, `${where}: Terminal column is wide: ${terminal.box.w}`);
-      assert(terminal.box.h >= 1000, `${where}: Terminal uses the stage height: ${terminal.box.h}`);
-      assert(stage.right - terminal.box.right >= 15 && stage.right - terminal.box.right <= 30, `${where}: Terminal keeps the stage's right margin`);
-    }
+    assertEqual(layout.files.box, null, `${where}: a Files call does not open a task window`);
+    assertEqual(layout.screen.box, null, `${where}: no Screen window is invented`);
+    const overlapX = Math.min(runs.box.right, terminal.box.right) - Math.max(runs.box.x, terminal.box.x);
+    const overlapY = Math.min(runs.box.bottom, terminal.box.bottom) - Math.max(runs.box.y, terminal.box.y);
+    assert(!(overlapX > 0.5 && overlapY > 0.5), `${where}: Run and Terminal overlap: ${JSON.stringify({ runs: runs.box, terminal: terminal.box })}`);
+    assert(terminal.box.x >= runs.box.right + 8, `${where}: Terminal sits right of the Run window`);
+    assert(Math.abs(terminal.box.y - runs.box.y) <= 2 && Math.abs(terminal.box.bottom - runs.box.bottom) <= 2, `${where}: Run and Terminal share the tile height`);
+    assert(runs.box.w >= (wide ? 1400 : 650), `${where}: Run window uses the stage width: ${runs.box.w}`);
+    assert(terminal.box.w >= 370 && terminal.box.w <= 530, `${where}: Terminal column width: ${terminal.box.w}`);
+    assert(terminal.box.h >= (wide ? 1000 : 600), `${where}: Terminal uses the stage height: ${terminal.box.h}`);
+    assert(stage.right - terminal.box.right >= 15 && stage.right - terminal.box.right <= 30, `${where}: Terminal keeps the stage's right margin`);
   };
   const terminalLineCount = () => page.locator('[data-lf-window="terminal"] .term-body .obs-lines .tline').count();
+  const readSheet = () => page.evaluate(() => {
+    const one = (selector) => {
+      const el = document.querySelector(selector);
+      if (el === null) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+    };
+    const body = one('.d-local-tools-body');
+    const pageEl = one('.d-local-tools-body .files-page, .d-local-tools-body .runs-page');
+    const workarea = one('.d-local-tools-body .files-workarea, .d-local-tools-body .runs-workarea');
+    const list = one('.d-local-tools-body .files-list, .d-local-tools-body .runs-history');
+    return {
+      sheet: one('.d-local-tools-sheet'),
+      body,
+      page: pageEl,
+      workarea,
+      list,
+      actionsVisible: document.querySelector('.d-local-tools-body .page-actions') !== null,
+      refreshVisible: [...document.querySelectorAll('.d-local-tools-body .page-actions button')].some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+    };
+  });
 
   try {
     await goto(page, fixture.base);
-    await waitFor(() => page.locator('[data-lf-window="files"]').count().then((count) => count === 1), { label: 'Files window opens for its AI call' });
-    await waitFor(() => page.locator('[data-lf-window="runs"]').count().then((count) => count === 1), { label: 'Runs window opens for its AI call' });
-    await waitFor(() => page.locator('[data-lf-window="terminal"]').count().then((count) => count === 1), { label: 'Terminal window opens for its AI session' });
-    await waitFor(async () => (await page.locator('[data-lf-window="files"]').innerText()).includes('notes.txt'), { label: 'Files page lists the root through the MCP door' });
-    await waitFor(async () => (await page.locator('[data-lf-window="runs"]').innerText()).includes('layout-proof'), { label: 'Runs page lists the recent run' });
+    await waitFor(() => page.locator('[data-lf-window="terminal"]').count().then((count) => count === 1), { label: 'Terminal window opens for the task session' });
+    await waitFor(() => page.locator('[data-lf-window="runs"]').count().then((count) => count === 1), { label: 'Run window opens for the task run' });
+    await waitFor(() => page.locator('[data-lf-window="files"]').count().then((count) => count === 0), { label: 'Files call does not open a task window' });
+    await waitFor(async () => (await page.locator('[data-lf-window="runs"]').innerText()).includes('built in 4.20s'), { label: 'Run window shows the task run command tail' });
+    await waitFor(async () => (await page.locator('[data-lf-window="runs"]').innerText()).includes('/home/operator/project'), { label: 'Run window reads the task run record' });
     await waitFor(async () => (await page.locator('[data-lf-window="terminal"]').innerText()).includes('transformed module 54/54'), { label: 'Terminal observation shows its newest lines' });
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(300);
 
-    const layout1600 = await readLayout();
-    assertTiled(layout1600, 'stacked', '1600x896');
-    const filesText = await page.locator('[data-lf-window="files"]').innerText();
-    assert(!/could not be read|cannot be read/i.test(filesText), `Files page loaded instead of showing a root error: ${filesText.slice(0, 160)}`);
+    const first = await readLayout();
+    assertEqual(first.tabs.join(','), 'terminal,runs', 'task window tabs are Terminal and the task Run only');
+    assertEqual(first.dock.join(','), 'terminal,runs,mission', 'task Dock carries only the task windows and Mission Control');
+    assert(first.localToolsOpen, 'the stagebar exposes Local tools while a task runs');
+    assertTaskTiled(first, '1600x896', false);
+    const runText1600 = await page.locator('[data-lf-window="runs"]').innerText();
+    for (const needle of ['运行 #1', 'npm run build', '已完成', 'exit 0', '42 ms', '/home/operator/project', 'built in 4.20s', '在 Runs 中查看记录']) {
+      assert(runText1600.includes(needle), `Run window text ${JSON.stringify(needle)}: ${runText1600.slice(0, 400)}`);
+    }
+    assertEqual(await page.locator('[data-lf-window="runs"]').getAttribute('data-lf-readonly'), 'true', 'the task Run window is read-only');
     const lines1600 = await terminalLineCount();
-    const expected1600 = Math.max(1, Math.min(60, Math.floor((layout1600.terminal.box.h - 34 - 28 - 10 - 6) / 19)));
-    assert(Math.abs(lines1600 - expected1600) <= 2, `1600 terminal fills its tiled height with newest lines: expected ~${expected1600}, got ${lines1600} (h=${layout1600.terminal.box.h})`);
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-files-runs-terminal-1600x896.png') });
-    evidence['1600'] = { layout: layout1600, filesText: filesText.slice(0, 160), terminalLines: lines1600 };
+    const expected1600 = Math.max(1, Math.min(80, Math.floor((first.terminal.box.h - 34 - 28 - 10 - 6) / 19)));
+    assert(Math.abs(lines1600 - expected1600) <= 2, `1600 terminal fills its tiled height with newest lines: expected ~${expected1600}, got ${lines1600} (h=${first.terminal.box.h})`);
+    const beforeSheet = [...new Set(state.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))];
+    assert(beforeSheet.includes('runs.get'), `task Run record read through runs.get: ${JSON.stringify(beforeSheet)}`);
+    assert(!beforeSheet.includes('files.list'), `no Files read before the local tool opens: ${JSON.stringify(beforeSheet)}`);
+    assert(!beforeSheet.includes('runs.list'), `no machine Runs history read before the local tool opens: ${JSON.stringify(beforeSheet)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'layout-task-run-terminal-1600x896.png') });
+    evidence['1600'] = { layout: first, runText: runText1600.slice(0, 300), terminalLines: lines1600, beforeSheet };
 
-    // The operator's wide desktop: Files/Runs/Terminal are three full-height columns.
+    // The operator's wide desktop: the Run window takes the left column, Terminal the right.
     await page.setViewportSize({ width: 2560, height: 1440 });
     await waitFor(async () => {
       const layout = await readLayout();
-      return layout.files.box !== null && layout.runs.box !== null && layout.terminal.box !== null
-        && Math.abs(layout.files.box.y - layout.runs.box.y) <= 2
+      return layout.runs.box !== null && layout.terminal.box !== null && layout.runs.box.w >= 1400
         && Math.abs(layout.runs.box.y - layout.terminal.box.y) <= 2;
-    }, { label: 'wide viewport re-tiles into three columns' });
-    await page.waitForTimeout(450);
-    const layout2560 = await readLayout();
-    assertTiled(layout2560, 'columns', '2560x1440');
+    }, { label: 'wide viewport gives the Run window the wide left column' });
+    await page.waitForTimeout(350);
+    const wide = await readLayout();
+    assertTaskTiled(wide, '2560x1440', true);
     const lines2560 = await terminalLineCount();
-    const expected2560 = Math.max(1, Math.min(60, Math.floor((layout2560.terminal.box.h - 34 - 28 - 10 - 6) / 19)));
-    assert(Math.abs(lines2560 - expected2560) <= 3, `wide terminal fills its taller tile with newest lines: expected ~${expected2560}, got ${lines2560} (h=${layout2560.terminal.box.h})`);
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-files-runs-terminal-2560x1440.png') });
-    evidence['2560'] = { layout: layout2560, terminalLines: lines2560 };
+    const expected2560 = Math.max(1, Math.min(80, Math.floor((wide.terminal.box.h - 34 - 28 - 10 - 6) / 19)));
+    assert(Math.abs(lines2560 - expected2560) <= 3, `wide terminal fills its taller tile: expected ~${expected2560}, got ${lines2560} (h=${wide.terminal.box.h})`);
+    await page.screenshot({ path: path.join(evidenceDir, 'layout-task-run-terminal-2560x1440.png') });
+    evidence['2560'] = { layout: wide, terminalLines: lines2560 };
 
-    // Shrinking back re-tiles to the stacked layout (not a frozen wide box).
+    // Back to 1600: explicit tiles recompute, no stale wide box remains.
     await page.setViewportSize({ width: 1600, height: 896 });
     await waitFor(async () => {
       const layout = await readLayout();
-      return layout.files.box !== null && layout.runs.box !== null && layout.terminal.box !== null
-        && Math.abs(layout.files.box.x - layout.runs.box.x) <= 2
-        && layout.runs.box.y > layout.files.box.bottom + 8;
-    }, { label: 'shrinking back re-tiles to the stacked layout' });
-    await page.waitForTimeout(450);
-    const layoutBack = await readLayout();
-    assertTiled(layoutBack, 'stacked', '1600x896 after wide');
-    evidence.back = layoutBack;
+      return layout.runs.box !== null && layout.terminal.box !== null && layout.runs.box.w < 900
+        && Math.abs(layout.terminal.box.y - layout.runs.box.y) <= 2;
+    }, { label: 'narrowing re-tiles the Run and Terminal windows' });
+    await page.waitForTimeout(300);
+    const back = await readLayout();
+    assertTaskTiled(back, '1600x896 after wide', false);
 
-    // Dragging a tiled window still offsets it inside its tile; it does not promote to a box.
-    const filesBar = await page.locator('[data-lf-window="files"] [data-lf-win-drag="true"]').boundingBox();
-    assert(filesBar !== null, 'Files title bar measured');
-    await page.mouse.move(filesBar.x + filesBar.width / 2, filesBar.y + filesBar.height / 2);
+    // ── Local tools sheet: Files, Runs and Screen stay outside the task stage ────────────────
+    await page.locator('[data-lf-local-tools-open]').click();
+    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
+    assertEqual(await page.locator('.d-local-tool-tab').allInnerTexts().then((items) => items.join(',')), 'Terminal,Files,Runs,Screen', 'local tools sheet carries this machine\'s four interactive tools');
+    const windowTabsWhileSheet = await page.locator('[data-lf-window-tab]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-window-tab')));
+    assertEqual(windowTabsWhileSheet.join(','), 'terminal,runs', 'opening local tools does not add Files/Runs/Screen task tabs');
+    await page.locator('[data-lf-local-tools-tab="files"]').click();
+    await waitFor(async () => (await page.locator('.d-local-tools-body .files-page').innerText()).includes('notes.txt'), { label: 'local Files tool lists the workspace root' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(250);
+    const filesSheet = await readSheet();
+    assert(filesSheet.body !== null && filesSheet.page !== null && filesSheet.workarea !== null, `Files sheet layout measured: ${JSON.stringify(filesSheet)}`);
+    assert(filesSheet.actionsVisible && filesSheet.refreshVisible, `Files actions (Refresh/Root) are visible inside the local tool: ${JSON.stringify(filesSheet)}`);
+    assert(filesSheet.workarea.bottom >= filesSheet.body.bottom - 24, `Files workarea fills the sheet height: ${JSON.stringify(filesSheet)}`);
+    assert(filesSheet.workarea.h >= filesSheet.body.h * 0.62, `Files workarea uses the available height: ${JSON.stringify(filesSheet)}`);
+    assert(filesSheet.workarea.w >= filesSheet.body.w - 36, `Files workarea uses the available width: ${JSON.stringify(filesSheet)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'local-tools-files-1600x896.png') });
+    evidence.filesSheet = filesSheet;
+
+    await page.locator('[data-lf-local-tools-tab="runs"]').click();
+    await waitFor(async () => (await page.locator('.d-local-tools-body .runs-page').innerText()).includes('npm run build'), { label: 'local Runs tool lists the machine history' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(250);
+    const runsSheet = await readSheet();
+    assert(runsSheet.body !== null && runsSheet.workarea !== null, `Runs sheet layout measured: ${JSON.stringify(runsSheet)}`);
+    assert(runsSheet.actionsVisible && runsSheet.refreshVisible, `Runs actions (Refresh/Run a command) are visible inside the local tool: ${JSON.stringify(runsSheet)}`);
+    assert(runsSheet.workarea.bottom >= runsSheet.body.bottom - 24, `Runs workarea fills the sheet height: ${JSON.stringify(runsSheet)}`);
+    assert(runsSheet.workarea.h >= runsSheet.body.h * 0.62, `Runs workarea uses the available height: ${JSON.stringify(runsSheet)}`);
+    await page.screenshot({ path: path.join(evidenceDir, 'local-tools-runs-1600x896.png') });
+    evidence.runsSheet = runsSheet;
+    const historyButton = page.locator('.d-local-tools-body .runs-history .runs-open').first();
+    await historyButton.click();
+    await waitFor(async () => (await page.locator('.d-local-tools-body .runs-detail').innerText()).includes('/home/operator/project'), { label: 'choosing a run opens its record in the local Runs tool' });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(evidenceDir, 'local-tools-runs-record-1600x896.png') });
+    const reasons = [...new Set(state.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))];
+    for (const tool of ['runs.get', 'files.list', 'runs.list']) assert(reasons.includes(tool), `local-tools path used ${tool}: ${JSON.stringify(reasons)}`);
+    await page.locator('[data-lf-local-tools-close]').click();
+    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
+    assertEqual((await readLayout()).tabs.join(','), 'terminal,runs', 'closing local tools leaves the task windows unchanged');
+
+    // ── Sidebar call actions: Files opens local Files; the runs.exec card reopens the task Run ──
+    assertEqual(await page.locator('[data-lf-step="0"] [data-lf-action="files"]').count(), 1, 'the files.list step offers a local Files action');
+    assertEqual(await page.locator('[data-lf-step="1"] [data-lf-action="run"]').count(), 1, 'the runs.exec step offers the task Run action');
+    assertEqual(await page.locator('[data-lf-step="2"] [data-lf-action]').count(), 0, 'the terminal step has no local tool action');
+    await page.locator('[data-lf-step="0"] [data-lf-action="files"]').click();
+    await waitFor(async () => (await page.locator('.d-local-tools-body .files-page').innerText()).includes('notes.txt'), { label: 'the Files call action opens the local Files tool directly' });
+    assertEqual(await page.locator('[data-lf-window="files"]').count(), 0, 'the Files call action still opens no task window');
+    await page.locator('[data-lf-local-tools-close]').click();
+    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
+
+    await page.locator('[data-lf-window="runs"] [data-lf-win-close="true"]').click();
+    await waitFor(() => page.locator('[data-lf-window="runs"]').count().then((count) => count === 0), { label: 'the task Run window closes' });
+    await page.locator('[data-lf-step="1"] [data-lf-action="run"]').click();
+    await waitFor(() => page.locator('[data-lf-window="runs"]').count().then((count) => count === 1), { label: 'the runs.exec call action reopens the task Run window' });
+    await waitFor(async () => (await page.locator('[data-lf-window="runs"]').innerText()).includes('built in 4.20s'), { label: 'reopened Run window shows the task tail again' });
+    await page.waitForTimeout(250);
+    assertEqual(await page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'false', 'focusing the task Run turns follow off');
+    assertEqual(await page.locator('[data-lf-window="runs"]').getAttribute('data-lf-win-active'), 'true', 'the reopened Run window is active');
+    await waitFor(async () => {
+      const layout = await readLayout();
+      return layout.runs.box !== null && layout.terminal.box !== null && layout.runs.tile !== null && Math.abs(layout.runs.box.w - back.runs.box.w) <= 4;
+    }, { label: 'the reopened Run window is tiled with Terminal again' });
+
+    // Dragging a tiled Run window offsets it inside its tile; dragging back restores the tile.
+    const runBar = await page.locator('[data-lf-window="runs"] [data-lf-win-drag="true"]').boundingBox();
+    assert(runBar !== null, 'Run title bar measured');
+    await page.mouse.move(runBar.x + runBar.width / 2, runBar.y + runBar.height / 2);
     await page.mouse.down();
-    await page.mouse.move(filesBar.x + filesBar.width / 2 + 24, filesBar.y + filesBar.height / 2 + 16, { steps: 5 });
+    await page.mouse.move(runBar.x + runBar.width / 2 + 24, runBar.y + runBar.height / 2 + 16, { steps: 5 });
     await page.mouse.up();
     await page.waitForTimeout(120);
     const dragged = await readLayout();
-    assertEqual(dragged.files.offset, '24,16', 'drag offset on a tiled Files window');
-    assertEqual(dragged.files.explicit, null, 'dragging a tiled window keeps its automatic placement');
-    assert(dragged.files.tile !== null, 'dragging a tiled window keeps its tile');
-    assert(Math.abs(dragged.files.box.x - layoutBack.files.box.x - 24) <= 2 && Math.abs(dragged.files.box.y - layoutBack.files.box.y - 16) <= 2, `tiled Files window moved by the drag: ${JSON.stringify({ before: layoutBack.files.box, after: dragged.files.box })}`);
-    const dragBar2 = await page.locator('[data-lf-window="files"] [data-lf-win-drag="true"]').boundingBox();
-    await page.mouse.move(dragBar2.x + dragBar2.width / 2, dragBar2.y + dragBar2.height / 2);
+    assertEqual(dragged.runs.offset, '24,16', 'drag offset on the tiled Run window');
+    assertEqual(dragged.runs.explicit, null, 'dragging a tiled Run window keeps its automatic placement');
+    assert(dragged.runs.tile !== null, 'dragging a tiled Run window keeps its tile');
+    const bar2 = await page.locator('[data-lf-window="runs"] [data-lf-win-drag="true"]').boundingBox();
+    await page.mouse.move(bar2.x + bar2.width / 2, bar2.y + bar2.height / 2);
     await page.mouse.down();
-    await page.mouse.move(dragBar2.x + dragBar2.width / 2 - 24, dragBar2.y + dragBar2.height / 2 - 16, { steps: 5 });
+    await page.mouse.move(bar2.x + bar2.width / 2 - 24, bar2.y + bar2.height / 2 - 16, { steps: 5 });
     await page.mouse.up();
     await page.waitForTimeout(120);
-    const restored = await readLayout();
-    assertEqual(restored.files.offset, '0,0', 'tiled Files window returns to its tile');
-    evidence.drag = { before: layoutBack.files, dragged: dragged.files, restored: restored.files };
+    assertEqual((await readLayout()).runs.offset, '0,0', 'tiled Run window returns to its tile');
+
+    // The Run window's link opens the local Runs record focused on that run id.
+    await page.locator('[data-lf-task-run-open-runs]').click();
+    await waitFor(async () => {
+      const body = page.locator('.d-local-tools-body[data-lf-local-tools-body="runs"]');
+      return (await body.count()) === 1 && (await body.innerText()).includes('/home/operator/project');
+    }, { label: 'the Run window link opens the local Runs tool focused on the run record' });
+    assertEqual(await page.locator('.d-local-tool-tab[aria-selected="true"]').innerText(), 'Runs', 'the Run link selects the Runs tab');
+    await page.waitForTimeout(200);
+    await page.locator('[data-lf-local-tools-close]').click();
+    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
 
     assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
     assert(consoleErrors.filter((error) => !/favicon|404|409/i.test(error)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
-    evidence.tools = [...new Set(state.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))];
-    for (const tool of ['txn.begin', 'files.list', 'runs.list']) assert(evidence.tools.includes(tool), `fixture saw the ${tool} panel call: ${JSON.stringify(evidence.tools)}`);
+    const tools = [...new Set(state.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))];
+    evidence.tools = tools;
     evidence.consoleErrors = consoleErrors;
+    evidence.drag = dragged.runs;
+    await context.close();
+    await fixture.close();
+
+    // ── Local-only task: no observable window, honest empty stage, call actions + highlight ────
+    const localState = createState({ joined: true });
+    localState.layout = 'local-only';
+    const lt = localState.at;
+    localState.demo.title = '整理本机文件';
+    localState.demo.plan = ['读取工作区文件', '查看最近运行'];
+    localState.demo.sessions = [{ session_id: 'sess-files-1', kind: 'files', tool: 'files.list', state: 'open', started_at_ms: lt - 5000 }];
+    localState.demo.calls = [
+      { trace: 'tr-e1', task_id: 'task-demo', tool: 'files.list', plan_step: 0, title: '读取工作区文件', args_summary: 'workspace root', state: 'done', started_at_ms: lt - 5000, ended_at_ms: lt - 4800, ms: 200, session_id: 'sess-files-1' },
+      { trace: 'tr-e2', task_id: 'task-demo', tool: 'runs.get', plan_step: 1, title: '查看最近运行', args_summary: 'run-layout-1', state: 'done', started_at_ms: lt - 4000, ended_at_ms: lt - 3900, ms: 100 }
+    ];
+    localState.demo.approval = { ...localState.demo.approval, state: 'approved' };
+    const localFixture = await startFixture(localState, html);
+    const second = await newPage(browser, localFixture.base, { onboarded: true, viewport: { width: 1600, height: 896 } });
+    try {
+      await goto(second.page, localFixture.base);
+      await waitFor(async () => (await second.page.locator('[data-lf-desktop-idle="true"]').innerText()).includes('此任务没有可观察窗口'), { label: 'a local-only task shows an honest empty stage' });
+      await second.page.evaluate(() => document.fonts.ready);
+      await second.page.waitForTimeout(250);
+      assertEqual(await second.page.locator('[data-lf-window]').count(), 0, 'no task window is fabricated for Files/Runs reads');
+      assertEqual(await second.page.locator('[data-lf-window-tab]').count(), 0, 'no window strip for a task without observable windows');
+      assertEqual(await second.page.locator('[data-lf-dock]').count(), 0, 'no Dock for a task without windows');
+      assertEqual(await second.page.locator('[data-lf-current-call="true"]').count(), 1, 'the current local-only call is highlighted in the sidebar');
+      assert((await second.page.locator('[data-lf-current-call="true"]').innerText()).includes('runs.get'), 'the highlighted row is the current runs.get call');
+      assertEqual(await second.page.locator('[data-lf-step="0"] [data-lf-action="files"]').count(), 1, 'the files.list step offers local Files');
+      assertEqual(await second.page.locator('[data-lf-step="1"] [data-lf-action="runs"]').count(), 1, 'the runs.get step offers local Runs');
+      assertEqual(await second.page.locator('[data-lf-local-tools-open]').count(), 1, 'Local tools remains reachable with no task windows');
+      const localTools = [...new Set(localState.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))];
+      assertEqual(localTools.length, 0, `no local tool call before the operator opens one: ${JSON.stringify(localTools)}`);
+      await second.page.screenshot({ path: path.join(evidenceDir, 'layout-no-observable-1600x896.png') });
+      await second.page.locator('[data-lf-step="0"] [data-lf-action="files"]').click();
+      await waitFor(async () => (await second.page.locator('.d-local-tools-body .files-page').innerText()).includes('notes.txt'), { label: 'the local-only call action opens Files on this machine' });
+      assertEqual(await second.page.locator('[data-lf-window]').count(), 0, 'opening local Files from the call action still opens no task window');
+      await second.page.locator('[data-lf-local-tools-close]').click();
+      await second.page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
+      assertEqual(second.external.length, 0, `no external requests in local-only leg: ${second.external.join(',')}`);
+      assert(second.consoleErrors.filter((error) => !/favicon|404|409/i.test(error)).length === 0, `no console errors in local-only leg: ${second.consoleErrors.join(' | ')}`);
+      evidence.localOnly = { idle: '此任务没有可观察窗口', tools: [...new Set(localState.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))] };
+    } catch (error) {
+      console.error('LAYOUT LOCAL-ONLY DEBUG body:', (await second.page.locator('body').innerText().catch(() => '')).slice(0, 1200));
+      await second.page.screenshot({ path: '/tmp/gate-layout-local-only-fail.png' }).catch(() => {});
+      await second.context.close();
+      await localFixture.close();
+      throw error;
+    }
+    await second.context.close();
+    await localFixture.close();
     return evidence;
   } catch (error) {
     console.error('LAYOUT DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1200));
     console.error('LAYOUT DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
     console.error('LAYOUT DEBUG reqs:', state.requests.slice(0, 24).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
     await page.screenshot({ path: '/tmp/gate-layout-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
     await context.close();
     await fixture.close();
+    throw error;
   }
 }
 

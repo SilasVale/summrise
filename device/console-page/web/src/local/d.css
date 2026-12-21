@@ -973,3 +973,185 @@ body { overflow: hidden; }
   .d-onboard-card{padding:22px 18px 18px}
   .d-onboard-title{font-size:22px}
 }
+
+/* ── Task Run window (task-scoped execution display; never machine history) ───────────────── */
+.app.d-app .win.runs-win{left:20px; top:20px; width:calc(100% - 40px); height:calc(100% - 104px); max-width:none; max-height:none; z-index:9}
+.win.runs-win > .task-run-pane{height:calc(100% - 38px)}
+.task-run-pane{display:flex; flex-direction:column; min-height:0; min-width:0; background:#fff; overflow:hidden; color:#121318}
+.task-run-empty{align-items:center; justify-content:center; gap:8px; padding:28px; text-align:center; color:#3c404b}
+.task-run-empty b{font-size:13px; font-weight:700}
+.task-run-empty .hint{max-width:38ch; margin:0; font-size:11.5px; color:#7a7f8c; line-height:1.55}
+.task-run-tabs{display:flex; align-items:center; gap:5px; flex:0 0 auto; padding:8px 14px; overflow-x:auto; background:#fafafb; border-bottom:1px solid #eceef2; scrollbar-width:thin}
+.task-run-tab{display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 9px; border:1px solid #e1e3e8; border-radius:8px; background:#fff; color:#4b505d; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap}
+.task-run-tab .mono{font-family:var(--mono); font-size:9.5px; font-weight:500; color:#8a8f9b; max-width:120px; overflow:hidden; text-overflow:ellipsis}
+.task-run-tab:hover{border-color:#c9ccd4; color:#121318}
+.task-run-tab.on{background:#121318; border-color:#121318; color:#fff}
+.task-run-tab.on .mono{color:rgba(255,255,255,.65)}
+.task-run-tab:focus-visible{outline:2px solid #121318; outline-offset:1px}
+.task-run-summary{display:grid; gap:10px; flex:0 0 auto; padding:13px 16px 12px; background:#fcfcfd; border-bottom:1px solid #eceef2; min-width:0}
+.task-run-command-row{display:flex; align-items:flex-start; gap:8px; min-width:0}
+.task-run-prompt{flex:0 0 auto; padding-top:1px; color:#9aa0ad; font-family:var(--mono); font-size:13px; line-height:1.5; user-select:none}
+.task-run-command{flex:1 1 auto; min-width:0; max-height:4.8em; overflow:auto; color:#121318; font-family:var(--mono); font-size:12.5px; font-weight:500; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; scrollbar-width:thin}
+.task-run-state{flex:0 0 auto; display:inline-flex; align-items:center; height:22px; padding:0 8px; border:1px solid #e1e3e8; border-radius:999px; background:#fff; color:#5d6270; font-size:10.5px; font-weight:600; line-height:1}
+.task-run-state.ok{color:#1f7a4d; background:#f1faf5; border-color:#cfe9dc}
+.task-run-state.bad{color:#a3261e; background:#fdf3f2; border-color:#f2d3cf}
+.task-run-state.run{color:#121318; background:#f1f2f6; border-color:#d9dce3}
+.task-run-state.wait{color:#9a5b08; background:#fffaf2; border-color:#f0dfc2}
+.task-run-facts{display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:9px 18px; margin:0}
+.task-run-facts > div{display:grid; gap:2px; min-width:0}
+.task-run-facts dt{color:#8a8f9b; font-size:9.5px; font-weight:600; letter-spacing:.35px; text-transform:uppercase; line-height:1.4}
+.task-run-facts dd{margin:0; color:#2c2f38; font-size:11.5px; line-height:1.5; min-width:0; overflow-wrap:anywhere}
+.task-run-facts dd.mono{font-family:var(--mono); font-size:11px}
+.task-run-facts dd time{font-variant-numeric:tabular-nums}
+.task-run-fact-wide{grid-column:span 1}
+.task-run-note{margin:0; font-size:10.5px; line-height:1.5; color:#7a7f8c}
+.task-run-note.warn{color:#9a5b08}
+.task-run-output{display:flex; flex:1 1 auto; flex-direction:column; gap:8px; min-height:0; min-width:0; padding:11px 16px 0}
+.task-run-output > header{display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 9px; flex:0 0 auto}
+.task-run-output > header b{font-size:11px; font-weight:700; color:#3c404b}
+.task-run-output > header span{font-size:10px; color:#8a8f9b; line-height:1.45}
+.task-run-tail-panel{display:flex; flex:1 1 auto; flex-direction:column; min-height:72px; overflow:hidden; border-radius:10px; background:#101318}
+.task-run-tail{flex:1 1 auto; min-height:0; margin:0; padding:11px 13px; overflow:auto; background:transparent; color:#dfe4ee; font-family:var(--mono); font-size:11.5px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; tab-size:2; scrollbar-width:thin}
+.task-run-tail-end{flex:0 0 auto; padding:6px 13px 7px; border-top:1px solid rgba(255,255,255,.07); color:#707887; font-size:9px; font-weight:500; letter-spacing:.4px; text-align:center; user-select:none}
+.task-run-tail-empty{display:grid; flex:1 1 auto; place-items:center; min-height:72px; padding:16px; border:1px dashed #d9dce3; border-radius:10px; background:#fafafb; color:#7a7f8c; font-size:11.5px; line-height:1.55; text-align:center}
+.task-run-truncated{margin:0; flex:0 0 auto; color:#9a5b08; font-size:10px; line-height:1.45}
+.task-run-foot{display:flex; align-items:center; justify-content:space-between; gap:10px; flex:0 0 auto; padding:9px 16px 10px; border-top:1px solid #eceef2; background:#fafafb}
+.task-run-foot .hint{margin:0; max-width:64ch; font-size:10px; line-height:1.45; color:#7a7f8c}
+.task-run-foot button{flex:0 0 auto; min-height:28px; height:28px; padding:0 10px; border:1px solid #d9dce3; border-radius:8px; background:#fff; color:#2c2f38; font-size:10.5px; font-weight:600; cursor:pointer}
+.task-run-foot button:hover{border-color:#121318; color:#121318}
+
+/* ── Local tools sheet: this machine's interactive tools, outside the task stage ──────────── */
+.app .localtool{display:inline-flex; align-items:center; gap:6px; height:30px; padding:0 10px; border:1px solid var(--line); border-radius:9px; background:#fff; color:#3c404b; font-size:11.5px; font-weight:600; cursor:pointer; white-space:nowrap}
+.app .localtool svg{flex:0 0 auto; color:#5d6270}
+.app .localtool:hover{border-color:#c9ccd4; color:#121318; background:#fafafb}
+.app .localtool:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.d-sheet-backdrop .d-local-tools-sheet{width:min(1440px,100%); height:calc(100vh - 84px); max-height:calc(100vh - 84px); border-radius:14px}
+.d-local-tools-head{flex-wrap:wrap; row-gap:8px; padding:10px 14px 10px 16px}
+.d-local-tools-tabs{display:flex; align-items:center; gap:2px; margin-left:10px; margin-right:auto; padding:3px; background:#f0f1f4; border:1px solid #e7e8ee; border-radius:10px}
+.d-local-tool-tab{height:28px; padding:0 12px; border:0; border-radius:7px; background:transparent; color:#626776; font-size:11.5px; font-weight:600; cursor:pointer; white-space:nowrap}
+.d-local-tool-tab:hover{color:#121318}
+.d-local-tool-tab.on{background:#fff; color:#121318; box-shadow:0 1px 3px rgba(18,19,24,.12), 0 0 0 1px rgba(18,19,24,.04)}
+.d-local-tool-tab:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.d-local-tools-note{margin:0; padding:7px 16px; flex:0 0 auto; border-bottom:1px solid #eceef2; background:#fafafb; color:#7a7f8c; font-size:10.5px; line-height:1.5}
+.d-local-tools-body{display:flex; flex:1 1 auto; flex-direction:column; min-height:0; overflow:hidden; padding:0; background:#fff}
+.d-local-tools-body > *{flex:1 1 auto; min-height:0}
+.d-local-tools-body[data-lf-local-tools-body="terminal"]{overflow:auto; padding:12px 14px; background:#0e1117}
+.d-local-tools-body[data-lf-local-tools-body="terminal"] .lf-terminal-host{height:100%; min-height:0}
+.d-local-tools-body[data-lf-local-tools-body="terminal"] .terminal-page,
+.d-local-tools-body[data-lf-local-tools-body="terminal"] .terminal-panel{height:100%; min-height:0}
+@media (max-width: 760px){
+  .app .localtool span{display:none}
+  .app .localtool{padding:0 8px}
+  .d-local-tools-tabs{margin-left:0; order:3; width:100%}
+  .d-local-tools-note{padding:6px 12px}
+}
+
+/* ── Sidebar call-card actions and current non-window call highlight ──────────────────────── */
+.app .step-actions{display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; margin-top:6px; min-width:0}
+.app .step-local-note{color:#8a8f9b; font-size:10px; line-height:1.4}
+.app .step-action{display:inline-flex; align-items:center; min-height:24px; padding:2px 8px; border:1px solid #e1e3e8; border-radius:7px; background:#fff; color:#3c404b; font-size:10.5px; font-weight:600; line-height:1.4; cursor:pointer; white-space:nowrap}
+.app .step-action:hover{border-color:#121318; color:#121318; background:#fff}
+.app .step-action:focus-visible{outline:2px solid #121318; outline-offset:1px}
+.app .step.current-call{border-color:#c9ccd4; background:#fbfbfc; box-shadow:inset 3px 0 0 #121318}
+.app .step.current-call.active{background:linear-gradient(180deg,#fcfcfd,#f3f4f6); box-shadow:inset 3px 0 0 #121318, 0 2px 8px rgba(18,19,24,.08)}
+.app .step.current-call.approve{background:#fffaf2; box-shadow:inset 3px 0 0 #121318}
+
+/* ── Files / Runs embedded in the task window and local tools sheet ───────────────────────── */
+/* The pages own their internal workarea fill; these rules give the host a definite height,
+   replace the old hidden heading with a compact action bar (Refresh/Root/Run a command stay
+   reachable), and drop the long Limits disclosure inside the constrained hosts. */
+.app .win .lf-win-body.lf-win-record{display:flex; flex-direction:column; height:calc(100% - 38px); padding:0; overflow:hidden; background:#fff}
+.app .win .lf-win-body.lf-win-record > .files-page,
+.app .win .lf-win-body.lf-win-record > .runs-page,
+.d-local-tools-body > .files-page,
+.d-local-tools-body > .runs-page{display:flex; flex:1 1 auto; flex-direction:column; height:100%; min-height:0; min-width:0; align-self:stretch; gap:10px; padding:10px 12px 12px; background:#fff}
+.app .win .lf-win-body.lf-win-record .page-head,
+.d-local-tools-body .page-head{display:flex !important; align-items:center; justify-content:flex-end; flex:0 0 auto; min-height:44px; margin:0; padding:7px 10px; gap:8px; border:1px solid #eceef2; border-radius:10px; background:#fafafb}
+.app .win .lf-win-body.lf-win-record .page-head .page-heading-copy,
+.d-local-tools-body .page-head .page-heading-copy{display:none !important}
+.app .win .lf-win-body.lf-win-record .page-actions,
+.d-local-tools-body .page-actions{display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px 8px; margin:0 0 0 auto; min-width:0}
+.app .win .lf-win-body.lf-win-record .files-actions,
+.d-local-tools-body .files-actions{display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; min-width:0}
+.app .win .lf-win-body.lf-win-record .page-actions button,
+.app .win .lf-win-body.lf-win-record .page-actions .btn,
+.d-local-tools-body .page-actions button,
+.d-local-tools-body .page-actions .btn{display:inline-flex; align-items:center; justify-content:center; height:28px; min-height:28px; padding:0 10px; border:1px solid #d9dce3; border-radius:8px; background:#fff; color:#2c2f38; font-size:11px; font-weight:600; line-height:1; text-decoration:none; white-space:nowrap; cursor:pointer}
+.app .win .lf-win-body.lf-win-record .page-actions button:hover:not(:disabled),
+.app .win .lf-win-body.lf-win-record .page-actions .btn:hover,
+.d-local-tools-body .page-actions button:hover:not(:disabled),
+.d-local-tools-body .page-actions .btn:hover{border-color:#121318; color:#121318}
+.app .win .lf-win-body.lf-win-record .page-actions button:disabled,
+.d-local-tools-body .page-actions button:disabled{opacity:.5; cursor:not-allowed}
+.app .win .lf-win-body.lf-win-record .page-actions button:focus-visible,
+.app .win .lf-win-body.lf-win-record .page-actions .btn:focus-visible,
+.d-local-tools-body .page-actions button:focus-visible,
+.d-local-tools-body .page-actions .btn:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.app .win .lf-win-body.lf-win-record .files-root,
+.d-local-tools-body .files-root{display:inline-flex; align-items:center; gap:5px; margin:0; color:#7a7f8c; font-size:10px; font-weight:600; white-space:nowrap}
+.app .win .lf-win-body.lf-win-record .files-root select,
+.d-local-tools-body .files-root select{height:28px; max-width:112px; padding:0 6px; border:1px solid #d9dce3; border-radius:8px; background:#fff; color:#2c2f38; font-size:11px; font-weight:500}
+.app .win .lf-win-body.lf-win-record .files-page > details.limits,
+.d-local-tools-body .files-page > details.limits{display:none}
+.app .win .lf-win-body.lf-win-record .files-bar,
+.d-local-tools-body .files-bar{padding:0 2px}
+.app .win .lf-win-body.lf-win-record .files-workarea,
+.app .win .lf-win-body.lf-win-record .runs-workarea,
+.d-local-tools-body .files-workarea,
+.d-local-tools-body .runs-workarea{min-height:0}
+
+/* ── Page-wide polish from the rendered review ─────────────────────────────────────────────── */
+/* Five filter chips (All/Browser/Terminal/Files/Runs) stay on one line in the 320px sidebar. */
+.app .chips{flex-wrap:nowrap; gap:4px; overflow:visible; padding-inline:2px}
+.app .chips .chip{padding:4px 7px; font-size:10.5px; line-height:1.2}
+.app .chips .chip .n{margin-left:2px}
+/* `.app button` resets padding/border; these sheet tabs need their own control box. */
+.app .d-local-tools-tabs .d-local-tool-tab{min-height:0; height:28px; padding:0 12px; border:0; border-radius:7px; background:transparent; color:#626776; font-family:inherit; font-size:11.5px; font-weight:600; line-height:1; white-space:nowrap; cursor:pointer}
+.app .d-local-tools-tabs .d-local-tool-tab:hover{color:#121318; background:rgba(255,255,255,.55)}
+.app .d-local-tools-tabs .d-local-tool-tab.on{background:#fff; color:#121318; box-shadow:0 1px 3px rgba(18,19,24,.12), 0 0 0 1px rgba(18,19,24,.04)}
+.app .d-local-tools-tabs .d-local-tool-tab.on:hover{background:#fff}
+/* The sheet toolbar keeps the page title (description is noise at this height); windows keep
+   only the compact actions because the window title already names the page. */
+.d-local-tools-body .page-head{justify-content:space-between; padding:6px 10px 6px 12px}
+.d-local-tools-body .page-head .page-heading-copy{display:flex !important; flex:0 1 auto; flex-direction:row; align-items:baseline; gap:6px; min-width:0}
+.d-local-tools-body .page-head .page-title{margin:0; color:#2c2f38; font-family:inherit; font-size:12px; font-weight:700; line-height:1.35; letter-spacing:-.05px}
+.d-local-tools-body .page-head .page-description{display:none}
+.d-local-tools-body .page-head .page-actions{margin-left:auto}
+/* Below the 320px sidebar the five pills can exceed the 288/252px pane with two-digit counts;
+   wrap them instead of clipping the Runs filter (the 1600px review keeps one row). */
+@media (max-width: 1360px){
+  .app .chips{flex-wrap:wrap; row-gap:4px}
+}
+
+/* Onboarding choice cards: `.app button` resets padding, which collapsed the three cards until
+   the button class itself carried the full card box. */
+.app .d-onboard-choice{display:flex; flex-direction:column; gap:3px; padding:13px 15px; border:1px solid #e1e3e8; border-radius:12px; background:#fff; color:#121318; line-height:normal; text-align:left}
+.app .d-onboard-choice:hover{border-color:#b9bcc6; background:#fff; box-shadow:0 4px 14px rgba(18,19,24,.07)}
+.app .d-onboard-choice.d-onboard-main{border-color:#121318; box-shadow:0 4px 16px rgba(18,19,24,.1)}
+.app .d-onboard-choice.d-onboard-main:hover{background:#fafafb; border-color:#121318; box-shadow:0 6px 18px rgba(18,19,24,.12)}
+.app .d-onboard-choice:focus-visible{outline:2px solid #121318; outline-offset:2px}
+.app .d-onboard-choice-title{display:block; font-size:13.5px; font-weight:700; line-height:1.35; letter-spacing:-.1px}
+.app .d-onboard-choice-note{display:block; color:#737784; font-size:11.5px; line-height:1.5}
+/* Legacy `main { background: var(--bg) }` painted a white band behind the centered card on the
+   D gradient ground. */
+.d-onboarding-app > main{background:transparent; overflow:visible; min-height:0}
+
+/* A single task window is the whole task stage: fill it instead of floating a small card in a
+   corner (the accepted Browser + Terminal pair keeps its own CSS placement). */
+.app.d-app .stage[data-lf-solo-window] > .win:not(.is-maxed){left:20px; top:20px; right:auto; bottom:auto; width:calc(100% - 40px); height:calc(100% - 104px); max-width:none; max-height:none}
+/* English approval notes are longer than the Chinese ones; let the note move to its own line
+   instead of squeezing "Read-only" into a two-line micro-column beside the buttons. */
+.app .approve-actions{flex-wrap:wrap; row-gap:5px}
+.app .approve-note{flex:0 1 auto; min-width:0}
+
+/* An observation screenshot is evidence, not a wallpaper: show the whole frame instead of
+   cover-cropping the observed page, and letterbox it on the frame's own white ground. */
+.app .obs-page .obs-frame{object-fit:contain; object-position:center; background:#fff}
+/* Narrow stacked page: give the stage more room and keep an open Terminal readable above the
+   Browser as a bottom deck instead of letting the Browser hide it. */
+@media (max-width: 860px){
+  .app .ops{max-height:36vh}
+  /* The window manager assigns active/focus z-index inline; on the narrow stacked page the
+     Terminal is a bottom deck over the Browser, not a window hidden behind it. */
+  .app .terminal-win{left:10px; right:10px; top:auto; bottom:66px; width:auto; height:204px; z-index:38 !important}
+}

@@ -19,8 +19,10 @@ import { dTileWindows, type DesktopBox } from "./localDesktopLayout";
 import {
   aiApprovalView,
   aiCallTitle,
+  aiCurrentCallView,
   aiElapsedClock,
   aiElapsedMs,
+  aiLocalToolOf,
   type AiApproval,
   type AiApprovalState,
   type AiCallView,
@@ -51,18 +53,22 @@ import {
   dTerminalTitleCommand,
   type DOpsFilter
 } from "./dModel";
+import type { RunRecord } from "../runFormat";
+import { TaskRunWindow } from "./localTaskRun";
 import {
   observePrimaryBrowser,
   observePrimaryTerminal,
   observeSessions,
   type ObserveState
 } from "./observeState";
+import { defaultTaskRun, taskRunEntries } from "./taskRuns";
 import { useLocale } from "./locale";
 
 /** Current copy table, refreshed by the top-level workbench on every locale render. */
 let C: typeof AI_COPY_ZH = AI_COPY_ZH;
 
 export type DMachineOption = { key: string; name: string; online: boolean; remote: boolean };
+export type DLocalTool = "terminal" | "screen" | "files" | "runs";
 
 export type DDecisionError = {
   approvalId: string;
@@ -157,6 +163,10 @@ export type DWorkbenchProps = {
   embeddedFiles: ReactNode | null;
   embeddedRuns: ReactNode | null;
   embeddedScreen: ReactNode | null;
+  onOpenLocalTool: (tab: DLocalTool, options?: { runId?: string | null }) => void;
+  onOpenTaskRun: () => void;
+  openWindowRequest: { window: AiWindowKind; nonce: number } | null;
+  loadRunRecord: ((runId: string) => Promise<RunRecord>) | null;
 
   // ops collapse
   opsOpen: boolean;
@@ -775,9 +785,120 @@ function ApprovalBox(props: {
 
 /* ── Ops sidebar ─────────────────────────────────────────────────────────────────────────── */
 
-function stepDetailArg(call: AiCallView): string {
-  const raw = call.call.argsSummary.trim().split(" · ")[0] ?? "";
-  return raw === "" ? call.tool : raw;
+/** One readable argument from a JSON summary, or "" when it carries no displayable fact. */
+function jsonSummaryArg(raw: string): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return "";
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "";
+  const record = value as Record<string, unknown>;
+  const str = (key: string): string => (typeof record[key] === "string" ? record[key] as string : "");
+  const command = str("command");
+  if (command !== "") {
+    const args = Array.isArray(record.args) ? record.args.filter((entry): entry is string => typeof entry === "string") : [];
+    return [command, ...args].join(" ");
+  }
+  for (const key of ["text", "data", "url", "path", "selector", "expression", "purpose", "name", "id"]) {
+    const found = str(key);
+    if (found !== "") return found;
+  }
+  return "";
+}
+
+/**
+ * One bounded, human-readable argument for a wait line or a history row. JSON argv/summary
+ * strings become the command or text; a server `command=...` summary keeps the command; a
+ * session-only terminal/run summary uses the action card's "Run <command>" title when present.
+ * Never echoes raw JSON.
+ */
+export function readableArg(argsSummary: string, title = "", fallback = ""): string {
+  const raw = argsSummary.trim();
+  let candidate = "";
+  if (raw.startsWith("{") || raw.startsWith("[")) {
+    candidate = jsonSummaryArg(raw);
+  } else {
+    const first = (raw.split(" · ")[0] ?? "").trim();
+    if (first.startsWith("command=")) candidate = first.slice("command=".length);
+    else if (!first.startsWith("session=") && !first.startsWith("cmd=")) candidate = first;
+  }
+  if (candidate === "") {
+    const runTitle = /^(?:Run|运行)\s+(.+)$/.exec(title.trim());
+    if (runTitle !== null && runTitle[1] !== undefined) candidate = runTitle[1];
+  }
+  const oneLine = candidate.replace(/\s+/g, " ").trim();
+  if (oneLine === "") return fallback;
+  const chars = Array.from(oneLine);
+  return chars.length > 88 ? `${chars.slice(0, 87).join("")}…` : oneLine;
+}
+
+/** The running-call line under a step/card: one truthful wait sentence per kind of operation. */
+function DWaitDetail(props: { call: AiCallView }) {
+  const arg = readableArg(props.call.call.argsSummary, props.call.call.title ?? "", "");
+  if (props.call.tool.startsWith("browser.")) {
+    const shown = arg === "" ? props.call.tool : arg;
+    return <>{C.pageEvalWaitBefore(shown)}<b>{C.pageEvalWaitStrong}</b>{C.pageEvalWaitAfter}</>;
+  }
+  if (props.call.tool.startsWith("terminal.")) {
+    return arg === "" ? <>{C.terminalWaitGeneric}</> : <>{C.terminalWaitBefore}<b>{arg}</b>{C.terminalWaitAfter}</>;
+  }
+  if (props.call.tool.startsWith("runs.")) {
+    return arg === "" ? <>{C.runsWaitGeneric}</> : <>{C.runsWaitBefore}<b>{arg}</b>{C.runsWaitAfter}</>;
+  }
+  return arg === "" ? <>{C.toolWaitGeneric}</> : <>{C.toolWaitBefore}<b>{arg}</b>{C.toolWaitAfter}</>;
+}
+
+type DLocalAction = "files" | "runs" | "screen" | "run";
+
+/** The local-tool action a call card offers; null for browser, terminal and machine-scope calls. */
+function localActionOf(wb: DWorkbenchProps, call: AiCallView): DLocalAction | null {
+  if (wb.remote) return null;
+  if (call.tool === "runs.exec") return "run";
+  return aiLocalToolOf(call.tool);
+}
+
+function callMatchesFilter(call: AiCallView, filter: DOpsFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "browser") return call.tool.startsWith("browser.");
+  if (filter === "terminal") return call.tool.startsWith("terminal.");
+  if (filter === "files") return call.tool.startsWith("files.");
+  return call.tool.startsWith("runs.");
+}
+
+function DCallAction(props: { call: AiCallView; wb: DWorkbenchProps }) {
+  const { call, wb } = props;
+  const action = localActionOf(wb, call);
+  if (action === null) return null;
+  const label =
+    action === "files"
+      ? C.openFilesAction
+      : action === "runs"
+        ? C.openRunsAction
+        : action === "screen"
+          ? C.openScreenAction
+          : C.viewTaskRunAction;
+  return (
+    <div className="step-actions" data-lf-call-actions={call.trace}>
+      {action !== "run" && <span className="step-local-note">{C.localCallNote}</span>}
+      <button
+        type="button"
+        className="linkbtn step-action"
+        data-lf-call-action={call.trace}
+        data-lf-action={action}
+        data-lf-open-local={action === "run" ? undefined : action}
+        data-lf-open-task-run={action === "run" ? "true" : undefined}
+        onClick={() => {
+          if (action === "run") wb.onOpenTaskRun();
+          else if (action === "runs") wb.onOpenLocalTool("runs");
+          else wb.onOpenLocalTool(action);
+        }}
+      >
+        {label}
+      </button>
+    </div>
+  );
 }
 
 function DStepRow(props: {
@@ -785,6 +906,8 @@ function DStepRow(props: {
   index: number;
   wb: DWorkbenchProps;
   filterActive: boolean;
+  currentCall: AiCallView | null;
+  currentNoWindow: boolean;
 }) {
   const { step, wb } = props;
   const cls = stepClassOf(step.state);
@@ -792,6 +915,11 @@ function DStepRow(props: {
   const runningCall = step.calls.find((call) => call.state === "running") ?? null;
   const lastCall = step.calls.length > 0 ? step.calls[step.calls.length - 1]! : null;
   const headCall = waitingCall ?? runningCall ?? lastCall;
+  const currentHere =
+    props.currentNoWindow &&
+    props.currentCall !== null &&
+    props.currentCall.trace !== null &&
+    step.calls.some((call) => call.trace === props.currentCall!.trace);
   const pendingApproval = waitingCall !== null
     ? wb.pendingApprovals.find(
         (approval) =>
@@ -803,10 +931,11 @@ function DStepRow(props: {
   const timeText = cls === "done" ? duration ?? "" : cls === "active" ? C.callState.running : cls === "approve" ? null : cls === "failed" ? C.callState.failed : C.stepState.pending;
   return (
     <div
-      className={`step ${cls}`}
+      className={`step ${cls}${currentHere ? " current-call" : ""}`}
       data-lf-step={step.index}
       data-lf-step-state={step.state}
       data-lf-step-wrap="true"
+      data-lf-current-call={currentHere ? "true" : undefined}
     >
       <div className="step-ico" aria-hidden="true">
         {cls === "done" ? <IconCheck /> : cls === "active" ? <span className="spinner" /> : cls === "approve" ? "!" : cls === "failed" ? "×" : String(step.index + 1)}
@@ -839,9 +968,10 @@ function DStepRow(props: {
             <code>{headCall.tool}</code> {dCallMeta(headCall)}
           </div>
         )}
+        {headCall !== null && <DCallAction call={headCall} wb={wb} />}
         {cls === "active" && runningCall !== null && (
           <div className="step-detail" data-lf-call={runningCall.trace} data-lf-call-state={runningCall.state}>
-            {C.pageEvalWaitBefore(stepDetailArg(runningCall))}<b>{C.pageEvalWaitStrong}</b>{C.pageEvalWaitAfter}
+            <DWaitDetail call={runningCall} />
           </div>
         )}
         {cls === "failed" && lastCall !== null && lastCall.refusal !== null && (
@@ -874,7 +1004,7 @@ function DStepRow(props: {
   );
 }
 
-function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps }) {
+function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps; highlightCurrent: boolean }) {
   const { call, wb } = props;
   const cls = callClassOf(call);
   const pendingApproval = call.state === "waiting"
@@ -886,11 +1016,12 @@ function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps }) {
     : null;
   return (
     <div
-      className={`step ${cls}`}
+      className={`step ${cls}${props.highlightCurrent ? " current-call" : ""}`}
       data-lf-step={call.call.planStep ?? 0}
       data-lf-step-state={call.state}
       data-lf-call={call.trace}
       data-lf-call-state={call.state}
+      data-lf-current-call={props.highlightCurrent ? "true" : undefined}
     >
       <div className="step-ico" aria-hidden="true">
         {cls === "done" ? <IconCheck /> : cls === "active" ? <span className="spinner" /> : cls === "approve" ? "!" : cls === "failed" ? "×" : "·"}
@@ -920,9 +1051,10 @@ function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps }) {
         <div className="step-meta">
           <code>{call.tool}</code> {dCallMeta(call)}
         </div>
+        <DCallAction call={call} wb={wb} />
         {cls === "active" && (
           <div className="step-detail">
-            {C.pageEvalWaitBefore(stepDetailArg(call))}<b>{C.pageEvalWaitStrong}</b>{C.pageEvalWaitAfter}
+            <DWaitDetail call={call} />
           </div>
         )}
         {cls === "approve" && pendingApproval !== null && (
@@ -1094,6 +1226,8 @@ function DOps(props: DWorkbenchProps) {
   const filteredSteps = dFilteredSteps(view, filter);
   const filteredCards = dFilteredCards(view, filter);
   const historyRows = history.slice(0, 4);
+  const currentCall = aiCurrentCallView(view);
+  const currentNoWindow = currentCall !== null && currentCall.window === null;
   return (
     <aside
       className={"ops" + (props.opsOpen ? "" : " ops-closed")}
@@ -1129,7 +1263,8 @@ function DOps(props: DWorkbenchProps) {
             ["all", C.filterAll, counts.all],
             ["browser", C.filterBrowser, counts.browser],
             ["terminal", C.filterTerminal, counts.terminal],
-            ["files", C.filterFiles, counts.files]
+            ["files", C.filterFiles, counts.files],
+            ["runs", C.filterRuns, counts.runs]
           ] as [DOpsFilter, string, number][]
         ).map(([key, label, count]) => (
           <button
@@ -1190,20 +1325,31 @@ function DOps(props: DWorkbenchProps) {
           filteredSteps.length === 0 ? (
             <div className="ops-notice" data-lf-ops-filter-empty="true">{C.filterEmpty}</div>
           ) : (
-            filteredSteps.map((step) => <DStepRow key={step.index} step={step} index={step.index} wb={props} filterActive={filter !== "all"} />)
+            filteredSteps.map((step) => (
+              <DStepRow
+                key={step.index}
+                step={step}
+                index={step.index}
+                wb={props}
+                filterActive={filter !== "all"}
+                currentCall={currentCall}
+                currentNoWindow={currentNoWindow}
+              />
+            ))
           )
         ) : filteredCards.length === 0 ? (
           <div className="ops-notice" data-lf-ops-filter-empty="true">{C.filterEmpty}</div>
         ) : (
-          filteredCards.map((call) => <DCallCard key={call.trace} call={call} wb={props} />)
+          filteredCards.map((call) => (
+            <DCallCard key={call.trace} call={call} wb={props} highlightCurrent={currentNoWindow && currentCall?.trace === call.trace} />
+          ))
         )}
         {view.hasPlan &&
           view.unplanned.length > 0 &&
-          (filter === "all" || view.unplanned.some((call) => {
-            const bucket = call.window;
-            return bucket === filter;
-          })) &&
-          view.unplanned.map((call) => <DCallCard key={`unplanned-${call.trace}`} call={call} wb={props} />)}
+          (filter === "all" || view.unplanned.some((call) => callMatchesFilter(call, filter))) &&
+          view.unplanned.map((call) => (
+            <DCallCard key={`unplanned-${call.trace}`} call={call} wb={props} highlightCurrent={currentNoWindow && currentCall?.trace === call.trace} />
+          ))}
       </div>
 
       {view.hasPlan && plan !== null && (
@@ -1222,7 +1368,7 @@ function DOps(props: DWorkbenchProps) {
         <div className="hist" data-lf-approval-history="true">
           <div className="hist-title">{C.historyTitle}</div>
           {historyRows.map((approval) => {
-            const title = approval.argsSummary !== "" ? approval.argsSummary : aiCallTitle(approval.tool, approval.argsSummary);
+            const title = readableArg(approval.argsSummary, "", aiCallTitle(approval.tool, approval.argsSummary));
             return (
               <div key={approval.approvalId} className="hist-row" data-lf-history-approval={approval.approvalId}>
                 <span>
@@ -1845,8 +1991,10 @@ function DStage(props: DWorkbenchProps) {
   const [openLocal, setOpenLocal] = useState<Set<AiWindowKind>>(() => new Set());
   const [minimizedLocal, setMinimizedLocal] = useState<Set<AiWindowKind>>(() => new Set());
   const [localActive, setLocalActive] = useState<AiWindowKind | null>(null);
+  const [runPick, setRunPick] = useState<string | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastTaskId = useRef<string | null | undefined>(undefined);
+  const handledOpenRequest = useRef(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const clampStageRef = useRef<(() => void) | null>(null);
   const boxesRef = useRef(boxes);
@@ -1947,6 +2095,7 @@ function DStage(props: DWorkbenchProps) {
     setOpenLocal(new Set());
     setMinimizedLocal(new Set());
     setLocalActive(null);
+    setRunPick(null);
   }, [taskId]);
 
   const observedKinds: AiWindowKind[] = (() => {
@@ -1960,9 +2109,15 @@ function DStage(props: DWorkbenchProps) {
     return found;
   })();
 
+  // Task windows only: Browser, Terminal and the task's own Run. Local Files, Runs history and
+  // Screen are local tools opened from the stagebar sheet, never task windows.
+  const taskWindowOrder: readonly AiWindowKind[] = ["browser", "terminal", "runs"];
   const aiWindows: AiWindowKind[] = task !== null
-    ? DESKTOP_WINDOW_ORDER.filter((window) => props.windowTabs.includes(window) || observedKinds.includes(window))
+    ? taskWindowOrder.filter((window) => props.windowTabs.includes(window) || observedKinds.includes(window))
     : [];
+  const taskRunList = task !== null ? taskRunEntries(task, observation) : [];
+  const selectedTaskRun =
+    taskRunList.find((entry) => entry.key === runPick) ?? defaultTaskRun(taskRunList);
   const localApps: AiWindowKind[] = props.remote
     ? []
     : (["terminal", "files", "runs", "screen"] as AiWindowKind[]).filter((window) =>
@@ -2045,6 +2200,15 @@ function DStage(props: DWorkbenchProps) {
     }
   };
 
+  // A call-card action ("View task run") asks the stage to open/focus a task Run window even when
+  // the operator had closed or minimized it; the LocalApp owns the request counter.
+  useEffect(() => {
+    const request = props.openWindowRequest;
+    if (request === null || request.nonce === handledOpenRequest.current) return;
+    handledOpenRequest.current = request.nonce;
+    if (task !== null && aiWindows.includes(request.window)) openOrFocus(request.window);
+  }, [props.openWindowRequest]);
+
   const closeWindow = (kind: AiWindowKind) => {
     setMaximized((current) => (current === kind ? null : current));
     if (task !== null) {
@@ -2113,9 +2277,15 @@ function DStage(props: DWorkbenchProps) {
   // holds (the frame carries at most 80). The accepted default window keeps its 12-line view;
   // a tiled, resized or maximized terminal fills its height instead of leaving the extra space
   // empty. The approval strip at the bottom reserves its own 46px.
+  // The narrow stacked page places an open Terminal as a 204px bottom deck via CSS; when no
+  // explicit box/tile/solo applies, the observation line limit still has to know that height
+  // so the newest lines are the ones that fit above the approval strip.
+  const narrowDeckTerminal = typeof window.matchMedia === "function"
+    ? window.matchMedia("(max-width: 860px)").matches
+    : stageSize.w > 0 && stageSize.w < 760;
   const terminalWindowHeight = maximized === "terminal"
     ? stageSize.h
-    : (boxes.terminal?.h ?? tileLayout.terminal?.h ?? null);
+    : (boxes.terminal?.h ?? tileLayout.terminal?.h ?? (visible.length === 1 && visible[0] === "terminal" && stageSize.h > 0 ? Math.max(0, stageSize.h - 104) : narrowDeckTerminal ? 204 : null));
   const terminalLineLimit = terminalWindowHeight === null
     ? 12
     : Math.max(
@@ -2127,18 +2297,25 @@ function DStage(props: DWorkbenchProps) {
       );
   const plan = dPlanDisplay(view);
   const tabLabel = (window: AiWindowKind): string =>
-    window === "browser" ? C.windowTabs.browser : window === "terminal" ? C.windowTabs.terminal : window === "files" ? C.windowTabs.files : window === "runs" ? C.windowTabs.runs : C.windowTabs.screen;
+    window === "browser"
+      ? C.windowTabs.browser
+      : window === "terminal"
+        ? C.windowTabs.terminal
+        : window === "files"
+          ? C.windowTabs.files
+          : window === "runs"
+            ? (task !== null ? C.taskRunWindow : C.windowTabs.runs)
+            : C.windowTabs.screen;
   const subLabel = (() => {
     if (task === null) return props.remote ? C.observe : C.desktopLocalStatus;
-    const activeLabel = active !== null ? tabLabel(active) : C.operationDisplay;
-    if (props.remote) {
-      if (plan !== null) return `${activeLabel} · ${C.observe} · ${C.stepOf(plan.handled, plan.total)}`;
-      if (view !== null) return `${activeLabel} · ${C.observe} · ${C.callsExecuted(view.executedCalls)}`;
-      return `${activeLabel} · ${C.observe}`;
-    }
-    if (plan !== null) return `${activeLabel} · ${C.stepOf(plan.handled, plan.total)}`;
-    if (view !== null) return `${activeLabel} · ${C.callsExecuted(view.executedCalls)}`;
-    return activeLabel;
+    const statusText = plan !== null
+      ? C.stepOf(plan.handled, plan.total)
+      : view !== null
+        ? C.callsExecuted(view.executedCalls)
+        : null;
+    return [active !== null ? tabLabel(active) : null, props.remote ? C.observe : null, statusText]
+      .filter((part): part is string => part !== null)
+      .join(" · ");
   })();
 
   // Observation slots (read-only).
@@ -2193,11 +2370,7 @@ function DStage(props: DWorkbenchProps) {
     return { text: C.aiActive, cls: "blue" };
   })();
 
-  const activeCall =
-    view?.cards.find((call) => call.state === "running") ??
-    view?.cards.find((call) => call.state === "waiting") ??
-    view?.cards[view.cards.length - 1] ??
-    null;
+  const activeCall = aiCurrentCallView(view);
   const elapsedText = task !== null
     ? aiElapsedClock(aiElapsedMs(task.startedAtMs, task.state === "running" ? nowMs : task.endedAtMs ?? nowMs))
     : "";
@@ -2288,30 +2461,24 @@ function DStage(props: DWorkbenchProps) {
     );
   })();
 
-  const remoteRunFrames = task !== null && props.remote ? Object.values(observation.frames).filter((frame) => frame.kind === "run" || frame.kind === "runs") : [];
-  const remoteRunsBody = remoteRunFrames.length > 0 ? (
-    <>
-      <div className="obs-caption" data-lf-observe-label="true">
-        <b>{C.observe} · Runs</b>
-        <span>{dClockSeconds(remoteRunFrames[remoteRunFrames.length - 1]?.atMs ?? observation.updatedAtMs)}</span>
-      </div>
-      <div className="term-body" data-lf-obs="runs" data-lf-obs-frame="run">
-        <TerminalLines text={remoteRunFrames.map((frame) => frame.frame?.tail ?? frame.frame?.text ?? "").filter((text) => text !== "").join("\n") || C.waitingFrame} />
-      </div>
-    </>
-  ) : (
-    <ObsPlaceholder title={C.runsWindow} note={C.observeNoInput} />
-  );
-
   const filesBody = props.remote
     ? <ObsPlaceholder title={C.filesWindow} note={C.remoteReadOnly} />
     : (props.embeddedFiles ?? <ObsPlaceholder title={C.filesWindow} note={C.loading} />);
-  const runsBody = task !== null && props.remote
-    ? remoteRunsBody
-    : (props.embeddedRuns ?? <ObsPlaceholder title={C.runsWindow} note={C.loading} />);
+  const runsBody = props.embeddedRuns ?? <ObsPlaceholder title={C.runsWindow} note={C.loading} />;
   const screenBody = props.remote
     ? <ObsPlaceholder title={C.screenWindow} note={C.remoteReadOnly} />
     : (props.embeddedScreen ?? <ObsPlaceholder title={C.screenWindow} note={C.loading} />);
+  const taskRunBody = task !== null ? (
+    <TaskRunWindow
+      key={task.id}
+      entries={taskRunList}
+      selected={selectedTaskRun}
+      remote={props.remote}
+      loadRunRecord={props.remote ? null : props.loadRunRecord}
+      onSelect={setRunPick}
+      onOpenRuns={(runId) => props.onOpenLocalTool("runs", { runId })}
+    />
+  ) : null;
 
   const windowTitle = (kind: AiWindowKind): ReactNode => {
     if (kind === "browser") {
@@ -2322,7 +2489,12 @@ function DStage(props: DWorkbenchProps) {
       return (<>{C.terminalSession(terminalOrdinal)} {terminalCommand !== null && <span className="dim">— {terminalCommand}</span>}</>);
     }
     if (kind === "files") return task === null ? (<>{C.localFilesTitle}</>) : (<>{C.filesWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);
-    if (kind === "runs") return task === null ? (<>{C.localRunsTitle}</>) : (<>{C.runsWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);
+    if (kind === "runs") {
+      if (task === null) return (<>{C.localRunsTitle}</>);
+      const label = selectedTaskRun !== null ? C.taskRunLabel(selectedTaskRun.ordinal) : C.taskRunWindow;
+      const hint = selectedTaskRun?.commandHint || selectedTaskRun?.runId || "";
+      return (<>{label} {hint !== "" && <span className="dim">— {hint}</span>}</>);
+    }
     return task === null ? (<>{C.localScreenTitle}</>) : (<>{C.screenWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);
   };
 
@@ -2330,7 +2502,7 @@ function DStage(props: DWorkbenchProps) {
     if (kind === "browser") return C.browserSession;
     if (kind === "terminal") return task === null ? C.localTerminalTitle : C.terminalSession(terminalOrdinal);
     if (kind === "files") return C.filesWindow;
-    if (kind === "runs") return C.runsWindow;
+    if (kind === "runs") return task === null ? C.runsWindow : (selectedTaskRun !== null ? C.taskRunLabel(selectedTaskRun.ordinal) : C.taskRunWindow);
     return C.screenWindow;
   };
 
@@ -2374,7 +2546,9 @@ function DStage(props: DWorkbenchProps) {
           </>
         );
       }
-      return <div className="lf-win-body" data-lf-embedded={kind}>{kind === "files" ? filesBody : kind === "runs" ? runsBody : screenBody}</div>;
+      if (kind === "runs" && task !== null) return taskRunBody;
+      const bodyClass = kind === "files" || kind === "runs" ? "lf-win-body lf-win-record" : "lf-win-body";
+      return <div className={bodyClass} data-lf-embedded={kind}>{kind === "files" ? filesBody : kind === "runs" ? runsBody : screenBody}</div>;
     })();
     return (
       <DWindowFrame
@@ -2383,7 +2557,7 @@ function DStage(props: DWorkbenchProps) {
         title={windowTitle(kind)}
         ariaLabel={windowAria(kind)}
         pill={pill}
-        readOnly={kind === "browser" ? browserReadOnly : kind === "terminal" ? terminalReadOnly : props.remote}
+        readOnly={kind === "browser" ? browserReadOnly : kind === "terminal" ? terminalReadOnly : task !== null || props.remote}
         active={active === kind}
         maximized={isMaximized(kind)}
         offset={offsetFor(kind)}
@@ -2424,6 +2598,10 @@ function DStage(props: DWorkbenchProps) {
     if (task.state === "completed" || task.state === "aborted" || task.state === "expired") {
       return <DIdleCard title={C.desktopEndedTitle} body={C.desktopEndedBody} />;
     }
+    const hasLocalOnlyActivity = (view?.cards.length ?? 0) > 0 || task.sessions.length > 0;
+    if (hasLocalOnlyActivity) {
+      return <DIdleCard title={C.desktopNoWindowsTitle} body={C.desktopNoWindowsBody} />;
+    }
     return <DIdleCard title={C.desktopWaitingTitle} body={C.desktopWaitingBody} />;
   })();
 
@@ -2439,7 +2617,7 @@ function DStage(props: DWorkbenchProps) {
     if (kind === "browser") return C.dockBrowser;
     if (kind === "terminal") return C.dockTerminal;
     if (kind === "files") return C.dockFiles;
-    if (kind === "runs") return C.dockRuns;
+    if (kind === "runs") return C.dockTaskRun;
     return C.dockScreen;
   };
   const dockClassFor = (kind: AiWindowKind): string => (kind === "screen" ? "preview" : kind);
@@ -2452,7 +2630,7 @@ function DStage(props: DWorkbenchProps) {
         ? C.callsExecuted(view.executedCalls)
         : C.operationDisplay;
 
-  const missionCard = props.missionOpen && task !== null ? (
+  const missionCard = props.missionOpen && task !== null && aiWindows.length > 0 ? (
     <div className="mc-overlay" data-lf-mission="true" role="region" aria-label={C.windowOverview}>
       <div className="mc-head">
         <div className="mc-title">
@@ -2495,6 +2673,8 @@ function DStage(props: DWorkbenchProps) {
                   <img src={`data:${browserSlot.frame.frame.mime ?? "image/png"};base64,${browserSlot.frame.frame.data}`} alt="" draggable={false} />
                 ) : kind === "terminal" && terminalSlot?.frame?.frame?.format !== "image" && (terminalSlot?.frame?.frame?.text ?? terminalSlot?.frame?.frame?.tail ?? "") !== "" ? (
                   <TerminalLines text={terminalSlot?.frame?.frame?.text ?? terminalSlot?.frame?.frame?.tail ?? ""} limit={7} />
+                ) : kind === "runs" && task !== null && (selectedTaskRun?.frame?.frame?.tail ?? selectedTaskRun?.frame?.frame?.text ?? "") !== "" ? (
+                  <TerminalLines text={selectedTaskRun?.frame?.frame?.tail ?? selectedTaskRun?.frame?.frame?.text ?? ""} limit={7} />
                 ) : (
                   <span className="d-mc-empty">{C.windowPreview}</span>
                 )}
@@ -2510,6 +2690,7 @@ function DStage(props: DWorkbenchProps) {
   ) : null;
 
   const showMissionButton = task !== null && aiWindows.length > 0;
+  const showLocalTools = task !== null && !props.remote;
 
   return (
     <main className="stagewrap" data-lf-stage="true">
@@ -2540,7 +2721,23 @@ function DStage(props: DWorkbenchProps) {
           </div>
         )}
         <div className="sb-right">
-          {task !== null && (
+          {showLocalTools && (
+            <button
+              type="button"
+              className="localtool"
+              data-lf-local-tools-open="true"
+              aria-label={C.localToolHint}
+              title={`${C.localToolHint} · ${C.localToolsTag}`}
+              onClick={() => props.onOpenLocalTool("terminal")}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" width="14" height="14" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path d="M7 9l3 3-3 3M13 15h4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>{C.localToolHint}</span>
+            </button>
+          )}
+          {task !== null && aiWindows.length > 0 && (
             <button
               type="button"
               className="follow"
@@ -2565,7 +2762,12 @@ function DStage(props: DWorkbenchProps) {
         </div>
       </div>
 
-      <div className={"stage" + (props.missionOpen ? " mission-open" : "")} data-lf-stage-surface="true" ref={stageRef}>
+      <div
+        className={"stage" + (props.missionOpen ? " mission-open" : "")}
+        data-lf-stage-surface="true"
+        data-lf-solo-window={visible.length === 1 ? visible[0] : undefined}
+        ref={stageRef}
+      >
         {idle}
         {visible.map((kind) => windowNode(kind))}
         {missionCard}

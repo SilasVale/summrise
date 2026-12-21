@@ -12,6 +12,9 @@
  *  - a terminal gets a right-hand column of useful width; with Files/Runs it is paired with
  *    them side by side on very wide stages, and otherwise the other two are stacked in the
  *    left column so all three stay readable;
+ *  - Browser + Terminal keeps the accepted CSS placement on a roomy stage; at a narrower
+ *    stage width it stacks Browser above a full-width Terminal so the observed page gets the
+ *    whole row instead of a cropped sliver, and on a short narrow stage CSS handles the deck;
  *  - two non-terminal windows sit side by side; three sit in equal columns when each is wide
  *    enough, otherwise a 2-column grid; four or more use a 2-column grid (last odd cell spans);
  *  - narrow stages without room for at least 320 px columns keep the CSS defaults, which the
@@ -51,18 +54,30 @@ export function dTileWindows(
   for (const kind of kinds) if (TILE_ORDER.includes(kind)) wanted.add(kind);
   const order = TILE_ORDER.filter((kind) => wanted.has(kind));
   if (order.length < 2) return {};
-  if (order.length === 2 && wanted.has("browser") && wanted.has("terminal")) return {};
 
   const width = Math.round(stageW);
   const height = Math.round(stageH);
   const availW = width - 2 * MARGIN;
   const availH = height - TOP - BOTTOM;
-  if (availW < 760 || availH < 320) return {};
 
   const out: DesktopTileLayout = {};
   const put = (kind: AiWindowKind, x: number, y: number, w: number, h: number): void => {
     out[kind] = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
   };
+
+  // The accepted Browser + Terminal pair: roomy stages keep the floating CSS composition. On a
+  // narrower stage, stack the Browser over a full-width Terminal; if the stacked narrow page has
+  // no room for both, leave the CSS narrow deck (terminal above the browser) in charge.
+  if (order.length === 2 && wanted.has("browser") && wanted.has("terminal")) {
+    if (width >= 1150 || height < 520 || availW < 420 || availH < 360) return {};
+    const termH = clamp(Math.round(availH * 0.3), 160, 190);
+    const browserH = availH - GAP - termH;
+    put("browser", MARGIN, TOP, availW, browserH);
+    put("terminal", MARGIN, TOP + browserH + GAP, availW, termH);
+    return out;
+  }
+
+  if (availW < 760 || availH < 320) return {};
 
   /** Fill `w x h` with a 2-column grid; a lone window or an odd last row spans the full width. */
   const grid = (items: readonly AiWindowKind[], x: number, y: number, w: number, h: number): void => {

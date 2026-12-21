@@ -43,6 +43,17 @@ describe("dTileWindows", () => {
     expect(dTileWindows(["browser", "terminal"], 1190, 770)).toEqual({});
   });
 
+  it("stacks Browser over a full-width Terminal on a medium stage, and leaves the narrow deck to CSS", () => {
+    const kinds: AiWindowKind[] = ["browser", "terminal"];
+    const medium = dTileWindows(kinds, 800, 680);
+    assertTiles(medium, kinds, 800, 680);
+    expect(medium.browser!.w).toBe(760);
+    expect(medium.terminal!.w).toBe(760);
+    expect(medium.browser!.y + medium.browser!.h + 14).toBe(medium.terminal!.y);
+    expect(medium.terminal!.y + medium.terminal!.h).toBe(680 - 84);
+    expect(dTileWindows(kinds, 700, 438)).toEqual({});
+  });
+
   it("keeps the CSS fallback when the stage is too narrow or too short to tile", () => {
     expect(dTileWindows(["files", "runs", "terminal"], 700, 600)).toEqual({});
     expect(dTileWindows(["files", "runs", "terminal"], 1190, 360)).toEqual({});

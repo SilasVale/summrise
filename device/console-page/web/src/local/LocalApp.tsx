@@ -73,7 +73,8 @@ import { ScreenPage } from "../ScreenPage";
 import { SystemPage } from "../SystemPage";
 import { TerminalWorkspace } from "../TerminalWorkspace";
 import { ToolsTab } from "../ToolsTab";
-import type { Grant } from "../terminal";
+import { callTool, type Grant } from "../terminal";
+import type { RunRecord } from "../runFormat";
 import { cancelCall, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
 import type { PanelView } from "./LocalGroup";
 import { DAccess } from "./DAccess";
@@ -106,7 +107,7 @@ import {
 import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
 import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
-import { DWorkbench, type DDecisionError, type DWorkbenchProps } from "./DWorkbench";
+import { DWorkbench, type DDecisionError, type DLocalTool, type DWorkbenchProps } from "./DWorkbench";
 import "./local.css";
 import "./d.css";
 
@@ -516,6 +517,9 @@ export function LocalApp({
   const [lockedWindow, setLockedWindow] = useState<AiWindowKind | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [missionOpen, setMissionOpen] = useState(false);
+  const [localTools, setLocalTools] = useState<{ tab: DLocalTool; runId: string | null } | null>(null);
+  const lastLocalTool = useRef<DLocalTool>("terminal");
+  const [windowOpenRequest, setWindowOpenRequest] = useState<{ window: AiWindowKind; nonce: number } | null>(null);
   const [endDialogOpen, setEndDialogOpen] = useState(false);
   const [endBusy, setEndBusy] = useState(false);
   const [endError, setEndError] = useState<string | null>(null);
@@ -1227,6 +1231,56 @@ export function LocalApp({
     setMissionOpen(false);
     go({ kind: "machine", machine: activeMachineKey, tab }, "switch");
   };
+  // Local tools are the machine's own interactive surface, outside the task window strip, follow,
+  // takeover and Mission Control. They stay one explicit sheet so the task stage remains task-only;
+  // a call card can open the matching tool directly.
+  const openLocalTool = useCallback(
+    (tab: DLocalTool, options?: { runId?: string | null }) => {
+      if (selected.remote) return;
+      const handedOver = taskForPage?.state === "handed_over";
+      const preferred = tab === "terminal" && options === undefined ? lastLocalTool.current : tab;
+      const resolved: DLocalTool = handedOver && preferred === "terminal"
+        ? (lastLocalTool.current !== "terminal" ? lastLocalTool.current : "files")
+        : preferred;
+      lastLocalTool.current = resolved;
+      setMissionOpen(false);
+      if (route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")) {
+        goTab("terminal");
+      } else {
+        setOpenTool(null);
+      }
+      setLocalTools({ tab: resolved, runId: resolved === "runs" ? (options?.runId ?? null) : null });
+    },
+    [selected.remote, taskForPage?.state, route, goTab]
+  );
+  const selectLocalTool = useCallback(
+    (tab: DLocalTool) => {
+      if (taskForPage?.state === "handed_over" && tab === "terminal") return;
+      lastLocalTool.current = tab;
+      setLocalTools((previous) => {
+        if (previous === null || previous.tab === tab) return previous;
+        return { tab, runId: tab === "runs" ? previous.runId : null };
+      });
+    },
+    [taskForPage?.state]
+  );
+  const closeLocalTools = useCallback(() => setLocalTools(null), []);
+  const openTaskRun = useCallback(() => {
+    if (taskForPage === null || selected.remote) return;
+    focusWindow("runs");
+    setWindowOpenRequest((previous) => ({ window: "runs", nonce: (previous?.nonce ?? 0) + 1 }));
+  }, [taskForPage, selected.remote, focusWindow]);
+  const loadRunRecord = useCallback(
+    async (runId: string): Promise<RunRecord> =>
+      JSON.parse(await callTool(grant, "runs.get", { id: runId })) as RunRecord,
+    [grant]
+  );
+  useEffect(() => {
+    if (taskForPage === null || selected.remote) setLocalTools(null);
+    else if (taskForPage.state === "handed_over") {
+      setLocalTools((previous) => (previous !== null && previous.tab === "terminal" ? { ...previous, tab: "files" } : previous));
+    }
+  }, [taskForPage?.id, taskForPage?.state, selected.remote]);
   const goFleet = (page: "overview" | "machines" | "activity" | "access", mode: "switch" | "enter" = "switch") => {
     if (!routeJoined) return;
     setMissionOpen(false);
@@ -1246,13 +1300,13 @@ export function LocalApp({
       if (event.altKey && !event.shiftKey) {
         const key = event.key.toLowerCase();
         if (key === "m") {
-          if (taskForPage !== null) {
+          if (taskForPage !== null && taskWindows.length > 0) {
             event.preventDefault();
             setMissionOpen((open) => !open);
           }
           return;
         }
-        const map: Record<string, AiWindowKind> = { "1": "browser", "2": "terminal", "3": "files", "4": "runs", "5": "screen" };
+        const map: Record<string, AiWindowKind> = { "1": "browser", "2": "terminal", "3": "runs" };
         const window = map[key];
         if (window !== undefined) {
           event.preventDefault();
@@ -1273,6 +1327,11 @@ export function LocalApp({
           setMissionOpen(false);
           return;
         }
+        if (localTools !== null) {
+          event.preventDefault();
+          setLocalTools(null);
+          return;
+        }
         if (panel !== null) {
           event.preventDefault();
           setPanel(null);
@@ -1291,7 +1350,7 @@ export function LocalApp({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [taskForPage, endDialogOpen, endBusy, missionOpen, panel, route, hasGroup, activeMachineKey, go, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
+  }, [taskForPage, taskWindows, endDialogOpen, endBusy, missionOpen, localTools, panel, route, hasGroup, activeMachineKey, go, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
 
   const onRailHome = useCallback(() => {
     setMissionOpen(false);
@@ -1365,15 +1424,27 @@ export function LocalApp({
     />
   );
   const embeddedFiles = <FilesPage grant={grant} deviceOnline={selected.online} />;
-  const embeddedRuns = <RunsPage grant={grant} focusRunId={null} deviceOnline={selected.online} />;
+  const embeddedRuns = (
+    <RunsPage
+      grant={grant}
+      focusRunId={localTools?.tab === "runs" ? localTools.runId : null}
+      onFocusConsumed={() => {
+        setLocalTools((previous) =>
+          previous !== null && previous.tab === "runs" && previous.runId !== null
+            ? { ...previous, runId: null }
+            : previous
+        );
+      }}
+      deviceOnline={selected.online}
+    />
+  );
   const embeddedScreen = (
     <ScreenPage
       grant={grant}
       deviceId={selected.id}
       view={screenView}
       onViewChange={(next) => {
-        if (taskForPage !== null && !selected.remote) focusWindow(next === "browser" ? "browser" : "screen");
-        else setScreenView(next);
+        setScreenView(next);
       }}
       deviceOnline={selected.online}
     />
@@ -1645,6 +1716,10 @@ export function LocalApp({
     embeddedFiles: selected.remote ? null : embeddedFiles,
     embeddedRuns: selected.remote ? null : embeddedRuns,
     embeddedScreen: selected.remote ? null : embeddedScreen,
+    onOpenLocalTool: openLocalTool,
+    onOpenTaskRun: openTaskRun,
+    openWindowRequest: windowOpenRequest,
+    loadRunRecord: selected.remote ? null : loadRunRecord,
     opsOpen,
     onToggleOps: () => setOpsOpen((open) => !open),
     onRailHome
@@ -1663,6 +1738,65 @@ export function LocalApp({
       {skipLink}
       <DWorkbench {...wbProps} />
       {bannerNodes}
+
+      {localTools !== null && (() => {
+        const handedOver = taskForPage?.state === "handed_over";
+        const tabs: DLocalTool[] = handedOver
+          ? ["files", "runs", "screen"]
+          : ["terminal", "files", "runs", "screen"];
+        return (
+          <div
+            className="d-sheet-backdrop"
+            data-lf-local-tools="true"
+            role="presentation"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) closeLocalTools();
+            }}
+          >
+            <div className="d-sheet d-local-tools-sheet" role="dialog" aria-modal="true" aria-label={C.localToolHint}>
+              <div className="d-sheet-head d-local-tools-head">
+                <div className="d-sheet-title">
+                  <span>{C.localToolHint}</span>
+                  <span className="tag">{C.localToolsTag}</span>
+                </div>
+                <div className="d-local-tools-tabs" role="tablist" aria-label={C.localToolsTablist}>
+                  {tabs.map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={localTools.tab === tab}
+                      className={"d-local-tool-tab" + (localTools.tab === tab ? " on" : "")}
+                      data-lf-local-tools-tab={tab}
+                      onClick={() => selectLocalTool(tab)}
+                    >
+                      {C.windowTabs[tab]}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="d-sheet-close"
+                  data-lf-local-tools-close="true"
+                  aria-label={C.closeLabel}
+                  onClick={closeLocalTools}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="d-local-tools-note" data-lf-local-tools-note="true">
+                {handedOver ? C.localToolsHandedOverNote : C.localToolsNote}
+              </p>
+              <div className="d-sheet-body d-local-tools-body" data-lf-local-tools-body={localTools.tab}>
+                {localTools.tab === "terminal" && !handedOver && interactiveTerminal}
+                {localTools.tab === "files" && embeddedFiles}
+                {localTools.tab === "runs" && embeddedRuns}
+                {localTools.tab === "screen" && embeddedScreen}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {auxTab !== null && (
         <div className="d-sheet-backdrop" data-lf-aux-sheet={auxTab} role="presentation" onClick={(event) => { if (event.target === event.currentTarget) goTab("terminal"); }}>

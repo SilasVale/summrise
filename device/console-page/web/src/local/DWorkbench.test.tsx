@@ -5,6 +5,7 @@ import { resetLocalDoorForTest } from "../localDoor";
 import { resetPageTxnForTest } from "../terminalTxn";
 import { ONBOARDED_KEY } from "../localRoutes";
 import { LocalApp, resetLocalPageForTest } from "./LocalApp";
+import { readableArg } from "./DWorkbench";
 import { LOCALE_STORAGE_KEY, resetLocaleForTest } from "./locale";
 
 const SESSION: Session = {
@@ -954,4 +955,21 @@ describe("Option D workbench on the local page", () => {
     expect(document.querySelector("[data-lf-stage]")?.textContent ?? "").toContain("操作显示");
   });
 
+});
+
+describe("readableArg", () => {
+  it("turns JSON and scrubbed call summaries into one bounded human line", () => {
+    expect(readableArg('{"text":"npm run build","cwd":"~/summrise-product"}', "", "fallback")).toBe("npm run build");
+    expect(readableArg('{"command":"npm","args":["run","test","--","--watch"]}', "", "fallback")).toBe("npm run test -- --watch");
+    expect(readableArg('{"expression":"#pay-btn.click()"}', "", "fallback")).toBe("#pay-btn.click()");
+    expect(readableArg('{"url":"http://localhost:3000/checkout"}', "", "fallback")).toBe("http://localhost:3000/checkout");
+    expect(readableArg("command=echo ready", "", "fallback")).toBe("echo ready");
+    expect(readableArg("#pay-btn.click() · 等待页面响应", "", "fallback")).toBe("#pay-btn.click()");
+    expect(readableArg("session=pty-7", "Run npm run build", "fallback")).toBe("npm run build");
+    expect(readableArg("session=pty-7", "", "terminal.write")).toBe("terminal.write");
+    expect(readableArg('{"text":"npm run build"', "", "fallback")).toBe("fallback");
+    const long = readableArg(JSON.stringify({ text: "x".repeat(140) }), "", "fallback");
+    expect(Array.from(long)).toHaveLength(88);
+    expect(long.endsWith("…")).toBe(true);
+  });
 });

@@ -43,7 +43,8 @@ const HISTORY_READING = "Reading the machine's run history…";
  *
  * A run is a device call like any other, so it goes through the same grant as the terminal, the
  * browser, memory and monitors. The history keeps no output bodies, so this page never grows an
- * output box for a past run: it says why there is nothing to show instead.
+ * output box for a run: it says why there is nothing to show instead. A task's observed output
+ * tail belongs to that task's Run window while the task is live, not to this history.
  */
 
 export function RunsPage({
@@ -302,7 +303,11 @@ export function RunsPage({
       <PageHeading
         level={2}
         title="Run history"
-        description={historyNote}
+        // An empty history states its case in the history pane itself, so it stays on screen when
+        // the page header is reduced to a compact toolbar in an embedded window or tools sheet.
+        description={
+          history.length === 0 && historyNote !== HISTORY_READING ? undefined : historyNote
+        }
         actions={
           <>
             <button
@@ -338,6 +343,12 @@ export function RunsPage({
                 <Skeleton.Row key={row} />
               ))}
             </Skeleton>
+          )}
+          {history.length === 0 && !loadingHistory && historyNote !== HISTORY_READING && (
+            <div className="runs-history-empty">
+              <span className="records-empty-mark" aria-hidden="true">▤</span>
+              <p className="hint">{historyNote}</p>
+            </div>
           )}
           {history.length > 0 && (
             <div className="scroll runs-history" role="region" aria-label="Run history table" tabIndex={0} aria-busy={loadingHistory}>
@@ -472,7 +483,7 @@ export function RunsPage({
             <dl className="facts">
               <div>
                 <dt>Exit</dt>
-                <dd>{exitSentence(detail)}</dd>
+                <dd className={exitChip(detail)}>{exitSentence(detail)}</dd>
               </div>
               <div>
                 <dt>Duration</dt>
@@ -558,11 +569,11 @@ export function RunsPage({
             <div className="runs-retention">
               <h3>No retained output</h3>
               <p className="hint">
-
-                This is the record the history kept. The machine stores each stream's size, not its
-                bytes, so a past run has no stdout or stderr to fetch: output is shown only for a run
-                that has just finished under Tools → Run a command, and every earlier run's output is
-                gone.
+                This is the record the history kept. Runs keeps metadata only — each stream's
+                size, not its bytes — so output bodies are unavailable here for any run, past or
+                recent. A task's Run window shows that task's observed output tail while the task is
+                live; that observation belongs to the task, not to this history. To run a command
+                and see its result when it finishes, use Tools → Run a command.
               </p>
               <a className="btn" href="#device/tools">
                 Run a command
@@ -573,11 +584,12 @@ export function RunsPage({
 
         {!detail && (
           <aside className="runs-unselected">
+            <span className="records-empty-mark" aria-hidden="true">▤</span>
             <h3>Run record</h3>
             {/* THE RUN LIST BESIDE THIS PANE IS THE ACTION: every row opens this record. A
                 Choose a run button here would be a second copy of that list, so the sentence
                 names the choice instead (copy-audit #22 kept as PARTIAL). */}
-            <p className="hint">Choose a command to inspect its exit, timing and stream sizes. Past runs retain metadata only; output bodies are unavailable.</p>
+            <p className="hint">Choose a command to inspect its exit, timing and stream sizes. Runs keeps metadata only, so output bodies are unavailable here.</p>
           </aside>
         )}
 

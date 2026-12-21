@@ -16,14 +16,16 @@ import {
 import type { ObserveState } from "./observeState";
 import { tr } from "./locale";
 
-export type DOpsFilter = "all" | "browser" | "terminal" | "files";
+export type DOpsFilter = "all" | "browser" | "terminal" | "files" | "runs";
 
-export type DOpsCounts = { all: number; browser: number; terminal: number; files: number };
+export type DOpsCounts = { all: number; browser: number; terminal: number; files: number; runs: number };
 
+/** The sidebar filter follows the tool prefix: Files and Runs are local-tool calls, not windows. */
 function windowBucket(call: AiCallView): DOpsFilter | null {
-  if (call.window === "browser") return "browser";
-  if (call.window === "terminal") return "terminal";
-  if (call.window === "files") return "files";
+  if (call.tool.startsWith("browser.")) return "browser";
+  if (call.tool.startsWith("terminal.")) return "terminal";
+  if (call.tool.startsWith("files.")) return "files";
+  if (call.tool.startsWith("runs.")) return "runs";
   return null;
 }
 
@@ -33,7 +35,8 @@ export function dOpsCounts(view: AiTaskView): DOpsCounts {
     all: view.hasPlan ? view.steps.length : view.cards.length,
     browser: 0,
     terminal: 0,
-    files: 0
+    files: 0,
+    runs: 0
   };
   for (const card of view.cards) {
     // A pending card is not a call the AI has made yet: the board-1 chips count the three
