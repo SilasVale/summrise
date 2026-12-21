@@ -23,34 +23,44 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
 
-> **2026-12-22 page-design completion (v2.2.8; release/rollout IDs are recorded in
-> `docs/RELEASE.md` and `EVIDENCE.md`).** The operator approved finishing the page design in one
-> pass and releasing it. The page bodies the 2026-12-21 navigation redesign had only reused were
-> rebuilt: **本机 · 工具** (real catalogue with search/group/count and policy tags; plugin
-> inspect/logs; editable long-term memory through `memory.append/update/delete` with confirmation
-> and real re-reads), **本机 · 机器** (four real status cards; update check with the 5 s settle
-> rule; restart; facts with data directory and page address; network & reachability with measured
-> local read only; recent operations + bounded read-only log; process search/kill; 40px phone
-> targets), **群组 · 总览/机器/活动** (four stats, member table, pending change, group info and
-> recent activity; invite link built only from raw code+hints; co-sign/recovery; filters 全部/任务/
-> 群组/接入, search, date-grouped timeline, unreachable notice, explainer/availability; read-only),
-> **接入与策略** (status strip, 2×2 endpoints with copy-all, clients + install token, policy +
-> approvals, group tokens; header refresh), and the **本机工具抽屉** (own chrome, tab keyboard,
-> focus trap/Escape/return, handed-over terminal handling). The independent design/a11y audit
-> (`AUDIT.md`, baseline `fe7e1b4d`) found 54 contrast lows, 390px touch/overflow gaps, missing
-> page cards and modal keyboard gaps; the final tree fixes the P0/P1 items, and `EVIDENCE.md`
-> records the disposition of each. **Verification on the 2.2.8 source:** `npm run typecheck` exit
-> 0; `TZ=UTC npm test` **204 files / 4844 passed, 2 expected fail**, exit 0; `npm run build` exit
-> 0; `gate:local` all six legs PASS with new 1200/760/390 screenshots and assertions (本机 tools/
-> machine + memory/plugin/update/network/log interactions, 群组 overview/machines/activity,
-> Access copy/refresh, drawer, EN pages, 40px touch at 390, topbar/panel/log-dialog Escape never
-> pauses); contrast scan no real low pairs; `check-no-console` / `check-brand-assets` exit 0;
-> `build-web.sh --check` exit 0. **Honest limits:** `/api/group/audit` carries direct-MCP call rows
-> only, so 群组/接入 activity buckets can be empty (gate counts 6/5/0/1 from real-shape rows);
-> memory timestamps depend on the device record shape; invite link/code only when the raw invite
-> carries them; drawer `runsCount` unwired; operator visual sign-off remains a separate item.
-> Evidence: `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` (`PLAN.md`,
-> `AUDIT.md`, `EVIDENCE.md`, `gate-full/`).
+> **2026-12-22 page-design completion release (v2.2.8, current).** `v2.2.8` is published and the
+> live canary pointer: source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c` (page code `2c9b694a`, doc-gate fix
+> `39af0f04`), tag `v2.2.8`, release `491713691` (prerelease, 22 assets, unsigned R1/D2),
+> source CI `50865856013` (attempt 2, all five jobs success; attempt 1 failed one Windows timing test and the rerun passed), installer `50865882654`
+> (attempt 2, success; Linux attempt 1, Windows rerun after source CI was green); mirror `/installers/releases/v2.2.8/canary/`; pointer
+> `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a` (previous `69beeb40e1aaaa3c1164edd6fe34fe2c51af1d4db19194291761deb3dc148e7a`; rollback **2.2.7**, with 2.2.6/2.2.5/2.2.4
+> retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS); hub `role: node` on 2.2.8, group `Local` 3/3,
+> oracle target `100.85.163.159:36193` → `100.85.163.159:36752`; 9VH/84T on 2.2.8 with data/ACL
+> preserved and the 2.2.8 page build, desktop relaunched; release-created auto tasks ended
+> (9VH task-4c718d6e44c83388-9e85ef-2 and 84T task-fe209fc2c119e368-b7cc7e-2 ended completed after per-task pause; tasks_after has only completed records and no running task). The operator approved finishing the page design in one pass and releasing it.
+> The page bodies the 2026-12-21 navigation redesign had only reused were rebuilt: **本机 · 工具**
+> (real catalogue with count and core/full source; plugin inspect/logs; editable memory through
+> `memory.append/update/delete` with confirmation and real re-reads), **本机 · 机器** (four real
+> status cards; update check with the 5 s settle rule; restart; facts with data dir and page
+> address; network & reachability with measured local read only; recent operations + bounded
+> read-only log; process search/kill; 40px phone targets), **群组 · 总览/机器/活动** (four stats,
+> member table, pending change, group info and recent activity; invite link only from raw
+> code+hints; co-sign/recovery; filters 全部/任务/群组/接入, search, date-grouped timeline,
+> unreachable notice, explainer/availability; read-only), **接入与策略** (status strip, 2×2 endpoints
+> with copy-all, clients + install token, policy + approvals, group tokens; header refresh), and
+> the **本机工具抽屉** (own chrome, tab keyboard, focus trap/Escape/return, handed-over terminal).
+> The independent audit (`AUDIT.md`, baseline `fe7e1b4d`) found 8 P0, 9 P1 and P2 items; the
+> final tree fixes the P0 items except the shared workbench/topbar contrast debt (P1-6, recorded
+> residual), fixes P1-1/2/3/4/5/7/8/9, and records the P2 rulings in the design record. **Verification
+> on the 2.2.8 source:** `npm run typecheck` exit 0; `TZ=UTC npm test` **204 files / 4844 passed,
+> 2 expected fail**, exit 0; `npm run build` exit 0; `gate:local` all six legs PASS with new
+> 1200/760/390 screenshots and assertions (本机 tools/machine, memory/plugin/update/network/log
+> interactions, 群组 overview/machines/activity, Access copy/refresh, drawer, EN pages, 40px touch
+> at 390, topbar/panel/log-dialog Escape never pauses); contrast scan no real low pairs on the new
+> sheets; `check-no-console` / `check-brand-assets` / `doc-gate-map` (96 references, 0 missing,
+> 0 warnings) / `build-web.sh --check` exit 0. **Honest limits:** `/api/group/audit` carries
+> direct-MCP call rows only, so 群组/接入 activity buckets can be empty (gate counts 6/5/0/1 from
+> real-shape rows); memory timestamps depend on the device record shape; invite link/code only
+> when the raw invite carries them; group RTT not exposed; update probe ambiguity is stated as
+> 已检查/未知; drawer `runsCount` unwired; shared workbench/topbar contrast debt remains; operator
+> visual sign-off remains a separate acceptance item. Evidence:
+> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` (`PLAN.md`, `AUDIT.md`,
+> `EVIDENCE.md`, `gate-full/`) and `/mnt/build/lanes24/lf-evidence/2.2.8-release/`.
 
 > **2026-12-21 navigation redesign (feature `95336984`, released in v2.2.8).** Four labelled rail
 > destinations — **AI 工作台**, **本机**, **群组** (only while joined) and **接入与策略** — with

@@ -85,27 +85,22 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-20).** The **hostless cutover was executed** on 2026-12-20: vm2 now runs
+**Where it stands (2026-12-22).** The **hostless cutover was executed** on 2026-12-20: vm2 runs
 the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
 `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door returns the 38-tool core profile per machine and
 the page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. The **next candidate** in this tree
-adds the unattended automation default, the English-default real operation desktop (with 中/EN),
-the task auto-follow fix on the page, Windows data consolidation (see
-[`docs/design/2026-12-20-next-step-plan.md`](docs/design/2026-12-20-next-step-plan.md)) and the
-updated landing page. Windows data consolidation is implemented in the tree (durable data under
-`<install>\data` with automatic ProgramData migration/rollback and a narrow per-boot pointer;
-Linux tests and `cargo xwin check` pass, while the NSIS build and real Windows installer/SCM/ACL
-checks remain Windows-only verification — see [`docs/design/2026-12-20-data-layout.md`](docs/design/2026-12-20-data-layout.md)).
-The next candidate is verified here by the page unit suite (4,687 passed, 2 expected fail),
-the device binary suite (2,383 passed), the five-leg real-browser gate (`gate-local`), and a real
-MCP-driven end-to-end gate (`gate-mcp-ui`: task through the local `/mcp`, 29 calls, 0 approvals,
-4 real windows, page screenshots via `browser.screenshot`). The **published release remains 2.2.1**
-(installed on the canary devices; no new release has been published) and full acceptance remains
-**PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN; see
-[`docs/design/2026-12-19-final-ui-mcp-acceptance.md`](docs/design/2026-12-19-final-ui-mcp-acceptance.md)).
-`summrise.saisi.online` was redeployed on 2026-12-20 with the new desktop capture, English default
-and automation copy (index `474b2451…`). See [Release](docs/RELEASE.md),
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.8 is the published canary**
+(`v2.2.8`, source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c`, release `491713691`): it completes the
+approved page design — 本机 · 工具/机器, 群组 · 总览/机器/活动, 接入与策略 and the 本机工具 drawer with
+real data, honest states, keyboard/touch/contrast fixes and English copy — and carries 2.2.7's
+AI-ops task-selection fix and 2.2.6's local-page fixes, with no MCP protocol/API/group-state/data
+change. vm2 runs 2.2.8 `role: node`, oracle target `100.85.163.159:36193` → `100.85.163.159:36752`,
+group 3/3; 9VH/84T run 2.2.8 with `<install>\data` preserved. Canary acceptance for `R-1`..`R-6`
+remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.8 is the page-design
+completion release, not a new acceptance round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
+`docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) remain as
+history where they differ. See [Release](docs/RELEASE.md),
 [Operations](docs/OPERATIONS.md) and [Quick start](docs/QUICKSTART.md).
 
 ## Docs

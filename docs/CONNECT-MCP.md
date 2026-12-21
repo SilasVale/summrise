@@ -1,27 +1,28 @@
 # Connecting an AI client
 
-> **2026-12-21 update (current canary `v2.2.7`; rollback `2.2.6`; `2.2.5` and `2.2.4` also
+> **2026-12-22 update (current canary `v2.2.8`; rollback `2.2.7`; `2.2.6`, `2.2.5` and `2.2.4` also
 > retained).** The hostless cutover was executed on 2026-12-20 and the own fleet door is the
 > hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine list).
-> **2.2.7 changes only the local page (AI-ops task selection); the MCP contract is unchanged
-> from 2.2.5.** **F4 fixed in
-> 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a multi-machine token
-> without `arguments.device` now lists the gateway's own catalogue when its device is in scope,
-> else the first in-scope machine's; `tools/call` still picks the target with `arguments.device`,
-> now advertised as an `enum` of in-scope machine ids. `params.arguments.device` on `tools/list`
-> still chooses another machine's catalogue. The current candidate **automates routine calls by default**:
-> `ask_tools` defaults to empty, so terminal/files/runs/browser calls execute without a per-call
-> approval card; token scope / `allow_destructive` remains the authorization gate, an
-> operator-configured `ask_tools` or `browser_actions=ask` still asks on the target local page
-> (`允许一次`/`拒绝`), and every call stays audited and visible. The local page defaults to
-> English with a 中/EN switch. F1 (group/direct call deadline unit mismatch) was fixed in 2.2.4
-> (`c73f1aa6`) and verified on the real 84T gate; F3 (upgrade probe vs running browser profile)
-> is an open follow-up; acceptance was executed on 2026-12-20 and operator-signed as **accepted
-> canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
+> **2.2.8 completes the local page design; the MCP contract is unchanged from 2.2.7 (which changed
+> only the page).** **F4 fixed in 2.2.5:** standard MCP `tools/list` cannot carry a machine
+> argument, so a multi-machine token without `arguments.device` now lists the gateway's own
+> catalogue when its device is in scope, else the first in-scope machine's; `tools/call` still
+> picks the target with `arguments.device`, now advertised as an `enum` of in-scope machine ids.
+> `params.arguments.device` on `tools/list` still chooses another machine's catalogue. The current
+> candidate **automates routine calls by default**: `ask_tools` defaults to empty, so
+> terminal/files/runs/browser calls execute without a per-call approval card; token scope /
+> `allow_destructive` remains the authorization gate, an operator-configured `ask_tools` or
+> `browser_actions=ask` still asks on the target local page (`允许一次`/`拒绝`), and every call stays
+> audited and visible. The local page defaults to English with a 中/EN switch. F1 (group/direct call
+> deadline unit mismatch) was fixed in 2.2.4 (`c73f1aa6`) and verified on the real 84T gate; F3
+> (upgrade probe vs running browser profile) is an open follow-up; acceptance was executed on
+> 2026-12-20 and operator-signed as **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
 > `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
 > `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector.
-> 2.2.5 fixed F4; 2.2.6 and 2.2.7 are local-page bug-fix follow-ups; none is a new acceptance round.
+> 2.2.8 is the page-design completion release; 2.2.7/2.2.6 were local-page follow-ups; none is a new
+> acceptance round. The 2.2.4 and earlier records below are retained as history where they differ.
+
 > The 2.2.4 and earlier records below are retained as history where they differ.
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code

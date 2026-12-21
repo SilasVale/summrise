@@ -1,6 +1,53 @@
 # Release status
 
-> **2026-12-21 canary release — v2.2.7 (current).** `v2.2.7` is the published release and live
+> **2026-12-22 canary release — v2.2.8 (current).** `v2.2.8` is the published release and live
+> canary pointer: source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c` (page-design completion `2c9b694a` plus the
+> doc-gate fix `39af0f04`), annotated tag `v2.2.8`, GitHub release `491713691`
+> (`https://github.com/SilasVale/summrise/releases/tag/v2.2.8`, published `2026-12-21T19:26:55Z (03:26:55 CST 2026-12-22)`,
+> prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50865856013` (attempt 2, all five jobs success; attempt 1 failed one Windows timing test and the rerun passed)
+> and installer run `50865882654` (attempt 2, success; Linux attempt 1, Windows rerun after source CI was green; 22 assets). The mirror
+> `/installers/releases/v2.2.8/canary/` is installed and the pointer is `2.2.8`
+> (`90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`, 602 bytes; previous `69beeb40e1aaaa3c1164edd6fe34fe2c51af1d4db19194291761deb3dc148e7a`; rollback
+> pointer/mirror **2.2.7**, with 2.2.6/2.2.5/2.2.4 also retained; `verify-release`
+> **67 PASS / 0 FAIL, VERDICT=PASS**). **Page-design completion:** the operator directed finishing the
+> approved 2026-12-21 page design in one pass and releasing it. The pages the navigation
+> redesign had only reused were rebuilt: **本机 · 工具** (real catalogue with count and
+> core/full source, plugin inspect/logs, editable memory through `memory.append/update/delete`
+> with confirmation and real re-reads), **本机 · 机器** (four real status cards, update check
+> with the 5 s settle rule, confirmed restart, host facts with data dir and page URL, network &
+> reachability, recent operations + bounded read-only log, process kill, 40px phone targets),
+> **群组 · 总览/机器/活动** (new read-only pages: stats, member table, pending change, group info,
+> recent activity; invite link only from raw code+hints; co-sign/recovery; filters/search/date
+> groups/unreachable notice/explainer; audit counts 6/5/0/1 from real-shape rows), **接入与策略**
+> (page-mode status strip, 2×2 endpoints with copy-all, clients + install token, policy +
+> approvals, group tokens; header refresh), and the **本机工具抽屉** (own chrome, ARIA tabs,
+> focus trap/Escape/return, handed-over terminal). The independent audit's P0 items were fixed
+> except the shared workbench/topbar contrast debt (audit P1-6, retained residual); P1-1/2/3/4/5/7/8/9
+> were fixed; the design record, PRODUCT, status, README index and AGENTS were updated.
+> **No protocol or backend change:** no MCP protocol, API, group-state, schema or data-layout
+> change from 2.2.7; no new dependencies; no DSH restart needed. **Known residuals recorded:**
+> `/api/group/audit` currently carries group-scope direct-MCP call rows (plus refusals), so
+> 群组/接入 activity buckets can be empty; memory dates depend on the device record shape;
+> invite links require raw code+hints; update probe failure and "no source" cannot always be
+> distinguished (the page says 已检查/未知, never a fake "已是最新"); group RTT is not exposed;
+> drawer `runsCount` is unwired; Files/Runs window chrome stays English; shared workbench/topbar
+> contrast debt remains. **Rollout:** hub on 2.2.8 `role: node`, oracle forward target
+> `100.85.163.159:36193` → `100.85.163.159:36752`, group `Local` 3/3, `verify-hostless-origin`
+> ok; 9VH upgraded 2.2.7→2.2.8 at 03:28:58 CST (data 1042 files / 291,858,692 B (before 291,816,323 B)), 84T at
+> 03:31:45 CST (data 1626 files / 2,858,855,522 B (before 2,858,799,296 B)); both `versions\2.2.8`, `previous=2.2.7`, data/ACL
+> preserved, desktop 5 processes, helpers registered, serving the 2.2.8 page build (`data-lf-machine-update`,
+> `data-lf-group-overview`, `data-lf-access-strip` present). **Post-release cleanup:** the release
+> token's verification calls left auto tasks on both devices; a device-local scheduled task
+> (`LeadCleanup228`) called the local operator pause/end routes, and both tasks were ended
+> (9VH task-4c718d6e44c83388-9e85ef-2 and 84T task-fe209fc2c119e368-b7cc7e-2 ended completed after per-task pause; tasks_after has only completed records and no running task); `/api/local/tasks` showed no running task left. The hub backup before 2.2.8
+> is at `/var/backups/summrise-pre-2.2.8-20261221T192712Z`; pre-2.2.7/2.2.6 backups are retained. **Acceptance:** unchanged from
+> 2026-12-20 — **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; S5.2/R-5/R-1 waivers; topology
+> residual); 2.2.8 is the page-design completion release, not a new R-1..R-6 round. Evidence:
+> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` (`EVIDENCE.md`, `AUDIT.md`,
+> `gate-full/`) and `/mnt/build/lanes24/lf-evidence/2.2.8-release/` (`EVIDENCE.md`, `CLOSEOUT`,
+> logs, `windows/`, `investigate/`). Everything below is retained history unless dated later.
+
+> **Prior state (2026-12-21, v2.2.7; retained as history).** `v2.2.7` was the published release and live
 > canary pointer: source `main` `0d148a2e436df0d9a67883bb8db48a34af1a10fa` (the task-selection fix
 > `24a61cce` plus the 2.2.6 docs closeout), annotated tag `v2.2.7`, GitHub release `490839804`
 > (`https://github.com/SilasVale/summrise/releases/tag/v2.2.7`, published `2026-12-21T07:35:38Z`,
