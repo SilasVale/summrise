@@ -440,7 +440,7 @@ body { overflow: hidden; }
 .app .obs-badges{position:absolute; left:10px; top:9px; z-index:4; display:inline-flex; align-items:center; gap:5px; background:rgba(255,255,255,.88); border:1px solid rgba(18,19,24,.08); border-radius:999px; padding:3px 8px; font-size:9px; font-weight:600; color:#3c404b; box-shadow:0 3px 10px rgba(24,30,52,.08); backdrop-filter:blur(8px)}
 .app .obs-badges i{width:5px; height:5px; border-radius:50%; background:#121318}
 .app .obs-status{position:absolute; right:10px; bottom:8px; z-index:4; font-size:9px; color:#6b7080; background:rgba(255,255,255,.88); border:1px solid rgba(18,19,24,.08); border-radius:999px; padding:2px 7px; font-variant-numeric:tabular-nums}
-.app .terminal-win .term-body{position:relative; height:auto; overflow:hidden; padding:10px 12px}
+.app .terminal-win .term-body{position:relative; height:auto; overflow:hidden; padding:10px 12px; font-size:12px; line-height:1.58}
 .app .term-body .obs-lines{height:auto; overflow:hidden; display:flex; flex-direction:column; align-items:flex-start}
 .app .term-body .obs-lines .tline{flex:0 0 auto; width:100%}
 .app .term-body .obs-lines .tline.wrap{white-space:pre-wrap; overflow-wrap:anywhere}

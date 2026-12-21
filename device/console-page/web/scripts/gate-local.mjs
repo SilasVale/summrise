@@ -10,8 +10,11 @@
 // access panel entry points. Events come from one `/events` SSE and observation from one
 // `/api/local/observe` SSE; the gate counts requests to prove the page never polls or re-reads
 // after a successful action.
+// The `layout` leg opens a task with Files, Runs and a Terminal session and proves the local
+// multi-window desktop tiles them without overlap at 1600×896 (stacked) and 2560×1440 (three
+// columns), including dragging a tiled window and filling the terminal view to its height.
 //
-// Usage: node scripts/gate-local.mjs [--only local,ai] [--evidence DIR]
+// Usage: node scripts/gate-local.mjs [--only local,ai,layout] [--evidence DIR]
 import { chromium } from '../../../../tools/playwright/node_modules/playwright-core/index.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -49,6 +52,17 @@ const TERM_TEXT = [
   'vite v7.3.7 building for production...',
   '✓ 42 modules transformed.',
   'dist/index.html 1,731.63 kB │ gzip: 560.35 kB',
+  '✓ built in 4.20s',
+  '➜ ~/summrise-product '
+].join('\n');
+// A longer observation tail for the multi-window layout leg: the default window shows the last
+// 12 lines, while a tiled / resized / maximized terminal grows its view to the window height.
+const LAYOUT_TERM_TEXT = [
+  'Last login: Mon Dec 21 17:31:10 on ttys004',
+  '➜ ~/summrise-product npm run build',
+  '> summrise@0.1.0 build',
+  '> vite build',
+  ...Array.from({ length: 54 }, (_, index) => `[layout] step ${String(index + 1).padStart(2, '0')} transformed module ${index + 1}/54`),
   '✓ built in 4.20s',
   '➜ ~/summrise-product '
 ].join('\n');
@@ -225,14 +239,15 @@ function readyBody(state, taskId) {
   return {
     source: 'local', device_id: DEVICE_ID, task_id: task.task_id, state: task.state, paused: task.paused,
     sessions: task.sessions.map((s) => ({ session_id: s.session_id, kind: s.kind, tool: s.tool, call: null, client: 'claude-code', state: s.state })),
-    pending_approvals: taskId === 'task-demo' ? 1 : 0, fps: 2, max_frame_bytes: 524288
+    pending_approvals: taskId === 'task-demo' && state.demo.approval.state === 'pending' ? 1 : 0, fps: 2, max_frame_bytes: 524288
   };
 }
 function demoTaskOf(state) {
   return {
-    task_id: 'task-demo', title: '修复 checkout 布局', state: state.taskState['task-demo'], origin: 'api', plan: PLAN,
+    task_id: 'task-demo', title: state.demo.title ?? '修复 checkout 布局', state: state.taskState['task-demo'], origin: 'api',
+    plan: state.demo.plan !== undefined ? state.demo.plan : PLAN,
     started_at_ms: state.at - 41_000, updated_at_ms: Date.now(), paused: state.paused['task-demo'], ai_detached: false, current_step: 2,
-    sessions: [
+    sessions: state.demo.sessions ?? [
       { session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', state: 'running', started_at_ms: state.at - 9000 },
       { session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', state: state.demo.approval.state === 'pending' ? 'waiting_approval' : 'running', started_at_ms: state.at - 5000 }
     ],
@@ -482,8 +497,14 @@ function handle(state, req, res) {
     res.write(`event: observe.ready\ndata: ${JSON.stringify(readyBody(state, taskId))}\n\n`);
     if (taskId === 'task-demo') {
       const now = Date.now();
-      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', call: 'tr-1', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'image', mime: 'image/png', data: PAGE_B64, bytes: PAGE_IMAGE.length, width: 742, height: 488 } })}\n\n`);
-      res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-4', state: 'waiting_approval', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: TERM_TEXT, lines: 9, bytes: TERM_TEXT.length } })}\n\n`);
+      if (state.layout === true) {
+        // Multi-window layout leg: only the terminal observed; Files and Runs come from their
+        // local pages through the MCP door below.
+        res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-l3', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: LAYOUT_TERM_TEXT, lines: LAYOUT_TERM_TEXT.split('\n').length, bytes: LAYOUT_TERM_TEXT.length } })}\n\n`);
+      } else {
+        res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-browser-1', kind: 'browser', tool: 'browser.open', call: 'tr-1', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'image', mime: 'image/png', data: PAGE_B64, bytes: PAGE_IMAGE.length, width: 742, height: 488 } })}\n\n`);
+        res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-4', state: 'waiting_approval', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: TERM_TEXT, lines: 9, bytes: TERM_TEXT.length } })}\n\n`);
+      }
     } else {
       res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-auto', session_id: 'sess-auto-term', kind: 'terminal', tool: 'terminal.write', call: 'tr-a2', state: 'running', seq: ++state.seq, at_ms: Date.now(), frame: { format: 'text', text: AUTO_TEXT, lines: 4, bytes: AUTO_TEXT.length } })}\n\n`);
     }
@@ -496,6 +517,25 @@ function handle(state, req, res) {
     const body = state.lastBody ?? {};
     if (body.method === 'initialize') return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'summrise-device', version: RELEASE } } });
     if (body.method === 'tools/list') return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { tools: [] } });
+    if (state.layout === true && body.method === 'tools/call') {
+      // Only the multi-window layout leg opens the embedded Files/Runs pages; the other legs keep
+      // the empty generic answer so their request counts and refusal paths stay unchanged.
+      const name = body.params?.name;
+      const args = body.params?.arguments ?? {};
+      const text = (value) => reply(200, {
+        jsonrpc: '2.0', id: body.id ?? null,
+        result: { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] }
+      });
+      const run = { id: 'run-layout-1', command: 'echo', args: ['layout-proof'], cwd: '.', exit_code: 0, timed_out: false, duration_ms: 42, started_at_ms: Date.now() - 60_000, stdout_bytes: 13, stderr_bytes: 0 };
+      if (name === 'txn.begin') return text({ txn: 'txn-layout-1' });
+      if (name === 'files.list') return text(args.root === 'shared' ? [] : [
+        { name: 'notes.txt', kind: 'file', len: 12 },
+        { name: 'docs', kind: 'directory', len: 0 }
+      ]);
+      if (name === 'runs.list') return text([run]);
+      if (name === 'runs.get') return text(run);
+      return text({});
+    }
     return reply(200, { jsonrpc: '2.0', id: body.id ?? null, result: { content: [{ type: 'text', text: '{}' }] } });
   }
   if (pathname.startsWith('/api/panel/') || pathname === '/journal/read') return reply(200, { lines: [], operations: [], entries: [], data: {} });
@@ -1601,6 +1641,189 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
   }
 }
 
+// ── Multi-window layout leg: Files + Runs + Terminal auto-tile without overlap ────────────────
+async function runLayoutLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true });
+  state.layout = true;
+  const t = state.at;
+  state.demo.title = '检查构建与日志';
+  state.demo.plan = ['读取工作区文件', '查看最近运行', '观察终端构建'];
+  state.demo.sessions = [
+    { session_id: 'sess-files-1', kind: 'files', tool: 'files.list', state: 'running', started_at_ms: t - 9000 },
+    { session_id: 'sess-runs-1', kind: 'runs', tool: 'runs.exec', state: 'running', started_at_ms: t - 6000 },
+    { session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', state: 'running', started_at_ms: t - 3000 }
+  ];
+  state.demo.calls = [
+    { trace: 'tr-l1', task_id: 'task-demo', tool: 'files.list', plan_step: 0, title: '读取工作区文件', args_summary: 'workspace root', state: 'done', started_at_ms: t - 9000, ended_at_ms: t - 8200, ms: 800, session_id: 'sess-files-1' },
+    { trace: 'tr-l2', task_id: 'task-demo', tool: 'runs.exec', plan_step: 1, title: '查看最近运行', args_summary: 'echo layout-proof', state: 'done', started_at_ms: t - 6000, ended_at_ms: t - 5500, ms: 500, session_id: 'sess-runs-1' },
+    { trace: 'tr-l3', task_id: 'task-demo', tool: 'terminal.write', plan_step: 2, title: '观察终端构建', args_summary: 'npm run build', state: 'running', started_at_ms: t - 3000, session_id: 'sess-term-1' }
+  ];
+  // No pending approval in this leg: the terminal height calculation then uses the full window.
+  state.demo.approval = { ...state.demo.approval, state: 'approved' };
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, viewport: { width: 1600, height: 896 } });
+  const evidence = {};
+  const readLayout = () => page.evaluate(() => {
+    const one = (selector) => {
+      const el = document.querySelector(selector);
+      if (el === null) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+    };
+    const attr = (kind, name) => document.querySelector(`[data-lf-window="${kind}"]`)?.getAttribute(name) ?? null;
+    const win = (kind) => ({
+      box: one(`[data-lf-window="${kind}"]`),
+      tile: attr(kind, 'data-lf-win-tile'),
+      explicit: attr(kind, 'data-lf-win-box'),
+      offset: attr(kind, 'data-lf-win-offset')
+    });
+    return {
+      viewport: { w: innerWidth, h: innerHeight },
+      stage: one('[data-lf-stage-surface]'),
+      browser: one('[data-lf-window="browser"]'),
+      files: win('files'),
+      runs: win('runs'),
+      terminal: win('terminal')
+    };
+  });
+  const assertTiled = (layout, mode, where) => {
+    const { stage } = layout;
+    assert(stage !== null, `${where}: stage measured`);
+    for (const kind of ['files', 'runs', 'terminal']) {
+      const entry = layout[kind];
+      const box = entry.box;
+      assert(box !== null, `${where}: ${kind} window present`);
+      assert(entry.tile !== null, `${where}: ${kind} carries an automatic tile: ${JSON.stringify(entry)}`);
+      assertEqual(entry.explicit, null, `${where}: ${kind} start box is still automatic`);
+      assertEqual(entry.offset, '0,0', `${where}: ${kind} starts untranslated`);
+      assert(box.x >= stage.x - 1 && box.y >= stage.y - 1, `${where}: ${kind} inside stage top-left: ${JSON.stringify({ stage, box })}`);
+      assert(box.right <= stage.right + 2 && box.bottom <= stage.bottom + 2, `${where}: ${kind} inside stage bottom-right: ${JSON.stringify({ stage, box })}`);
+    }
+    assertEqual(layout.browser, null, `${where}: no Browser window is invented`);
+    const boxes = [layout.files.box, layout.runs.box, layout.terminal.box];
+    for (let a = 0; a < boxes.length; a += 1) {
+      for (let b = a + 1; b < boxes.length; b += 1) {
+        const overlapX = Math.min(boxes[a].right, boxes[b].right) - Math.max(boxes[a].x, boxes[b].x);
+        const overlapY = Math.min(boxes[a].bottom, boxes[b].bottom) - Math.max(boxes[a].y, boxes[b].y);
+        assert(!(overlapX > 0.5 && overlapY > 0.5), `${where}: windows ${a} and ${b} overlap: ${JSON.stringify(boxes)}`);
+      }
+    }
+    const { files, runs, terminal } = layout;
+    if (mode === 'stacked') {
+      assert(Math.abs(files.box.x - runs.box.x) <= 2, `${where}: Files and Runs share the left column`);
+      assert(files.box.bottom + 8 <= runs.box.y, `${where}: Runs sits below Files: ${JSON.stringify({ files: files.box, runs: runs.box })}`);
+      assert(terminal.box.x >= files.box.right + 8, `${where}: Terminal sits right of the left column`);
+      assert(Math.abs(terminal.box.y - files.box.y) <= 2, `${where}: Terminal top aligns with Files`);
+      assert(Math.abs(terminal.box.bottom - runs.box.bottom) <= 2, `${where}: Terminal spans Files + Runs height`);
+      assert(files.box.w >= 650, `${where}: Files has a readable width: ${files.box.w}`);
+      assert(runs.box.w >= 650, `${where}: Runs has a readable width: ${runs.box.w}`);
+      assert(terminal.box.w >= 380 && terminal.box.w <= 480, `${where}: Terminal column width: ${terminal.box.w}`);
+      assert(terminal.box.h >= 600, `${where}: Terminal uses the stage height: ${terminal.box.h}`);
+    } else {
+      assert(Math.abs(files.box.y - runs.box.y) <= 2 && Math.abs(runs.box.y - terminal.box.y) <= 2, `${where}: three full-height columns share the top`);
+      assert(runs.box.x >= files.box.right + 8, `${where}: Runs is right of Files`);
+      assert(terminal.box.x >= runs.box.right + 8, `${where}: Terminal is right of Runs`);
+      assert(Math.abs(files.box.h - terminal.box.h) <= 2 && Math.abs(runs.box.h - terminal.box.h) <= 2, `${where}: columns share the full height`);
+      assert(files.box.w >= 700 && runs.box.w >= 700, `${where}: Files/Runs columns are wide: ${JSON.stringify({ files: files.box.w, runs: runs.box.w })}`);
+      assert(terminal.box.w >= 450, `${where}: Terminal column is wide: ${terminal.box.w}`);
+      assert(terminal.box.h >= 1000, `${where}: Terminal uses the stage height: ${terminal.box.h}`);
+      assert(stage.right - terminal.box.right >= 15 && stage.right - terminal.box.right <= 30, `${where}: Terminal keeps the stage's right margin`);
+    }
+  };
+  const terminalLineCount = () => page.locator('[data-lf-window="terminal"] .term-body .obs-lines .tline').count();
+
+  try {
+    await goto(page, fixture.base);
+    await waitFor(() => page.locator('[data-lf-window="files"]').count().then((count) => count === 1), { label: 'Files window opens for its AI call' });
+    await waitFor(() => page.locator('[data-lf-window="runs"]').count().then((count) => count === 1), { label: 'Runs window opens for its AI call' });
+    await waitFor(() => page.locator('[data-lf-window="terminal"]').count().then((count) => count === 1), { label: 'Terminal window opens for its AI session' });
+    await waitFor(async () => (await page.locator('[data-lf-window="files"]').innerText()).includes('notes.txt'), { label: 'Files page lists the root through the MCP door' });
+    await waitFor(async () => (await page.locator('[data-lf-window="runs"]').innerText()).includes('layout-proof'), { label: 'Runs page lists the recent run' });
+    await waitFor(async () => (await page.locator('[data-lf-window="terminal"]').innerText()).includes('transformed module 54/54'), { label: 'Terminal observation shows its newest lines' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(350);
+
+    const layout1600 = await readLayout();
+    assertTiled(layout1600, 'stacked', '1600x896');
+    const filesText = await page.locator('[data-lf-window="files"]').innerText();
+    assert(!/could not be read|cannot be read/i.test(filesText), `Files page loaded instead of showing a root error: ${filesText.slice(0, 160)}`);
+    const lines1600 = await terminalLineCount();
+    const expected1600 = Math.max(1, Math.min(60, Math.floor((layout1600.terminal.box.h - 34 - 28 - 10 - 6) / 19)));
+    assert(Math.abs(lines1600 - expected1600) <= 2, `1600 terminal fills its tiled height with newest lines: expected ~${expected1600}, got ${lines1600} (h=${layout1600.terminal.box.h})`);
+    await page.screenshot({ path: path.join(evidenceDir, 'layout-files-runs-terminal-1600x896.png') });
+    evidence['1600'] = { layout: layout1600, filesText: filesText.slice(0, 160), terminalLines: lines1600 };
+
+    // The operator's wide desktop: Files/Runs/Terminal are three full-height columns.
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    await waitFor(async () => {
+      const layout = await readLayout();
+      return layout.files.box !== null && layout.runs.box !== null && layout.terminal.box !== null
+        && Math.abs(layout.files.box.y - layout.runs.box.y) <= 2
+        && Math.abs(layout.runs.box.y - layout.terminal.box.y) <= 2;
+    }, { label: 'wide viewport re-tiles into three columns' });
+    await page.waitForTimeout(450);
+    const layout2560 = await readLayout();
+    assertTiled(layout2560, 'columns', '2560x1440');
+    const lines2560 = await terminalLineCount();
+    const expected2560 = Math.max(1, Math.min(60, Math.floor((layout2560.terminal.box.h - 34 - 28 - 10 - 6) / 19)));
+    assert(Math.abs(lines2560 - expected2560) <= 3, `wide terminal fills its taller tile with newest lines: expected ~${expected2560}, got ${lines2560} (h=${layout2560.terminal.box.h})`);
+    await page.screenshot({ path: path.join(evidenceDir, 'layout-files-runs-terminal-2560x1440.png') });
+    evidence['2560'] = { layout: layout2560, terminalLines: lines2560 };
+
+    // Shrinking back re-tiles to the stacked layout (not a frozen wide box).
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await waitFor(async () => {
+      const layout = await readLayout();
+      return layout.files.box !== null && layout.runs.box !== null && layout.terminal.box !== null
+        && Math.abs(layout.files.box.x - layout.runs.box.x) <= 2
+        && layout.runs.box.y > layout.files.box.bottom + 8;
+    }, { label: 'shrinking back re-tiles to the stacked layout' });
+    await page.waitForTimeout(450);
+    const layoutBack = await readLayout();
+    assertTiled(layoutBack, 'stacked', '1600x896 after wide');
+    evidence.back = layoutBack;
+
+    // Dragging a tiled window still offsets it inside its tile; it does not promote to a box.
+    const filesBar = await page.locator('[data-lf-window="files"] [data-lf-win-drag="true"]').boundingBox();
+    assert(filesBar !== null, 'Files title bar measured');
+    await page.mouse.move(filesBar.x + filesBar.width / 2, filesBar.y + filesBar.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(filesBar.x + filesBar.width / 2 + 24, filesBar.y + filesBar.height / 2 + 16, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+    const dragged = await readLayout();
+    assertEqual(dragged.files.offset, '24,16', 'drag offset on a tiled Files window');
+    assertEqual(dragged.files.explicit, null, 'dragging a tiled window keeps its automatic placement');
+    assert(dragged.files.tile !== null, 'dragging a tiled window keeps its tile');
+    assert(Math.abs(dragged.files.box.x - layoutBack.files.box.x - 24) <= 2 && Math.abs(dragged.files.box.y - layoutBack.files.box.y - 16) <= 2, `tiled Files window moved by the drag: ${JSON.stringify({ before: layoutBack.files.box, after: dragged.files.box })}`);
+    const dragBar2 = await page.locator('[data-lf-window="files"] [data-lf-win-drag="true"]').boundingBox();
+    await page.mouse.move(dragBar2.x + dragBar2.width / 2, dragBar2.y + dragBar2.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dragBar2.x + dragBar2.width / 2 - 24, dragBar2.y + dragBar2.height / 2 - 16, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+    const restored = await readLayout();
+    assertEqual(restored.files.offset, '0,0', 'tiled Files window returns to its tile');
+    evidence.drag = { before: layoutBack.files, dragged: dragged.files, restored: restored.files };
+
+    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
+    assert(consoleErrors.filter((error) => !/favicon|404|409/i.test(error)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
+    evidence.tools = [...new Set(state.mcpBodies.filter((body) => body?.method === 'tools/call').map((body) => body.params?.name))];
+    for (const tool of ['txn.begin', 'files.list', 'runs.list']) assert(evidence.tools.includes(tool), `fixture saw the ${tool} panel call: ${JSON.stringify(evidence.tools)}`);
+    evidence.consoleErrors = consoleErrors;
+    return evidence;
+  } catch (error) {
+    console.error('LAYOUT DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1200));
+    console.error('LAYOUT DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
+    console.error('LAYOUT DEBUG reqs:', state.requests.slice(0, 24).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
+    await page.screenshot({ path: '/tmp/gate-layout-fail.png' }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
 // ── Access leg: D Chinese Access surface (clients/profile, policy CAS, token lifecycle) ────────
 async function runAccessLeg(browser, html, evidenceDir) {
   const state = createState({ joined: true });
@@ -1942,7 +2165,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'ai', 'access', 'remote', 'en'];
+const LEGS = ['local', 'ai', 'layout', 'access', 'remote', 'en'];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -1962,7 +2185,7 @@ async function main() {
     for (const leg of only) {
       const t0 = Date.now();
       try {
-        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : leg === 'ai' ? await runAiLeg(browser, html, evidenceDir, args.shots) : leg === 'access' ? await runAccessLeg(browser, html, evidenceDir) : leg === 'en' ? await runEnLeg(browser, html, evidenceDir) : await runRemoteLeg(browser, html, evidenceDir);
+        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : leg === 'ai' ? await runAiLeg(browser, html, evidenceDir, args.shots) : leg === 'layout' ? await runLayoutLeg(browser, html, evidenceDir) : leg === 'access' ? await runAccessLeg(browser, html, evidenceDir) : leg === 'en' ? await runEnLeg(browser, html, evidenceDir) : await runRemoteLeg(browser, html, evidenceDir);
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);
         console.log(`PASS ${leg} (${Date.now() - t0}ms)`);

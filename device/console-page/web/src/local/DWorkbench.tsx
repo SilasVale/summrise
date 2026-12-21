@@ -12,9 +12,10 @@
  * card; no fake Browser/Terminal windows or session-manager copy is rendered before a task uses
  * them. UI copy is bilingual: English by default and Chinese via the topbar 中/EN switch.
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import logoUrl from "../logo.svg";
 import { AI_COPY_ZH, useAiCopy } from "./localAiCopy";
+import { dTileWindows, type DesktopBox } from "./localDesktopLayout";
 import {
   aiApprovalView,
   aiCallTitle,
@@ -1418,6 +1419,8 @@ type DWindowFrameProps = {
   maximized: boolean;
   offset: DFrameOffset;
   box: DFrameBox | null;
+  /** Automatic multi-window tile placement; ignored once `box` is explicit. */
+  tile: DesktopBox | null;
   zIndex: number;
   onFocus: (kind: AiWindowKind) => void;
   onClose: (kind: AiWindowKind) => void;
@@ -1655,6 +1658,22 @@ function DWindowFrame(props: DWindowFrameProps) {
         transform: "none"
       }
     : null;
+  // A tiled window keeps CSS default drag/resize semantics (drag is an offset, resize promotes
+  // to an explicit box) while its default placement and size come from the desktop tile.
+  const tileStyle = props.box === null && props.tile !== null
+    ? {
+        left: props.tile.x,
+        top: props.tile.y,
+        width: props.tile.w,
+        height: props.tile.h,
+        right: "auto",
+        bottom: "auto",
+        minWidth: 0,
+        minHeight: 0,
+        maxWidth: "none",
+        maxHeight: "none"
+      }
+    : null;
   return (
     <div
       className={`win ${props.kind}-win${props.active ? " focus-win is-active" : ""}${props.maximized ? " is-maxed" : ""}${dragging ? " is-dragging" : ""}${resizing ? " is-resizing" : ""}`}
@@ -1663,12 +1682,15 @@ function DWindowFrame(props: DWindowFrameProps) {
       data-lf-win-maximized={props.maximized ? "true" : "false"}
       data-lf-win-offset={`${props.offset.x},${props.offset.y}`}
       data-lf-win-box={props.box !== null ? `${props.box.x},${props.box.y},${props.box.w},${props.box.h}` : undefined}
+      data-lf-win-tile={props.box === null && props.tile !== null ? `${props.tile.x},${props.tile.y},${props.tile.w},${props.tile.h}` : undefined}
       data-lf-readonly={props.readOnly ? "true" : "false"}
       role="group"
       aria-label={props.ariaLabel}
       style={props.box !== null && boxStyle !== null
         ? { ...boxStyle, zIndex: props.zIndex }
-        : { transform: `translate(${props.offset.x}px, ${props.offset.y}px)`, zIndex: props.zIndex }}
+        : tileStyle !== null
+          ? { ...tileStyle, transform: `translate(${props.offset.x}px, ${props.offset.y}px)`, zIndex: props.zIndex }
+          : { transform: `translate(${props.offset.x}px, ${props.offset.y}px)`, zIndex: props.zIndex }}
       onPointerDown={() => {
         if (!props.active) props.onFocus(props.kind);
       }}
@@ -1823,8 +1845,10 @@ function DStage(props: DWorkbenchProps) {
   const [openLocal, setOpenLocal] = useState<Set<AiWindowKind>>(() => new Set());
   const [minimizedLocal, setMinimizedLocal] = useState<Set<AiWindowKind>>(() => new Set());
   const [localActive, setLocalActive] = useState<AiWindowKind | null>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastTaskId = useRef<string | null | undefined>(undefined);
   const stageRef = useRef<HTMLDivElement>(null);
+  const clampStageRef = useRef<(() => void) | null>(null);
   const boxesRef = useRef(boxes);
   boxesRef.current = boxes;
   const offsetsRef = useRef(offsets);
@@ -1838,9 +1862,16 @@ function DStage(props: DWorkbenchProps) {
   useEffect(() => {
     const stage = stageRef.current;
     if (stage === null) return;
+    const measureStage = () => {
+      const measured = dStageMetrics(stage, stage.getBoundingClientRect());
+      if (measured.width < 1 || measured.height < 1) return null;
+      const next = { w: Math.round(measured.width), h: Math.round(measured.height) };
+      setStageSize((previous) => (previous.w === next.w && previous.h === next.h ? previous : next));
+      return measured;
+    };
     const keepInStage = () => {
-      const metrics = dStageMetrics(stage, stage.getBoundingClientRect());
-      if (metrics.width < 1 || metrics.height < 1) return;
+      const metrics = measureStage();
+      if (metrics === null) return;
       const stageW = Math.round(metrics.width);
       const stageH = Math.round(metrics.height);
       const currentBoxes = boxesRef.current;
@@ -1852,6 +1883,12 @@ function DStage(props: DWorkbenchProps) {
         const kind = desktopWindowOfKind(el.getAttribute("data-lf-window") ?? "");
         if (kind === null || nextBoxes[kind] !== undefined) continue;
         visibleKinds.add(kind);
+        // An untouched tiled window follows the automatic tile when the stage changes; its radio
+        // is the tile layout, not the old pixel rect that just overflowed. A window the operator
+        // dragged keeps the ordinary path (its offset is clamped / promoted like any other window).
+        const offset = currentOffsets[kind];
+        const dragged = offset !== undefined && (offset.x !== 0 || offset.y !== 0);
+        if (!dragged && el.getAttribute("data-lf-win-tile") !== null) continue;
         const win = el.getBoundingClientRect();
         if (win.width <= 0 || win.height <= 0) continue;
         const x = Math.round(win.left - metrics.left);
@@ -1886,10 +1923,13 @@ function DStage(props: DWorkbenchProps) {
         setOffsets(nextOffsets);
       }
     };
+    clampStageRef.current = keepInStage;
+    measureStage();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(keepInStage) : null;
     observer?.observe(stage);
     window.addEventListener("resize", keepInStage);
     return () => {
+      if (clampStageRef.current === keepInStage) clampStageRef.current = null;
       observer?.disconnect();
       window.removeEventListener("resize", keepInStage);
     };
@@ -1940,6 +1980,23 @@ function DStage(props: DWorkbenchProps) {
   const openLocalWindows = localApps.filter((window) => openLocal.has(window));
   const visibleLocal = openLocalWindows.filter((window) => !minimizedLocal.has(window));
   const visible = task !== null ? visibleAi : visibleLocal;
+  const visibleKey = visible.join(",");
+  // Local AI tasks with a multi-window set tile the operation windows by default. Remote
+  // observation keeps its existing CSS boxes; drag/resize still promote any window to an
+  // explicit box and take precedence over the tile.
+  const tileLayout = useMemo(
+    () => (task !== null && !props.remote ? dTileWindows(visible, stageSize.w, stageSize.h) : {}),
+    [task, props.remote, visibleKey, stageSize.w, stageSize.h]
+  );
+  const tileLayoutKey = `${visibleKey}|${stageSize.w}x${stageSize.h}`;
+  const hadTileLayout = useRef(false);
+  useEffect(() => {
+    const hasTiles = Object.keys(tileLayout).length > 0;
+    // Re-run the ordinary overflow clamp after a tile change so a window that just left the tile
+    // (e.g. a narrower stage fell back to CSS) is still pulled inside the stage.
+    if (hasTiles || hadTileLayout.current) clampStageRef.current?.();
+    hadTileLayout.current = hasTiles;
+  }, [tileLayoutKey]);
   const dockApps = task !== null ? aiWindows : localApps;
   const focused = task !== null ? props.focusedWindow : null;
 
@@ -2052,6 +2109,22 @@ function DStage(props: DWorkbenchProps) {
   const terminalApproval = pendingApprovals.find(
     (approval) => approval.state === "pending" && approval.tool.startsWith("terminal.")
   ) ?? null;
+  // The terminal window's observation body shows as many newest lines as its measured height
+  // holds (the frame carries at most 80). The accepted default window keeps its 12-line view;
+  // a tiled, resized or maximized terminal fills its height instead of leaving the extra space
+  // empty. The approval strip at the bottom reserves its own 46px.
+  const terminalWindowHeight = maximized === "terminal"
+    ? stageSize.h
+    : (boxes.terminal?.h ?? tileLayout.terminal?.h ?? null);
+  const terminalLineLimit = terminalWindowHeight === null
+    ? 12
+    : Math.max(
+        1,
+        Math.min(
+          80,
+          Math.floor((terminalWindowHeight - 34 - 28 - 10 - (terminalApproval !== null ? 46 : 0) - 6) / 19)
+        )
+      );
   const plan = dPlanDisplay(view);
   const tabLabel = (window: AiWindowKind): string =>
     window === "browser" ? C.windowTabs.browser : window === "terminal" ? C.windowTabs.terminal : window === "files" ? C.windowTabs.files : window === "runs" ? C.windowTabs.runs : C.windowTabs.screen;
@@ -2195,7 +2268,7 @@ function DStage(props: DWorkbenchProps) {
             <span>{terminalSlot.note !== null ? `${terminalSlot.note} · ` : ""}{dClockSeconds(terminalSlot.frame.atMs ?? observation.updatedAtMs)}</span>
           </div>
           <div className="term-body" data-lf-obs="terminal" data-lf-obs-frame="text">
-            {text !== "" ? <TerminalLines text={text} /> : (
+            {text !== "" ? <TerminalLines text={text} limit={terminalLineLimit} /> : (
               <div className="obs-placeholder"><b>{C.waitingFrame}</b><span>{C.observeNoInput}</span></div>
             )}
           </div>
@@ -2315,6 +2388,7 @@ function DStage(props: DWorkbenchProps) {
         maximized={isMaximized(kind)}
         offset={offsetFor(kind)}
         box={boxFor(kind)}
+        tile={tileLayout[kind] ?? null}
         zIndex={zIndexFor(kind)}
         onFocus={activate}
         onClose={closeWindow}
