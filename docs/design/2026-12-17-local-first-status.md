@@ -23,6 +23,23 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
 
+> **Unreleased on main (2026-12-21, after v2.2.7).** `main` carries `9d07198f`, a local-page
+> multi-window desktop fix prompted by an operator screenshot of a live task: Files and Runs used
+> near-identical default boxes (one covered the other), the Terminal stayed a small 368×336 box
+> with only its last 12 lines, and a root-listing failure could hide the Files Refresh control
+> under the Runs window. A local AI task with a multi-window set now auto-tiles within the stage:
+> Files/Runs stack beside a full-height Terminal at normal widths, three full-height columns on
+> very wide stages; Browser + Terminal keeps its accepted geometry, remote/CSS layouts are
+> unchanged, and drag offsets or resize/maximize boxes still win. Terminal observation is 12px
+> and shows as many newest lines as its measured height fits (up to the device's 80-line frame);
+> the default window keeps 12 lines and the approval strip reserves its space. Verified: page
+> `typecheck`; `TZ=UTC npm test` 197 files / 4705 passed, 2 expected fail; all six `gate:local`
+> legs including the new real-browser `layout` leg at 1600×896 and 2560×1440 (evidence
+> `/mnt/build/lanes24/lf-evidence/window-layout-20261221/full/`, gates report there and
+> screenshots `layout-files-runs-terminal-1600x896.png` and `-2560x1440.png`). **Not released**:
+> upgrading 84T/9VH restarts the local app and would interrupt the operator's running task, so
+> the 2.2.8 release decision/window is with the operator.
+
 > **Prior state (2026-12-21, v2.2.6; retained as history).** `v2.2.6` is the published release and live
 > canary pointer: source `main` `5bdee32a`, tag `v2.2.6`, GitHub release `490777679`
 > (prerelease, 22 assets, unsigned R1/D2), source CI `50737844829` (all 5 jobs success, attempt
