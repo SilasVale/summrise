@@ -1,6 +1,34 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-20 v2.2.5 F4 follow-up release (current).** `v2.2.5` is the published release and
+> **2026-12-21 v2.2.6 bug-fix release (current).** `v2.2.6` is the published release and live
+> canary pointer: source `main` `5bdee32a`, tag `v2.2.6`, GitHub release `490777679`
+> (prerelease, 22 assets, unsigned R1/D2), source CI `50737844829` (all 5 jobs success, attempt
+> 1; console-web real-browser gate included), installer run `50737844805` (success, attempt 1;
+> Linux + Windows jobs; 22 assets), pointer `8ae2b997…` (602 B; previous `c18ab34d…`; rollback
+> **2.2.5**, 2.2.4/2.2.3 also retained; `verify-release` 67 PASS/0 FAIL). **9 local-page bugs
+> fixed:** AI-ops follow race on stale bottom-scroll events after a task switch/burst, resized or
+> dragged window re-clamp when the stage shrinks, observation caption overlap, long task
+> title/unbroken URL overflow, narrow stage/Dock fit, task/account popover anchoring, `更多页面`
+> rail-menu collision, account menu covering the topbar, and the dead AI-ops `收起` control
+> (now collapses/expands). No MCP protocol, API, group-state or data-layout change; no DSH
+> restart was needed (`host.facts` works through the existing session). Hub (vm2) 2.2.6
+> `role: node`; oracle target `100.85.163.159:59679` → `38844`; group `Local` 3/3; 9VH upgraded
+> 2.2.5→2.2.6 at 14:27–14:28 CST (1042 files/291,336,201 B) and 84T at 14:29–14:30 CST (1926
+> files/2,740,716,986 B), both `versions\2.2.6`, `previous=2.2.5`, helper registered, desktop 5
+> processes in session 2, serving the 10,725,750-byte page with the `rail-menu`/`ops-collapsed`
+> build. **F3 open follow-up** (upgrade probe vs running browser engine; these upgrades ran
+> without one); 84T broker retired, vm2 broker/relay + oracle STUN residual (S5.8 not met).
+> **Post-rollout selection fix on `main` (`24a61cce`, not in 2.2.6):** with two AI clients active
+> the page could keep the release automation's auto-selected running task instead of a newly
+> started task from the operator's work DSH; the fix follows a newly started task over an
+> auto-selected one and pins an explicit task-picker choice.
+> **Acceptance** unchanged from 19:20 CST: **accepted as canary, PARTIAL / WAIVED**; 2.2.6 is a
+> targeted bug-fix follow-up, not a new acceptance round. Pre-2.2.6 hub backup retained at
+> `/var/backups/summrise-pre-2.2.6-20261221T062620Z`. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.6-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/bug-sweep-20261221/EVIDENCE.md`.
+
+> **Prior state (2026-12-20, v2.2.5 F4 follow-up; retained as history).** `v2.2.5` is the published release and
 > live canary pointer: source `main` `f91b2778`, tag `v2.2.5`, GitHub release `490045951`
 > (prerelease, 22 assets, unsigned R1/D2), source CI `50625896164` (all 5 jobs, attempt 1; full
 > device 2384 passed/0 failed; monolith-ratchet ok; Windows lifecycle 5 passed/5 ignored then

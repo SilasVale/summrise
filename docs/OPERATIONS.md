@@ -4,33 +4,34 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-20 (v2.2.4 canary released; hostless cutover executed; acceptance
-> executed and operator-signed as canary, PARTIAL / WAIVED).** `v2.2.4` is the published release
-> and live canary pointer (source `956f05fd`, tag `v2.2.4`, release `489899366`, source CI
-> `50605961290`, installer `50608250229`; pointer `c3dbe561…`, 602 bytes; rollback **2.2.3**;
-> `verify-release` 67 PASS / 0 FAIL; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.4 as a
-> hostless node: `/health` answers `version: 2.2.4`, `role: node`; group `Local` is 3/3 online;
-> the static `summrise-hub` binary is 2.2.4 with F1's direct-deadline fix. Own MCP path is
-> `http://127.0.0.1:7737/mcp/all` (38-tool core profile per machine with a fleet token and
-> explicit `device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`.
-> 9VH (`C:\Program Files\Summrise`, data `C:\Program Files\Summrise\data`, PID 20744) and
-> 84T (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`, PID 19468) run
-> 2.2.4; data/ACL/console facts preserved by the upgrade. 84T's local broker is retired (Step B
-> moved the broker to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
-> required (attempt A rolled back; **S5.8 not met**), accepted as residual; oracle target is
-> `100.85.163.159:49699`. `console.saisi.online` is static release-artifacts only
-> (`/installers/...`; `/` and `/health` return 404). **F1** is fixed/verified; F2 test hardening;
+> **Current state — 2026-12-21 (v2.2.6 canary released; hostless cutover live; acceptance
+> unchanged).** `v2.2.6` is the published release and live canary pointer (source `5bdee32a`,
+> tag `v2.2.6`, release `490777679`, source CI `50737844829`, installer `50737844805`; pointer
+> `8ae2b997…`, 602 bytes; rollback **2.2.5**, with 2.2.4/2.2.3 retained; `verify-release` 67
+> PASS / 0 FAIL; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.6 as a hostless node:
+> `/health` answers `version: 2.2.6`, `role: node`; group `Local` is 3/3 online; the static
+> `summrise-hub` binary is 2.2.6. Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard
+> `tools/list` needs no selector; `tools/call` passes `arguments.device`), the page bridge
+> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
+> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
+> `E:\Program Files\Summrise\data`) run 2.2.6; data/ACL/console facts preserved and desktops
+> relaunched; both serve the new 10,725,750-byte page. 84T's local broker is retired (moved to
+> vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain required (attempt A
+> rolled back; **S5.8 not met**), accepted as residual; oracle target is
+> `100.85.163.159:38844`. `console.saisi.online` is static release-artifacts only
+> (`/installers/...`; `/` and `/health` return 404). **2.2.6 fixes 9 local-page bugs** (see
+> `docs/RELEASE.md` and `/mnt/build/lanes24/lf-evidence/bug-sweep-20261221/EVIDENCE.md`); no
+> MCP/API/group-state/data migration. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
 > **F3 open follow-up:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies
 > while the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched);
 > upgrade with the browser engine stopped and relaunch the desktop. Acceptance for `R-1`..`R-6`
 > was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary,
 > PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
-> visual/serial waived; topology and lossy 2.2.3-only rollback residuals accepted). Acceptance
-> token revoked; Lead* tasks/temp cleaned; `dsh-final-restart` scheduled at closeout because vm2
-> DSH PID 1222 cached old MCP tool names (verify the live tool list after it). Evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.4-release/EVIDENCE.md`,
+> visual/serial waived; topology and lossy rollback residuals accepted); 2.2.6 is a targeted
+> bug-fix follow-up, not a new acceptance round. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.6-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`. Sections below dated earlier
-> describe the 2.2.1/2.2.3 records and remain as history.
+> describe prior records and remain as history.
 
 **Next-candidate data layout (W3; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default
