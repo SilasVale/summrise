@@ -1081,6 +1081,9 @@ function DCallCard(props: { call: AiCallView; wb: DWorkbenchProps; highlightCurr
 function DOps(props: DWorkbenchProps) {
   const { task, view, history } = props;
   const [filter, setFilter] = useState<DOpsFilter>("all");
+  // A flat feed is an event timeline: newest first, pinned at the top while following. A plan
+  // keeps its planned step order (a checklist, not a timeline) and pins to the bottom instead.
+  const followTop = view !== null && !view.hasPlan;
   const stepsRef = useRef<HTMLDivElement>(null);
   const opsRef = useRef<HTMLElement>(null);
   const followingLatestRef = useRef(true);
@@ -1097,7 +1100,7 @@ function DOps(props: DWorkbenchProps) {
   };
   const pinToLatest = (hosts: HTMLElement[]) => {
     for (const el of hosts) {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = followTop ? 0 : el.scrollHeight;
       lastTopsRef.current.set(el, el.scrollTop);
     }
   };
@@ -1112,11 +1115,12 @@ function DOps(props: DWorkbenchProps) {
   }, [task?.id, filter]);
   // Stick to the newest card after every render while following. A new call, an approval card
   // opening or a call changing state all re-render DOps, so this also covers cards whose height
-  // grows without changing the call count. A manual scroll away turns following off and a
-  // return to the bottom turns it back on. The scroll event caused by this pin (or by cards
+  // grows without changing the call count. The flat feed pins to the top; the planned steps
+  // pin to the bottom. A manual scroll away from the pinned edge turns following off and a
+  // return to that edge turns it back on. The scroll event caused by this pin (or by cards
   // growing while a burst of calls lands) can arrive after the content has grown again, when
-  // the old bottom is no longer the latest; only an upward move from the last known position
-  // is the operator scrolling away, so a stale bottom position must not pause following.
+  // the old edge is no longer the latest; only a move away from the previous position is the
+  // operator scrolling away, so a stale position must not pause following.
   useEffect(() => {
     if (!followingLatestRef.current) return;
     pinToLatest(scrollHosts());
@@ -1125,14 +1129,15 @@ function DOps(props: DWorkbenchProps) {
     const hosts = scrollHosts();
     if (hosts.length === 0) return;
     const last = lastTopsRef.current;
-    const movedUp = hosts.some((el) => {
+    const movedAway = hosts.some((el) => {
       const previous = last.get(el);
-      return previous !== undefined && el.scrollTop < previous - 1;
+      if (previous === undefined) return false;
+      return followTop ? el.scrollTop > previous + 1 : el.scrollTop < previous - 1;
     });
-    const atLatest = hosts.every((el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 24);
+    const atLatest = hosts.every((el) => (followTop ? el.scrollTop <= 2 : el.scrollHeight - el.scrollTop - el.clientHeight <= 24));
     let next = followingLatestRef.current;
     if (atLatest) next = true;
-    else if (movedUp) next = false;
+    else if (movedAway) next = false;
     if (next && !atLatest) pinToLatest(hosts);
     else for (const el of hosts) last.set(el, el.scrollTop);
     if (next !== followingLatestRef.current) {
@@ -1225,6 +1230,10 @@ function DOps(props: DWorkbenchProps) {
   const inflight = props.takeover.inflight;
   const filteredSteps = dFilteredSteps(view, filter);
   const filteredCards = dFilteredCards(view, filter);
+  // Flat call cards read newest-first; planned steps keep plan order and list their unplanned
+  // calls newest-first below them.
+  const orderedCards = view.hasPlan ? filteredCards : [...filteredCards].reverse();
+  const orderedUnplanned = [...view.unplanned].reverse();
   const historyRows = history.slice(0, 4);
   const currentCall = aiCurrentCallView(view);
   const currentNoWindow = currentCall !== null && currentCall.window === null;
@@ -1340,14 +1349,14 @@ function DOps(props: DWorkbenchProps) {
         ) : filteredCards.length === 0 ? (
           <div className="ops-notice" data-lf-ops-filter-empty="true">{C.filterEmpty}</div>
         ) : (
-          filteredCards.map((call) => (
+          orderedCards.map((call) => (
             <DCallCard key={call.trace} call={call} wb={props} highlightCurrent={currentNoWindow && currentCall?.trace === call.trace} />
           ))
         )}
         {view.hasPlan &&
           view.unplanned.length > 0 &&
           (filter === "all" || view.unplanned.some((call) => callMatchesFilter(call, filter))) &&
-          view.unplanned.map((call) => (
+          orderedUnplanned.map((call) => (
             <DCallCard key={`unplanned-${call.trace}`} call={call} wb={props} highlightCurrent={currentNoWindow && currentCall?.trace === call.trace} />
           ))}
       </div>
@@ -2492,7 +2501,7 @@ function DStage(props: DWorkbenchProps) {
     if (kind === "runs") {
       if (task === null) return (<>{C.localRunsTitle}</>);
       const label = selectedTaskRun !== null ? C.taskRunLabel(selectedTaskRun.ordinal) : C.taskRunWindow;
-      const hint = selectedTaskRun?.commandHint || selectedTaskRun?.runId || "";
+      const hint = selectedTaskRun?.runId || selectedTaskRun?.commandHint || "";
       return (<>{label} {hint !== "" && <span className="dim">— {hint}</span>}</>);
     }
     return task === null ? (<>{C.localScreenTitle}</>) : (<>{C.screenWindow} <span className="dim">— {props.remote ? C.observe : C.localTag}</span></>);

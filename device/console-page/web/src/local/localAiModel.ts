@@ -164,6 +164,8 @@ export type AiTaskSession = {
   startedAtMs: number | null;
   /** The object's own id (a browser target or run id) when the task projection carries it. */
   target?: string | null;
+  /** The call that opened or closed this session, when a `task.session` event named it. */
+  call?: string | null;
 };
 
 export type AiCall = {
@@ -183,6 +185,8 @@ export type AiCall = {
   endedAtMs: number | null;
   ms: number | null;
   sessionId: string | null;
+  /** The run a finished `runs.exec` call created, from `call.finished`'s `run_id`. */
+  runId: string | null;
   window: AiWindowKind | null;
   approvalId: string | null;
   client: { name: string; version: string } | null;
@@ -318,6 +322,7 @@ export function parseAiCall(value: unknown, taskId = "", traceFallback = ""): Ai
     endedAtMs,
     ms,
     sessionId: value.session_id !== undefined ? aiClampText(value.session_id, 128) || null : typeof value.session === "string" ? aiClampText(value.session, 128) || null : null,
+    runId: value.run_id !== undefined ? aiClampText(value.run_id, 160) || null : value.runId !== undefined ? aiClampText(value.runId, 160) || null : null,
     window: windowOf(value.window) ?? aiWindowOfTool(tool),
     approvalId: value.approval_id !== undefined ? aiClampText(value.approval_id, 128) || null : null,
     client: clientOf(value.client)
@@ -347,7 +352,8 @@ export function parseAiTask(value: unknown): AiTask | null {
         tool: aiClampText(entry.tool, 80),
         state: aiClampText(entry.state, 20),
         startedAtMs: num(entry.started_at_ms),
-        target: aiClampText(entry.target, 160) || null
+        target: aiClampText(entry.target, 160) || null,
+        call: entry.call !== undefined ? aiClampText(entry.call, 128) || null : null
       });
     }
   }
@@ -1233,6 +1239,7 @@ function callForEvent(trace: string, taskId: string, tool: string, raw: AiRawEve
     endedAtMs: null,
     ms: null,
     sessionId: null,
+    runId: aiClampText(payload.run_id, 160) || null,
     window: windowOf(payload.window),
     approvalId: null,
     client: null
@@ -1440,7 +1447,8 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         tool: aiClampText(eventField(payload, raw, "tool"), 80),
         state: sessionState === "closed" || sessionState === "ended" ? "closed" : "open",
         startedAtMs: num(eventField(payload, raw, "started_at_ms")) ?? base.sessions.find((entry) => entry.sessionId === sessionId)?.startedAtMs ?? at,
-        target: aiClampText(eventField(payload, raw, "target"), 160) || null
+        target: aiClampText(eventField(payload, raw, "target"), 160) || null,
+        call: aiClampText(eventField(payload, raw, "call"), 128) || base.sessions.find((entry) => entry.sessionId === sessionId)?.call || null
       };
       const sessions = base.sessions.some((entry) => entry.sessionId === sessionId)
         ? base.sessions.map((entry) => (entry.sessionId === sessionId ? session : entry))
@@ -1472,6 +1480,7 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         errorKind: null,
         outcome: null,
         sessionId: eventField(payload, raw, "session_id") !== undefined ? aiClampText(eventField(payload, raw, "session_id"), 128) || null : eventField(payload, raw, "session") !== undefined ? aiClampText(eventField(payload, raw, "session"), 128) || null : existing?.sessionId ?? null,
+        runId: existing?.runId ?? (eventField(payload, raw, "run_id") !== undefined ? aiClampText(eventField(payload, raw, "run_id"), 160) || null : null),
         window: windowOf(eventField(payload, raw, "window")) ?? existing?.window ?? aiWindowOfTool(tool),
         client: clientOf(eventField(payload, raw, "client")) ?? existing?.client ?? null
       };
@@ -1495,7 +1504,8 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         ms,
         errorKind: eventField(payload, raw, "error_kind") !== undefined ? aiClampText(eventField(payload, raw, "error_kind"), 80) || null : existing?.errorKind ?? null,
         outcome: eventField(payload, raw, "outcome") !== undefined ? aiClampText(eventField(payload, raw, "outcome"), 120) || null : existing?.outcome ?? null,
-        reason: eventField(payload, raw, "reason") !== undefined ? aiClampText(eventField(payload, raw, "reason"), 80) || null : existing?.reason ?? null
+        reason: eventField(payload, raw, "reason") !== undefined ? aiClampText(eventField(payload, raw, "reason"), 80) || null : existing?.reason ?? null,
+        runId: eventField(payload, raw, "run_id") !== undefined ? aiClampText(eventField(payload, raw, "run_id"), 160) || null : existing?.runId ?? null
       };
       if (existing === undefined) {
         return putTask(state, { ...upsertCall(owner, { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch }), updatedAtMs: at, lastActivityMs: at }, nowMs);
@@ -1586,18 +1596,53 @@ export function aiMergeTaskList(state: AiState, tasks: readonly AiTask[]): AiSta
   const merged = { ...state.tasks };
   for (const incoming of tasks) {
     const existing = merged[incoming.id];
+    const linked = keepEventLinks(incoming, existing);
     merged[incoming.id] = {
-      ...incoming,
-      calls: incoming.calls.length > 0 ? incoming.calls : existing?.calls ?? [],
-      sessions: incoming.sessions.length > 0 ? incoming.sessions : existing?.sessions ?? []
+      ...linked,
+      calls: linked.calls.length > 0 ? linked.calls : existing?.calls ?? [],
+      sessions: linked.sessions.length > 0 ? linked.sessions : existing?.sessions ?? []
     };
   }
   return { ...state, tasks: merged, taskOrder: recomputeOrder(merged), revision: state.revision + 1 };
 }
 
+/**
+ * A task read carries the durable call/session fields but not the transient journal links that
+ * attribute a run (`call.finished`'s `run_id`, `task.session`'s `call`). Keep those links on the
+ * matching rows so a refresh or selection read cannot split one run back into a call and a run.
+ */
+function keepEventLinks(incoming: AiTask, previous: AiTask | undefined): AiTask {
+  if (previous === undefined) return incoming;
+  const prevCalls = new Map(previous.calls.map((call) => [call.trace, call]));
+  const prevSessions = new Map(previous.sessions.map((session) => [session.sessionId, session]));
+  return {
+    ...incoming,
+    calls: incoming.calls.map((call) => {
+      const prev = prevCalls.get(call.trace);
+      if (prev === undefined) return call;
+      return {
+        ...call,
+        title: call.title ?? prev.title ?? null,
+        argsSummary: call.argsSummary !== "" ? call.argsSummary : prev.argsSummary,
+        sessionId: call.sessionId ?? prev.sessionId ?? null,
+        runId: call.runId ?? prev.runId ?? null
+      };
+    }),
+    sessions: incoming.sessions.map((session) => {
+      const prev = prevSessions.get(session.sessionId);
+      if (prev === undefined) return session;
+      return {
+        ...session,
+        target: session.target ?? prev.target ?? null,
+        call: session.call ?? prev.call ?? null
+      };
+    })
+  };
+}
+
 /** Merge one task read (`GET /api/local/tasks/:id`): the document wins and its calls replace. */
 export function aiMergeTaskRead(state: AiState, task: AiTask): AiState {
-  const merged = { ...state.tasks, [task.id]: task };
+  const merged = { ...state.tasks, [task.id]: keepEventLinks(task, state.tasks[task.id]) };
   return { ...state, tasks: merged, taskOrder: recomputeOrder(merged), revision: state.revision + 1 };
 }
 
@@ -1610,6 +1655,8 @@ export function aiMergeTaskReadUnderEvents(state: AiState, incoming: AiTask): Ai
   const existing = state.tasks[incoming.id];
   if (existing === undefined) return aiMergeTaskRead(state, incoming);
   const seen = new Set(existing.calls.map((call) => call.trace));
+  const docCalls = new Map(incoming.calls.map((call) => [call.trace, call]));
+  const docSessions = new Map(incoming.sessions.map((session) => [session.sessionId, session]));
   const merged: AiTask = {
     ...incoming,
     title: existing.title || incoming.title,
@@ -1626,8 +1673,31 @@ export function aiMergeTaskReadUnderEvents(state: AiState, incoming: AiTask): Ai
     detachedAtMs: existing.detachedAtMs ?? incoming.detachedAtMs,
     lastActivityMs: existing.lastActivityMs ?? incoming.lastActivityMs,
     idleExpiresAtMs: existing.idleExpiresAtMs ?? incoming.idleExpiresAtMs,
-    calls: [...existing.calls, ...incoming.calls.filter((call) => !seen.has(call.trace))],
-    sessions: existing.sessions.length > 0 ? existing.sessions : incoming.sessions,
+    calls: [
+      ...existing.calls.map((call) => {
+        const doc = docCalls.get(call.trace);
+        if (doc === undefined) return call;
+        return {
+          ...call,
+          title: call.title ?? doc.title ?? null,
+          argsSummary: call.argsSummary !== "" ? call.argsSummary : doc.argsSummary,
+          sessionId: call.sessionId ?? doc.sessionId ?? null,
+          runId: call.runId ?? doc.runId ?? null
+        };
+      }),
+      ...incoming.calls.filter((call) => !seen.has(call.trace))
+    ],
+    sessions: existing.sessions.length > 0
+      ? existing.sessions.map((session) => {
+          const doc = docSessions.get(session.sessionId);
+          if (doc === undefined) return session;
+          return {
+            ...session,
+            target: session.target ?? doc.target ?? null,
+            call: session.call ?? doc.call ?? null
+          };
+        })
+      : incoming.sessions,
     client: existing.client ?? incoming.client
   };
   return aiMergeTaskRead(state, merged);

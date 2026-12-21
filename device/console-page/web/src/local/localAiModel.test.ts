@@ -65,6 +65,7 @@ function call(patch: Partial<AiCall> = {}): AiCall {
     endedAtMs: null,
     ms: null,
     sessionId: null,
+    runId: null,
     window: null,
     approvalId: null,
     client: null,
@@ -598,6 +599,35 @@ describe("event reduction from /events journal frames", () => {
     expect(snap.approvals["apr_s"]!.state).toBe("pending");
     expect(aiApplySnapshot(state, { lines: [] })).toBe(state);
     expect(aiApplySnapshot(state, null)).toBe(state);
+  });
+
+  it("keeps run attribution from call.finished run_id and task.session call through full task reads", () => {
+    let state = emptyAiState();
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-run", task_id: "task-run", tool: "runs.exec", title: "Run powershell.exe", started_at_ms: 1_000 }), 1_000);
+    state = aiApplyEvent(state, ev("task.session", { task_id: "task-run", state: "open", session_id: "run:run-9", kind: "run", target: "run-9", tool: "runs.exec", started_at_ms: 2_000, call: "tr-run" }), 2_000);
+    state = aiApplyEvent(state, ev("call.finished", { trace: "tr-run", task_id: "task-run", ok: true, state: "completed", outcome: "exit 0", run_id: "run-9", ms: 900 }), 2_950);
+    expect(state.tasks["task-run"]!.calls[0]!.runId).toBe("run-9");
+    expect(state.tasks["task-run"]!.sessions[0]!.call).toBe("tr-run");
+
+    // A full task read carries no event-only links: preserve them on the matching call/session.
+    state = aiMergeTaskRead(state, parseAiTask({
+      task_id: "task-run",
+      title: "Run",
+      state: "running",
+      calls: [{ trace: "tr-run", tool: "runs.exec", title: "Run powershell.exe", state: "completed", ms: 900 }],
+      sessions: [{ session_id: "run:run-9", kind: "run", tool: "runs.exec", target: "run-9", state: "open", started_at_ms: 2_000 }]
+    })!);
+    expect(state.tasks["task-run"]!.calls[0]!.runId).toBe("run-9");
+    expect(state.tasks["task-run"]!.sessions[0]!.call).toBe("tr-run");
+
+    // The API document's own run_id and call fields parse directly too.
+    const parsed = parseAiTask({
+      task_id: "task-run",
+      calls: [{ trace: "tr-run", tool: "runs.exec", state: "completed", run_id: "run-9" }],
+      sessions: [{ session_id: "run:run-9", kind: "run", tool: "runs.exec", target: "run-9", call: "tr-run" }]
+    })!;
+    expect(parsed.calls[0]!.runId).toBe("run-9");
+    expect(parsed.sessions[0]!.call).toBe("tr-run");
   });
 });
 

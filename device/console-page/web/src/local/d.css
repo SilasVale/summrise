@@ -981,12 +981,10 @@ body { overflow: hidden; }
 .task-run-empty{align-items:center; justify-content:center; gap:8px; padding:28px; text-align:center; color:#3c404b}
 .task-run-empty b{font-size:13px; font-weight:700}
 .task-run-empty .hint{max-width:38ch; margin:0; font-size:11.5px; color:#7a7f8c; line-height:1.55}
-.task-run-tabs{display:flex; align-items:center; gap:5px; flex:0 0 auto; padding:8px 14px; overflow-x:auto; background:#fafafb; border-bottom:1px solid #eceef2; scrollbar-width:thin}
-.task-run-tab{display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 9px; border:1px solid #e1e3e8; border-radius:8px; background:#fff; color:#4b505d; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap}
-.task-run-tab .mono{font-family:var(--mono); font-size:9.5px; font-weight:500; color:#8a8f9b; max-width:120px; overflow:hidden; text-overflow:ellipsis}
+.task-run-tabs{display:flex; flex-wrap:wrap; align-items:center; gap:5px; flex:0 0 auto; padding:8px 14px; background:#fafafb; border-bottom:1px solid #eceef2}
+.task-run-tab{display:inline-flex; align-items:center; height:26px; padding:0 8px; border:1px solid #e1e3e8; border-radius:8px; background:#fff; color:#4b505d; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap}
 .task-run-tab:hover{border-color:#c9ccd4; color:#121318}
 .task-run-tab.on{background:#121318; border-color:#121318; color:#fff}
-.task-run-tab.on .mono{color:rgba(255,255,255,.65)}
 .task-run-tab:focus-visible{outline:2px solid #121318; outline-offset:1px}
 .task-run-summary{display:grid; gap:10px; flex:0 0 auto; padding:13px 16px 12px; background:#fcfcfd; border-bottom:1px solid #eceef2; min-width:0}
 .task-run-command-row{display:flex; align-items:flex-start; gap:8px; min-width:0}

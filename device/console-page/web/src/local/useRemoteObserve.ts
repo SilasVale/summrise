@@ -128,6 +128,7 @@ export function overlayRemoteTask(base: AiTask, observation: ObserveState, appro
         endedAtMs: null,
         ms: null,
         sessionId,
+        runId: null,
         window: REMOTE_WINDOW[kind] ?? null,
         approvalId: null,
         client: null

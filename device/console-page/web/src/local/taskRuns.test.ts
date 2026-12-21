@@ -21,6 +21,7 @@ function call(over: Partial<AiCall>): AiCall {
     endedAtMs: null,
     ms: null,
     sessionId: null,
+    runId: null,
     window: null,
     approvalId: null,
     client: null,
@@ -153,5 +154,68 @@ describe("taskRuns", () => {
     );
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ key: "call:tr-only", runId: null, ordinal: 1, commandHint: "echo early" });
+  });
+
+  it("merges a finished call's run id and task.session call link into one run entry", () => {
+    const observe = observation({
+      ready: {
+        source: "observe",
+        deviceId: "dev",
+        taskId: "task-1",
+        state: "running",
+        paused: false,
+        sessions: [{ sessionId: "run:run-20", kind: "run", tool: "runs.exec", call: "tr-20", client: null, state: "closed" }],
+        pendingApprovals: 0,
+        fps: 1,
+        maxFrameBytes: 1_000_000
+      },
+      frames: {
+        "run:run-20": {
+          sessionId: "run:run-20",
+          kind: "run",
+          tool: "runs.exec",
+          call: "tr-20",
+          state: "closed",
+          seq: 4,
+          atMs: 7_000,
+          frame: { format: "run", runId: "run-20", runState: "succeeded", tail: "done" },
+          problem: null,
+          revision: 2
+        }
+      }
+    });
+    const entries = taskRunEntries(
+      task({
+        calls: [
+          call({ trace: "tr-19", title: "Run npm test", argsSummary: "command=npm test", runId: "run-19", startedAtMs: 1_000 }),
+          call({ trace: "tr-20", title: "Run powershell.exe", argsSummary: "", runId: "run-20", startedAtMs: 2_000 })
+        ],
+        sessions: [
+          { sessionId: "run:run-19", kind: "run", tool: "runs.exec", state: "closed", startedAtMs: 1_500, target: "run-19", call: "tr-19" },
+          { sessionId: "run:run-20", kind: "run", tool: "runs.exec", state: "closed", startedAtMs: 2_500, target: "run-20", call: "tr-20" }
+        ]
+      }),
+      observe
+    );
+    // One tab per execution: the call, its task session and its observed frame are one run.
+    expect(entries.map((entry) => [entry.key, entry.callTrace, entry.ordinal])).toEqual([
+      ["run:run-19", "tr-19", 1],
+      ["run:run-20", "tr-20", 2]
+    ]);
+    expect(entries[1]).toMatchObject({ commandHint: "powershell.exe" });
+    expect(entries[1]?.frame?.frame?.tail).toBe("done");
+    expect(entries[1]?.session?.call).toBe("tr-20");
+  });
+
+  it("attributes a call by task.session call when no frame has arrived yet", () => {
+    const entries = taskRunEntries(
+      task({
+        calls: [call({ trace: "tr-30", title: "Run npm run build", runId: "run-30", startedAtMs: 1_000, rawState: "running" })],
+        sessions: [{ sessionId: "run:run-30", kind: "run", tool: "runs.exec", state: "open", startedAtMs: 2_000, target: "run-30", call: "tr-30" }]
+      }),
+      observation({})
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ key: "run:run-30", runId: "run-30", callTrace: "tr-30", commandHint: "npm run build" });
   });
 });

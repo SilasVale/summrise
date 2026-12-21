@@ -7,7 +7,7 @@
  * the observation stream. Older runs keep metadata only in the Runs tool, so the footer says so
  * and links there instead of claiming a full output body exists.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { clockTime, exactMoment } from "../format";
 import {
   bytes,
@@ -57,6 +57,7 @@ export function TaskRunWindow(props: TaskRunWindowProps) {
   const [records, setRecords] = useState<Record<string, RunRecord>>({});
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
 
   const selectedRunId = selected?.runId ?? null;
   const record = selectedRunId !== null ? records[selectedRunId] : undefined;
@@ -92,6 +93,15 @@ export function TaskRunWindow(props: TaskRunWindowProps) {
     };
   }, [selectedRunId, selected?.stateWord, loadRunRecord, remote, record]);
 
+  // Run tabs wrap into rows; keep the selected run visible when the operator opens the window
+  // or picks another run, without scrolling the rest of the stage.
+  useEffect(() => {
+    const tab = activeTabRef.current;
+    if (tab !== null && typeof tab.scrollIntoView === "function") {
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [selected?.key, entries.length]);
+
   if (selected === null) {
     return (
       <div className="task-run-pane task-run-empty" data-lf-task-run-pane="true" data-lf-task-run-empty="true">
@@ -116,7 +126,7 @@ export function TaskRunWindow(props: TaskRunWindowProps) {
       ? C.callState.waiting
       : C.taskRunPending
     : selected.callState === "running"
-      ? C.waitingFrame
+      ? C.taskRunRunningTail
       : C.taskRunNoTail;
 
   return (
@@ -127,19 +137,21 @@ export function TaskRunWindow(props: TaskRunWindowProps) {
       data-lf-task-run-state={word || selected.callState || ""}
     >
       {entries.length > 1 && (
-        <div className="task-run-tabs" role="tablist" aria-label={C.taskRunWindow}>
+        <div className="task-run-tabs" role="tablist" aria-label={C.taskRunWindow} data-lf-task-run-tabs="true">
           {entries.map((entry) => (
             <button
               key={entry.key}
+              ref={entry.key === selected.key ? activeTabRef : undefined}
               type="button"
               role="tab"
               aria-selected={entry.key === selected.key}
+              aria-label={entry.runId !== null ? `${C.taskRunLabel(entry.ordinal)} · ${entry.runId}` : C.taskRunLabel(entry.ordinal)}
+              title={entry.runId ?? undefined}
               className={"task-run-tab" + (entry.key === selected.key ? " on" : "")}
               data-lf-task-run-tab={entry.runId ?? entry.key}
               onClick={() => onSelect(entry.key)}
             >
               {C.taskRunLabel(entry.ordinal)}
-              {entry.runId !== null && <span className="mono">{entry.runId}</span>}
             </button>
           ))}
         </div>

@@ -490,7 +490,7 @@ describe("Option D workbench on the local page", () => {
     expect(document.querySelector("[data-lf-stage-sub]")?.textContent).toContain("已执行 2 次调用");
   });
 
-  it("follows the newest operation while at the bottom, stops after a manual scroll and resumes at the bottom", async () => {
+  it("lists the newest operation first, follows it at the top, stops after scrolling down and resumes at the top", async () => {
     const now = Date.now();
     const auto = autoFixture(now);
     const longCalls = Array.from({ length: 40 }, (_, index) => ({
@@ -535,28 +535,40 @@ describe("Option D workbench on the local page", () => {
       });
     };
 
-    // New calls while at the bottom keep the newest card in view.
-    act(() => emitCall("tr-live-1"));
-    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-1"]')).toBeTruthy(), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+    const traces = () =>
+      [...document.querySelectorAll("[data-lf-ops] .steps [data-lf-call]")].map((el) => el.getAttribute("data-lf-call"));
+    // The newest operation is first in the list and the list follows at the top, not the bottom.
+    expect(traces()[0]).toBe("tr-a2");
+    expect(traces().slice(1, 3)).toEqual(["tr-long-39", "tr-long-38"]);
+    expect(traces()[traces().length - 1]).toBe("tr-a1");
+    expect(steps().scrollTop).toBe(0);
     expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
 
-    // Reading older history must not be yanked back by a new call.
+    // New calls arrive at the top while following and keep the list pinned there.
+    act(() => emitCall("tr-live-1"));
+    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-1"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(traces()[0]).toBe("tr-live-1"), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
+    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
+
+    // Scrolling down to read older history must not be yanked back to the top by a new call.
     steps().scrollTop = 120;
     fireEvent.scroll(steps());
     await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
     act(() => emitCall("tr-live-2"));
     await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-2"]')).toBeTruthy(), { timeout: 4_000 });
+    expect(traces()[0]).toBe("tr-live-2");
     expect(steps().scrollTop).toBe(120);
     expect(steps().getAttribute("data-lf-ops-following")).toBe("false");
 
-    // Returning to the bottom resumes following the newest call.
-    steps().scrollTop = 5_400;
+    // Returning to the top resumes following the newest call.
+    steps().scrollTop = 0;
     fireEvent.scroll(steps());
     await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("true"), { timeout: 4_000 });
     act(() => emitCall("tr-live-3"));
     await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-3"]')).toBeTruthy(), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
+    expect(traces()[0]).toBe("tr-live-3");
 
     // Changing the filter starts again at the newest card.
     steps().scrollTop = 100;
@@ -564,10 +576,10 @@ describe("Option D workbench on the local page", () => {
     await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
     fireEvent.click(document.querySelector('[data-lf-ops-filter="terminal"]')!);
     await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("true"), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
   });
 
-  it("keeps following when a scroll event from the old bottom lands after more calls grew the history", async () => {
+  it("keeps following at the top when a scroll event reports the old top after the list grew", async () => {
     const now = Date.now();
     const auto = autoFixture(now);
     auto.calls.push(...Array.from({ length: 20 }, (_, index) => ({
@@ -611,17 +623,17 @@ describe("Option D workbench on the local page", () => {
     };
     act(() => emitCall("tr-race-live-1"));
     await waitFor(() => expect(document.querySelector('[data-lf-call="tr-race-live-1"]')).toBeTruthy(), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(6_000), { timeout: 4_000 });
-
-    // The card list grows before the scroll event from the previous pin is delivered: the old
-    // bottom is now 400px behind the newest card. That stale event is not the operator scrolling
-    // up, so following must stay on and re-pin to the new bottom.
-    height = 7_000;
-    fireEvent.scroll(steps());
-    await waitFor(() => expect(steps().scrollTop).toBe(7_000), { timeout: 4_000 });
+    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
     expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
 
-    // A real upward move still pauses following and is not yanked back.
+    // The card list grows before the scroll event from the previous pin is delivered: the old
+    // top is still the newest view, so following must stay on and re-pin to the top.
+    height = 7_000;
+    fireEvent.scroll(steps());
+    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
+    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
+
+    // A real downward move still pauses following and is not yanked back to the top.
     steps().scrollTop = 100;
     fireEvent.scroll(steps());
     await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });

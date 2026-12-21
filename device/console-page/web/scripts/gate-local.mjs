@@ -692,7 +692,7 @@ function handle(state, req, res) {
         // only from this task's observation stream; Files/Runs history come from the local tool
         // sheet through the MCP door below, never from the task stage.
         res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', call: 'tr-l3', state: 'running', seq: ++state.seq, at_ms: now, frame: { format: 'text', text: LAYOUT_TERM_TEXT, lines: LAYOUT_TERM_TEXT.split('\n').length, bytes: LAYOUT_TERM_TEXT.length } })}\n\n`);
-        res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'run:run-layout-1', kind: 'run', tool: 'runs.exec', call: 'tr-l2', state: 'succeeded', seq: ++state.seq, at_ms: now, frame: { format: 'run', run_id: 'run-layout-1', run_state: 'succeeded', tail: LAYOUT_RUN_TAIL, lines: LAYOUT_RUN_TAIL.split('\n').length, bytes: LAYOUT_RUN_TAIL.length, truncated: false } })}\n\n`);
+        res.write(`event: observe.frame\ndata: ${JSON.stringify({ task_id: 'task-demo', session_id: 'run:run-layout-1', kind: 'run', tool: 'runs.exec', state: 'succeeded', seq: ++state.seq, at_ms: now, frame: { format: 'run', run_id: 'run-layout-1', run_state: 'succeeded', tail: LAYOUT_RUN_TAIL, lines: LAYOUT_RUN_TAIL.split('\n').length, bytes: LAYOUT_RUN_TAIL.length, truncated: false } })}\n\n`);
       } else if (state.layout === 'local-only') {
         // Local-only task: no observable session frames at all; the stage must stay honest and
         // empty while the sidebar carries the Files/Runs calls.
@@ -1560,8 +1560,8 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     evidence.auto = { sub: autoText.split('\n').slice(0, 4).join(' | ') };
 
     // 12) Long AI-ops history: the steps panel is the scroll region; chips keep their full
-    // height and labels, the newest call is visible, new calls follow while at the bottom, a
-    // manual scroll up is not yanked back, and scrolling to the bottom resumes following.
+    // height and labels, the newest call is first and visible, new calls follow at the top, a
+    // manual scroll down is not yanked back, and scrolling to the top resumes following.
     const longTrace = (index) => `tr-long-${index}`;
     for (let index = 1; index <= 60; index += 1) {
       emit(state, 'call.started', {
@@ -1587,9 +1587,13 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     });
     const pinnedToLatest = async () => {
       const value = await readSteps();
-      return value !== null && value.following === 'true' && value.scrollHeight - value.scrollTop - value.clientHeight <= 2;
+      return value !== null && value.following === 'true' && value.scrollTop <= 2;
     };
     await waitFor(pinnedToLatest, { label: 'long history pinned to newest call' });
+    const historyOrder = await page.evaluate(() => [...document.querySelectorAll('[data-lf-ops] .steps [data-lf-call]')].map((el) => el.getAttribute('data-lf-call')));
+    assertEqual(historyOrder[0], longTrace(60), `newest call is first in the AI-ops list: ${JSON.stringify(historyOrder.slice(0, 4))}`);
+    assertEqual(historyOrder[historyOrder.length - 1], 'tr-a1', `oldest call is last in the AI-ops list: ${JSON.stringify(historyOrder.slice(-4))}`);
+    assert(historyOrder.indexOf(longTrace(59)) < historyOrder.indexOf(longTrace(58)), 'newer calls list before older calls');
     const readChips = () => page.evaluate(() => {
       const wrap = document.querySelector('[data-lf-ops] .chips');
       if (wrap === null) return null;
@@ -1624,12 +1628,13 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     const autoAfter = await page.locator('[data-lf-ops-sub]').innerText();
     assert(autoAfter.includes('62'), `long history count updates: ${autoAfter}`);
 
-    // A manual scroll up pauses following; a new call must not move the history under the reader.
+    // A manual scroll down pauses following; a new call at the top must not move the history
+    // under the reader.
     await page.locator('[data-lf-ops] .steps').hover();
-    await page.mouse.wheel(0, -6000);
+    await page.mouse.wheel(0, 6000);
     await waitFor(async () => (await readSteps())?.following === 'false', { label: 'manual scroll pauses follow' });
-    const scrolledUp = await readSteps();
-    assert(scrolledUp !== null && scrolledUp.scrollTop < scrolledUp.scrollHeight - scrolledUp.clientHeight - 100, `manual scroll moves away from bottom: ${JSON.stringify(scrolledUp)}`);
+    const scrolledDown = await readSteps();
+    assert(scrolledDown !== null && scrolledDown.scrollTop > 100, `manual scroll moves away from top: ${JSON.stringify(scrolledDown)}`);
     emit(state, 'call.started', {
       trace: longTrace(61),
       task_id: 'task-auto',
@@ -1638,16 +1643,16 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
       args_summary: 'echo long-61',
       started_at_ms: Date.now()
     });
-    await waitFor(async () => (await page.locator(`[data-lf-ops] .steps [data-lf-call="${longTrace(61)}"]`).count()) === 1, { timeout: 8_000, label: 'new call while scrolled up' });
+    await waitFor(async () => (await page.locator(`[data-lf-ops] .steps [data-lf-call="${longTrace(61)}"]`).count()) === 1, { timeout: 8_000, label: 'new call while scrolled down' });
     await page.waitForTimeout(200);
-    const afterNewWhileUp = await readSteps();
-    assert(afterNewWhileUp !== null && Math.abs(afterNewWhileUp.scrollTop - scrolledUp.scrollTop) <= 2, `new call does not yank a scrolled-up history: ${JSON.stringify({ scrolledUp, afterNewWhileUp })}`);
-    assert(afterNewWhileUp.following === 'false', 'follow stays paused while scrolled up');
+    const afterNewWhileDown = await readSteps();
+    assert(afterNewWhileDown !== null && afterNewWhileDown.scrollTop > 100, `new call does not yank a scrolled-down history back to the top: ${JSON.stringify({ scrolledDown, afterNewWhileDown })}`);
+    assert(afterNewWhileDown.following === 'false', 'follow stays paused while scrolled down');
 
-    // Scrolling back to the bottom resumes following; the next call is pinned and visible.
+    // Scrolling back to the top resumes following; the next call is pinned first and visible.
     await page.locator('[data-lf-ops] .steps').hover();
-    await page.mouse.wheel(0, 12000);
-    await waitFor(async () => (await readSteps())?.following === 'true', { label: 'returning to bottom resumes follow' });
+    await page.mouse.wheel(0, -12000);
+    await waitFor(async () => (await readSteps())?.following === 'true', { label: 'returning to top resumes follow' });
     emit(state, 'call.started', {
       trace: longTrace(62),
       task_id: 'task-auto',
@@ -1662,9 +1667,10 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     const resumedBox = await page.locator(latest62).boundingBox();
     const resumedStepsBox = await page.locator('[data-lf-ops] .steps').boundingBox();
     assert(resumedBox !== null && resumedStepsBox !== null && resumedBox.y >= resumedStepsBox.y - 1 && resumedBox.y + resumedBox.height <= resumedStepsBox.y + resumedStepsBox.height + 1, `resumed newest card is visible: ${JSON.stringify({ resumedBox, resumedStepsBox })}`);
+    assert(resumedBox !== null && resumedStepsBox !== null && resumedBox.y - resumedStepsBox.y <= 90, `resumed newest card is at the top: ${JSON.stringify({ resumedBox, resumedStepsBox })}`);
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(evidenceDir, 'ops-long-follow-1600x896.png') });
-    const longHistory = { autoAfter, beforeScroll: await readSteps(), scrolledUp, afterNewWhileUp, resumed: await readSteps(), chips1600 };
+    const longHistory = { autoAfter, order: historyOrder.slice(0, 5), beforeScroll: await readSteps(), scrolledDown, afterNewWhileDown, resumed: await readSteps(), chips1600 };
     evidence.longHistory = longHistory;
 
     // Narrower desktop: chips may wrap, but must not clip; the page keeps no horizontal scroll.
@@ -1675,22 +1681,24 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     const narrowLong = await page.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       iw: innerWidth,
-      following: document.querySelector('[data-lf-ops] .steps')?.getAttribute('data-lf-ops-following') ?? null
+      following: document.querySelector('[data-lf-ops] .steps')?.getAttribute('data-lf-ops-following') ?? null,
+      scrollTop: document.querySelector('[data-lf-ops] .steps')?.scrollTop ?? null
     }));
     assert(narrowLong.sw <= narrowLong.iw, `no horizontal scroll with long history at 1200: ${JSON.stringify(narrowLong)}`);
+    assert(narrowLong.following === 'true' && narrowLong.scrollTop <= 2, `wide-to-1200 resize keeps the newest call at the top: ${JSON.stringify(narrowLong)}`);
     await page.screenshot({ path: path.join(evidenceDir, 'ops-long-follow-1200x800.png') });
     evidence.longHistory.chips1200 = chips1200;
 
     // Stacked narrow layout (≤860): the whole ops pane is the scroll host; following still pins
-    // the newest call and the chips stay intact.
+    // the newest call at the top and the chips stay intact.
     await page.setViewportSize({ width: 760, height: 900 });
     await page.waitForTimeout(300);
     const chips760 = await readChips();
     assertChipsIntact(chips760, '760');
     await page.locator('[data-lf-ops]').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = 0;
     });
-    await waitFor(async () => (await readSteps())?.following === 'true', { label: 'narrow ops follow resumes at bottom' });
+    await waitFor(async () => (await readSteps())?.following === 'true', { label: 'narrow ops follow resumes at top' });
     emit(state, 'call.started', {
       trace: longTrace(63),
       task_id: 'task-auto',
@@ -1703,20 +1711,21 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     await waitFor(async () => (await page.locator(narrowLatest).count()) === 1, { timeout: 8_000, label: 'narrow follow call' });
     await page.waitForFunction(() => {
       const el = document.querySelector('[data-lf-ops]');
-      return el !== null && el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+      return el !== null && el.scrollTop <= 2;
     }, null, { timeout: 8000 });
     const narrowLatestBox = await page.locator(narrowLatest).boundingBox();
     const narrowOpsBox = await page.locator('[data-lf-ops]').boundingBox();
     assert(narrowLatestBox !== null && narrowOpsBox !== null && narrowLatestBox.y >= narrowOpsBox.y - 1 && narrowLatestBox.y + narrowLatestBox.height <= narrowOpsBox.y + narrowOpsBox.height + 1, `narrow newest card is inside the ops pane: ${JSON.stringify({ narrowLatestBox, narrowOpsBox })}`);
+    assert(narrowLatestBox !== null && narrowOpsBox !== null && narrowLatestBox.y - narrowOpsBox.y <= 160, `narrow newest card is at the top: ${JSON.stringify({ narrowLatestBox, narrowOpsBox })}`);
     await page.waitForTimeout(200);
     await page.screenshot({ path: path.join(evidenceDir, 'ops-long-follow-760x900.png') });
     evidence.longHistory.chips760 = chips760;
     await page.setViewportSize({ width: 1600, height: 896 });
     await page.waitForTimeout(300);
     await page.locator('[data-lf-ops] .steps').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = 0;
     });
-    await waitFor(pinnedToLatest, { label: 'desktop bottom restored' });
+    await waitFor(pinnedToLatest, { label: 'desktop top restored' });
 
     // 13) Free window resize: 8 edge/corner handles resize inside the stage/minimum, the box
     // drags without snapping back, maximize removes the handles and restore keeps the box.
@@ -1864,9 +1873,9 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
     evidence.shrinkClamp = { at900: shrunk900, at390: shrunk390 };
 
     // 13d) Narrow stacked layout: the task menu stays inside and below the wrapped topbar; a task
-    // switch followed by a burst of calls keeps the newest call pinned (the scroll event from the
-    // first pin must not pause following); a long unbroken task title truncates and wraps without
-    // overflowing the topbar or the ops pane.
+    // switch followed by a burst of calls keeps the newest call pinned at the top (the scroll
+    // event from the first pin must not pause following); a long unbroken task title truncates
+    // and wraps without overflowing the topbar or the ops pane.
     const assertPopoverAt390 = async (selector, label, minWidth) => {
       const box = await page.locator(selector).boundingBox();
       const bar = await boxOf('[data-lf-topbar]');
@@ -1932,12 +1941,13 @@ async function runAiLeg(browser, html, evidenceDir, shotsOnly = false) {
       if (ops === null || latest === null) return false;
       const o = ops.getBoundingClientRect();
       const l = latest.getBoundingClientRect();
-      return ops.scrollHeight - ops.scrollTop - ops.clientHeight <= 2 && l.top >= o.top - 1 && l.bottom <= o.bottom + 1;
+      return ops.scrollTop <= 2 && l.top >= o.top - 1 && l.bottom <= o.bottom + 1;
     }, null, { timeout: 8_000 });
     assertEqual(await page.locator('[data-lf-ops] .steps').getAttribute('data-lf-ops-following'), 'true', 'mobile burst keeps following the newest call');
     const mobileOpsBox = await boxOf('[data-lf-ops]');
     const mobileLatestBox = await page.locator(mobileLatest).boundingBox();
     assert(mobileLatestBox !== null && mobileLatestBox.y >= mobileOpsBox.y - 1 && mobileLatestBox.y + mobileLatestBox.height <= mobileOpsBox.y + mobileOpsBox.height + 1, `mobile newest call stays inside the ops pane: ${JSON.stringify({ mobileOpsBox, mobileLatestBox })}`);
+    assert(mobileLatestBox !== null && mobileOpsBox !== null && mobileLatestBox.y - mobileOpsBox.y <= 300, `mobile newest call is pinned at the top of the ops pane: ${JSON.stringify({ mobileOpsBox, mobileLatestBox })}`);
     const longTitle = '自动巡检测试：检查所有本地终端输出并验证协议级模拟 https://example.invalid/very/long/unbroken/task/path';
     emit(state, 'task.updated', { task_id: 'task-auto', title: longTitle, updated_at_ms: Date.now() });
     await waitFor(async () => (await page.locator('[data-lf-task-chip]').innerText()).includes('检查所有本地终端输出'), { label: 'long mobile task title' });
@@ -2029,14 +2039,29 @@ async function runLayoutLeg(browser, html, evidenceDir) {
   const t = state.at;
   state.demo.title = '检查构建与日志';
   state.demo.plan = ['读取工作区文件', '运行构建命令', '观察终端构建'];
+  // Older runs + the current run, attributed the way the real runtime attributes them: a finished
+  // call carries `run_id`, a run task session carries the opening call's trace, and a run frame
+  // carries no call trace. The task Run window must still show one tab per execution.
+  const olderRuns = Array.from({ length: 14 }, (_, index) => {
+    const n = index + 1;
+    const started = t - 20_000 + index * 1_000;
+    return {
+      runId: `run-layout-old-${n}`,
+      started,
+      session: { session_id: `run:run-layout-old-${n}`, kind: 'run', tool: 'runs.exec', state: 'closed', target: `run-layout-old-${n}`, call: `tr-lo-${n}`, started_at_ms: started + 400 },
+      call: { trace: `tr-lo-${n}`, task_id: 'task-demo', tool: 'runs.exec', plan_step: 1, title: `运行旧命令 ${n}`, args_summary: `command=echo old-${n}`, state: 'done', started_at_ms: started, ended_at_ms: started + 350, ms: 350, run_id: `run-layout-old-${n}` }
+    };
+  });
   state.demo.sessions = [
+    ...olderRuns.map((run) => run.session),
     { session_id: 'sess-files-1', kind: 'files', tool: 'files.list', state: 'open', started_at_ms: t - 9000 },
-    { session_id: 'run:run-layout-1', kind: 'run', tool: 'runs.exec', state: 'open', target: 'run-layout-1', started_at_ms: t - 6000 },
+    { session_id: 'run:run-layout-1', kind: 'run', tool: 'runs.exec', state: 'open', target: 'run-layout-1', call: 'tr-l2', started_at_ms: t - 6000 },
     { session_id: 'sess-term-1', kind: 'terminal', tool: 'terminal.write', state: 'running', started_at_ms: t - 3000 }
   ];
   state.demo.calls = [
+    ...olderRuns.map((run) => run.call),
     { trace: 'tr-l1', task_id: 'task-demo', tool: 'files.list', plan_step: 0, title: '读取工作区文件', args_summary: 'workspace root', state: 'done', started_at_ms: t - 9000, ended_at_ms: t - 8200, ms: 800, session_id: 'sess-files-1' },
-    { trace: 'tr-l2', task_id: 'task-demo', tool: 'runs.exec', plan_step: 1, title: '运行构建命令', args_summary: 'npm run build', state: 'done', started_at_ms: t - 6000, ended_at_ms: t - 5500, ms: 500, session_id: 'run:run-layout-1' },
+    { trace: 'tr-l2', task_id: 'task-demo', tool: 'runs.exec', plan_step: 1, title: '运行构建命令', args_summary: 'npm run build', state: 'done', started_at_ms: t - 6000, ended_at_ms: t - 5500, ms: 500, run_id: 'run-layout-1' },
     { trace: 'tr-l3', task_id: 'task-demo', tool: 'terminal.write', plan_step: 2, title: '观察终端构建', args_summary: 'npm run build', state: 'running', started_at_ms: t - 3000, session_id: 'sess-term-1' }
   ];
   // No pending approval in this leg: the terminal height calculation then uses the full window.
@@ -2139,9 +2164,35 @@ async function runLayoutLeg(browser, html, evidenceDir) {
     assert(first.localToolsOpen, 'the stagebar exposes Local tools while a task runs');
     assertTaskTiled(first, '1600x896', false);
     const runText1600 = await page.locator('[data-lf-window="runs"]').innerText();
-    for (const needle of ['运行 #1', 'npm run build', '已完成', 'exit 0', '42 ms', '/home/operator/project', 'built in 4.20s', '在 Runs 中查看记录']) {
+    for (const needle of ['运行 #15', 'npm run build', '已完成', 'exit 0', '42 ms', '/home/operator/project', 'built in 4.20s', '在 Runs 中查看记录']) {
       assert(runText1600.includes(needle), `Run window text ${JSON.stringify(needle)}: ${runText1600.slice(0, 400)}`);
     }
+    const runTabs = await page.evaluate(() => {
+      const wrap = document.querySelector('[data-lf-window="runs"] [data-lf-task-run-tabs]');
+      if (wrap === null) return null;
+      const tabs = [...wrap.querySelectorAll('[data-lf-task-run-tab]')];
+      const active = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true') ?? null;
+      const wrapBox = wrap.getBoundingClientRect();
+      const activeBox = active?.getBoundingClientRect() ?? null;
+      return {
+        labels: tabs.map((tab) => tab.textContent),
+        ids: tabs.map((tab) => tab.getAttribute('data-lf-task-run-tab')),
+        selected: active?.getAttribute('data-lf-task-run-tab') ?? null,
+        selectedVisible: activeBox !== null
+          && activeBox.left >= wrapBox.left - 1 && activeBox.right <= wrapBox.right + 1
+          && activeBox.top >= wrapBox.top - 1 && activeBox.bottom <= wrapBox.bottom + 1,
+        scrollWidth: wrap.scrollWidth,
+        clientWidth: wrap.clientWidth,
+        height: wrapBox.height
+      };
+    });
+    assert(runTabs !== null, 'the Run window renders its run tabs');
+    assertEqual(runTabs.labels.length, 15, `one tab per run execution: ${JSON.stringify(runTabs.labels)}`);
+    assertEqual(runTabs.labels.join('|'), Array.from({ length: 15 }, (_, index) => `运行 #${index + 1}`).join('|'), 'tabs are compact numbered labels');
+    assert(runTabs.labels.every((label) => !label.includes('run-')), 'tabs never repeat raw run ids');
+    assertEqual(runTabs.selected, 'run-layout-1', 'the newest run is selected by default');
+    assert(runTabs.selectedVisible, `the selected run tab is inside the visible strip: ${JSON.stringify(runTabs)}`);
+    assert(runTabs.scrollWidth <= runTabs.clientWidth + 1, `run tabs wrap instead of overflowing horizontally: ${JSON.stringify(runTabs)}`);
     assertEqual(await page.locator('[data-lf-window="runs"]').getAttribute('data-lf-readonly'), 'true', 'the task Run window is read-only');
     const lines1600 = await terminalLineCount();
     const expected1600 = Math.max(1, Math.min(80, Math.floor((first.terminal.box.h - 34 - 28 - 10 - 6) / 19)));

@@ -2,9 +2,10 @@
  * Task-scoped run derivation for the Run window in the task stage.
  *
  * A task Run is the task's own `runs.exec` execution: it is attributed to the task by its
- * `task.session` (`kind: "run"`, id `run:<run id>`) or observed on the task's own stream. Machine
- * run history is never consulted here — the local Runs tool owns that list. This module is pure
- * so the stage, the gate and unit tests derive the same runs.
+ * `call.finished` `run_id`, its `task.session` (`kind: "run"`, id `run:<run id>`, `call` trace)
+ * or observation on the task's own stream. Machine run history is never consulted here — the
+ * local Runs tool owns that list. This module is pure so the stage, the gate and unit tests
+ * derive the same runs.
  */
 import {
   aiCallState,
@@ -63,13 +64,26 @@ function commandHintOf(call: AiCall | null): string {
     }
   }
   if (summary.startsWith("command=")) return summary.slice("command=".length).replace(/\s+/g, " ").trim();
-  return summary;
+  if (summary !== "") return summary;
+  // Real runtime events carry the server's `Run <command>` title before a call card read
+  // supplies args_summary; it names the running command without inventing one.
+  const title = (call.title ?? "").trim();
+  if (title === "" || title === "Run" || title === "Run command") return "";
+  const runTitle = /^(?:Run|运行)\s+(.+)$/.exec(title);
+  return runTitle?.[1]?.replace(/\s+/g, " ").trim() ?? "";
 }
 
 function frameRunId(frame: ObservedFrame): string | null {
   const body = frame.frame;
-  if (body?.runId !== undefined && body.runId !== "") return body.runId;
-  return runIdFromSessionId(frame.sessionId);
+  if (body?.runId !== undefined && body.runId !== "") return normalizeRunId(body.runId);
+  return normalizeRunId(runIdFromSessionId(frame.sessionId));
+}
+
+function normalizeRunId(raw: string | null | undefined): string | null {
+  const value = raw?.trim() ?? "";
+  if (value === "") return null;
+  const id = value.startsWith("run:") ? runIdFromSessionId(value) : value;
+  return id === null || id === "" || id === "run" ? null : id;
 }
 
 /**
@@ -92,27 +106,30 @@ export function taskRunEntries(task: AiTask, observation: ObserveState): TaskRun
   const observedByRun = new Map<string, ObserveSession>();
   for (const session of observation.ready?.sessions ?? []) {
     if (session.kind !== "run" && session.kind !== "runs") continue;
-    const runId = runIdFromSessionId(session.sessionId) ?? session.sessionId;
-    if (runId !== "" && runId !== "run" && !observedByRun.has(runId)) observedByRun.set(runId, session);
+    const runId = normalizeRunId(runIdFromSessionId(session.sessionId) ?? session.sessionId);
+    if (runId !== null && !observedByRun.has(runId)) observedByRun.set(runId, session);
   }
 
   const taskSessionByRun = new Map<string, AiTaskSession>();
   for (const session of task.sessions) {
     if (session.kind !== "run" && session.kind !== "runs") continue;
-    const runId = session.target ?? runIdFromSessionId(session.sessionId);
-    if (runId !== null && runId !== "") taskSessionByRun.set(runId, session);
+    const runId = normalizeRunId(session.target ?? runIdFromSessionId(session.sessionId));
+    if (runId !== null) taskSessionByRun.set(runId, session);
   }
 
   const runByCall = new Map<string, string>();
   for (const [runId, frame] of framesByRun) if (frame.call !== null) runByCall.set(frame.call, runId);
   for (const [runId, session] of observedByRun) if (session.call !== null && !runByCall.has(session.call)) runByCall.set(session.call, runId);
+  for (const [runId, session] of taskSessionByRun) {
+    if (session.call !== undefined && session.call !== null && session.call !== "" && !runByCall.has(session.call)) runByCall.set(session.call, runId);
+  }
 
   const callByRun = new Map<string, AiCall>();
   const unmatchedCalls: AiCall[] = [];
   for (const call of calls) {
     const fromSession = call.sessionId !== null ? runIdFromSessionId(call.sessionId) : null;
-    const runId = fromSession ?? runByCall.get(call.trace) ?? null;
-    if (runId !== null && runId !== "") {
+    const runId = normalizeRunId(call.runId) ?? normalizeRunId(fromSession) ?? normalizeRunId(runByCall.get(call.trace));
+    if (runId !== null) {
       if (!callByRun.has(runId)) callByRun.set(runId, call);
     } else {
       unmatchedCalls.push(call);
@@ -145,7 +162,7 @@ export function taskRunEntries(task: AiTask, observation: ObserveState): TaskRun
         runId,
         ordinal: 0,
         call,
-        callTrace: call?.trace ?? frame?.call ?? observed?.call ?? null,
+        callTrace: call?.trace ?? frame?.call ?? observed?.call ?? session?.call ?? null,
         session,
         observed,
         frame,
