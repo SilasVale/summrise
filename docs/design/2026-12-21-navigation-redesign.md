@@ -23,6 +23,15 @@
 > keep plan order and list unplanned calls newest-first. No route, IA or MCP change. Evidence:
 > `/mnt/build/lanes24/lf-evidence/2.2.9-release/`; release state in `docs/RELEASE.md`.
 
+> **2.2.10 follow-up (2026-12-22):** a read-only 84T MCP query showed the AI-ops `Denied` cards were
+> executed failures (`executed_failure`, exit 1) mislabelled by the live `call.denied` reducer; the
+> page now maps closed failure reasons (`executed_failure`, `arguments`, `internal`, `timeout`) to
+> `Failed` (matching the snapshot) and keeps approval/policy denials `Denied` and pause/end/handover
+> refusals `Refused`. No route, IA or MCP change. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.10-release/` and
+> `/mnt/build/lanes24/lf-evidence/84t-mcp-investigation-20261222/FINDINGS.md`; release state in
+> `docs/RELEASE.md`.
+
 ## Decision
 
 The old page put **Machine** in the rail as a six-tab workspace and **Fleet** as a second rail

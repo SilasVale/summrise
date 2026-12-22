@@ -1,6 +1,30 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-22 page follow-up release (v2.2.9, current).** `v2.2.9` is published and the live
+> **2026-12-22 call-state label follow-up release (v2.2.10, current).** `v2.2.10` is published and
+> the live canary pointer: source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release
+> `492187535` (prerelease, 22 assets, unsigned R1/D2), source CI `50955631099`
+> (attempt 1, all five jobs success), installer `50955641660` (attempt 1, Linux hub/broker/relay 02:37:24–02:42:28Z, Windows installer 02:42:31–03:07:55Z); mirror
+> `/installers/releases/v2.2.10/canary/`; pointer `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe` (previous `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`;
+> rollback **2.2.9**, with 2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release`
+> 67 PASS / 0 FAIL, VERDICT=PASS). A read-only MCP query of 84T showed the AI-ops `Denied` cards were really
+> `runs.exec` commands that ran and exited 1 (`error_kind: executed_failure`), with no approval
+> request/denial/expiry; the task snapshot already said `failed`, while the live `call.denied`
+> event mapped to `Denied`. The page now maps closed failure reasons (`executed_failure`,
+> `arguments`, `internal`, `timeout`) to `Failed` and keeps approval/policy denials as `Denied` and
+> pause/end/handover refusals as `Refused`. **No MCP protocol, API, group-state, schema or
+> data-layout change** from 2.2.9; page-only; no DSH restart. `npm run typecheck` exit 0;
+> `TZ=UTC npm test` **205 files / 4851 passed, 2 expected fail**; `gate:local` all six legs PASS;
+> `build-web.sh --check`, `check-no-console`, `check-brand-assets`, `doc-gate-map` pass. Known
+> limit: a running `runs.exec` has no observation frame until finish. Hub on 2.2.10 `role: node`,
+> oracle target `100.85.163.159:38750` → `100.85.163.159:33734`, group `Local` 3/3; 9VH/84T on
+> 2.2.10 with data/ACL preserved and the new page build; rollout-created auto tasks ended by the
+> device-local cleanup task (ended 9VH task-4c718d6e44c83388-bbe0f0-2 and 84T task-fe209fc2c119e368-ed9028-1 after per-task pause, running_after=[] on both; no MCP target call after cleanup); pre-2.2.10 hub backup at `/var/backups/summrise-pre-2.2.10-20261222T031012Z`. Acceptance
+> unchanged: **accepted canary, PARTIAL / WAIVED**. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.10-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs);
+> 84T Denied analysis at `/mnt/build/lanes24/lf-evidence/84t-mcp-investigation-20261222/FINDINGS.md`.
+> The 2.2.9 page follow-up below is retained history.
+
+> **2026-12-22 page follow-up release (v2.2.9, prior release; retained as history).** `v2.2.9` is published and the live
 > canary pointer: source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`
 > (prerelease, 22 assets, unsigned R1/D2), source CI `50929256894` (attempt 1, all five jobs success),
 > installer `50929697003` (attempt 1, success; Linux hub 23:54:21–00:00:58Z, Windows installer 00:01:00–00:23:55Z); mirror

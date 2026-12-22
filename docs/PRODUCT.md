@@ -258,7 +258,11 @@ the page shape is:
   stacked page. The task **Run** window shows one `运行 #N` tab per `runs.exec` execution (the
   finished call's `run_id`, its run task session and its observed frame are one entry) and the
   task's observed output tail; a still-running call shows its command and says output appears
-  when the run finishes. The local **Runs** page/window is the machine's run history and keeps
+  when the run finishes. Call cards distinguish an executed failure from a refusal: a closed
+  failure reason carried by a live `call.denied` event (for example `executed_failure` for a
+  nonzero `runs.exec` exit) renders as `Failed` / `失败`, matching the task snapshot, while
+  approval/policy denials stay `Denied` and pause/end/handover refusals stay `Refused`. The
+  local **Runs** page/window is the machine's run history and keeps
   metadata only (it never claims output bodies). Window selection is not navigation, and the
   page has no second nav.
 - **本机** is an inline page on the same shell, with two tabs. **工具** is the tool catalogue (grouped

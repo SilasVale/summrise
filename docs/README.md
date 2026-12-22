@@ -5,26 +5,28 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-22 current state (v2.2.9).** `v2.2.9` is the published page follow-up release and
-> live canary pointer: source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`,
-> source CI `50929256894` (attempt 1, all five jobs success), installer `50929697003`
-> (attempt 1, success; Linux hub 23:54:21–00:00:58Z, Windows installer 00:01:00–00:23:55Z); pointer `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41` (previous `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`; rollback
-> **2.2.8**, with 2.2.7/2.2.6/2.2.5/2.2.4 also retained). `v2.2.9` is page-only: it merges each task
-> run into one compact `运行 #N` tab (call + run session + observed frame), gives a running call an
-> honest pending-output note, and lists flat AI-ops calls newest-first with top follow (planned
-> steps keep plan order); no MCP protocol, API, group state or data layout changed from 2.2.8. The
-> hub runs 2.2.9 `role: node`, group `Local` 3/3; 9VH/84T run 2.2.9 with `<install>\data` preserved
-> and the new page build. **2.2.8 completes the approved 2026-12-21 page design** (本机 · 工具/机器,
-> 群组 · 总览/机器/活动, 接入与策略, 本机工具抽屉) with real data, honest states,
-> keyboard/touch/contrast fixes, responsive layouts and English copy. Acceptance for `R-1`..`R-6`
-> remains **accepted as canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.9 is a
-> page bug-fix follow-up, not a new acceptance round. Known residuals: shared workbench/topbar
-> contrast debt (audit P1-6), `/api/group/audit` event coverage (群组/接入 buckets can be empty),
-> memory timestamps, invite-link raw-code dependency, update-probe ambiguity, unwired drawer
-> `runsCount`; see `RELEASE.md` and the status doc. Index rows below that say "2.2.1 canary",
-> "2.2.3 current" or "hostless cutover not executed" describe earlier records;
-> [RELEASE.md](RELEASE.md), the status doc and `OPERATIONS.md` carry the current state.
-> Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.9 evidence:
+> **2026-12-22 current state (v2.2.10).** `v2.2.10` is the published call-state label follow-up
+> release and live canary pointer: source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release
+> `492187535`, source CI `50955631099` (attempt 1, all five jobs success), installer
+> `50955641660` (attempt 1, Linux hub/broker/relay 02:37:24–02:42:28Z, Windows installer 02:42:31–03:07:55Z); pointer `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe` (previous
+> `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`; rollback **2.2.9**, with 2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained).
+> `v2.2.10` is page-only: a read-only 84T MCP query showed the AI-ops `Denied` cards were really
+> `runs.exec` commands that ran and exited 1 (`executed_failure`), with no approvals involved; the
+> page now renders closed failure reasons as `Failed` (matching the snapshot) while approval/policy
+> denials stay `Denied` and pause/end/handover refusals stay `Refused`. No MCP protocol, API, group
+> state or data layout changed from 2.2.9. The hub runs 2.2.10 `role: node`, group `Local` 3/3;
+> 9VH/84T run 2.2.10 with `<install>\data` preserved and the new page build. `v2.2.9` is retained
+> history (one Run tab per execution, compact Run tabs, honest running-call note, newest-first flat
+> AI-ops feed with top follow); `v2.2.8` completes the approved 2026-12-21 page design. Acceptance
+> for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
+> `REPORT.md`); 2.2.10 is a call-state label bug-fix release, not a new acceptance round. Known
+> residuals: shared workbench/topbar contrast debt (audit P1-6), `/api/group/audit` event
+> coverage (群组/接入 buckets can be empty), memory timestamps, invite-link raw-code dependency,
+> update-probe ambiguity, unwired drawer `runsCount`; see `RELEASE.md` and the status doc. Index
+> rows below that say "2.2.1 canary", "2.2.3 current" or "hostless cutover not executed" describe
+> earlier records; [RELEASE.md](RELEASE.md), the status doc and `OPERATIONS.md` carry the current
+> state. Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`;
+> 2.2.10 evidence: `/mnt/build/lanes24/lf-evidence/2.2.10-release/`; 2.2.9 evidence:
 > `/mnt/build/lanes24/lf-evidence/2.2.9-release/`; 2.2.8 page-design evidence:
 > `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/`.
 

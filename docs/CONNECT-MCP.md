@@ -1,10 +1,13 @@
 # Connecting an AI client
 
-> **2026-12-22 update (current canary `v2.2.9`; rollback `2.2.8`; `2.2.7`, `2.2.6` and `2.2.5` also
-> retained).** The hostless cutover was executed on 2026-12-20 and the own fleet door is the
-> hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine list).
-> **2.2.9 is a page-only follow-up to the 2.2.8 page-design completion; the MCP contract is
-> unchanged from 2.2.7 (which changed only the page).** **F4 fixed in 2.2.5:** standard MCP
+> **2026-12-22 update (current canary `v2.2.10`; rollback `2.2.9`; `2.2.8`, `2.2.7`, `2.2.6` and
+> `2.2.5` also retained).** The hostless cutover was executed on 2026-12-20 and the own fleet door
+> is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine
+> list). **2.2.10 and 2.2.9 are page-only follow-ups to the 2.2.8 page-design completion; the MCP
+> contract is unchanged from 2.2.7 (which changed only the page).** 2.2.10 fixes the AI-ops call
+> label so an executed failure (`executed_failure` on a live `call.denied` event) shows `Failed`,
+> matching the task snapshot, while approval/policy denials stay `Denied` and pause/end/handover
+> refusals stay `Refused`; no MCP protocol, API or data change. **F4 fixed in 2.2.5:** standard MCP
 > `tools/list` cannot carry a machine argument, so a multi-machine token without
 > `arguments.device` now lists the gateway's own catalogue when its device is in scope, else the
 > first in-scope machine's; `tools/call` still picks the target with `arguments.device`, now
@@ -21,11 +24,9 @@
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
 > `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
 > `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector.
-> 2.2.9/2.2.8 were page follow-ups (2.2.9 bug fixes, 2.2.8 page-design completion); 2.2.7/2.2.6 were
-> local-page follow-ups; none is a new acceptance round. The 2.2.4 and earlier records below are
-> retained as history where they differ.
-
-> The 2.2.4 and earlier records below are retained as history where they differ.
+> 2.2.10/2.2.9/2.2.8 were page follow-ups (2.2.10 call-state labels, 2.2.9 Run/AI-ops follow-up,
+> 2.2.8 page-design completion); 2.2.7/2.2.6 were local-page follow-ups; none is a new acceptance
+> round. The 2.2.4 and earlier records below are retained as history where they differ.
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release

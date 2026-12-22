@@ -1,6 +1,44 @@
 # Release status
 
-> **2026-12-22 canary release — v2.2.9 (current).** `v2.2.9` is the published release and live
+> **2026-12-22 canary release — v2.2.10 (current).** `v2.2.10` is the published release and
+> live canary pointer: source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, annotated tag `v2.2.10`, GitHub release
+> `492187535` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.10`, published
+> `2026-12-22T03:09:56Z (11:09:56 CST 2026-12-22)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50955631099`
+> (attempt 1, all five jobs success) and installer run `50955641660` (attempt 1, Linux hub/broker/relay 02:37:24–02:42:28Z, Windows installer 02:42:31–03:07:55Z;
+> 22 assets). The mirror `/installers/releases/v2.2.10/canary/` is installed and the pointer is
+> `2.2.10` (`7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe`, 605 bytes; previous `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`; rollback pointer/mirror
+> **2.2.9**, with 2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained; `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**).
+> **Call-state label fix (found by a read-only 84T MCP query):** the AI-ops cards showed `Denied`
+> for `runs.exec` commands that actually ran and exited nonzero. 84T task
+> `task-fe209fc2c119e368-ec3303-2` had 18 `runs.exec` calls (13 completed, 5 failed with
+> `exit_code: 1`, `error_kind: executed_failure`) plus 5 `runs.get`; `/api/local/approvals` had
+> `pending: []` and `recent: []` — no approval was requested, denied, expired or cancelled. The
+> task snapshot recorded the failed calls as `failed`/`executed_failure`, but the live event for a
+> failed call is still named `call.denied` with `reason: executed_failure`, and the page mapped
+> every `call.denied` to `Denied`. The reducer now maps the closed failure reasons
+> `executed_failure`, `arguments`, `internal` and `timeout` to `failed` (setting `rawState:
+> "failed"` and `errorKind`), matching the snapshot; `aiCallState` applies the same mapping.
+> Approval/policy denials (`approval_denied`, `approval_expired`, …) keep `Denied`; pause/end/
+> handover refusals keep `Refused`. **No protocol or backend change:** no MCP protocol, API,
+> group-state, schema or data-layout change from 2.2.9; page-only (model, tests, embedded bundle),
+> no new dependencies, no DSH restart. **Verification:** `npm run typecheck` exit 0; `TZ=UTC npm
+> test` **205 files / 4851 passed, 2 expected fail**, exit 0; `npm run build` and
+> `./scripts/build-web.sh --check` exit 0; `gate:local` all six legs PASS; `check-no-console`,
+> `check-brand-assets`, `doc-gate-map` pass. **Known limit unchanged:** a running `runs.exec` has
+> no observation frame until the run finishes (2.2.9's honest running-tail note). **Rollout:** hub
+> on 2.2.10 `role: node`, oracle forward target `100.85.163.159:38750` → `100.85.163.159:33734`,
+> group `Local` 3/3; 9VH upgraded 2.2.9→2.2.10 (11:12:05 CST; data 1042 files / 291,992,539 B → 292,039,942 B; desktop 5; tasks SummriseRepair:Ready); 84T (2.2.9→2.2.10 at 12:08:58 CST after the first attempt was blocked by the shared auto task's 32-session cap (recovered by idle expiry with no operator click, then read-only state.get polling); data 1849 files / 2,889,518,666 B → 2,890,199,306 B; desktop 5; previous 2.2.9);
+> both preserve data/ACL, relaunch desktop (5 processes) and serve the 2.2.10 page build.
+> **Post-release cleanup:** only auto tasks started at/after the rollout cutoff were paused/ended
+> through the device-local operator routes (`LeadCleanup210`; ended 9VH task-4c718d6e44c83388-bbe0f0-2 and 84T task-fe209fc2c119e368-ed9028-1 after per-task pause, running_after=[] on both; no MCP target call after cleanup);
+> `/api/local/tasks` shows no running task left. The pre-2.2.10 hub backup is at `/var/backups/summrise-pre-2.2.10-20261222T031012Z`
+> (pre-2.2.9/2.2.8/2.2.7/2.2.6 backups also retained). **Acceptance unchanged from 2026-12-20:**
+> **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; S5.2/R-5/R-1 waivers; topology residual);
+> 2.2.10 is a call-state label bug-fix release, not a new R-1..R-6 round. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.10-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs,
+> `windows/`, `investigate/`); 84T Denied analysis:
+> `/mnt/build/lanes24/lf-evidence/84t-mcp-investigation-20261222/FINDINGS.md`.
+> **Prior state (2026-12-22, v2.2.9 page follow-up; retained as history).** `v2.2.9` is the published release and live
 > canary pointer: source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, annotated tag `v2.2.9`, GitHub release
 > `492052839` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.9`, published
 > `2026-12-22T00:27:06Z (08:27:06 CST 2026-12-22)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50929256894`

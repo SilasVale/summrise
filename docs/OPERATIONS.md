@@ -4,8 +4,46 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-22 (v2.2.9 page follow-up canary released; hostless cutover live;
-> acceptance unchanged).** `v2.2.9` is the published release and live canary pointer (source
+> **Current state — 2026-12-22 (v2.2.10 call-state label follow-up canary released; hostless
+> cutover live; acceptance unchanged).** `v2.2.10` is the published release and live canary
+> pointer (source `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release `492187535`, source CI
+> `50955631099`, installer `50955641660`; pointer `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe`, 605 bytes;
+> rollback **2.2.9**, with 2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release`
+> 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.10 as a hostless node:
+> `/health` answers `version: 2.2.10`, `role: node`; group `Local` 3/3 online; the static
+> `summrise-hub` binary is 2.2.10; oracle target `100.85.163.159:33734` (was
+> `100.85.163.159:38750`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
+> needs no selector; `tools/call` passes `arguments.device`), the page bridge `POST /api/group/mcp`,
+> and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
+> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
+> `E:\Program Files\Summrise\data`) run 2.2.10; data/ACL/console facts preserved and desktops
+> relaunched; both serve the 2.2.10 page (`data-lf-task-run-tabs` and `data-lf-ops-following`
+> present, `/api/panel` 2.2.10). 84T's local broker is retired (moved to vm2); the vm2 broker 8443
+> + relay 8444 and the oracle STUN forwarder remain required (attempt A rolled back; **S5.8 not
+> met**), accepted as residual. `console.saisi.online` is static release-artifacts only
+> (`/installers/...`; `/` and `/health` return 404). **2.2.10 is a page-only call-state label fix:**
+> a read-only 84T MCP query showed the AI-ops `Denied` cards were `runs.exec` commands that ran and
+> exited 1 (`executed_failure`), with no approval involved; closed failure reasons
+> (`executed_failure`, `arguments`, `internal`, `timeout`) now render as `Failed` (matching the
+> task snapshot), while approval/policy denials stay `Denied` and pause/end/handover refusals stay
+> `Refused`. No MCP/API/group-state/data migration; it carries 2.2.9's Run-window/AI-ops follow-up
+> and 2.2.8's page-design completion. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
+> **F3 remains open:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the
+> device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade with
+> the browser engine stopped and relaunch the desktop (done for 2.2.10). Acceptance for `R-1`..`R-6`
+> was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary, PARTIAL /
+> WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1 visual/serial waived;
+> topology and lossy rollback residuals accepted); 2.2.10 is a call-state label bug-fix follow-up,
+> not a new acceptance round. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.10-release/EVIDENCE.md`, 84T analysis
+> `/mnt/build/lanes24/lf-evidence/84t-mcp-investigation-20261222/FINDINGS.md`,
+> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.10 hub backup at
+> `/var/backups/summrise-pre-2.2.10-20261222T031012Z`. Rollout-created auto tasks were ended after verification (ended 9VH task-4c718d6e44c83388-bbe0f0-2 and 84T task-fe209fc2c119e368-ed9028-1 after per-task pause, running_after=[] on both; no MCP target call after cleanup); the
+> cleanup only targeted auto tasks started at/after the rollout cutoff. Sections below dated earlier
+> describe prior records and remain as history.
+
+> **Prior state — 2026-12-22 (v2.2.9 page follow-up canary; retained as history).** `v2.2.9` is the published release and live canary pointer (source
 > `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`, source CI `50929256894`,
 > installer `50929697003`; pointer `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`, 602 bytes; rollback **2.2.8**, with
 > 2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`).
