@@ -5,27 +5,28 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-22 current state (v2.2.8).** `v2.2.8` is the published page-design completion release
-> and live canary pointer: source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c`, tag `v2.2.8`, release `491713691`,
-> source CI `50865856013` (attempt 2, all five jobs success; attempt 1 failed one Windows timing test and the rerun passed), installer `50865882654`
-> (attempt 2, success; Linux attempt 1, Windows rerun after source CI was green); pointer `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a` (previous `69beeb40e1aaaa3c1164edd6fe34fe2c51af1d4db19194291761deb3dc148e7a`; rollback
-> **2.2.7**, with 2.2.6/2.2.5/2.2.4 also retained). The hub runs 2.2.8 `role: node`, group `Local`
-> 3/3; 9VH/84T run 2.2.8 with `<install>\data` preserved and serve the completed page build. **2.2.8
-> completes the approved 2026-12-21 page design** (本机 · 工具/机器, 群组 · 总览/机器/活动, 接入与策略,
-> 本机工具抽屉) with real data, honest states, keyboard/touch/contrast fixes, responsive layouts and
-> English copy; it changes no MCP protocol, API, group state or data layout. It carries 2.2.7's
-> task-selection fix and 2.2.6's 9 local-page fixes. F4 fixed in 2.2.5, F1 in 2.2.4, F2 test
-> hardening; F3 remains open (upgrade with the browser engine stopped). Acceptance for `R-1`..`R-6`
-> remains **accepted as canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.8 is
-> the page-design completion release, not a new acceptance round. Known residuals: shared
-> workbench/topbar contrast debt (audit P1-6), `/api/group/audit` event coverage (群组/接入 buckets
-> can be empty), memory timestamps, invite-link raw-code dependency, update-probe ambiguity,
-> unwired drawer `runsCount`; see `RELEASE.md` and the status doc. Index rows below that say
-> "2.2.1 canary", "2.2.3 current" or "hostless cutover not executed" describe earlier records;
+> **2026-12-22 current state (v2.2.9).** `v2.2.9` is the published page follow-up release and
+> live canary pointer: source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`,
+> source CI `50929256894` (attempt 1, all five jobs success), installer `50929697003`
+> (attempt 1, success; Linux hub 23:54:21–00:00:58Z, Windows installer 00:01:00–00:23:55Z); pointer `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41` (previous `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`; rollback
+> **2.2.8**, with 2.2.7/2.2.6/2.2.5/2.2.4 also retained). `v2.2.9` is page-only: it merges each task
+> run into one compact `运行 #N` tab (call + run session + observed frame), gives a running call an
+> honest pending-output note, and lists flat AI-ops calls newest-first with top follow (planned
+> steps keep plan order); no MCP protocol, API, group state or data layout changed from 2.2.8. The
+> hub runs 2.2.9 `role: node`, group `Local` 3/3; 9VH/84T run 2.2.9 with `<install>\data` preserved
+> and the new page build. **2.2.8 completes the approved 2026-12-21 page design** (本机 · 工具/机器,
+> 群组 · 总览/机器/活动, 接入与策略, 本机工具抽屉) with real data, honest states,
+> keyboard/touch/contrast fixes, responsive layouts and English copy. Acceptance for `R-1`..`R-6`
+> remains **accepted as canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.9 is a
+> page bug-fix follow-up, not a new acceptance round. Known residuals: shared workbench/topbar
+> contrast debt (audit P1-6), `/api/group/audit` event coverage (群组/接入 buckets can be empty),
+> memory timestamps, invite-link raw-code dependency, update-probe ambiguity, unwired drawer
+> `runsCount`; see `RELEASE.md` and the status doc. Index rows below that say "2.2.1 canary",
+> "2.2.3 current" or "hostless cutover not executed" describe earlier records;
 > [RELEASE.md](RELEASE.md), the status doc and `OPERATIONS.md` carry the current state.
-> Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.8 evidence:
-> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` and
-> `/mnt/build/lanes24/lf-evidence/2.2.8-release/`.
+> Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.9 evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.9-release/`; 2.2.8 page-design evidence:
+> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/`.
 
 ## Start here — current truth
 

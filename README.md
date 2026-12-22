@@ -89,16 +89,18 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
 `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door returns the 38-tool core profile per machine and
 the page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.8 is the published canary**
-(`v2.2.8`, source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c`, release `491713691`): it completes the
-approved page design — 本机 · 工具/机器, 群组 · 总览/机器/活动, 接入与策略 and the 本机工具 drawer with
-real data, honest states, keyboard/touch/contrast fixes and English copy — and carries 2.2.7's
-AI-ops task-selection fix and 2.2.6's local-page fixes, with no MCP protocol/API/group-state/data
-change. vm2 runs 2.2.8 `role: node`, oracle target `100.85.163.159:36193` → `100.85.163.159:36752`,
-group 3/3; 9VH/84T run 2.2.8 with `<install>\data` preserved. Canary acceptance for `R-1`..`R-6`
-remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
-`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.8 is the page-design
-completion release, not a new acceptance round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.9 is the published canary**
+(`v2.2.9`, source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, release `492052839`): a page-only follow-up to
+2.2.8 that merges each task run into one compact `运行 #N` tab, gives a still-running call an honest
+pending-output note, and lists flat AI-ops calls newest-first with top follow (planned steps keep
+plan order), with no MCP protocol/API/group-state/data change. It carries the 2.2.8 page-design
+completion — 本机 · 工具/机器, 群组 · 总览/机器/活动, 接入与策略 and the 本机工具 drawer — plus
+2.2.7's AI-ops task-selection fix and 2.2.6's local-page fixes. vm2 runs 2.2.9 `role: node`, oracle
+target `100.85.163.159:36752` → `100.85.163.159:38750`, group 3/3; 9VH/84T run 2.2.9 with
+`<install>\data` preserved. Canary acceptance for `R-1`..`R-6` remains **accepted as canary,
+PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.9 is a page bug-fix follow-up,
+not a new acceptance round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
 `docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) remain as
 history where they differ. See [Release](docs/RELEASE.md),
 [Operations](docs/OPERATIONS.md) and [Quick start](docs/QUICKSTART.md).

@@ -1,6 +1,31 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-21 v2.2.7 task-selection fix release (current).** `v2.2.7` is the published release
+> **2026-12-22 page follow-up release (v2.2.9, current).** `v2.2.9` is published and the live
+> canary pointer: source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`
+> (prerelease, 22 assets, unsigned R1/D2), source CI `50929256894` (attempt 1, all five jobs success),
+> installer `50929697003` (attempt 1, success; Linux hub 23:54:21–00:00:58Z, Windows installer 00:01:00–00:23:55Z); mirror
+> `/installers/releases/v2.2.9/canary/`; pointer `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41` (previous `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`;
+> rollback **2.2.8**, with 2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS).
+> On the live 84T page the operator reported duplicate Run tabs / a blank selected run and an
+> AI-ops feed that put the newest event last. The page now merges a finished call's `run_id`, its
+> run task session and its observed frame into one `运行 #N` tab (compact, wrapping, selected tab
+> in view; 15 runs = 15 tabs); a running call shows its command and says output appears when the
+> run finishes instead of `$ —` / `等待第一帧…`; the footer says Runs keeps metadata only while
+> the tail is read-only observation. Flat AI-ops call feeds list newest first and follow the top
+> (manual scroll down pauses follow; returning to the top resumes); plan steps keep plan order
+> and list unplanned calls newest-first. **No MCP protocol, API, group-state, schema or
+> data-layout change** from 2.2.8; page-only; no DSH restart. `npm run typecheck` exit 0;
+> `TZ=UTC npm test` **205 files / 4850 passed, 2 expected fail**; `gate:local` all six legs PASS;
+> `build-web.sh --check`, `check-no-console`, `check-brand-assets` pass. Known limit: a running
+> `runs.exec` has no observation frame until finish (the device attaches it then). Hub on 2.2.9
+> `role: node`, oracle target `100.85.163.159:36752` → `100.85.163.159:38750`, group `Local` 3/3;
+> 9VH/84T on 2.2.9 with data/ACL preserved and the new page build; release-created auto tasks
+> ended by the device-local cleanup task (9VH task-4c718d6e44c83388-b7e1b9-1 and 84T task-fe209fc2c119e368-ec3303-1 ended completed after per-task pause; running_after=[]; no MCP call after cleanup); pre-2.2.9 hub backup at `/var/backups/summrise-pre-2.2.9-20261222T002724Z`.
+> Acceptance unchanged: **accepted canary, PARTIAL / WAIVED**. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.9-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs).
+> The 2.2.8 page-design completion below is retained history.
+
+> **2026-12-21 v2.2.7 task-selection fix release (prior release; retained as history).** `v2.2.7` is the published release
 > and live canary pointer: source `main` `0d148a2e` (fix `24a61cce` plus the 2.2.6 docs
 > closeout), tag `v2.2.7`, GitHub release `490839804` (prerelease, 22 assets, unsigned R1/D2),
 > source CI `50746120206` (all 5 jobs success, attempt 1), installer run `50747029030` (success,
@@ -23,7 +48,7 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.7-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/task-selection-fix-20261221/EVIDENCE.md`.
 
-> **2026-12-22 page-design completion release (v2.2.8, current).** `v2.2.8` is published and the
+> **2026-12-22 page-design completion release (v2.2.8, prior release; retained as history).** `v2.2.8` is published and the
 > live canary pointer: source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c` (page code `2c9b694a`, doc-gate fix
 > `39af0f04`), tag `v2.2.8`, release `491713691` (prerelease, 22 assets, unsigned R1/D2),
 > source CI `50865856013` (attempt 2, all five jobs success; attempt 1 failed one Windows timing test and the rerun passed), installer `50865882654`

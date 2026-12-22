@@ -1,6 +1,48 @@
 # Release status
 
-> **2026-12-22 canary release — v2.2.8 (current).** `v2.2.8` is the published release and live
+> **2026-12-22 canary release — v2.2.9 (current).** `v2.2.9` is the published release and live
+> canary pointer: source `main` `8c22f4a1986de242c692c75a2a4fa65748350dae`, annotated tag `v2.2.9`, GitHub release
+> `492052839` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.9`, published
+> `2026-12-22T00:27:06Z (08:27:06 CST 2026-12-22)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50929256894`
+> (attempt 1, all five jobs success) and installer run `50929697003` (attempt 1, success; Linux hub 23:54:21–00:00:58Z, Windows installer 00:01:00–00:23:55Z;
+> 22 assets). The mirror `/installers/releases/v2.2.9/canary/` is installed and the pointer is
+> `2.2.9` (`3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`, 602 bytes; previous `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`; rollback pointer/mirror
+> **2.2.8**, with 2.2.7/2.2.6/2.2.5/2.2.4 also retained; `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**).
+> **Page follow-up (operator-reported on the live 84T page):** a completed `runs.exec` call was
+> shown twice in the task Run strip (a call-only tab plus its run tab — 28 tabs for 15 calls) and
+> the selected call-only tab was blank; the page now keeps the finished call's `run_id` and the
+> task session's `call` trace (including across task reads), so the call, its run session and its
+> observed frame form one `运行 #N` tab. Tabs are compact numbered labels that wrap, the selected
+> tab stays in view, and a running call shows its command with an honest "output appears when the
+> run finishes" note instead of `$ —` / `等待第一帧…`; the footer states Runs keeps metadata only
+> while the tail on this page is read-only observation. **AI-ops order:** a flat (no-plan) call
+> feed lists newest first and follows the top; scrolling down pauses following and a new call
+> does not yank the reader back until the top is reached again. Planned steps keep plan order and
+> list unplanned calls newest-first. **No protocol or backend change:** no MCP protocol, API,
+> group-state, schema or data-layout change from 2.2.8; page-only, no new dependencies, no DSH
+> restart. **Verification:** `npm run typecheck` exit 0; `TZ=UTC npm test` **205 files / 4850
+> passed, 2 expected fail**, exit 0; `npm run build` and `./scripts/build-web.sh --check` exit 0;
+> `gate:local` all six legs PASS (layout carries 15 runs attributed only by `run_id` + session
+> `call`, checking one compact tab per run, `运行 #15` selected and visible, no horizontal tab
+> overflow; the AI leg checks newest-first order and top-follow through manual scroll and
+> 1600/1200/760/390 layouts); `check-no-console` / `check-brand-assets` pass. **Known limit:** a
+> running `runs.exec` has no observation frame until the run finishes (the device attaches the
+> run session/frame at finish); the page now says so instead of promising a frame. **Rollout:**
+> hub on 2.2.9 `role: node`, oracle forward target `100.85.163.159:36752` → `100.85.163.159:38750`,
+> group `Local` 3/3, `verify-hostless-origin` ok; 9VH upgraded 2.2.8→2.2.9 (08:29:20 CST; data 1042 files / 291,902,614 B → 291,949,112 B),
+> 84T (08:32:03 CST; data 1626 files / 2,859,139,697 B → 2,859,201,804 B); both preserve data/ACL, relaunch desktop (5 processes) and serve the
+> 2.2.9 page build (`data-lf-task-run-tabs` present; page 11,043,304 chars; `/api/panel` 2.2.9;
+> the running-call copy is in the committed bundle and covered by the Run window tests).
+> **Post-release cleanup:**
+> the release token's verification calls left auto tasks; the device-local scheduled task
+> (`LeadCleanup229`) paused/ended them through the local operator routes and resumed
+> (9VH task-4c718d6e44c83388-b7e1b9-1 and 84T task-fe209fc2c119e368-ec3303-1 ended completed after per-task pause; running_after=[]; no MCP call after cleanup); `/api/local/tasks` shows no running task left. The hub backup before 2.2.9 is
+> at `/var/backups/summrise-pre-2.2.9-20261222T002724Z` (pre-2.2.8/2.2.7/2.2.6 backups also retained). **Acceptance:** unchanged from
+> 2026-12-20 — **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; S5.2/R-5/R-1 waivers; topology
+> residual); 2.2.9 is a page bug-fix follow-up, not a new R-1..R-6 round. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.9-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs,
+> `windows/`, `investigate/`). Everything below is retained history unless dated later.
+> **Prior state (2026-12-22, v2.2.8; retained as history).** `v2.2.8` is the published release and live
 > canary pointer: source `main` `39af0f04ab38e32b9a618ef8edc60c4af549480c` (page-design completion `2c9b694a` plus the
 > doc-gate fix `39af0f04`), annotated tag `v2.2.8`, GitHub release `491713691`
 > (`https://github.com/SilasVale/summrise/releases/tag/v2.2.8`, published `2026-12-21T19:26:55Z (03:26:55 CST 2026-12-22)`,

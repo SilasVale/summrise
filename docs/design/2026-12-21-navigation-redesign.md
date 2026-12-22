@@ -16,6 +16,13 @@
 > `EVIDENCE.md`, `gate-full/`); the earlier navigation evidence is
 > `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/` (`EVIDENCE.md`, `gate-full/`).
 
+> **2.2.9 follow-up (2026-12-22):** the task Run window now merges a finished call's `run_id`,
+> its run task session and its observed frame into one compact `运行 #N` tab (tabs wrap; the
+> selected tab stays in view; a running call shows its command and says output appears when the
+> run finishes), and a flat AI-ops call feed lists newest-first with top follow; planned steps
+> keep plan order and list unplanned calls newest-first. No route, IA or MCP change. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.9-release/`; release state in `docs/RELEASE.md`.
+
 ## Decision
 
 The old page put **Machine** in the rail as a six-tab workspace and **Fleet** as a second rail

@@ -237,9 +237,12 @@ the page shape is:
   destination: task picker/recent tasks, plan and steps (`3/5`, `下一步`; no plan shows
   calls/waiting counts, never `3/5`), Call action cards, approval cards (`等待确认`, argument
   summary, countdown, `允许一次` / `拒绝`, `仅本次调用 · 参数不可改`), pause, `接手操作`,
-  handback/end, and AI clients. With **no AI Task** it shows `当前没有 AI 任务` plus recent tasks
-  and `查看接入方式`; the Dock is the way into local Terminal/Screen/Files/Runs. With a local AI
-  task, `本机工具` opens the local-tools drawer beside the stage.
+  handback/end, and AI clients. A flat (no-plan) call feed lists the newest call first and
+  follows the top; scrolling down to read older calls pauses following until the reader returns
+  to the top. A plan keeps its planned step order and lists its unplanned calls newest-first
+  below it. With **no AI Task** it shows `当前没有 AI 任务` plus recent tasks and `查看接入方式`;
+  the Dock is the way into local Terminal/Screen/Files/Runs. With a local AI task, `本机工具`
+  opens the local-tools drawer beside the stage.
 - **The stage is task-scoped.** For the current AI Task it shows only that task's observable
   objects: **Browser** (a browser page Session), **Terminal** (a terminal Session) and **Run**
   (the task's own `runs.exec` execution), as tabs/windows with a Dock, Mission Control and
@@ -252,9 +255,12 @@ the page shape is:
   handed-over Terminal/Browser window becomes interactive (`你已接手`). A solo task window fills
   the stage; the accepted Browser + Terminal pair keeps its 1600×896 composition, stacks Browser
   over Terminal on a medium-width stage, and becomes a Terminal-above-Browser deck on the narrow
-  stacked page. The task **Run** window shows the task's observed output tail; the local **Runs**
-  page/window is the machine's run history and keeps metadata only (it never claims output
-  bodies). Window selection is not navigation, and the page has no second nav.
+  stacked page. The task **Run** window shows one `运行 #N` tab per `runs.exec` execution (the
+  finished call's `run_id`, its run task session and its observed frame are one entry) and the
+  task's observed output tail; a still-running call shows its command and says output appears
+  when the run finishes. The local **Runs** page/window is the machine's run history and keeps
+  metadata only (it never claims output bodies). Window selection is not navigation, and the
+  page has no second nav.
 - **本机** is an inline page on the same shell, with two tabs. **工具** is the tool catalogue (grouped
   by capability, searchable, tagged by default-policy action `需确认` / `修改` / `只读` /
   `未标注`), the installed plugins (list, add, remove, restart) and long-term memory (search and

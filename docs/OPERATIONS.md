@@ -4,8 +4,42 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-22 (v2.2.8 page-design completion canary released; hostless cutover
-> live; acceptance unchanged).** `v2.2.8` is the published release and live canary pointer (source
+> **Current state — 2026-12-22 (v2.2.9 page follow-up canary released; hostless cutover live;
+> acceptance unchanged).** `v2.2.9` is the published release and live canary pointer (source
+> `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`, source CI `50929256894`,
+> installer `50929697003`; pointer `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`, 602 bytes; rollback **2.2.8**, with
+> 2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`).
+> The hub (`vm2`) runs 2.2.9 as a hostless node: `/health` answers `version: 2.2.9`, `role: node`;
+> group `Local` 3/3 online; the static `summrise-hub` binary is 2.2.9; oracle target
+> `100.85.163.159:38750` (was `100.85.163.159:36752`). Own MCP path is `http://127.0.0.1:7737/mcp/all`
+> (standard `tools/list` needs no selector; `tools/call` passes `arguments.device`), the page bridge
+> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
+> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
+> `E:\Program Files\Summrise\data`) run 2.2.9; data/ACL/console facts preserved and desktops
+> relaunched; both serve the 2.2.9 page (marker `data-lf-task-run-tabs` present, page 11,043,304
+> chars, `/api/panel` 2.2.9; the running-call copy is in the committed bundle and the 2.2.8 page
+> markers are also present). 84T's local broker is retired (moved to vm2); the vm2 broker 8443 +
+> relay 8444 and the oracle STUN forwarder remain required (attempt A rolled back; **S5.8 not met**),
+> accepted as residual. `console.saisi.online` is static release-artifacts only (`/installers/...`;
+> `/` and `/health` return 404). **2.2.9 is a page-only follow-up to 2.2.8:** each task run is one
+> compact `运行 #N` tab (finished call `run_id` + run task session + observed frame merged), a
+> running call shows its command and says output appears when the run finishes, and flat AI-ops
+> call feeds list newest-first with top follow (planned steps keep plan order and list unplanned
+> calls newest-first). No MCP/API/group-state/data migration; it carries 2.2.8's page-design
+> completion and 2.2.7/2.2.6 fixes. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
+> **F3 remains open:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while
+> the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade
+> with the browser engine stopped and relaunch the desktop (done for 2.2.9). Acceptance for
+> `R-1`..`R-6` was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted
+> canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
+> visual/serial waived; topology and lossy rollback residuals accepted); 2.2.9 is a page bug-fix
+> follow-up, not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.9-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.9 hub backup at
+> `/var/backups/summrise-pre-2.2.9-20261222T002724Z`. The release-caused auto tasks were ended after verification (9VH task-4c718d6e44c83388-b7e1b9-1 and 84T task-fe209fc2c119e368-ec3303-1 ended completed after per-task pause; running_after=[]; no MCP call after cleanup).
+> Sections below dated earlier describe prior records and remain as history.
+
+> **Prior state — 2026-12-22 (v2.2.8 page-design completion canary; retained as history).** `v2.2.8` is the published release and live canary pointer (source
 > `39af0f04ab38e32b9a618ef8edc60c4af549480c`, tag `v2.2.8`, release `491713691`, source CI `50865856013`,
 > installer `50865882654`; pointer `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`, 602 bytes; rollback
 > **2.2.7**, with 2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see
