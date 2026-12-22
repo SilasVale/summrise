@@ -89,20 +89,25 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
 `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door returns the 38-tool core profile per machine and
 the page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.10 is the published canary**
-(`v2.2.10`, source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, release `492187535`): a page-only call-state
-label fix. A read-only 84T MCP query showed the AI-ops `Denied` cards were commands that ran and
-exited nonzero (`executed_failure`); the page now renders closed failure reasons as `Failed`
-(matching the snapshot), while approval/policy denials stay `Denied` and pause/end/handover
-refusals stay `Refused`; no MCP protocol/API/group-state/data change. It carries 2.2.9's Run-window
-and AI-ops follow-up (one `运行 #N` tab per execution, honest running-call note, newest-first flat
-feed with top follow), 2.2.8's page-design completion (本机 · 工具/机器, 群组 · 总览/机器/活动,
-接入与策略, the 本机工具 drawer), 2.2.7's AI-ops task-selection fix and 2.2.6's local-page fixes.
-vm2 runs 2.2.10 `role: node`, oracle target `100.85.163.159:38750` → `100.85.163.159:33734`, group
-3/3; 9VH/84T run 2.2.10 with `<install>\data` preserved. Canary acceptance for `R-1`..`R-6`
-remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
-`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.10 is a call-state label
-bug-fix follow-up, not a new acceptance round. Earlier records
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.11 is the published canary**
+(`v2.2.11`, source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, release `492442036`): a task/session-cap
+follow-up. `MAX_TASK_SESSIONS` is now 128 (was 32); a bare session-creating AI call (`terminal.create`,
+`browser.open`, `runs.exec`) whose current automatic task is full retires that task as `expired`
+(audit row and `task.expired` event; browser pages closed, terminals/runs kept) and continues in a
+fresh automatic task, while explicit, inherited, paused/handed-over and in-flight tasks keep
+`too_many_sessions` with the 128-session limit named. `task.status`, `task.list` and task events
+carry `session_limit`; the AI-ops sidebar shows `Sessions N/128`, warns from 80% (103), and at the
+cap shows a full notice with an end entry on the local page. No MCP protocol/tool-profile change
+or data-layout migration. It carries 2.2.10's call-state label fix (executed failures show
+`Failed`; approval/policy denials stay `Denied`; pause/end/handover refusals stay `Refused`),
+2.2.9's Run-window and AI-ops follow-up (one `运行 #N` tab per execution, honest running-call note,
+newest-first flat feed with top follow), 2.2.8's page-design completion (本机 · 工具/机器,
+群组 · 总览/机器/活动, 接入与策略, the 本机工具 drawer), 2.2.7's AI-ops task-selection fix and
+2.2.6's local-page fixes. vm2 runs 2.2.11 `role: node`, oracle target `100.85.163.159:33734` →
+`100.85.163.159:52635`, group 3/3; 9VH/84T run 2.2.11 with `<install>\data` preserved and
+`previous=2.2.10`. Canary acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL /
+WAIVED** (`R-3` NOT RUN; waivers in `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`);
+2.2.11 is a task/session-cap follow-up, not a new acceptance round. Earlier records
 (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
 `docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) remain as
 history where they differ. See [Release](docs/RELEASE.md),

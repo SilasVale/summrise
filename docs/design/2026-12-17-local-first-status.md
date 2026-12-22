@@ -1,6 +1,30 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-22 call-state label follow-up release (v2.2.10, current).** `v2.2.10` is published and
+> **2026-12-22 session-cap and auto-task rotation release (v2.2.11, current).** `v2.2.11` is
+> published and the live canary pointer: source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, tag `v2.2.11`, release
+> `492442036` (prerelease, 22 assets, unsigned R1/D2), source CI `50992982969`
+> (attempt 2, all five jobs success; attempt 1 device core failed on the unrelated m5_drill wait-race flake and the rerun passed), installer `50992983226` (attempt 2, all jobs success; attempt 1 Windows installer failed the authority gate while source CI was not yet green, and reran after source CI passed); mirror
+> `/installers/releases/v2.2.11/canary/`; pointer `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64` (605 bytes;
+> previous `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe`; rollback **2.2.10**, with 2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **Fix:** `MAX_TASK_SESSIONS` is 128 (was 32);
+> a bare session-creating call (`terminal.create`, `browser.open`, `runs.exec`) whose current
+> automatic task is full retires it as `expired` (audit/event; browser pages closed; terminals/runs
+> kept) and continues in a fresh automatic task after authorization/schema/audit/approval; explicit,
+> inherited, paused/handed-over and in-flight tasks still refuse `too_many_sessions` with the
+> 128-session limit named. `task.status`/`task.list`/task events carry additive `session_limit`;
+> the AI-ops sidebar shows `Sessions N/128`, warns from 80% (103) and at the cap gives a full notice
+> with an end entry (bilingual, origin-specific guidance). **No MCP protocol/tool-profile change or
+> data-layout migration; no new dependencies; no DSH restart.** `cargo fmt --check`, clippy
+> (`-D warnings`), full device unit suite **2386 passed / 0 failed**, `npm run typecheck`, `TZ=UTC npm
+> test` (205 files / 4857 passed, 2 expected fail), `build-web.sh --check`, `gate:local` (passed all six legs (`local`, `ai`, `layout`, `access`, `remote`, `en`)), static gates
+> pass. Hub on 2.2.11 `role: node`, oracle target `100.85.163.159:33734` → `100.85.163.159:52635`,
+> group `Local` 3/3; 9VH/84T on 2.2.11 with data/ACL preserved, desktop 5 and `previous=2.2.10`;
+> rollout auto tasks ended by `LeadCleanup211` (ended 9VH task-4c718d6e44c83388-3d9a39-1 and 84T task-fe209fc2c119e368-23e46d-1 after per-task pause; running_after=[] on both); pre-2.2.11 hub backup at
+> `/var/backups/summrise-pre-2.2.11-20261222T080127Z`. Acceptance unchanged: **accepted canary, PARTIAL / WAIVED**. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.11-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs).
+> The 2.2.10 call-state label follow-up below is retained history.
+
+> **2026-12-22 call-state label follow-up release (v2.2.10, prior release; retained as history).** `v2.2.10` is published and
 > the live canary pointer: source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release
 > `492187535` (prerelease, 22 assets, unsigned R1/D2), source CI `50955631099`
 > (attempt 1, all five jobs success), installer `50955641660` (attempt 1, Linux hub/broker/relay 02:37:24–02:42:28Z, Windows installer 02:42:31–03:07:55Z); mirror

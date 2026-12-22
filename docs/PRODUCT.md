@@ -186,8 +186,11 @@ Six promises, in the order an operator feels them. Each names the code that keep
    end it; the AI cannot self-approve, self-resume or reclaim a Session. Disconnects are detected
    immediately from the connection, not by a heartbeat or a poll; in-flight work and pending
    approvals cancel at once with no side effect, the Task stays resumable, and idle expiry is only
-   last-resort cleanup. *(the audit record; token scope; holder ownership; approval; observation;
-   the AI-ops page.)*
+   last-resort cleanup. A Task may attribute at most 128 Sessions (closed records included); a
+   bare session-creating call that finds its current automatic Task full retires that Task and
+   continues in a fresh automatic one, while an explicit Task refuses with `too_many_sessions`
+   and points at ending it and beginning a new one. *(the audit record; token scope; holder
+   ownership; approval; observation; the AI-ops page; `MAX_TASK_SESSIONS`; `task_lifecycle`.)*
 4. **Operations — the machine maintains itself.** The launcher owns the app binary: verifies at
    boot, repairs what is missing, swaps only against a signed release document. A bad network is a
    design input. *(summrise-launch; release signatures; the repair path.)*
@@ -237,7 +240,12 @@ the page shape is:
   destination: task picker/recent tasks, plan and steps (`3/5`, `下一步`; no plan shows
   calls/waiting counts, never `3/5`), Call action cards, approval cards (`等待确认`, argument
   summary, countdown, `允许一次` / `拒绝`, `仅本次调用 · 参数不可改`), pause, `接手操作`,
-  handback/end, and AI clients. A flat (no-plan) call feed lists the newest call first and
+  handback/end, and AI clients. It also shows the task's session attribution against the
+  per-task cap (`Sessions N/128`, Chinese `会话 N/128`): from 80% (103) a near-limit warning
+  says whether the next session call rotates an automatic task or that an explicit task must
+  be ended and begun anew; at the cap a full notice carries the same guidance and, on the
+  local page, an end entry into the end dialog (remote read-only observation never shows the
+  end button). A flat (no-plan) call feed lists the newest call first and
   follows the top; scrolling down to read older calls pauses following until the reader returns
   to the top. A plan keeps its planned step order and lists its unplanned calls newest-first
   below it. With **no AI Task** it shows `当前没有 AI 任务` plus recent tasks and `查看接入方式`;

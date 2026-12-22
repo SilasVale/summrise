@@ -32,6 +32,14 @@
 > `/mnt/build/lanes24/lf-evidence/84t-mcp-investigation-20261222/FINDINGS.md`; release state in
 > `docs/RELEASE.md`.
 
+> **2.2.11 follow-up (2026-12-22):** the AI-ops sidebar now shows the task's session attribution
+> against the 128-session per-task cap (`Sessions N/128`), warns from 80% (103) and at the cap
+> shows a full notice with an end entry on the local page (never on remote read-only observation).
+> Automatic tasks explain that the next session call rotates to a fresh task; explicit tasks that
+> they must be ended and a new one begun. No route, IA, or MCP protocol change. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.11-release/` (including `gate-full/`); release state in
+> `docs/RELEASE.md`.
+
 ## Decision
 
 The old page put **Machine** in the rail as a six-tab workspace and **Fleet** as a second rail

@@ -1,6 +1,47 @@
 # Release status
 
-> **2026-12-22 canary release — v2.2.10 (current).** `v2.2.10` is the published release and
+> **2026-12-22 canary release — v2.2.11 (current).** `v2.2.11` is the published release and
+> live canary pointer: source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, annotated tag `v2.2.11`, GitHub release
+> `492442036` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.11`, published
+> `2026-12-22T08:01:05Z (16:01:05 CST 2026-12-22)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50992982969`
+> (attempt 2, all five jobs success; attempt 1 device core failed on the unrelated m5_drill wait-race flake and the rerun passed) and installer run `50992983226` (attempt 2, all jobs success; attempt 1 Windows installer failed the authority gate while source CI was not yet green, and reran after source CI passed;
+> 22 assets). The mirror `/installers/releases/v2.2.11/canary/` is installed and the pointer is
+> `2.2.11` (`36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64`, 605 bytes; previous `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe`; rollback
+> pointer/mirror **2.2.10**, with 2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained;
+> `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**). **Session cap and automatic-task rotation:** 2.2.10's
+> 84T first rollout attempt showed a task could attribute at most 32 sessions, and a bare
+> fleet-token client shared one auto task and had no `task.*` tool to end it, so a probe loop
+> filled the task and blocked every bare call (`too_many_sessions`) until idle expiry. 2.2.11
+> raises `MAX_TASK_SESSIONS` to **128**; a bare session-creating call (`terminal.create`,
+> `browser.open`, `runs.exec`) whose current automatic task is full retires that task as `expired`
+> (audit row + `task.expired` event; open browser pages closed; terminals/runs kept) and continues
+> in a fresh automatic task, only after the call passes authorization/schema/semantic/audit/approval
+> gates. Explicit `_meta.task`, inherited/session, paused/handed-over and in-flight tasks keep
+> `too_many_sessions` with the 128-session limit in `data.max` and the message. `task.status`,
+> `task.list` summaries and task events carry the additive `session_limit`; the AI-ops sidebar
+> shows `Sessions N/128`, warns from 80% (103) with origin-specific guidance, and at the cap shows
+> a full notice with an end entry on the local page. **No MCP protocol/tool-profile change or
+> data-layout migration; no new dependencies; no DSH restart.** **Verification:** `cargo fmt --check`;
+> clippy on the modified crates (`-D warnings`); full device unit suite **2386 passed / 0 failed**;
+> page `npm run typecheck`, `TZ=UTC npm test` (**205 files / 4857 passed, 2 expected fail**), `npm run build` and
+> `./scripts/build-web.sh --check` exit 0; real-browser `gate:local` passed all six legs (`local`, `ai`, `layout`, `access`, `remote`, `en`); static gates
+> `check-monolith-ratchet`, `check-architecture`, `check-activity-contract`, `doc-gate-map`,
+> `check-no-console`, `check-brand-assets`, `check-hostless-copy` and `git diff --check` pass.
+> **Rollout:** hub on 2.2.11 `role: node`, oracle forward target `100.85.163.159:33734` →
+> `100.85.163.159:52635`, group `Local` 3/3; 9VH upgraded 2.2.10→2.2.11 (16:02:15–16:04:35 CST, Setup start response lost while the service restarted and state.get showed 2.2.11, recovery pass verified; data 1042 files / 292,067,486 B → 292,117,825 B with ACL unchanged, desktop 5, previous 2.2.10); 84T
+> (16:05:15–16:08:16 CST, quick register-then-poll with one diag probe timing out during the restart; data 1849 files / 2,890,789,557 B → 2,890,850,692 B with ACL unchanged, desktop 5, previous 2.2.10); both preserve data/ACL, relaunch desktop (5 processes), serve the 2.2.11
+> page (`data-lf-session-quota` present) and keep `2.2.10` as previous. **Post-release cleanup:**
+> device-local `LeadCleanup211` paused/ended only auto tasks started at/after the rollout cutoff
+> (ended 9VH task-4c718d6e44c83388-3d9a39-1 and 84T task-fe209fc2c119e368-23e46d-1 after per-task pause; running_after=[] on both); `/api/local/tasks` shows no running task left; no MCP target call after
+> cleanup. The pre-2.2.11 hub backup is at `/var/backups/summrise-pre-2.2.11-20261222T080127Z`. **Known limits:** closed sessions still
+> count toward a task's quota (rotation is the automatic way out for bare auto tasks; explicit
+> tasks end and begin anew); rotation refuses while a call is in flight on the full automatic task;
+> F3 (upgrade probe vs a running browser profile) remains open (rollout stopped the browser engine
+> first). **Acceptance unchanged from 2026-12-20:** **accepted canary, PARTIAL / WAIVED** (R-3 NOT
+> RUN; waivers in the acceptance report); 2.2.11 is a task/session-cap follow-up, not a new
+> R-1..R-6 round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.11-release/` (`EVIDENCE.md`,
+> `CLOSEOUT`, `gate-full/`, logs, `windows/`, `investigate/`).
+> **Prior state (2026-12-22, v2.2.10 call-state label follow-up; retained as history).** `v2.2.10` is the published release and
 > live canary pointer: source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, annotated tag `v2.2.10`, GitHub release
 > `492187535` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.10`, published
 > `2026-12-22T03:09:56Z (11:09:56 CST 2026-12-22)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50955631099`

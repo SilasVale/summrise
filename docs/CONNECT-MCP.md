@@ -1,32 +1,35 @@
 # Connecting an AI client
 
-> **2026-12-22 update (current canary `v2.2.10`; rollback `2.2.9`; `2.2.8`, `2.2.7`, `2.2.6` and
-> `2.2.5` also retained).** The hostless cutover was executed on 2026-12-20 and the own fleet door
-> is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit machine
-> list). **2.2.10 and 2.2.9 are page-only follow-ups to the 2.2.8 page-design completion; the MCP
-> contract is unchanged from 2.2.7 (which changed only the page).** 2.2.10 fixes the AI-ops call
-> label so an executed failure (`executed_failure` on a live `call.denied` event) shows `Failed`,
-> matching the task snapshot, while approval/policy denials stay `Denied` and pause/end/handover
-> refusals stay `Refused`; no MCP protocol, API or data change. **F4 fixed in 2.2.5:** standard MCP
-> `tools/list` cannot carry a machine argument, so a multi-machine token without
-> `arguments.device` now lists the gateway's own catalogue when its device is in scope, else the
-> first in-scope machine's; `tools/call` still picks the target with `arguments.device`, now
-> advertised as an `enum` of in-scope machine ids. `params.arguments.device` on `tools/list` still
-> chooses another machine's catalogue. The current candidate **automates routine calls by default**:
-> `ask_tools` defaults to empty, so terminal/files/runs/browser calls execute without a per-call
-> approval card; token scope / `allow_destructive` remains the authorization gate, an
-> operator-configured `ask_tools` or `browser_actions=ask` still asks on the target local page
-> (`允许一次`/`拒绝`), and every call stays audited and visible. The local page defaults to English
-> with a 中/EN switch. F1 (group/direct call deadline unit mismatch) was fixed in 2.2.4
-> (`c73f1aa6`) and verified on the real 84T gate; F3 (upgrade probe vs running browser profile) is
-> an open follow-up; acceptance was executed on 2026-12-20 and operator-signed as **accepted
-> canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
+> **2026-12-22 update (current canary `v2.2.11`; rollback `2.2.10`; `2.2.9`, `2.2.8`, `2.2.7`,
+> `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on 2026-12-20 and the own
+> fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit
+> machine list). **2.2.11 is a task/session-cap and automatic-task rotation release:** a Task may
+> attribute at most 128 Sessions (was 32); a bare session-creating call on a full current automatic
+> task retires it as `expired` and continues in a fresh automatic task, while explicit/inherited/
+> paused/handed-over/in-flight tasks keep `too_many_sessions` naming the limit. `task.status`,
+> `task.list` summaries and task events now carry additive `session_limit`; the page shows
+> `Sessions N/128` with near/full guidance and an end entry at the cap. No MCP protocol/tool-profile
+> change or data-layout migration. **2.2.10 and 2.2.9 are page-only follow-ups:** 2.2.10 maps an
+> executed failure (`executed_failure` on a live `call.denied`) to `Failed` while approval/policy
+> denials stay `Denied` and pause/end/handover refusals stay `Refused`; 2.2.9 gives one `运行 #N`
+> tab per execution, compact Run tabs, an honest running-call note and newest-first flat AI-ops
+> feeds with top follow. **2.2.8 completed the approved page design. 2.2.7/2.2.6 were page
+> follow-ups; F4 fixed in 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a
+> multi-machine token without `arguments.device` lists the gateway's own catalogue when its device
+> is in scope, else the first in-scope machine's; `tools/call` still picks the target with
+> `arguments.device`, now advertised as an `enum` of in-scope machine ids.
+> `params.arguments.device` on `tools/list` still chooses another machine's catalogue. **Routine
+> calls execute by default:** `ask_tools` defaults to empty, so terminal/files/runs/browser calls
+> run without a per-call approval card; token scope / `allow_destructive` remains the authorization
+> gate, an operator-configured `ask_tools` or `browser_actions=ask` still asks on the target local
+> page (`允许一次`/`拒绝`), and every call stays audited and visible. The local page defaults to
+> English with a 中/EN switch. F1 (group/direct call deadline unit mismatch) was fixed in 2.2.4
+> (`c73f1aa6`) and verified on the real 84T gate; F3 is an open follow-up; acceptance was executed
+> on 2026-12-20 and operator-signed as **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers
+> in `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
 > `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
-> `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector.
-> 2.2.10/2.2.9/2.2.8 were page follow-ups (2.2.10 call-state labels, 2.2.9 Run/AI-ops follow-up,
-> 2.2.8 page-design completion); 2.2.7/2.2.6 were local-page follow-ups; none is a new acceptance
-> round. The 2.2.4 and earlier records below are retained as history where they differ.
+> `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector. The
+> 2.2.4 and earlier records below are retained as history where they differ.
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
@@ -109,7 +112,7 @@ old-client compatibility goal.
 | `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | `{task_id, state:"running", started_at_ms, plan}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. |
 | `task.update` | `task_id`, `title?`, `plan?` (at least one; `plan: []` clears) | `{task_id, state, title, plan, current_step}`; holder only, while running; audited. |
 | `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
-| `task.status` | `task_id` | State, title, plan, current step, sessions (each `{id, kind, tool, state, started_at_ms, holder, target?}`; `kind` is `terminal`, `browser` or `run`, and `target` is the page target or run id), counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. |
+| `task.status` | `task_id` | State, title, plan, current step, sessions (each `{id, kind, tool, state, started_at_ms, holder, target?}`; `kind` is `terminal`, `browser` or `run`, and `target` is the page target or run id), `session_limit` (the per-task attribution cap, 128), counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. `task.list` summaries and task events carry the same additive `session_limit`. |
 | `task.list` | `limit?` | The caller's own tasks, newest first; recovery after disconnect or context loss. |
 
 **Runs and browser pages are task Sessions (committed: `31573057`, `4d7f3639`).** `runs.exec` under
@@ -123,6 +126,23 @@ ownership row: a foreign holder → `session_not_owned`; a task-owned page/row r
 task (a task-bound caller cannot destroy machine/legacy pages or another task's pages; a
 task-less AI caller is refused while any task-owned page/row exists; operator Panel/Console doors
 still continue a task's pages).
+
+**Session quota and automatic-task rotation (2.2.11).** Each Task may attribute at most
+`MAX_TASK_SESSIONS = 128` Sessions (`terminal.create`, `browser.open`, `runs.exec`; closed
+records remain counted). When a bare AI call that creates a session resolves to its current
+task, that task is `origin=auto`, running and unpaused, has reached the per-task limit, and
+has no call in flight, the device retires the full task only after the new call has passed
+authorization, schema/semantic validation, audit preflight and any approval gate: the old
+task expires (`task.expired` event plus a synthetic `task.expired` audit row, state
+`expired`, reason naming the 128-session limit), its open browser pages are closed and
+announced as closed `task.session` rows, and its terminals/runs stay for the operator; the
+call then runs in a fresh automatic task. A malformed or denied call rotates nothing. An
+explicit `_meta.summrise.task`, a named/inherited session task, a paused or handed-over task,
+or a task with an in-flight call still refuses `too_many_sessions` (data `max`; message says
+to end the task and begin a new one). The AI-ops page shows the task's count against
+`session_limit`, warns from 80% (103/128) and at the cap gives a full notice with an end
+entry on the local page; automatic tasks explain that the next session call rotates,
+explicit tasks that they must be ended and a new one begun.
 
 **Target routing on `/mcp/all`.** `task.begin` with explicit `device` resolves within the token's
 explicit machine list; omitted → the gateway's own device if it is in scope, else the token's
@@ -149,18 +169,24 @@ non-list call without `device` on a multi-machine token remains `-32602` ambiguo
 - **Auto ad-hoc task.** A bare call with no task context creates an ad-hoc task for that
   connection/holder (`origin: "auto"`; title derived server-side from the first tool + scrubbed
   argument summary; no plan; default 30-min idle timeout) and binds subsequent calls to it until an
-  explicit `task.begin`/`task.end` or expiry. The page marks auto tasks as auto/no-plan.
+  explicit `task.begin`/`task.end` or expiry. The page marks auto tasks as auto/no-plan. A
+  full automatic task rotates to a fresh one on the next bare session-creating call (see
+  "Session quota and automatic-task rotation" above); explicit and inherited tasks do not.
 - **Strict mode.** `task_required` exists only in an optional strict mode; it is not the default.
 - **Errors.** Unknown/evicted → `task_unknown`; ended → `task_ended`; foreign holder →
   `task_not_owned`; paused → `task_paused`/`operator_paused`; handed-over → `task_handed_over`;
-  foreign Session → `session_not_owned`; plan issue → `plan_step_invalid`; capacity → `too_many_tasks`.
+  foreign Session → `session_not_owned`; plan issue → `plan_step_invalid`; capacity →
+  `too_many_tasks`; a Task at its 128-session attribution limit → `too_many_sessions` (data
+  `max: 128`; bare automatic session-creating calls rotate instead of refusing).
 
 **States and limits.** States are exactly `running`, `handed_over`, `completed`, `aborted`,
 `expired`; `paused` and `ai_detached` are flags on `running`. Live tasks share the working
 capacity (20) with a per-holder cap of 8; ended tasks are retained (64, oldest evicted →
 `task_unknown`). Idle expiry 30 min default (optional `idle_timeout_ms` [5 min, 2 h]) is
-last-resort cleanup; paused and handed-over tasks are excluded. A device restart loses live tasks,
-sessions, pending approvals and handover; old ids answer `task_unknown`; no resurrection.
+last-resort cleanup; paused and handed-over tasks are excluded. A Task holds at most 128 session
+attributions; a bare session-creating call on a full automatic task rotates to a fresh task as
+above. A device restart loses live tasks, sessions, pending approvals and handover; old ids
+answer `task_unknown`; no resurrection.
 
 ## AI tool profiles and the built-in catalogue
 

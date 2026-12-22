@@ -5,30 +5,32 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-22 current state (v2.2.10).** `v2.2.10` is the published call-state label follow-up
-> release and live canary pointer: source `main` `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release
-> `492187535`, source CI `50955631099` (attempt 1, all five jobs success), installer
-> `50955641660` (attempt 1, Linux hub/broker/relay 02:37:24–02:42:28Z, Windows installer 02:42:31–03:07:55Z); pointer `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe` (previous
-> `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`; rollback **2.2.9**, with 2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained).
-> `v2.2.10` is page-only: a read-only 84T MCP query showed the AI-ops `Denied` cards were really
-> `runs.exec` commands that ran and exited 1 (`executed_failure`), with no approvals involved; the
-> page now renders closed failure reasons as `Failed` (matching the snapshot) while approval/policy
-> denials stay `Denied` and pause/end/handover refusals stay `Refused`. No MCP protocol, API, group
-> state or data layout changed from 2.2.9. The hub runs 2.2.10 `role: node`, group `Local` 3/3;
-> 9VH/84T run 2.2.10 with `<install>\data` preserved and the new page build. `v2.2.9` is retained
-> history (one Run tab per execution, compact Run tabs, honest running-call note, newest-first flat
-> AI-ops feed with top follow); `v2.2.8` completes the approved 2026-12-21 page design. Acceptance
-> for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
-> `REPORT.md`); 2.2.10 is a call-state label bug-fix release, not a new acceptance round. Known
-> residuals: shared workbench/topbar contrast debt (audit P1-6), `/api/group/audit` event
-> coverage (群组/接入 buckets can be empty), memory timestamps, invite-link raw-code dependency,
-> update-probe ambiguity, unwired drawer `runsCount`; see `RELEASE.md` and the status doc. Index
-> rows below that say "2.2.1 canary", "2.2.3 current" or "hostless cutover not executed" describe
-> earlier records; [RELEASE.md](RELEASE.md), the status doc and `OPERATIONS.md` carry the current
-> state. Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`;
-> 2.2.10 evidence: `/mnt/build/lanes24/lf-evidence/2.2.10-release/`; 2.2.9 evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.9-release/`; 2.2.8 page-design evidence:
-> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/`.
+> **2026-12-22 current state (v2.2.11).** `v2.2.11` is the published session-cap and automatic-task
+> rotation release and live canary pointer: source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, tag `v2.2.11`,
+> release `492442036`, source CI `50992982969` (attempt 2, all five jobs success; attempt 1 device core failed on the unrelated m5_drill wait-race flake and the rerun passed), installer
+> `50992983226` (attempt 2, all jobs success; attempt 1 Windows installer failed the authority gate while source CI was not yet green, and reran after source CI passed); pointer `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64` (605
+> bytes; previous `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe`; rollback **2.2.10**, with 2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained). `MAX_TASK_SESSIONS` is 128 (was 32); a bare session-creating call on a full
+> current automatic task rotates that task to `expired` and continues in a fresh automatic task,
+> while explicit/inherited/paused/handed-over/in-flight tasks keep `too_many_sessions` with the
+> limit named. `task.status`/`task.list`/task events expose `session_limit`; the AI-ops sidebar
+> shows `Sessions N/128`, warns from 80% (103) and at the cap gives a full notice with an end
+> entry. No MCP protocol/tool-profile or data-layout change. The hub runs 2.2.11 `role: node`,
+> group `Local` 3/3; 9VH/84T run 2.2.11 with `<install>\data` preserved, desktop 5, and the new
+> page (`data-lf-session-quota`). `v2.2.10` is retained history (call-state labels: executed
+> failures show `Failed`, approval denials stay `Denied`, pause/end/handover refusals stay
+> `Refused`); `v2.2.9` (Run tabs and newest-first flat feed) and `v2.2.8` (page-design completion)
+> also remain in history. Acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL /
+> WAIVED** (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.11 is a task/session-cap follow-up, not a new
+> acceptance round. Known residuals: shared workbench/topbar contrast debt (audit P1-6),
+> `/api/group/audit` event coverage (群组/接入 buckets can be empty), memory timestamps,
+> invite-link raw-code dependency, update-probe ambiguity, unwired drawer `runsCount`, F3 open
+> follow-up; see `RELEASE.md` and the status doc. Index rows below that say "2.2.1 canary",
+> "2.2.3 current" or "hostless cutover not executed" describe earlier records; [RELEASE.md](RELEASE.md),
+> the status doc and `OPERATIONS.md` carry the current state. Acceptance report:
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.11 evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.11-release/`; 2.2.10 evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.10-release/`.
 
 ## Start here — current truth
 
