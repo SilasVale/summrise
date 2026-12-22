@@ -270,6 +270,9 @@ describe("plan and no-plan views", () => {
     expect(aiCallState(call({ rawState: "failed", errorKind: "exit" }))).toBe("failed");
     expect(aiCallState(call({ rawState: "denied", reason: "approval_denied" }))).toBe("denied");
     expect(aiCallState(call({ rawState: "denied", reason: "task_paused" }))).toBe("refused");
+    for (const reason of ["executed_failure", "arguments", "internal", "timeout"]) {
+      expect(aiCallState(call({ rawState: "denied", reason }))).toBe("failed");
+    }
     expect(aiCallState(call({ rawState: "cancelled" }))).toBe("cancelled");
     expect(aiCallState(call({ rawState: "expired" }))).toBe("expired");
     expect(aiCallState(call({ rawState: "" }))).toBe("running");
@@ -557,6 +560,36 @@ describe("event reduction from /events journal frames", () => {
     expect(aiApplyEvent(state, { type: "task.started", payload: "not-an-object" })).toBe(before);
     expect(aiApplyEvent(state, null)).toBe(before);
     expect(aiApplyEvent(state, { type: "call.started" })).toBe(state);
+  });
+
+  it("maps call.denied executed failures to failed, matching the task snapshot", () => {
+    let state = emptyAiState();
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-f", task_id: "task-f", tool: "runs.exec", title: "Run powershell.exe", started_at_ms: 1_000 }), 1_000);
+    state = aiApplyEvent(state, ev("call.denied", { trace: "tr-f", task_id: "task-f", tool: "runs.exec", reason: "executed_failure", ms: 1_342 }, "2026-12-19T00:00:02.342Z"), 2_342);
+    const live = state.tasks["task-f"]!.calls[0]!;
+    // A nonzero `runs.exec` exit is a real run with exit_code 1; the device's live event is still
+    // named `call.denied`, but the snapshot records `failed` + error_kind executed_failure.
+    expect(live).toMatchObject({ rawState: "failed", reason: "executed_failure", errorKind: "executed_failure", ms: 1_342 });
+    expect(aiCallState(live)).toBe("failed");
+    expect(aiTaskView(state.tasks["task-f"]!, { nowMs: 2_342 }).cards[0]).toMatchObject({ state: "failed" });
+    const snap = parseAiCall({ trace: "tr-f", task_id: "task-f", tool: "runs.exec", state: "failed", error_kind: "executed_failure", ms: 1_342 });
+    expect(snap).not.toBeNull();
+    expect(snap === null ? null : aiCallState(snap)).toBe("failed");
+
+    // Closed failures from the same event path are failed too, while approval denials and pause
+    // refusals keep their own labels.
+    for (const reason of ["arguments", "internal", "timeout"]) {
+      const trace = `tr-${reason}`;
+      state = aiApplyEvent(state, ev("call.started", { trace, task_id: "task-f", tool: "runs.exec" }), 3_000);
+      state = aiApplyEvent(state, ev("call.denied", { trace, task_id: "task-f", tool: "runs.exec", reason }), 3_100);
+      expect(aiCallState(state.tasks["task-f"]!.calls.find((entry) => entry.trace === trace)!)).toBe("failed");
+    }
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-a", task_id: "task-f", tool: "runs.exec" }), 4_000);
+    state = aiApplyEvent(state, ev("call.denied", { trace: "tr-a", task_id: "task-f", tool: "runs.exec", reason: "approval_denied" }), 4_100);
+    expect(aiCallState(state.tasks["task-f"]!.calls.find((entry) => entry.trace === "tr-a")!)).toBe("denied");
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-p", task_id: "task-f", tool: "runs.exec" }), 5_000);
+    state = aiApplyEvent(state, ev("call.denied", { trace: "tr-p", task_id: "task-f", tool: "runs.exec", reason: "task_paused" }), 5_100);
+    expect(aiCallState(state.tasks["task-f"]!.calls.find((entry) => entry.trace === "tr-p")!)).toBe("refused");
   });
 
   it("applies task.updated title/plan, task.expired, task.session and the handover spellings", () => {

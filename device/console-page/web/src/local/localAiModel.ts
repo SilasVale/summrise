@@ -71,6 +71,13 @@ export const AI_WINDOWS: readonly AiWindowKind[] = ["browser", "terminal", "file
 export const AI_APPROVAL_STATES: readonly AiApprovalState[] = ["pending", "allowed_once", "denied", "expired", "cancelled", "unavailable"];
 /** Refusals that close a call without being an approval denial (page.md §3.2). */
 export const AI_REFUSAL_REASONS: readonly string[] = ["operator_paused", "task_paused", "task_ended", "session_not_owned"];
+/**
+ * Closed failure reasons the device can carry on a `call.denied` event. The live event name is
+ * shared with approval/policy denials, but these are calls that produced a failed outcome (for
+ * example `runs.exec` exiting nonzero): the task snapshot records them as `failed`, so the page
+ * must show `Failed` for the live event too.
+ */
+export const AI_FAILURE_REASONS: readonly string[] = ["executed_failure", "arguments", "internal", "timeout"];
 
 export const AI_TITLE_MAX = 200;
 export const AI_STEP_MAX = 80;
@@ -846,13 +853,17 @@ export function aiCallState(call: AiCall, pendingApprovalCalls: ReadonlySet<stri
   if (raw === "running" || raw === "started" || raw === "in_progress") return "running";
   if (raw === "completed" || raw === "complete" || raw === "ok" || raw === "succeeded" || raw === "success" || raw === "done") return "done";
   if (raw === "failed" || raw === "failure" || raw === "error") return reason === "approval_denied" ? "denied" : "failed";
-  if (raw === "denied" || raw === "refused" || raw === "rejected") return AI_REFUSAL_REASONS.includes(reason) ? "refused" : "denied";
+  if (raw === "denied" || raw === "refused" || raw === "rejected") {
+    if (AI_FAILURE_REASONS.includes(reason)) return "failed";
+    return AI_REFUSAL_REASONS.includes(reason) ? "refused" : "denied";
+  }
   if (raw === "cancelled" || raw === "canceled") return "cancelled";
   if (raw === "expired") return "expired";
   if (raw === "") {
     // A read with no call state yet: a bound approval makes it waiting, a refusal reason decides
     // the refusal class, and a recorded duration/outcome means it finished.
     if (pendingApprovalCalls.has(call.trace)) return "waiting";
+    if (AI_FAILURE_REASONS.includes(reason)) return "failed";
     if (AI_REFUSAL_REASONS.includes(reason)) return "refused";
     if (reason === "approval_denied") return "denied";
     if (call.errorKind !== null || call.outcome !== null) return "failed";
@@ -860,6 +871,7 @@ export function aiCallState(call: AiCall, pendingApprovalCalls: ReadonlySet<stri
     if (call.startedAtMs !== null) return "running";
     return "pending";
   }
+  if (AI_FAILURE_REASONS.includes(reason)) return "failed";
   return AI_REFUSAL_REASONS.includes(reason) ? "refused" : "pending";
 }
 
@@ -1519,14 +1531,20 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
       if (owner === undefined) return state;
       const existing = owner.calls.find((call) => call.trace === trace);
       const ended = num(eventField(payload, raw, "ended_at_ms")) ?? at;
+      const reason = eventField(payload, raw, "reason") !== undefined ? aiClampText(eventField(payload, raw, "reason"), 80) || null : existing?.reason ?? null;
+      // `call.denied` carries approval/policy refusals and closed failures (the device emits this
+      // event for a nonzero `runs.exec` exit). A failure reason matches the snapshot's `failed`
+      // state; only the genuinely refused calls stay denied.
+      const failed = reason !== null && AI_FAILURE_REASONS.includes(reason);
       const patch: Partial<AiCall> = {
-        rawState: "denied",
-        reason: eventField(payload, raw, "reason") !== undefined ? aiClampText(eventField(payload, raw, "reason"), 80) || null : existing?.reason ?? null,
+        rawState: failed ? "failed" : "denied",
+        reason,
+        errorKind: failed ? reason : existing?.errorKind ?? null,
         endedAtMs: ended,
         ms: num(eventField(payload, raw, "ms")) ?? existing?.ms ?? 0
       };
       if (existing === undefined) {
-        const created = { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch, rawState: "denied" };
+        const created = { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch };
         return putTask(state, { ...upsertCall(owner, created), updatedAtMs: at }, nowMs);
       }
       return putTask(state, { ...patchCall(owner, trace, patch), updatedAtMs: at }, nowMs);
